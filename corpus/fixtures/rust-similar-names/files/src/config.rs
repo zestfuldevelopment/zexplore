@@ -1,4 +1,4 @@
-//! The current format.
+X/! The current format.
 
 pub fn parse_config(text: &str) -> usize {
     match text.strip_prefix("include ") {
