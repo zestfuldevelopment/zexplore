@@ -60,6 +60,12 @@ pub enum Entry {
         digest: String,
         seed: u64,
     },
+    /// A block is begun, or begun again. What an earlier attempt at these
+    /// runs gave is no longer counted: it stays here and in the totals, and is
+    /// not analysed (protocol section 10).
+    Block {
+        runs: Vec<String>,
+    },
     Start {
         /// The attempt, and the name of its output directory.
         id: String,
@@ -67,8 +73,6 @@ pub enum Entry {
         run: String,
         kind: Kind,
         cli: Cli,
-        /// The run belongs to a block that a pause cut in two.
-        split_block: bool,
         at_ms: u64,
     },
     End {
@@ -84,6 +88,10 @@ pub enum Entry {
         estimate: u64,
         limits: Limits,
         problems: Vec<String>,
+        /// A stop this session calls for. It is part of the line that holds
+        /// its evidence, so one cannot be saved without the other.
+        #[serde(default)]
+        halt: Option<Halt>,
     },
     /// What Codex said of its limits just before or after the session `id`.
     Reading {
@@ -96,6 +104,9 @@ pub enum Entry {
         /// session, for a reading after one.
         moved: Option<f64>,
         limits: Limits,
+        /// A stop this reading calls for.
+        #[serde(default)]
+        halt: Option<Halt>,
     },
     /// The added tool failed its check, so no session started.
     Unhealthy {
@@ -115,16 +126,19 @@ pub enum Entry {
         tokens: u64,
         why: String,
     },
-    Pause {
-        why: String,
-        /// No session before this time.
-        until_unix_s: Option<u64>,
-        /// A person has to say why it is safe to go on.
-        needs_person: bool,
-    },
+    /// A person has looked, and every stop before this is lifted.
     Resume {
         why: String,
     },
+}
+
+/// Why nothing more may start.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Halt {
+    pub why: String,
+    /// No session before this time. With none, a person has to say why it is
+    /// safe to go on.
+    pub until_unix_s: Option<u64>,
 }
 
 /// Holds the file's lock, so one runner works on a study at a time.
@@ -278,21 +292,30 @@ impl Ledger {
         open
     }
 
-    /// The pause still in force, if any.
-    fn pause(&self) -> Option<(&str, Option<u64>, bool)> {
-        let mut found = None;
+    /// The stops nobody has lifted: the latest that needs a person, and the
+    /// one that lasts longest among those that end by themselves. A failed
+    /// health check is a stop that needs a person.
+    fn halts(&self) -> (Option<&str>, Option<(&str, u64)>) {
+        let (mut person, mut timed) = (None, None::<(&str, u64)>);
         for entry in &self.entries {
-            match entry {
-                Entry::Pause {
-                    why,
-                    until_unix_s,
-                    needs_person,
-                } => found = Some((why.as_str(), *until_unix_s, *needs_person)),
-                Entry::Resume { .. } => found = None,
-                _ => {}
+            let (why, until) = match entry {
+                Entry::End { halt: Some(h), .. } | Entry::Reading { halt: Some(h), .. } => {
+                    (h.why.as_str(), h.until_unix_s)
+                }
+                Entry::Unhealthy { why, .. } => (why.as_str(), None),
+                Entry::Resume { .. } => {
+                    (person, timed) = (None, None);
+                    continue;
+                }
+                _ => continue,
+            };
+            match until {
+                None => person = Some(why),
+                Some(until) if timed.is_none_or(|(_, t)| until > t) => timed = Some((why, until)),
+                Some(_) => {}
             }
         }
-        found
+        (person, timed)
     }
 
     /// What to set aside before a session of `kind`: the planning figure, or
@@ -323,14 +346,13 @@ impl Ledger {
     /// What has to be dealt with before anything at all starts: a pause, or a
     /// session whose use is unknown.
     pub fn held(&self, now_unix_s: u64) -> std::result::Result<(), String> {
-        if let Some((why, until, needs_person)) = self.pause() {
-            if needs_person {
-                return Err(format!("paused: {why}. Say why it is safe with resume"));
-            }
-            // A pause for a usage limit lasts until the limit resets.
-            if let Some(until) = until.filter(|u| *u > now_unix_s) {
-                return Err(format!("paused: {why}. It resets at unix time {until}"));
-            }
+        let (person, timed) = self.halts();
+        if let Some(why) = person {
+            return Err(format!("paused: {why}. Say why it is safe with resume"));
+        }
+        // A pause for a usage limit lasts until the limit resets.
+        if let Some((why, until)) = timed.filter(|(_, until)| *until > now_unix_s) {
+            return Err(format!("paused: {why}. It resets at unix time {until}"));
         }
         if let Some((id, at_least)) = self.unknown().first_key_value() {
             return Err(format!(
@@ -370,7 +392,6 @@ mod tests {
             run: id.into(),
             kind,
             cli: Cli::Claude,
-            split_block: false,
             at_ms: 0,
         };
         ledger.append(start).unwrap();
@@ -382,6 +403,7 @@ mod tests {
             estimate: 0,
             limits: Limits::default(),
             problems: vec![],
+            halt: None,
         };
         ledger.append(end).unwrap();
     }
@@ -441,15 +463,24 @@ mod tests {
     fn exp_cost_001_pauses_hold_until_the_reset_or_a_person() {
         let dir = TempDir::new().unwrap();
         let mut ledger = Ledger::open(dir.path(), false).unwrap();
-        let pause = |until, needs_person| Entry::Pause {
-            why: "w".into(),
-            until_unix_s: until,
-            needs_person,
+        let pause = |until_unix_s| Entry::Reading {
+            id: "a".into(),
+            after: true,
+            credit: None,
+            moved: None,
+            limits: Limits::default(),
+            halt: Some(Halt {
+                why: "w".into(),
+                until_unix_s,
+            }),
         };
-        ledger.append(pause(Some(100), false)).unwrap();
+        ledger.append(pause(Some(100))).unwrap();
+        ledger.append(pause(Some(50))).unwrap();
         assert!(ledger.may_start(Kind::Screen, 99).is_err());
         assert_eq!(ledger.may_start(Kind::Screen, 100), Ok(()));
-        ledger.append(pause(None, true)).unwrap();
+        ledger.append(pause(None)).unwrap();
+        // A later stop with an end does not replace one that needs a person.
+        ledger.append(pause(Some(100))).unwrap();
         assert!(ledger.may_start(Kind::Screen, u64::MAX).is_err());
         ledger.append(Entry::Resume { why: "ok".into() }).unwrap();
         assert_eq!(ledger.may_start(Kind::Screen, 0), Ok(()));

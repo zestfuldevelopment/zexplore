@@ -16,10 +16,11 @@ use crate::account;
 use crate::arms::{self, Arm, Tool};
 use crate::corpus::{self, Source};
 use crate::health::{self, Health};
-use crate::ledger::{Entry, Kind, Ledger, MAX_RUNS, MAX_TOKENS};
+use crate::ledger::{Entry, Halt, Kind, Ledger, MAX_RUNS, MAX_TOKENS};
 use crate::limits::{self, CODEX_ALARM, Limits};
 use crate::sandbox::Mount;
 use crate::schedule::{self, Planned, Question, Stage};
+use crate::select;
 use crate::send::{Reply, Request, Sender, Stop};
 use crate::session::{self, Config, Label, LoginKind, McpServer, MountConfig};
 use crate::usage::{self, Cli};
@@ -93,8 +94,12 @@ impl Study {
             repository.manifest.iter_mut().for_each(resolve);
             repository.git_dir.iter_mut().for_each(resolve);
         }
-        if study.protocol_commit.trim().is_empty() {
-            return Err(at(&"protocol_commit is empty"));
+        // Grading takes a whole commit, and only the records can be checked
+        // against it.
+        let commit = &study.protocol_commit;
+        let hex = |b: u8| matches!(b, b'0'..=b'9' | b'a'..=b'f');
+        if ![40, 64].contains(&commit.len()) || !commit.bytes().all(hex) {
+            return Err(at(&"protocol_commit is not a whole commit in lowercase hex"));
         }
         Ok(study)
     }
@@ -217,79 +222,73 @@ impl Runner {
         schedule::plan(stage, &questions, self.study.seed)
     }
 
-    /// Makes the stage's remaining runs, in order. `only` leaves the other
-    /// CLI's screen runs for later, and the screen incomplete.
-    pub fn run(
-        &mut self,
-        stage: Stage,
-        only: Option<Cli>,
-        mut progress: impl FnMut(&str),
-    ) -> Result<Outcome> {
-        if only.is_some() && stage != Stage::Screen {
-            return Err("every block of the pilot holds a run of each arm".into());
-        }
+    /// Makes the stage's remaining blocks, in order. A block that was begun
+    /// and not finished is abandoned, and all of it is made again.
+    pub fn run(&mut self, stage: Stage, mut progress: impl FnMut(&str)) -> Result<Outcome> {
         let plan = self.plan(stage)?;
         self.require(stage, &plan)?;
         self.fix_plan(stage, &plan)?;
-        let mut block = None;
-        let mut left = 0;
-        for (n, planned) in plan.iter().enumerate() {
-            let cli = schedule::parent_arm(&planned.arm)?.cli;
-            if only.is_some_and(|only| only != cli) {
-                left += usize::from(self.counted(&planned.run).is_none());
+        let mut n = 0;
+        for block in plan.chunk_by(|a, b| a.block == b.block) {
+            if block.iter().all(|p| self.settled(&p.run)) {
+                n += block.len();
                 continue;
             }
-            while self.counted(&planned.run).is_none() && self.attempts(&planned.run) < MAX_ATTEMPTS
-            {
-                if let Err(why) = self.ledger.may_start(planned.kind, now_s()) {
-                    return Ok(Outcome::Stopped { why });
-                }
-                // No block starts unless both vendors' rules allow it.
-                if block != Some(planned.block) {
-                    if let Err(why) = self.open_block(&plan, planned, only)? {
+            if let Err(why) = self.may_open(block)? {
+                return Ok(Outcome::Stopped { why });
+            }
+            let runs = block.iter().map(|p| p.run.clone()).collect();
+            self.ledger.append(Entry::Block { runs })?;
+            for planned in block {
+                n += 1;
+                while !self.settled(&planned.run) {
+                    if let Err(why) = self.ledger.may_start(planned.kind, now_s()) {
                         return Ok(Outcome::Stopped { why });
                     }
-                    block = Some(planned.block);
-                }
-                match self.attempt(planned, &plan)? {
-                    Ok((id, class)) => {
-                        progress(&format!("{}/{} {id}: {class}", n + 1, plan.len()));
+                    match self.attempt(planned)? {
+                        Ok((id, class)) => progress(&format!("{n}/{} {id}: {class}", plan.len())),
+                        Err(why) => return Ok(Outcome::Stopped { why }),
                     }
-                    Err(why) => return Ok(Outcome::Stopped { why }),
                 }
             }
         }
-        let answers = match left {
-            0 => Some(self.write_answers(stage, &plan)?),
-            _ => None,
-        };
+        let answers = self.write_answers(stage, &plan)?;
         // A pause raised by the last session still has to be heard.
         if let Err(why) = self.ledger.held(now_s()) {
             return Ok(Outcome::Stopped { why });
         }
-        Ok(match answers {
-            Some(answers) => Outcome::Complete { answers },
-            None => Outcome::Stopped {
-                why: format!("{left} runs of the other CLI are left to make"),
-            },
-        })
+        Ok(Outcome::Complete { answers })
     }
 
-    /// A block that goes on to Codex needs a reading before its first run.
-    fn open_block(
-        &mut self,
-        plan: &[Planned],
-        first: &Planned,
-        only: Option<Cli>,
-    ) -> Result<std::result::Result<(), String>> {
-        if schedule::parent_arm(&first.arm)?.cli == Cli::Codex || only == Some(Cli::Claude) {
+    /// Whether a block may be begun: all of it has to fit under the run limit,
+    /// and both vendors' rules have to allow it. The inner error stops the
+    /// stage.
+    fn may_open(&mut self, block: &[Planned]) -> Result<std::result::Result<(), String>> {
+        let due: Vec<_> = block
+            .iter()
+            .filter(|p| self.voids(&p.run) < MAX_ATTEMPTS)
+            .collect();
+        let Some(first) = due.first() else {
             return Ok(Ok(()));
+        };
+        if let Err(why) = self.ledger.may_start(first.kind, now_s()) {
+            return Ok(Err(why));
         }
-        for planned in plan.iter().filter(|p| p.block == first.block) {
-            let cli = schedule::parent_arm(&planned.arm)?.cli;
-            if cli == Cli::Codex && self.counted(&planned.run).is_none() {
-                let id = format!("{}.a{}", planned.run, self.attempts(&planned.run) + 1);
-                return self.codex_reading(&id, false);
+        let left = MAX_RUNS.saturating_sub(self.ledger.runs_started());
+        if due.len() as u64 > left {
+            return Ok(Err(format!(
+                "the next block needs {} runs and {left} of the {MAX_RUNS} approved are left: \
+                 ask explore-lead",
+                due.len()
+            )));
+        }
+        // A block that goes on to Codex needs a reading before its first run.
+        if schedule::parent_arm(&first.arm)?.cli == Cli::Claude {
+            for planned in due {
+                if schedule::parent_arm(&planned.arm)?.cli == Cli::Codex {
+                    let id = format!("{}.a{}", planned.run, self.attempts(&planned.run) + 1);
+                    return self.codex_reading(&id, false);
+                }
             }
         }
         Ok(Ok(()))
@@ -298,16 +297,14 @@ impl Runner {
     pub fn status(&self, stage: Stage) -> Result<Status> {
         let plan = self.plan(stage)?;
         let done = |p: &Planned| self.counted(&p.run).is_some();
-        let next = plan
-            .iter()
-            .find(|p| !done(p) && self.attempts(&p.run) < MAX_ATTEMPTS);
+        let next = plan.iter().find(|p| !self.settled(&p.run));
         Ok(Status {
             stage,
             planned: plan.len(),
             counted: plan.iter().filter(|p| done(p)).count(),
             missing: plan
                 .iter()
-                .filter(|p| !done(p) && self.attempts(&p.run) >= MAX_ATTEMPTS)
+                .filter(|p| !done(p) && self.settled(&p.run))
                 .map(|p| p.run.clone())
                 .collect(),
             runs_started: self.ledger.runs_started(),
@@ -389,10 +386,14 @@ impl Runner {
                 let path = self.dir.join("selection.json");
                 let at = |e: &dyn std::fmt::Display| format!("{}: {e}", path.display());
                 let bytes = std::fs::read(&path).map_err(|e| at(&e))?;
-                let report: Value = serde_json::from_slice(&bytes).map_err(|e| at(&e))?;
-                let selection = &report["selection"];
-                if report["selection_sha256"] != given.as_str()
-                    || selection["corpus_sha256"].as_str() != self.study.corpus_sha256.as_deref()
+                let report: select::Report = serde_json::from_slice(&bytes).map_err(|e| at(&e))?;
+                let selection = &report.selection;
+                // The digest is worked out again from what the file holds.
+                let questions: usize = select::WANTED.iter().map(|(_, n)| n).sum();
+                if selection.sha256() != *given
+                    || report.selection_sha256 != *given
+                    || self.study.corpus_sha256.as_ref() != Some(&selection.corpus_sha256)
+                    || selection.selected.len() != questions
                 {
                     return Err(at(&"it is not the selection the study names"));
                 }
@@ -530,50 +531,56 @@ impl Runner {
         of_run.count() as u32
     }
 
-    /// The attempt at `run` that counts, if one does.
-    fn counted(&self, run: &str) -> Option<&str> {
+    /// The attempts at `run` that gave nothing that counts, ever. Only these
+    /// use up its repeats: an abandoned block is not the run's doing.
+    fn voids(&self, run: &str) -> u32 {
         let mut ours = BTreeSet::new();
-        self.ledger.entries().iter().find_map(|e| match e {
+        let void = self.ledger.entries().iter().filter(|e| match e {
             Entry::Start { id, run: r, .. } if r == run => {
                 ours.insert(id.as_str());
-                None
-            }
-            Entry::End { id, class, .. } if counted_class(class) && ours.contains(id.as_str()) => {
-                Some(id.as_str())
-            }
-            _ => None,
-        })
-    }
-
-    /// Whether a pause or a dead runner came between the runs of a block.
-    fn split(&self, plan: &[Planned], block: usize) -> bool {
-        let runs: BTreeSet<_> = plan
-            .iter()
-            .filter(|p| p.block == block)
-            .map(|p| p.run.as_str())
-            .collect();
-        let mut begun = false;
-        self.ledger.entries().iter().any(|e| match e {
-            Entry::Start { run, .. } => {
-                begun |= runs.contains(run.as_str());
                 false
             }
-            Entry::Pause { .. } => begun,
-            Entry::End { problems, .. } => begun && problems.iter().any(|p| p == DIED),
+            Entry::Unhealthy { run: r, .. } => r == run,
+            Entry::End { id, class, .. } => !counted_class(class) && ours.contains(id.as_str()),
             _ => false,
-        })
+        });
+        void.count() as u32
+    }
+
+    /// The attempt at `run` that counts, if one does: one made since its block
+    /// was last begun.
+    fn counted(&self, run: &str) -> Option<&str> {
+        let (mut ours, mut found) = (BTreeSet::new(), None);
+        for entry in self.ledger.entries() {
+            match entry {
+                Entry::Block { runs } if runs.iter().any(|r| r == run) => {
+                    (ours, found) = (BTreeSet::new(), None);
+                }
+                Entry::Start { id, run: r, .. } if r == run => {
+                    ours.insert(id.as_str());
+                }
+                Entry::End { id, class, .. }
+                    if counted_class(class) && ours.contains(id.as_str()) =>
+                {
+                    found = Some(id.as_str());
+                }
+                _ => {}
+            }
+        }
+        found
+    }
+
+    /// Whether nothing more is to be made of `run`: it counts, or it is
+    /// missing.
+    fn settled(&self, run: &str) -> bool {
+        self.counted(run).is_some() || self.voids(run) >= MAX_ATTEMPTS
     }
 
     /// One attempt at a planned run. The inner error stops the stage.
-    fn attempt(
-        &mut self,
-        planned: &Planned,
-        plan: &[Planned],
-    ) -> Result<std::result::Result<(String, String), String>> {
+    fn attempt(&mut self, planned: &Planned) -> Result<std::result::Result<(String, String), String>> {
         let arm = schedule::parent_arm(&planned.arm)?;
         let question = self.question(&planned.question)?.clone();
         let id = format!("{}.a{}", planned.run, self.attempts(&planned.run) + 1);
-        let split_block = self.split(plan, planned.block);
         let (config, health) = if planned.kind == Kind::Screen {
             let manifest = corpus::read_manifest(&self.study.manifest(&question.corpus))?;
             let repository = match &manifest.source {
@@ -598,12 +605,12 @@ impl Runner {
                     Ok(ready) => Some(ready),
                     Err(why) => {
                         let why = format!("the {} tool failed its check: {why}", arm.id);
+                        // This line is itself the stop.
                         self.ledger.append(Entry::Unhealthy {
                             id,
                             run: planned.run.clone(),
                             why: why.clone(),
                         })?;
-                        self.pause(why.clone(), None)?;
                         return Ok(Err(why));
                     }
                 },
@@ -621,7 +628,6 @@ impl Runner {
             run: planned.run.clone(),
             kind: planned.kind,
             cli: arm.cli,
-            split_block,
             at_ms: secrets::now_ms(),
         })?;
         let done = self.execute(&config);
@@ -796,7 +802,7 @@ impl Runner {
     }
 
     /// Reads Codex's limits and records them. Before a request, the inner
-    /// error refuses it. After one, a doubt pauses the study.
+    /// error refuses it. After one, a doubt stops the study.
     fn codex_reading(&mut self, id: &str, after: bool) -> Result<std::result::Result<(), String>> {
         let read = account::rate_limits(&self.study.codex, self.study.login);
         let (limits, mut refusal) = match read {
@@ -806,49 +812,51 @@ impl Runner {
                 Some(format!("Codex's limits could not be read: {why}")),
             ),
         };
-        if !limits.denied && limits.permitted.is_none() && self.denied() {
+        if !limits.denied && !limits.clears && self.denied() {
             refusal.get_or_insert_with(|| {
                 "Codex denied use earlier and has not said that it is allowed again".into()
             });
         }
-        let credit = self.balance(limits.credits)?;
+        let balance = limits.credits;
+        let credit = self.compare_balance(balance);
         let moved = after.then(|| self.moved(id, &limits)).flatten();
-        let (highest, denied) = (limits.highest, limits.denied);
-        let windows = limits.windows.clone();
+        let why = if credit == Some(FELL) {
+            Some(CREDITS_FELL.into())
+        } else if after {
+            self.doubt(id, &limits, refusal.as_deref())
+        } else {
+            None
+        };
         self.ledger.append(Entry::Reading {
             id: id.into(),
             after,
             credit: credit.map(String::from),
             moved,
             limits,
+            halt: why.map(needs_person),
         })?;
+        // The new balance is kept only once the stop it may call for is saved.
+        self.keep_balance(balance)?;
         if credit == Some(FELL) {
-            self.pause(CREDITS_FELL.into(), None)?;
             return Ok(Err(CREDITS_FELL.into()));
         }
-        if !after {
-            return Ok(refusal.map_or(Ok(()), Err));
-        }
+        Ok(refusal.filter(|_| !after).map_or(Ok(()), Err))
+    }
+
+    /// What the reading after the session `id` calls for.
+    fn doubt(&self, id: &str, limits: &Limits, refusal: Option<&str>) -> Option<String> {
         let why = refusal.unwrap_or_default();
-        match highest {
-            _ if denied => self.pause(format!("Codex denies use after {id}: {why}"), None)?,
-            None => {
-                self.pause(
-                    format!("no reading of Codex's limits after {id}: {why}"),
-                    None,
-                )?;
-            }
-            Some(used) if used > CODEX_ALARM => self.pause(alarm(id), None)?,
-            Some(_) if self.still(&windows) >= STILL_LIMIT => self.pause(
-                format!(
-                    "the Codex windows have not moved over {STILL_LIMIT} requests: \
-                     the reading may be stale"
-                ),
-                None,
-            )?,
-            Some(_) => {}
+        match limits.highest {
+            _ if limits.denied => Some(format!("Codex denies use after {id}: {why}")),
+            None => Some(format!("no reading of Codex's limits after {id}: {why}")),
+            Some(used) if used > CODEX_ALARM => Some(alarm(id)),
+            // This reading is one of the requests counted.
+            Some(_) if self.still(&limits.windows) + 1 >= STILL_LIMIT => Some(format!(
+                "the Codex windows have not moved over {STILL_LIMIT} requests: the reading \
+                 may be stale. Nobody resumes without explore-lead's word on ZEXP-17"
+            )),
+            Some(_) => None,
         }
-        Ok(Ok(()))
     }
 
     /// Whether Codex has denied use and not since said it is allowed.
@@ -858,24 +866,30 @@ impl Runner {
             .iter()
             .fold(false, |denied, e| match e {
                 Entry::Reading { limits, .. } | Entry::End { limits, .. } => {
-                    limits.denied || (denied && limits.permitted != Some(true))
+                    limits.denied || (denied && !limits.clears)
                 }
                 _ => denied,
             })
     }
 
-    /// Compares a balance with the last one seen. The figure is kept in a file
-    /// of its own, apart from every record.
-    fn balance(&self, now: Option<f64>) -> Result<Option<&'static str>> {
+    /// Where the last balance seen is kept: apart from every record.
+    fn balance_file(&self) -> PathBuf {
+        self.dir.join("codex-balance.private")
+    }
+
+    fn compare_balance(&self, now: Option<f64>) -> Option<&'static str> {
+        let before = std::fs::read_to_string(self.balance_file()).ok()?;
+        let before = before.trim().parse::<f64>().ok()?;
+        now.map(|now| if now < before { FELL } else { "unchanged" })
+    }
+
+    fn keep_balance(&self, now: Option<f64>) -> Result<()> {
         use std::os::unix::fs::OpenOptionsExt;
         let Some(now) = now else {
-            return Ok(None);
+            return Ok(());
         };
-        let path = self.dir.join("codex-balance.private");
+        let path = self.balance_file();
         let at = |e: std::io::Error| format!("{}: {e}", path.display());
-        let before = std::fs::read_to_string(&path)
-            .ok()
-            .and_then(|b| b.trim().parse::<f64>().ok());
         let mut file = std::fs::OpenOptions::new()
             .write(true)
             .create(true)
@@ -883,8 +897,7 @@ impl Runner {
             .mode(0o600)
             .open(&path)
             .map_err(at)?;
-        std::io::Write::write_all(&mut file, now.to_string().as_bytes()).map_err(at)?;
-        Ok(before.map(|before| if now < before { FELL } else { "unchanged" }))
+        std::io::Write::write_all(&mut file, now.to_string().as_bytes()).map_err(at)
     }
 
     /// How far any window moved since the reading before the session `id`.
@@ -918,15 +931,32 @@ impl Runner {
             .count()
     }
 
-    /// Records the end of a session, then pauses if it calls for that.
+    /// Records the end of a session, with the stop it calls for.
     fn end(&mut self, id: &str, cli: Cli, done: Done) -> Result<()> {
         let last_was_void = self.ledger.entries().iter().rev().find_map(|e| match e {
             Entry::End { class, .. } => Some(!counted_class(class)),
             _ => None,
         });
         let void = !counted_class(&done.class);
-        let contaminated = done.class == "contaminated";
-        let limits = done.limits.clone();
+        let limits = &done.limits;
+        let codex = cli == Cli::Codex;
+        let balance = limits.credits.filter(|_| codex);
+        let spent =
+            (self.compare_balance(balance) == Some(FELL)).then(|| CREDITS_FELL.to_string());
+        let halt = if let Some(why) = limits.overage.clone().or(spent) {
+            Some(needs_person(why))
+        } else if codex && limits.highest.is_some_and(|used| used > CODEX_ALARM) {
+            Some(needs_person(alarm(id)))
+        } else if let Some(why) = limits.pause.clone() {
+            let until_unix_s = limits.resets_at_unix_s;
+            Some(Halt { why, until_unix_s })
+        } else if done.class == "contaminated" {
+            Some(needs_person(format!("{id} failed an isolation check")))
+        } else if void && last_was_void == Some(true) {
+            Some(needs_person("two attempts in a row were invalid".into()))
+        } else {
+            None
+        };
         self.ledger.append(Entry::End {
             id: id.into(),
             class: done.class,
@@ -935,32 +965,9 @@ impl Runner {
             estimate: done.estimate,
             limits: done.limits,
             problems: done.problems,
+            halt,
         })?;
-        let codex = cli == Cli::Codex;
-        let spent =
-            (codex && self.balance(limits.credits)? == Some(FELL)).then(|| CREDITS_FELL.into());
-        if let Some(why) = limits.overage.or(spent) {
-            self.pause(why, None)
-        } else if codex && limits.highest.is_some_and(|used| used > CODEX_ALARM) {
-            self.pause(alarm(id), None)
-        } else if let Some(why) = limits.pause {
-            self.pause(why, limits.resets_at_unix_s)
-        } else if contaminated {
-            self.pause(format!("{id} failed an isolation check"), None)
-        } else if void && last_was_void == Some(true) {
-            self.pause("two attempts in a row were invalid".into(), None)
-        } else {
-            Ok(())
-        }
-    }
-
-    /// Without a time to wait for, a person has to lift the pause.
-    fn pause(&mut self, why: String, until_unix_s: Option<u64>) -> Result<()> {
-        self.ledger.append(Entry::Pause {
-            why,
-            until_unix_s,
-            needs_person: until_unix_s.is_none(),
-        })
+        self.keep_balance(balance)
     }
 
     /// Closes sessions that were under way when an earlier runner died.
@@ -994,6 +1001,35 @@ impl Runner {
             };
             self.end(&open, cli, done)?;
         }
+        self.close_unread()
+    }
+
+    /// Every Codex session is followed by a reading. One that is missing, as
+    /// when the runner died in between, stops the study.
+    fn close_unread(&mut self) -> Result<()> {
+        let mut unread = Vec::new();
+        for entry in self.ledger.entries() {
+            match entry {
+                Entry::Start {
+                    id, cli: Cli::Codex, ..
+                } => unread.push(id.clone()),
+                Entry::Reading {
+                    id, after: true, ..
+                } => unread.retain(|u| u != id),
+                _ => {}
+            }
+        }
+        for id in unread {
+            let why = format!("no reading of Codex's limits after {id}: the runner stopped");
+            self.ledger.append(Entry::Reading {
+                id,
+                after: true,
+                credit: None,
+                moved: None,
+                limits: Limits::default(),
+                halt: Some(needs_person(why)),
+            })?;
+        }
         Ok(())
     }
 
@@ -1005,6 +1041,8 @@ impl Runner {
             let Some(id) = self.counted(&planned.run) else {
                 continue;
             };
+            // The answer exactly as written, so that its digest matches the
+            // record's.
             let answer = std::fs::read_to_string(self.runs().join(id).join("answer.txt")).ok();
             let class = self.ledger.entries().iter().find_map(|e| match e {
                 Entry::End { id: of, class, .. } if of == id => Some(class),
@@ -1018,6 +1056,8 @@ impl Runner {
                 "arm": planned.arm,
                 "model": schedule::parent_arm(&planned.arm)?.model,
                 "answer": answer,
+                // From this file, so that grading can check the run.
+                "record": format!("runs/{id}/record.json"),
             }));
         }
         let path = self.dir.join(format!("{}-answers.json", stage.name()));
@@ -1093,7 +1133,6 @@ impl Sender for Runner {
                 run,
                 kind: Kind::Grading,
                 cli: request.cli,
-                split_block: false,
                 at_ms: secrets::now_ms(),
             })
             .map_err(Stop::Refused)?;
@@ -1141,6 +1180,14 @@ const CREDITS_FELL: &str = "the Codex credit balance fell, cause unknown: tell e
 
 fn alarm(id: &str) -> String {
     format!("a Codex limit passed 90% during {id}: tell explore-lead")
+}
+
+/// A stop that only a person lifts.
+fn needs_person(why: String) -> Halt {
+    Halt {
+        why,
+        until_unix_s: None,
+    }
 }
 
 fn mount(host: &Path, guest: &str) -> Mount {
