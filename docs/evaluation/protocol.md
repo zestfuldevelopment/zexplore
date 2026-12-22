@@ -472,7 +472,9 @@ Grader usage is reported as evaluation overhead and never charged to an arm.
 
 No measured run starts until this protocol is merged. The screen and the pilot also wait for the merged runner, the recorded corpus digest, a passed negative control (section 3.3) and runner evidence that every provider connection it served belonged to the CLI's own process, so that no other process could send a request (section 3.3). If that cannot be verified, the runs do not start. Stages 0 and 1 are excluded from results.
 
-**What the project owner has approved.** On 2026-12-22 the project owner approved the screen and the pilot only, on the existing subscriptions: up to 200 runs (168 + 32) and 25 million tokens, grading included. This replaces an earlier figure of 17 million, which left grading out.
+**What the project owner has approved.** On 2026-12-22 the project owner approved the screen and the pilot only, on the existing subscriptions: 200 runs (168 + 32) and 25 million tokens, grading included. This replaces an earlier figure of 17 million, which left grading out. On [DATE OF ANSWER] the project owner added up to 30 starts for repeats and left the token limit as it was. The limit is therefore **230 starts**.
+
+**The 30 extra starts** are only for repeating an invalid or contaminated run (section 6) and for starting an interrupted block again (see the usage stops below). They are never used for another question, arm or repetition. When they run out, stop and ask, even if tokens are left.
 
 Count every run started, repeats included, and every token the two stages use, including third reviews and the 10% check when agents do them. Before a run or a grading request that would go past either figure, stop and ask explore-lead, who asks the project owner.
 
@@ -582,7 +584,7 @@ After stage 2 starts, any change makes a new version. Runs made under different 
 | 4 | 2026-12-22 | Made before any screen, pilot or measured run. Section 9.3: grading requests may hold several items, under a fixed batching rule, and planted answers are to 20 different questions. Section 10: records the owner's limit of 25 million tokens, grading included, and adds a grading estimate. Section 3: the proxy must refuse every process except the CLI, where version 3 only detected direct requests, and the evidence is per connection. |
 | 5 | 2026-12-22 | Made before any screen, pilot or measured run. Section 10: Codex gets its own usage stop, because it does not report overage and can spend purchased credits. It covers low percentages with an explicit denial, and readings that are missing or stale. The Claude rule and the owner's limits are unchanged. |
 | 6 | 2026-12-22 | Made before any screen, pilot or measured run. Sections 4.1 and 6: a completed run in which a response may have been cut off is invalid for Codex too, where version 5 counted it with a total that may be too low. Timed-out and failed runs keep their class. Section 10: such a response counts towards the token limit by an estimate, kept apart from measured use, and an unknown estimate stops further starts. The gates, the margin and the owner's limits are unchanged. |
-| 7 | 2026-12-22 | Made before any screen, pilot or measured run. Section 10: the screen is exactly 168 runs, the usage estimate is updated and marks what is assumed, and an interrupted block is started again in full. The gates and the margin are unchanged. |
+| 7 | 2026-12-22 | Made before any screen, pilot or measured run. Section 10: the screen is exactly 168 runs, the usage estimate is updated and marks what is assumed, and an interrupted block is started again in full. The project owner added up to 30 starts for repeats. The token limit, the gates and the margin are unchanged. |
 
 ## Appendix: power simulation
 
