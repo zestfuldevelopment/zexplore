@@ -13,6 +13,7 @@ use std::path::Path;
 
 use crate::arms::Arm;
 use crate::ledger::{Entry, Kind, Ledger};
+use crate::study::{DIED, FELL};
 use crate::usage::Cli;
 use crate::{Result, digest, session};
 
@@ -26,6 +27,7 @@ pub const HELP: &str = "\
       Print the report as Markdown.";
 
 /// A run is made once and repeated at most twice (protocol section 6).
+/// Attempts that ended invalid or contaminated use this up, and no others.
 const MAX_ATTEMPTS: usize = 3;
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -39,6 +41,10 @@ pub struct Metrics {
     tokens: u64,
     grading_tokens: u64,
     external_tokens: u64,
+    /// The part of `tokens` that stands in for responses a CLI lost.
+    estimated_tokens: u64,
+    /// Readings that showed a lower Codex credit balance than the one before.
+    credit_falls: u64,
     /// Sessions whose use nobody recorded. They are not in `tokens`.
     unknown_use: Vec<String>,
     stages: Vec<Stage>,
@@ -88,8 +94,9 @@ struct Attempt {
     id: String,
     run: String,
     kind: Kind,
-    /// A pause cut this run's block in two.
-    split_block: bool,
+    /// Why this attempt's block was started again, if it was. The attempt is
+    /// then listed and in the totals, but not graded or analysed.
+    abandoned: Option<String>,
     class: String,
     problems: Vec<String>,
     /// None if the run is not counted, or its stage is not graded.
@@ -113,7 +120,12 @@ struct Window {
 
 impl Attempt {
     fn counted(&self) -> bool {
-        matches!(self.class.as_str(), "completed" | "failed" | "timed_out")
+        self.abandoned.is_none() && !self.void()
+    }
+
+    /// Ended with nothing that could count, whatever became of its block.
+    fn void(&self) -> bool {
+        !matches!(self.class.as_str(), "completed" | "failed" | "timed_out")
     }
 
     fn timed_out(&self) -> bool {
@@ -132,12 +144,32 @@ impl Stage {
         found.ok_or_else(|| format!("{run} names no arm of the {}", self.name))
     }
 
+    /// How many of the attempts allowed at `run` are used up.
+    fn voids(&self, run: &str) -> usize {
+        let ended = self.attempts.iter().filter(|a| a.run == run && a.void());
+        let of_run = |id: &&String| id.rsplit_once(".a").is_some_and(|(r, _)| r == run);
+        ended.count() + self.unhealthy.iter().filter(of_run).count()
+    }
+
+    /// Every start after a run's first, with the attempt before it. These are
+    /// the extra starts of protocol section 10.
+    fn extra_starts(&self) -> Vec<(&Attempt, &Attempt)> {
+        let mut last = BTreeMap::new();
+        let mut extra = Vec::new();
+        for attempt in &self.attempts {
+            if let Some(before) = last.insert(&attempt.run, attempt) {
+                extra.push((attempt, before));
+            }
+        }
+        extra
+    }
+
     /// Runs with neither a counted attempt nor all the attempts allowed.
     fn unmade(&self) -> Vec<&str> {
         let runs = self.plan.runs.iter().map(String::as_str);
         runs.filter(|run| {
-            let mine = || self.attempts.iter().filter(|a| a.run == *run);
-            !mine().any(Attempt::counted) && mine().count() < MAX_ATTEMPTS
+            let mut mine = self.attempts.iter().filter(|a| a.run == *run);
+            !mine.any(Attempt::counted) && self.voids(run) < MAX_ATTEMPTS
         })
         .collect()
     }
@@ -153,8 +185,12 @@ impl Stage {
                 say(format!("{} is not in the plan", attempt.run));
                 continue;
             }
-            if attempt.counted() && !counted.insert(&attempt.run) {
+            // Nothing is made again once it counts, whatever came of it.
+            if counted.contains(&attempt.run) {
                 say(format!("{} was already counted", attempt.run));
+            }
+            if attempt.counted() {
+                counted.insert(&attempt.run);
             }
             let Some(record) = &attempt.record else {
                 if attempt.counted() {
@@ -278,14 +314,23 @@ fn collect(dir: &Path, early: bool, grades: &BTreeMap<String, Value>) -> Result<
             _ => None,
         })
         .collect();
-    let (mut grading_tokens, mut external_tokens) = (0, 0);
+    let (mut grading_tokens, mut external_tokens, mut credit_falls) = (0, 0, 0);
     for entry in ledger.entries() {
         match entry {
-            Entry::End { id, tokens, .. } if grading.contains(id) => {
-                grading_tokens += tokens.unwrap_or(0);
+            Entry::End {
+                id,
+                tokens,
+                estimate,
+                ..
+            } if grading.contains(id) => {
+                grading_tokens += tokens.unwrap_or(0) + estimate;
             }
             Entry::Resolve { id, tokens, .. } if grading.contains(id) => grading_tokens += tokens,
             Entry::External { tokens, .. } => external_tokens += tokens,
+            Entry::Reading {
+                credit: Some(credit),
+                ..
+            } if credit == FELL => credit_falls += 1,
             _ => {}
         }
     }
@@ -296,6 +341,8 @@ fn collect(dir: &Path, early: bool, grades: &BTreeMap<String, Value>) -> Result<
         tokens: ledger.tokens(),
         grading_tokens,
         external_tokens,
+        estimated_tokens: ledger.estimated(),
+        credit_falls,
         unknown_use: ledger.unknown().into_keys().map(String::from).collect(),
         stages,
     })
@@ -318,17 +365,13 @@ fn stage_of(
     let mine = |run: &str| run.starts_with(&format!("{name}-"));
     let mut attempts = Vec::new();
     let mut unhealthy = Vec::new();
-    for entry in ledger.entries() {
+    for (n, entry) in ledger.entries().iter().enumerate() {
         match entry {
             Entry::Start {
-                id,
-                run,
-                kind,
-                cli,
-                split_block,
-                ..
+                id, run, kind, cli, ..
             } if kind.is_run() && mine(run) => {
-                attempts.push(attempt(dir, ledger, id, run, *kind, *cli, *split_block)?);
+                let abandoned = abandoned(&ledger.entries()[n..], run);
+                attempts.push(attempt(dir, ledger, id, run, *kind, *cli, abandoned)?);
             }
             Entry::Unhealthy { id, run, .. } if mine(run) => unhealthy.push(id.clone()),
             _ => {}
@@ -358,6 +401,35 @@ fn stage_of(
     Ok(stage)
 }
 
+/// Why the block that holds `run` was started again, if it was. `after` is the
+/// ledger from an attempt at the run onwards.
+fn abandoned(after: &[Entry], run: &str) -> Option<String> {
+    let again = |e: &Entry| matches!(e, Entry::Block { runs } if runs.iter().any(|r| r == run));
+    let before = &after[..after.iter().position(again)?];
+    let mut causes: Vec<String> = Vec::new();
+    for entry in before {
+        let why = match entry {
+            Entry::End { halt: Some(h), .. } | Entry::Reading { halt: Some(h), .. } => {
+                h.why.clone()
+            }
+            Entry::Unhealthy { why, .. } => format!("the added tool failed its check: {why}"),
+            Entry::End { problems, .. } if problems.iter().any(|p| p == DIED) => DIED.into(),
+            Entry::End {
+                id, tokens: None, ..
+            } => format!("the token use of {id} was unknown"),
+            _ => continue,
+        };
+        if !causes.contains(&why) {
+            causes.push(why);
+        }
+    }
+    // Some stops leave no line, such as a person stopping the runner.
+    Some(match causes.is_empty() {
+        true => "not recorded".into(),
+        false => without_paths(&causes.join("; ")),
+    })
+}
+
 fn attempt(
     dir: &Path,
     ledger: &Ledger,
@@ -365,7 +437,7 @@ fn attempt(
     run: &str,
     kind: Kind,
     cli: Cli,
-    split_block: bool,
+    abandoned: Option<String>,
 ) -> Result<Attempt> {
     let end = ledger.entries().iter().find_map(|e| match e {
         Entry::End {
@@ -387,7 +459,7 @@ fn attempt(
         id: id.into(),
         run: run.into(),
         kind,
-        split_block,
+        abandoned,
         class,
         problems: problems.iter().map(|p| without_paths(p)).collect(),
         success: None,

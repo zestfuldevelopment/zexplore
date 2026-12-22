@@ -359,7 +359,8 @@ fn exp_cov_001_a_dry_run_makes_the_whole_screen_and_pilot_in_the_seeded_order() 
     report(&["collect", &world.dir(), &metrics]);
     let text = report(&["render", &metrics]);
     assert!(text.contains("**Test doubles stood in for both CLIs."));
-    assert!(text.contains("| Runs started, repeats included | 200 | 200 |"));
+    assert!(text.contains("| Planned runs started | 200 | 200 |"));
+    assert!(text.contains("| Extra starts, listed below | 0 | 30 |"));
     for arm in [
         "closed-claude | 84",
         "closed-codex | 84",

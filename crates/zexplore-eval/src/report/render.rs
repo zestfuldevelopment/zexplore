@@ -6,7 +6,7 @@ use std::fmt::Write;
 
 use super::{Attempt, Grading, MAX_ATTEMPTS, Metrics, Stage, Window};
 use crate::cost::{Cost, Figure, Used};
-use crate::ledger::{Kind, MAX_RUNS, MAX_TOKENS};
+use crate::ledger::{Kind, MAX_TOKENS};
 use crate::usage::{Cli, PerSuccess, per_success};
 use crate::{Result, schedule};
 
@@ -14,6 +14,11 @@ use crate::{Result, schedule};
 const BROAD: f64 = 48.0;
 const NARROW: f64 = 24.0;
 const STAGE_2_RUNS: u64 = 288;
+
+/// Approved for the screen and the pilot together (protocol section 10). The
+/// two are counted apart: an unused first start is not one more extra start.
+const FIRST_STARTS: u64 = 200;
+const EXTRA_STARTS: u64 = 30;
 
 struct Run<'a> {
     attempt: &'a Attempt,
@@ -309,17 +314,27 @@ fn write_all(out: &mut String, metrics: &Metrics, views: &[View]) -> std::fmt::R
          stage 2.\n"
     )?;
     summary(out, metrics, views)?;
+    extra_starts(out, views)?;
     estimate(out, metrics, views)?;
     for view in views {
         stage_section(out, view)?;
     }
+    // Rule 4 of the Codex limits: no field showing it is not evidence of none.
+    let credits = match metrics.credit_falls {
+        0 => "Codex does not say whether a run used purchased credits. Credit use is not \
+              reported, which does not mean zero."
+            .to_string(),
+        n => format!(
+            "**Codex's credit balance fell between readings ({n} seen).** Whether these runs or \
+             other work on the account spent it is unknown."
+        ),
+    };
     writeln!(
         out,
         "## Limits of these figures\n\n\
          - Cost is at list prices, for comparison. The runs used subscriptions and were not \
          billed this way.\n\
-         - Codex does not say whether a run used purchased credits. Credit use is not reported, \
-         which does not mean zero.\n\
+         - {credits}\n\
          - The model that served a Codex run cannot be verified.\n\
          - Weekly limits are shared with other work on the same accounts and are reported in \
          whole points, so a rise can include use that is not ours. Claude Code reports near the \
@@ -337,10 +352,16 @@ fn write_all(out: &mut String, metrics: &Metrics, views: &[View]) -> std::fmt::R
 
 fn summary(out: &mut String, metrics: &Metrics, views: &[View]) -> std::fmt::Result {
     writeln!(out, "| | Used | Approved |\n| --- | --- | --- |")?;
+    let extra: u64 = metrics
+        .stages
+        .iter()
+        .map(|s| s.extra_starts().len() as u64)
+        .sum();
     writeln!(
         out,
-        "| Runs started, repeats included | {} | {MAX_RUNS} |",
-        metrics.runs_started
+        "| Planned runs started | {} | {FIRST_STARTS} |\n\
+         | Extra starts, listed below | {extra} | {EXTRA_STARTS} |",
+        metrics.runs_started.saturating_sub(extra)
     )?;
     let bound = match metrics.unknown_use.len() {
         0 => String::new(),
@@ -359,8 +380,13 @@ fn summary(out: &mut String, metrics: &Metrics, views: &[View]) -> std::fmt::Res
     )?;
     writeln!(
         out,
-        "| Of those, use outside the runner, such as reviews | {} | |\n",
+        "| Of those, use outside the runner, such as reviews | {} | |",
         count(metrics.external_tokens as f64)
+    )?;
+    writeln!(
+        out,
+        "| Of all tokens, estimated for responses that Codex lost | {} | |\n",
+        count(metrics.estimated_tokens as f64)
     )?;
     for view in views.iter().filter(|v| v.stage.stopped_early) {
         writeln!(
@@ -373,6 +399,56 @@ fn summary(out: &mut String, metrics: &Metrics, views: &[View]) -> std::fmt::Res
         )?;
     }
     Ok(())
+}
+
+/// Why `before` did not settle its run, so that it was started again.
+fn why_again(before: &Attempt) -> (&'static str, String) {
+    if before.class == "contaminated" {
+        ("contaminated", before.problems.join("; "))
+    } else if before.void() {
+        ("invalid", before.problems.join("; "))
+    } else {
+        let why = before.abandoned.clone().unwrap_or_default();
+        ("block started again", why)
+    }
+}
+
+fn extra_starts(out: &mut String, views: &[View]) -> std::fmt::Result {
+    writeln!(out, "## Extra starts\n")?;
+    let all: Vec<_> = views.iter().flat_map(|v| v.stage.extra_starts()).collect();
+    if all.is_empty() {
+        return writeln!(out, "None: no planned run was started twice.\n");
+    }
+    writeln!(
+        out,
+        "Every start of a planned run after its first. A block is started again in full after \
+         a stop, so runs that had ended well are made again too.\n"
+    )?;
+    let of = |kind: &str| all.iter().filter(|(_, b)| why_again(b).0 == kind).count();
+    writeln!(
+        out,
+        "| Reason | Extra starts |\n| --- | --- |\n\
+         | The run was invalid | {} |\n\
+         | The run was contaminated | {} |\n\
+         | Its block was started again | {} |\n",
+        of("invalid"),
+        of("contaminated"),
+        of("block started again")
+    )?;
+    writeln!(
+        out,
+        "| Extra start | Instead of | Reason | Detail |\n| --- | --- | --- | --- |"
+    )?;
+    for (attempt, before) in all {
+        let (reason, detail) = why_again(before);
+        let detail = cell(&detail);
+        writeln!(
+            out,
+            "| {} | {} | {reason} | {detail} |",
+            attempt.id, before.id
+        )?;
+    }
+    writeln!(out)
 }
 
 fn estimate(out: &mut String, metrics: &Metrics, views: &[View]) -> std::fmt::Result {
@@ -440,7 +516,7 @@ fn estimate(out: &mut String, metrics: &Metrics, views: &[View]) -> std::fmt::Re
     };
     row(
         out,
-        "Repeats, at the pilot's rate",
+        "Repeats and blocks started again, at the pilot's rate",
         Some(again),
         void.at_least,
     )?;
@@ -599,7 +675,7 @@ fn stage_section(out: &mut String, view: &View) -> std::fmt::Result {
                 run.attempt.id,
                 run.arm,
                 run.attempt.class,
-                cell(&run.attempt.problems.join("; ")),
+                cell(&causes(run.attempt)),
                 show(run.cost.tokens, count)
             )?;
         }
@@ -614,19 +690,20 @@ fn stage_section(out: &mut String, view: &View) -> std::fmt::Result {
     deviations(out, view)
 }
 
+/// Everything that kept an attempt from counting.
+fn causes(attempt: &Attempt) -> String {
+    let block = attempt.abandoned.iter();
+    let block = block.map(|why| format!("its block was started again: {why}"));
+    let all: Vec<_> = attempt.problems.iter().cloned().chain(block).collect();
+    all.join("; ")
+}
+
 fn deviations(out: &mut String, view: &View) -> std::fmt::Result {
     let mut notes = Vec::new();
     let names = |of: &dyn Fn(&Run) -> bool| -> Vec<&str> {
         let some = view.runs.iter().filter(|r| of(r));
         some.map(|r| r.attempt.id.as_str()).collect()
     };
-    let split = names(&|r| r.attempt.split_block);
-    if !split.is_empty() {
-        notes.push(format!(
-            "**A pause cut these runs' blocks in two:** {}. The protocol resumes with a new block.",
-            split.join(", ")
-        ));
-    }
     let missing: Vec<&str> = view
         .stage
         .plan
@@ -634,8 +711,8 @@ fn deviations(out: &mut String, view: &View) -> std::fmt::Result {
         .iter()
         .map(String::as_str)
         .filter(|run| {
-            let mine = || view.stage.attempts.iter().filter(|a| a.run == *run);
-            mine().count() >= MAX_ATTEMPTS && !mine().any(Attempt::counted)
+            let mut mine = view.stage.attempts.iter().filter(|a| a.run == *run);
+            view.stage.voids(run) >= MAX_ATTEMPTS && !mine.any(Attempt::counted)
         })
         .collect();
     if !missing.is_empty() {
@@ -738,7 +815,10 @@ fn every_attempt(out: &mut String, view: &View) -> std::fmt::Result {
             out,
             "| {} | {} | {success} | {} | {} | {} | {} | {} |",
             run.attempt.id,
-            run.attempt.class,
+            match run.attempt.abandoned {
+                Some(_) => format!("{}, block started again", run.attempt.class),
+                None => run.attempt.class.clone(),
+            },
             show(run.cost.fit, count),
             show(run.cost.tokens, count),
             show(run.cost.observed_usd, usd),

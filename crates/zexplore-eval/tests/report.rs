@@ -9,7 +9,7 @@ use std::process::{Command, Output};
 use zexplore_eval::arms::{self, Arm};
 use zexplore_eval::digest;
 use zexplore_eval::host::TempDir;
-use zexplore_eval::ledger::{Entry, Kind, Ledger};
+use zexplore_eval::ledger::{Entry, Halt, Kind, Ledger};
 use zexplore_eval::limits::Limits;
 use zexplore_eval::usage::Cli;
 
@@ -122,7 +122,6 @@ impl Made {
                 run: run.into(),
                 kind,
                 cli: arm.cli,
-                split_block: false,
                 at_ms: 0,
             },
             Entry::End {
@@ -130,7 +129,9 @@ impl Made {
                 class: class.into(),
                 tokens: Some(input + 1000),
                 at_least: 0,
+                estimate: 0,
                 limits: Limits::default(),
+                halt: None,
                 problems: match class {
                     "completed" => vec![],
                     _ => vec!["could not open /home/someone/x: gone".into()],
@@ -138,6 +139,20 @@ impl Made {
             },
         ] {
             self.ledger.append(entry).unwrap();
+        }
+    }
+
+    /// Begins the block of `question`, or begins it again.
+    fn block(&mut self, question: &str) {
+        let runs = arms::PILOT.map(|arm| format!("pilot-{question}-{arm}"));
+        let runs = runs.to_vec();
+        self.ledger.append(Entry::Block { runs }).unwrap();
+    }
+
+    /// One attempt at each of `arms` in the block of `question`.
+    fn attempts(&mut self, question: &str, arms: &[(&str, u32, &str)]) {
+        for (arm, n, class) in arms {
+            self.attempt(&format!("pilot-{question}-{arm}.a{n}"), class, |_| {});
         }
     }
 
@@ -398,6 +413,131 @@ fn exp_cost_001_repeats_and_stopped_runs_are_shown_as_what_they_are() {
     assert!(row(&text, "| CC-L | 8 |").contains("; 1 unknown"));
     assert!(text.contains("| CC-L | unknown | unknown | unknown |"));
     assert!(text.contains("There is no total"));
+}
+
+/// Protocol section 10: every start of a planned run after its first is an
+/// extra start, and each is listed with its reason.
+#[test]
+fn exp_cost_001_extra_starts_are_listed_with_the_reason_for_each() {
+    let mut made = Made::new();
+    let blocks = ["b1-r1", "b2-r1", "n1-r1", "n1-r2"];
+    let except: Vec<String> = blocks
+        .iter()
+        .flat_map(|b| arms::PILOT.map(|arm| format!("pilot-{b}-{arm}")))
+        .collect();
+    made.complete_but(&except.iter().map(String::as_str).collect::<Vec<_>>());
+
+    // A pause after two of the four runs.
+    made.block("b1-r1");
+    made.attempts(
+        "b1-r1",
+        &[("CC-0", 1, "completed"), ("CC-L", 1, "completed")],
+    );
+    made.ledger
+        .append(Entry::Reading {
+            id: "pilot-b1-r1-CC-L.a1".into(),
+            after: true,
+            credit: Some("fell".into()),
+            moved: None,
+            limits: Limits::default(),
+            halt: Some(Halt {
+                why: "a limit | seen in /home/someone/x".into(),
+                until_unix_s: None,
+            }),
+        })
+        .unwrap();
+    made.block("b1-r1");
+    let all = |first: u32| arms::PILOT.map(|a| (a, first, "completed"));
+    let mut again = all(1);
+    (again[0].1, again[1].1) = (2, 2);
+    assert_eq!((again[0].0, again[1].0), ("CC-0", "CC-L"));
+    made.attempts("b1-r1", &again);
+
+    // Stopped by hand, which leaves no line.
+    made.block("n1-r1");
+    made.attempts("n1-r1", &[("CC-0", 1, "completed")]);
+    made.block("n1-r1");
+    let mut again = all(1);
+    again[0].1 = 2;
+    made.attempts("n1-r1", &again);
+
+    // Repeated because it was contaminated.
+    made.block("n1-r2");
+    made.attempts("n1-r2", &[("CC-0", 1, "contaminated")]);
+    made.attempts("n1-r2", &again);
+
+    // Invalid three times. The first was in a block that was abandoned, which
+    // does not wipe the count (section 6), so the run is missing.
+    made.block("b2-r1");
+    made.attempts("b2-r1", &[("CX-0", 1, "invalid")]);
+    made.block("b2-r1");
+    made.attempts("b2-r1", &[("CX-0", 2, "invalid"), ("CX-0", 3, "invalid")]);
+    let others: Vec<_> = all(1).into_iter().filter(|a| a.0 != "CX-0").collect();
+    made.attempts("b2-r1", &others);
+
+    // Grading that lost a response: 7 of its 17 tokens are an estimate.
+    let id = "grade-1".to_string();
+    for entry in [
+        Entry::Start {
+            id: id.clone(),
+            run: id.clone(),
+            kind: Kind::Grading,
+            cli: Cli::Codex,
+            at_ms: 0,
+        },
+        Entry::End {
+            id,
+            class: "completed".into(),
+            tokens: Some(10),
+            at_least: 0,
+            estimate: 7,
+            limits: Limits::default(),
+            problems: vec![],
+            halt: None,
+        },
+    ] {
+        made.ledger.append(entry).unwrap();
+    }
+
+    let (made, result) = made.collect(&[]);
+    result.unwrap();
+    let text = made.rendered();
+    for line in [
+        "| Planned runs started | 32 | 200 |",
+        "| Extra starts, listed below | 6 | 30 |",
+        "| Of those, grading by the two graders | 17 | |",
+        "| Of all tokens, estimated for responses that Codex lost | 7 | |",
+        "| The run was invalid | 2 |",
+        "| The run was contaminated | 1 |",
+        "| Its block was started again | 3 |",
+        "| pilot-b1-r1-CC-0.a2 | pilot-b1-r1-CC-0.a1 | block started again | a limit \\| seen in <path> |",
+        "| pilot-b1-r1-CC-L.a2 | pilot-b1-r1-CC-L.a1 | block started again | a limit \\| seen in <path> |",
+        "| pilot-n1-r1-CC-0.a2 | pilot-n1-r1-CC-0.a1 | block started again | not recorded |",
+        "| pilot-n1-r2-CC-0.a2 | pilot-n1-r2-CC-0.a1 | contaminated | could not open <path>: gone |",
+        "| pilot-b2-r1-CX-0.a3 | pilot-b2-r1-CX-0.a2 | invalid | could not open <path>: gone |",
+        "- **Missing after 3 attempts:** pilot-b2-r1-CX-0.",
+    ] {
+        assert!(text.lines().any(|l| l == line), "no {line:?} in\n{text}");
+    }
+    assert!(text.contains("credit balance fell between readings (1 seen)"));
+    // An abandoned run is listed with its use, and is not one of the eight.
+    let left = row(&text, "| pilot-b1-r1-CC-0.a1 | CC-0 | completed |");
+    assert!(left.contains("its block was started again"), "{left}");
+    assert!(left.contains("| 101,000 |"), "{left}");
+    assert!(text.contains("| CC-0 | 8 |") && text.contains("| CX-0 | 7 |"));
+
+    // Nothing is made again once it counts, unless its block is.
+    for class in ["completed", "invalid"] {
+        let mut made = Made::new();
+        made.complete_but(&[]);
+        made.attempts("b1-r1", &[("CC-0", 2, class)]);
+        let (_, result) = made.collect(&[]);
+        let said = result.unwrap_err();
+        assert!(
+            said.contains("CC-0.a2: pilot-b1-r1-CC-0 was already counted"),
+            "{said}"
+        );
+    }
 }
 
 #[test]
