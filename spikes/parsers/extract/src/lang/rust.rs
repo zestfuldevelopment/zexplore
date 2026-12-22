@@ -72,6 +72,11 @@ pub(super) fn walk(b: &mut Builder, node: Node, scope: usize, depth: u32) {
                 DefKind::Constant
             };
             b.def(kind, name, node, scope);
+            if kind == DefKind::Field {
+                // `x.f()` calls a method, so a field is not found by name.
+                let text = b.text(name);
+                b.facts.scopes[scope].names.remove(&text);
+            }
             for child in children(node) {
                 if child != name {
                     walk(b, child, scope, d);
@@ -143,7 +148,7 @@ pub(super) fn walk(b: &mut Builder, node: Node, scope: usize, depth: u32) {
         }
         "macro_invocation" => {
             if let Some(m) = node.child_by_field_name("macro") {
-                occurrence_of(b, OccKind::Call, m, scope);
+                occurrence_of(b, OccKind::MacroCall, m, scope);
             }
             for child in children(node) {
                 if child.kind() == "token_tree" {

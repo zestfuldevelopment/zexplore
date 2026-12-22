@@ -1,7 +1,7 @@
 {
   "call_sites": {
-    "both_different_target": 479,
-    "both_same_target": 9439,
+    "both_different_target": 12,
+    "both_same_target": 9906,
     "neither_has_a_project_target": 22942,
     "scip_only_by_syntax_reason": {
       "ambiguous": 2,

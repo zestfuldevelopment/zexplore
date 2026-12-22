@@ -1,16 +1,16 @@
 {
   "call_sites": {
-    "both_different_target": 87,
-    "both_same_target": 4718,
-    "neither_has_a_project_target": 31609,
+    "both_different_target": 20,
+    "both_same_target": 4753,
+    "neither_has_a_project_target": 31610,
     "scip_only_by_syntax_reason": {
       "ambiguous": 4,
       "local_binding": 136,
-      "not_found": 3691,
+      "not_found": 3723,
       "unknown_path": 2659,
       "untyped_receiver": 5172
     },
-    "syntax_only": 1355,
+    "syntax_only": 1354,
     "total": 49431
   },
   "scip_info": {

@@ -627,6 +627,10 @@ impl<'a> Project<'a> {
         (found, "not_found")
     }
 
+    fn is_macro(&self, e: Entity) -> bool {
+        matches!(e, Entity::Def(f, d) if self.facts(f).defs[d].kind == DefKind::Macro)
+    }
+
     pub fn analyze(&self, tier: Tier) -> Analysis {
         let mut out = Analysis::default();
         let mut by_name: HashMap<&str, Vec<(usize, usize)>> = HashMap::new();
@@ -643,7 +647,7 @@ impl<'a> Project<'a> {
         }
         for (f, (lang, facts)) in self.files.iter().enumerate() {
             for occ in &facts.occurrences {
-                let kind = if occ.kind == OccKind::Call {
+                let kind = if occ.kind != OccKind::Reference {
                     EdgeKind::Calls
                 } else {
                     EdgeKind::References
@@ -667,6 +671,11 @@ impl<'a> Project<'a> {
                     Tier::Scoped => {
                         let (mut found, reason) = self.scoped(f, occ);
                         dedup(&mut found);
+                        if *lang == Lang::Rust {
+                            // Macros have their own namespace in Rust.
+                            let invocation = occ.kind == OccKind::MacroCall;
+                            found.retain(|e| self.is_macro(*e) == invocation);
+                        }
                         if found.len() > 1 {
                             (Vec::new(), "ambiguous", "syntactic")
                         } else {

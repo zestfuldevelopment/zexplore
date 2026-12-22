@@ -75,6 +75,7 @@ pub struct Scope {
 pub enum OccKind {
     Call,
     Reference,
+    MacroCall,
 }
 
 #[derive(Clone, Debug)]

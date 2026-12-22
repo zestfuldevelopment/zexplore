@@ -267,3 +267,19 @@ fn hostile_nesting_does_not_overflow_the_stack() {
         "a skipped subtree is reported, not dropped silently"
     );
 }
+
+/// Found by comparing with rust-analyzer on pinned repositories: fields and
+/// macros do not share a namespace with methods and functions.
+#[test]
+fn exp_acc_001_rust_fields_and_macros_are_not_call_targets() {
+    let t = tree(&[(
+        "src/lib.rs",
+        "pub struct S {\n    parse_config: u8,\n}\nimpl S {\n    fn parse_config(&self) {}\n}\nfn method(s: S) {\n    s.parse_config();\n}\nfn invocation() {\n    parse_config!();\n}\nfn parse_config() {}\nfn plain() {\n    parse_config();\n}\n",
+    )]);
+    let scoped = analyze(&t, Tier::Scoped);
+    assert_eq!(
+        calls(&scoped),
+        ["method -> src/lib.rs:5", "plain -> src/lib.rs:13"],
+        "the method, not the field; no edge from the macro invocation to the function"
+    );
+}
