@@ -8,11 +8,10 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::Arc;
-use std::time::SystemTime;
 
+use super::read;
 use super::scope::Scope;
-use super::stamp::Stamp;
-use crate::snapshot::Base;
+use crate::snapshot::{Base, Sha256};
 
 pub(crate) const LINK: &str = "120000";
 pub(crate) const SUBMODULE: &str = "160000";
@@ -47,6 +46,18 @@ pub(crate) struct Head {
     pub exclude: PathBuf,
 }
 
+/// What the user, the machine or the repository set for Git.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Settings {
+    pub ignore_case: bool,
+    /// Whether Git makes links, and not files that hold the target.
+    pub links: bool,
+    /// Whether the executable bit counts.
+    pub executable: bool,
+    /// Whether line endings are converted in files without an attribute that decides it.
+    pub converts: bool,
+}
+
 /// The paths of a tree or of the Git index, in one scope.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Recording {
@@ -65,10 +76,9 @@ pub(crate) struct Facts {
     pub head: Head,
     pub commit: Arc<Recording>,
     pub index: Arc<Recording>,
-    /// `None` if there is no index file.
-    index_stamp: Option<Stamp>,
-    /// Whether an equal stamp later means the same index.
-    settled: bool,
+    pub settings: Settings,
+    /// Of the bytes of the Git index file. `None` if it could not be read or is missing.
+    index_digest: Option<Sha256>,
 }
 
 pub(crate) struct Git<'a> {
@@ -172,10 +182,13 @@ impl Git<'_> {
     }
 
     /// What Git recorded in `scope`. Of `known`, it uses again what cannot have changed: the paths
-    /// of the same tree, and those of a Git index file that nobody touched.
+    /// of the same tree, and those of a Git index file with the same bytes.
     pub fn facts(&self, scope: &Scope, known: Option<&Facts>) -> Result<Facts, GitError> {
-        let now = SystemTime::now();
-        let head = self.head()?;
+        let (head, settings) = std::thread::scope(|scope| {
+            let settings = scope.spawn(|| self.settings());
+            (self.head(), settings.join().expect("it does not panic"))
+        });
+        let (head, settings) = (head?, settings?);
         let known = known.filter(|known| known.head.object_format == head.object_format);
         let tree_id = |head: &Head| head.base.as_ref().map(|base| base.tree_id.clone());
         let commit = match (known, tree_id(&head)) {
@@ -185,27 +198,26 @@ impl Git<'_> {
                 self.recording(scope, &["ls-tree", "-r", "-z", "--full-tree", &tree])?
             }
         };
-        let index_stamp = Stamp::of_path(&head.index);
-        let same_index = |known: &&Facts| known.settled && known.index_stamp == index_stamp;
+        let index_digest = digest_of(&head.index);
+        let same_index =
+            |known: &&Facts| index_digest.is_some() && known.index_digest == index_digest;
         let index = match known.filter(same_index) {
             Some(known) => known.index.clone(),
             None => self.recording(scope, &["ls-files", "-s", "-t", "-z"])?,
         };
         Ok(Facts {
-            settled: index_stamp
-                .as_ref()
-                .is_some_and(|stamp| stamp.is_settled(now)),
             head,
             commit,
             index,
-            index_stamp,
+            settings,
+            index_digest,
         })
     }
 
     /// Whether HEAD and the Git index are still the ones that `facts` came from.
     pub fn still_hold(&self, facts: &Facts) -> bool {
         self.head().is_ok_and(|head| head == facts.head)
-            && Stamp::of_path(&facts.head.index) == facts.index_stamp
+            && digest_of(&facts.head.index) == facts.index_digest
     }
 
     /// Reads the output of `ls-tree` (`<mode> <type> <object>\t<path>`) or of `ls-files`
@@ -248,14 +260,36 @@ impl Git<'_> {
         Ok(Arc::new(recording))
     }
 
-    /// A true or false setting, or `None` if it is unset or has another value.
-    pub fn flag(&self, name: &str) -> Option<bool> {
-        let value = self.line(&["config", "--type=bool", "--get", name]).ok()?;
-        value.parse().ok()
-    }
-
-    pub fn setting(&self, name: &str) -> Option<String> {
-        self.line(&["config", "--get", name]).ok()
+    fn settings(&self) -> Result<Settings, GitError> {
+        let names = r"^core\.(ignorecase|symlinks|filemode|autocrlf)$";
+        let args = ["config", "-z", "--get-regexp", names];
+        let failed = |e: std::io::Error| GitError(format!("git does not start: {e}"));
+        let out = self.command().args(args).output().map_err(failed)?;
+        // 1 means that none is set.
+        if !matches!(out.status.code(), Some(0 | 1)) {
+            let error = String::from_utf8_lossy(&out.stderr);
+            return Err(GitError(format!("git config: {}", error.trim())));
+        }
+        let mut settings = Settings {
+            ignore_case: false,
+            links: true,
+            executable: true,
+            converts: false,
+        };
+        // `<name>\n<value>`, or only the name, which means true. The last one counts.
+        for record in String::from_utf8_lossy(&out.stdout).split_terminator('\0') {
+            let (name, value) = record.split_once('\n').unwrap_or((record, "true"));
+            let value = value.to_lowercase();
+            let on = !matches!(value.as_str(), "" | "false" | "no" | "off" | "0");
+            match name {
+                "core.ignorecase" => settings.ignore_case = on,
+                "core.symlinks" => settings.links = on,
+                "core.filemode" => settings.executable = on,
+                "core.autocrlf" => settings.converts = on,
+                _ => {}
+            }
+        }
+        Ok(settings)
     }
 
     /// The attributes that make Git convert these files, as `path -> name -> value`. It reads
@@ -294,6 +328,10 @@ impl Git<'_> {
         }
         Ok(attributes)
     }
+}
+
+fn digest_of(path: &Path) -> Option<Sha256> {
+    Some(read::sha256(&std::fs::read(path).ok()?))
 }
 
 fn split(record: &[u8]) -> Result<(Vec<&str>, &[u8]), GitError> {

@@ -11,7 +11,7 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 use crate::snapshot::{Base, ContentState, Sha256, WORKTREE_RULE};
-use compare::Compare;
+use compare::{Compare, Unix};
 pub use git::GitError;
 use git::{Facts, Git, Tree};
 pub use scope::{Scope, ScopeError};
@@ -115,8 +115,8 @@ pub fn digest(entries: &BTreeMap<String, Entry>) -> Sha256 {
 struct Reading {
     entry: Entry,
     object: Option<String>,
-    /// Git's name for the bytes without carriage returns, once it was needed.
-    unix_object: Option<String>,
+    /// Once the comparison with Git needed it.
+    unix: Option<Unix>,
     /// Of a file.
     stamp: Option<Stamp>,
     /// Whether an equal stamp later means equal bytes.
@@ -155,10 +155,7 @@ impl Known {
         self.readings.iter().map(|(path, reading)| {
             let or_none = |name: &Option<String>| name.clone().unwrap_or_else(|| "-".into());
             let kept = reading.stamp.as_ref().filter(|_| reading.settled);
-            let record = kept.map(|stamp| {
-                let (object, unix) = (or_none(&reading.object), or_none(&reading.unix_object));
-                format!("{object} {unix} {}", stamp.save())
-            });
+            let record = kept.map(|stamp| format!("{} {}", or_none(&reading.object), stamp.save()));
             (path.as_str(), &reading.entry, record.unwrap_or_default())
         })
     }
@@ -183,8 +180,8 @@ impl Known {
         }
         known.object_format = format;
         for (path, entry, record) in records {
-            let fields: Vec<&str> = record.splitn(3, ' ').collect();
-            let [object, unix, stamp] = fields[..] else {
+            let fields: Vec<&str> = record.splitn(2, ' ').collect();
+            let [object, stamp] = fields[..] else {
                 continue;
             };
             let (Some(stamp), Entry::File { .. }) = (Stamp::load(stamp), &entry) else {
@@ -194,7 +191,7 @@ impl Known {
             let reading = Reading {
                 entry,
                 object: or_none(object),
-                unix_object: or_none(unix),
+                unix: None,
                 stamp: Some(stamp),
                 settled: true,
             };
@@ -288,12 +285,15 @@ impl Worktree {
         let nothing = Tree::new();
         let tracked = facts.as_ref().map_or(&nothing, |facts| &facts.index.tree);
         let mut rules = self.outer_ignore_rules.clone();
+        let ignore_case = facts
+            .as_ref()
+            .is_some_and(|facts| facts.settings.ignore_case);
         if let Some(facts) = facts.as_ref().filter(|_| self.grant.is_whole()) {
             let text = std::fs::read(&facts.head.exclude).unwrap_or_default();
             rules += "\n";
             rules += &String::from_utf8_lossy(&text);
         }
-        let walk = walk::walk(&self.root, &self.grant, scope, tracked, &rules);
+        let walk = walk::walk(&self.root, &self.grant, scope, tracked, &rules, ignore_case);
         let (mut readings, files_read) =
             self.read(&walk.found, object_format.as_deref(), &known.readings);
 
@@ -381,7 +381,7 @@ impl Worktree {
         let mut reading = Reading {
             entry: Entry::Unread,
             object: None,
-            unix_object: None,
+            unix: None,
             stamp: None,
             settled: false,
         };

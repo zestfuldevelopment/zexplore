@@ -220,6 +220,131 @@ fn exp_fresh_005_a_converted_checkout_is_not_exact() {
     assert_eq!(state(&dir.list()), (Some(true), CommitPlusChanges));
 }
 
+/// EXP-FRESH-005: Git converts line endings always, never, or only if the file looks like text.
+#[test]
+fn exp_fresh_005_a_conversion_is_assumed_only_where_git_makes_it() {
+    // `None` where Git's own guess would have to be repeated.
+    type Case = (
+        &'static str,
+        &'static str,
+        &'static [u8],
+        &'static [u8],
+        Option<bool>,
+    );
+    let cases: [Case; 12] = [
+        ("* text=auto\n", "false", b"a\n", b"a\r\n", Some(false)),
+        ("* text=auto\n", "false", b"a\0b\n", b"a\0b\r\n", Some(true)),
+        ("* text=auto\n", "false", b"a\rb\n", b"a\rb\r\n", Some(true)),
+        ("* text=auto\n", "false", b"a\x01\n", b"a\x01\r\n", None),
+        ("* text\n", "false", b"a\0b\n", b"a\0b\r\n", Some(false)),
+        ("* -text\n", "true", b"a\n", b"a\r\n", Some(true)),
+        ("* eol=crlf\n", "false", b"a\n", b"a\r\n", Some(false)),
+        ("* -text eol=crlf\n", "true", b"a\n", b"a\r\n", Some(true)),
+        ("* crlf=input\n", "false", b"a\n", b"a\r\n", Some(false)),
+        ("", "true", b"a\n", b"a\r\n", Some(false)),
+        ("", "input", b"a\0b\n", b"a\0b\r\n", Some(true)),
+        ("", "false", b"a\n", b"a\r\n", Some(true)),
+    ];
+    for (rules, setting, committed, on_disk, expected) in cases {
+        let dir = Dir::repository();
+        dir.write(".gitattributes", rules);
+        dir.write("src/x.dat", committed);
+        dir.commit();
+        dir.git(&["config", "core.autocrlf", setting]);
+        dir.write("src/x.dat", on_disk);
+        let what = format!("{rules:?} autocrlf={setting} {on_disk:?}");
+        let listing = dir.list();
+        assert_eq!(state(&listing), (expected, CommitPlusChanges), "{what}");
+        // The name that Git gives the file after its own conversion.
+        let git = dir.git(&["hash-object", "--path=src/x.dat", "src/x.dat"]);
+        let changed = git != dir.git(&["rev-parse", "HEAD:src/x.dat"]);
+        assert_eq!(
+            changed,
+            expected.unwrap_or(changed),
+            "Git disagrees: {what}"
+        );
+    }
+}
+
+#[test]
+fn exp_fresh_005_a_file_in_place_of_a_link_is_a_change_where_git_makes_links() {
+    let dir = Dir::repository();
+    dir.write("target", "a.rs");
+    let blob = dir.git(&["hash-object", "-w", "target"]);
+    fs::remove_file(dir.0.join("target")).unwrap();
+    let record = format!("120000,{blob},src/l");
+    dir.git(&["update-index", "--add", "--cacheinfo", &record]);
+    dir.git(&["commit", "-q", "-m", "link"]);
+    dir.write("src/l", "a.rs");
+    for (links, changed) in [("true", true), ("false", false)] {
+        dir.git(&["config", "core.symlinks", links]);
+        let status = dir.git(&["status", "--porcelain"]);
+        assert_eq!(!status.is_empty(), changed, "{links}: {status}");
+        let expected = (Some(changed), CommitPlusChanges);
+        assert_eq!(state(&dir.list()), expected, "{links}");
+    }
+}
+
+#[test]
+fn exp_fresh_005_ignore_rules_follow_the_case_setting() {
+    let dir = Dir::repository();
+    dir.write("src/x.LOG", "1");
+    dir.write("Out/y", "1");
+    for (folds, listed) in [("true", false), ("false", true)] {
+        dir.git(&["config", "core.ignorecase", folds]);
+        let status = dir.git(&["status", "--porcelain"]);
+        assert_eq!(!status.is_empty(), listed, "{folds}: {status}");
+        let listing = dir.list();
+        assert_eq!(paths(&listing).contains(&"src/x.LOG"), listed, "{folds}");
+        assert_eq!(paths(&listing).contains(&"Out/y"), listed, "{folds}");
+        assert_eq!(state(&listing), (Some(listed), CommitPlusChanges));
+    }
+}
+
+/// EXP-FRESH-005: what could not be looked up is not absent.
+#[cfg(unix)]
+#[test]
+fn exp_fresh_005_a_scope_that_cannot_be_looked_up_is_unknown() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = Dir::repository();
+    dir.write("src/notes.rs", "1");
+    let worktree = dir.worktree(Scope::whole());
+    let list = |path: &str| worktree.list(Some(&[path.into()])).unwrap();
+    // Really absent.
+    let absent = list("src/none.rs");
+    assert!(absent.entries.is_empty());
+    assert_eq!(state(&absent), (Some(false), ExactCommit));
+
+    let src = dir.0.join("src");
+    fs::set_permissions(&src, fs::Permissions::from_mode(0o111)).unwrap();
+    let locked = fs::read_dir(&src).is_err();
+    let listings = ["src/notes.rs", "src/none.rs", "src"].map(|path| (path, list(path)));
+    fs::set_permissions(&src, fs::Permissions::from_mode(0o755)).unwrap();
+    if !locked {
+        eprintln!("NOT TESTED: this user can list every directory");
+        return;
+    }
+    for (path, listing) in listings {
+        assert_eq!(listing.entries[path], Entry::Unread);
+        assert_eq!(state(&listing), (None, Unknown), "{path}");
+    }
+}
+
+/// EXP-FRESH-005: a scope inside another repository is not an empty part of this one.
+#[test]
+fn exp_fresh_005_a_scope_inside_a_nested_repository_is_unknown() {
+    let dir = Dir::repository();
+    let inner = Dir(dir.0.join("vendored"));
+    fs::create_dir(&inner.0).unwrap();
+    inner.git(&["init", "-q"]);
+    inner.write("x.rs", "1");
+    let worktree = dir.worktree(Scope::whole());
+    let listing = worktree.list(Some(&["vendored/x.rs".into()])).unwrap();
+    assert!(listing.entries.is_empty());
+    assert_eq!(listing.skipped[0].why, Why::NestedRepository);
+    assert_eq!(state(&listing), (None, Unknown));
+}
+
 #[test]
 fn exp_fresh_005_a_filter_is_never_run() {
     let dir = Dir::repository();

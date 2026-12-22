@@ -46,6 +46,8 @@ struct Walker<'a> {
     root: &'a Path,
     grant: &'a Scope,
     tracked: &'a Tree,
+    /// Whether ignore rules match without regard to case, as Git is set to.
+    ignore_case: bool,
 }
 
 /// Lists the regular files, links and submodules in `scope`: every tracked one, and every other
@@ -57,18 +59,20 @@ pub(crate) fn walk(
     scope: &Scope,
     tracked: &Tree,
     outer_rules: &str,
+    ignore_case: bool,
 ) -> Walk {
     let walker = Walker {
         root,
         grant,
         tracked,
+        ignore_case,
     };
     let top = || Place {
         directory: String::new(),
         ignored: false,
         rules: Arc::new(Rules {
             directory: String::new(),
-            matcher: matcher(outer_rules),
+            matcher: matcher(outer_rules, ignore_case),
             above: None,
         }),
     };
@@ -124,8 +128,11 @@ pub(crate) fn in_parallel<T: Sync, R: Send>(
     })
 }
 
-fn matcher(rules: &str) -> Gitignore {
+fn matcher(rules: &str, ignore_case: bool) -> Gitignore {
     let mut builder = GitignoreBuilder::new("");
+    builder
+        .case_insensitive(ignore_case)
+        .expect("the setting is always accepted");
     for line in rules.trim_start_matches('\u{feff}').lines() {
         // Git skips a pattern that it cannot read, and so does this.
         let _ = builder.add_line(None, line);
@@ -139,6 +146,11 @@ fn join(directory: &str, name: &str) -> String {
     } else {
         format!("{directory}/{name}")
     }
+}
+
+fn holds(entries: &[fs::DirEntry], name: &str) -> bool {
+    let is = |entry: &fs::DirEntry| entry.file_name().eq_ignore_ascii_case(name);
+    entries.iter().any(is)
 }
 
 /// Whether a directory holds any file at all. It stops at the first one.
@@ -169,45 +181,57 @@ impl Walker<'_> {
         std::io::Read::read_to_end(&mut file, &mut bytes).ok()?;
         Some(Arc::new(Rules {
             directory: directory.into(),
-            matcher: matcher(&String::from_utf8_lossy(&bytes)),
+            matcher: matcher(&String::from_utf8_lossy(&bytes), self.ignore_case),
             above: Some(above.clone()),
         }))
     }
 
     /// Goes down to a path of the scope, one listed name at a time. A link on the way is not
-    /// followed, so there is nothing at the path then.
+    /// followed, so there is nothing at the path then. A directory that cannot be listed does not
+    /// show that the path is absent.
     fn start(&self, mut place: Place, start: &str, walk: &mut Walk, below: &mut Vec<Place>) {
         let mut names = start.split('/').peekable();
         while let Some(name) = names.next() {
+            let Ok(entries) = self.entries(&place.directory) else {
+                walk.found.push((start.into(), Kind::Unlisted));
+                return;
+            };
+            if !place.directory.is_empty() && holds(&entries, ".git") {
+                let (path, why) = (start.into(), Why::NestedRepository);
+                walk.skipped.push(Skipped { path, why });
+                return;
+            }
             if let Some(rules) = self.rules_in(&place.directory, &place.rules) {
                 place.rules = rules;
             }
-            let Ok(entries) = fs::read_dir(self.on_disk(&place.directory)) else {
-                return;
-            };
-            let Some(entry) = entries.flatten().find(|entry| entry.file_name() == name) else {
+            let Some(entry) = entries.iter().find(|entry| entry.file_name() == name) else {
                 return;
             };
             if names.peek().is_none() {
-                return self.entry(&place, name, &entry, walk, below);
+                return self.entry(&place, name, entry, walk, below);
+            }
+            match entry.file_type() {
+                Ok(kind) if kind.is_dir() => {}
+                Ok(_) => return,
+                Err(_) => {
+                    walk.found.push((start.into(), Kind::Unlisted));
+                    return;
+                }
             }
             let path = join(&place.directory, name);
-            let is_directory = entry.file_type().is_ok_and(|kind| kind.is_dir());
-            if !is_directory || self.is_submodule(&path) || self.has_own_git(&path) {
-                return;
-            }
             place.ignored |= is_ignored(&place.rules, &path, true);
             place.directory = path;
         }
     }
 
+    /// Everything in a directory, or an error if any of it could not be listed.
+    fn entries(&self, directory: &str) -> std::io::Result<Vec<fs::DirEntry>> {
+        fs::read_dir(self.on_disk(directory))?.collect()
+    }
+
     fn is_submodule(&self, path: &str) -> bool {
         let recorded = self.tracked.get(path);
         recorded.is_some_and(|recorded| recorded.mode == SUBMODULE)
-    }
-
-    fn has_own_git(&self, path: &str) -> bool {
-        fs::symlink_metadata(self.on_disk(path).join(".git")).is_ok()
     }
 
     fn tracks_below(&self, path: &str) -> bool {
@@ -218,21 +242,16 @@ impl Walker<'_> {
 
     fn directory(&self, place: &Place, walk: &mut Walk, below: &mut Vec<Place>) {
         let directory = place.directory.as_str();
-        let listed = fs::read_dir(self.on_disk(directory)).and_then(Iterator::collect);
-        let Ok(entries): Result<Vec<_>, _> = listed else {
+        let Ok(entries) = self.entries(directory) else {
             walk.found.push((directory.into(), Kind::Unlisted));
             return;
         };
-        let holds = |wanted: &str| {
-            let is = |entry: &fs::DirEntry| entry.file_name().eq_ignore_ascii_case(wanted);
-            entries.iter().any(is)
-        };
-        if !directory.is_empty() && holds(".git") {
+        if !directory.is_empty() && holds(&entries, ".git") {
             let (path, why) = (directory.into(), Why::NestedRepository);
             walk.skipped.push(Skipped { path, why });
             return;
         }
-        let own = holds(".gitignore").then(|| self.rules_in(directory, &place.rules));
+        let own = holds(&entries, ".gitignore").then(|| self.rules_in(directory, &place.rules));
         let place = Place {
             directory: directory.into(),
             ignored: place.ignored,
