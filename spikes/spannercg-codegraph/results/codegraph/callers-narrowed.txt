@@ -1,0 +1,128 @@
+$ codegraph callers parse_config -f rs/src/config.rs -j -p .
+{
+  "symbol": "parse_config",
+  "targets": [
+    {
+      "name": "parse_config",
+      "kind": "function",
+      "filePath": "rs/src/config.rs",
+      "startLine": 1,
+      "id": "function:dcc8dbba721d45d2c307457edf09103d",
+      "qualifiedName": "parse_config",
+      "language": "rust"
+    }
+  ],
+  "ambiguous": false,
+  "aggregation": "definition",
+  "file": "rs/src/config.rs",
+  "filteredOut": false,
+  "definitions": [
+    {
+      "definition": {
+        "name": "parse_config",
+        "kind": "function",
+        "filePath": "rs/src/config.rs",
+        "startLine": 1,
+        "id": "function:dcc8dbba721d45d2c307457edf09103d",
+        "qualifiedName": "parse_config",
+        "language": "rust"
+      },
+      "roots": [
+        "function:dcc8dbba721d45d2c307457edf09103d"
+      ],
+      "callers": [
+        {
+          "id": "function:4e784f77b87c4af6d3e2fc7499756dd4",
+          "name": "load",
+          "kind": "function",
+          "filePath": "rs/src/app.rs",
+          "startLine": 3,
+          "relationships": [
+            "calls"
+          ],
+          "lines": [
+            4
+          ],
+          "recursive": false
+        },
+        {
+          "id": "file:rs/src/app.rs",
+          "name": "app.rs",
+          "kind": "file",
+          "filePath": "rs/src/app.rs",
+          "startLine": 1,
+          "relationships": [
+            "imports"
+          ],
+          "lines": [
+            1
+          ],
+          "recursive": false
+        }
+      ],
+      "edges": [
+        {
+          "source": "function:4e784f77b87c4af6d3e2fc7499756dd4",
+          "target": "function:dcc8dbba721d45d2c307457edf09103d",
+          "kind": "calls",
+          "metadata": {
+            "confidence": 0.9,
+            "resolvedBy": "exact-match",
+            "refName": "parse_config"
+          },
+          "line": 4,
+          "column": 4,
+          "provenance": null
+        },
+        {
+          "source": "file:rs/src/app.rs",
+          "target": "function:dcc8dbba721d45d2c307457edf09103d",
+          "kind": "imports",
+          "metadata": {
+            "confidence": 0.9,
+            "resolvedBy": "import",
+            "refName": "crate::config::parse_config"
+          },
+          "line": 1,
+          "column": 4,
+          "provenance": null
+        }
+      ],
+      "total": 2,
+      "limit": 20,
+      "truncated": false
+    }
+  ],
+  "callers": [
+    {
+      "name": "load",
+      "kind": "function",
+      "filePath": "rs/src/app.rs",
+      "startLine": 3,
+      "relationships": [
+        "calls"
+      ],
+      "lines": [
+        4
+      ],
+      "recursive": false
+    },
+    {
+      "name": "app.rs",
+      "kind": "file",
+      "filePath": "rs/src/app.rs",
+      "startLine": 1,
+      "relationships": [
+        "imports"
+      ],
+      "lines": [
+        1
+      ],
+      "recursive": false
+    }
+  ],
+  "total": 2,
+  "limit": 20,
+  "truncated": false
+}
+[exit 0]

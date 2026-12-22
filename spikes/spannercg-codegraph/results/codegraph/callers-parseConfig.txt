@@ -1,0 +1,252 @@
+$ codegraph callers parseConfig -j -p .
+{
+  "symbol": "parseConfig",
+  "targets": [
+    {
+      "name": "parseConfig",
+      "kind": "method",
+      "filePath": "ts/parsers.ts",
+      "startLine": 2,
+      "id": "method:f45ffd548d81eea26ff89c6c7f96e7f4",
+      "qualifiedName": "Parser::parseConfig",
+      "language": "typescript"
+    },
+    {
+      "name": "parseConfig",
+      "kind": "method",
+      "filePath": "ts/parsers.ts",
+      "startLine": 6,
+      "id": "method:6c3142b0adaab13b9aa83acd2d3e4609",
+      "qualifiedName": "JsonParser::parseConfig",
+      "language": "typescript"
+    },
+    {
+      "name": "parseConfig",
+      "kind": "method",
+      "filePath": "ts/parsers.ts",
+      "startLine": 12,
+      "id": "method:dc6ed8a2c9644103298f0ced109ecc1e",
+      "qualifiedName": "LineParser::parseConfig",
+      "language": "typescript"
+    }
+  ],
+  "ambiguous": true,
+  "aggregation": "union",
+  "filteredOut": false,
+  "definitions": [
+    {
+      "definition": {
+        "name": "parseConfig",
+        "kind": "method",
+        "filePath": "ts/parsers.ts",
+        "startLine": 2,
+        "id": "method:f45ffd548d81eea26ff89c6c7f96e7f4",
+        "qualifiedName": "Parser::parseConfig",
+        "language": "typescript"
+      },
+      "roots": [
+        "method:f45ffd548d81eea26ff89c6c7f96e7f4"
+      ],
+      "callers": [
+        {
+          "id": "function:b6015e22d581285b7894f39c517cead4",
+          "name": "loadAny",
+          "kind": "function",
+          "filePath": "ts/app.ts",
+          "startLine": 7,
+          "relationships": [
+            "calls"
+          ],
+          "lines": [
+            8
+          ],
+          "recursive": false
+        }
+      ],
+      "edges": [
+        {
+          "source": "function:b6015e22d581285b7894f39c517cead4",
+          "target": "method:f45ffd548d81eea26ff89c6c7f96e7f4",
+          "kind": "calls",
+          "metadata": {
+            "confidence": 0.9,
+            "resolvedBy": "instance-method",
+            "refName": "parser.parseConfig"
+          },
+          "line": 8,
+          "column": 9,
+          "provenance": null
+        }
+      ],
+      "total": 1,
+      "limit": 20,
+      "truncated": false
+    },
+    {
+      "definition": {
+        "name": "parseConfig",
+        "kind": "method",
+        "filePath": "ts/parsers.ts",
+        "startLine": 6,
+        "id": "method:6c3142b0adaab13b9aa83acd2d3e4609",
+        "qualifiedName": "JsonParser::parseConfig",
+        "language": "typescript"
+      },
+      "roots": [
+        "method:6c3142b0adaab13b9aa83acd2d3e4609"
+      ],
+      "callers": [
+        {
+          "id": "function:4d3ca3d0d9066d0464dfcf642fa56586",
+          "name": "loadJson",
+          "kind": "function",
+          "filePath": "ts/app.ts",
+          "startLine": 3,
+          "relationships": [
+            "calls"
+          ],
+          "lines": [
+            4
+          ],
+          "recursive": false
+        },
+        {
+          "id": "method:f45ffd548d81eea26ff89c6c7f96e7f4",
+          "name": "parseConfig",
+          "kind": "method",
+          "filePath": "ts/parsers.ts",
+          "startLine": 2,
+          "relationships": [
+            "calls"
+          ],
+          "lines": [
+            2
+          ],
+          "recursive": false
+        }
+      ],
+      "edges": [
+        {
+          "source": "function:4d3ca3d0d9066d0464dfcf642fa56586",
+          "target": "method:6c3142b0adaab13b9aa83acd2d3e4609",
+          "kind": "calls",
+          "metadata": {
+            "confidence": 0.9,
+            "resolvedBy": "instance-method",
+            "refName": "new JsonParser().parseConfig"
+          },
+          "line": 4,
+          "column": 9,
+          "provenance": null
+        },
+        {
+          "source": "method:f45ffd548d81eea26ff89c6c7f96e7f4",
+          "target": "method:6c3142b0adaab13b9aa83acd2d3e4609",
+          "kind": "calls",
+          "metadata": {
+            "synthesizedBy": "interface-impl",
+            "via": "parseConfig",
+            "registeredAt": "ts/parsers.ts:6"
+          },
+          "line": 2,
+          "provenance": "heuristic"
+        }
+      ],
+      "total": 2,
+      "limit": 20,
+      "truncated": false
+    },
+    {
+      "definition": {
+        "name": "parseConfig",
+        "kind": "method",
+        "filePath": "ts/parsers.ts",
+        "startLine": 12,
+        "id": "method:dc6ed8a2c9644103298f0ced109ecc1e",
+        "qualifiedName": "LineParser::parseConfig",
+        "language": "typescript"
+      },
+      "roots": [
+        "method:dc6ed8a2c9644103298f0ced109ecc1e"
+      ],
+      "callers": [
+        {
+          "id": "method:f45ffd548d81eea26ff89c6c7f96e7f4",
+          "name": "parseConfig",
+          "kind": "method",
+          "filePath": "ts/parsers.ts",
+          "startLine": 2,
+          "relationships": [
+            "calls"
+          ],
+          "lines": [
+            2
+          ],
+          "recursive": false
+        }
+      ],
+      "edges": [
+        {
+          "source": "method:f45ffd548d81eea26ff89c6c7f96e7f4",
+          "target": "method:dc6ed8a2c9644103298f0ced109ecc1e",
+          "kind": "calls",
+          "metadata": {
+            "synthesizedBy": "interface-impl",
+            "via": "parseConfig",
+            "registeredAt": "ts/parsers.ts:12"
+          },
+          "line": 2,
+          "provenance": "heuristic"
+        }
+      ],
+      "total": 1,
+      "limit": 20,
+      "truncated": false
+    }
+  ],
+  "callers": [
+    {
+      "name": "loadAny",
+      "kind": "function",
+      "filePath": "ts/app.ts",
+      "startLine": 7,
+      "relationships": [
+        "calls"
+      ],
+      "lines": [
+        8
+      ],
+      "recursive": false
+    },
+    {
+      "name": "loadJson",
+      "kind": "function",
+      "filePath": "ts/app.ts",
+      "startLine": 3,
+      "relationships": [
+        "calls"
+      ],
+      "lines": [
+        4
+      ],
+      "recursive": false
+    },
+    {
+      "name": "parseConfig",
+      "kind": "method",
+      "filePath": "ts/parsers.ts",
+      "startLine": 2,
+      "relationships": [
+        "calls"
+      ],
+      "lines": [
+        2
+      ],
+      "recursive": false
+    }
+  ],
+  "total": 3,
+  "limit": 20,
+  "truncated": false
+}
+[exit 0]

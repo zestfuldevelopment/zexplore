@@ -1,0 +1,86 @@
+$ codegraph callers LineParser::parseConfig -j -p .
+{
+  "symbol": "LineParser::parseConfig",
+  "targets": [
+    {
+      "name": "parseConfig",
+      "kind": "method",
+      "filePath": "ts/parsers.ts",
+      "startLine": 12,
+      "id": "method:dc6ed8a2c9644103298f0ced109ecc1e",
+      "qualifiedName": "LineParser::parseConfig",
+      "language": "typescript"
+    }
+  ],
+  "ambiguous": false,
+  "aggregation": "definition",
+  "filteredOut": false,
+  "definitions": [
+    {
+      "definition": {
+        "name": "parseConfig",
+        "kind": "method",
+        "filePath": "ts/parsers.ts",
+        "startLine": 12,
+        "id": "method:dc6ed8a2c9644103298f0ced109ecc1e",
+        "qualifiedName": "LineParser::parseConfig",
+        "language": "typescript"
+      },
+      "roots": [
+        "method:dc6ed8a2c9644103298f0ced109ecc1e"
+      ],
+      "callers": [
+        {
+          "id": "method:f45ffd548d81eea26ff89c6c7f96e7f4",
+          "name": "parseConfig",
+          "kind": "method",
+          "filePath": "ts/parsers.ts",
+          "startLine": 2,
+          "relationships": [
+            "calls"
+          ],
+          "lines": [
+            2
+          ],
+          "recursive": false
+        }
+      ],
+      "edges": [
+        {
+          "source": "method:f45ffd548d81eea26ff89c6c7f96e7f4",
+          "target": "method:dc6ed8a2c9644103298f0ced109ecc1e",
+          "kind": "calls",
+          "metadata": {
+            "synthesizedBy": "interface-impl",
+            "via": "parseConfig",
+            "registeredAt": "ts/parsers.ts:12"
+          },
+          "line": 2,
+          "provenance": "heuristic"
+        }
+      ],
+      "total": 1,
+      "limit": 20,
+      "truncated": false
+    }
+  ],
+  "callers": [
+    {
+      "name": "parseConfig",
+      "kind": "method",
+      "filePath": "ts/parsers.ts",
+      "startLine": 2,
+      "relationships": [
+        "calls"
+      ],
+      "lines": [
+        2
+      ],
+      "recursive": false
+    }
+  ],
+  "total": 1,
+  "limit": 20,
+  "truncated": false
+}
+[exit 0]

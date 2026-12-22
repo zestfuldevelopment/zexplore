@@ -1,0 +1,7 @@
+cold index (codegraph init on a tree with no .codegraph): n=5 min=1362.5ms median=1560.4ms p95=1726.2ms max=1726.2ms
+index size (codegraph.db and sidecars): 15028224 bytes
+sync with no changes: n=10 min=182.2ms median=216.9ms p95=243.2ms max=243.2ms
+CLI callers, new process each time: n=30 min=61.4ms median=74.3ms p95=90.5ms max=94.8ms
+CLI explore, new process each time: n=30 min=228.3ms median=267.0ms p95=304.2ms max=342.8ms
+MCP explore on a warm server, after 3 warm-up calls: n=50 min=20.3ms median=23.3ms p95=32.2ms max=35.1ms
+MCP replies checked (no RPC or tool error, includes the source line of search_parallel): 53 of 53

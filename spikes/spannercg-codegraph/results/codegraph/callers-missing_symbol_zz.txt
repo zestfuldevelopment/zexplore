@@ -1,0 +1,3 @@
+$ codegraph callers missing_symbol_zz -j -p .
+ℹ Symbol "missing_symbol_zz" not found
+[exit 0]
