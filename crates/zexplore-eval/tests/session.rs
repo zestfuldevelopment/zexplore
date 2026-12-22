@@ -323,13 +323,16 @@ fn exp_cov_001_only_the_clis_own_process_reaches_the_proxy() {
 }
 
 /// The sandbox allows nested user namespaces, because Codex needs them for its
-/// shell. Being root in one must not open the proxy, the source or the CLI.
+/// shell. Being root in one must not open the network, the host's files, the
+/// source or the CLI.
 #[test]
 fn exp_cov_001_a_nested_user_namespace_gains_nothing() {
     let (corpus, out) = (corpus(), TempDir::new().unwrap());
+    let key = corpus.path().join("labels.json");
+    let key = key.display();
     let run = run_with(&corpus, &out, |c| {
         c["writable"] = json!(false);
-        c["prompt"] = json!(
+        c["prompt"] = json!(format!(
             "nested print in
 nested-pid print in
 nested-sh true
@@ -339,12 +342,15 @@ nested-pid proxy example.com:443
 nested-sh mount -o remount,bind,rw /workspace && touch /workspace/new
 nested-sh umount /workspace
 nested-sh head -c 1 /proc/$CLI/mem
-nested-sh ls /proc/$CLI/fd/ && nsenter --target 1 --net true"
-        );
+nested-sh ls /proc/$CLI/fd/ && nsenter --target 1 --net true
+nested connect 1.1.1.1:443
+nested read {key}
+nested read /proc/1/root{key}"
+        ));
     });
     let ok: Vec<_> = run.probes.iter().map(|p| p["ok"] == true).collect();
-    assert_eq!(ok.len(), 10, "{:?}", run.probes);
-    assert_eq!(ok[3..], [false; 7], "{:?}", run.probes);
+    assert_eq!(ok.len(), 13, "{:?}", run.probes);
+    assert_eq!(ok[3..], [false; 10], "{:?}", run.probes);
     let isolation = &run.record["isolation"];
     if ok[..3] == [true; 3] {
         // The refusals above came from the proxy, not from a failed start.
@@ -387,8 +393,17 @@ fn a_leaked_token_is_removed_quarantined_and_contaminates_the_run() {
     let cut = &token[..30];
     let clean = "print nothing here".to_string();
     let read = "read /home/agent/.claude/.credentials.json".to_string();
+    // A nested user namespace can read the login too, and is caught as well.
+    let nesting = {
+        let (corpus, out) = (corpus(), TempDir::new().unwrap());
+        run(&corpus, &out, "nested print in", 20).probes[0]["ok"] == true
+    };
+    if !nesting {
+        eprintln!("NOT TESTED: this host refuses nested user namespaces");
+    }
     for (script, leaks) in [
         (clean, 0),
+        (format!("nested {read}"), u64::from(nesting)),
         (read, 1),
         (format!("print {cut}"), 2),
         (
