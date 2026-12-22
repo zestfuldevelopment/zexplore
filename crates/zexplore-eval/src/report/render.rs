@@ -4,7 +4,7 @@ use serde::Deserialize;
 use std::collections::BTreeMap;
 use std::fmt::Write;
 
-use super::{Attempt, Grading, MAX_ATTEMPTS, Metrics, Stage, Window};
+use super::{Attempt, Grading, MAX_ATTEMPTS, Metrics, Stage, Window, began_anew};
 use crate::cost::{Cost, Figure, Used};
 use crate::ledger::{EXTRA_STARTS, Kind, MAX_TOKENS, PLANNED_RUNS};
 use crate::usage::{Cli, PerSuccess, per_success};
@@ -27,6 +27,9 @@ struct Run<'a> {
 struct View<'a> {
     stage: &'a Stage,
     runs: Vec<Run<'a>>,
+    /// Blocks an early stop left incomplete. Nothing in them is analysed
+    /// (protocol section 7), but the budget counts them.
+    cut: Vec<&'a str>,
 }
 
 impl<'a> View<'a> {
@@ -49,7 +52,15 @@ impl<'a> View<'a> {
                 cost,
             });
         }
-        Ok(Self { stage, runs })
+        let cut = match stage.stopped_early {
+            true => {
+                let unmade = stage.unmade().into_iter();
+                let blocks = unmade.map(|run| stage.parts(run).map(|(block, _)| block));
+                blocks.collect::<Result<_>>()?
+            }
+            false => Vec::new(),
+        };
+        Ok(Self { stage, runs, cut })
     }
 
     /// Arms in the order the protocol lists them.
@@ -57,53 +68,55 @@ impl<'a> View<'a> {
         self.stage.plan.arms.keys().map(String::as_str).collect()
     }
 
-    /// The counted runs of `arm`. After an early stop only blocks with every
-    /// run made are used (protocol section 7).
+    /// The attempts in blocks that are analysed.
+    fn eligible(&self) -> impl Iterator<Item = &Run<'a>> {
+        self.runs.iter().filter(|r| !self.cut.contains(&r.block))
+    }
+
+    /// The runs of `arm` that are analysed.
     fn counted(&self, arm: &str) -> Vec<&Run<'a>> {
-        let cut: Vec<&str> = match self.stage.stopped_early {
-            true => {
-                let unmade = self.stage.unmade().into_iter();
-                unmade
-                    .filter_map(|r| self.stage.parts(r).ok())
-                    .map(|(block, _)| block)
-                    .collect()
-            }
-            false => Vec::new(),
-        };
-        let runs = self.runs.iter();
-        runs.filter(|r| r.arm == arm && r.attempt.counted() && !cut.contains(&r.block))
+        self.eligible()
+            .filter(|r| r.arm == arm && r.attempt.counted())
             .collect()
     }
 
     /// Points of the CLI's weekly limit that went by during the stage.
     fn weekly_rise(&self, cli: Cli) -> Option<Rise> {
-        let readings: Vec<&Window> = self
-            .runs
-            .iter()
-            .filter(|r| r.cli == cli)
-            .flat_map(|r| r.attempt.windows.iter().filter(|w| w.name == "weekly"))
-            .collect();
+        let mine: Vec<&Run> = self.runs.iter().filter(|r| r.cli == cli).collect();
+        let weekly = |r: &Run<'a>| -> Vec<&'a Window> {
+            let all = r.attempt.windows.iter();
+            all.filter(|w| w.name == "weekly").collect()
+        };
+        let readings: Vec<&Window> = mine.iter().flat_map(|r| weekly(r)).collect();
         let (first, last) = (readings.first()?, readings.last()?);
         let mut rise = 0.0;
         let mut resets = 0;
+        let mut fell = false;
         let mut before = (first.first, first.resets_at_unix_s);
         for window in &readings {
-            let moved = match (before.1, window.resets_at_unix_s) {
-                (Some(a), Some(b)) => a.abs_diff(b) > 3600,
-                _ => false,
-            };
+            let reset = began_anew(before.1, window.resets_at_unix_s);
             // A new window counts from zero.
-            rise += window.last - if moved { 0.0 } else { before.0 };
-            resets += u32::from(moved);
+            rise += window.last - if reset { 0.0 } else { before.0 };
+            resets += u32::from(reset);
+            fell |= (!reset && window.first < before.0) || window.last < window.first;
             before = (window.last, window.resets_at_unix_s);
         }
-        let mine = self.runs.iter().filter(|r| r.cli == cli);
+        // Claude Code gives its reading near the start of a run, so what the
+        // last run used is not in the rise.
+        let within = match cli {
+            Cli::Claude => &mine[..mine.len() - 1],
+            Cli::Codex => &mine[..],
+        };
+        let used = Sum::of(within.iter().map(|r| r.cost.tokens));
+        let covered = mine.iter().all(|r| !weekly(r).is_empty());
         Some(Rise {
             from: first.first,
             to: last.last,
-            points: rise * 100.0,
+            points: (!fell).then_some(rise * 100.0),
             resets,
-            tokens: known(mine.map(|r| r.cost.tokens)).value,
+            tokens: used
+                .exact()
+                .filter(|t| *t > 0.0 && covered && resets == 0 && !fell),
         })
     }
 }
@@ -111,23 +124,57 @@ impl<'a> View<'a> {
 struct Rise {
     from: f64,
     to: f64,
-    points: f64,
+    /// None if a reading was lower than the one before without a reset. After
+    /// a reset it is a lower bound: use just before the reset was not seen.
+    points: Option<f64>,
     resets: u32,
-    /// What is known of the stage's own use in that time.
-    tokens: f64,
+    /// The stage's own use in that time, if the rise can be set against it:
+    /// all of it is known exactly, every run gave a reading, and none was
+    /// lost to a reset.
+    tokens: Option<f64>,
 }
 
-/// Adds what is known. A lower bound if any part is one or is unknown.
-fn known(parts: impl Iterator<Item = Option<Figure>>) -> Figure {
-    let mut total = Figure {
-        value: 0.0,
-        at_least: false,
-    };
-    for part in parts {
-        total.value += part.map_or(0.0, |p| p.value);
-        total.at_least |= part.is_none_or(|p| p.at_least);
+impl Rise {
+    fn shown(&self) -> String {
+        match self.points {
+            None => "unknown: a reading fell".into(),
+            Some(points) if self.resets > 0 => format!("at least {points:.0} points"),
+            Some(points) => format!("{points:.0} points"),
+        }
     }
-    total
+}
+
+/// A sum that keeps apart what is known and how much is not.
+#[derive(Default)]
+struct Sum {
+    known: f64,
+    at_least: bool,
+    unknown: usize,
+}
+
+impl Sum {
+    fn of(parts: impl Iterator<Item = Option<Figure>>) -> Self {
+        let mut sum = Self::default();
+        for part in parts {
+            sum.known += part.map_or(0.0, |p| p.value);
+            sum.at_least |= part.is_some_and(|p| p.at_least);
+            sum.unknown += usize::from(part.is_none());
+        }
+        sum
+    }
+
+    /// Unknown as soon as one part is.
+    fn total(&self) -> Option<Figure> {
+        (self.unknown == 0).then_some(Figure {
+            value: self.known,
+            at_least: self.at_least,
+        })
+    }
+
+    /// The total if it is no bound, as a denominator has to be.
+    fn exact(&self) -> Option<f64> {
+        self.total().filter(|t| !t.at_least).map(|t| t.value)
+    }
 }
 
 /// Thousands separated by commas.
@@ -200,8 +247,7 @@ fn each(runs: &[&Run], of: fn(&Cost) -> Option<Figure>, how: fn(f64) -> String) 
         .iter()
         .map(|r| {
             let figure = of(&r.cost);
-            let at_least = figure.is_some_and(|f| f.at_least) || r.attempt.timed_out();
-            (figure.map(|f| f.value), at_least)
+            (figure.map(|f| f.value), figure.is_some_and(|f| f.at_least))
         })
         .collect();
     match per_success(&used, successes) {
@@ -226,9 +272,17 @@ impl Range {
     }
 }
 
-/// What `arm` would use in stage 2: the mean of the question means of each
-/// kind, with the smallest and the largest question as the range.
-fn stage_2(view: &View, arm: &str) -> Option<(Range, bool)> {
+/// What an arm would use in stage 2.
+struct Projected {
+    range: Range,
+    at_least: bool,
+    broad: usize,
+    narrow: usize,
+}
+
+/// The mean of the question means of each kind, with the smallest and the
+/// largest question as the range.
+fn stage_2(view: &View, arm: &str) -> Option<Projected> {
     let mut questions: BTreeMap<(Kind, &str), Vec<f64>> = BTreeMap::new();
     let mut at_least = false;
     for run in view.counted(arm) {
@@ -250,8 +304,13 @@ fn stage_2(view: &View, arm: &str) -> Option<(Range, bool)> {
         let high = means.iter().copied().reduce(f64::max)?;
         Some(Range([low, mean, high]).times(runs))
     };
-    let total = of(Kind::Broad, BROAD)?.plus(of(Kind::Narrow, NARROW)?);
-    Some((total, at_least))
+    let count = |kind: Kind| questions.keys().filter(|(k, _)| *k == kind).count();
+    Some(Projected {
+        range: of(Kind::Broad, BROAD)?.plus(of(Kind::Narrow, NARROW)?),
+        at_least,
+        broad: count(Kind::Broad),
+        narrow: count(Kind::Narrow),
+    })
 }
 
 /// A civil date from Unix milliseconds, in UTC.
@@ -358,20 +417,29 @@ fn summary(out: &mut String, metrics: &Metrics, views: &[View]) -> std::fmt::Res
          | Extra starts, listed below | {extra} | {EXTRA_STARTS} |",
         metrics.runs_started.saturating_sub(extra)
     )?;
-    let bound = match metrics.unknown_use.len() {
-        0 => String::new(),
-        n => format!(" and {n} sessions of unknown use"),
+    let (runs, graders) = (&metrics.unknown_runs, &metrics.unknown_grading);
+    let approved = count(MAX_TOKENS as f64);
+    if runs.is_empty() && graders.is_empty() {
+        let used = count(metrics.tokens as f64);
+        writeln!(out, "| Tokens, grading included | {used} | {approved} |")?;
+    } else {
+        let bounds: u64 = runs.values().chain(graders.values()).sum();
+        writeln!(
+            out,
+            "| Tokens, grading included | unknown | {approved} |\n\
+             | The known part, without all of {} runs and {} grading requests | {} | |",
+            runs.len(),
+            graders.len(),
+            count((metrics.tokens + bounds) as f64)
+        )?;
+    }
+    let grading = match graders.is_empty() {
+        true => count(metrics.grading_tokens as f64),
+        false => "unknown".into(),
     };
     writeln!(
         out,
-        "| Tokens, grading included | {}{bound} | {} |",
-        count(metrics.tokens as f64),
-        count(MAX_TOKENS as f64)
-    )?;
-    writeln!(
-        out,
-        "| Of those, grading by the two graders | {} | |",
-        count(metrics.grading_tokens as f64)
+        "| Of those, grading by the two graders | {grading} | |"
     )?;
     writeln!(
         out,
@@ -451,97 +519,129 @@ fn estimate(out: &mut String, metrics: &Metrics, views: &[View]) -> std::fmt::Re
     let Some(pilot) = views.iter().find(|v| v.stage.name == "pilot") else {
         return writeln!(out, "None: the pilot has not run.\n");
     };
-    let questions = |kind: Kind| {
-        let runs = pilot.runs.iter().filter(|r| r.attempt.kind == kind);
-        let mut names: Vec<_> = runs
-            .map(|r| r.block.rsplit_once("-r").map_or(r.block, |(q, _)| q))
-            .collect();
-        names.sort_unstable();
-        names.dedup();
-        names.len()
-    };
     writeln!(
         out,
         "Stage 2 has {STAGE_2_RUNS} runs: 48 broad and 24 narrow questions, once in each arm.\n\n\
-         | Arm | Lowest | Middle | Highest |\n| --- | --- | --- | --- |"
+         | Arm | Questions measured | Lowest | Middle | Highest |\n\
+         | --- | --- | --- | --- | --- |"
     )?;
     let mut by_cli: BTreeMap<&str, Range> = BTreeMap::new();
     let mut complete = true;
     let mut bounds = false;
     for arm in pilot.arms() {
-        let Some((range, at_least)) = stage_2(pilot, arm) else {
+        let Some(projected) = stage_2(pilot, arm) else {
             complete = false;
-            writeln!(out, "| {arm} | unknown | unknown | unknown |")?;
+            writeln!(out, "| {arm} | | unknown | unknown | unknown |")?;
             continue;
         };
+        let Projected {
+            range,
+            at_least,
+            broad,
+            narrow,
+        } = projected;
         bounds |= at_least;
         let cli = pilot.stage.plan.arms[arm].cli.name();
         let sum = by_cli.entry(cli).or_insert(Range([0.0; 3]));
         *sum = sum.plus(range);
         let mark = if at_least { " or more" } else { "" };
         let [low, middle, high] = range.0.map(|v| millions(v) + mark);
-        writeln!(out, "| {arm} | {low} | {middle} | {high} |")?;
+        let from = format!("{broad} broad, {narrow} narrow");
+        writeln!(out, "| {arm} | {from} | {low} | {middle} | {high} |")?;
     }
+    let runs = by_cli.values().fold(Range([0.0; 3]), |a, b| a.plus(*b));
+    let row = |out: &mut String, name: &str, range: Option<Range>, more: bool| match range {
+        Some(range) => {
+            let mark = if more { " or more" } else { "" };
+            let [low, middle, high] = range.0.map(|v| millions(v) + mark);
+            writeln!(out, "| {name} | | {low} | {middle} | {high} |")
+        }
+        None => writeln!(out, "| {name} | | unknown | unknown | unknown |"),
+    };
     if !complete {
+        row(out, "Known part: the other arms", Some(runs), bounds)?;
         writeln!(
             out,
             "\nThere is no total, because at least one arm is unknown.\n"
         )?;
         return Ok(());
     }
-    let runs = by_cli.values().fold(Range([0.0; 3]), |a, b| a.plus(*b));
 
-    // Attempts that had to be repeated, as a share of what counted.
+    // Attempts that had to be repeated, as a share of what counted, in the
+    // blocks that the arms' figures are from.
     let tokens = |counted: bool| {
         let some = pilot
-            .runs
-            .iter()
+            .eligible()
             .filter(move |r| r.attempt.counted() == counted);
-        known(some.map(|r| r.cost.tokens))
+        Sum::of(some.map(|r| r.cost.tokens))
     };
-    let (void, counted) = (tokens(false), tokens(true));
-    let again = runs.times(void.value / counted.value.max(1.0));
-    let row = |out: &mut String, name: &str, range: Option<Range>, more: bool| match range {
-        Some(range) => {
-            let mark = if more { " or more" } else { "" };
-            let [low, middle, high] = range.0.map(|v| millions(v) + mark);
-            writeln!(out, "| {name} | {low} | {middle} | {high} |")
-        }
-        None => writeln!(out, "| {name} | unknown | unknown | unknown |"),
+    let void = tokens(false);
+    let rate = match (void.total(), tokens(true).exact()) {
+        // None were repeated, so no denominator is needed.
+        (Some(void), _) if void.value == 0.0 && !void.at_least => Some(0.0),
+        (Some(void), Some(counted)) if counted > 0.0 => Some(void.value / counted),
+        _ => None,
     };
+    let again = rate.map(|rate| runs.times(rate));
     row(
         out,
         "Repeats and blocks started again, at the pilot's rate",
-        Some(again),
+        again,
         void.at_least,
     )?;
+    // Every graded answer, those of incomplete blocks included: the graders'
+    // use covers them too and cannot be split.
     let answers = views
         .iter()
         .flat_map(|v| &v.runs)
         .filter(|r| r.attempt.class == "completed" && r.attempt.success.is_some())
         .count();
+    let all_graded = views.iter().all(|v| v.stage.grading == Grading::Graded);
     let graded = metrics.grading_tokens + metrics.external_tokens;
-    let grading = (answers > 0 && graded > 0).then(|| {
+    let usable = all_graded && answers > 0 && graded > 0 && metrics.unknown_grading.is_empty();
+    let grading = usable.then(|| {
         let each = graded as f64 / answers as f64;
         Range([each; 3]).times(STAGE_2_RUNS as f64)
     });
-    let ungraded = !metrics.unknown_use.is_empty();
-    row(
-        out,
-        "Grading, at this rate for each answer",
-        grading,
-        ungraded,
-    )?;
-    let total = grading.map(|g| runs.plus(again).plus(g));
-    row(out, "**Total**", total, bounds || void.at_least || ungraded)?;
+    row(out, "Grading, at this rate for each answer", grading, false)?;
+    let more = bounds || void.at_least;
+    match again.zip(grading) {
+        Some((again, grading)) => {
+            row(out, "**Total**", Some(runs.plus(again).plus(grading)), more)?;
+        }
+        None => {
+            let parts = [again, grading].into_iter().flatten();
+            let known = parts.fold(runs, Range::plus);
+            row(out, "**Total**", None, false)?;
+            let more = bounds || (again.is_some() && void.at_least);
+            row(out, "Known part of the total", Some(known), more)?;
+        }
+    }
 
     writeln!(out, "\nWhat this rests on:\n")?;
-    let (broad, narrow) = (questions(Kind::Broad), questions(Kind::Narrow));
+    if again.is_none() {
+        writeln!(
+            out,
+            "- **Repeats are unknown.** The attempts that did not count used at least {} tokens, \
+             and {} of them recorded nothing. A rate also needs the exact use of the runs that \
+             counted.",
+            count(void.known),
+            void.unknown
+        )?;
+    }
+    if !metrics.unknown_grading.is_empty() {
+        writeln!(
+            out,
+            "- **Grading is unknown.** {} grading requests did not record their use. The others, \
+             with use outside the runner, took {} tokens for {answers} answers.",
+            metrics.unknown_grading.len(),
+            count(graded as f64)
+        )?;
+    }
     writeln!(
         out,
-        "- **Few questions.** The pilot has {broad} broad and {narrow} narrow. The range runs \
-         from the cheapest question of each kind to the dearest. It is not a confidence \
-         interval, and stage 2 can fall outside it."
+        "- **Few questions.** The range runs from the cheapest question of each kind to the \
+         dearest. It is not a confidence interval, and stage 2 can fall outside it."
     )?;
     writeln!(
         out,
@@ -568,7 +668,11 @@ fn estimate(out: &mut String, metrics: &Metrics, views: &[View]) -> std::fmt::Re
         };
         let rise = pilot.weekly_rise(of);
         let share = match &rise {
-            Some(Rise { points, tokens, .. }) if *tokens > 0.0 => {
+            Some(Rise {
+                points: Some(points),
+                tokens: Some(tokens),
+                ..
+            }) => {
                 let at = |points: f64, needs: f64| points.max(0.0) / tokens * needs;
                 format!(
                     "{:.0}% to {:.0}% of one week",
@@ -578,10 +682,42 @@ fn estimate(out: &mut String, metrics: &Metrics, views: &[View]) -> std::fmt::Re
             }
             _ => "unknown".into(),
         };
-        let seen = rise.map_or("not reported".into(), |r| format!("{:.0} points", r.points));
+        let seen = rise.map_or("not reported".into(), |r| r.shown());
         writeln!(out, "| {cli} | {seen} | {share} |")?;
     }
-    writeln!(out)
+    writeln!(
+        out,
+        "\nEach reading is in whole points, so the range allows for one point either way. The \
+         share is unknown if a run gave no reading or no exact use, or if the limit was reset \
+         in between.\n"
+    )
+}
+
+/// The names of the parts of FIT, and of what is left out of it.
+const PARTS: [&str; 6] = [
+    "Uncached",
+    "Cache read",
+    "Cache write",
+    "Parent",
+    "Delegates",
+    "Cheaper delegates, not in FIT",
+];
+
+fn parts(cost: &Cost) -> [Option<Figure>; 6] {
+    [
+        cost.fit_uncached,
+        cost.fit_read,
+        cost.fit_write,
+        cost.fit_parent,
+        cost.fit_delegates,
+        cost.delegate_input,
+    ]
+}
+
+/// A row of figures for the parts of FIT.
+fn parts_row(out: &mut String, name: &str, figures: [Option<Figure>; 6]) -> std::fmt::Result {
+    let shown = figures.map(|f| show(f, count)).join(" | ");
+    writeln!(out, "| {name} | {shown} |")
 }
 
 fn stage_section(out: &mut String, view: &View) -> std::fmt::Result {
@@ -627,6 +763,19 @@ fn stage_section(out: &mut String, view: &View) -> std::fmt::Result {
             each(&runs, |c| c.normalized_usd, usd)
         )?;
     }
+    writeln!(
+        out,
+        "\nWhere the frontier input tokens (FIT) came from, added up over the counted runs. The \
+         first three parts add up to FIT, and so do the parent's and the delegates'.\n\n\
+         | Arm | {} |\n| ---{} |",
+        PARTS.join(" | "),
+        " | ---".repeat(PARTS.len())
+    )?;
+    for arm in view.arms() {
+        let runs = view.counted(arm);
+        let sums = std::array::from_fn(|i| Sum::of(runs.iter().map(|r| parts(&r.cost)[i])).total());
+        parts_row(out, arm, sums)?;
+    }
     if stage.grading == Grading::Regrade {
         writeln!(
             out,
@@ -643,11 +792,11 @@ fn stage_section(out: &mut String, view: &View) -> std::fmt::Result {
         match view.weekly_rise(cli) {
             Some(rise) => writeln!(
                 out,
-                "| {} | {:.0}% | {:.0}% | {:.0} points | {} |",
+                "| {} | {:.0}% | {:.0}% | {} | {} |",
                 cli.name(),
                 rise.from * 100.0,
                 rise.to * 100.0,
-                rise.points,
+                rise.shown(),
                 rise.resets
             )?,
             None => writeln!(out, "| {} | not reported | | | |", cli.name())?,
@@ -820,6 +969,15 @@ fn every_attempt(out: &mut String, view: &View) -> std::fmt::Result {
             show(run.cost.normalized_usd, usd),
             wall.map_or("unknown".into(), |ms| format!("{:.0}", ms as f64 / 1000.0)),
         )?;
+    }
+    writeln!(
+        out,
+        "\nThe parts of each attempt's frontier input tokens:\n\n| Attempt | {} |\n| ---{} |",
+        PARTS.join(" | "),
+        " | ---".repeat(PARTS.len())
+    )?;
+    for run in &view.runs {
+        parts_row(out, &run.attempt.id, parts(&run.cost))?;
     }
     writeln!(out)
 }

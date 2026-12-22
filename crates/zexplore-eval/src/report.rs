@@ -45,8 +45,10 @@ pub struct Metrics {
     estimated_tokens: u64,
     /// Readings that showed a lower Codex credit balance than the one before.
     credit_falls: u64,
-    /// Sessions whose use nobody recorded. They are not in `tokens`.
-    unknown_use: Vec<String>,
+    /// Sessions whose use nobody recorded, with what is known of each as a
+    /// lower bound. They are not in `tokens`.
+    unknown_runs: BTreeMap<String, u64>,
+    unknown_grading: BTreeMap<String, u64>,
     stages: Vec<Stage>,
 }
 
@@ -101,13 +103,14 @@ struct Attempt {
     problems: Vec<String>,
     /// None if the run is not counted, or its stage is not graded.
     success: Option<bool>,
-    /// The account's limits, which other work shares.
+    /// The account's limits, which other work shares, in the order seen. One
+    /// that began anew is listed again.
     windows: Vec<Window>,
     /// None if the runner died before it wrote one.
     record: Option<Value>,
 }
 
-/// One usage limit as a session reported it, first and last.
+/// One usage limit as a session reported it, first and last until it is reset.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Window {
@@ -208,11 +211,18 @@ impl Stage {
                 ("corpus_sha256", json!(self.plan.corpus_sha256)),
                 ("selection_sha256", json!(self.plan.selection_sha256)),
                 ("cli", json!(arm.cli)),
+                // This one decides how the use is priced.
+                ("usage/cli", json!(arm.cli)),
                 ("requested/model", json!(arm.model)),
                 ("requested/effort", json!(arm.effort)),
             ];
-            if attempt.kind != Kind::Screen {
-                expected.push(("requested/tools", json!(arm.tools)));
+            // The closed-book arms have neither tools nor files.
+            let closed = attempt.kind == Kind::Screen;
+            let tools = if closed { json!([]) } else { json!(arm.tools) };
+            expected.push(("requested/tools", tools));
+            if closed && attempt.counted() {
+                expected.push(("corpus", json!("")));
+                expected.push(("tree_sha256", json!(digest::sha256(b""))));
             }
             // A session that never started may lack these.
             let binary = json!(self.plan.binaries.get(arm.cli.name()));
@@ -225,9 +235,10 @@ impl Stage {
                     say(format!("{field} is {found}, and the stage has {want}"));
                 }
             }
-            let tree = record["tree_sha256"].as_str();
-            let known = |t: &str| self.plan.sources.values().any(|s| s == t);
-            if attempt.kind != Kind::Screen && attempt.counted() && !tree.is_some_and(known) {
+            let corpus = record["corpus"].as_str().unwrap_or_default();
+            let planned = json!(self.plan.sources.get(corpus));
+            let same = !planned.is_null() && planned == record["tree_sha256"];
+            if !closed && attempt.counted() && !same {
                 say("its repository is not one of the stage's".into());
             }
         }
@@ -334,6 +345,12 @@ fn collect(dir: &Path, early: bool, grades: &BTreeMap<String, Value>) -> Result<
             _ => {}
         }
     }
+    let unknown = |of_graders: bool| {
+        let all = ledger.unknown().into_iter();
+        all.map(|(id, at_least)| (id.to_string(), at_least))
+            .filter(|(id, _)| grading.contains(id) == of_graders)
+            .collect()
+    };
     Ok(Metrics {
         schema_version: 1,
         real,
@@ -343,7 +360,8 @@ fn collect(dir: &Path, early: bool, grades: &BTreeMap<String, Value>) -> Result<
         external_tokens,
         estimated_tokens: ledger.estimated(),
         credit_falls,
-        unknown_use: ledger.unknown().into_keys().map(String::from).collect(),
+        unknown_runs: unknown(false),
+        unknown_grading: unknown(true),
         stages,
     })
 }
@@ -560,15 +578,23 @@ fn refuse_private(text: &str, dir: &Path) -> Result<()> {
     Ok(())
 }
 
+/// Whether a limit was reset between two readings. Its time of reset is not
+/// always given to the same second.
+fn began_anew(before: Option<u64>, after: Option<u64>) -> bool {
+    matches!((before, after), (Some(a), Some(b)) if a.abs_diff(b) > 3600)
+}
+
 /// The usage limits a session reported. The names of limits other than the
 /// main ones are opaque, so they are not kept.
 fn windows(cli: Cli, stream: &str, sessions: &[String]) -> Vec<Window> {
     let mut found: Vec<Window> = Vec::new();
     let mut see = |name: String, used: Option<f64>, resets: Option<u64>| {
         let Some(used) = used else { return };
-        match found.iter_mut().find(|w| w.name == name) {
-            Some(window) => (window.last, window.resets_at_unix_s) = (used, resets),
-            None => found.push(Window {
+        match found.iter_mut().rfind(|w| w.name == name) {
+            Some(window) if !began_anew(window.resets_at_unix_s, resets) => {
+                (window.last, window.resets_at_unix_s) = (used, resets);
+            }
+            _ => found.push(Window {
                 name,
                 first: used,
                 last: used,
@@ -577,9 +603,12 @@ fn windows(cli: Cli, stream: &str, sessions: &[String]) -> Vec<Window> {
         }
     };
     let texts = sessions.iter().map(String::as_str).chain([stream]);
-    let events = texts
+    let mut events: Vec<Value> = texts
         .flat_map(str::lines)
-        .filter_map(|l| serde_json::from_str::<Value>(l).ok());
+        .filter_map(|l| serde_json::from_str(l).ok())
+        .collect();
+    // Codex writes a file for each delegate, and they overlap in time.
+    events.sort_by_cached_key(|e| e["timestamp"].as_str().unwrap_or_default().to_string());
     for event in events {
         match cli {
             Cli::Claude if event["type"] == "rate_limit_event" => {
@@ -654,7 +683,9 @@ fn grade(stage: &mut Stage, grades: &Value, real: bool) -> Result<()> {
         let (Some(id), Some(ok)) = (run["run_id"].as_str(), run["success"].as_bool()) else {
             return Err(wrong("a run lacks run_id or success".into()));
         };
-        success.insert(id, ok);
+        if success.insert(id, ok).is_some() {
+            return Err(wrong(format!("{id} has more than one")));
+        }
     }
     for attempt in stage.attempts.iter_mut().filter(|a| a.counted()) {
         let given = success.remove(attempt.id.as_str());
@@ -713,5 +744,20 @@ mod tests {
             "primary": {"used_percent": 49.0, "window_minutes": 10080, "resets_at": 5}}}});
         let found = windows(Cli::Codex, "", &[saved.to_string()]);
         assert_eq!(found, [weekly(0.49, 0.49)]);
+
+        // A reset is kept, and a delegate's file does not look like one.
+        let at = |time: &str, used: f64, resets: u64| {
+            json!({"timestamp": time, "payload": {"rate_limits": {"limit_id": "codex",
+                "primary": {"used_percent": used, "window_minutes": 10080, "resets_at": resets}}}})
+            .to_string()
+        };
+        let parent = [at("T1", 78.0, 5), at("T3", 1.0, 604_805)].join("\n");
+        let delegate = [at("T2", 79.0, 5), at("T4", 2.0, 604_805)].join("\n");
+        let after = Window {
+            resets_at_unix_s: Some(604_805),
+            ..weekly(0.01, 0.02)
+        };
+        let found = windows(Cli::Codex, "", &[parent, delegate]);
+        assert_eq!(found, [weekly(0.78, 0.79), after]);
     }
 }

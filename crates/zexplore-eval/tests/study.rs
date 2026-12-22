@@ -63,18 +63,27 @@ impl World {
         let source = "pub fn search_parallel(x: u8) -> u8 {\n    x\n}\n";
         world.write("repo/files/a.rs", source);
         let sha = digest::sha256(source.as_bytes());
-        let manifest = json!({
-            "schema_version": 1, "id": "tiny", "description": "d", "requirements": [],
-            "languages": ["rust"], "source": {"type": "embedded", "root": "files"},
-            "file_count": 1, "tree_sha256": digest::tree([("a.rs", sha.as_str())]),
-            "files": [{"path": "a.rs", "bytes": source.len(), "sha256": sha,
-                "line_endings": "lf", "language": "rust", "role": "source"}],
-            "excluded": [],
-            "filesystem": {"requires_case_sensitive": false, "requires_unicode_preserving": false,
-                "requires_symlinks": false, "longest_path_bytes": 4}
-        });
-        world.write("repo/manifest.json", &manifest.to_string());
+        let manifest = |id: &str| {
+            json!({
+                "schema_version": 1, "id": id, "description": "d", "requirements": [],
+                "languages": ["rust"], "source": {"type": "embedded", "root": "files"},
+                "file_count": 1, "tree_sha256": digest::tree([("a.rs", sha.as_str())]),
+                "files": [{"path": "a.rs", "bytes": source.len(), "sha256": sha,
+                    "line_endings": "lf", "language": "rust", "role": "source"}],
+                "excluded": [],
+                "filesystem": {"requires_case_sensitive": false, "requires_unicode_preserving": false,
+                    "requires_symlinks": false, "longest_path_bytes": 4}
+            })
+        };
+        for id in Self::repositories() {
+            world.write(&format!("repo/{id}.json"), &manifest(id).to_string());
+        }
         world
+    }
+
+    /// Every repository a study here can name.
+    fn repositories() -> impl Iterator<Item = &'static str> {
+        CORPORA.into_iter().chain(["tiny"])
     }
 
     fn at(&self, path: &str) -> PathBuf {
@@ -89,10 +98,8 @@ impl World {
 
     /// Writes a study over `corpus`, with every repository replaced.
     fn study(&self, corpus: &Path, change: impl FnOnce(&mut Value)) {
-        let repositories: BTreeMap<_, _> = CORPORA
-            .iter()
-            .chain(&["tiny"])
-            .map(|id| (*id, json!({"manifest": "repo/manifest.json"})))
+        let repositories: BTreeMap<_, _> = Self::repositories()
+            .map(|id| (id, json!({"manifest": format!("repo/{id}.json")})))
             .collect();
         let mut study = json!({
             "protocol_commit": COMMIT, "seed": 20261222, "corpus": corpus,

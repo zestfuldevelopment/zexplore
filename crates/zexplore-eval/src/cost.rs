@@ -91,6 +91,12 @@ pub struct Figure {
 pub struct Cost {
     /// Frontier input tokens.
     pub fit: Option<Figure>,
+    /// Its parts by cache use. They add up to it, and so do the two by role.
+    pub fit_uncached: Option<Figure>,
+    pub fit_read: Option<Figure>,
+    pub fit_write: Option<Figure>,
+    pub fit_parent: Option<Figure>,
+    pub fit_delegates: Option<Figure>,
     /// Input of models too cheap to count as frontier.
     pub delegate_input: Option<Figure>,
     /// Input and output of every model.
@@ -185,16 +191,16 @@ impl Used {
     pub fn cost(&self, parent: &str, timed_out: bool) -> Cost {
         // A Codex run that reconnected can have lost a response, which is in
         // none of its counts, so it has no figures. One that timed out has
-        // only lower bounds anyway, and those still hold.
+        // lower bounds, whatever total it gave (protocol section 6).
         let lost = self.cli == Cli::Codex && self.retries_seen > 0 && !timed_out;
         let complete = self.basis == "final";
         let figure = |value: f64| Figure {
             value,
-            at_least: !complete,
+            at_least: timed_out || !complete,
         };
-        let input = |want: bool| -> Option<Figure> {
+        let input = |want: bool, field: fn(&Tokens) -> Option<u64>| -> Option<Figure> {
             let of = |model: &str, tokens: &Tokens| match is_frontier(model, parent) == want {
-                true => tokens.input_total.map(|t| t as f64),
+                true => field(tokens).map(|t| t as f64),
                 false => Some(0.0),
             };
             let total = match &self.tree_by_model {
@@ -229,9 +235,26 @@ impl Used {
             split_missing: false,
         };
         let usd = self.usd(&mut pricer, parent);
+        let fit = input(true, |t| t.input_total);
+        let fit_parent = match self.parent.input_total {
+            Some(total) => Some(figure(total as f64)),
+            None if complete => None,
+            None => fit.map(|_| {
+                let mine = self.requests.iter().filter(|r| r.scope == Scope::Parent);
+                figure(mine.filter_map(|r| r.tokens.input_total).sum::<u64>() as f64)
+            }),
+        };
+        let fit_delegates = fit
+            .zip(fit_parent)
+            .map(|(all, parent)| figure(all.value - parent.value));
         Cost {
-            fit: input(true),
-            delegate_input: input(false),
+            fit,
+            fit_uncached: input(true, |t| t.uncached),
+            fit_read: input(true, |t| t.cache_read),
+            fit_write: input(true, |t| t.cache_write),
+            fit_parent,
+            fit_delegates,
+            delegate_input: input(false, |t| t.input_total),
             tokens,
             observed_usd: usd.map(|(observed, _)| figure(observed / 1e6)),
             normalized_usd: usd.map(|(_, normalized)| figure(normalized / 1e6)),
@@ -400,6 +423,11 @@ mod tests {
     fn exp_cost_001_the_protocols_harder_example_is_exact() {
         let cost = harder().cost(OPUS, false);
         is(cost.fit, 3835.0);
+        is(cost.fit_uncached, 35.0);
+        is(cost.fit_read, 2800.0);
+        is(cost.fit_write, 1000.0);
+        is(cost.fit_parent, 3115.0);
+        is(cost.fit_delegates, 720.0);
         is(cost.delegate_input, 1000.0);
         is(cost.observed_usd, 0.012425);
         is(cost.normalized_usd, 0.020225);
@@ -466,6 +494,9 @@ mod tests {
             })
         };
         assert_eq!(cost.fit, at_least(3115.0));
+        assert_eq!(cost.fit_read, at_least(2500.0));
+        assert_eq!(cost.fit_parent, at_least(3115.0));
+        assert_eq!(cost.fit_delegates, at_least(0.0));
         assert_eq!(cost.tokens, at_least(3115.0));
         assert!((cost.observed_usd.unwrap().value - 0.00536).abs() < 1e-9);
         stopped.requests.clear();
@@ -483,6 +514,11 @@ mod tests {
         let cost = lost.cost(ASTRA, false);
         assert_eq!((cost.fit, cost.observed_usd), (None, None));
         assert_eq!(cost.tokens, at_least(11.0));
+        // A total does not make a run that timed out exact.
+        let cost = lost.cost(ASTRA, true);
+        assert_eq!(cost.fit, at_least(10.0));
+        assert_eq!(cost.tokens, at_least(11.0));
+        assert!(cost.normalized_usd.unwrap().at_least);
         lost.basis = "interrupted".into();
         assert_eq!(lost.cost(ASTRA, true).fit, at_least(10.0));
     }

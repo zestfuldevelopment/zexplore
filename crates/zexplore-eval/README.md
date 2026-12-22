@@ -64,11 +64,11 @@ zexplore-eval report collect <dir> metrics.json screen=<grades.json> pilot=<grad
 zexplore-eval report render metrics.json > report.md
 ```
 
-- **Refused:** a record whose protocol commit, digests, program, model, effort, tools or label differ from its stage's plan, or whose repository is not in it. `render` checks again, so a changed metrics file is refused too. So are grades that were made for another stage or leave out a completed run.
+- **Refused:** a record whose protocol commit, digests, program, model, effort, tools or label differ from its stage's plan, or whose repository is not in it. `render` makes these checks again on the metrics file. It does not notice other changes to it, such as an edited token count. Also refused are grades that were made for another stage, leave out a completed run, or name a run twice.
 - **Not before the end:** a stage with runs still to make is refused, as the protocol allows no early look. `--stopped-early` is for a stage that will not go on, and uses only blocks in which every run was made.
 - **Extra starts:** every start of a planned run after its first, with the reason for each (protocol section 10). The reason is the invalid or contaminated attempt before it, or what stopped its block. Some stops leave no line in the ledger, such as a person stopping the runner, and are "not recorded". Attempts in a block that was started again are listed and in the totals, but not analysed.
 - **Not kept:** prompts, answers, arguments, session identifiers and local paths. Limits other than an account's named windows are left out.
-- **Figures** follow sections 4.2, 4.3 and 6 of the protocol, and [`src/cost.rs`](src/cost.rs) is tested against its worked examples. A figure that lacks a field is unknown. One from a stopped run is "at least".
+- **Figures** follow sections 4.2, 4.3 and 6 of the protocol, and [`src/cost.rs`](src/cost.rs) is tested against its worked examples. A figure that lacks a field is unknown, and so is a sum or a rate that needs it. The known part is then shown apart. One from a stopped run is "at least". No rate is given over such a bound.
 - **The estimate for stage 2** goes from the cheapest pilot question of each kind to the dearest. With so few questions it is a range and not a confidence interval.
 
 ## Blind grading

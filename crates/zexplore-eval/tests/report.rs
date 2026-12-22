@@ -142,6 +142,46 @@ impl Made {
         }
     }
 
+    /// Replaces the weekly limit's readings in a run's output. Each is the
+    /// share used and the time of the next reset.
+    fn weekly(&self, id: &str, readings: &[(f64, u64)]) {
+        let lines: String = readings
+            .iter()
+            .map(|(used, resets)| {
+                let event = json!({"type": "rate_limit_event", "rate_limit_info": {
+                    "unifiedWindows": {"seven_day": {"utilization": used, "resetsAt": resets}}}});
+                format!("{event}\n")
+            })
+            .collect();
+        let at = self.dir.path().join("runs").join(id).join("stdout.jsonl");
+        std::fs::write(at, lines).unwrap();
+    }
+
+    /// Records that a session ended without saying what it used.
+    fn unrecorded(&mut self, id: &str, run: &str, kind: Kind, at_least: u64) {
+        for entry in [
+            Entry::Start {
+                id: id.into(),
+                run: run.into(),
+                kind,
+                cli: Cli::Claude,
+                at_ms: 0,
+            },
+            Entry::End {
+                id: id.into(),
+                class: "invalid".into(),
+                tokens: None,
+                at_least,
+                estimate: 0,
+                limits: Limits::default(),
+                halt: None,
+                problems: vec!["the runner died".into()],
+            },
+        ] {
+            self.ledger.append(entry).unwrap();
+        }
+    }
+
     /// Begins the block of `question`, or begins it again.
     fn block(&mut self, question: &str) {
         let runs = arms::PILOT.map(|arm| format!("pilot-{question}-{arm}"));
@@ -260,16 +300,15 @@ fn exp_cost_001_the_report_gives_use_by_arm_and_an_estimate() {
     assert!(used.contains("| 151,000 (51,000 to 601,000) |"), "{used}");
     assert!(used.contains("| 150,000 (50,000 to 600,000) |"), "{used}");
     // 48 broad at 101 to 601 thousand, with a mean of 301, and 24 at 51.
-    let estimate = row(&text, "| CC-0 | 6.1");
+    let estimate = row(&text, "| CC-0 | 3 broad");
     assert_eq!(
         estimate,
-        "| CC-0 | 6.1 million | 15.7 million | 30.1 million |"
+        "| CC-0 | 3 broad, 1 narrow | 6.1 million | 15.7 million | 30.1 million |"
     );
     // 32 answers cost 1000 tokens each to grade.
     assert!(row(&text, "| Grading").contains("| 0.3 million | 0.3 million | 0.3 million |"));
     assert!(row(&text, "| **Total**").contains("| 24.6 million | 63.0 million | 120.6 million |"));
     assert!(row(&text, "| Repeats").contains("| 0.0 million |"));
-    assert!(text.contains("has 3 broad and 1 narrow"));
 
     // Success: CC-0 on the narrow question only, CX-0 on none.
     // CC-0 used 2 x (100 + 200 + 600 + 50) thousand input tokens.
@@ -284,6 +323,15 @@ fn exp_cost_001_the_report_gives_use_by_arm_and_an_estimate() {
         "{text}"
     );
     assert!(text.contains("| codex | not reported |"));
+    // The three Claude arms used 3 x 2 x 954 thousand tokens, but the last run,
+    // 51 thousand, came after the last reading. They need 18.2 to 90.2 million.
+    assert_eq!(
+        row(&text, "| claude | 30 points"),
+        "| claude | 30 points | 93% to 493% of one week |"
+    );
+    // All input was uncached and the parent's.
+    let parts = "| CC-0 | 1,900,000 | 0 | 0 | 1,900,000 | 0 | 0 |";
+    assert!(text.lines().any(|l| l == parts), "{text}");
 
     // The committed file holds nothing private, and gives the same bytes.
     let kept = std::fs::read_to_string(made.metrics()).unwrap();
@@ -307,6 +355,8 @@ fn exp_eval_001_a_record_from_another_stage_is_refused() {
         ("/requested/model", json!("other")),
         ("/requested/effort", json!("high")),
         ("/requested/tools", json!([])),
+        ("/corpus", json!("unplanned")),
+        ("/usage/cli", json!("codex")),
     ] {
         let mut made = Made::new();
         made.complete_but(&["pilot-b1-r1-CC-0"]);
@@ -362,6 +412,15 @@ fn exp_cost_001_grades_have_to_belong_to_the_stage_and_cover_it() {
         "has none",
     );
 
+    refused(
+        |g| {
+            let mut again = g["runs"][0].clone();
+            again["success"] = json!(!again["success"].as_bool().unwrap());
+            g["runs"].as_array_mut().unwrap().push(again);
+        },
+        "has more than one",
+    );
+
     // A failed check is "not graded". It is not zero successes.
     let mut made = Made::new();
     made.complete_but(&[]);
@@ -408,11 +467,13 @@ fn exp_cost_001_repeats_and_stopped_runs_are_shown_as_what_they_are() {
     assert!(void.contains("could not open <path>: gone"), "{void}");
     assert!(void.contains("| 51,000 |"), "{void}");
     assert!(row(&text, "| CX-0 | 8 |").contains("; 1 at least"));
-    assert!(row(&text, "| CX-0 | 6.1").contains("6.1 million or more"));
+    assert!(row(&text, "| CX-0 | 3 broad").contains("6.1 million or more"));
     // One run of CC-L is unknown, so the arm is, and so is the total.
     assert!(row(&text, "| CC-L | 8 |").contains("; 1 unknown"));
-    assert!(text.contains("| CC-L | unknown | unknown | unknown |"));
+    assert!(text.contains("| CC-L | | unknown | unknown | unknown |"));
     assert!(text.contains("There is no total"));
+    // What is known is not called a total.
+    assert!(row(&text, "| Known part: the other arms").contains("| 18.2 million or more |"));
 }
 
 /// Protocol section 10: every start of a planned run after its first is an
@@ -554,6 +615,145 @@ fn exp_eval_001_a_stage_is_reported_only_when_it_is_over() {
     for arm in arms::PILOT {
         assert!(row(&text, &format!("| {arm} | 7 |")).contains("601,000"));
     }
+}
+
+/// Protocol section 4: what is unknown stays unknown in every sum and rate.
+#[test]
+fn exp_cost_001_unknown_use_is_never_a_number() {
+    let run = "pilot-n1-r1-CC-0";
+    let grades = |g: &mut Value| {
+        for r in g["runs"].as_array_mut().unwrap() {
+            if r["run_id"] == format!("{run}.a1") {
+                r["run_id"] = json!(format!("{run}.a2"));
+            }
+        }
+    };
+    let review = || Entry::External {
+        id: "review-1".into(),
+        tokens: 32_000,
+        why: "third review".into(),
+    };
+    // A run left nothing behind and was made again.
+    let mut made = Made::new();
+    made.complete_but(&[run]);
+    made.unrecorded(&format!("{run}.a1"), run, Kind::Narrow, 5000);
+    made.attempt(&format!("{run}.a2"), "completed", |_| {});
+    made.ledger.append(review()).unwrap();
+    let (_, text) = made.graded(grades);
+    let text = text.unwrap();
+    // 32 runs used 2 x 4 x 954 thousand, the review 32, and the lost run 5.
+    for line in [
+        "| Tokens, grading included | unknown | 25,000,000 |",
+        "| The known part, without all of 1 runs and 0 grading requests | 7,669,000 | |",
+        "| Of those, grading by the two graders | 0 | |",
+        "| Repeats and blocks started again, at the pilot's rate | | unknown | unknown | unknown |",
+        "| Grading, at this rate for each answer | | 0.3 million | 0.3 million | 0.3 million |",
+        "| **Total** | | unknown | unknown | unknown |",
+        "| Known part of the total | | 24.6 million | 63.0 million | 120.6 million |",
+        // The lost run gave no reading and no use.
+        "| claude | 31 points | unknown |",
+    ] {
+        assert!(text.lines().any(|l| l == line), "no {line:?} in\n{text}");
+    }
+    assert!(text.contains("used at least 0 tokens, and 1 of them recorded nothing"));
+
+    // A grading request did, which says nothing about the runs.
+    let mut made = Made::new();
+    made.complete_but(&[]);
+    made.unrecorded("grade-1", "grade-1", Kind::Grading, 0);
+    made.ledger.append(review()).unwrap();
+    let (_, text) = made.graded(|_| {});
+    let text = text.unwrap();
+    for line in [
+        "| The known part, without all of 0 runs and 1 grading requests | 7,664,000 | |",
+        "| Of those, grading by the two graders | unknown | |",
+        "| Repeats and blocks started again, at the pilot's rate | | 0.0 million | 0.0 million | 0.0 million |",
+        "| Grading, at this rate for each answer | | unknown | unknown | unknown |",
+        "| **Total** | | unknown | unknown | unknown |",
+        "| Known part of the total | | 24.3 million | 62.7 million | 120.3 million |",
+        "| claude | 30 points | 93% to 493% of one week |",
+    ] {
+        assert!(text.lines().any(|l| l == line), "no {line:?} in\n{text}");
+    }
+
+    // A run that timed out has a lower bound. Nothing is divided by it.
+    let mut made = Made::new();
+    let stopped = "pilot-n1-r2-CX-0";
+    made.complete_but(&[run, stopped]);
+    made.attempt(&format!("{run}.a1"), "invalid", |_| {});
+    made.attempt(&format!("{run}.a2"), "completed", |_| {});
+    // It gave a total, and had reconnected.
+    made.attempt(&format!("{stopped}.a1"), "timed_out", |r| {
+        r["usage"]["retries_seen"] = json!(1);
+    });
+    let (made, result) = made.collect(&[]);
+    result.unwrap();
+    let text = made.rendered();
+    let attempt = row(&text, &format!("| {stopped}.a1 | timed_out |"));
+    for bound in ["at least 50,000", "at least 51,000", "at least $0.440"] {
+        assert!(attempt.contains(bound), "{attempt}");
+    }
+    assert!(row(&text, "| CX-0 | 3 broad").contains("6.1 million or more"));
+    assert!(row(&text, "| Repeats").contains("| unknown | unknown | unknown |"));
+    assert!(text.contains("used at least 51,000 tokens, and 0 of them recorded nothing"));
+}
+
+#[test]
+fn exp_cost_001_a_weekly_reset_is_counted_and_a_fall_is_not_a_rise() {
+    let first = "pilot-b1-r1-CC-0.a1";
+    let mut made = Made::new();
+    made.complete_but(&[]);
+    // The limit was reset during the first run. The others read 12% to 34%.
+    made.weekly(first, &[(0.78, 0), (0.001, 604_800)]);
+    let ids: Vec<String> = made.runs().iter().map(|r| format!("{r}.a1")).collect();
+    let later = ids.iter().filter(|id| id.contains("-CC-") && *id != first);
+    for (n, id) in later.enumerate() {
+        made.weekly(id, &[(0.12 + 0.01 * n as f64, 604_800)]);
+    }
+    let (made, result) = made.collect(&[]);
+    result.unwrap();
+    let text = made.rendered();
+    // 0.1 points, then up to 34%, and unseen use before the reset.
+    assert_eq!(
+        row(&text, "| claude | 78%"),
+        "| claude | 78% | 34% | at least 34 points | 1 |"
+    );
+    assert!(text.contains("| claude | at least 34 points | unknown |"));
+
+    // The same without the times of the resets is not a rise of any size.
+    let mut made = Made::new();
+    made.complete_but(&[]);
+    made.weekly(first, &[(0.78, 1000), (0.001, 1000)]);
+    let (made, result) = made.collect(&[]);
+    result.unwrap();
+    let text = made.rendered();
+    assert!(text.contains("| claude | unknown: a reading fell | unknown |"));
+}
+
+#[test]
+fn exp_cost_001_after_an_early_stop_only_whole_blocks_are_analysed() {
+    let mut made = Made::new();
+    let unmade: Vec<String> = arms::PILOT
+        .iter()
+        .map(|arm| format!("pilot-b3-r1-{arm}"))
+        .chain(["pilot-b3-r2-CX-0".into()])
+        .collect();
+    let except: Vec<&str> = unmade.iter().map(String::as_str).collect();
+    // An invalid attempt in a block that was never finished.
+    made.complete_but(&[&except[..], &["pilot-b3-r2-CC-0"]].concat());
+    made.attempt("pilot-b3-r2-CC-0.a1", "invalid", |_| {});
+    made.attempt("pilot-b3-r2-CC-0.a2", "completed", |_| {});
+    let (made, result) = made.collect(&["--stopped-early"]);
+    result.unwrap();
+    let text = made.rendered();
+    for arm in arms::PILOT {
+        assert!(row(&text, &format!("| {arm} | 6 |")).contains("201,000)"));
+        assert!(text.contains(&format!("| {arm} | 2 broad, 1 narrow |")));
+    }
+    assert!(row(&text, "| Repeats").contains("| 0.0 million |"));
+    // Its starts and use still count.
+    assert!(text.contains("| Extra starts, listed below | 1 | 30 |"));
+    assert!(text.contains("| Tokens, grading included | 5,228,000 |"));
 }
 
 /// The estimate says that no absent-symbol question was measured.
