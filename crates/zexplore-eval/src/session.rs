@@ -45,6 +45,9 @@ pub struct Config {
     /// Codex's own shell sandbox: read-only or workspace-write.
     pub codex_sandbox: Option<String>,
     pub subagents: bool,
+    /// Whether the agent may change its copy of the source.
+    pub writable: bool,
+    /// The CLI is interrupted at this time and stopped 15 seconds later.
     pub timeout_secs: u64,
     pub manifest: PathBuf,
     pub git_dir: Option<PathBuf>,
@@ -53,6 +56,10 @@ pub struct Config {
     /// Extra read-only mounts, such as the tool under test.
     #[serde(default)]
     pub mounts: Vec<MountConfig>,
+    /// Text that must not appear in the transcript, by name: the corpus
+    /// canary, or the name of another arm's tool.
+    #[serde(default)]
+    pub forbidden: BTreeMap<String, String>,
     pub login: LoginKind,
 }
 
@@ -96,6 +103,8 @@ pub struct Record {
     pub reported: Reported,
     pub observed: Observed,
     pub usage: Usage,
+    /// Times each forbidden text appeared, by name.
+    pub forbidden_hits: BTreeMap<String, u64>,
     /// Reasons to look at this run before using it. Runs are never dropped.
     pub problems: Vec<String>,
     pub stdout_sha256: Option<String>,
@@ -109,6 +118,7 @@ pub struct Requested {
     pub tools: Vec<String>,
     pub codex_sandbox: Option<String>,
     pub subagents: bool,
+    pub writable: bool,
     pub timeout_secs: u64,
     pub prompt_sha256: String,
     pub mcp_servers: BTreeMap<String, McpServer>,
@@ -130,10 +140,19 @@ pub struct Isolation {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Exit {
-    Exited { code: i32 },
-    Signalled { signal: i32 },
-    TimedOut,
-    NotStarted { reason: String },
+    Exited {
+        code: i32,
+    },
+    Signalled {
+        signal: i32,
+    },
+    /// `interrupt` when the CLI ended by itself after being interrupted.
+    TimedOut {
+        stopped_by: &'static str,
+    },
+    NotStarted {
+        reason: String,
+    },
 }
 
 /// What the CLI said about its own configuration. Codex says nothing.
@@ -259,7 +278,6 @@ impl Config {
                     "/opt/agent/bin/codex",
                     "exec",
                     "--json",
-                    "--ephemeral",
                     "--skip-git-repo-check",
                 ]);
                 add(&[
@@ -279,7 +297,24 @@ impl Config {
                     "--sandbox",
                     self.codex_sandbox.as_deref().unwrap_or("read-only"),
                 ]);
-                for feature in ["apps", "plugins", "hooks", "memories"] {
+                add(&[
+                    "-c",
+                    "project_doc_max_bytes=0",
+                    "-c",
+                    "skills.bundled.enabled=false",
+                ]);
+                for feature in [
+                    "apps",
+                    "plugins",
+                    "hooks",
+                    "memories",
+                    "goals",
+                    "browser_use",
+                    "browser_use_external",
+                    "in_app_browser",
+                    "computer_use",
+                    "image_generation",
+                ] {
                     add(&["--disable", feature]);
                 }
                 add(&[if self.subagents {
@@ -318,7 +353,7 @@ mod linux {
     use super::*;
     use crate::sandbox::{Mount, Sandbox};
     use crate::usage::parse;
-    use crate::{corpus, digest, proxy, sandbox, secrets};
+    use crate::{corpus, digest, git, proxy, sandbox, secrets};
     use serde_json::Value;
     use std::io::{BufRead, BufReader, Read, Write};
     use std::os::unix::process::ExitStatusExt;
@@ -334,12 +369,8 @@ mod linux {
         let sandbox_version = sandbox::version()?;
         std::fs::create_dir_all(out).map_err(|e| format!("{}: {e}", out.display()))?;
         let out = canonical(out)?;
-        if let Some(repo) = out.ancestors().find(|dir| dir.join(".git").exists()) {
-            return Err(format!(
-                "{} is inside the git repository {}",
-                out.display(),
-                repo.display()
-            ));
+        if git::inside_repository(&out)? {
+            return Err(format!("{} is inside a git repository", out.display()));
         }
         let manifest_path = canonical(&config.manifest)?;
         let manifest = corpus::read_manifest(&manifest_path)?;
@@ -353,6 +384,7 @@ mod linux {
         let env: BTreeMap<String, String> = match config.cli {
             Cli::Claude => [
                 ("CLAUDE_CODE_DISABLE_AUTO_MEMORY", "1"),
+                ("CLAUDE_CODE_DISABLE_CLAUDE_MDS", "1"),
                 ("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "1"),
                 ("DISABLE_AUTOUPDATER", "1"),
             ]
@@ -360,7 +392,7 @@ mod linux {
             .into(),
             Cli::Codex => BTreeMap::new(),
         };
-        let (usage, reported) = parse(config.cli, "");
+        let (usage, reported) = parse(config.cli, "", &[]);
         let mut record = Record {
             schema_version: 1,
             label: config.label,
@@ -375,6 +407,7 @@ mod linux {
                 tools: config.tools.clone(),
                 codex_sandbox: config.codex_sandbox.clone(),
                 subagents: config.subagents,
+                writable: config.writable,
                 timeout_secs: config.timeout_secs,
                 prompt_sha256: digest::sha256(config.prompt.as_bytes()),
                 mcp_servers: config.mcp_servers.clone(),
@@ -401,6 +434,7 @@ mod linux {
             reported,
             observed: Observed::default(),
             usage,
+            forbidden_hits: BTreeMap::new(),
             problems: Vec::new(),
             stdout_sha256: None,
             stderr_sha256: None,
@@ -474,6 +508,7 @@ mod linux {
             config.git_dir.as_deref(),
             &workspace,
         )?);
+        git::commit_all(&workspace)?;
         let binary = canonical(&config.binary)?;
         record.cli_sha256 = Some(digest::sha256_file(&binary)?);
         record.cli_version = version(&binary);
@@ -493,17 +528,21 @@ mod linux {
             }
         };
 
+        let sessions = dir.join("sessions");
+        std::fs::create_dir(&sessions).map_err(|e| format!("sessions: {e}"))?;
         let run_dir = host::TempDir::new()?;
         let gate =
             proxy::Proxy::start(&run_dir.path().join("proxy.sock"), &config.allowed_hosts())?;
         let (mut command, inherited) = Sandbox {
             workspace: &workspace,
+            writable: config.writable,
+            sessions: (config.cli == Cli::Codex).then_some((&sessions, ".codex/sessions")),
             run_dir: run_dir.path(),
             mounts,
             login,
             env: record.requested.env.clone().into_iter().collect(),
         }
-        .command(&record.requested.argv)?;
+        .command(&record.requested.argv, config.timeout_secs)?;
 
         record.started_unix_ms = secrets::now_ms();
         let start = Instant::now();
@@ -530,10 +569,12 @@ mod linux {
             start,
         );
 
+        // The sandbox enforces the limit. This is a backstop if it hangs.
+        let backstop = timeout + Duration::from_secs(sandbox::GRACE_SECS + 5);
         let status = loop {
             match child.try_wait().map_err(|e| format!("wait: {e}"))? {
                 Some(status) => break Some(status),
-                None if start.elapsed() >= timeout => {
+                None if start.elapsed() >= backstop => {
                     // The sandbox's process namespace dies with bwrap.
                     let _ = child.kill();
                     let _ = child.wait();
@@ -542,9 +583,17 @@ mod linux {
                 None => std::thread::sleep(Duration::from_millis(20)),
             }
         };
-        record.wall_ms = Some(start.elapsed().as_millis() as u64);
+        let elapsed = start.elapsed();
+        record.wall_ms = Some(elapsed.as_millis() as u64);
         record.exit = match status {
-            None => Exit::TimedOut,
+            None => Exit::TimedOut { stopped_by: "kill" },
+            Some(s) if elapsed >= timeout => Exit::TimedOut {
+                stopped_by: if s.code() == Some(sandbox::KILLED) {
+                    "kill"
+                } else {
+                    "interrupt"
+                },
+            },
             Some(s) => match s.code() {
                 Some(code) => Exit::Exited { code },
                 None => Exit::Signalled {
@@ -565,7 +614,17 @@ mod linux {
         record.first_output_ms = first;
         record.stdout_sha256 = Some(digest::sha256(text.as_bytes()));
         record.stderr_sha256 = Some(digest::sha256(errors.as_bytes()));
-        (record.usage, record.reported) = parse(config.cli, &text);
+        let threads = collect_sessions(&sessions, &redactions)?;
+        (record.usage, record.reported) = parse(config.cli, &text, &threads);
+        let home = std::env::var("HOME").unwrap_or_default();
+        let home = (home.len() > 1).then(|| ("host_home".to_string(), home));
+        for (name, needle) in config.forbidden.clone().into_iter().chain(home) {
+            let everything = threads.iter().chain([&text, &errors]);
+            let hits = everything
+                .map(|t| t.matches(needle.as_str()).count() as u64)
+                .sum();
+            record.forbidden_hits.insert(name, hits);
+        }
         record.observed = observe(config.cli, &text);
         record.tree_sha256_after = corpus::tree_of(&workspace).ok();
         record.problems.extend(judge(config, record));
@@ -593,6 +652,31 @@ mod linux {
             }
             Ok((text, first))
         })
+    }
+
+    /// Reads every session record, removing login strings from the files too.
+    fn collect_sessions(dir: &Path, redactions: &[String]) -> Result<Vec<String>> {
+        let at = |e: std::io::Error| format!("session records: {e}");
+        let mut found = Vec::new();
+        let mut entries: Vec<_> = std::fs::read_dir(dir)
+            .map_err(at)?
+            .collect::<std::io::Result<_>>()
+            .map_err(at)?;
+        entries.sort_by_key(std::fs::DirEntry::file_name);
+        for entry in entries {
+            let kind = entry.file_type().map_err(at)?;
+            if kind.is_dir() {
+                found.extend(collect_sessions(&entry.path(), redactions)?);
+            } else if kind.is_file() {
+                let bytes = std::fs::read(entry.path()).map_err(at)?;
+                let clean = secrets::redact(&String::from_utf8_lossy(&bytes), redactions);
+                std::fs::write(entry.path(), &clean).map_err(at)?;
+                if entry.path().extension().is_some_and(|e| e == "jsonl") {
+                    found.push(clean);
+                }
+            }
+        }
+        Ok(found)
     }
 
     fn version(binary: &Path) -> Option<String> {
@@ -647,11 +731,17 @@ mod linux {
         let mut problems = Vec::new();
         match &record.exit {
             Exit::Exited { code: 0 } => {}
-            Exit::TimedOut => problems.push("timed out".into()),
+            Exit::TimedOut { .. } => problems.push("timed out".into()),
             other => problems.push(format!("the CLI failed: {other:?}")),
         }
         if record.reported.is_error == Some(true) {
             problems.push("the CLI reported an error".into());
+        }
+        for (name, hits) in record.forbidden_hits.iter().filter(|(_, hits)| **hits > 0) {
+            problems.push(format!("contaminated: {name} appears {hits} times"));
+        }
+        if !config.writable && record.tree_sha256 != record.tree_sha256_after {
+            problems.push("the read-only source changed".into());
         }
         if record.usage.model_fallbacks.is_some_and(|n| n > 0) {
             problems.push("the CLI fell back to another model".into());
@@ -714,7 +804,7 @@ mod tests {
 
     fn config(extra: &str) -> Result<Config> {
         let base = r#""run_id":"r1","binary":"/b","model":"m","effort":"low","prompt":"p",
-            "timeout_secs":1,"manifest":"m.json","login":"none""#;
+            "timeout_secs":1,"manifest":"m.json","login":"none","writable":false"#;
         let config: Config =
             serde_json::from_str(&format!("{{{base},{extra}}}")).map_err(|e| e.to_string())?;
         config.check().map(|()| config)

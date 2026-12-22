@@ -10,7 +10,7 @@ zexplore-eval: evaluation runner
 
   verify <manifest.json>... [--git-dir <clone>]
       Check fixture bytes, digests and labelled identities offline.
-  usage <claude|codex> <stream.jsonl>
+  usage <claude|codex> <stream.jsonl> [<codex-session.jsonl>...]
       Print normalised usage from a recorded event stream. Unknown is null.
   session <config.json> --out <dir>
       Run one isolated agent session. <dir> must be outside any git repository.
@@ -32,14 +32,19 @@ fn dispatch(args: &[String]) -> Result<u8> {
     let words: Vec<&str> = args.iter().map(String::as_str).collect();
     match words.as_slice() {
         ["verify", rest @ ..] => verify(rest),
-        ["usage", cli, file] => {
+        ["usage", cli, file, sessions @ ..] => {
             let cli = match *cli {
                 "claude" => Cli::Claude,
                 "codex" => Cli::Codex,
                 other => return Err(format!("unknown CLI {other:?}")),
             };
-            let stream = std::fs::read_to_string(file).map_err(|e| format!("{file}: {e}"))?;
-            let (usage, reported) = usage::parse(cli, &stream);
+            let read =
+                |file: &str| std::fs::read_to_string(file).map_err(|e| format!("{file}: {e}"));
+            let sessions = sessions
+                .iter()
+                .map(|f| read(f))
+                .collect::<Result<Vec<_>>>()?;
+            let (usage, reported) = usage::parse(cli, &read(file)?, &sessions);
             print(&serde_json::json!({ "reported": reported, "usage": usage }))?;
             Ok(0)
         }
@@ -50,8 +55,9 @@ fn dispatch(args: &[String]) -> Result<u8> {
             Ok(u8::from(!record.problems.is_empty()))
         }
         #[cfg(target_os = "linux")]
-        ["sandbox-init", "--", ..] => {
-            let code = zexplore_eval::sandbox::init(&args[2..])?;
+        ["sandbox-init", limit, "--", ..] => {
+            let limit = limit.parse().map_err(|_| "bad time limit")?;
+            let code = zexplore_eval::sandbox::init(limit, &args[3..])?;
             Ok(u8::try_from(code).unwrap_or(1))
         }
         [] | ["help" | "--help" | "-h"] => {

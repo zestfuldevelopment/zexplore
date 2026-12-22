@@ -109,3 +109,55 @@ pub fn entries(repo: &Path, commit: &str, subdir: Option<&str>) -> Result<Vec<En
     child.wait().map_err(io)?;
     Ok(out)
 }
+
+/// Turns a directory into a repository with one commit and no remote. The
+/// identity and date are fixed, so equal files give an equal commit.
+pub fn commit_all(dir: &Path) -> Result<()> {
+    let run = |args: &[&str]| -> Result<()> {
+        let mut cmd = git(dir);
+        for who in ["AUTHOR", "COMMITTER"] {
+            cmd.env(format!("GIT_{who}_NAME"), "corpus")
+                .env(format!("GIT_{who}_EMAIL"), "corpus@example.invalid")
+                .env(format!("GIT_{who}_DATE"), "2000-01-01T00:00:00Z");
+        }
+        let out = cmd
+            .args(args)
+            .output()
+            .map_err(|e| format!("cannot run git: {e}"))?;
+        if out.status.success() {
+            Ok(())
+        } else {
+            Err(format!(
+                "git {}: {}",
+                args[0],
+                String::from_utf8_lossy(&out.stderr).trim()
+            ))
+        }
+    };
+    run(&["init", "-q", "--template=", "--initial-branch=main"])?;
+    // Overrides the repository's own attributes, which could rewrite bytes.
+    let info = dir.join(".git/info");
+    std::fs::create_dir_all(&info)
+        .and_then(|()| std::fs::write(info.join("attributes"), "* -text -filter -ident\n"))
+        .map_err(|e| format!("{}: {e}", info.display()))?;
+    run(&["add", "--all", "--force", "."])?;
+    run(&[
+        "commit",
+        "-q",
+        "--no-verify",
+        "--allow-empty",
+        "-m",
+        "Corpus snapshot",
+    ])
+}
+
+/// True when `dir` is inside a repository. Unclear answers count as true.
+pub fn inside_repository(dir: &Path) -> Result<bool> {
+    let out = git(dir)
+        .env("LC_ALL", "C")
+        .args(["rev-parse", "--git-dir"])
+        .output()
+        .map_err(|e| format!("cannot run git: {e}"))?;
+    let refused = String::from_utf8_lossy(&out.stderr).contains("not a git repository");
+    Ok(out.status.success() || !refused)
+}

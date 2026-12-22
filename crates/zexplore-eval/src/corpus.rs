@@ -358,10 +358,11 @@ fn load(
     Ok(files)
 }
 
-/// Tree digest of a directory as it is now, ignoring symbolic links.
+/// Tree digest of a workspace as it is now, without symbolic links or `.git`.
 pub fn tree_of(dir: &Path) -> Result<String> {
     let mut files = Files::new();
     walk(dir, "", &mut files, &mut BTreeSet::new())?;
+    files.retain(|path, _| !path.starts_with(".git/"));
     let shas: Vec<_> = files
         .iter()
         .map(|(p, f)| (p.as_str(), digest::sha256(&f.bytes)))

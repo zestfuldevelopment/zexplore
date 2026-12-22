@@ -6,11 +6,12 @@
 //! Observed with Claude Code 2.1.356 and codex-cli 0.179.0:
 //!
 //! - Claude `input_tokens` excludes cache reads and writes. Codex
-//!   `input_tokens` includes both. `uncached_input` is comparable.
+//!   `input_tokens` includes both. `uncached` is comparable.
 //! - Claude `result.usage` covers the parent only and `modelUsage` covers the
 //!   whole tree. Delegate usage is the difference.
-//! - Codex `turn.completed` leaves out subagent tokens, and no other event
-//!   reports them.
+//! - Codex `turn.completed` leaves out subagent tokens. Each thread's session
+//!   record has them, one `token_usage_record` per response. Its model is the
+//!   requested one, so the model that served a Codex request is unknown.
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -25,36 +26,52 @@ pub enum Cli {
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
 pub struct Tokens {
-    pub uncached_input: Option<u64>,
+    pub uncached: Option<u64>,
     pub cache_read: Option<u64>,
+    /// All cache writes. The two lifetimes below split it where reported.
     pub cache_write: Option<u64>,
-    /// The three input classes together.
-    pub total_input: Option<u64>,
+    pub cache_write_short: Option<u64>,
+    pub cache_write_long: Option<u64>,
+    /// `uncached + cache_read + cache_write`
+    pub input_total: Option<u64>,
     pub output: Option<u64>,
-    /// Part of `output`, where the CLI reports it.
+    /// Part of `output`.
     pub reasoning_output: Option<u64>,
 }
 
-const ZERO: Tokens = Tokens {
-    uncached_input: Some(0),
-    cache_read: Some(0),
-    cache_write: Some(0),
-    total_input: Some(0),
-    output: Some(0),
-    reasoning_output: Some(0),
-};
-
 impl Tokens {
-    fn combine(self, other: Self, f: impl Fn(u64, u64) -> Option<u64>) -> Self {
-        let g = |a: Option<u64>, b: Option<u64>| f(a?, b?);
+    pub const ZERO: Self = Self::from_fields([Some(0); 8]);
+
+    /// Values in declaration order.
+    pub const fn from_fields(v: [Option<u64>; 8]) -> Self {
         Self {
-            uncached_input: g(self.uncached_input, other.uncached_input),
-            cache_read: g(self.cache_read, other.cache_read),
-            cache_write: g(self.cache_write, other.cache_write),
-            total_input: g(self.total_input, other.total_input),
-            output: g(self.output, other.output),
-            reasoning_output: g(self.reasoning_output, other.reasoning_output),
+            uncached: v[0],
+            cache_read: v[1],
+            cache_write: v[2],
+            cache_write_short: v[3],
+            cache_write_long: v[4],
+            input_total: v[5],
+            output: v[6],
+            reasoning_output: v[7],
         }
+    }
+
+    pub fn fields(&self) -> [(&'static str, Option<u64>); 8] {
+        [
+            ("uncached", self.uncached),
+            ("cache_read", self.cache_read),
+            ("cache_write", self.cache_write),
+            ("cache_write_short", self.cache_write_short),
+            ("cache_write_long", self.cache_write_long),
+            ("input_total", self.input_total),
+            ("output", self.output),
+            ("reasoning_output", self.reasoning_output),
+        ]
+    }
+
+    fn combine(self, other: Self, f: impl Fn(u64, u64) -> Option<u64>) -> Self {
+        let (a, b) = (self.fields(), other.fields());
+        Self::from_fields(std::array::from_fn(|i| f(a[i].1?, b[i].1?)))
     }
 
     fn plus(self, other: Self) -> Self {
@@ -65,34 +82,100 @@ impl Tokens {
         self.combine(other, u64::checked_sub)
     }
 
-    fn from_claude(uncached: Option<u64>, read: Option<u64>, write: Option<u64>) -> Self {
+    fn sum(items: impl IntoIterator<Item = Self>) -> Self {
+        items.into_iter().fold(Self::ZERO, Self::plus)
+    }
+
+    /// `usage` of a Claude message or result.
+    fn claude(u: &Value) -> Self {
+        let split = |key: &str| u.get("cache_creation").and_then(|c| num(c, key));
+        let details = |key: &str| u.get("output_tokens_details").and_then(|d| num(d, key));
         Self {
-            uncached_input: uncached,
+            cache_write_short: split("ephemeral_5m_input_tokens"),
+            cache_write_long: split("ephemeral_1h_input_tokens"),
+            output: num(u, "output_tokens"),
+            reasoning_output: details("thinking_tokens"),
+            ..Self::disjoint(
+                num(u, "input_tokens"),
+                num(u, "cache_read_input_tokens"),
+                num(u, "cache_creation_input_tokens"),
+            )
+        }
+    }
+
+    /// One `modelUsage` entry.
+    fn claude_model(m: &Value) -> Self {
+        Self {
+            cache_write_short: num(m, "cacheCreationEphemeral5mInputTokens"),
+            cache_write_long: num(m, "cacheCreationEphemeral1hInputTokens"),
+            output: num(m, "outputTokens"),
+            reasoning_output: num(m, "thinkingTokens"),
+            ..Self::disjoint(
+                num(m, "inputTokens"),
+                num(m, "cacheReadInputTokens"),
+                num(m, "cacheCreationInputTokens"),
+            )
+        }
+    }
+
+    fn disjoint(uncached: Option<u64>, read: Option<u64>, write: Option<u64>) -> Self {
+        Self {
+            uncached,
             cache_read: read,
             cache_write: write,
-            total_input: (|| uncached?.checked_add(read?)?.checked_add(write?))(),
+            input_total: (|| uncached?.checked_add(read?)?.checked_add(write?))(),
             ..Self::default()
         }
     }
 
-    fn fields(&self) -> [(&'static str, Option<u64>); 6] {
-        [
-            ("uncached_input", self.uncached_input),
-            ("cache_read", self.cache_read),
-            ("cache_write", self.cache_write),
-            ("total_input", self.total_input),
-            ("output", self.output),
-            ("reasoning_output", self.reasoning_output),
-        ]
+    /// Codex counts cached tokens inside `input_tokens`.
+    fn codex(u: &Value) -> Self {
+        let (input, read, write) = (
+            num(u, "input_tokens"),
+            num(u, "cached_input_tokens"),
+            num(u, "cache_write_input_tokens"),
+        );
+        Self {
+            uncached: (|| input?.checked_sub(read?)?.checked_sub(write?))(),
+            cache_read: read,
+            cache_write: write,
+            input_total: input,
+            output: num(u, "output_tokens"),
+            reasoning_output: num(u, "reasoning_output_tokens"),
+            ..Self::default()
+        }
+    }
+
+    fn input(&self) -> [Option<u64>; 3] {
+        [self.uncached, self.cache_read, self.cache_write]
     }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
+pub enum Scope {
+    Parent,
+    Delegate,
+}
+
+/// One model response.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Request {
+    pub scope: Scope,
+    /// Served model for Claude, requested model for Codex.
+    pub model: Option<String>,
+    pub tokens: Tokens,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Basis {
-    /// The CLI printed its final usage.
+    /// The CLI finished and printed its usage.
     Final,
-    /// The stream ended early. Totals are unknown.
+    /// The CLI printed usage after an interrupt. The request in flight is
+    /// missing from it, so every total is a lower bound.
+    Aborted,
+    /// No final usage. Totals are unknown.
     Interrupted,
 }
 
@@ -104,16 +187,19 @@ pub struct Usage {
     /// Subagent usage. For Claude it is tree minus parent, so it can include
     /// auxiliary calls when a subagent ran.
     pub delegate: Tokens,
-    /// Calls the CLI made for itself. Known only when no subagent ran.
+    /// Calls the CLI made for itself. Known only for Claude without subagents.
     pub auxiliary: Tokens,
-    /// The whole-tree total, only where the CLI reports one.
+    /// Everything the CLI accounts for, whichever agent used it.
     pub tree: Tokens,
+    pub tree_by_model: Option<BTreeMap<String, Tokens>>,
     pub subagents_started: Option<u64>,
+    /// Responses in stream order. Claude lists the parent's only, and its
+    /// per-response output is a placeholder and so left unknown.
+    pub requests: Vec<Request>,
     /// Input seen before an interruption. The true value is at least this.
     pub parent_input_at_least: Option<u64>,
-    /// Input side of the parent's last model call.
+    /// Input side of the parent's last response.
     pub final_context_input: Option<u64>,
-    pub parent_model_calls: Option<u64>,
     pub served_models: Option<BTreeSet<String>>,
     pub model_fallbacks: Option<u64>,
     /// The CLI's own estimate at list prices. Not a bill.
@@ -133,10 +219,11 @@ impl Usage {
             delegate: none,
             auxiliary: none,
             tree: none,
+            tree_by_model: None,
             subagents_started: None,
+            requests: Vec::new(),
             parent_input_at_least: None,
             final_context_input: None,
-            parent_model_calls: None,
             served_models: None,
             model_fallbacks: None,
             cost_estimate_usd: None,
@@ -145,7 +232,19 @@ impl Usage {
         }
     }
 
-    fn list_unknown(mut self) -> Self {
+    fn parent_requests(&self) -> impl DoubleEndedIterator<Item = &Request> {
+        self.requests.iter().filter(|r| r.scope == Scope::Parent)
+    }
+
+    /// Fills in what the parent's responses establish.
+    fn finish(mut self) -> Self {
+        if self.basis == Basis::Interrupted {
+            self.parent_input_at_least = self.parent_requests().map(|r| r.tokens.input_total).sum();
+        } else {
+            let last = self.parent_requests().next_back().map(|r| r.tokens);
+            self.final_context_input = last.and_then(|t| t.input_total);
+        }
+        let mut unknown = Vec::new();
         for (scope, tokens) in [
             ("parent", &self.parent),
             ("delegate", &self.delegate),
@@ -154,22 +253,23 @@ impl Usage {
         ] {
             for (field, value) in tokens.fields() {
                 if value.is_none() {
-                    self.unknown.push(format!("{scope}.{field}"));
+                    unknown.push(format!("{scope}.{field}"));
                 }
             }
         }
         for (name, missing) in [
+            ("tree_by_model", self.tree_by_model.is_none()),
             ("subagents_started", self.subagents_started.is_none()),
             ("final_context_input", self.final_context_input.is_none()),
-            ("parent_model_calls", self.parent_model_calls.is_none()),
             ("served_models", self.served_models.is_none()),
             ("model_fallbacks", self.model_fallbacks.is_none()),
             ("cost_estimate_usd", self.cost_estimate_usd.is_none()),
         ] {
             if missing {
-                self.unknown.push(name.into());
+                unknown.push(name.into());
             }
         }
+        self.unknown = unknown;
         self
     }
 }
@@ -183,25 +283,29 @@ pub struct Reported {
     pub tool_calls: BTreeMap<String, u64>,
 }
 
-pub fn parse(cli: Cli, stream: &str) -> (Usage, Reported) {
-    let mut events = Vec::new();
+/// `sessions` holds Codex session records, one string per thread. Claude has none.
+pub fn parse(cli: Cli, stream: &str, sessions: &[String]) -> (Usage, Reported) {
     let mut unreadable = 0;
-    for line in stream.lines().filter(|l| !l.trim().is_empty()) {
-        match serde_json::from_str::<Value>(line) {
-            Ok(v) => events.push(v),
-            Err(_) => unreadable += 1,
-        }
-    }
+    let mut read = |text: &str| -> Vec<Value> {
+        let lines = text.lines().filter(|l| !l.trim().is_empty());
+        lines
+            .filter_map(|l| serde_json::from_str(l).map_err(|_| unreadable += 1).ok())
+            .collect()
+    };
+    let events = read(stream);
     let (mut usage, reported) = match cli {
         Cli::Claude => claude(&events),
-        Cli::Codex => codex(&events),
+        Cli::Codex => {
+            let threads: Vec<_> = sessions.iter().map(|s| read(s)).collect();
+            codex(&events, &threads)
+        }
     };
     if unreadable > 0 {
         usage
             .notes
             .push(format!("{unreadable} lines were not JSON"));
     }
-    (usage.list_unknown(), reported)
+    (usage.finish(), reported)
 }
 
 fn num(v: &Value, key: &str) -> Option<u64> {
@@ -215,8 +319,8 @@ fn text<'a>(v: &'a Value, key: &str) -> Option<&'a str> {
 fn claude(events: &[Value]) -> (Usage, Reported) {
     let mut usage = Usage::new(Cli::Claude);
     let mut reported = Reported::default();
-    let mut calls: Vec<(&str, Option<u64>)> = Vec::new();
     let mut models = BTreeSet::new();
+    let mut ids = BTreeSet::new();
     let mut spawned_seen = 0;
 
     for event in events
@@ -229,7 +333,6 @@ fn claude(events: &[Value]) -> (Usage, Reported) {
             continue; // Written by the CLI, not a model.
         }
         models.extend(model.map(String::from));
-        let parent = event.get("parent_tool_use_id").is_none_or(Value::is_null);
         for block in message["content"].as_array().into_iter().flatten() {
             if text(block, "type") == Some("tool_use") {
                 let name = text(block, "name").unwrap_or("unknown");
@@ -237,99 +340,106 @@ fn claude(events: &[Value]) -> (Usage, Reported) {
                 spawned_seen += u64::from(name == "Agent" || name == "Task");
             }
         }
-        // One message is repeated for each content block with the same usage.
-        let id = text(message, "id").unwrap_or("");
-        if parent && calls.last().is_none_or(|(last, _)| *last != id) {
-            let u = &message["usage"];
-            let t = Tokens::from_claude(
-                num(u, "input_tokens"),
-                num(u, "cache_read_input_tokens"),
-                num(u, "cache_creation_input_tokens"),
-            );
-            calls.push((id, t.total_input));
+        // One response is repeated for each content block with the same usage.
+        let parent = event.get("parent_tool_use_id").is_none_or(Value::is_null);
+        if parent && ids.insert(text(message, "id").unwrap_or("")) {
+            usage.requests.push(Request {
+                scope: Scope::Parent,
+                model: model.map(String::from),
+                tokens: Tokens {
+                    output: None,
+                    reasoning_output: None,
+                    ..Tokens::claude(&message["usage"])
+                },
+            });
         }
     }
-    usage.final_context_input = calls.last().and_then(|c| c.1);
-    usage.parent_model_calls = Some(calls.len() as u64);
-    usage.model_fallbacks = Some(
-        events
-            .iter()
-            .filter(|e| text(e, "subtype") == Some("model_fallback"))
-            .count() as u64,
-    );
 
     let results: Vec<_> = events
         .iter()
         .filter(|e| text(e, "type") == Some("result"))
         .collect();
     let Some(result) = results.last() else {
-        // Repeated output counts are placeholders, so only input has a bound.
-        usage.parent_input_at_least = calls.iter().map(|c| c.1).sum();
-        usage.parent_model_calls = None;
-        usage.model_fallbacks = None;
-        usage.final_context_input = None;
         usage
             .notes
             .push("no result event: totals are unknown".into());
         return (usage, reported);
     };
-    usage.basis = Basis::Final;
+    let aborted = text(result, "terminal_reason").is_some_and(|r| r.starts_with("aborted"));
+    usage.basis = if aborted {
+        Basis::Aborted
+    } else {
+        Basis::Final
+    };
+    if aborted {
+        usage
+            .notes
+            .push("the run was interrupted: usage leaves out the request in flight".into());
+    }
     reported.outcome = text(result, "subtype").map(Into::into);
     reported.is_error = result["is_error"].as_bool();
     usage.cost_estimate_usd = result["total_cost_usd"].as_f64();
+    usage.model_fallbacks = Some(
+        events
+            .iter()
+            .filter(|e| text(e, "subtype") == Some("model_fallback"))
+            .count() as u64,
+    );
     usage.subagents_started = result
         .get("subagent_stats")
         .and_then(|s| num(s, "spawned"))
         .or((spawned_seen > 0).then_some(spawned_seen));
 
-    if results.len() == 1 {
-        let u = &result["usage"];
-        usage.parent = Tokens {
-            output: num(u, "output_tokens"),
-            reasoning_output: u
-                .get("output_tokens_details")
-                .and_then(|d| num(d, "thinking_tokens")),
-            ..Tokens::from_claude(
-                num(u, "input_tokens"),
-                num(u, "cache_read_input_tokens"),
-                num(u, "cache_creation_input_tokens"),
-            )
-        };
+    // Input counts on responses are exact, so they show whether several
+    // results each cover their own part or repeat a running total.
+    let seen = Tokens::sum(usage.requests.iter().map(|r| r.tokens)).input();
+    let each: Vec<_> = results
+        .iter()
+        .map(|r| Tokens::claude(&r["usage"]))
+        .collect();
+    let (last, sum) = (each[each.len() - 1], Tokens::sum(each.iter().copied()));
+    if each.len() == 1 {
+        usage.parent = last;
+        if last
+            .input()
+            .iter()
+            .zip(seen)
+            .any(|(r, s)| r.is_some() && s.is_some() && *r != s)
+        {
+            usage
+                .notes
+                .push("the result's input differs from the sum over responses".into());
+        }
+    } else if sum.input() == seen {
+        usage.parent = sum;
+    } else if last.input() == seen {
+        usage.parent = last;
     } else {
         usage.notes.push(format!(
-            "{} result events: parent usage is ambiguous",
-            results.len()
+            "{} result events do not reconcile: parent usage is unknown",
+            each.len()
         ));
     }
 
     if let Some(by_model) = result["modelUsage"].as_object() {
-        usage.tree = by_model.values().fold(ZERO, |sum, m| {
-            sum.plus(Tokens {
-                output: num(m, "outputTokens"),
-                reasoning_output: num(m, "thinkingTokens"),
-                ..Tokens::from_claude(
-                    num(m, "inputTokens"),
-                    num(m, "cacheReadInputTokens"),
-                    num(m, "cacheCreationInputTokens"),
-                )
-            })
-        });
+        let by_model: BTreeMap<_, _> = by_model
+            .iter()
+            .map(|(name, m)| (name.clone(), Tokens::claude_model(m)))
+            .collect();
+        usage.tree = Tokens::sum(by_model.values().copied());
         models.extend(by_model.keys().cloned());
+        usage.tree_by_model = Some(by_model);
     }
     let rest = usage.tree.minus(usage.parent);
-    if rest
-        .fields()
-        .iter()
-        .zip(usage.tree.fields())
-        .zip(usage.parent.fields())
-        .any(|((r, t), p)| r.1.is_none() && t.1.is_some() && p.1.is_some())
-    {
+    let known = |t: Tokens| t.fields().map(|f| f.1.is_some());
+    let (tree, parent, left) = (known(usage.tree), known(usage.parent), known(rest));
+    if (0..left.len()).any(|i| tree[i] && parent[i] && !left[i]) {
         usage
             .notes
             .push("the tree total is smaller than the parent's usage".into());
     }
     match usage.subagents_started {
-        Some(0) => (usage.delegate, usage.auxiliary) = (ZERO, rest),
+        Some(0) => (usage.delegate, usage.auxiliary) = (Tokens::ZERO, rest),
         Some(_) => usage.delegate = rest,
         None => {}
     }
@@ -337,7 +447,7 @@ fn claude(events: &[Value]) -> (Usage, Reported) {
     (usage, reported)
 }
 
-fn codex(events: &[Value]) -> (Usage, Reported) {
+fn codex(events: &[Value], threads: &[Vec<Value>]) -> (Usage, Reported) {
     let mut usage = Usage::new(Cli::Codex);
     let mut reported = Reported::default();
     let mut turns = Vec::new();
@@ -347,38 +457,71 @@ fn codex(events: &[Value]) -> (Usage, Reported) {
     for event in events {
         // A started item counts too, in case the run ends before it completes.
         let item = &event["item"];
-        if matches!(
-            text(item, "type"),
-            Some("collab_tool_call" | "sub_agent_activity")
-        ) {
+        let kind = text(item, "type").unwrap_or("unknown");
+        if matches!(kind, "collab_tool_call" | "sub_agent_activity") {
             delegated = true;
             if text(item, "tool") == Some("spawn_agent") {
                 spawned.insert(text(item, "id").unwrap_or(""));
             }
         }
         match text(event, "type").unwrap_or("") {
-            kind @ ("turn.completed" | "turn.failed") => {
-                reported.outcome = Some(kind.into());
-                reported.is_error = Some(kind == "turn.failed");
+            end @ ("turn.completed" | "turn.failed") => {
+                reported.outcome = Some(end.into());
+                reported.is_error = Some(end == "turn.failed");
                 turns.push(event.get("usage"));
             }
             "error" if reported.is_error.is_none() => reported.is_error = Some(true),
-            "item.completed" => {
-                let kind = text(item, "type").unwrap_or("unknown");
-                if !matches!(kind, "agent_message" | "reasoning" | "sub_agent_activity") {
-                    let name = match (kind, text(item, "tool")) {
-                        ("mcp_tool_call", Some(tool)) => {
-                            format!("mcp__{}__{tool}", text(item, "server").unwrap_or("unknown"))
-                        }
-                        (_, Some(tool)) => format!("{kind}:{tool}"),
-                        _ => kind.into(),
-                    };
-                    *reported.tool_calls.entry(name).or_default() += 1;
-                }
+            "item.completed"
+                if !matches!(kind, "agent_message" | "reasoning" | "sub_agent_activity") =>
+            {
+                let name = match (kind, text(item, "tool")) {
+                    ("mcp_tool_call", Some(tool)) => {
+                        format!("mcp__{}__{tool}", text(item, "server").unwrap_or("unknown"))
+                    }
+                    (_, Some(tool)) => format!("{kind}:{tool}"),
+                    _ => kind.into(),
+                };
+                *reported.tool_calls.entry(name).or_default() += 1;
             }
             _ => {}
         }
     }
+
+    let mut children = 0;
+    let mut children_complete = true;
+    for thread in threads {
+        let of_kind = |kind: &'static str| {
+            thread
+                .iter()
+                .filter(move |e| text(e, "type") == Some(kind))
+                .map(|e| &e["payload"])
+        };
+        let child = of_kind("session_meta").any(|m| text(m, "parent_thread_id").is_some());
+        let mut ids = BTreeSet::new();
+        for record in of_kind("token_usage_record") {
+            if ids.insert(text(record, "response_id").unwrap_or("")) {
+                usage.requests.push(Request {
+                    scope: if child {
+                        Scope::Delegate
+                    } else {
+                        Scope::Parent
+                    },
+                    model: text(record, "model").map(String::from),
+                    tokens: Tokens::codex(&record["usage"]),
+                });
+            }
+        }
+        if child {
+            children += 1;
+            let ended = of_kind("event_msg").any(|m| text(m, "type") == Some("task_complete"));
+            children_complete &= ended && !ids.is_empty();
+        }
+    }
+    let total = |scope: Scope| {
+        let of_scope = usage.requests.iter().filter(|r| r.scope == scope);
+        Tokens::sum(of_scope.map(|r| r.tokens))
+    };
+    let (parent, delegate) = (total(Scope::Parent), total(Scope::Delegate));
 
     match turns.as_slice() {
         [] => usage
@@ -386,33 +529,43 @@ fn codex(events: &[Value]) -> (Usage, Reported) {
             .push("no turn.completed event: totals are unknown".into()),
         [Some(u)] => {
             usage.basis = Basis::Final;
-            let (input, read, write) = (
-                num(u, "input_tokens"),
-                num(u, "cached_input_tokens"),
-                num(u, "cache_write_input_tokens"),
-            );
-            usage.parent = Tokens {
-                uncached_input: (|| input?.checked_sub(read?)?.checked_sub(write?))(),
-                cache_read: read,
-                cache_write: write,
-                total_input: input,
-                output: num(u, "output_tokens"),
-                reasoning_output: num(u, "reasoning_output_tokens"),
-            };
+            usage.parent = Tokens::codex(u);
+            if !threads.is_empty() && parent != usage.parent {
+                usage
+                    .notes
+                    .push("the session record does not add up to turn.completed".into());
+            }
         }
         [None] => usage.notes.push("the turn ended without usage".into()),
         many => usage
             .notes
             .push(format!("{} turns: parent usage is ambiguous", many.len())),
     }
-    if delegated {
-        usage.subagents_started = Some(spawned.len() as u64);
-        usage
-            .notes
-            .push("a subagent ran and codex exec does not report its tokens".into());
-    } else if usage.basis == Basis::Final {
-        usage.subagents_started = Some(0);
-        usage.delegate = ZERO;
+    let started = spawned.len().max(children) as u64;
+    if usage.basis == Basis::Final {
+        if children > 0 && children as u64 == started && children_complete {
+            usage.delegate = delegate;
+        } else if !delegated && children == 0 {
+            usage.delegate = Tokens::ZERO;
+        } else {
+            usage
+                .notes
+                .push("a subagent ran without a complete session record".into());
+        }
+        usage.tree = usage.parent.plus(usage.delegate);
+        // Splitting by model needs a record for every response.
+        if !threads.is_empty() && parent == usage.parent && usage.delegate.input_total.is_some() {
+            let mut by_model = BTreeMap::new();
+            for r in &usage.requests {
+                let model = r.model.clone().unwrap_or_else(|| "unknown".into());
+                let sum = by_model.entry(model).or_insert(Tokens::ZERO);
+                *sum = sum.plus(r.tokens);
+            }
+            usage.tree_by_model = Some(by_model);
+        }
+    }
+    if usage.basis == Basis::Final || started > 0 {
+        usage.subagents_started = Some(started);
     }
     (usage, reported)
 }
@@ -423,32 +576,25 @@ mod tests {
 
     #[test]
     fn exp_cost_001_unknown_is_contagious() {
-        let known = Tokens {
-            cache_read: Some(5),
-            ..ZERO
-        };
         let partial = Tokens {
             cache_read: None,
-            ..ZERO
+            ..Tokens::ZERO
         };
-        assert_eq!(known.plus(partial).cache_read, None);
-        assert_eq!(known.plus(partial).output, Some(0));
-        assert_eq!(
-            Tokens::from_claude(Some(1), None, Some(2)).total_input,
-            None
-        );
+        assert_eq!(Tokens::ZERO.plus(partial).cache_read, None);
+        assert_eq!(Tokens::ZERO.plus(partial).output, Some(0));
+        assert_eq!(Tokens::disjoint(Some(1), None, Some(2)).input_total, None);
     }
 
     #[test]
     fn exp_cost_001_empty_stream_is_unknown_not_zero() {
         for cli in [Cli::Claude, Cli::Codex] {
-            let (usage, reported) = parse(cli, "");
+            let (usage, reported) = parse(cli, "", &[]);
             assert_eq!(usage.basis, Basis::Interrupted);
             assert_eq!(usage.parent, Tokens::default());
             assert_eq!(usage.delegate, Tokens::default());
             assert_eq!(usage.subagents_started, None);
             assert_eq!(reported.outcome, None);
-            assert!(usage.unknown.contains(&"parent.total_input".to_string()));
+            assert!(usage.unknown.contains(&"parent.input_total".to_string()));
         }
     }
 }

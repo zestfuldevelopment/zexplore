@@ -27,6 +27,10 @@ pub struct Mount {
 
 pub struct Sandbox<'a> {
     pub workspace: &'a Path,
+    pub writable: bool,
+    /// Host directory that receives the CLI's session records, and where the
+    /// CLI writes them below the sandbox home.
+    pub sessions: Option<(&'a Path, &'static str)>,
     /// Holds `proxy.sock`.
     pub run_dir: &'a Path,
     pub mounts: Vec<Mount>,
@@ -37,7 +41,7 @@ pub struct Sandbox<'a> {
 
 impl Sandbox<'_> {
     /// Builds the command. The returned descriptor must live until it is spawned.
-    pub fn command(self, argv: &[String]) -> Result<(Command, Option<OwnedFd>)> {
+    pub fn command(self, argv: &[String], limit_secs: u64) -> Result<(Command, Option<OwnedFd>)> {
         let runner = std::env::current_exe().map_err(|e| format!("own path: {e}"))?;
         let passwd = self.run_dir.join("passwd");
         // SAFETY: getuid cannot fail and touches no memory.
@@ -79,13 +83,11 @@ impl Sandbox<'_> {
         for mount in &self.mounts {
             add(&[&"--ro-bind", &mount.host, &mount.guest]);
         }
-        add(&[
-            &"--bind",
-            &self.workspace,
-            &WORKSPACE,
-            &"--chdir",
-            &WORKSPACE,
-        ]);
+        let bind = if self.writable { "--bind" } else { "--ro-bind" };
+        add(&[&bind, &self.workspace, &WORKSPACE, &"--chdir", &WORKSPACE]);
+        if let Some((host, guest)) = self.sessions {
+            add(&[&"--bind", &host, &format!("{HOME}/{guest}")]);
+        }
         let proxy = format!("http://127.0.0.1:{PROXY_PORT}");
         for (key, value) in [
             ("HOME", HOME),
@@ -126,7 +128,13 @@ impl Sandbox<'_> {
             add(&[&format!("{HOME}/{path}")]);
             inherited = Some(fd);
         }
-        add(&[&"--", &RUNNER, &"sandbox-init", &"--"]);
+        add(&[
+            &"--",
+            &RUNNER,
+            &"sandbox-init",
+            &limit_secs.to_string(),
+            &"--",
+        ]);
 
         let mut command = Command::new("bwrap");
         command.args(args).args(argv).env_clear();
@@ -148,14 +156,38 @@ impl Sandbox<'_> {
     }
 }
 
-/// Runs inside the sandbox: opens the proxy port, then runs the CLI.
-pub fn init(argv: &[String]) -> Result<i32> {
+/// Time the CLI has to report its usage after an interrupt.
+pub const GRACE_SECS: u64 = 15;
+/// Exit code when the CLI ignored the interrupt.
+pub const KILLED: i32 = 137;
+
+/// Runs inside the sandbox: opens the proxy port, then runs the CLI and
+/// interrupts it at the time limit.
+pub fn init(limit_secs: u64, argv: &[String]) -> Result<i32> {
+    use std::time::{Duration, Instant};
     crate::proxy::forward(PROXY_PORT, SOCKET)?;
     let (program, args) = argv.split_first().ok_or("nothing to run")?;
-    let status = Command::new(program)
+    let mut child = Command::new(program)
         .args(args)
-        .status()
+        .spawn()
         .map_err(|e| format!("cannot start {program}: {e}"))?;
+    let start = Instant::now();
+    let limit = Duration::from_secs(limit_secs);
+    let mut interrupted = false;
+    let status = loop {
+        if let Some(status) = child.try_wait().map_err(|e| format!("wait: {e}"))? {
+            break status;
+        }
+        if !interrupted && start.elapsed() >= limit {
+            interrupted = true;
+            // SAFETY: the child has not been waited for, so its id is still its own.
+            unsafe { libc::kill(child.id() as libc::pid_t, libc::SIGINT) };
+        }
+        if start.elapsed() >= limit + Duration::from_secs(GRACE_SECS) {
+            return Ok(KILLED); // Leaving ends every process in the sandbox.
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    };
     use std::os::unix::process::ExitStatusExt;
     Ok(status
         .code()
