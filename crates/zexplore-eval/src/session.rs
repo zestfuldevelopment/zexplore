@@ -673,7 +673,7 @@ mod linux {
         record.first_output_ms = first;
         let mut leaks = out_leaks + err_leaks;
         leaks += redactions.scrub(&sessions)? + redactions.scrub(&workspace)?;
-        let log = gate.log();
+        let log = gate.finish();
         record.isolation.connections = log.allowed;
         for (program, n) in log.not_cli {
             let (program, hits) = redactions.redact(&program);
@@ -699,6 +699,10 @@ mod linux {
         record.stderr_sha256 = Some(digest::sha256(errors.as_bytes()));
         let threads = read_sessions(&sessions)?;
         (record.usage, record.reported) = parse(config.cli, &text, &threads);
+        let silent = text.trim().is_empty() && threads.is_empty();
+        if config.cli == Cli::Codex && silent && errors.starts_with("Error: Not logged in.") {
+            record.reported.error = Some(NOT_LOGGED_IN.into());
+        }
         let answer = transcript::answer(config.cli, &text);
         if let Some(answer) = &answer {
             record.answer_sha256 = Some(digest::sha256(answer.as_bytes()));
@@ -855,9 +859,12 @@ mod linux {
         })
     }
 
+    /// Codex says this only as text, before it writes any record.
+    const NOT_LOGGED_IN: &str = "not_logged_in";
+
     /// Errors that come from the provider, the login or this runner. Any
     /// other error counts against the agent.
-    const NOT_THE_AGENT: [&str; 15] = [
+    const NOT_THE_AGENT: [&str; 16] = [
         // Claude Code
         "authentication_failed",
         "oauth_org_not_allowed",
@@ -875,6 +882,7 @@ mod linux {
         "response_stream_connection_failed",
         "response_stream_disconnected",
         "response_too_many_failed_attempts",
+        NOT_LOGGED_IN,
     ];
 
     /// Classifies a run from what was recorded, never from its answer.
@@ -886,10 +894,7 @@ mod linux {
         // Isolation.
         let isolation = &record.isolation;
         match &isolation.surroundings {
-            None => add(
-                Class::Contaminated,
-                "the sandbox did not report its state".into(),
-            ),
+            None => add(Class::Invalid, "the sandbox did not start the CLI".into()),
             Some(seen) => {
                 if seen.ptrace_scope.is_none_or(|n| n == 0) {
                     let why = "a shell could take over the CLI's process on this host";
@@ -1008,11 +1013,6 @@ mod linux {
                 false => Class::Failed,
             };
             add(class, format!("the CLI reported {error}"));
-        }
-
-        if failed && !timed_out && record.usage.requests.is_empty() {
-            let why = "the CLI stopped before any model response";
-            add(Class::Invalid, why.into());
         }
 
         // The agent's doing.

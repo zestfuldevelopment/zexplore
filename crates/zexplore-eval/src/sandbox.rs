@@ -175,7 +175,7 @@ pub fn init(limit_secs: u64, channel: OwnedFd, argv: &[String]) -> Result<i32> {
         libc::fcntl(channel.as_raw_fd(), libc::F_SETFD, libc::FD_CLOEXEC);
         libc::prctl(libc::PR_SET_DUMPABLE, 0);
     }
-    crate::proxy::report(&channel, &surroundings()?)?;
+    let seen = surroundings()?;
     let listener = std::net::TcpListener::bind(("127.0.0.1", PROXY_PORT))
         .map_err(|e| format!("cannot listen inside the sandbox: {e}"))?;
     let (program, args) = argv.split_first().ok_or("nothing to run")?;
@@ -203,6 +203,8 @@ pub fn init(limit_secs: u64, channel: OwnedFd, argv: &[String]) -> Result<i32> {
     let mut child = command
         .spawn()
         .map_err(|e| format!("cannot start {program}: {e}"))?;
+    // Sent only now, so a missing report means that no CLI ever ran.
+    crate::proxy::report(&channel, &seen)?;
     crate::proxy::forward(listener, channel, child.id());
     let start = Instant::now();
     let limit = Duration::from_secs(limit_secs);

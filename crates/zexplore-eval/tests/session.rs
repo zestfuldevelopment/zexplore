@@ -181,7 +181,10 @@ fn a_failed_run_is_kept_with_its_exit_code() {
     let run = run(&corpus, &out, "exit 7", 20);
     assert_eq!(run.record["exit"], json!({"kind": "exited", "code": 7}));
     assert_eq!(run.record["cli_version"], "fake 1.0");
-    assert_eq!(run.record["class"], "invalid", "no model ever answered");
+    assert_eq!(
+        run.record["class"], "failed",
+        "a crash counts, even before a response"
+    );
     assert!(!run.record["problems"].as_array().unwrap().is_empty());
 }
 
@@ -265,7 +268,14 @@ fn exp_cost_001_runs_are_classified_from_recorded_facts() {
         "invalid",
         "not the agent's doing"
     );
-    assert_eq!(class(&[said, limited]), "failed");
+    assert_eq!(class(&[said.clone(), limited]), "failed");
+    let mut no_total = result(5, "x");
+    no_total.as_object_mut().unwrap().remove("modelUsage");
+    assert_eq!(
+        class(&[said, no_total]),
+        "invalid",
+        "the whole run cannot be checked"
+    );
 }
 
 #[test]

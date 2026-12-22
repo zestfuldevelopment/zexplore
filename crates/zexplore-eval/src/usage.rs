@@ -207,6 +207,9 @@ pub struct Usage {
     pub model_fallbacks: Option<u64>,
     /// The CLI's own estimate at list prices. Not a bill.
     pub cost_estimate_usd: Option<f64>,
+    /// The session records contradict each other or do not say whose they are.
+    #[serde(skip)]
+    ambiguous: bool,
     /// Names of the values above that are unknown.
     pub unknown: Vec<String>,
     /// Token fields this CLI never reports. They are null too, but not unknown.
@@ -233,6 +236,7 @@ impl Usage {
             served_models: None,
             model_fallbacks: None,
             cost_estimate_usd: None,
+            ambiguous: false,
             unknown: Vec::new(),
             not_applicable: match cli {
                 Cli::Claude => vec![],
@@ -246,6 +250,29 @@ impl Usage {
         self.requests.iter().filter(|r| r.scope == Scope::Parent)
     }
 
+    /// Whether the parent's responses add up to its total and, for Claude, the
+    /// whole run covers the parent. None if a count this needs is missing.
+    /// Codex has no separate total for the whole run.
+    fn add_up(&self) -> Option<bool> {
+        let seen = Tokens::sum(self.parent_requests().map(|r| r.tokens)).input_total?;
+        let adds_up = seen == self.parent.input_total?;
+        if self.cli == Cli::Codex {
+            return Some(adds_up);
+        }
+        let mut covers = true;
+        for ((name, tree), (_, parent)) in self.tree.fields().into_iter().zip(self.parent.fields())
+        {
+            // The CLI may leave these splits out. The totals stand without them.
+            let optional = ["cache_write_short", "cache_write_long", "reasoning_output"];
+            match (tree, parent) {
+                (Some(tree), Some(parent)) => covers &= tree >= parent,
+                _ if optional.contains(&name) => {}
+                _ => return None,
+            }
+        }
+        Some(adds_up && covers)
+    }
+
     /// Fills in what the parent's responses establish.
     fn finish(mut self) -> Self {
         if self.basis == Basis::Interrupted {
@@ -255,19 +282,11 @@ impl Usage {
             self.final_context_input = last.and_then(|t| t.input_total);
         }
         if self.basis == Basis::Final {
-            let seen = Tokens::sum(self.parent_requests().map(|r| r.tokens)).input_total;
-            let whole =
-                |(tree, parent): (Option<u64>, Option<u64>)| tree.is_none() || tree >= parent;
-            let covers = self
-                .tree
-                .fields()
-                .map(|f| f.1)
-                .into_iter()
-                .zip(self.parent.fields().map(|f| f.1))
-                .all(whole);
-            self.reconciles = seen
-                .zip(self.parent.input_total)
-                .map(|(a, b)| a == b && covers);
+            self.reconciles = if self.ambiguous {
+                Some(false)
+            } else {
+                self.add_up()
+            };
         }
         let mut unknown = Vec::new();
         for (scope, tokens) in [
@@ -515,8 +534,13 @@ fn codex(events: &[Value], threads: &[Vec<Value>]) -> (Usage, Reported) {
         }
     }
 
-    let mut children = 0;
-    let mut children_complete = true;
+    // A child's file can repeat its parent's history, and a file can be given
+    // twice. Each usage record names its own thread, so that decides whose it
+    // is, and a response counts once however often it appears.
+    let mut seen: BTreeMap<(&str, &str), Tokens> = BTreeMap::new();
+    let mut runs = BTreeSet::new();
+    let mut children: BTreeMap<&str, bool> = BTreeMap::new(); // Whether each one ended.
+    let mut recorded = BTreeSet::new();
     for thread in threads {
         let of_kind = |kind: &'static str| {
             thread
@@ -524,8 +548,12 @@ fn codex(events: &[Value], threads: &[Vec<Value>]) -> (Usage, Reported) {
                 .filter(move |e| text(e, "type") == Some(kind))
                 .map(|e| &e["payload"])
         };
-        let child = of_kind("session_meta").any(|m| text(m, "parent_thread_id").is_some());
-        if !child {
+        // The first entry describes the file itself.
+        let meta = of_kind("session_meta").next().unwrap_or(&Value::Null);
+        if text(meta, "parent_thread_id").is_some() {
+            let ended = of_kind("event_msg").any(|m| text(m, "type") == Some("task_complete"));
+            *children.entry(text(meta, "id").unwrap_or("")).or_default() |= ended;
+        } else {
             let errors = of_kind("event_msg").filter(|m| text(m, "type") == Some("error"));
             // A plain name, or an object with the name as its only key.
             reported.error = errors.into_iter().next_back().and_then(|m| {
@@ -536,26 +564,44 @@ fn codex(events: &[Value], threads: &[Vec<Value>]) -> (Usage, Reported) {
                 name.map(Into::into)
             });
         }
-        let mut ids = BTreeSet::new();
         for record in of_kind("token_usage_record") {
-            if ids.insert(text(record, "response_id").unwrap_or("")) {
-                usage.requests.push(Request {
-                    scope: if child {
-                        Scope::Delegate
-                    } else {
-                        Scope::Parent
-                    },
-                    model: text(record, "model").map(String::from),
-                    tokens: Tokens::codex(&record["usage"]),
-                });
+            let id = |key: &str| text(record, key).filter(|id| !id.is_empty());
+            let (Some(thread), Some(run), Some(response)) =
+                (id("thread_id"), id("session_id"), id("response_id"))
+            else {
+                usage.ambiguous = true;
+                continue;
+            };
+            runs.insert(run);
+            let tokens = Tokens::codex(&record["usage"]);
+            if let Some(before) = seen.insert((thread, response), tokens) {
+                usage.ambiguous |= before != tokens;
+                continue;
             }
-        }
-        if child {
-            children += 1;
-            let ended = of_kind("event_msg").any(|m| text(m, "type") == Some("task_complete"));
-            children_complete &= ended && !ids.is_empty();
+            if thread != run {
+                recorded.insert(thread);
+                children.entry(thread).or_default();
+            }
+            usage.requests.push(Request {
+                scope: if thread == run {
+                    Scope::Parent
+                } else {
+                    Scope::Delegate
+                },
+                model: text(record, "model").map(String::from),
+                tokens,
+            });
         }
     }
+    usage.ambiguous |= runs.len() > 1;
+    if usage.ambiguous {
+        let why = "the session records contradict each other or lack an identity";
+        usage.notes.push(why.into());
+    }
+    let children_complete = children
+        .iter()
+        .all(|(id, ended)| *ended && recorded.contains(id));
+    let children = children.len();
     let total = |scope: Scope| {
         let of_scope = usage.requests.iter().filter(|r| r.scope == scope);
         Tokens::sum(of_scope.map(|r| r.tokens))
@@ -582,7 +628,9 @@ fn codex(events: &[Value], threads: &[Vec<Value>]) -> (Usage, Reported) {
     }
     let started = spawned.len().max(children) as u64;
     if usage.basis == Basis::Final {
-        if children > 0 && children as u64 == started && children_complete {
+        if usage.ambiguous {
+            // Whose tokens they are is unclear, so the rest stays unknown.
+        } else if children > 0 && children as u64 == started && children_complete {
             usage.delegate = delegate;
         } else if !delegated && children == 0 {
             usage.delegate = Tokens::ZERO;
