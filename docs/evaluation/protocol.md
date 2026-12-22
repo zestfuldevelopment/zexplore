@@ -477,7 +477,7 @@ Grader usage is reported as evaluation overhead and never charged to an arm.
 
 ## 10. Staged plan
 
-No measured run starts until this protocol is merged. The screen and the pilot also wait for the merged runner, the recorded corpus digest, a passed negative control (section 3.3) and runner evidence that every provider connection it served belonged to the CLI's own process, as far as the owner check and the negative control can show (section 3.3). If that cannot be verified, the runs do not start. Stages 0, 0a and 1 are excluded from results.
+No measured run starts until this protocol is merged. The screen and the pilot also wait for the merged runner, the recorded corpus digest, a passed negative control (section 3.3) and runner evidence that every provider connection it served belonged to the CLI's own process, as far as the owner check and the negative control can show (section 3.3). If that cannot be verified, the runs do not start. Stages 0, 0a, 0b and 1 are excluded from results.
 
 **What the project owner has approved.** On 2026-12-22 the project owner approved the screen and the pilot only, on the existing subscriptions: 200 runs (168 + 32) and 25 million tokens, grading included. This replaces an earlier figure of 17 million, which left grading out. Later on 2026-12-22 the project owner added up to 30 starts for repeats and left the token limit as it was. The limit is therefore **230 starts**.
 
@@ -527,7 +527,12 @@ They helped to make and check the answer key. They did not use the runner, an ar
 - **Counted separately.** At most 200 first starts and 30 extra starts. A first start that is never used does not become an extra start.
 - **When they run out,** planned runs may go on until one needs an extra start. Then start nothing more and ask, even if planned runs and tokens are left.
 
-Count every run started, repeats included, and every token that counts, including third reviews and the 10% check when agents do them. Before a run or a grading request that would go past either figure, stop and ask explore-lead, who asks the project owner.
+Count every run started, repeats included, and every token that counts, including third reviews and the 10% check when agents do them. Before each start, check what is left:
+
+- **Tokens:** before every run, grading request and isolation control.
+- **Starts:** before every planned run and every repeat or restart of one. Controls and grading requests are not among the 230.
+
+If it would go past either figure, do not start it. Stop and ask explore-lead, who asks the project owner.
 
 **Lost Codex responses.** Codex reports no tokens for a response that was cut off (section 4.1), so each reconnect it reports, in a run, a control or a grading session, adds an estimate to the token count:
 
@@ -561,7 +566,7 @@ A grading request is not a run, so a complete reply is kept, but its reconnects 
 - One session per CLI after a change to the sandbox or to a CLI version.
 - Each time, explore-lead first records a go-ahead that names the commit and both CLI versions.
 - A control that fails, or that cannot be judged, is not repeated without a new go-ahead.
-- It is not one of the 230 starts, because those are for planned runs only. Its tokens count towards the 25 million, and the usage stops below apply to it.
+- It is not one of the 230 starts, because those are for planned runs only. Its tokens count towards the 25 million, so what is left is checked before it starts. The usage stops below apply to it too.
 
 ### Usage estimate
 
