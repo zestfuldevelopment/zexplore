@@ -21,6 +21,11 @@ impl TryFrom<String> for Sha256 {
         }
     }
 }
+impl Sha256 {
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
 impl From<Sha256> for String {
     fn from(digest: Sha256) -> String {
         digest.0
