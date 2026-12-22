@@ -1,0 +1,405 @@
+use tree_sitter::Node;
+
+use super::{Builder, MAX_DEPTH, children, line_of};
+use crate::facts::{Qualifier, ScopeId, ScopeKind, SiteKind, SymbolKind};
+
+pub(super) fn walk(b: &mut Builder, node: Node, scope: ScopeId, depth: u32) {
+    visit(b, node, scope, depth, None);
+}
+
+/// Walks the children, telling each item the line of the first attribute above it.
+fn walk_children(b: &mut Builder, node: Node, scope: ScopeId, depth: u32) {
+    let mut attribute = None;
+    for child in children(node) {
+        match child.kind() {
+            "attribute_item" => attribute = attribute.or(Some(line_of(child))),
+            "line_comment" | "block_comment" => {}
+            _ => {
+                visit(b, child, scope, depth, attribute);
+                attribute = None;
+            }
+        }
+    }
+}
+
+fn visit(b: &mut Builder, node: Node, scope: ScopeId, depth: u32, attribute: Option<u32>) {
+    if depth > MAX_DEPTH {
+        b.cut_off();
+        return;
+    }
+    let d = depth + 1;
+    let first = attribute.unwrap_or_else(|| line_of(node));
+    let name = node.child_by_field_name("name");
+    match node.kind() {
+        "function_item" | "function_signature_item" => {
+            let Some(name) = name else { return };
+            let kind = if b.facts.scopes[scope].kind == ScopeKind::Type {
+                SymbolKind::Method
+            } else {
+                SymbolKind::Function
+            };
+            let def = b.define(kind, name, first, node, scope);
+            let inner = b.body(def, ScopeKind::Function);
+            for child in children(node) {
+                if child != name {
+                    walk(b, child, inner, d);
+                }
+            }
+        }
+        "struct_item" | "enum_item" | "union_item" | "trait_item" | "type_item" => {
+            let Some(name) = name else { return };
+            let kind = match node.kind() {
+                "enum_item" => SymbolKind::Enum,
+                "trait_item" => SymbolKind::Interface,
+                "type_item" => SymbolKind::TypeAlias,
+                _ => SymbolKind::Struct,
+            };
+            let def = b.define(kind, name, first, node, scope);
+            let inner = b.body(def, ScopeKind::Type);
+            b.facts.scopes[inner].type_name = Some(b.text(name));
+            for child in children(node) {
+                if child != name {
+                    walk(b, child, inner, d);
+                }
+            }
+        }
+        "impl_item" => {
+            let ty = node.child_by_field_name("type");
+            let of = node.child_by_field_name("trait");
+            let inner = b.scope(scope, ScopeKind::Type);
+            b.facts.scopes[inner].type_name = ty.map(|t| base_type(b, t));
+            if let Some(t) = of {
+                let name = base_type(b, t);
+                b.facts.scopes[inner].bases.push(name);
+                walk(b, t, scope, d);
+            }
+            if let Some(t) = ty {
+                walk(b, t, scope, d);
+            }
+            if let Some(body) = node.child_by_field_name("body") {
+                walk(b, body, inner, d);
+            }
+        }
+        "mod_item" => {
+            let Some(name) = name else { return };
+            let def = b.define(SymbolKind::Module, name, first, node, scope);
+            if let Some(body) = node.child_by_field_name("body") {
+                let inner = b.body(def, ScopeKind::Module);
+                walk(b, body, inner, d);
+            }
+        }
+        "const_item" | "static_item" | "field_declaration" | "enum_variant" => {
+            let Some(name) = name else { return };
+            if node.kind() == "field_declaration" {
+                // `x.f()` calls a method, so a field is not found by name.
+                b.declare(SymbolKind::Field, name, first, node, scope);
+            } else {
+                b.define(SymbolKind::Constant, name, first, node, scope);
+            }
+            for child in children(node) {
+                if child != name {
+                    walk(b, child, scope, d);
+                }
+            }
+        }
+        "macro_definition" => {
+            if let Some(name) = name {
+                b.define(SymbolKind::Macro, name, first, node, scope);
+            }
+        }
+        "use_declaration" => {
+            let public = children(node)
+                .iter()
+                .any(|c| c.kind() == "visibility_modifier");
+            if let Some(arg) = node.child_by_field_name("argument") {
+                use_tree(b, arg, None, scope, public, d);
+            }
+        }
+        "parameter" | "let_declaration" => {
+            let ty = node
+                .child_by_field_name("type")
+                .map(|t| base_type(b, t))
+                .or_else(|| {
+                    node.child_by_field_name("value")
+                        .and_then(|v| constructor(b, v))
+                });
+            // Visit the initializer before binding, so `let x = x();` sees the outer `x`.
+            for field in ["type", "value", "alternative"] {
+                if let Some(child) = node.child_by_field_name(field) {
+                    walk(b, child, scope, d);
+                }
+            }
+            if let Some(pattern) = node.child_by_field_name("pattern") {
+                bind(b, pattern, scope, ty, d);
+            }
+        }
+        "closure_expression" | "block" | "match_arm" | "for_expression" => {
+            let inner = b.scope(scope, ScopeKind::Block);
+            let pattern = node.child_by_field_name("pattern");
+            let parameters = node.child_by_field_name("parameters");
+            if let Some(p) = pattern {
+                bind(b, p, inner, None, d);
+            }
+            if let Some(p) = parameters {
+                for param in children(p) {
+                    if param.kind() == "identifier" {
+                        b.local(inner, param, None);
+                    } else {
+                        walk(b, param, inner, d);
+                    }
+                }
+            }
+            if node.kind() == "block" {
+                walk_children(b, node, inner, d);
+            } else {
+                for child in children(node) {
+                    if Some(child) != pattern && Some(child) != parameters {
+                        walk(b, child, inner, d);
+                    }
+                }
+            }
+        }
+        "call_expression" => {
+            if let Some(f) = node.child_by_field_name("function") {
+                callee(b, f, scope, d);
+            }
+            if let Some(args) = node.child_by_field_name("arguments") {
+                walk(b, args, scope, d);
+            }
+        }
+        "macro_invocation" => {
+            if let Some(m) = node.child_by_field_name("macro") {
+                use_of(b, SiteKind::MacroCall, m, scope);
+            }
+            for child in children(node) {
+                if child.kind() == "token_tree" {
+                    b.facts.gaps.possible_macro_calls += possible_calls(child);
+                }
+            }
+        }
+        "identifier" | "type_identifier" | "scoped_identifier" | "scoped_type_identifier" => {
+            use_of(b, SiteKind::Reference, node, scope);
+        }
+        "field_expression" => {
+            if let Some(v) = node.child_by_field_name("value") {
+                walk(b, v, scope, d);
+            }
+        }
+        "line_comment"
+        | "block_comment"
+        | "string_literal"
+        | "raw_string_literal"
+        | "attribute_item"
+        | "inner_attribute_item" => {}
+        _ => walk_children(b, node, scope, d),
+    }
+}
+
+fn segments(path: &str) -> Vec<String> {
+    path.split("::")
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .collect()
+}
+
+fn use_of(b: &mut Builder, kind: SiteKind, node: Node, scope: ScopeId) {
+    match node.kind() {
+        "scoped_identifier" | "scoped_type_identifier" => {
+            let Some(name) = node.child_by_field_name("name") else {
+                return;
+            };
+            let path = node
+                .child_by_field_name("path")
+                .map(|p| segments(&b.text(p)))
+                .unwrap_or_default();
+            b.site(kind, name, Qualifier::Path(path), scope);
+        }
+        _ => b.site(kind, node, Qualifier::None, scope),
+    }
+}
+
+fn callee(b: &mut Builder, f: Node, scope: ScopeId, depth: u32) {
+    if depth > MAX_DEPTH {
+        b.cut_off();
+        return;
+    }
+    match f.kind() {
+        "identifier" | "scoped_identifier" => use_of(b, SiteKind::Call, f, scope),
+        "field_expression" => {
+            let (Some(value), Some(field)) = (
+                f.child_by_field_name("value"),
+                f.child_by_field_name("field"),
+            ) else {
+                return;
+            };
+            let q = match value.kind() {
+                "self" => Qualifier::SelfReceiver,
+                "identifier" => Qualifier::Name(b.text(value)),
+                _ => Qualifier::Expression,
+            };
+            b.site(SiteKind::Call, field, q, scope);
+            walk(b, value, scope, depth + 1);
+        }
+        "generic_function" => {
+            if let Some(inner) = f.child_by_field_name("function") {
+                callee(b, inner, scope, depth + 1);
+            }
+        }
+        _ => walk(b, f, scope, depth + 1),
+    }
+}
+
+/// The type's name without references and generic arguments.
+fn base_type(b: &Builder, mut t: Node) -> String {
+    // A loop, not recursion: `&&&&..T` can be arbitrarily deep.
+    while matches!(t.kind(), "reference_type" | "generic_type") {
+        match t.child_by_field_name("type") {
+            Some(inner) => t = inner,
+            None => return String::new(),
+        }
+    }
+    b.text(t)
+}
+
+/// `Type::new(..)` or `Type { .. }` as a written hint of a local's type.
+fn constructor(b: &Builder, v: Node) -> Option<String> {
+    match v.kind() {
+        "struct_expression" => v.child_by_field_name("name").map(|n| b.text(n)),
+        "call_expression" => {
+            let f = v.child_by_field_name("function")?;
+            let name = f.child_by_field_name("name")?;
+            (f.kind() == "scoped_identifier" && matches!(b.text(name).as_str(), "new" | "default"))
+                .then(|| f.child_by_field_name("path").map(|p| b.text(p)))
+                .flatten()
+        }
+        _ => None,
+    }
+}
+
+fn bind(b: &mut Builder, pattern: Node, scope: ScopeId, ty: Option<String>, depth: u32) {
+    if depth > MAX_DEPTH {
+        b.cut_off();
+        return;
+    }
+    match pattern.kind() {
+        "identifier" | "shorthand_field_identifier" => b.local(scope, pattern, ty),
+        "scoped_identifier" | "type_identifier" => {}
+        _ => {
+            let skip = pattern.child_by_field_name("type");
+            for child in children(pattern) {
+                if Some(child) != skip {
+                    bind(b, child, scope, ty.clone(), depth + 1);
+                }
+            }
+        }
+    }
+}
+
+fn join(prefix: Option<&str>, rest: &str) -> String {
+    match prefix {
+        Some(prefix) => format!("{prefix}::{rest}"),
+        None => rest.to_string(),
+    }
+}
+
+/// One part of a `use` declaration below the path `prefix`.
+fn use_tree(
+    b: &mut Builder,
+    node: Node,
+    prefix: Option<(&str, Node)>,
+    scope: ScopeId,
+    public: bool,
+    depth: u32,
+) {
+    if depth > MAX_DEPTH {
+        b.cut_off();
+        return;
+    }
+    let path = prefix.map(|p| p.0);
+    let start = prefix.map(|p| p.1);
+    match node.kind() {
+        "self" => {
+            // `a::b::{self}` brings in `b` itself.
+            let Some((module, at)) = prefix else { return };
+            let local = at.child_by_field_name("name").unwrap_or(at);
+            let local = b.token(local);
+            b.import(at, module.to_string(), None, Some(local), scope, public);
+        }
+        "identifier" => {
+            let module = path.unwrap_or_default().to_string();
+            let at = start.unwrap_or(node);
+            let name = b.token(node);
+            b.import(at, module, Some(name.clone()), Some(name), scope, public);
+        }
+        "scoped_identifier" => {
+            let Some(name) = node.child_by_field_name("name") else {
+                return;
+            };
+            let module = match node.child_by_field_name("path") {
+                Some(p) => join(path, &b.text(p)),
+                None => path.unwrap_or_default().to_string(),
+            };
+            let at = start.unwrap_or(node);
+            let name = b.token(name);
+            b.import(at, module, Some(name.clone()), Some(name), scope, public);
+        }
+        "use_as_clause" => {
+            let (Some(target), Some(alias)) = (
+                node.child_by_field_name("path"),
+                node.child_by_field_name("alias"),
+            ) else {
+                return;
+            };
+            let full = join(path, &b.text(target));
+            let module = full.rsplit_once("::").map_or("", |(m, _)| m).to_string();
+            let member = target.child_by_field_name("name").unwrap_or(target);
+            let at = start.unwrap_or(target);
+            let (member, alias) = (b.token(member), b.token(alias));
+            b.import(at, module, Some(member), Some(alias), scope, public);
+        }
+        "scoped_use_list" => {
+            let written = node.child_by_field_name("path");
+            let next = written.map(|p| (join(path, &b.text(p)), start.unwrap_or(p)));
+            if let Some(list) = node.child_by_field_name("list") {
+                let prefix = next.as_ref().map(|(p, n)| (p.as_str(), *n)).or(prefix);
+                use_tree(b, list, prefix, scope, public, depth + 1);
+            }
+        }
+        "use_list" => {
+            for child in children(node) {
+                use_tree(b, child, prefix, scope, public, depth + 1);
+            }
+        }
+        "use_wildcard" => {
+            let written = children(node).first().copied();
+            let module = match written {
+                Some(p) => join(path, &b.text(p)),
+                None => path.unwrap_or_default().to_string(),
+            };
+            let at = start.or(written).unwrap_or(node);
+            b.import(at, module, None, None, scope, public);
+        }
+        _ => {}
+    }
+}
+
+/// `name(..)` sequences in macro arguments, which the grammar leaves unparsed.
+fn possible_calls(tree: Node) -> u32 {
+    let mut n = 0;
+    let mut stack = vec![tree];
+    while let Some(tree) = stack.pop() {
+        let kids = children(tree);
+        for (i, k) in kids.iter().enumerate() {
+            if k.kind() == "token_tree" {
+                stack.push(*k);
+                if i > 0
+                    && kids[i - 1].kind() == "identifier"
+                    && k.child(0).is_some_and(|c| c.kind() == "(")
+                {
+                    n += 1;
+                }
+            }
+        }
+    }
+    n
+}

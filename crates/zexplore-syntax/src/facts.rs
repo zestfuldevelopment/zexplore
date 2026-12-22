@@ -102,7 +102,7 @@ pub struct Scope {
     pub definition: Option<DefinitionId>,
     /// The type whose members these are, for a type body or a Rust `impl` block.
     pub type_name: Option<String>,
-    /// Supertypes as written.
+    /// Supertypes as written. For a Rust `impl Trait for Type` block, the trait.
     pub bases: Vec<String>,
     /// Every declaration of a name, in source order. `if` and `else`, or two `#[cfg]` items, can
     /// declare one name twice, and the resolver then gives no edge.
@@ -146,12 +146,15 @@ pub struct Import {
     /// Where the imported path starts. A glob has no other position.
     pub at: Position,
     /// The module as written: `crate::a`, `./a` or `.a`.
+    /// Python `import a.b` has module `a.b` and local name `a`, which stands for the package `a`.
     pub module: String,
     /// The member taken from it, or `None` for the module itself or a glob.
     pub member: Option<Token>,
     /// The name it gets here, or `None` for a glob.
     pub local_name: Option<Token>,
     pub scope: ScopeId,
+    /// Every Python `from` import is marked. It re-exports only in a package's `__init__`, and
+    /// the facts do not know the file's name.
     pub re_export: bool,
 }
 
@@ -169,6 +172,8 @@ pub struct Gaps {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FileFacts {
     pub language: Language,
+    /// Lines in the file, at least 1. The file's module spans them all.
+    pub lines: u32,
     pub definitions: Vec<Definition>,
     pub scopes: Vec<Scope>,
     pub sites: Vec<Site>,
