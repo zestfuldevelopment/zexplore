@@ -86,9 +86,13 @@ The labellers get A and B as one mixed list of positions. They are not told whic
 
 **explore-review settles the differences** from the source. Both labellers run on the same model, so they can share a mistake that their agreement hides. explore-review runs on a different one, and also checks a random 10% of the labels nobody disagreed on, at least 40 for each language. Half of those are labelled references or definitions.
 
+**Only the settled labels fill the quotas.** After the differences are settled and the check is done, the draw tool counts again from the start of the order. B is the first 50 identifiers that qualify, C the first 20 lines, and D the first 10 symbols from those lines. If too few qualify, the next units in order go through both labelling steps, the settling and the check, until the quota is full. If more qualify, the later ones are published but not counted. If a repository runs out of units, take all it has and use the interval for unequal numbers below. Then the labels are sealed. Nothing is added or dropped after that.
+
+**If there are fewer cases to check than asked for,** check all of them, and fill the gap from the other half where there is one. The report gives the number asked for and the number checked. This also holds for the check after scoring.
+
 If target agreement is under 90% in a language, or more than 5% of the checked labels are wrong, find the cause, correct the rule and label that language again in full, before scoring.
 
-**After scoring,** a label error would count against the engine, and the floor allows only three wrong answers. So explore-review reads the source again for every answer in A and D that was graded wrong or overclaimed, and sees both targets without being told which is the engine's. To avoid correcting only in the engine's favour, they do the same for as many answers graded right, and for at least 20 in each language. If one of those turns out wrong, they check all of A in that language. Every correction is listed beside the original label, and the result is published before and after the corrections.
+**After scoring,** a label error would count against the engine, and the floor allows only three wrong answers. So explore-review reads the source again for every answer in A and D that was graded wrong or overclaimed, and sees both targets without being told which is the engine's. To avoid correcting only in the engine's favour, they do the same for as many answers graded right, and for at least 20 in each language. If one of those turns out wrong, they check all of A in that language. Every correction is listed beside the original label, and the result is published before and after the corrections. A correction applies wherever that position is used. If one changes whether a unit in B or C qualifies, the unit leaves the count and is not replaced.
 
 ## Trial
 
@@ -111,7 +115,7 @@ explore-lead accepted both floors on 2026-12-22, before anything was drawn. The 
 | 2% | 63% |
 | 5% | 5% |
 
-**Each repository is also shown on its own.** A language can pass while one repository is worse than 5%, and 77 draws are too few to rule that out unless none is wrong: one wrong answer already puts that repository's own upper bound at 6%. So the report says plainly, for each repository whose own bound is not under 5%, that it was not shown to be under 5%.
+**Each repository is also shown on its own.** A language can pass while one repository is worse than 5%, and 77 draws are too few to rule that out unless none is wrong: one wrong answer already puts that repository's own upper bound at 6%. So the report says plainly, for each repository whose own bound is not under 5%, that it was "not shown to be under 5%, which is not the same as shown to be worse". The sentence stands next to the figures.
 
 If the engine fails on a repository or reports no reference in it, the language is **undetermined**, which does not meet the floor.
 
@@ -123,15 +127,32 @@ The 5% is a judgement: an agent that follows a wrong reference loses more than o
 
 ## What is reported
 
-With counts and exact two-sided 95% intervals:
+Always with counts:
 
 - **A:** wrong, and right with overclaimed evidence, by evidence class, for each language and each repository
 - **B and C:** found, over all labels and over those that need only syntax. A target given only as `inferred` is counted apart, and so are disclosed and silent misses
-- **D:** complete answers that left something out, as a share of all queries, and apart from that as a share of the complete claims. If there are no such claims, the second is undefined
+- **D:** complete answers that left something out, as a share of all queries, and apart from that as a share of the complete claims
 - the agreement, the checks and every corrected label
 - the results before and after corrections, side by side. If a language passes only because of corrections, the headline says so.
 
-B and C are shown for each repository, and for each language as the average of its two repositories. If the engine fails on a repository, everything there counts as missed, and the cause is reported.
+If the engine fails on a repository, everything there counts as missed in B and C, and the cause is reported.
+
+**Every figure for a language is the average of its two repositories' shares,** each with the same weight. A share over both together is not reported where the two numbers of cases differ, because it would answer another question: 10 of 10 and 20 of 40 average 75%, but together they are 60%.
+
+| Figure | Two-sided 95% interval | Kind |
+| --- | --- | --- |
+| One repository, any figure | Clopper-Pearson on its own cases | Exact for independent draws |
+| A language, where both repositories have the full quota: A over all draws, B and C over all labels, D over all queries | Clopper-Pearson on both together | Approximate, because the two shares can differ |
+| A language, any subset: an evidence class, labels that need only syntax, complete claims, or a quota that is not full | The average of the two lower ends and of the two upper ends of each repository's 97.5% interval | Conservative |
+| Agreement, the check and the check after scoring | None. Counts and shares only | Descriptive |
+
+- **The second kind** covered the true average at least 95.1% of the time for every pair of shares in steps of one point, with 10, 20, 50 and 77 cases in each repository. That is a numerical check, not a proof.
+- **The third kind** is used for every subset, even if the two numbers happen to be equal. It is wide: 10 of 10 and 20 of 40 give 48% to 84%.
+- **An empty subset** has no share. If one repository has no such case, the language figure is "undefined" and only the other repository is shown. If neither has one, both are undefined.
+- **B, C and D are drawn without replacement,** so their draws are not quite independent. The intervals ignore that. For a subset they take its number of cases as given.
+- **The floor for wrong references does not use this table.** It is the one-sided test described above, on the 154 draws.
+
+These are the intervals for figures with a full quota:
 
 | Share found | One repository, 50 references | A language, 100 references | A language, 40 definition lines |
 | ---: | --- | --- | --- |
