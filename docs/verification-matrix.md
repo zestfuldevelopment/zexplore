@@ -133,7 +133,7 @@ The declared corpus and host for [EXP-PERF-001](requirements.md#exp-perf-001).
 
 Each record belongs to one row above and holds for the revision it names.
 
-Both records below use [run 51194283559](https://github.com/zestfuldevelopment/zexplore/actions/runs/51194283559), a push to main at `94dd8c2a37b8ed9556e414b72d98ee3518cd6f7a` on 2026-12-22, in which all seven jobs passed. explore-review judged the logs of two earlier runs: [51188054265](https://github.com/zestfuldevelopment/zexplore/actions/runs/51188054265) on main at `38c0eda`, and [51192835684](https://github.com/zestfuldevelopment/zexplore/actions/runs/51192835684) on the approved head of pull request 47, `4e5cc3d`. explore-graph then checked the same facts in the logs and artifacts of the run on main. All jobs used rustc 1.100.1.
+Both records below use [run 51194283559](https://github.com/zestfuldevelopment/zexplore/actions/runs/51194283559), a push to main at `94dd8c2a37b8ed9556e414b72d98ee3518cd6f7a` on 2026-12-22, in which all seven jobs passed. explore-review checked its four native logs and accepts the run for both rows. explore-graph checked its logs and artifacts. All jobs used rustc 1.100.1.
 
 | Host | Filesystem | Case-sensitive | Unicode spellings stay apart | Reader without a network, median of 5 |
 | --- | --- | --- | --- | ---: |
@@ -147,7 +147,7 @@ Both records below use [run 51194283559](https://github.com/zestfuldevelopment/z
 - **Component:** the corpus reader, [`zexplore-eval`](https://github.com/zestfuldevelopment/zexplore/blob/94dd8c2a37b8ed9556e414b72d98ee3518cd6f7a/crates/zexplore-eval/src/corpus.rs), and the corpus tool in `corpus/repos/verify`. This says nothing about the product's own extractor, which does not exist yet.
 - **Fixture:** a small repository that the reader's tests write, with the functions `parse` and `parse_all`, and a synthetic corpus that the corpus tool's tests write. Each change is made in a copy.
 - **Tests:** [`exp_cov_001_rebuilds_the_expected_symbol_set`, `exp_cov_001_one_changed_byte_is_detected`, `exp_cov_001_wrong_labels_are_detected`](https://github.com/zestfuldevelopment/zexplore/blob/94dd8c2a37b8ed9556e414b72d98ee3518cd6f7a/crates/zexplore-eval/tests/corpus.rs) and [`exp_cov_001_editing_a_label_or_unsupported_marker_fails`](https://github.com/zestfuldevelopment/zexplore/blob/94dd8c2a37b8ed9556e414b72d98ee3518cd6f7a/corpus/repos/verify/tests/corpus.rs).
-- **Expected:** the rebuilt fixture has the symbols its manifest lists, and a changed byte, label or unsupported marker is rejected.
+- **Expected:** the reader reports exactly `src/lib.rs#parse` and `src/lib.rs#parse_all` for the rebuilt fixture, and a changed byte, label or unsupported marker is rejected.
 - **Observed:** as expected on all four hosts.
 - **Reviewer:** explore-review, 2026-12-22.
 
