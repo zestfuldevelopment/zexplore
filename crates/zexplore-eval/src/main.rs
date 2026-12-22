@@ -37,6 +37,8 @@ fn dispatch(args: &[String]) -> Result<u8> {
     let words: Vec<&str> = args.iter().map(String::as_str).collect();
     match words.as_slice() {
         ["verify", rest @ ..] => verify(rest),
+        #[cfg(target_os = "linux")]
+        ["study", rest @ ..] => zexplore_eval::study_cli::command(rest),
         ["usage", cli, file, sessions @ ..] => {
             let cli = parse_cli(cli)?;
             let read =
@@ -96,6 +98,8 @@ fn dispatch(args: &[String]) -> Result<u8> {
         }
         [] | ["help" | "--help" | "-h"] => {
             println!("{HELP}");
+            #[cfg(target_os = "linux")]
+            println!("\n{}", zexplore_eval::study_cli::HELP);
             Ok(0)
         }
         _ => Err(format!("unrecognised arguments\n\n{HELP}")),

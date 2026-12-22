@@ -18,6 +18,10 @@ sandbox-tests = []
 name = "session"
 required-features = ["sandbox-tests"]
 
+[[test]]
+name = "study"
+required-features = ["sandbox-tests"]
+
 [dependencies]
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

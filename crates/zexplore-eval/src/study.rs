@@ -1,0 +1,1083 @@
+//! Runs the screen and the pilot as the protocol describes them, and stops at
+//! the approved limits (EXP-COV-001, EXP-COST-001).
+//!
+//! Everything a study does is under one directory outside any repository,
+//! with one ledger. Using a second directory would count from zero again, so
+//! the screen, the pilot and their grading share one.
+#![cfg(target_os = "linux")]
+
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+
+use crate::account;
+use crate::arms::{self, Arm, Tool};
+use crate::corpus::{self, Source};
+use crate::health::{self, Health};
+use crate::ledger::{Entry, Kind, Ledger, MAX_RUNS, MAX_TOKENS};
+use crate::limits::{self, CODEX_ALARM, Limits};
+use crate::sandbox::Mount;
+use crate::schedule::{self, Planned, Question, Stage};
+use crate::send::{Reply, Request, Sender, Stop};
+use crate::session::{self, Config, Label, LoginKind, McpServer, MountConfig};
+use crate::usage::{self, Cli};
+use crate::{Result, digest, git, host, secrets};
+
+/// A run is made once and repeated at most twice (protocol section 6).
+const MAX_ATTEMPTS: u32 = 3;
+const QUESTION_PROMPT: &str = include_str!("../prompts/question.txt");
+const SCREEN_PROMPT: &str = include_str!("../prompts/screen.txt");
+const CLOSED_BOOK_SECS: u64 = 600;
+const INDEX_SECS: u64 = 1800;
+/// CodeGraph reports usage and starts a daemon unless told not to.
+const INDEX_ENV: [(&str, &str); 3] = [
+    ("CODEGRAPH_TELEMETRY", "0"),
+    ("DO_NOT_TRACK", "1"),
+    ("CODEGRAPH_NO_DAEMON", "1"),
+];
+
+/// What one study runs on this host. Relative paths are from its own file.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Study {
+    /// Commit of the merged protocol the runs are made under.
+    pub protocol_commit: String,
+    /// Fixes the order of blocks and of arms. It is published.
+    pub seed: u64,
+    /// The `corpus` directory.
+    pub corpus: PathBuf,
+    /// The recorded digest of the frozen corpus (protocol section 9.2, step 1).
+    pub corpus_sha256: Option<String>,
+    /// The digest of the selection made after the screen (step 2).
+    pub selection_sha256: Option<String>,
+    /// `subscription` for real sessions, `none` for test doubles.
+    pub login: LoginKind,
+    /// Native executables, not script wrappers.
+    pub claude: PathBuf,
+    pub codex: PathBuf,
+    /// Package directory of each added tool, by the name its arm gives it.
+    #[serde(default)]
+    pub tools: BTreeMap<String, PathBuf>,
+    /// Manifest and clone by corpus id, where the corpus's own are not enough.
+    #[serde(default)]
+    pub repositories: BTreeMap<String, Repository>,
+    /// For each CLI, the report `control` printed for this binary.
+    #[serde(default)]
+    pub controls: BTreeMap<String, PathBuf>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Repository {
+    pub manifest: Option<PathBuf>,
+    pub git_dir: Option<PathBuf>,
+}
+
+impl Study {
+    pub fn read(path: &Path) -> Result<Self> {
+        let at = |e: &dyn std::fmt::Display| format!("{}: {e}", path.display());
+        let bytes = std::fs::read(path).map_err(|e| at(&e))?;
+        let mut study: Self = serde_json::from_slice(&bytes).map_err(|e| at(&e))?;
+        let base = path.parent().unwrap_or(Path::new("."));
+        let resolve = |p: &mut PathBuf| *p = base.join(&p);
+        resolve(&mut study.corpus);
+        resolve(&mut study.claude);
+        resolve(&mut study.codex);
+        study.tools.values_mut().for_each(resolve);
+        study.controls.values_mut().for_each(resolve);
+        for repository in study.repositories.values_mut() {
+            repository.manifest.iter_mut().for_each(resolve);
+            repository.git_dir.iter_mut().for_each(resolve);
+        }
+        if study.protocol_commit.trim().is_empty() {
+            return Err(at(&"protocol_commit is empty"));
+        }
+        Ok(study)
+    }
+
+    fn real(&self) -> bool {
+        self.login == LoginKind::Subscription
+    }
+
+    fn binary(&self, cli: Cli) -> &Path {
+        match cli {
+            Cli::Claude => &self.claude,
+            Cli::Codex => &self.codex,
+        }
+    }
+
+    fn manifest(&self, id: &str) -> PathBuf {
+        let given = self.repositories.get(id).and_then(|r| r.manifest.clone());
+        given.unwrap_or_else(|| self.corpus.join("repos").join(id).join("manifest.json"))
+    }
+
+    fn git_dir(&self, id: &str) -> Option<PathBuf> {
+        self.repositories.get(id)?.git_dir.clone()
+    }
+}
+
+/// How a stage's run ended.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(tag = "outcome", rename_all = "snake_case")]
+pub enum Outcome {
+    /// Every run of the stage is counted or missing.
+    Complete { answers: PathBuf },
+    /// Nothing more starts until this is dealt with.
+    Stopped { why: String },
+}
+
+/// What the operator may see while a stage is under way (protocol section 7):
+/// run status and limits, never an answer or a run's usage.
+#[derive(Debug, Serialize)]
+pub struct Status {
+    pub stage: Stage,
+    pub planned: usize,
+    pub counted: usize,
+    /// Runs that failed every attempt the protocol allows.
+    pub missing: Vec<String>,
+    pub runs_started: u64,
+    pub runs_allowed: u64,
+    pub tokens_used: u64,
+    pub tokens_allowed: u64,
+    /// Sessions whose use has to be recorded with `resolve`.
+    pub unknown: Vec<String>,
+    /// Codex does not say what a request cost in credits, so never zero.
+    pub codex_credit_use: &'static str,
+    pub stopped: Option<String>,
+}
+
+/// What a finished session left behind.
+struct Done {
+    class: String,
+    tokens: Option<u64>,
+    at_least: u64,
+    limits: Limits,
+    problems: Vec<String>,
+}
+
+/// The added tool, placed for a session.
+struct Prepared {
+    mounts: Vec<(PathBuf, String)>,
+    server: (String, McpServer),
+}
+
+pub struct Runner {
+    study: Study,
+    dir: PathBuf,
+    questions: BTreeMap<String, Question>,
+    ledger: Ledger,
+    /// CLIs whose version and isolation control have been checked.
+    checked: BTreeSet<&'static str>,
+}
+
+fn now_s() -> u64 {
+    secrets::now_ms() / 1000
+}
+
+/// Whether a run of this class is counted, and so not repeated.
+fn counted_class(class: &str) -> bool {
+    matches!(class, "completed" | "failed" | "timed_out")
+}
+
+impl Runner {
+    pub fn open(study: &Path, dir: &Path) -> Result<Self> {
+        let study = Study::read(study)?;
+        std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+        let dir = dir
+            .canonicalize()
+            .map_err(|e| format!("{}: {e}", dir.display()))?;
+        if git::inside_repository(&dir)? {
+            return Err(format!("{} is inside a git repository", dir.display()));
+        }
+        let ledger = Ledger::open(&dir, study.real())?;
+        let questions = schedule::questions(&study.corpus)?
+            .into_iter()
+            .map(|q| (q.id.clone(), q))
+            .collect();
+        let mut runner = Self {
+            study,
+            dir,
+            questions,
+            ledger,
+            checked: BTreeSet::new(),
+        };
+        runner.recover()?;
+        Ok(runner)
+    }
+
+    pub fn plan(&self, stage: Stage) -> Result<Vec<Planned>> {
+        let questions: Vec<_> = self.questions.values().cloned().collect();
+        schedule::plan(stage, &questions, self.study.seed)
+    }
+
+    /// Makes the stage's remaining runs, in order. `only` leaves the other
+    /// CLI's screen runs for later, and the screen incomplete.
+    pub fn run(
+        &mut self,
+        stage: Stage,
+        only: Option<Cli>,
+        mut progress: impl FnMut(&str),
+    ) -> Result<Outcome> {
+        if only.is_some() && stage != Stage::Screen {
+            return Err("every block of the pilot holds a run of each arm".into());
+        }
+        let plan = self.plan(stage)?;
+        self.require(stage, &plan)?;
+        self.fix_plan(stage, &plan)?;
+        let mut block = None;
+        let mut left = 0;
+        for (n, planned) in plan.iter().enumerate() {
+            let cli = schedule::parent_arm(&planned.arm)?.cli;
+            if only.is_some_and(|only| only != cli) {
+                left += usize::from(self.counted(&planned.run).is_none());
+                continue;
+            }
+            while self.counted(&planned.run).is_none() && self.attempts(&planned.run) < MAX_ATTEMPTS
+            {
+                if let Err(why) = self.ledger.may_start(planned.kind, now_s()) {
+                    return Ok(Outcome::Stopped { why });
+                }
+                // No block starts unless both vendors' rules allow it.
+                if block != Some(planned.block) {
+                    if let Err(why) = self.open_block(&plan, planned, only)? {
+                        return Ok(Outcome::Stopped { why });
+                    }
+                    block = Some(planned.block);
+                }
+                match self.attempt(planned, &plan)? {
+                    Ok((id, class)) => {
+                        progress(&format!("{}/{} {id}: {class}", n + 1, plan.len()));
+                    }
+                    Err(why) => return Ok(Outcome::Stopped { why }),
+                }
+            }
+        }
+        let answers = match left {
+            0 => Some(self.write_answers(stage, &plan)?),
+            _ => None,
+        };
+        // A pause raised by the last session still has to be heard.
+        if let Err(why) = self.ledger.held(now_s()) {
+            return Ok(Outcome::Stopped { why });
+        }
+        Ok(match answers {
+            Some(answers) => Outcome::Complete { answers },
+            None => Outcome::Stopped {
+                why: format!("{left} runs of the other CLI are left to make"),
+            },
+        })
+    }
+
+    /// A block that goes on to Codex needs a reading before its first run.
+    fn open_block(
+        &mut self,
+        plan: &[Planned],
+        first: &Planned,
+        only: Option<Cli>,
+    ) -> Result<std::result::Result<(), String>> {
+        if schedule::parent_arm(&first.arm)?.cli == Cli::Codex || only == Some(Cli::Claude) {
+            return Ok(Ok(()));
+        }
+        for planned in plan.iter().filter(|p| p.block == first.block) {
+            let cli = schedule::parent_arm(&planned.arm)?.cli;
+            if cli == Cli::Codex && self.counted(&planned.run).is_none() {
+                let id = format!("{}.a{}", planned.run, self.attempts(&planned.run) + 1);
+                return self.codex_reading(&id, false);
+            }
+        }
+        Ok(Ok(()))
+    }
+
+    pub fn status(&self, stage: Stage) -> Result<Status> {
+        let plan = self.plan(stage)?;
+        let done = |p: &Planned| self.counted(&p.run).is_some();
+        let next = plan
+            .iter()
+            .find(|p| !done(p) && self.attempts(&p.run) < MAX_ATTEMPTS);
+        Ok(Status {
+            stage,
+            planned: plan.len(),
+            counted: plan.iter().filter(|p| done(p)).count(),
+            missing: plan
+                .iter()
+                .filter(|p| !done(p) && self.attempts(&p.run) >= MAX_ATTEMPTS)
+                .map(|p| p.run.clone())
+                .collect(),
+            runs_started: self.ledger.runs_started(),
+            runs_allowed: MAX_RUNS,
+            tokens_used: self.ledger.tokens(),
+            tokens_allowed: MAX_TOKENS,
+            unknown: self
+                .ledger
+                .unknown()
+                .keys()
+                .map(ToString::to_string)
+                .collect(),
+            codex_credit_use: "not reported",
+            stopped: next.and_then(|p| self.ledger.may_start(p.kind, now_s()).err()),
+        })
+    }
+
+    /// What has to be true before a real session, and what the stage needs.
+    fn require(&mut self, stage: Stage, plan: &[Planned]) -> Result<()> {
+        if self.study.real() {
+            if self.study.corpus_sha256.is_none() {
+                return Err("real sessions need corpus_sha256, the frozen corpus digest".into());
+            }
+            if stage == Stage::Pilot && self.study.selection_sha256.is_none() {
+                return Err("the pilot needs selection_sha256, made after the screen".into());
+            }
+        }
+        let mut clis = BTreeMap::new();
+        for planned in plan {
+            let arm = schedule::parent_arm(&planned.arm)?;
+            clis.insert(arm.cli.name(), arm);
+        }
+        for arm in clis.values() {
+            self.require_cli(arm)?;
+        }
+        if stage == Stage::Screen {
+            return Ok(());
+        }
+        for planned in plan {
+            let question = self.question(&planned.question)?;
+            let path = self.study.manifest(&question.corpus);
+            let manifest = corpus::read_manifest(&path)?;
+            if matches!(manifest.source, Source::Git { .. })
+                && self.study.git_dir(&question.corpus).is_none()
+            {
+                return Err(format!(
+                    "repositories.{} needs a git_dir with its pinned commit",
+                    question.corpus
+                ));
+            }
+            if let Some(tool) = &schedule::parent_arm(&planned.arm)?.tool {
+                self.package(tool)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// A real session needs the pinned version and a passed negative control
+    /// made with the same binary (protocol sections 3.3, 5 and 10).
+    fn require_cli(&mut self, arm: &Arm) -> Result<()> {
+        let name = arm.cli.name();
+        if !self.study.real() || self.checked.contains(name) {
+            return Ok(());
+        }
+        let binary = self.study.binary(arm.cli);
+        let version = version_of(binary)?;
+        if !version.split_whitespace().any(|w| w == arm.cli_version) {
+            return Err(format!(
+                "{name} reports {version:?} and the protocol pins {}",
+                arm.cli_version
+            ));
+        }
+        let path = self.study.controls.get(name).ok_or_else(|| {
+            format!("controls.{name} is needed: the report of a passed negative control")
+        })?;
+        let at = |e: &dyn std::fmt::Display| format!("{}: {e}", path.display());
+        let bytes = std::fs::read(path).map_err(|e| at(&e))?;
+        let report: Value = serde_json::from_slice(&bytes).map_err(|e| at(&e))?;
+        if report["failures"].as_array().is_none_or(|f| !f.is_empty())
+            || report["record"]["class"] != "completed"
+        {
+            return Err(at(&"the negative control did not pass"));
+        }
+        if report["record"]["cli_sha256"] != digest::sha256_file(binary)?.as_str() {
+            return Err(at(&"the negative control was made with another binary"));
+        }
+        self.checked.insert(name);
+        Ok(())
+    }
+
+    /// Records what the stage's schedule is made from, and refuses to go on
+    /// under anything else.
+    fn fix_plan(&mut self, stage: Stage, plan: &[Planned]) -> Result<()> {
+        let mut arms = BTreeMap::new();
+        let mut binaries = BTreeMap::new();
+        let mut tools = BTreeMap::new();
+        let mut sources = BTreeMap::new();
+        let mut prompts = BTreeMap::new();
+        for planned in plan {
+            let arm = schedule::parent_arm(&planned.arm)?;
+            let binary = self.study.binary(arm.cli);
+            binaries.insert(arm.cli.name(), digest::sha256_file(binary)?);
+            let question = self.question(&planned.question)?;
+            prompts.insert(
+                question.id.clone(),
+                digest::sha256(question.prompt.as_bytes()),
+            );
+            if stage == Stage::Pilot {
+                let manifest = corpus::read_manifest(&self.study.manifest(&question.corpus))?;
+                sources.insert(question.corpus.clone(), manifest.tree_sha256);
+                if let Some(tool) = &arm.tool {
+                    let program = self.package(tool)?.join(&tool.program);
+                    tools.insert(tool.package.clone(), digest::sha256_file(&program)?);
+                }
+            }
+            arms.insert(planned.arm.clone(), arm);
+        }
+        let made_from = json!({
+            "seed": self.study.seed,
+            "protocol_commit": self.study.protocol_commit,
+            "corpus_sha256": self.study.corpus_sha256,
+            "selection_sha256": (stage == Stage::Pilot).then_some(&self.study.selection_sha256),
+            "runs": plan.iter().map(|p| &p.run).collect::<Vec<_>>(),
+            "arms": arms,
+            "binaries": binaries,
+            "tools": tools,
+            "sources": sources,
+            "prompts": prompts,
+            "templates": [QUESTION_PROMPT, SCREEN_PROMPT],
+        });
+        let digest = digest::sha256(made_from.to_string().as_bytes());
+        let recorded = self.ledger.entries().iter().find_map(|e| match e {
+            Entry::Plan {
+                stage: of, digest, ..
+            } if of == stage.name() => Some(digest.clone()),
+            _ => None,
+        });
+        match recorded {
+            Some(was) if was == digest => Ok(()),
+            Some(_) => Err(format!(
+                "the {} was started with another seed, protocol, corpus, arm, binary or \
+                 prompt. Runs made under different conditions are not combined",
+                stage.name()
+            )),
+            None => {
+                let file = self.dir.join(format!("{}-plan.json", stage.name()));
+                let text = serde_json::to_vec_pretty(&made_from).map_err(|e| e.to_string())?;
+                std::fs::write(&file, text).map_err(|e| format!("{}: {e}", file.display()))?;
+                self.ledger.append(Entry::Plan {
+                    stage: stage.name().into(),
+                    digest,
+                    seed: self.study.seed,
+                })
+            }
+        }
+    }
+
+    fn question(&self, id: &str) -> Result<&Question> {
+        self.questions
+            .get(id)
+            .ok_or_else(|| format!("no question {id}"))
+    }
+
+    fn package(&self, tool: &Tool) -> Result<PathBuf> {
+        let dir = self
+            .study
+            .tools
+            .get(&tool.package)
+            .ok_or_else(|| format!("tools.{} is needed", tool.package))?;
+        dir.canonicalize()
+            .map_err(|e| format!("{}: {e}", dir.display()))
+    }
+
+    /// The attempts made at a planned run, including ones that never started
+    /// because the tool was unhealthy.
+    fn attempts(&self, run: &str) -> u32 {
+        let of_run = self.ledger.entries().iter().filter(|e| {
+            matches!(e, Entry::Start { run: r, .. } | Entry::Unhealthy { run: r, .. } if r == run)
+        });
+        of_run.count() as u32
+    }
+
+    /// The attempt at `run` that counts, if one does.
+    fn counted(&self, run: &str) -> Option<&str> {
+        let mut ours = BTreeSet::new();
+        self.ledger.entries().iter().find_map(|e| match e {
+            Entry::Start { id, run: r, .. } if r == run => {
+                ours.insert(id.as_str());
+                None
+            }
+            Entry::End { id, class, .. } if counted_class(class) && ours.contains(id.as_str()) => {
+                Some(id.as_str())
+            }
+            _ => None,
+        })
+    }
+
+    /// Whether a pause or a dead runner came between the runs of a block.
+    fn split(&self, plan: &[Planned], block: usize) -> bool {
+        let runs: BTreeSet<_> = plan
+            .iter()
+            .filter(|p| p.block == block)
+            .map(|p| p.run.as_str())
+            .collect();
+        let mut begun = false;
+        self.ledger.entries().iter().any(|e| match e {
+            Entry::Start { run, .. } => {
+                begun |= runs.contains(run.as_str());
+                false
+            }
+            Entry::Pause { .. } => begun,
+            Entry::End { problems, .. } => begun && problems.iter().any(|p| p == DIED),
+            _ => false,
+        })
+    }
+
+    /// One attempt at a planned run. The inner error stops the stage.
+    fn attempt(
+        &mut self,
+        planned: &Planned,
+        plan: &[Planned],
+    ) -> Result<std::result::Result<(String, String), String>> {
+        let arm = schedule::parent_arm(&planned.arm)?;
+        let question = self.question(&planned.question)?.clone();
+        let id = format!("{}.a{}", planned.run, self.attempts(&planned.run) + 1);
+        let split_block = self.split(plan, planned.block);
+        let (config, health) = if planned.kind == Kind::Screen {
+            let manifest = corpus::read_manifest(&self.study.manifest(&question.corpus))?;
+            let repository = match &manifest.source {
+                Source::Git { url, .. } => {
+                    url.trim_start_matches("https://github.com/").to_string()
+                }
+                Source::Embedded { .. } => manifest.id.clone(),
+            };
+            let prompt = SCREEN_PROMPT
+                .trim_end()
+                .replace("{repository}", &repository)
+                .replace("{question}", &question.prompt);
+            let mut config = self.closed_book(&id, arm.cli, &arm.model, &arm.effort, prompt);
+            config.canary = Some(question.canary.clone());
+            (config, None)
+        } else {
+            let prepared = match &arm.tool {
+                None => None,
+                Some(tool) => match self.healthy(tool, &question.corpus) {
+                    Ok(ready) => Some(ready),
+                    Err(why) => {
+                        let why = format!("the {} tool failed its check: {why}", arm.id);
+                        self.ledger.append(Entry::Unhealthy {
+                            id,
+                            run: planned.run.clone(),
+                            why: why.clone(),
+                        })?;
+                        self.pause(why.clone(), None)?;
+                        return Ok(Err(why));
+                    }
+                },
+            };
+            let (prepared, health) = prepared.unzip();
+            (self.question_config(&id, &arm, &question, prepared), health)
+        };
+        if arm.cli == Cli::Codex
+            && let Err(why) = self.codex_reading(&id, false)?
+        {
+            return Ok(Err(why));
+        }
+        self.ledger.append(Entry::Start {
+            id: id.clone(),
+            run: planned.run.clone(),
+            kind: planned.kind,
+            cli: arm.cli,
+            split_block,
+            at_ms: secrets::now_ms(),
+        })?;
+        let done = self.execute(&config);
+        if let Some(health) = health {
+            // The guidance the tool gave, kept with the run it guided.
+            let file = self.runs().join(&id).join("guidance.json");
+            let text = serde_json::to_vec_pretty(&health).map_err(|e| e.to_string())?;
+            std::fs::write(&file, text).map_err(|e| format!("{}: {e}", file.display()))?;
+        }
+        let class = done.class.clone();
+        self.end(&id, arm.cli, done)?;
+        if arm.cli == Cli::Codex {
+            // A doubt about this one pauses the stage, and is heard next.
+            let _ = self.codex_reading(&id, true)?;
+        }
+        Ok(Ok((id, class)))
+    }
+
+    fn runs(&self) -> PathBuf {
+        self.dir.join("runs")
+    }
+
+    fn label(&self) -> Label {
+        // The screen and the pilot are excluded from results.
+        if self.study.real() {
+            Label::Pilot
+        } else {
+            Label::Smoke
+        }
+    }
+
+    /// A session with no tools and no files.
+    fn closed_book(&self, id: &str, cli: Cli, model: &str, effort: &str, prompt: String) -> Config {
+        Config {
+            label: self.label(),
+            protocol_commit: Some(self.study.protocol_commit.clone()),
+            run_id: id.into(),
+            cli,
+            binary: self.study.binary(cli).into(),
+            model: model.into(),
+            effort: effort.into(),
+            prompt,
+            tools: Vec::new(),
+            codex_sandbox: (cli == Cli::Codex).then(|| "read-only".into()),
+            subagents: false,
+            writable: false,
+            timeout_secs: CLOSED_BOOK_SECS,
+            manifest: None,
+            git_dir: None,
+            mcp_servers: BTreeMap::new(),
+            mounts: Vec::new(),
+            canary: None,
+            other_tools: arms::Arm::all_tools(),
+            corpus_sha256: self.study.corpus_sha256.clone(),
+            selection_sha256: self.study.selection_sha256.clone(),
+            login: self.study.login,
+        }
+    }
+
+    fn question_config(
+        &self,
+        id: &str,
+        arm: &Arm,
+        question: &Question,
+        tool: Option<Prepared>,
+    ) -> Config {
+        let prompt = QUESTION_PROMPT
+            .trim_end()
+            .replace("{question}", &question.prompt);
+        let mut config = self.closed_book(id, arm.cli, &arm.model, &arm.effort, prompt);
+        config.tools = arm.tools.clone();
+        config.codex_sandbox = arm.codex_sandbox.clone();
+        config.subagents = arm.subagents;
+        config.timeout_secs = arm.timeout_secs;
+        config.manifest = Some(self.study.manifest(&question.corpus));
+        config.git_dir = self.study.git_dir(&question.corpus);
+        config.canary = Some(question.canary.clone());
+        config.other_tools = arm.other_tools();
+        if let Some(tool) = tool {
+            config.mcp_servers.insert(tool.server.0, tool.server.1);
+            config.mounts = tool
+                .mounts
+                .into_iter()
+                .map(|(host, guest)| MountConfig { host, guest })
+                .collect();
+        }
+        config
+    }
+
+    /// Places the arm's tool and shows that it answers about the repository.
+    fn healthy(&mut self, tool: &Tool, corpus_id: &str) -> Result<(Prepared, Health)> {
+        let package = self.package(tool)?;
+        let guest = format!("/opt/tools/{}", tool.package);
+        let mut mounts = vec![(package.clone(), guest.clone())];
+        let (command, args) = if tool.wrapper {
+            let dir = self.dir.join("wrapper").join(&tool.package);
+            write_wrapper(&dir)?;
+            let at = format!("{guest}-wrapper");
+            mounts.push((dir, at.clone()));
+            (format!("{at}/serve.sh"), Vec::new())
+        } else {
+            (format!("{guest}/{}", tool.program), tool.args.clone())
+        };
+        let manifest_path = self.study.manifest(corpus_id);
+        let manifest = corpus::read_manifest(&manifest_path)?;
+        let export = |into: &Path| -> Result<()> {
+            std::fs::create_dir_all(into).map_err(|e| format!("{}: {e}", into.display()))?;
+            let from = manifest_path
+                .parent()
+                .ok_or("the manifest has no directory")?;
+            let git_dir = self.study.git_dir(corpus_id);
+            corpus::export(&manifest, from, git_dir.as_deref(), into)?;
+            git::commit_all(into)
+        };
+        if let Some(index) = &tool.index {
+            let at = self.dir.join("index").join(&tool.package).join(corpus_id);
+            let built = at.join("built.json");
+            if !built.exists() {
+                let io = |e: std::io::Error| format!("{}: {e}", at.display());
+                if at.exists() {
+                    std::fs::remove_dir_all(&at).map_err(io)?;
+                }
+                let workspace = at.join("workspace");
+                export(&workspace)?;
+                let mut argv = vec![format!("{guest}/{}", tool.program)];
+                argv.extend(index.args.iter().cloned());
+                let started = std::time::Instant::now();
+                let tools = vec![mount(&package, &guest)];
+                health::build(&workspace, tools, &INDEX_ENV, &argv, INDEX_SECS)?;
+                // The protocol's cold build time.
+                let wall_ms = started.elapsed().as_millis() as u64;
+                std::fs::rename(workspace.join(&index.dir), at.join("index")).map_err(io)?;
+                std::fs::remove_dir_all(&workspace).map_err(io)?;
+                std::fs::write(&built, json!({ "wall_ms": wall_ms }).to_string()).map_err(io)?;
+            }
+            mounts.push((at.join("index"), format!("{guest}-index")));
+        }
+        let workspace = host::TempDir::new()?;
+        export(workspace.path())?;
+        let candidates = health::candidates(&manifest, workspace.path());
+        let mut argv = vec![command.clone()];
+        argv.extend(args.iter().cloned());
+        let health = health::check(
+            workspace.path(),
+            mounts.iter().map(|(h, g)| mount(h, g)).collect(),
+            &argv,
+            &tool.probe,
+            tool.version.as_deref(),
+            &candidates,
+        )?;
+        let server = (tool.server.clone(), McpServer { command, args });
+        Ok((Prepared { mounts, server }, health))
+    }
+
+    fn execute(&self, config: &Config) -> Done {
+        let dir = self.runs().join(&config.run_id);
+        match session::run(config, &self.runs()) {
+            Ok(record) => {
+                let value = serde_json::to_value(&record).unwrap_or_default();
+                done_from(config.cli, &dir, &value)
+            }
+            Err(why) => Done {
+                class: "invalid".into(),
+                // Only a session that wrote output can have used anything.
+                tokens: (!dir.join("stdout.jsonl").exists()).then_some(0),
+                at_least: 0,
+                limits: Limits::default(),
+                problems: vec![why],
+            },
+        }
+    }
+
+    /// Reads Codex's limits and records them. Before a request, the inner
+    /// error refuses it. After one, a doubt pauses the study.
+    fn codex_reading(&mut self, id: &str, after: bool) -> Result<std::result::Result<(), String>> {
+        let read = account::rate_limits(&self.study.codex, self.study.login);
+        let (limits, refusal) = match read {
+            Ok((reply, _)) => limits::account(&reply, now_s()),
+            Err(why) => (
+                Limits::default(),
+                Some(format!("Codex's limits could not be read: {why}")),
+            ),
+        };
+        let fell = fallen(self.credits(), limits.credits);
+        let highest = limits.highest;
+        self.ledger.append(Entry::Reading {
+            id: id.into(),
+            after,
+            limits,
+        })?;
+        if fell {
+            self.pause(CREDITS_FELL.into(), None)?;
+            return Ok(Err(CREDITS_FELL.into()));
+        }
+        if !after {
+            return Ok(refusal.map_or(Ok(()), Err));
+        }
+        match highest {
+            None => {
+                let why = refusal.unwrap_or_default();
+                self.pause(
+                    format!("no reading of Codex's limits after {id}: {why}"),
+                    None,
+                )?;
+            }
+            Some(used) if used > CODEX_ALARM => self.pause(alarm(id), None)?,
+            Some(_) => {}
+        }
+        Ok(Ok(()))
+    }
+
+    /// The last Codex credit balance reported.
+    fn credits(&self) -> Option<f64> {
+        self.ledger.entries().iter().rev().find_map(|e| match e {
+            Entry::End { limits, .. } | Entry::Reading { limits, .. } => limits.credits,
+            _ => None,
+        })
+    }
+
+    /// Records the end of a session, then pauses if it calls for that.
+    fn end(&mut self, id: &str, cli: Cli, done: Done) -> Result<()> {
+        let credits_before = self.credits();
+        let last_was_void = self.ledger.entries().iter().rev().find_map(|e| match e {
+            Entry::End { class, .. } => Some(!counted_class(class)),
+            _ => None,
+        });
+        let void = !counted_class(&done.class);
+        let contaminated = done.class == "contaminated";
+        let limits = done.limits.clone();
+        self.ledger.append(Entry::End {
+            id: id.into(),
+            class: done.class,
+            tokens: done.tokens,
+            at_least: done.at_least,
+            limits: done.limits,
+            problems: done.problems,
+        })?;
+        let codex = cli == Cli::Codex;
+        let spent =
+            (codex && fallen(credits_before, limits.credits)).then(|| CREDITS_FELL.to_string());
+        if let Some(why) = limits.overage.or(spent) {
+            self.pause(why, None)
+        } else if codex && limits.highest.is_some_and(|used| used > CODEX_ALARM) {
+            self.pause(alarm(id), None)
+        } else if let Some(why) = limits.pause {
+            self.pause(why, limits.resets_at_unix_s)
+        } else if contaminated {
+            self.pause(format!("{id} failed an isolation check"), None)
+        } else if void && last_was_void == Some(true) {
+            self.pause("two attempts in a row were invalid".into(), None)
+        } else {
+            Ok(())
+        }
+    }
+
+    /// Without a time to wait for, a person has to lift the pause.
+    fn pause(&mut self, why: String, until_unix_s: Option<u64>) -> Result<()> {
+        self.ledger.append(Entry::Pause {
+            why,
+            until_unix_s,
+            needs_person: until_unix_s.is_none(),
+        })
+    }
+
+    /// Closes sessions that were under way when an earlier runner died.
+    fn recover(&mut self) -> Result<()> {
+        for open in self.ledger.unfinished() {
+            let cli = self.ledger.entries().iter().find_map(|e| match e {
+                Entry::Start { id, cli, .. } if *id == open => Some(*cli),
+                _ => None,
+            });
+            let cli = cli.ok_or("a session has no start")?;
+            let dir = self.runs().join(&open);
+            let record = std::fs::read(dir.join("record.json"))
+                .ok()
+                .and_then(|b| serde_json::from_slice::<Value>(&b).ok());
+            let done = match record {
+                Some(record) => done_from(cli, &dir, &record),
+                None => {
+                    let stream =
+                        std::fs::read_to_string(dir.join("stdout.jsonl")).unwrap_or_default();
+                    let (partial, _) = usage::parse(cli, &stream, &[]);
+                    Done {
+                        class: "invalid".into(),
+                        // The workspace is made before the CLI starts.
+                        tokens: (!dir.join("workspace").exists()).then_some(0),
+                        at_least: partial.parent_input_at_least.unwrap_or(0),
+                        limits: limits::read(cli, &stream, &[]),
+                        problems: vec![DIED.into()],
+                    }
+                }
+            };
+            self.end(&open, cli, done)?;
+        }
+        Ok(())
+    }
+
+    /// The answers of the counted runs, for grading. Written when the stage is
+    /// complete, so nobody reads them before.
+    fn write_answers(&self, stage: Stage, plan: &[Planned]) -> Result<PathBuf> {
+        let mut answers = Vec::new();
+        for planned in plan {
+            let Some(id) = self.counted(&planned.run) else {
+                continue;
+            };
+            let answer = std::fs::read_to_string(self.runs().join(id).join("answer.txt")).ok();
+            answers.push(json!({
+                "run_id": id,
+                "question_id": planned.question,
+                "arm": planned.arm,
+                "model": schedule::parent_arm(&planned.arm)?.model,
+                "answer": answer,
+            }));
+        }
+        let path = self.dir.join(format!("{}-answers.json", stage.name()));
+        let text = serde_json::to_vec_pretty(&answers).map_err(|e| e.to_string())?;
+        std::fs::write(&path, text).map_err(|e| format!("{}: {e}", path.display()))?;
+        Ok(path)
+    }
+}
+
+impl Sender for Runner {
+    fn send(&mut self, request: &Request) -> std::result::Result<Reply, Stop> {
+        let good = |b: u8| b.is_ascii_alphanumeric() || b"-_.".contains(&b);
+        if request.id.is_empty() || !request.id.bytes().all(good) {
+            return Err(Stop::Refused(format!(
+                "request id {:?} may use only letters, digits, '-', '_' and '.'",
+                request.id
+            )));
+        }
+        let asked = json!([request.cli, request.model, request.effort, request.prompt]);
+        let asked = digest::sha256(asked.to_string().as_bytes());
+        let run = format!("grading-{}", request.id);
+        if let Some(id) = self.counted(&run) {
+            let path = self.runs().join(id).join("reply.json");
+            let stored: StoredReply = std::fs::read(&path)
+                .ok()
+                .and_then(|b| serde_json::from_slice(&b).ok())
+                .ok_or_else(|| Stop::Refused(format!("{id} finished and its reply is lost")))?;
+            if stored.request_sha256 != asked {
+                return Err(Stop::Refused(format!(
+                    "request id {} was used for another request",
+                    request.id
+                )));
+            }
+            return Ok(Reply {
+                answer: stored.answer,
+                tokens: stored.tokens,
+            });
+        }
+        // Only the pins of the two parent agents exist.
+        let arm = match request.cli {
+            Cli::Claude => arms::get("CC-0"),
+            Cli::Codex => arms::get("CX-0"),
+        };
+        self.require_cli(&arm.map_err(Stop::Refused)?)
+            .map_err(Stop::Refused)?;
+        self.ledger
+            .may_start(Kind::Grading, now_s())
+            .map_err(Stop::Limit)?;
+        let attempt = self.attempts(&run) + 1;
+        if attempt > MAX_ATTEMPTS {
+            return Err(Stop::Session(format!(
+                "request {} failed {MAX_ATTEMPTS} times",
+                request.id
+            )));
+        }
+        let id = format!("{run}.a{attempt}");
+        if request.cli == Cli::Codex {
+            self.codex_reading(&id, false)
+                .map_err(Stop::Refused)?
+                .map_err(Stop::Limit)?;
+        }
+        let config = self.closed_book(
+            &id,
+            request.cli,
+            &request.model,
+            &request.effort,
+            request.prompt.clone(),
+        );
+        self.ledger
+            .append(Entry::Start {
+                id: id.clone(),
+                run,
+                kind: Kind::Grading,
+                cli: request.cli,
+                split_block: false,
+                at_ms: secrets::now_ms(),
+            })
+            .map_err(Stop::Refused)?;
+        let done = self.execute(&config);
+        let dir = self.runs().join(&id);
+        let reply = Reply {
+            answer: std::fs::read_to_string(dir.join("answer.txt")).ok(),
+            tokens: done.tokens,
+        };
+        let (class, problems) = (done.class.clone(), done.problems.join("; "));
+        if counted_class(&class) {
+            let stored = StoredReply {
+                request_sha256: asked,
+                answer: reply.answer.clone(),
+                tokens: reply.tokens,
+            };
+            let text =
+                serde_json::to_vec_pretty(&stored).map_err(|e| Stop::Refused(e.to_string()))?;
+            std::fs::write(dir.join("reply.json"), text)
+                .map_err(|e| Stop::Refused(format!("reply.json: {e}")))?;
+        }
+        self.end(&id, request.cli, done).map_err(Stop::Refused)?;
+        if request.cli == Cli::Codex {
+            let _ = self.codex_reading(&id, true).map_err(Stop::Refused)?;
+        }
+        if counted_class(&class) {
+            Ok(reply)
+        } else {
+            Err(Stop::Session(format!("{id} was {class}: {problems}")))
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+struct StoredReply {
+    request_sha256: String,
+    answer: Option<String>,
+    tokens: Option<u64>,
+}
+
+const DIED: &str = "the runner stopped during the session";
+/// The balance is an account detail, so it stays out of messages.
+const CREDITS_FELL: &str = "the Codex credit balance fell: tell explore-lead";
+
+fn fallen(before: Option<f64>, now: Option<f64>) -> bool {
+    matches!((before, now), (Some(before), Some(now)) if now < before)
+}
+
+fn alarm(id: &str) -> String {
+    format!("a Codex limit passed 90% during {id}: tell explore-lead")
+}
+
+fn mount(host: &Path, guest: &str) -> Mount {
+    Mount {
+        host: host.into(),
+        guest: guest.into(),
+    }
+}
+
+/// Takes what a record says, whether it was just made or read back.
+fn done_from(cli: Cli, dir: &Path, record: &Value) -> Done {
+    let usage = &record["usage"];
+    let total = |field: &str| usage["tree"][field].as_u64();
+    let total = total("input_total")
+        .zip(total("output"))
+        .and_then(|(i, o)| i.checked_add(o));
+    let never_started = record["exit"]["kind"] == "not_started" && record["wall_ms"].is_null();
+    // An interrupted session's totals leave out the request in flight.
+    let tokens = if never_started {
+        Some(0)
+    } else {
+        total.filter(|_| usage["basis"] == "final")
+    };
+    let at_least = total
+        .or_else(|| usage["parent_input_at_least"].as_u64())
+        .unwrap_or(0);
+    let aside = dir.join("quarantine");
+    let from = if aside.is_dir() { &aside } else { dir };
+    let limits = session::captured(from)
+        .map(|(stream, sessions)| limits::read(cli, &stream, &sessions))
+        .unwrap_or_default();
+    let mut problems: Vec<String> = record["problems"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|p| p.as_str().map(String::from))
+        .collect();
+    if let Some(reason) = record["exit"]["reason"].as_str() {
+        problems.push(reason.into());
+    }
+    Done {
+        class: record["class"].as_str().unwrap_or("invalid").into(),
+        tokens,
+        at_least,
+        limits,
+        problems,
+    }
+}
+
+fn version_of(binary: &Path) -> Result<String> {
+    let home = host::TempDir::new()?;
+    let out = Command::new(binary)
+        .arg("--version")
+        .env_clear()
+        .env("HOME", home.path())
+        .stdin(Stdio::null())
+        .output()
+        .map_err(|e| format!("{}: {e}", binary.display()))?;
+    Ok(String::from_utf8_lossy(&out.stdout).trim().into())
+}
+
+fn write_wrapper(dir: &Path) -> Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    let at = |e: std::io::Error| format!("{}: {e}", dir.display());
+    std::fs::create_dir_all(dir).map_err(at)?;
+    let script = dir.join("serve.sh");
+    std::fs::write(&script, arms::CODEGRAPH_SERVE).map_err(at)?;
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).map_err(at)
+}

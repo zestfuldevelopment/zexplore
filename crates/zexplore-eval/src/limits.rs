@@ -1,0 +1,372 @@
+//! Account usage limits that a session reported (EXP-COST-001).
+//!
+//! The protocol pauses when any reported limit passes 80% and stops at once on
+//! overage. Only what a CLI reports is known: a session with no report says
+//! nothing about the account, and `reports` is then zero.
+//!
+//! Field names are those observed with Claude Code 2.1.356
+//! (`rate_limit_event`) and codex-cli 0.179.0 (`rate_limits` in the session
+//! record). Claude gives fractions of a window, Codex percentages. Claude
+//! reports near the start of a session, so its figure leaves that session out.
+//!
+//! Codex has no field that says it is spending credits. A balance that falls
+//! between two sessions is the only sign, and the caller has to compare.
+
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+use crate::usage::Cli;
+
+/// The fraction of a limit beyond which no further session starts. For Codex,
+/// which can go on to spend credits, reaching it is enough.
+pub const PAUSE_ABOVE: f64 = 0.8;
+/// A Codex window past this after a session stops the stage for explore-lead.
+pub const CODEX_ALARM: f64 = 0.9;
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Limits {
+    pub reports: u64,
+    /// The highest fraction of any window in any report.
+    pub highest: Option<f64>,
+    /// Why no further session may start yet.
+    pub pause: Option<String>,
+    /// Why the account is, or is about to be, paying beyond its subscription.
+    pub overage: Option<String>,
+    /// When the latest window that caused the pause resets.
+    pub resets_at_unix_s: Option<u64>,
+    /// The lowest Codex credit balance seen. None is "not reported", which
+    /// does not show that nothing was spent.
+    pub credits: Option<f64>,
+    #[serde(skip)]
+    codex: bool,
+}
+
+pub fn read(cli: Cli, stream: &str, sessions: &[String]) -> Limits {
+    let mut limits = Limits::default();
+    let texts = sessions.iter().map(String::as_str).chain([stream]);
+    for event in texts
+        .flat_map(str::lines)
+        .filter_map(|l| serde_json::from_str::<Value>(l).ok())
+    {
+        match cli {
+            Cli::Claude if event["type"] == "rate_limit_event" => {
+                limits.claude(&event["rate_limit_info"]);
+            }
+            Cli::Codex => {
+                for place in [&event["payload"], &event] {
+                    if place["rate_limits"].is_object() {
+                        limits.codex(&place["rate_limits"]);
+                        break;
+                    }
+                }
+            }
+            Cli::Claude => {}
+        }
+    }
+    limits
+}
+
+impl Limits {
+    fn window(&mut self, name: &str, used: f64, resets_at: Option<u64>) {
+        self.highest = Some(self.highest.map_or(used, |h| h.max(used)));
+        if used > PAUSE_ABOVE || (self.codex && used >= PAUSE_ABOVE) {
+            self.pause(
+                format!("the {name} limit is at {:.0}%", used * 100.0),
+                resets_at,
+            );
+        }
+    }
+
+    fn pause(&mut self, why: String, resets_at: Option<u64>) {
+        self.pause.get_or_insert(why);
+        self.resets_at_unix_s = self.resets_at_unix_s.max(resets_at);
+    }
+
+    fn claude(&mut self, info: &Value) {
+        self.reports += 1;
+        let mut numbers = false;
+        let top = info["rateLimitType"].as_str().unwrap_or("usage");
+        let mut windows = vec![(top, info)];
+        let scopes = &info["usageScopes"];
+        for group in [&info["unifiedWindows"], &scopes["others"]] {
+            if let Some(more) = group.as_object() {
+                windows.extend(more.iter().map(|(name, w)| (name.as_str(), w)));
+            }
+        }
+        if scopes["claimed"].is_object() {
+            windows.push(("claimed", &scopes["claimed"]));
+        }
+        for (name, window) in windows {
+            let used = ["utilization", "surpassedThreshold"]
+                .iter()
+                .filter_map(|k| window[*k].as_f64())
+                .reduce(f64::max);
+            let resets_at = window["resetsAt"]
+                .as_u64()
+                .or_else(|| window["resets_at"].as_u64());
+            if let Some(used) = used {
+                numbers = true;
+                self.window(name, used, resets_at);
+            }
+            if window["at_limit"] == true {
+                self.pause(format!("the {name} limit is reached"), resets_at);
+            }
+        }
+        match info["status"].as_str() {
+            Some("rejected") => {
+                let why = format!("the {top} limit refused a request");
+                self.pause(why, info["resetsAt"].as_u64());
+            }
+            // A warning with no figure cannot be shown to be under 80%.
+            Some("allowed_warning") if !numbers => {
+                let why = format!("the {top} limit warned without saying how full it is");
+                self.pause(why, info["resetsAt"].as_u64());
+            }
+            _ => {}
+        }
+        if info["isUsingOverage"] == true || info["rateLimitType"] == "overage" {
+            self.overage = Some("Claude reported use of paid extra usage".into());
+        }
+    }
+
+    fn codex(&mut self, snapshot: &Value) {
+        self.codex = true;
+        self.reports += 1;
+        for name in ["primary", "secondary"] {
+            let window = &snapshot[name];
+            let Some(percent) = window["used_percent"].as_f64() else {
+                continue;
+            };
+            self.window(name, percent / 100.0, window["resets_at"].as_u64());
+            if percent >= 100.0 {
+                // Codex goes on to spend credits where the account has them.
+                self.overage = Some(format!("the Codex {name} limit is used up"));
+            }
+        }
+        let balance = &snapshot["credits"]["balance"];
+        let balance = balance
+            .as_f64()
+            .or_else(|| balance.as_str().and_then(|b| b.parse().ok()));
+        if let Some(balance) = balance {
+            self.credits = Some(self.credits.map_or(balance, |c| c.min(balance)));
+        }
+        if !snapshot["rate_limit_reached_type"].is_null() {
+            self.pause("Codex reported that a limit was reached".into(), None);
+        }
+        if snapshot["spend_control_reached"] == true {
+            self.overage = Some("Codex reported that spend control was reached".into());
+        }
+    }
+}
+
+/// The reply to codex-cli's `account/rateLimits/read`: what it says, and why
+/// nothing may start after it, if anything. A window that is missing or stale
+/// is left out of `highest`, so no reading at all leaves it empty.
+pub fn account(reply: &Value, now_unix_s: u64) -> (Limits, Option<String>) {
+    let mut limits = Limits {
+        codex: true,
+        ..Limits::default()
+    };
+    let mut doubts = Vec::new();
+    for snapshot in snapshots(reply) {
+        for name in ["primary", "secondary"] {
+            let window = &snapshot[name];
+            if window.is_null() {
+                continue;
+            }
+            let resets_at = window["resetsAt"].as_u64();
+            match window["usedPercent"].as_f64() {
+                None => doubts.push(format!(
+                    "the Codex {name} window does not say how full it is"
+                )),
+                Some(_) if resets_at.is_some_and(|at| at <= now_unix_s) => doubts.push(format!(
+                    "the Codex {name} reading is from a window that has reset"
+                )),
+                Some(percent) => {
+                    limits.reports += 1;
+                    limits.window(name, percent / 100.0, resets_at);
+                }
+            }
+        }
+        if !snapshot["rateLimitReachedType"].is_null() {
+            doubts.push("Codex reports that a limit is reached".into());
+        }
+        if snapshot["spendControlReached"] == true {
+            doubts.push("Codex reports that spend control is reached".into());
+        }
+        let individual = &snapshot["individualLimit"];
+        let left = individual["remainingPercent"].as_f64();
+        if individual["limit"] != "unlimited"
+            && left.is_some_and(|l| l <= 100.0 * (1.0 - PAUSE_ABOVE))
+        {
+            doubts.push("the Codex individual limit is at 80% or more".into());
+        }
+        if let Some(balance) = snapshot["credits"]["balance"]
+            .as_str()
+            .and_then(|b| b.parse::<f64>().ok())
+        {
+            limits.credits = Some(limits.credits.map_or(balance, |c| c.min(balance)));
+        }
+    }
+    let refusal = doubts
+        .into_iter()
+        .next()
+        .or_else(|| (limits.reports == 0).then(|| "Codex reported no limit window".into()))
+        .or_else(|| limits.pause.clone())
+        // Null means the backend could not say, which is not permission.
+        .or_else(|| {
+            (reply["ordinaryUsageAllowed"] != true)
+                .then(|| "Codex did not say that ordinary included usage is allowed".into())
+        });
+    (limits, refusal)
+}
+
+/// The single-bucket view of the reply and every bucket by its id.
+pub fn snapshots(reply: &Value) -> Vec<&Value> {
+    let mut all = vec![&reply["rateLimits"]];
+    if let Some(by_id) = reply["rateLimitsByLimitId"].as_object() {
+        all.extend(by_id.values());
+    }
+    all
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn claude(info: Value) -> Limits {
+        let event = json!({"type": "rate_limit_event", "rate_limit_info": info});
+        read(Cli::Claude, &event.to_string(), &[])
+    }
+
+    fn codex(snapshot: Value) -> Limits {
+        let record = json!({"type": "event_msg",
+            "payload": {"type": "token_count", "rate_limits": snapshot}});
+        read(Cli::Codex, "", &[record.to_string()])
+    }
+
+    #[test]
+    fn exp_cost_001_a_limit_pauses_only_past_eighty_percent() {
+        assert_eq!(
+            claude(json!({"status": "allowed", "utilization": 0.8})).pause,
+            None
+        );
+        let over = claude(
+            json!({"status": "allowed_warning", "rateLimitType": "five_hour",
+            "utilization": 0.81, "resetsAt": 100}),
+        );
+        assert_eq!(over.pause.unwrap(), "the five_hour limit is at 81%");
+        assert_eq!(over.resets_at_unix_s, Some(100));
+        // Any window counts, not only the one that currently limits.
+        let other = claude(json!({"status": "allowed", "utilization": 0.1,
+            "unifiedWindows": {"seven_day": {"utilization": 0.9, "resetsAt": 7}}}));
+        assert!(other.pause.unwrap().contains("seven_day"));
+        assert!(claude(json!({"status": "allowed_warning"})).pause.is_some());
+        assert!(claude(json!({"status": "rejected"})).pause.is_some());
+        assert_eq!(
+            codex(json!({"primary": {"used_percent": 79.0}})).pause,
+            None
+        );
+        // Codex may spend credits past a limit, so 80% is already too much.
+        assert!(
+            codex(json!({"primary": {"used_percent": 80.0}}))
+                .pause
+                .is_some()
+        );
+        let over = codex(json!({"primary": {"used_percent": 3.0},
+            "secondary": {"used_percent": 80.5, "resets_at": 9}}));
+        assert!(over.pause.unwrap().contains("secondary"));
+        assert_eq!((over.resets_at_unix_s, over.overage), (Some(9), None));
+    }
+
+    #[test]
+    fn exp_cost_001_overage_is_reported_as_such() {
+        assert!(
+            claude(json!({"status": "allowed", "isUsingOverage": true}))
+                .overage
+                .is_some()
+        );
+        assert!(
+            claude(json!({"status": "allowed", "overageStatus": "rejected"}))
+                .overage
+                .is_none()
+        );
+        assert!(
+            codex(json!({"primary": {"used_percent": 100.0}}))
+                .overage
+                .is_some()
+        );
+        assert!(
+            codex(json!({"spend_control_reached": true}))
+                .overage
+                .is_some()
+        );
+    }
+
+    #[test]
+    fn exp_cost_001_the_observed_shapes_are_read() {
+        // As recorded by smoke runs on 2026-12-22, identifiers replaced.
+        let seen = claude(json!({"status": "allowed", "resetsAt": 1798113600,
+            "rateLimitType": "seven_day", "overageStatus": "rejected",
+            "overageDisabledReason": "out_of_credits", "isUsingOverage": false,
+            "unifiedWindows": {"seven_day": {"utilization": 0.67, "resetsAt": 1798113600,
+                "status": "allowed"}},
+            "usageScopes": {"others": {"a": {"utilization": 0.34, "resets_at": 1798113600,
+                "at_limit": false}}}}));
+        assert_eq!(
+            (seen.highest, seen.pause, seen.overage),
+            (Some(0.67), None, None)
+        );
+        let scope = claude(json!({"status": "allowed",
+            "usageScopes": {"others": {"a": {"utilization": 0.9}}}}));
+        assert!(scope.pause.is_some());
+        let seen = codex(json!({"limit_id": "codex", "limit_name": null,
+            "primary": {"used_percent": 48.0, "window_minutes": 10080, "resets_at": 1798322312},
+            "secondary": null,
+            "credits": {"has_credits": true, "unlimited": false, "balance": "100.0"},
+            "individual_limit": null, "spend_control_reached": null, "plan_type": "pro",
+            "rate_limit_reached_type": null}));
+        assert_eq!((seen.highest, seen.credits), (Some(0.48), Some(100.0)));
+        assert_eq!((seen.pause, seen.overage), (None, None));
+    }
+
+    #[test]
+    fn exp_cost_001_a_codex_request_needs_a_fresh_reading_under_the_limit() {
+        let window = |used: u64| json!({"usedPercent": used, "resetsAt": 1000});
+        let reply = |primary: Value, allowed: Value| {
+            json!({"ordinaryUsageAllowed": allowed, "rateLimits": {"primary": primary,
+                "secondary": null, "credits": {"hasCredits": true, "unlimited": false,
+                "balance": "100.0"}}})
+        };
+        let (read, refusal) = account(&reply(window(79), json!(true)), 999);
+        assert_eq!(refusal, None);
+        assert_eq!((read.highest, read.credits), (Some(0.79), Some(100.0)));
+        for (bad, why) in [
+            (reply(window(80), json!(true)), "at 80%"),
+            (reply(window(10), json!(null)), "did not say"),
+            (reply(window(10), json!(false)), "did not say"),
+            (reply(json!(null), json!(true)), "no limit window"),
+            (reply(json!({"resetsAt": 1000}), json!(true)), "how full"),
+            (json!({}), "no limit window"),
+            (json!(null), "no limit window"),
+        ] {
+            let refused = account(&bad, 999).1.unwrap();
+            assert!(refused.contains(why), "{bad}: {refused}");
+        }
+        // Stale: the window it describes is over.
+        let (read, stale) = account(&reply(window(10), json!(true)), 1000);
+        assert_eq!(read.highest, None);
+        assert!(stale.unwrap().contains("has reset"));
+        let mut other = reply(window(10), json!(true));
+        other["rateLimitsByLimitId"] = json!({"x": {"primary": window(95)}});
+        assert!(account(&other, 999).1.is_some(), "every window counts");
+    }
+
+    #[test]
+    fn exp_cost_001_no_report_is_not_a_reading() {
+        let silent = read(Cli::Claude, r#"{"type":"result"}"#, &[]);
+        assert_eq!((silent.reports, silent.highest), (0, None));
+        assert_eq!(codex(Value::Null).reports, 0);
+    }
+}

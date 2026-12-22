@@ -1,0 +1,208 @@
+//! The `study` command.
+#![cfg(target_os = "linux")]
+
+use serde::Deserialize;
+use serde_json::{Value, json};
+use std::collections::BTreeMap;
+use std::path::Path;
+
+use crate::ledger::{Entry, Ledger};
+use crate::schedule::{self, Stage};
+use crate::select::{self, Grade, Repository};
+use crate::send::{Request, Sender};
+use crate::study::{Outcome, Runner, Study};
+use crate::usage::Cli;
+use crate::{Result, account, limits, secrets};
+
+pub const HELP: &str = "\
+  study plan <study.json> <screen|pilot>
+      Print the stage's runs in order. Starts nothing.
+  study run <study.json> <dir> <screen|pilot> [claude|codex]
+      Make the stage's remaining runs, until done or stopped by a limit.
+      Naming a CLI makes only its screen runs.
+      <dir> holds the one ledger of the screen, the pilot and their grading.
+  study status <study.json> <dir> <screen|pilot>
+  study limits <study.json>
+      Read Codex's limits without a model request, and print no account detail.
+  study send <study.json> <dir> <request.json>
+      Send one request with no tools or files, as grading does.
+  study select <study.json> <dir> <grades.json>
+      Apply the protocol's replacement rule to the graded screen.
+  study resolve <dir> <attempt> <tokens> <why>
+      Record the use of a session whose use is unknown.
+  study charge <dir> <id> <tokens> <why>
+      Record use outside the runner, such as a review done by an agent.
+  study resume <dir> <why>
+      Lift a pause that needs a person.";
+
+/// Exit status 1 when a stage stopped before it was complete.
+pub fn command(args: &[&str]) -> Result<u8> {
+    match args {
+        ["plan", study, stage] => {
+            let study = Study::read(Path::new(study))?;
+            let stage = Stage::parse(stage)?;
+            let questions = schedule::questions(&study.corpus)?;
+            print(&schedule::plan(stage, &questions, study.seed)?)
+        }
+        ["run", study, dir, stage, only @ ..] => {
+            // Refused before anything is opened.
+            let stage = Stage::parse(stage)?;
+            let only = match only {
+                [] => None,
+                ["claude"] => Some(Cli::Claude),
+                ["codex"] => Some(Cli::Codex),
+                _ => return Err(format!("unrecognised arguments\n\n{HELP}")),
+            };
+            let mut runner = Runner::open(Path::new(study), Path::new(dir))?;
+            let outcome = runner.run(stage, only, |line| eprintln!("{line}"))?;
+            print(&json!({ "end": outcome, "status": runner.status(stage)? }))?;
+            Ok(u8::from(matches!(outcome, Outcome::Stopped { .. })))
+        }
+        ["status", study, dir, stage] => {
+            let stage = Stage::parse(stage)?;
+            let runner = Runner::open(Path::new(study), Path::new(dir))?;
+            print(&runner.status(stage)?)
+        }
+        ["limits", study] => limits_now(&Study::read(Path::new(study))?),
+        ["send", study, dir, request] => {
+            let at = |e: &dyn std::fmt::Display| format!("{request}: {e}");
+            let bytes = std::fs::read(request).map_err(|e| at(&e))?;
+            let request: Request = serde_json::from_slice(&bytes).map_err(|e| at(&e))?;
+            let mut runner = Runner::open(Path::new(study), Path::new(dir))?;
+            match runner.send(&request) {
+                Ok(reply) => print(&json!({ "answer": reply.answer, "tokens": reply.tokens })),
+                Err(stop) => {
+                    print(&json!({ "stopped": stop.to_string() }))?;
+                    Ok(1)
+                }
+            }
+        }
+        ["select", study, dir, grades] => selection(Path::new(study), Path::new(dir), grades),
+        ["resolve", dir, id, tokens, why] => {
+            let mut ledger = Ledger::existing(Path::new(dir))?;
+            if !ledger.unknown().contains_key(id) {
+                return Err(format!("the use of {id} is not unknown"));
+            }
+            let at_least = ledger.unknown()[id];
+            let tokens = number(tokens)?;
+            if tokens < at_least {
+                return Err(format!("{id} used at least {at_least}"));
+            }
+            record(
+                &mut ledger,
+                Entry::Resolve {
+                    id: (*id).into(),
+                    tokens,
+                    why: (*why).into(),
+                },
+            )
+        }
+        ["charge", dir, id, tokens, why] => {
+            let mut ledger = Ledger::existing(Path::new(dir))?;
+            let seen = |e: &Entry| matches!(e, Entry::External { id: seen, .. } if seen == id);
+            if ledger.entries().iter().any(seen) {
+                return Err(format!("{id} is already charged"));
+            }
+            let entry = Entry::External {
+                id: (*id).into(),
+                tokens: number(tokens)?,
+                why: (*why).into(),
+            };
+            record(&mut ledger, entry)
+        }
+        ["resume", dir, why] => {
+            let mut ledger = Ledger::existing(Path::new(dir))?;
+            record(&mut ledger, Entry::Resume { why: (*why).into() })
+        }
+        _ => Err(format!("unrecognised arguments\n\n{HELP}")),
+    }
+}
+
+/// What a reading holds, without the account's id, plan or balance.
+fn limits_now(study: &Study) -> Result<u8> {
+    let (reply, log) = account::rate_limits(&study.codex, study.login)?;
+    let (read, refusal) = limits::account(&reply, secrets::now_ms() / 1000);
+    let windows: Vec<_> = limits::snapshots(&reply)
+        .into_iter()
+        .flat_map(|snapshot| {
+            ["primary", "secondary"].map(|name| {
+                let window = &snapshot[name];
+                json!({"limit": snapshot["limitId"], "window": name,
+                    "used_percent": window["usedPercent"], "resets_at": window["resetsAt"],
+                    "minutes": window["windowDurationMins"]})
+            })
+        })
+        .filter(|w| !w["used_percent"].is_null())
+        .collect();
+    // The single view repeats one of the views by id.
+    let mut once: Vec<Value> = Vec::new();
+    for window in windows {
+        if !once.contains(&window) {
+            once.push(window);
+        }
+    }
+    print(&json!({
+        "windows": once,
+        "ordinary_usage_allowed": reply["ordinaryUsageAllowed"],
+        "credit_balance_reported": read.credits.is_some(),
+        "connections": log.allowed,
+        "refused_connections": log.denied,
+        "nothing_may_start": refusal,
+    }))?;
+    Ok(u8::from(refusal.is_some()))
+}
+
+fn selection(study: &Path, dir: &Path, grades: &str) -> Result<u8> {
+    let study = Study::read(study)?;
+    let corpus_sha256 = study
+        .corpus_sha256
+        .as_deref()
+        .ok_or("the study has no corpus_sha256")?;
+    let questions = schedule::questions(&study.corpus)?;
+    let read = |path: &Path| -> Result<Value> {
+        let at = |e: &dyn std::fmt::Display| format!("{}: {e}", path.display());
+        let bytes = std::fs::read(path).map_err(|e| at(&e))?;
+        serde_json::from_slice(&bytes).map_err(|e| at(&e))
+    };
+    let grades = Vec::<Grade>::deserialize(read(Path::new(grades))?)
+        .map_err(|e| format!("{grades}: {e}"))?;
+    let listed = read(&study.corpus.join("repos/selection.json"))?;
+    let mut repositories = BTreeMap::new();
+    for repository in listed["repositories"].as_array().into_iter().flatten() {
+        let (Some(id), Some(language), Some(well_known)) = (
+            repository["id"].as_str(),
+            repository["primary_language"].as_str(),
+            repository["well_known"].as_bool(),
+        ) else {
+            return Err("repos/selection.json is missing a field".into());
+        };
+        let described = Repository {
+            language: language.into(),
+            well_known,
+        };
+        repositories.insert(id.to_string(), described);
+    }
+    let selection = select::select(&questions, &repositories, &grades, corpus_sha256)?;
+    let report = json!({ "selection_sha256": selection.sha256(), "selection": selection });
+    std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    let path = dir.join("selection.json");
+    let text = serde_json::to_vec_pretty(&report).map_err(|e| e.to_string())?;
+    std::fs::write(&path, text).map_err(|e| format!("{}: {e}", path.display()))?;
+    print(&report)
+}
+
+fn record(ledger: &mut Ledger, entry: Entry) -> Result<u8> {
+    ledger.append(entry)?;
+    print(&json!({ "tokens_used": ledger.tokens(), "runs_started": ledger.runs_started() }))
+}
+
+fn number(text: &str) -> Result<u64> {
+    text.parse()
+        .map_err(|_| format!("{text:?} is not a number of tokens"))
+}
+
+fn print(value: &impl serde::Serialize) -> Result<u8> {
+    let text = serde_json::to_string_pretty(value).map_err(|e| e.to_string())?;
+    println!("{text}");
+    Ok(0)
+}
