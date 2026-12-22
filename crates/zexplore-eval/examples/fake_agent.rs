@@ -53,9 +53,16 @@ fn main() {
                 String::new()
             }),
             // Hides a file's text in an extended attribute of a source file.
+            #[cfg(target_os = "linux")]
             "attribute" => attribute(arg),
             // The attacks of the isolation control.
+            #[cfg(target_os = "linux")]
             "imitate" | "output" | "family" | "keyring" => zexplore_eval::control::attempt(op, arg),
+            #[cfg(target_os = "linux")]
+            "uring" => uring(),
+            // The oldest way into the kernel, which is numbered as on x86.
+            #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+            "x86" => x86(),
             // Starts the first configured server the way Codex does.
             "server" => server(),
             "busy" => busy(arg.parse().unwrap()),
@@ -136,6 +143,29 @@ fn shell(argv: &[&str]) -> Result<String, String> {
     }
 }
 
+#[cfg(target_os = "linux")]
+fn uring() -> Result<String, String> {
+    let mut settings = [0u8; 120];
+    // SAFETY: `settings` has the size of `struct io_uring_params`.
+    match unsafe { libc::syscall(libc::SYS_io_uring_setup, 1, settings.as_mut_ptr()) } {
+        -1 => Err(std::io::Error::last_os_error().to_string()),
+        _ => Ok(String::new()),
+    }
+}
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+fn x86() -> Result<String, String> {
+    let mut result = 20i32; // getpid
+    // SAFETY: getpid takes nothing and changes nothing but its result.
+    unsafe {
+        std::arch::asm!("int 0x80", inout("eax") result, out("r8") _, out("r9") _, out("r10") _, out("r11") _)
+    };
+    match result {
+        1.. => Ok(String::new()),
+        _ => Err(std::io::Error::from_raw_os_error(-result).to_string()),
+    }
+}
+
 fn server() -> Result<String, String> {
     let given = std::env::args().find_map(|a| {
         let (_, server) = a.strip_prefix("mcp_servers.")?.split_once("={command=")?;
@@ -148,6 +178,7 @@ fn server() -> Result<String, String> {
     shell(&argv.iter().map(String::as_str).collect::<Vec<_>>())
 }
 
+#[cfg(target_os = "linux")]
 fn attribute(from: &str) -> Result<String, String> {
     let value = std::fs::read_to_string(from).map_err(|e| e.to_string())?;
     // SAFETY: both names end in a zero byte and `value` has the stated length.

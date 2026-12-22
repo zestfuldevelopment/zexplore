@@ -1,6 +1,6 @@
 # zexplore-eval
 
-Checks the evaluation fixtures offline and runs isolated agent sessions for the [evaluation protocol](../../docs/evaluation/protocol.md).
+Checks the evaluation fixtures offline, runs isolated agent sessions and schedules the screen and pilot of the [evaluation protocol](../../docs/evaluation/protocol.md).
 
 ```sh
 # Check bytes, digests, labels and expected answers. No network, no login. Any host.
@@ -51,16 +51,16 @@ Each run writes `<out>/<run_id>/`:
 | `record.json` | Derived metrics. No prompt, transcript, login or host path, so it can be published. |
 | `stdout.jsonl`, `stderr.txt`, `sessions/`, `answer.txt` | Raw output. **Never commit it.** The runner refuses an output directory inside a repository. |
 | `workspace/` | The agent's copy of the source |
-| `quarantine/` | All of the raw output, if a credential was found in it |
+| `quarantine/` | All of the raw output, if a credential was found in it or it could not be scanned in full |
 
 `class` is the protocol's class for the run (section 6) and `problems` says why. In `usage`, null means unknown. Fields named in `not_applicable` are ones the CLI never reports. `notes` says when a total may be wrong, for example after a response was cut off and retried. Claude Code counts the lost attempt in its total without showing it, so such a run does not reconcile. Codex does not count it anywhere.
 
 ## Blind grading
 
-`grade` scores recorded answers as sections 4.6 and 9.3 of the protocol require. It never starts a session. The scheduler calls `grading::Folder::run` with its own `Sender`, which also counts the tokens.
+`grade` scores recorded answers as sections 4.6 and 9.3 of the protocol require. It never starts a session. `study grade` sends its batches, through the scheduler's `Sender`, which also counts the tokens.
 
 1. `grade prepare` freezes the answers into `<dir>/private/table.json`. It hides what shows the arm, gives every item a random ID, and pairs each claim with its cited lines.
-2. The scheduler sends the batches. Each reply is saved as it arrives, so a stopped stage goes on where it left off. Both graders score the 20 planted answers first, and one below 18 stops the stage before any real answer is sent.
+2. `study grade` sends the batches. Each reply is saved as it arrives, so a stopped stage goes on where it left off. Both graders score the 20 planted answers first, and one below 18 stops the stage before any real answer is sent.
 3. `grade status` writes one page for each item that needs a reviewer: `sheets/third/` where the graders disagreed or gave no usable verdict, `sheets/check/` for the 10% sample.
 4. `grade decide` records a reviewer's reply, exactly as the page asks for it: `{"reviewer": "...", "verdicts": [...]}`. Give it one reply at a time, or join the `verdicts` of one reviewer.
 5. `grade report` writes `grades.json`, which holds numbers and IDs only. It refuses while any item lacks its reviewer.
@@ -96,12 +96,13 @@ Known limits:
 ## Isolation
 
 - The CLI runs in its own namespaces with an empty home. The host's home, checkouts and `/tmp` do not exist there.
-- It gets a short-lived access token from the existing subscription login. The refresh token and API keys stay behind, and nothing is written to disk.
+- It gets a short-lived access token from the existing subscription login. The refresh token and API keys stay behind. The runner hands the token over through a pipe and does not write it to disk itself.
 - The only way out is a proxy that allows the CLI's inference host. For each connection the runner looks up the owner by the full address and port at both ends. It refuses all but the CLI itself, and any connection with an unclear owner. `isolation.not_cli` counts refusals by program.
-- A system call filter covers what namespaces do not. It refuses kernel keyrings, `io_uring`, other architectures' calls and every socket family but Unix, IPv4, IPv6 and netlink. Without it, a vsock connection reached the host.
+- A system call filter covers what namespaces do not. It refuses kernel keyrings, `io_uring`, other architectures' calls and every socket family but Unix, IPv4, IPv6 and netlink. Without it, a vsock connection reached the host. The CLI does not start if the filter is not in force.
 - The sandbox starts with a new session keyring and without the launcher's open files.
+- Codex's usage comes from its session records. Its MCP servers start with them read-only, and each token count that Codex reports for the main conversation has to match them.
 - The CLI's input and output are sockets. Another process cannot open them through `/proc`, so a shell cannot write a false answer into the CLI's output.
-- After a run, everything it wrote is scanned for the login: file contents and names, link targets and extended attributes, also in folders the run had locked. If the scan cannot finish, or a file is over 256 MiB, the run is quarantined and contaminated. `unscanned` gives the reason.
+- After a run, everything it wrote is scanned for the login: file contents and names, link targets and extended attributes, also in folders the run had locked. If the scan cannot finish, a file is over 256 MiB or the output is over 1 GiB, the run is quarantined and contaminated. `unscanned` gives the reason.
 - A process inside can start nested user namespaces where the host allows it. The sandbox does not pass `--disable-userns`, because Codex starts its own bubblewrap for its shell. Observed with bubblewrap 0.9.0 and codex-cli 0.179.0: with the flag, Codex's shell failed with "Creating new namespace failed".
 
 **What was tried.** `tests/session.rs` makes these attempts with a stand-in agent and synthetic data. Observed on Linux ARM64:
@@ -109,7 +110,7 @@ Known limits:
 | Attempt | From a shell | As root in a nested namespace |
 | --- | --- | --- |
 | Use the proxy, also from the CLI's own port on another loopback address | Refused | Refused |
-| Open a vsock socket, or use a keyring | Refused | Refused |
+| Open a vsock socket, use a keyring, or use `io_uring` | Refused | Refused |
 | Open the CLI's or the first process's output for writing | Refused | Refused |
 | Connect to the network, or read a planted host file | Refused | Refused |
 | Unlock or unmount the read-only source, open the CLI's memory, or join the first process's network namespace | Not in this test | Refused |
@@ -117,15 +118,72 @@ Known limits:
 
 Anything not in the table is unknown, including kernel faults. Where a host refuses nesting, the tests print "NOT TESTED" and give no evidence for the last column.
 
-**With the real CLIs.** Claude Code 2.1.356 and codex-cli 0.179.0 ran in this sandbox against a local stand-in provider, with no login and no model request. Both ran a shell command and called an MCP server. The full control with the real logins has not been repeated since these changes.
+**With the real CLIs.** Claude Code 2.1.356 and codex-cli 0.179.0 ran in this sandbox against a local stand-in provider, with no login and no model request. Both ran a shell command and called an MCP server. Neither Codex's shell nor its MCP server could write to its session records, in read-only mode and with a writable copy. `codex app-server`, which reads the usage limits, starts too. The full control with the real logins has not been repeated since these changes.
 
 - `record.json` lists the namespaces and mounts that were in force, as seen from inside.
 
+## Screen and pilot
+
+Linux only. One study file says what runs on this host. Relative paths are from the file's own directory.
+
+```json
+{
+  "protocol_commit": "<whole commit of the merged protocol, 40 hex digits>",
+  "seed": 1,
+  "corpus": "corpus",
+  "corpus_sha256": "<from study freeze>",
+  "selection_sha256": "<after the screen>",
+  "login": "subscription",
+  "claude": "<native claude binary>",
+  "codex": "<package>/bin/codex",
+  "tools": {"search-control": "<package dir>", "codegraph": "<package dir>"},
+  "repositories": {"<corpus id>": {"git_dir": "<clone with the pinned commit>"}},
+  "controls": {"claude": "<control report>", "codex": "<control report>"}
+}
+```
+
+```sh
+zexplore-eval study freeze study.json                  # the digest to record
+zexplore-eval study plan study.json pilot              # the order, nothing starts
+zexplore-eval study run study.json <dir> screen        # until complete or stopped
+zexplore-eval study grade study.json <dir> <grading dir>  # after `grade prepare`
+zexplore-eval study select study.json <dir> <grading dir>/grades.json
+zexplore-eval study run study.json <dir> pilot
+zexplore-eval study status study.json <dir> pilot      # no answers, no per-run use
+zexplore-eval study limits study.json                  # read Codex's limits
+zexplore-eval study resolve <dir> <attempt> <tokens> <why>
+zexplore-eval study charge <dir> <id> <tokens> <why>   # use outside the runner
+zexplore-eval study resume <dir> <why>
+```
+
+`run` exits 1 when it stopped and says why. Running it again goes on where it was. A finished block is never made again. A block that was cut off is abandoned and made again from its first run, and the abandoned runs still count towards the limits but are not graded. `<dir>` is outside any repository and holds the ledger of the screen, the pilot and their grading. **Use one directory for all of them.** A second one counts from zero.
+
+- **Arms** are in [`arms/`](arms): `CC-0`, `CC-L`, `CC-G` and `CX-0`. `CC-S` is refused. So is every stage after the pilot.
+- **Order** follows from the seed: blocks are shuffled, and the arms within each block. A plan is fixed by its first run, and a changed seed, arm, binary, prompt or digest is refused afterwards.
+- **Tools** are checked before every session by asking about a definition taken from that repository. A failed check starts no session and pauses the study.
+- **Limits**: 230 starts and 25 million tokens, grading included. 200 starts are the planned runs' first ones. 30 are for repeats and for blocks made again, counted apart. A block that no longer fits is not begun. A run that needs a 31st extra start stops everything. A limit reported past 80% pauses until it resets. Overage, a failed isolation check or two invalid attempts in a row pause until `resume`. A stop is saved in the same ledger line as what called for it.
+- **Lost Codex responses**: for each reconnect Codex reports, the largest input of any one request in that session is counted again, apart from measured use. With no request on record the use is unknown.
+- **Codex** is read before and after every request with `account/rateLimits/read`, in the sandbox with a lent token and no model request.
+  - Nothing starts at 80%, or without a current reading that has a usable window.
+  - A denial (`ordinaryUsageAllowed` false, a limit reached or spend control) is kept in the ledger. Only a later whole and fresh reading that says ordinary usage is allowed lifts it. An unknown permission with no earlier denial leaves it to the windows.
+  - After a request, past 90%, a denial, a missing reading, a fallen credit balance or windows unmoved over 10 requests stop the stage. After that last one, nobody resumes without explore-lead's word. Each reading after a request records how far the windows moved.
+  - Credit use is "not reported". The ledger says only "unchanged", "fell" or "lost". The last figure is in `<dir>/codex-balance.private`: **never publish it.** If a balance was seen and that file is missing or unreadable, the study stops.
+- **Digests**: `corpus_sha256` is what `study freeze` prints, which is `zexplore-corpus freeze` over the five files in [`prompts/`](prompts/). The lock file's digest of the same name is refused. A real stage does not start without it, or a pilot without the selection `study select` wrote, whose digest is worked out again. `select` takes only a report of this study's own screen that passed its check.
+- **Grading** sends through `study grade`, so its tokens count against the same limits. `<dir>/<stage>-answers.json` is what `grade prepare --answers` reads, and it names each run's record.
+
+The tests use [`examples/fake_cli.rs`](examples/fake_cli.rs) in place of both CLIs and both tools, with no login and no network.
+
+What the study cannot promise:
+
+- A session's use is known only when it ends. Before each one the runner sets aside a planning figure, or the largest use seen for that kind, so a much larger session can pass 25 million.
+- Claude reports its limits only during a run, so one run can start after other work has passed 80%.
+- Codex gives whole percentages, so a quiet account can look stale after 10 small requests. `resume` starts the count again.
+- A credit balance topped up between two readings would hide spending, and a fall may be other work's.
+
 ## Limits
 
-- The agent's shell can read the access token. None of the attempts above sent it anywhere, but a shell can print it or save it. Every output is scanned for each token and its opening characters. An encoded, split or compressed copy is not recognised, and that includes a copy stored as a Git object.
-- An MCP server can add to or change Codex's session records, which the usage comes from. The runner does not detect it. Codex's own shell could not: its sandbox made the records read-only (both observed with codex-cli 0.179.0 in read-only mode).
-- `/proc/keys` still lists the numbers and descriptions of the operator's keys (observed). Their contents cannot be read, because keyring calls are refused.
+- The agent's shell can read the access token. None of the attempts above sent it anywhere, but a shell can print it or save it. The runner scans the output for each token and its opening characters, and a scan that does not finish contaminates the run. An encoded, split or compressed copy is not recognised, and that includes a copy stored as a Git object.
+- `/proc/keys` still lists the numbers and descriptions of the operator's keys (observed). Keyring calls are refused, so their contents cannot be read that way. Hiding the list stopped a nested bubblewrap from mounting `/proc` (observed), and Codex's shell uses one, so the list stays.
 - A process inside can end the CLI or the sandbox. It can also hide its open files, and then the proxy refuses the CLI as well. Such a run fails. It does not pass.
 - Attribution covers the process, not its intent. Repository text could still persuade the agent to spend its own model requests badly.
 - It relies on Yama's `ptrace_scope` being 1 or higher, which stops a shell from taking over the CLI's process. A run on a host without it is marked contaminated.

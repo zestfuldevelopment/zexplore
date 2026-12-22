@@ -177,6 +177,9 @@ pub fn init(limit_secs: u64, channel: OwnedFd, argv: &[String]) -> Result<i32> {
     let keyring = crate::seal::session_keyring();
     crate::seal::filter()?;
     let mut seen = surroundings()?;
+    if seen.seccomp != Some(2) {
+        return Err("system calls are not filtered".into());
+    }
     seen.session_keyring = keyring;
     let listener = std::net::TcpListener::bind(("127.0.0.1", PROXY_PORT))
         .map_err(|e| format!("cannot listen inside the sandbox: {e}"))?;

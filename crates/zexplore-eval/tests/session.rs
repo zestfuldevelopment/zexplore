@@ -433,10 +433,15 @@ fn exp_cov_001_a_shell_cannot_pass_as_the_cli_or_reach_past_the_namespaces() {
             (format!("{from} imitate example.com:443"), ""),
             (format!("{from} family {vsock}"), "not permitted"),
             (format!("{from} keyring session"), "not permitted"),
+            // Without the filter this is allowed, or refused with another reason.
+            (format!("{from} uring"), "not implemented"),
             (format!("{from} output cli"), *no_output),
             (format!("{from} connect 1.1.1.1:443"), "unreachable"),
             (format!("{from} read {key}"), "No such file"),
         ]);
+    }
+    if cfg!(target_arch = "x86_64") {
+        lines.push(("child x86".into(), "not implemented"));
     }
     let prompt = format!(
         "hold\n{}\nchild family {}",
@@ -522,6 +527,9 @@ fn exp_cov_001_a_named_pipe_or_a_huge_file_does_not_hold_up_the_runner() {
     let huge = made("sh truncate -s 1T huge");
     assert_eq!(huge["unscanned"], "leak scan: a file is too large");
     assert_eq!(huge["class"], "contaminated");
+    // Many files of an allowed size are no way around that.
+    let many = made("sh for n in 1 2 3 4 5; do truncate -s 250M huge$n; done");
+    assert_eq!(many["unscanned"], "leak scan: too much output");
 }
 
 /// A process that is starting or ending cannot always be inspected. That must

@@ -261,10 +261,11 @@ fn other_owner(client: &TcpStream, pid: u32) -> Option<String> {
     // starting or ending cannot be read. Both pass. If not, refuse.
     let mut unclear = "(shared)";
     for _ in 0..200 {
-        let socket = match ends.map(|(peer, own)| inodes(peer, own)) {
-            Some(found) if found.len() == 1 => format!("socket:[{}]", found[0]),
-            Some(found) if found.len() > 1 => return Some("(ambiguous)".into()),
-            _ => return Some("(closed)".into()),
+        let tables = tables();
+        let socket = match ends.map(|(peer, own)| socket(&tables, peer, own)) {
+            Some(Ok(inode)) => format!("socket:[{inode}]"),
+            Some(Err(why)) => return Some(why.into()),
+            None => return Some("(closed)".into()),
         };
         let Some(found) = holders(&socket) else {
             unclear = "(unreadable)";
@@ -287,24 +288,31 @@ fn other_owner(client: &TcpStream, pid: u32) -> Option<String> {
     Some(unclear.into())
 }
 
-/// Kernel identities of the sockets bound to `local` and connected to `remote`.
-/// Addresses count as well as ports: a shell can bind the CLI's port on
-/// another loopback address and connect from there.
-fn inodes(local: SocketAddr, remote: SocketAddr) -> Vec<String> {
+fn tables() -> String {
+    let read = |table| std::fs::read_to_string(table).unwrap_or_default();
+    read("/proc/net/tcp") + &read("/proc/net/tcp6")
+}
+
+/// Kernel identity of the one socket bound to `local` and connected to
+/// `remote`, or why there is none. Addresses count as well as ports: a shell
+/// can bind the CLI's port on another loopback address and connect from there.
+fn socket(
+    tables: &str,
+    local: SocketAddr,
+    remote: SocketAddr,
+) -> std::result::Result<&str, &'static str> {
     let same = |text: &str, end: SocketAddr| {
         address(text).is_some_and(|(ip, port)| (ip, port) == (end.ip().to_canonical(), end.port()))
     };
-    let mut found = Vec::new();
-    for table in ["/proc/net/tcp", "/proc/net/tcp6"] {
-        let text = std::fs::read_to_string(table).unwrap_or_default();
-        for line in text.lines().skip(1) {
-            let fields: Vec<_> = line.split_whitespace().collect();
-            if fields.len() > 9 && same(fields[1], local) && same(fields[2], remote) {
-                found.push(fields[9].to_string());
-            }
-        }
+    let mut matching = tables.lines().filter_map(|line| {
+        let fields: Vec<_> = line.split_whitespace().collect();
+        (fields.len() > 9 && same(fields[1], local) && same(fields[2], remote)).then(|| fields[9])
+    });
+    match (matching.next(), matching.next()) {
+        (Some(only), None) => Ok(only),
+        (Some(_), Some(_)) => Err("(ambiguous)"),
+        (None, _) => Err("(closed)"),
     }
-    found
 }
 
 /// Reads an end as the kernel's tables print it: the address as words of hex in
@@ -393,6 +401,22 @@ mod tests {
         for bad in ["", "0100007F", "01:0C38", "0100007F:zz"] {
             assert_eq!(address(bad), None, "{bad}");
         }
+    }
+
+    #[test]
+    fn exp_cov_001_a_connection_belongs_to_one_socket_or_to_none() {
+        let line = |from: &str, inode: u32| {
+            format!("0: {from}:C000 0100007F:0C38 01 0:0 00:0 0 1000 0 {inode} 1\n")
+        };
+        let (cli, other) = (line("0100007F", 7), line("0200007F", 8));
+        let own = SocketAddr::from(([127, 0, 0, 1], 0xC000));
+        let proxy = SocketAddr::from(([127, 0, 0, 1], 3128));
+        let of = |tables: &str| socket(tables, own, proxy).map(String::from);
+        assert_eq!(of(&(other.clone() + &cli)), Ok("7".into()));
+        assert_eq!(of(&other), Err("(closed)"));
+        assert_eq!(of(&(cli.clone() + &cli)), Err("(ambiguous)"));
+        let mapped = line("0000000000000000FFFF00000100007F", 9);
+        assert_eq!(of(&(cli + &mapped)), Err("(ambiguous)"));
     }
 
     #[test]

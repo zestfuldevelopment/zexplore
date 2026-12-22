@@ -181,6 +181,11 @@ impl Secrets {
     /// means that something was not scanned.
     #[cfg(target_os = "linux")]
     pub fn scrub(&self, dir: &Path) -> Result<u64> {
+        self.scrub_within(dir, &mut { MAX_SCANNED })
+    }
+
+    #[cfg(target_os = "linux")]
+    fn scrub_within(&self, dir: &Path, left: &mut u64) -> Result<u64> {
         let at = |e: std::io::Error| format!("leak scan: {e}");
         let mut found = self.redact_bytes(&seal::attributes(dir).map_err(at)?);
         allow(dir, 0o700).map_err(at)?;
@@ -190,7 +195,7 @@ impl Secrets {
             // A name is only counted. The caller sets the whole directory aside.
             found += self.redact(&entry.file_name().to_string_lossy()).1;
             if kind.is_dir() {
-                found += self.scrub(&entry.path())?;
+                found += self.scrub_within(&entry.path(), left)?;
                 continue;
             }
             found += self.redact_bytes(&seal::attributes(&entry.path()).map_err(at)?);
@@ -203,9 +208,11 @@ impl Secrets {
                 }
                 found += hits;
             } else if kind.is_file() {
-                if entry.metadata().map_err(at)?.len() > MAX_SCANNED {
+                let size = entry.metadata().map_err(at)?.len();
+                if size > MAX_FILE {
                     return Err("leak scan: a file is too large".into());
                 }
+                *left = left.checked_sub(size).ok_or("leak scan: too much output")?;
                 allow(&entry.path(), 0o600).map_err(at)?;
                 let bytes = std::fs::read(entry.path()).map_err(at)?;
                 let text = String::from_utf8_lossy(&bytes);
@@ -220,10 +227,12 @@ impl Secrets {
     }
 }
 
-/// A larger file is not read, and its run is set aside. A run can make one of
-/// any length without filling the disk.
+/// Limits for one file, which is read whole, and for one folder. Beyond them the
+/// run is set aside. A run can make files of any length without filling the disk.
 #[cfg(target_os = "linux")]
-const MAX_SCANNED: u64 = 256 << 20;
+const MAX_FILE: u64 = 256 << 20;
+#[cfg(target_os = "linux")]
+const MAX_SCANNED: u64 = 1 << 30;
 
 /// Gives the owner these permissions if some are missing.
 #[cfg(target_os = "linux")]

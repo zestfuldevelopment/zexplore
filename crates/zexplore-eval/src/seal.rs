@@ -61,14 +61,16 @@ const ARCH: u32 = 0xC000_003E;
 #[cfg(target_arch = "aarch64")]
 const ARCH: u32 = 0xC000_00B7;
 
-/// Filters the system calls of this process and of all it starts. Nothing can
-/// lift it again.
+// Offsets into the kernel's `seccomp_data`. Both hosts are little-endian.
 #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
-pub fn filter() -> Result<()> {
-    // Offsets into the kernel's `seccomp_data`. Both hosts are little-endian.
-    const NUMBER: u32 = 0;
-    const ARCHITECTURE: u32 = 4;
-    const FIRST_ARGUMENT: u32 = 16;
+const NUMBER: u32 = 0;
+#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+const ARCHITECTURE: u32 = 4;
+#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+const FIRST_ARGUMENT: u32 = 16;
+
+#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+fn rules() -> Vec<libc::sock_filter> {
     const ALLOW: u32 = libc::SECCOMP_RET_ALLOW;
     let refuse = |errno: i32| libc::SECCOMP_RET_ERRNO | errno as u32;
     let op = |code: u32, k: u32, jt: u8, jf: u8| libc::sock_filter {
@@ -123,7 +125,14 @@ pub fn filter() -> Result<()> {
     ]);
     steps.extend(check);
     steps.push(give(ALLOW));
+    steps
+}
 
+/// Filters the system calls of this process and of all it starts. Nothing can
+/// lift it again.
+#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+pub fn filter() -> Result<()> {
+    let mut steps = rules();
     let program = libc::sock_fprog {
         len: steps.len() as u16,
         filter: steps.as_mut_ptr(),
@@ -190,4 +199,81 @@ pub fn attributes(path: &std::path::Path) -> std::io::Result<Vec<u8>> {
         }
     }
     Ok(all)
+}
+
+#[cfg(all(test, any(target_arch = "x86_64", target_arch = "aarch64")))]
+mod tests {
+    use super::*;
+
+    /// Runs the rules as the kernel would. None means the call is let through.
+    fn refused(architecture: u32, number: u32, argument: u32) -> Option<i32> {
+        let (rules, mut at, mut value) = (rules(), 0, 0);
+        loop {
+            let step = rules[at];
+            at += 1;
+            let jump = |yes: bool| usize::from(if yes { step.jt } else { step.jf });
+            match u32::from(step.code) {
+                c if c == libc::BPF_LD | libc::BPF_W | libc::BPF_ABS => {
+                    value = match step.k {
+                        NUMBER => number,
+                        ARCHITECTURE => architecture,
+                        FIRST_ARGUMENT => argument,
+                        other => panic!("reads offset {other}"),
+                    }
+                }
+                c if c == libc::BPF_JMP | libc::BPF_JEQ | libc::BPF_K => {
+                    at += jump(value == step.k)
+                }
+                c if c == libc::BPF_JMP | libc::BPF_JGE | libc::BPF_K => {
+                    at += jump(value >= step.k)
+                }
+                c if c == libc::BPF_RET | libc::BPF_K => {
+                    let errno = step.k & libc::SECCOMP_RET_DATA;
+                    return (step.k != libc::SECCOMP_RET_ALLOW).then_some(errno as i32);
+                }
+                other => panic!("unknown step {other}"),
+            }
+        }
+    }
+
+    #[test]
+    fn exp_cov_001_the_filter_refuses_what_leaves_the_namespaces() {
+        let own = |call: i64, argument: i32| refused(ARCH, call as u32, argument as u32);
+        for family in FAMILIES {
+            assert_eq!(own(libc::SYS_socket, family), None);
+            assert_eq!(own(libc::SYS_socketpair, family), None);
+        }
+        for family in [libc::AF_VSOCK, libc::AF_ALG, libc::AF_PACKET, 0, -1] {
+            assert_eq!(own(libc::SYS_socket, family), Some(libc::EPERM));
+            assert_eq!(own(libc::SYS_socketpair, family), Some(libc::EPERM));
+        }
+        for call in [libc::SYS_keyctl, libc::SYS_add_key, libc::SYS_request_key] {
+            assert_eq!(own(call, 0), Some(libc::EPERM));
+        }
+        for call in [
+            libc::SYS_io_uring_setup,
+            libc::SYS_io_uring_enter,
+            libc::SYS_io_uring_register,
+        ] {
+            assert_eq!(own(call, 1), Some(libc::ENOSYS));
+        }
+        for call in [libc::SYS_read, libc::SYS_execve, libc::SYS_connect] {
+            assert_eq!(own(call, libc::AF_VSOCK), None);
+        }
+    }
+
+    #[test]
+    fn exp_cov_001_the_filter_refuses_calls_of_other_architectures() {
+        // x86, 32-bit Arm, and this processor's 64-bit neighbour.
+        for other in [0x4000_0003, 0x4000_0028, 0xC000_003E ^ 0xC000_00B7 ^ ARCH] {
+            for call in [0, 1, 359, 425] {
+                assert_eq!(refused(other, call, 1), Some(libc::ENOSYS));
+            }
+        }
+        // x32 shares its architecture with x86-64 and sets this bit.
+        if cfg!(target_arch = "x86_64") {
+            let x32 = 0x4000_0000 | libc::SYS_socket as u32;
+            assert_eq!(refused(ARCH, x32, 1), Some(libc::ENOSYS));
+        }
+    }
 }

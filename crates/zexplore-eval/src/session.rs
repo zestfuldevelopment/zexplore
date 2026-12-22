@@ -995,6 +995,19 @@ mod linux {
     ];
 
     /// Classifies a run from what was recorded, never from its answer.
+    /// What was missing of the protections that namespaces do not give.
+    pub(super) fn unsealed(isolation: &Isolation) -> Vec<&'static str> {
+        let mut missing = Vec::new();
+        let seen = isolation.surroundings.as_ref();
+        if seen.is_some_and(|s| s.seccomp != Some(2)) {
+            missing.push("system calls were not filtered");
+        }
+        if isolation.shared_keyring {
+            missing.push("the session keyring is shared with the host");
+        }
+        missing
+    }
+
     fn judge(config: &Config, record: &Record) -> (Class, Vec<String>) {
         let mut found: Vec<(Class, String)> = Vec::new();
         let mut add = |class, why: String| found.push((class, why));
@@ -1007,10 +1020,6 @@ mod linux {
             Some(seen) => {
                 if seen.ptrace_scope.is_none_or(|n| n == 0) {
                     let why = "a shell could take over the CLI's process on this host";
-                    add(Class::Contaminated, why.into());
-                }
-                if seen.seccomp != Some(2) {
-                    let why = "system calls were not filtered";
                     add(Class::Contaminated, why.into());
                 }
                 for name in ["ipc", "mnt", "net", "pid", "user"] {
@@ -1029,8 +1038,7 @@ mod linux {
                 format!("the {name} namespace is shared with the host"),
             );
         }
-        if isolation.shared_keyring {
-            let why = "the session keyring is shared with the host";
+        for why in unsealed(isolation) {
             add(Class::Contaminated, why.into());
         }
         if let Some(why) = &record.unscanned {
@@ -1210,6 +1218,27 @@ mod tests {
             r#"{claude},"label":"smoke","mounts":[{{"host":"/x","guest":"/opt/tools/../../workspace"}}]"#
         );
         assert!(config(&mount).is_err());
+    }
+
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn exp_cov_001_a_run_without_its_filter_or_keyring_is_not_clean() {
+        let seen = |seccomp, shared_keyring| {
+            let surroundings = Some(Surroundings {
+                seccomp,
+                ..Default::default()
+            });
+            linux::unsealed(&Isolation {
+                surroundings,
+                shared_keyring,
+                ..Default::default()
+            })
+            .len()
+        };
+        assert_eq!(seen(Some(2), false), 0);
+        assert_eq!(seen(Some(0), false), 1);
+        assert_eq!(seen(None, false), 1);
+        assert_eq!(seen(Some(2), true), 1);
     }
 
     #[test]
