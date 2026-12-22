@@ -233,6 +233,8 @@ fn exp_res_006_the_lock_file_comes_first() {
     lock.try_lock().unwrap();
     let blocked = Writer::open_within(&dir.0, &configuration(), Duration::from_millis(50));
     assert!(matches!(blocked, Err(OpenError::Locked)));
+    // Windows refuses to read a file that is locked exclusively.
+    lock.unlock().unwrap();
     assert_eq!(dir.all().len(), 1, "only the lock file");
 }
 
