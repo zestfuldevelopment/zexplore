@@ -177,6 +177,7 @@ fn a_failed_run_is_kept_with_its_exit_code() {
     let run = run(&corpus, &out, "exit 7", 20);
     assert_eq!(run.record["exit"], json!({"kind": "exited", "code": 7}));
     assert_eq!(run.record["cli_version"], "fake 1.0");
+    assert_eq!(run.record["class"], "invalid", "no model ever answered");
     assert!(!run.record["problems"].as_array().unwrap().is_empty());
 }
 
@@ -295,12 +296,23 @@ fn exp_cov_001_only_the_clis_own_process_reaches_the_proxy() {
         json!({"example.com:443": 1}),
         "only the CLI's request arrived"
     );
-    assert_eq!(isolation["not_cli"], 1);
+    assert_eq!(isolation["not_cli"], json!({"claude": 1}));
     assert_eq!(isolation["shared_namespaces"], json!([]));
     let seen = &isolation["surroundings"];
     assert_eq!(seen["namespaces"].as_object().unwrap().len(), 7);
     assert_eq!(seen["mounts"]["/workspace"], "rw");
     assert_eq!(seen["mounts"]["/usr"], "ro");
+}
+
+/// A process that is starting or ending cannot always be inspected. That must
+/// not cost the CLI its own request.
+#[test]
+fn exp_cov_001_the_clis_requests_are_recognised_while_it_starts_processes() {
+    let (corpus, out) = (corpus(), TempDir::new().unwrap());
+    let run = run(&corpus, &out, "busy 300", 60);
+    let isolation = &run.record["isolation"];
+    assert_eq!(isolation["not_cli"], json!({}));
+    assert_eq!(isolation["denied"], json!({"example.com:443": 300}));
 }
 
 /// EXP-COST-001 runs lend a login. The token here is made up.

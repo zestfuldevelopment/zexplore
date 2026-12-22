@@ -34,8 +34,8 @@ pub struct Surroundings {
 pub struct Log {
     pub allowed: BTreeMap<String, u64>,
     pub denied: BTreeMap<String, u64>,
-    /// Connections from a process other than the CLI.
-    pub not_cli: u64,
+    /// Connections from a process other than the CLI, by program name.
+    pub not_cli: BTreeMap<String, u64>,
     pub surroundings: Option<Surroundings>,
 }
 
@@ -56,8 +56,10 @@ impl Proxy {
                         let (log, allowed) = (Arc::clone(&shared), Arc::clone(&allowed));
                         std::thread::spawn(move || serve(client.into(), &allowed, &log));
                     }
-                    None if data.is_empty() => {
-                        shared.lock().expect("no panics while held").not_cli += 1
+                    None if data.first() != Some(&b'{') => {
+                        let mut log = shared.lock().expect("no panics while held");
+                        let program = String::from_utf8_lossy(&data).into_owned();
+                        *log.not_cli.entry(program).or_default() += 1;
                     }
                     None => {
                         let mut log = shared.lock().expect("no panics while held");
@@ -221,12 +223,13 @@ fn splice(client: TcpStream, upstream: TcpStream) {
 pub fn forward(listener: TcpListener, channel: OwnedFd, cli: u32) {
     std::thread::spawn(move || {
         for mut client in listener.incoming().flatten() {
-            if owned_by(&client, cli) {
-                send(channel.as_raw_fd(), &[], Some(client.as_raw_fd()));
-            } else {
-                send(channel.as_raw_fd(), &[], None);
-                let _ = client.write_all(FORBIDDEN);
-            }
+            match other_owner(&client, cli) {
+                None => send(channel.as_raw_fd(), &[], Some(client.as_raw_fd())),
+                Some(program) => {
+                    let _ = client.write_all(FORBIDDEN);
+                    send(channel.as_raw_fd(), program.as_bytes(), None)
+                }
+            };
         }
     });
 }
@@ -239,24 +242,36 @@ pub fn report(channel: &OwnedFd, seen: &Surroundings) -> Result<()> {
     }
 }
 
-/// Whether `pid` alone holds the other end of a loopback connection.
-fn owned_by(client: &TcpStream, pid: u32) -> bool {
-    let Ok(peer) = client.peer_addr() else {
-        return false;
-    };
-    let Ok(own) = client.local_addr() else {
-        return false;
-    };
-    // A process that is forking shares its descriptors for a moment.
-    for _ in 0..20 {
-        match inode(peer.port(), own.port()).map(|i| holders(&i)) {
-            Some(Some(found)) if found == BTreeSet::from([pid]) => return true,
-            Some(Some(found)) if found.contains(&pid) => {}
-            _ => return false,
+/// None if `pid` alone holds the other end of a loopback connection.
+/// Otherwise the program that does, or why that is unclear.
+fn other_owner(client: &TcpStream, pid: u32) -> Option<String> {
+    let ends = client.peer_addr().ok().zip(client.local_addr().ok());
+    // A forking process shares its descriptors for a moment, and one that is
+    // starting or ending cannot be read. Both pass. If not, refuse.
+    let mut unclear = "(shared)";
+    for _ in 0..200 {
+        let Some(socket) = ends.and_then(|(peer, own)| inode(peer.port(), own.port())) else {
+            return Some("(closed)".into());
+        };
+        let Some(found) = holders(&socket) else {
+            unclear = "(unreadable)";
+            std::thread::sleep(Duration::from_millis(1));
+            continue;
+        };
+        if found == BTreeSet::from([pid]) {
+            return None;
         }
-        std::thread::sleep(Duration::from_millis(5));
+        if !found.contains(&pid) {
+            let first = found
+                .first()
+                .and_then(|p| std::fs::read_link(format!("/proc/{p}/exe")).ok());
+            let name = first.and_then(|f| Some(f.file_name()?.to_string_lossy().into_owned()));
+            let name = name.map(|n| n.trim_start_matches('{').chars().take(40).collect());
+            return Some(name.unwrap_or_else(|| "(closed)".into()));
+        }
+        std::thread::sleep(Duration::from_millis(1));
     }
-    false
+    Some(unclear.into())
 }
 
 /// Kernel identity of the socket bound to `local` and connected to `remote`.
@@ -278,6 +293,13 @@ fn inode(local: u16, remote: u16) -> Option<String> {
     None
 }
 
+fn has_ended(pid: u32) -> bool {
+    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).unwrap_or_default();
+    // The state follows the program name, which is in parentheses.
+    let state = stat.rsplit(')').next().unwrap_or("").trim_start();
+    stat.is_empty() || state.starts_with(['Z', 'X'])
+}
+
 /// Every process with the socket open. None if any process cannot be read,
 /// since that one might hold it too.
 fn holders(socket: &str) -> Option<BTreeSet<u32>> {
@@ -288,14 +310,22 @@ fn holders(socket: &str) -> Option<BTreeSet<u32>> {
         };
         let open = match std::fs::read_dir(entry.path().join("fd")) {
             Ok(open) => open,
-            Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => return None,
-            Err(_) => continue, // It has just exited.
+            // The kernel hides the list of a process that has ended but was
+            // not yet collected by its parent. It has no descriptors left.
+            Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => match has_ended(pid) {
+                true => continue,
+                false => return None,
+            },
+            Err(_) => continue, // It is gone.
         };
-        let holds = |fd: std::fs::DirEntry| {
-            std::fs::read_link(fd.path()).is_ok_and(|to| to.as_os_str() == socket)
-        };
-        if open.flatten().any(holds) {
-            found.insert(pid);
+        for fd in open.flatten() {
+            match std::fs::read_link(fd.path()) {
+                Ok(to) if to.as_os_str() == socket => {
+                    found.insert(pid);
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => return None,
+                _ => {}
+            }
         }
     }
     Some(found)

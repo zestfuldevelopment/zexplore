@@ -163,8 +163,8 @@ pub struct Isolation {
     pub allowed_hosts: Vec<String>,
     pub connections: BTreeMap<String, u64>,
     pub denied: BTreeMap<String, u64>,
-    /// Refused because a process other than the CLI opened them.
-    pub not_cli: u64,
+    /// Refused because a process other than the CLI opened them, by program.
+    pub not_cli: BTreeMap<String, u64>,
     /// Reported from inside before the CLI started. Paths are the sandbox's.
     pub surroundings: Option<Surroundings>,
     /// Namespaces shared with the host. Empty when isolation holds.
@@ -675,7 +675,11 @@ mod linux {
         leaks += redactions.scrub(&sessions)? + redactions.scrub(&workspace)?;
         let log = gate.log();
         record.isolation.connections = log.allowed;
-        record.isolation.not_cli = log.not_cli;
+        for (program, n) in log.not_cli {
+            let (program, hits) = redactions.redact(&program);
+            leaks += hits;
+            *record.isolation.not_cli.entry(program).or_default() += n;
+        }
         for (host, n) in log.denied {
             let (host, hits) = redactions.redact(&host);
             leaks += hits;
@@ -1004,6 +1008,11 @@ mod linux {
                 false => Class::Failed,
             };
             add(class, format!("the CLI reported {error}"));
+        }
+
+        if failed && !timed_out && record.usage.requests.is_empty() {
+            let why = "the CLI stopped before any model response";
+            add(Class::Invalid, why.into());
         }
 
         // The agent's doing.

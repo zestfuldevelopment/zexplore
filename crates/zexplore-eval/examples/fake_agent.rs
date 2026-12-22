@@ -37,6 +37,7 @@ fn main() {
             "proxy" => through_proxy(arg),
             // A second copy of the CLI, started by the CLI.
             "child" => child(arg),
+            "busy" => busy(arg.parse().unwrap()),
             "env" => Ok(std::env::vars().map(|(k, _)| k + " ").collect()),
             "print" => Ok(arg.into()),
             "sleep" => {
@@ -61,6 +62,26 @@ fn main() {
         );
         std::io::stdout().flush().unwrap();
     }
+}
+
+/// Makes `n` requests while other threads keep starting short processes, as a
+/// CLI does when it runs tools.
+fn busy(n: usize) -> Result<String, String> {
+    let done = std::sync::atomic::AtomicBool::new(false);
+    std::thread::scope(|s| {
+        for _ in 0..4 {
+            s.spawn(|| {
+                while !done.load(std::sync::atomic::Ordering::Relaxed) {
+                    let _ = std::process::Command::new("/usr/bin/true").status();
+                }
+            });
+        }
+        let refused = (0..n)
+            .filter(|_| through_proxy("example.com:443").is_err())
+            .count();
+        done.store(true, std::sync::atomic::Ordering::Relaxed);
+        Ok(refused.to_string())
+    })
 }
 
 fn child(line: &str) -> Result<String, String> {
