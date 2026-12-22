@@ -2,7 +2,7 @@
 
 [Architecture](architecture.md) · [Milestones](milestones.md) · [Verification matrix](verification-matrix.md)
 
-**Proposed obligations · 60 requirements, 1 retired**
+**Proposed obligations · 61 requirements, 1 retired**
 
 Each ID names a testable outcome. The milestone identifies the first planned acceptance point. All results start pending. Keep an ID when refining its wording. If its meaning changes, allocate a new ID and retain the retired one with a successor link.
 
@@ -247,6 +247,12 @@ Omit prompts, raw source and credentials from ordinary logs.
 Import compiler data only from a file the user supplies, and never run the tool that produces it. Data that does not match the current snapshot and configuration cannot confirm an edge.
 
 [ZE-M2 · Compiler data importer](verification-matrix.md#ze-m2)
+
+### EXP-PRIV-005
+
+Let a request name the destinations it permits, or none. Never send data to any other. If no permitted destination can serve the request, refuse before sending anything. Name each destination used in the result. If the request gives no list, say that it set no limit on destinations.
+
+[ZE-M3 · Provider gateway](verification-matrix.md#ze-m3)
 
 ## Determinism
 
