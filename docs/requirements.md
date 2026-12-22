@@ -134,7 +134,7 @@ Link substantive claims to evidence and mark unresolved questions explicitly.
 
 ### EXP-API-001
 
-Accept a versioned structured request that names the operation, target and depth through both CLI and MCP. Return an unsupported or invalid request as an ordinary result without starting work.
+Accept a versioned structured request that names the operation, target and depth through both CLI and MCP. Return an unsupported or invalid request as an ordinary failed result with a stable reason code, without starting work or using any budget.
 
 [ZE-M2 · Request parser](verification-matrix.md#ze-m2)
 

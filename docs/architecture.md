@@ -39,10 +39,22 @@ From ZE-M3 a request can carry a free-text question instead:
 
 - **Operations.** Definitions, references and literal search work from ZE-M1. Callers, callees, dependencies, impact, tests and a path between two symbols arrive in ZE-M2. `target.path` is optional. If a name matches several symbols, return them all as candidates and mark the answer partial. A path answer uses the fewest edges, prefers a certain path to a possible one, and breaks ties by the [result order](design/graph-semantics.md#queries).
 - **Result.** Return the request ID, status, snapshot identity, answer, evidence, completeness with its reasons, and usage. Each citation has a repository-relative path and an inclusive line range that exists in the selected snapshot. Existence alone cannot establish that the cited code supports the answer.
-- **Status.** One of complete, partial, cancelled, denied or failed. An empty answer also says whether it is verified or unknown. An unsupported or invalid request gets an ordinary result with status failed and the reason, not a transport error. **Provisional:** zrig agreed to the behaviour and has not yet confirmed that status name.
+- **Status.** One of complete, partial, cancelled, denied or failed. An empty answer also says whether it is verified or unknown. An unsupported or invalid request gets an ordinary result with status failed and a [reason code](#reason-codes), not a transport error.
 - **Exhaustion.** Return partial evidence with the reason. Record unknown usage as unknown. Never silently broaden access or switch to a paid provider.
 - **Equivalence.** The two transports may differ only in framing, request ID, JSON-RPC ID, correlation ID and timings. Everything else must match (EXP-EVD-002, EXP-PLAT-005).
 - **Events.** In integrated mode, publish versioned start, progress and terminal events. Use idempotent delivery and event-driven waits. Keep source, prompts and credentials out of routine telemetry. In standalone mode, emit structured results on stdout and diagnostics on stderr.
+
+### Reason codes
+
+Every failed result has a reason with a stable, machine-readable code and a text for people. Clients act on the code only.
+
+| Code | Meaning | Work started |
+| --- | --- | --- |
+| `unsupported` | Well formed, but this version does not offer it. The reason names the part: operation, target, depth or version. | No |
+| `invalid` | Malformed, such as a missing target, depth 0 or a correlation ID that is not a lowercase UUID | No |
+| `read_error`, `provider_error`, `internal_error` | Something failed after the request was accepted | Yes |
+
+When no work started, no repository file was read, no provider was called and usage is zero. A code never changes its meaning, but new ones can be added. A client treats a code it does not know as an ordinary failure.
 
 ### Request IDs and cancellation
 
