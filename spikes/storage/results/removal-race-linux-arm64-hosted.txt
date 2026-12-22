@@ -1,0 +1,28 @@
+# GitHub-hosted runner, run 51188061994, branch zexp-14-native-spike at 6f77cb3a51ffd1f74b1935d78368a0fbc717a79f
+# The spike's code is the same as at 242b84111cd3864a262ee595c4c422d7fedee12b.
+linux aarch64, SQLite 3.55.0, 3 openers, 7 s per case, 500 us pause after each deletion
+lock	ok	free before anyone uses the index
+lock	ok	two processes share it, exclusive refused
+lock	ok	time of last use can be set while it is shared
+lock	note	deleting an index that another process has open: allowed
+lock	ok	one closed, one left, exclusive refused
+lock	ok	the last one was killed, exclusive granted
+paused	found, not opened	removal allowed	error: unable to open database file: <work dir>/removal-race/found-not-opened/index.db
+paused	opened, not read	removal allowed	error: disk I/O error
+case	removals	right	errors	older	removed while open	kept, in use	deletion refused	companions left
+none main-first, rebuilt after 0 ms	800	1027	89	1	37	0	0	0
+  80 x error: disk I/O error
+  9 x error: unable to open database file: <work dir>/removal-race/none-main-first-0/index.db
+none main-first, rebuilt after 60 ms	102	128	15	0	5	0	0	0
+  14 x error: disk I/O error
+  1 x error: unable to open database file: <work dir>/removal-race/none-main-first-60/index.db
+none wal-first, rebuilt after 0 ms	797	1191	67	98	44	0	0	93
+  58 x error: disk I/O error
+  9 x error: unable to open database file: <work dir>/removal-race/none-wal-first-0/index.db
+none wal-first, rebuilt after 60 ms	102	140	10	18	9	0	0	18
+  10 x error: disk I/O error
+lock main-first, rebuilt after 0 ms	876	1289	0	0	0	2029	0	0
+lock main-first, rebuilt after 60 ms	103	159	0	0	0	314	0	0
+lock wal-first, rebuilt after 0 ms	930	1337	0	0	0	1011	0	0
+lock wal-first, rebuilt after 60 ms	104	159	0	0	0	163	0	0
+ok

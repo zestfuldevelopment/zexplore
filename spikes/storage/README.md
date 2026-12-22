@@ -24,6 +24,8 @@ target/release/storage-spike concurrent <work dir> all M 8   # after run-timings
 target/release/storage-spike export <work dir> M             # after run-timings at M
 python3 format-version.py <empty work dir>                   # where SQLite keeps a format version
 target/release/storage-spike scan <work dir> M
+target/release/removal-race <work dir>                       # about a minute
+python3 lock-probe.py <empty work dir>                       # Linux
 ```
 
 Timing rows are `store, scale, metric, samples, median, p95, max, unit`. Scales are S (1,000 files), M (10,000) and L (50,000). Each file has 20 definitions and 100 references.
@@ -31,6 +33,31 @@ Timing rows are `store, scale, metric, samples, median, p95, max, unit`. Scales 
 [`results/`](results) holds the output behind the decision record.
 
 The check scripts exit with an error on any outcome they do not expect. Known failures of a store, such as redb refusing readers after a kill, are the expected outcome for that store. LMDB behind a live read-only mount is damaged only now and then, so those rows can say `UNEXPECTED damaged`. That is a finding about LMDB and not a broken script.
+
+## Removing an index that others may open
+
+`removal-race` is evidence for the cleanup proposal in ZEXP-42 (EXP-RES-006 and EXP-RES-007, both proposed). It first checks the lock file by itself. Next it stops an opener at two chosen points, removes the index and continues, which shows the fault without relying on chance. Then three processes keep opening an index while a fourth removes it and puts it back under the same name. It does this with and without the lock, in two deletion orders, and with the index rebuilt at once or after 60 ms.
+
+- **Older:** the index holds generation 2 only in its `-wal` file, as after a killed writer. An answer of 1 comes from an older generation, with no error.
+- **It can fail.** It exits with an error if any fault appears with the lock, or if any case without it shows no fault on Linux. On other hosts the result without the lock is only recorded, because the system may protect open files by itself.
+- **The race is widened** by a pause of 0.5 ms after each deletion. The counts show that a fault can happen, not how often it would.
+
+**Results on 2026-12-22**, summed over the four cases with and the four without the lock:
+
+| Host | No lock: removals | Errors | Older | Older, main file first | Lock: removals | Errors | Older |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| Linux ARM64, shared host | 1,610 | 290 | 335 | 109 | 843 | 0 | 0 |
+| Linux ARM64, hosted | 1,801 | 181 | 117 | 1 | 2,013 | 0 | 0 |
+| Linux x86-64, hosted | 1,819 | 125 | 96 | 0 | 2,063 | 0 | 0 |
+| macOS ARM64, hosted | 494 | 133 | 84 | 0 | 561 | 0 | 0 |
+| Windows x86-64, hosted | 1,182 | 151 | 164 | 0 | 1,538 | 0 | 0 |
+
+- **With the lock:** no fault in 7,018 removals.
+- **Without it:** every host gave errors. Removing the main file first gave older answers only on Linux ARM64, and only when the index was rebuilt at once. Their exact cause is not isolated.
+- **Windows** refused to delete an index that another process had open, but an opener that had found the index and not yet opened it still failed.
+- **Not tested:** power loss, network file systems, and a lock seen from a sandbox with its own kernel.
+
+`lock-probe.py` asks which users of an index are visible through SQLite's own locks.
 
 ## What the tests cover
 
