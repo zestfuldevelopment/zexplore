@@ -1,0 +1,32 @@
+{
+  "call_sites": {
+    "both_different_target": 0,
+    "both_same_target": 244,
+    "neither_has_a_project_target": 1357,
+    "scip_only_by_syntax_reason": {
+      "not_found": 15,
+      "untyped_receiver": 6
+    },
+    "syntax_only": 99,
+    "total": 1721
+  },
+  "scip_info": {
+    "definitions": 1332,
+    "documents": 27,
+    "documents_with_embedded_text": 0,
+    "enclosing_ranges": 218,
+    "implementation_relationships": 1,
+    "import_roles": 0,
+    "index_bytes": 505217,
+    "missing_files": 0,
+    "multiline_ranges": 0,
+    "occurrences": 7367,
+    "out_of_range": 0,
+    "position_encodings": [
+      "UnspecifiedPositionEncoding"
+    ],
+    "rejected_paths": 0,
+    "tool": "scip-python",
+    "tool_version": "0.6.8"
+  }
+}

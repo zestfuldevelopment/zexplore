@@ -1,0 +1,59 @@
+# ZEXP-13: native build and test evidence for spikes/parsers (EXP-PLAT-001).
+name: parser-spike
+on:
+  pull_request:
+    paths: ["spikes/parsers/**", ".github/workflows/parser-spike.yml"]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  native:
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm, macos-15, windows-2025]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 15
+    defaults:
+      run:
+        shell: bash
+        working-directory: spikes/parsers
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Toolchain and host facts
+        run: |
+          rustup toolchain install 1.100.1 --profile minimal
+          rustup override set 1.100.1
+          rustc -vV
+          uname -sm
+          printf 'x' > CaseProbe
+          if [ -e caseprobe ]; then echo "filesystem: case-insensitive"; else echo "filesystem: case-sensitive"; fi
+          rm CaseProbe
+          echo "core.autocrlf=$(git config core.autocrlf || echo unset)"
+      - run: cargo build --release --locked
+      - run: cargo test --release --locked
+  # Records whether the pinned SCIP producers run natively. It indexes synthetic
+  # projects only, and a producer that fails does not fail the job.
+  producers:
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm, macos-15, windows-2025]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 15
+    defaults:
+      run:
+        shell: bash
+        working-directory: spikes/parsers
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Toolchain
+        run: |
+          rustup toolchain install 1.100.1 --profile minimal --component rust-src
+          rustup override set 1.100.1
+      - name: Run producers on synthetic projects
+        run: ./probes/platform.sh "$RUNNER_TEMP/producers" | tee -a "$GITHUB_STEP_SUMMARY"

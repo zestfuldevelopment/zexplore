@@ -1,0 +1,32 @@
+{
+  "call_sites": {
+    "both_different_target": 1347,
+    "both_same_target": 9975,
+    "neither_has_a_project_target": 40612,
+    "scip_only_by_syntax_reason": {
+      "not_found": 11561,
+      "untyped_receiver": 1541
+    },
+    "syntax_only": 79,
+    "total": 65115
+  },
+  "scip_info": {
+    "definitions": 27466,
+    "documents": 445,
+    "documents_with_embedded_text": 0,
+    "enclosing_ranges": 2476,
+    "implementation_relationships": 193,
+    "import_roles": 0,
+    "index_bytes": 23873781,
+    "missing_files": 0,
+    "multiline_ranges": 0,
+    "occurrences": 270883,
+    "out_of_range": 0,
+    "position_encodings": [
+      "UTF16CodeUnitOffsetFromLineStart"
+    ],
+    "rejected_paths": 0,
+    "tool": "scip-typescript",
+    "tool_version": "0.6.2"
+  }
+}

@@ -1,0 +1,480 @@
+{
+  "scip_alone": {
+    "corpus": "typescript-similar-names",
+    "edges": {
+      "references": {
+        "candidate_targets": 0,
+        "disclosed_misses": 0,
+        "expected": 22,
+        "false_negative": 0,
+        "false_positive": 1,
+        "misses": [],
+        "overclaimed_evidence": 0,
+        "precision": 0.957,
+        "recall": 1.0,
+        "true_positive": 22,
+        "wrong": [
+          {
+            "edge": "e18",
+            "label": "unresolvable",
+            "site": "src/loader.ts:36:10",
+            "to": "src/loader.ts:5:7"
+          }
+        ],
+        "wrong_enclosing_symbol": 0
+      }
+    },
+    "label_kinds_not_emitted": {
+      "implements": 2,
+      "overrides": 2
+    },
+    "labelling": "exhaustive",
+    "no_target_sites": {
+      "abstained": 1,
+      "claimed_a_wrong_target": 1,
+      "inferred_candidate_edges": 0
+    },
+    "symbols": {
+      "candidate_targets": 0,
+      "disclosed_misses": 0,
+      "expected": 23,
+      "false_negative": 0,
+      "false_positive": 1,
+      "misses": [],
+      "overclaimed_evidence": 0,
+      "precision": 0.958,
+      "recall": 1.0,
+      "true_positive": 23,
+      "wrong": [
+        {
+          "at": "src/loader.ts:27:9"
+        }
+      ],
+      "wrong_enclosing_symbol": 0
+    }
+  },
+  "scip_info": {
+    "definitions": 29,
+    "documents": 5,
+    "documents_with_embedded_text": 0,
+    "enclosing_ranges": 28,
+    "implementation_relationships": 4,
+    "import_roles": 0,
+    "index_bytes": 15490,
+    "missing_files": 0,
+    "multiline_ranges": 0,
+    "occurrences": 123,
+    "out_of_range": 0,
+    "position_encodings": [
+      "UTF16CodeUnitOffsetFromLineStart"
+    ],
+    "rejected_paths": 0,
+    "tool": "scip-typescript",
+    "tool_version": "0.6.2"
+  },
+  "scip_with_syntax_call_sites": {
+    "corpus": "typescript-similar-names",
+    "edges": {
+      "calls": {
+        "candidate_targets": 0,
+        "disclosed_misses": 0,
+        "expected": 12,
+        "false_negative": 0,
+        "false_positive": 0,
+        "misses": [],
+        "overclaimed_evidence": 0,
+        "precision": 1.0,
+        "recall": 1.0,
+        "true_positive": 12,
+        "wrong": [],
+        "wrong_enclosing_symbol": 0
+      },
+      "imports": {
+        "candidate_targets": 0,
+        "disclosed_misses": 0,
+        "expected": 2,
+        "false_negative": 0,
+        "false_positive": 0,
+        "misses": [],
+        "overclaimed_evidence": 0,
+        "precision": 1.0,
+        "recall": 1.0,
+        "true_positive": 2,
+        "wrong": [],
+        "wrong_enclosing_symbol": 0
+      },
+      "re_exports": {
+        "candidate_targets": 0,
+        "disclosed_misses": 0,
+        "expected": 3,
+        "false_negative": 0,
+        "false_positive": 0,
+        "misses": [],
+        "overclaimed_evidence": 0,
+        "precision": 1.0,
+        "recall": 1.0,
+        "true_positive": 3,
+        "wrong": [],
+        "wrong_enclosing_symbol": 0
+      },
+      "references": {
+        "candidate_targets": 0,
+        "disclosed_misses": 0,
+        "expected": 5,
+        "false_negative": 0,
+        "false_positive": 0,
+        "misses": [],
+        "overclaimed_evidence": 0,
+        "precision": 1.0,
+        "recall": 1.0,
+        "true_positive": 5,
+        "wrong": [],
+        "wrong_enclosing_symbol": 1
+      }
+    },
+    "label_kinds_not_emitted": {
+      "implements": 2,
+      "overrides": 2
+    },
+    "labelling": "exhaustive",
+    "no_target_sites": {
+      "abstained": 2,
+      "claimed_a_wrong_target": 0,
+      "inferred_candidate_edges": 0
+    },
+    "symbols": {
+      "candidate_targets": 0,
+      "disclosed_misses": 0,
+      "expected": 23,
+      "false_negative": 0,
+      "false_positive": 1,
+      "misses": [],
+      "overclaimed_evidence": 0,
+      "precision": 0.958,
+      "recall": 1.0,
+      "true_positive": 23,
+      "wrong": [
+        {
+          "at": "src/loader.ts:27:9"
+        }
+      ],
+      "wrong_enclosing_symbol": 0
+    }
+  },
+  "tree_sitter_name": {
+    "corpus": "typescript-similar-names",
+    "edges": {
+      "calls": {
+        "candidate_targets": 2,
+        "disclosed_misses": 1,
+        "expected": 12,
+        "false_negative": 1,
+        "false_positive": 17,
+        "misses": [
+          {
+            "edge": "e16",
+            "requires": "syntax",
+            "resolution": "exact",
+            "site": "src/loader.ts:23:10"
+          }
+        ],
+        "overclaimed_evidence": 0,
+        "precision": 0.393,
+        "recall": 0.917,
+        "true_positive": 11,
+        "wrong": [
+          {
+            "edge": "e3",
+            "site": "src/config.ts:11:10",
+            "to": "src/legacy.ts:1:17"
+          },
+          {
+            "edge": "e3",
+            "site": "src/config.ts:11:10",
+            "to": "src/loader.ts:27:9"
+          },
+          {
+            "edge": "e7",
+            "site": "src/legacy.ts:8:10",
+            "to": "src/config.ts:1:17"
+          },
+          {
+            "edge": "e7",
+            "site": "src/legacy.ts:8:10",
+            "to": "src/config.ts:2:17"
+          },
+          {
+            "edge": "e7",
+            "site": "src/legacy.ts:8:10",
+            "to": "src/config.ts:3:17"
+          },
+          {
+            "edge": "e7",
+            "site": "src/legacy.ts:8:10",
+            "to": "src/loader.ts:27:9"
+          },
+          {
+            "edge": "e12",
+            "site": "src/loader.ts:11:10",
+            "to": "src/legacy.ts:1:17"
+          },
+          {
+            "edge": "e12",
+            "site": "src/loader.ts:11:10",
+            "to": "src/loader.ts:27:9"
+          },
+          {
+            "edge": "e13",
+            "site": "src/loader.ts:15:17",
+            "to": "src/legacy.ts:1:17"
+          },
+          {
+            "edge": "e13",
+            "site": "src/loader.ts:15:17",
+            "to": "src/loader.ts:27:9"
+          },
+          {
+            "edge": "e20",
+            "label": "unresolvable",
+            "site": "src/loader.ts:40:17",
+            "to": "src/loader.ts:27:9"
+          },
+          {
+            "edge": "e28",
+            "site": "src/source.ts:22:29",
+            "to": "src/source.ts:2:3"
+          },
+          {
+            "edge": "e28",
+            "site": "src/source.ts:22:29",
+            "to": "src/source.ts:6:3"
+          },
+          {
+            "decoy": true,
+            "site": "src/loader.ts:28:10",
+            "to": "src/config.ts:1:17"
+          },
+          {
+            "decoy": true,
+            "site": "src/loader.ts:28:10",
+            "to": "src/config.ts:2:17"
+          },
+          {
+            "decoy": true,
+            "site": "src/loader.ts:28:10",
+            "to": "src/config.ts:3:17"
+          },
+          {
+            "decoy": true,
+            "site": "src/loader.ts:28:10",
+            "to": "src/legacy.ts:1:17"
+          }
+        ],
+        "wrong_enclosing_symbol": 0
+      },
+      "imports": {
+        "candidate_targets": 0,
+        "disclosed_misses": 0,
+        "expected": 2,
+        "false_negative": 0,
+        "false_positive": 0,
+        "misses": [],
+        "overclaimed_evidence": 0,
+        "precision": 1.0,
+        "recall": 1.0,
+        "true_positive": 2,
+        "wrong": [],
+        "wrong_enclosing_symbol": 0
+      },
+      "re_exports": {
+        "candidate_targets": 0,
+        "disclosed_misses": 0,
+        "expected": 3,
+        "false_negative": 0,
+        "false_positive": 0,
+        "misses": [],
+        "overclaimed_evidence": 0,
+        "precision": 1.0,
+        "recall": 1.0,
+        "true_positive": 3,
+        "wrong": [],
+        "wrong_enclosing_symbol": 0
+      },
+      "references": {
+        "candidate_targets": 0,
+        "disclosed_misses": 0,
+        "expected": 5,
+        "false_negative": 2,
+        "false_positive": 2,
+        "misses": [
+          {
+            "edge": "e11",
+            "requires": "syntax",
+            "resolution": "exact",
+            "site": "src/loader.ts:7:15"
+          },
+          {
+            "edge": "e17",
+            "requires": "syntax",
+            "resolution": "exact",
+            "site": "src/loader.ts:32:27"
+          }
+        ],
+        "overclaimed_evidence": 0,
+        "precision": 0.6,
+        "recall": 0.6,
+        "true_positive": 3,
+        "wrong": [
+          {
+            "edge": "e10",
+            "site": "src/loader.ts:6:12",
+            "to": "src/legacy.ts:1:17"
+          },
+          {
+            "edge": "e10",
+            "site": "src/loader.ts:6:12",
+            "to": "src/loader.ts:27:9"
+          }
+        ],
+        "wrong_enclosing_symbol": 0
+      }
+    },
+    "label_kinds_not_emitted": {
+      "implements": 2,
+      "overrides": 2
+    },
+    "labelling": "exhaustive",
+    "no_target_sites": {
+      "abstained": 1,
+      "claimed_a_wrong_target": 1,
+      "inferred_candidate_edges": 4
+    },
+    "symbols": {
+      "candidate_targets": 0,
+      "disclosed_misses": 0,
+      "expected": 23,
+      "false_negative": 0,
+      "false_positive": 1,
+      "misses": [],
+      "overclaimed_evidence": 0,
+      "precision": 0.958,
+      "recall": 1.0,
+      "true_positive": 23,
+      "wrong": [
+        {
+          "at": "src/loader.ts:27:9"
+        }
+      ],
+      "wrong_enclosing_symbol": 0
+    }
+  },
+  "tree_sitter_scoped": {
+    "corpus": "typescript-similar-names",
+    "edges": {
+      "calls": {
+        "candidate_targets": 0,
+        "disclosed_misses": 1,
+        "expected": 12,
+        "false_negative": 1,
+        "false_positive": 0,
+        "misses": [
+          {
+            "edge": "e28",
+            "requires": "types",
+            "resolution": "exact",
+            "site": "src/source.ts:22:29"
+          }
+        ],
+        "overclaimed_evidence": 1,
+        "precision": 1.0,
+        "recall": 0.917,
+        "true_positive": 11,
+        "wrong": [],
+        "wrong_enclosing_symbol": 0
+      },
+      "imports": {
+        "candidate_targets": 0,
+        "disclosed_misses": 0,
+        "expected": 2,
+        "false_negative": 0,
+        "false_positive": 0,
+        "misses": [],
+        "overclaimed_evidence": 0,
+        "precision": 1.0,
+        "recall": 1.0,
+        "true_positive": 2,
+        "wrong": [],
+        "wrong_enclosing_symbol": 0
+      },
+      "re_exports": {
+        "candidate_targets": 0,
+        "disclosed_misses": 0,
+        "expected": 3,
+        "false_negative": 0,
+        "false_positive": 0,
+        "misses": [],
+        "overclaimed_evidence": 0,
+        "precision": 1.0,
+        "recall": 1.0,
+        "true_positive": 3,
+        "wrong": [],
+        "wrong_enclosing_symbol": 0
+      },
+      "references": {
+        "candidate_targets": 0,
+        "disclosed_misses": 0,
+        "expected": 5,
+        "false_negative": 2,
+        "false_positive": 0,
+        "misses": [
+          {
+            "edge": "e11",
+            "requires": "syntax",
+            "resolution": "exact",
+            "site": "src/loader.ts:7:15"
+          },
+          {
+            "edge": "e17",
+            "requires": "syntax",
+            "resolution": "exact",
+            "site": "src/loader.ts:32:27"
+          }
+        ],
+        "overclaimed_evidence": 0,
+        "precision": 1.0,
+        "recall": 0.6,
+        "true_positive": 3,
+        "wrong": [],
+        "wrong_enclosing_symbol": 0
+      }
+    },
+    "label_kinds_not_emitted": {
+      "implements": 2,
+      "overrides": 2
+    },
+    "labelling": "exhaustive",
+    "no_target_sites": {
+      "abstained": 2,
+      "claimed_a_wrong_target": 0,
+      "inferred_candidate_edges": 0
+    },
+    "symbols": {
+      "candidate_targets": 0,
+      "disclosed_misses": 0,
+      "expected": 23,
+      "false_negative": 0,
+      "false_positive": 1,
+      "misses": [],
+      "overclaimed_evidence": 0,
+      "precision": 0.958,
+      "recall": 1.0,
+      "true_positive": 23,
+      "wrong": [
+        {
+          "at": "src/loader.ts:27:9"
+        }
+      ],
+      "wrong_enclosing_symbol": 0
+    }
+  }
+}
