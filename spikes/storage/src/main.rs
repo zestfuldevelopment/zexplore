@@ -197,6 +197,35 @@ fn child_rebuild(dir: &Path, kind: &str, files: usize) -> Res<()> {
     Ok(())
 }
 
+/// Kill the writer again and again while another process keeps reading. The reader must never see
+/// an error, a mixed generation or an empty index.
+fn kill_with_reader(root: &Path, kind: &str) -> Res<()> {
+    let dir = fresh_dir(root, kind, "kill-reader");
+    seed(&dir, kind, "XS")?;
+    let d = dir.to_str().unwrap();
+    let mut rng = Rng(21);
+    let reader = spawn(&["child-read", d, kind, "200", "20"]);
+    let start = Instant::now();
+    let (mut kills, mut writer_failed) = (0, 0);
+    while start.elapsed() < Duration::from_secs(18) {
+        let mut c = spawn(&["child-write", d, kind, "200", "10", "600"]);
+        let mut line = String::new();
+        let mut out = BufReader::new(c.stdout.take().unwrap());
+        if out.read_line(&mut line)? == 0 {
+            writer_failed += 1;
+        }
+        std::thread::sleep(Duration::from_micros(rng.below(60_000) as u64));
+        c.kill()?;
+        c.wait()?;
+        kills += 1;
+    }
+    let out = String::from_utf8(reader.wait_with_output()?.stdout)?;
+    let v: Vec<&str> = out.split_whitespace().collect();
+    let [n, _, _, errors, mixed, gens] = v[..] else { return Err(format!("{kind}: reader died: {out}").into()) };
+    println!("{kind}\tkills_beside_a_reader={kills}\twriter_could_not_start={writer_failed}\treader_queries={n}\terrors={errors}\tmixed={mixed}\tgenerations_seen={gens}");
+    Ok(())
+}
+
 /// Kill the writer at a random moment, then require the last published generation or the one
 /// being written, complete to the last fact.
 fn kill(root: &Path, kind: &str, mode: &str, rounds: usize) -> Res<()> {
@@ -609,6 +638,7 @@ fn main() -> Res<()> {
     match a[..] {
         ["bench", root, k, scale] => each(k, &|k| bench(Path::new(root), k, scale)),
         ["kill", root, k, mode, n] => each(k, &|k| kill(Path::new(root), k, mode, n.parse()?)),
+        ["kill-with-reader", root, k] => each(k, &|k| kill_with_reader(Path::new(root), k)),
         ["concurrent", root, k, scale, n] => each(k, &|k| concurrent(Path::new(root), k, scale, n.parse()?)),
         ["held", root, k] => each(k, &|k| held(Path::new(root), k)),
         ["contend", root, k] => each(k, &|k| contend(Path::new(root), k)),
@@ -623,6 +653,6 @@ fn main() -> Res<()> {
         ["child-read", d, k, f, s] => child_read(Path::new(d), k, f.parse()?, s.parse()?),
         ["child-hold", d, k] => child_hold(Path::new(d), k),
         ["child-hold-write", d, k] => child_hold_write(Path::new(d), k),
-        _ => Err("usage: bench|kill|concurrent|held|contend|readonly|replace|scan, see README.md".into()),
+        _ => Err("usage: bench|kill|kill-with-reader|concurrent|held|contend|readonly|replace|scan, see README.md".into()),
     }
 }

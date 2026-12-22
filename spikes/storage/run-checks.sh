@@ -14,6 +14,7 @@ for k in sqlite-full sqlite-normal sqlite-copy redb lmdb flat; do
   echo "kill $k update 120"
   echo "kill $k rebuild 40"
   echo "kill $k first 40"
+  echo "kill-with-reader $k"
   echo "contend $k"
   echo "held $k"
   echo "readonly $k"
