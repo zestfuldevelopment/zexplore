@@ -186,3 +186,23 @@ fn exp_cov_001_freeze_digest_follows_instructions() {
     };
     assert_ne!(digest("strict"), digest("lenient"));
 }
+
+#[test]
+fn exp_eval_001_freeze_digest_follows_labels_and_markers() {
+    let f = Fixture::new("freeze-labels");
+    f.run(true);
+    fs::write(f.root.join("grading.md"), "strict").unwrap();
+    let digest = || zexplore_corpus::freeze_digest(&f.root, &["grading.md".into()]).unwrap();
+    let original = fs::read(f.questions()).unwrap();
+    let before = digest();
+    let changes: [fn(&mut Value); 2] = [
+        |q| q["questions"][0]["expected"]["answer"] = json!("changed"),
+        |q| q["questions"][0]["expected"]["decidable"] = json!(false),
+    ];
+    for change in changes {
+        f.edit(change);
+        assert_ne!(digest(), before);
+        fs::write(f.questions(), &original).unwrap();
+    }
+    assert_eq!(digest(), before);
+}
