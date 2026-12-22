@@ -1,7 +1,7 @@
 //! Does a lock file make it safe to remove an index that other processes keep opening? (ZEXP-47)
 //!
-//! `removal-race <work dir> [seconds per case]` checks the lock itself, then runs eight cases one
-//! after another: without and with the lock, removing the main file first or `-wal` first, and
+//! `removal-race <work dir> [seconds per case]` checks the lock itself, shows the fault with a
+//! paused opener, then runs eight cases one after another: without and with the lock, removing the main file first or `-wal` first, and
 //! rebuilding at once or after a gap. In each case three processes keep opening an index while a
 //! fourth removes it and puts it back under the same name.
 //!
@@ -270,6 +270,36 @@ fn lock_checks(root: &Path) -> Res<bool> {
     Ok(ok)
 }
 
+/// The same fault without chance: stop an opener at a chosen point, remove the index, go on.
+/// The exclusive lock makes both impossible, because the opener would hold the shared one.
+fn paused_opener(root: &Path) -> Res<bool> {
+    let mut faults = 0;
+    for point in ["found, not opened", "opened, not read"] {
+        let dir = root.join(point.replace(", ", "-").replace(' ', "-"));
+        std::fs::create_dir(&dir)?;
+        template(&dir)?;
+        place(&dir)?;
+        let open =
+            || Connection::open_with_flags(part(&dir, ""), OpenFlags::SQLITE_OPEN_READ_WRITE);
+        let early = (point == "opened, not read").then(open).transpose()?;
+        let removed = remove(&dir, ["", "-wal", "-shm"]);
+        let answer = early
+            .map_or_else(open, Ok)
+            .and_then(|db| db.query_row("SELECT generation FROM t", [], |r| r.get::<_, i64>(0)));
+        faults += usize::from(!matches!(answer, Ok(2)));
+        println!(
+            "paused\t{point}\tremoval {}\t{}",
+            if removed { "allowed" } else { "refused" },
+            match answer {
+                Ok(2) => "right".into(),
+                Ok(n) => format!("older: generation {n}"),
+                Err(e) => format!("error: {e}"),
+            }
+        );
+    }
+    Ok(faults == 2)
+}
+
 fn main() -> Res<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
@@ -316,6 +346,8 @@ fn main() -> Res<()> {
                 PAUSE.as_micros()
             );
             let mut ok = lock_checks(&root)?;
+            // Only Linux is known to allow the removal, so elsewhere this is a record.
+            ok &= paused_opener(&root)? || !cfg!(target_os = "linux");
             println!(
                 "case\tremovals\tright\terrors\tolder\tremoved while open\tkept, in use\tdeletion refused\tcompanions left"
             );
