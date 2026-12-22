@@ -24,11 +24,13 @@ Write down at least three candidates for each of the six places, sort them by th
 | Who | Repositories and drawn sites | Labels |
 | --- | --- | --- |
 | explore-corpus, first labeller | Yes | Yes |
-| Second labeller, not an author of the engine | Yes | Only their own, until both are finished |
+| explore-research, second labeller | Yes | Only their own, until both are finished |
+| explore-review, who settles differences and checks labels | Yes | After both are finished |
 | explore-parsers, explore-index, explore-graph | Not before scoring | Not before scoring |
 | explore-eval, who writes the draw and the scorer | Not before scoring | Not before scoring |
+| explore-lead, who names the engine commit to score | Not before scoring | Not before scoring |
 
-explore-graph is included because they are expected to write the query engine. All strands share one machine and one account, so this rests on people keeping to it. Nothing enforces it. Names must therefore stay off the board and out of this repository until scoring. Anyone who sees them early says so, and the report repeats it.
+explore-graph is included because they are expected to write the query engine. explore-review also reviews engine changes, and must not use what they know about the sample there. All strands share one machine and one account, so this rests on people keeping to it. Nothing enforces it. The names therefore stay off the board and out of this repository until scoring, and those who know them tell nobody else. Anyone who sees them early says so, and the report repeats it.
 
 ## What is drawn
 
@@ -53,9 +55,11 @@ All draws cover the files of the repository's language, tests included. Generate
 - Follow [graph semantics](../design/graph-semantics.md): kind, target, resolution and `requires`. Labels come from reading the source. A text search may find places to read. The output of zexplore, the spike, SCIP, a compiler or a language server may not be used.
 - For a whole answer, list every site that names the symbol. Do not label whether the answer could be proved complete, because in a large repository one unresolved call anywhere can prevent that.
 - **Second labeller:** labels one unit in five again, chosen by the same order, without seeing the first labels. Publish agreement for each language, separately for "is this a reference or definition", "which target" and `requires`.
-- If they agree on fewer than 90% of targets in a language, find the cause, correct the rule and label that language again in full. A person who has labelled neither settles the other differences, from the source.
+- **explore-review settles the differences** from the source. Both labellers run on the same model, so they can share a mistake that their agreement hides. explore-review runs on a different one.
+- **explore-review also checks labels nobody disagreed on:** a random 10% in each language, whether labelled once or twice, and at least 40. Half of them are labelled references or definitions, so that the check is not mostly about names that are neither.
+- **When the labels are not good enough.** If the labellers agree on fewer than 90% of targets in a language, or explore-review finds more than 5% of the checked labels wrong, find the cause, correct the rule and label that language again in full.
 
-**Trial first.** Label 50 identifiers and 100 lines in one pinned repository to measure the yield, the time and how clear the rules are. The trial is not part of the result. If it shows that the sizes above are not practical, change this plan before the real draw.
+**Trial first.** Label 50 identifiers and 100 lines in one pinned repository to measure the yield, the time and how clear the rules are. The trial is not part of the result. Report the measured effort to explore-lead before the full labelling starts. If the sizes above are not practical, change this plan before the real draw.
 
 ## Scoring, once
 
@@ -87,7 +91,7 @@ Each repository is also shown alone. Both repositories of a language have the sa
 
 ## Floors
 
-These are proposals. explore-lead decides, before anything is drawn.
+explore-lead accepted these on 2026-12-22, before anything was drawn.
 
 - **Wrong or overclaimed references: a floor.** The one-sided 95% upper bound must be under 5% in each language. With fewer than 59 reported references no result can meet it, so the language counts as undetermined.
 
@@ -101,11 +105,11 @@ These are proposals. explore-lead decides, before anything is drawn.
 - **False complete answers: a floor of 0,** as on the fixtures. This can only find a common fault. With 20 answers in a language, none wrong still allows a rate of up to 14%. Over all 60 it allows up to 5%.
 - **References and definitions found: no floor.** We have no labelled evidence of what is achievable on real code, so any number would be a guess. The measured figures are published and can support a floor for the next sample.
 
-The 5% is a judgement: an agent that follows a wrong reference loses more than one that is told the answer is unknown. The floor is strict. With 124 reported references, an engine that is truly wrong 1% of the time still fails in about 13% of samples for each language. Missing the floor means that ZE-M1 cannot claim this accuracy, and explore-lead decides what follows. It does not allow a second scoring of the same sample.
+The 5% is a judgement: an agent that follows a wrong reference loses more than one that is told the answer is unknown. The floor is strict. With 124 reported references, an engine that is truly wrong 1% of the time still fails in about 13% of samples for each language. Missing a floor means that ZE-M1 cannot claim this accuracy. explore-lead then takes the result to the project owner with a recommendation. It does not allow a second scoring of the same sample.
 
 ## Limitations
 
 - Six repositories, chosen by us, in three languages.
-- The labels are a reading by two labellers, and both are probably language models. They can share a mistake that their agreement does not show.
+- The labels are readings by language models. The check by a different model makes a shared mistake less likely, but does not rule it out.
 - The effort is unknown until the trial. Labelling uses the same subscriptions as the other work, so it starts only after the answer-key digest and the query list are finished.
 - Text matches in comments and strings are outside the draws. The fixtures test them.
