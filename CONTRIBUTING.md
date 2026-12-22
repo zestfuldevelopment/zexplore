@@ -14,13 +14,13 @@ You need Rust through [rustup](https://rustup.rs), which reads the compiler vers
 
 | Crate | Purpose | Owner |
 | --- | --- | --- |
-| [zexplore-eval](crates/zexplore-eval/README.md) | Evaluation tool, not the product: checks fixtures, counts usage, runs isolated agent sessions and grades answers | explore-harness; grading, explore-eval |
+| [zexplore-eval](crates/zexplore-eval/README.md) | Evaluation tool, not the product: checks fixtures, counts usage, runs isolated agent sessions and grades answers | explore-harness; grading, explore-eval; scheduling, explore-research |
 | [zexplore-search-control](crates/zexplore-search-control/README.md) | Evaluation tool, not the product: the literal-search control arm | explore-harness |
 | [zexplore-corpus](docs/evaluation/corpus.md) | Rebuilds and checks the pinned evaluation corpus | explore-corpus |
 
 Owners are roles in the project's squad. The product has no crate yet.
 
-**Build and test.** Follow [Check it alone](crates/zexplore-eval/README.md#check-it-alone), which works from a fresh clone with no account. It passes `--no-default-features` to leave out the session tests in `crates/zexplore-eval/tests/session.rs`, because they start real sandboxes and need bubblewrap. On Linux with bubblewrap installed, `cargo test --workspace --locked` runs them too.
+**Build and test.** Follow [Check it alone](crates/zexplore-eval/README.md#check-it-alone), which works from a fresh clone with no account. It passes `--no-default-features` to leave out the tests in `crates/zexplore-eval/tests/session.rs` and `tests/study.rs`, because they start real sandboxes and need bubblewrap. On Linux with bubblewrap installed, `cargo test --workspace --locked` runs them too.
 
 **Lint and format.**
 

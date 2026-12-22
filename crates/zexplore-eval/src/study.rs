@@ -16,7 +16,7 @@ use crate::account;
 use crate::arms::{self, Arm, Tool};
 use crate::corpus::{self, Source};
 use crate::health::{self, Health};
-use crate::ledger::{Entry, Halt, Kind, Ledger, MAX_RUNS, MAX_TOKENS};
+use crate::ledger::{EXTRA_STARTS, Entry, Halt, Kind, Ledger, MAX_RUNS, MAX_TOKENS, Short};
 use crate::limits::{self, CODEX_ALARM, Limits};
 use crate::sandbox::Mount;
 use crate::schedule::{self, Planned, Question, Stage};
@@ -148,6 +148,9 @@ pub struct Status {
     pub missing: Vec<String>,
     pub runs_started: u64,
     pub runs_allowed: u64,
+    /// The runs started more than once account for these.
+    pub extra_starts_used: u64,
+    pub extra_starts_allowed: u64,
     pub tokens_used: u64,
     /// The part of `tokens_used` added for lost responses.
     pub tokens_estimated: u64,
@@ -247,6 +250,9 @@ impl Runner {
                     if let Err(why) = self.ledger.may_start(planned.kind, now_s()) {
                         return Ok(Outcome::Stopped { why });
                     }
+                    if let Err(why) = self.room(&[&planned.run])? {
+                        return Ok(Outcome::Stopped { why });
+                    }
                     match self.attempt(planned)? {
                         Ok((id, class)) => progress(&format!("{n}/{} {id}: {class}", plan.len())),
                         Err(why) => return Ok(Outcome::Stopped { why }),
@@ -262,8 +268,21 @@ impl Runner {
         Ok(Outcome::Complete { answers })
     }
 
-    /// Whether a block may be begun: all of it has to fit under the run limit,
-    /// and both vendors' rules have to allow it. The inner error stops the
+    /// Whether the approved starts cover `runs`. Running out of extra starts
+    /// is recorded, and stops everything.
+    fn room(&mut self, runs: &[&str]) -> Result<std::result::Result<(), String>> {
+        match self.ledger.room(runs) {
+            Ok(()) => Ok(Ok(())),
+            Err(Short::Planned(why)) => Ok(Err(why)),
+            Err(Short::Extra(why)) => {
+                self.ledger.append(Entry::Exhausted { why: why.clone() })?;
+                Ok(Err(why))
+            }
+        }
+    }
+
+    /// Whether a block may be begun: all of it has to fit in the approved
+    /// starts, and both vendors' rules have to allow it. The inner error stops the
     /// stage.
     fn may_open(&mut self, block: &[Planned]) -> Result<std::result::Result<(), String>> {
         let due: Vec<_> = block
@@ -276,13 +295,9 @@ impl Runner {
         if let Err(why) = self.ledger.may_start(first.kind, now_s()) {
             return Ok(Err(why));
         }
-        let left = MAX_RUNS.saturating_sub(self.ledger.runs_started());
-        if due.len() as u64 > left {
-            return Ok(Err(format!(
-                "the next block needs {} runs and {left} of the {MAX_RUNS} approved are left: \
-                 ask explore-lead",
-                due.len()
-            )));
+        let runs: Vec<_> = due.iter().map(|p| p.run.as_str()).collect();
+        if let Err(why) = self.room(&runs)? {
+            return Ok(Err(why));
         }
         // A block that goes on to Codex needs a reading before its first run.
         if schedule::parent_arm(&first.arm)?.cli == Cli::Claude {
@@ -311,6 +326,8 @@ impl Runner {
                 .collect(),
             runs_started: self.ledger.runs_started(),
             runs_allowed: MAX_RUNS,
+            extra_starts_used: self.ledger.starts().1,
+            extra_starts_allowed: EXTRA_STARTS,
             tokens_used: self.ledger.tokens(),
             tokens_estimated: self.ledger.estimated(),
             tokens_allowed: MAX_TOKENS,
@@ -321,7 +338,13 @@ impl Runner {
                 .map(ToString::to_string)
                 .collect(),
             codex_credit_use: "not reported",
-            stopped: next.and_then(|p| self.ledger.may_start(p.kind, now_s()).err()),
+            stopped: next.and_then(|p| {
+                let room = || match self.ledger.room(&[&p.run]) {
+                    Ok(()) => None,
+                    Err(Short::Planned(why) | Short::Extra(why)) => Some(why),
+                };
+                self.ledger.may_start(p.kind, now_s()).err().or_else(room)
+            }),
         })
     }
 

@@ -139,7 +139,7 @@ zexplore-eval study resume <dir> <why>
 - **Arms** are in [`arms/`](arms): `CC-0`, `CC-L`, `CC-G` and `CX-0`. `CC-S` is refused. So is every stage after the pilot.
 - **Order** follows from the seed: blocks are shuffled, and the arms within each block. A plan is fixed by its first run, and a changed seed, arm, binary, prompt or digest is refused afterwards.
 - **Tools** are checked before every session by asking about a definition taken from that repository. A failed check starts no session and pauses the study.
-- **Limits**: 200 runs and 25 million tokens, grading included. A block that no longer fits under the run limit is not begun. A limit reported past 80% pauses until it resets. Overage, a failed isolation check or two invalid attempts in a row pause until `resume`. A stop is saved in the same ledger line as what called for it.
+- **Limits**: 230 starts and 25 million tokens, grading included. 200 starts are the planned runs' first ones. 30 are for repeats and for blocks made again, counted apart. A block that no longer fits is not begun. A run that needs a 31st extra start stops everything. A limit reported past 80% pauses until it resets. Overage, a failed isolation check or two invalid attempts in a row pause until `resume`. A stop is saved in the same ledger line as what called for it.
 - **Lost Codex responses**: for each reconnect Codex reports, the largest input of any one request in that session is counted again, apart from measured use. With no request on record the use is unknown.
 - **Codex** is read before and after every request with `account/rateLimits/read`, in the sandbox with a lent token and no model request.
   - Nothing starts at 80%, or without a current reading that has a usable window.
@@ -156,7 +156,6 @@ What the study cannot promise:
 - A session's use is known only when it ends. Before each one the runner sets aside a planning figure, or the largest use seen for that kind, so a much larger session can pass 25 million.
 - Claude reports its limits only during a run, so one run can start after other work has passed 80%.
 - Codex gives whole percentages, so a quiet account can look stale after 10 small requests. `resume` starts the count again.
-- The screen and the pilot plan exactly 200 runs, so any repeated run or abandoned block means the last blocks do not fit. explore-lead decides then.
 - A credit balance topped up between two readings would hide spending, and a fall may be other work's.
 
 ## Limits
