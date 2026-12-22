@@ -27,6 +27,8 @@ A **comparison** is one candidate arm against the ordinary agent from the same v
 | Quality | The one-sided 95% lower bound of the paired difference in success rate is above −10 percentage points, and the point estimate is at least −5 points. |
 | Cost | The median paired change in normalized cost is not an increase. |
 
+**"Supported" does not mean "no quality loss".** In simulation, a candidate that is truly 5 points worse still passes the quality gate 41% of the time, and one that is 10 points worse passes 7% of the time (section 8.2). Quote the measured difference and its lower bound with every verdict.
+
 If the candidate also leaves materially more context resident (section 4.4), the verdict carries the suffix **"with a resident-context regression"** wherever it is quoted. Direct lookups and absent symbols are reported separately and never enter the token gate. If the tool costs more on direct lookups, the recommendation is to keep those local.
 
 A result that misses the target is published in the same form as one that meets it.
@@ -73,7 +75,7 @@ The mechanism belongs to the runner (ZEXP-10). These facts constrain it:
 
 - Claude Code's `--bare` ignores subscription logins (documented), so it cannot be used here. `--safe-mode` disables MCP servers (documented), so it cannot be used for tool arms, and every arm must use the same flags.
 - `--setting-sources "" --strict-mcp-config --mcp-config <file> --disable-slash-commands`, with `CLAUDE_CODE_DISABLE_AUTO_MEMORY=1` and `CLAUDE_CODE_DISABLE_CLAUDE_MDS=1`, started with a subscription login, no MCP servers and no skills. Seven built-in plugins still loaded (observed). Add `--tools` for the allowlist.
-- Codex needs `--ignore-user-config --ignore-rules`. Do not use `--ephemeral`: the per-request usage that section 4 needs is in the session record.
+- Codex needs `--ignore-user-config --ignore-rules`, and a fresh home directory as well: with the first flag alone it still loaded personal skills from `~/.agents/skills` (observed by explore-harness). Do not use `--ephemeral`: the per-request usage that section 4 needs is in the session record.
 
 ### 3.3 Checks on every run
 
@@ -338,7 +340,7 @@ Grader usage is reported as evaluation overhead and never charged to an arm.
 
 ## 10. Staged plan
 
-No measured run starts until this protocol is merged. Stages 0 and 1 are excluded from results. Each later stage needs explore-lead's go-ahead, based on the usage of the stage before it.
+No measured run starts until this protocol is merged. The screen and the pilot also wait for the merged runner, the recorded corpus digest and the project owner's decision on subscription use. Stages 0 and 1 are excluded from results. Each later stage needs explore-lead's go-ahead, based on the usage of the stage before it.
 
 | Stage | Purpose | Design | Runs |
 | --- | --- | --- | --- |
@@ -390,6 +392,8 @@ Publish per-run derived metrics, arm manifests, the shuffle seed, protocol commi
 ## 12. Changes
 
 Before stage 2, a reviewed pull request may change the time limits, usage estimates, field mapping, tool allowlist or price table, and may raise the sample size. The pilot may not be used to change the gates, the margin, the primary metric or the question set.
+
+The project owner may still change the quality margin before stage 2, provided no pilot result informed the change. The pull request must say so, and must update the simulation and the figures in sections 1 and 8.
 
 After stage 2 starts, any change makes a new version. Runs made under different versions are not combined.
 
