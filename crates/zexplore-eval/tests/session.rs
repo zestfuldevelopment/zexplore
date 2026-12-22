@@ -501,9 +501,13 @@ fn a_session_without_files_starts_in_an_empty_directory() {
     assert_eq!(probes[2]["ok"], false, "no added tools");
 }
 
-/// Runs Codex events and session records without a manifest. The answer and
-/// the usage are always in order, so only `stream` and `records` can matter.
 fn codex_closed_book(stream: &[Value], records: &[Value]) -> Value {
+    codex_answers(stream, records, false)
+}
+
+/// Runs Codex events and session records without a manifest. The answer and
+/// the usage are always in order, so only the arguments can matter.
+fn codex_answers(stream: &[Value], records: &[Value], grading: bool) -> Value {
     let usage = json!({"input_tokens": 10, "cached_input_tokens": 4, "cache_write_input_tokens": 1,
         "output_tokens": 2, "reasoning_output_tokens": 0});
     let mut lines = vec![
@@ -522,12 +526,12 @@ fn codex_closed_book(stream: &[Value], records: &[Value]) -> Value {
             "item": {"id": "i9", "type": "AgentMessage"}}}),
     ];
     saved.extend_from_slice(records);
-    codex_replay(&lines, &saved, "exit 0")
+    codex_replay(&lines, &saved, "exit 0", grading)
 }
 
 /// Runs Codex without a manifest and returns the record. `end` is the last
 /// thing the stand-in does.
-fn codex_replay(lines: &[Value], saved: &[Value], end: &str) -> Value {
+fn codex_replay(lines: &[Value], saved: &[Value], end: &str, grading: bool) -> Value {
     let package = TempDir::new().unwrap();
     std::fs::create_dir(package.path().join("bin")).unwrap();
     let binary = package.path().join("bin/codex");
@@ -545,6 +549,7 @@ fn codex_replay(lines: &[Value], saved: &[Value], end: &str) -> Value {
         c["codex_sandbox"] = json!("read-only");
         c["writable"] = json!(false);
         c["prompt"] = json!(script);
+        c["grading"] = json!(grading);
         if end.starts_with("sleep") {
             c["timeout_secs"] = json!(2);
         }
@@ -658,6 +663,7 @@ fn exp_cost_001_a_codex_provider_failure_is_not_the_agents() {
             &[failed],
             &[meta, offer(json!([fixed_tools()])), ended],
             "exit 1",
+            false,
         );
         assert_eq!(run["exit"], json!({"kind": "exited", "code": 1}));
         run["class"].clone()
@@ -690,8 +696,39 @@ fn exp_cost_001_only_a_completed_codex_run_is_repeated_for_reconnecting() {
     let meta = json!({"type": "session_meta", "payload": {"id": "p"}});
     let saved = [meta, offer(json!([fixed_tools()]))];
     for (end, class) in [("exit 1", "failed"), ("sleep 30", "timed_out")] {
-        let run = codex_replay(std::slice::from_ref(&said), &saved, end);
+        let run = codex_replay(std::slice::from_ref(&said), &saved, end, false);
         assert_eq!(run["class"], class, "{}", run["problems"]);
         assert_eq!(run["usage"]["retries_seen"], 1);
     }
+}
+
+/// A grading request is not a run. Its complete reply is kept, the reconnect
+/// stays visible for the count of tokens, and nothing else is let through.
+#[test]
+fn exp_cost_001_a_complete_grading_reply_is_kept_after_reconnecting() {
+    let said = json!({"type": "error", "message": "Reconnecting... 1/2 (synthetic)"});
+    let offered = offer(json!([fixed_tools()]));
+    let said = std::slice::from_ref(&said);
+
+    let kept = codex_answers(said, std::slice::from_ref(&offered), true);
+    assert_eq!(kept["class"], "completed", "{}", kept["problems"]);
+    assert_eq!(kept["requested"]["grading"], true);
+    assert_eq!(kept["usage"]["retries_seen"], 1);
+    assert_eq!(kept["answer_sha256"], digest::sha256(b"x"));
+
+    // Totals that do not agree.
+    let more = json!({"type": "token_usage_record", "payload": {"thread_id": "p",
+        "session_id": "p", "response_id": "r2", "model": "m", "usage": {"input_tokens": 5,
+        "cached_input_tokens": 0, "cache_write_input_tokens": 0, "output_tokens": 1,
+        "reasoning_output_tokens": 0}}});
+    let off = codex_answers(said, &[offered.clone(), more], true);
+    assert_eq!(off["class"], "invalid", "{}", off["problems"]);
+    // A tool that no grader may have.
+    let extra = json!({"type": "function", "name": "shell"});
+    let tool = codex_answers(said, &[offer(json!([fixed_tools(), extra]))], true);
+    assert_eq!(tool["class"], "contaminated", "{}", tool["problems"]);
+    // No reply at all.
+    let meta = json!({"type": "session_meta", "payload": {"id": "p"}});
+    let failed = codex_replay(said, &[meta, offered], "exit 1", true);
+    assert_eq!(failed["class"], "failed", "{}", failed["problems"]);
 }
