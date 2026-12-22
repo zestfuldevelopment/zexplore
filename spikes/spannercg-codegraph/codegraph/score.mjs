@@ -1,6 +1,7 @@
 // Runs inside the container. argv: <codegraph binary> <corpus/fixtures dir>
 // Scores CodeGraph against the ZEXP-9 labels: call edges and depth-1 callers queries.
 // Symbols are matched by position, never by ID string (docs/design/graph-semantics.md).
+// A call edge matches a label on source symbol, target symbol, file and line. Columns are not compared.
 import { execFileSync } from 'node:child_process';
 import { readFileSync, readdirSync, cpSync, rmSync, statSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
@@ -20,7 +21,7 @@ for (const name of readdirSync(fixtures, { withFileTypes: true }).filter((d) => 
     .reduce((sum, f) => sum + statSync(`${dir}/.codegraph/${f}`).size, 0);
 
   const symbols = new Map(labels.symbols.map((s) => [s.id, s]));
-  // Tool definition -> label ID: same file and name, label name line inside the tool's extent.
+  // Tool definition -> label ID: same file and name, label name line inside the tool's declaration span.
   const toLabel = (n) => {
     if (n.kind === 'file') return `${n.file}#`;
     const hits = labels.symbols.filter((s) => s.file === n.file && s.name === n.name && s.kind !== 'module'
@@ -40,15 +41,22 @@ for (const name of readdirSync(fixtures, { withFileTypes: true }).filter((d) => 
   const decorates = db.prepare("select source, line from edges where kind = 'decorates'").all()
     .map((e) => ({ file: nodes.get(e.source).file, line: e.line }));
   db.close();
+  // `callers` and `impact` omit end lines, so take each result's span from the stored node with its ID.
+  const byId = (id) => {
+    const n = nodes.get(id);
+    if (!n) throw new Error(`${name}: answer names a node that is not in the index: ${id}`);
+    return toLabel(n);
+  };
 
   const calls = labels.edges.filter((e) => e.kind === 'calls');
   const certain = calls.filter((e) => e.resolution === 'exact' || e.resolution === 'dispatch')
     .filter((e) => symbols.has(e.to));
   const at = (l, t) => t.file === l.site.file && t.line === l.site.line;
-  const missed = certain.filter((l) => !toolEdges.some((t) => !t.inferred && at(l, t) && t.to === l.to));
-  // A tool edge is wrong when no label at that site allows its target.
+  const same = (l, t) => at(l, t) && l.from === t.from;
+  const missed = certain.filter((l) => !toolEdges.some((t) => !t.inferred && same(l, t) && t.to === l.to));
+  // A tool edge is wrong when no label with its source and site allows its target.
   const sited = toolEdges.filter((t) => !t.inferred);
-  const unallowed = sited.filter((t) => !calls.some((l) => at(l, t) && (l.to === t.to || (l.candidates ?? []).includes(t.to))));
+  const unallowed = sited.filter((t) => !calls.some((l) => same(l, t) && (l.to === t.to || (l.candidates ?? []).includes(t.to))));
   // The labels do not track locals, so an edge to one cannot be judged by them.
   const local = unallowed.filter((t) => !symbols.has(t.to));
   const wrong = unallowed.filter((t) => symbols.has(t.to));
@@ -80,7 +88,7 @@ for (const name of readdirSync(fixtures, { withFileTypes: true }).filter((d) => 
       // Keep the definition whose name line matches the subject (several may share a file).
       const def = j.definitions.find((d) => s.line >= d.definition.startLine && s.line <= s.extent[1] && d.definition.startLine >= s.extent[0]);
       if (def) got = def.callers.filter((c) => c.relationships.includes('calls'))
-        .map((c) => toLabel({ kind: c.kind, name: c.name, file: c.filePath, start: c.startLine, end: c.startLine + 200 }));
+        .map((c) => byId(c.id));
       else note = ' [subject definition not returned]';
     } else note = ' [symbol not found]';
     const expected = new Map(q.expected.results.map((r) => [r.symbol, r.certainty]));
@@ -104,7 +112,7 @@ for (const name of readdirSync(fixtures, { withFileTypes: true }).filter((d) => 
     const s = symbols.get(q.subject);
     const out = execFileSync(bin, ['impact', s.name, '-f', s.file, '-d', String(q.depth), '-j', '-p', '.'], { cwd: dir }).toString();
     const j = JSON.parse(out.slice(out.indexOf('{')));
-    const got = new Set(j.affected.map((n) => toLabel({ kind: n.kind, name: n.name, file: n.filePath, start: n.startLine, end: n.startLine + 200 })));
+    const got = new Set(j.definitions.flatMap((d) => d.affected.map((n) => byId(n.id))));
     const expected = q.expected.results.map((r) => r.symbol);
     const list = (xs) => (xs.length ? xs.join(', ') : '-');
     console.log(`  ${q.id} depth ${q.depth}, as answered by \`codegraph impact\`:`);

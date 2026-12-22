@@ -1,6 +1,6 @@
 
 ## python-renamed-value
-cold index, one run: 415 ms; index size: 217088 bytes
+cold index, one run: 572 ms; index size: 217088 bytes
 certain call edges found: 1/1
 non-heuristic tool call edges: 1; to a labelled symbol with no label allowing it: 0; to a definition the labels do not track: 0
 depth-1 callers queries, as answered by `codegraph callers`:
@@ -18,7 +18,7 @@ depth-1 callers queries, as answered by `codegraph callers`:
     not expected:    -
 
 ## python-similar-names
-cold index, one run: 341 ms; index size: 241664 bytes
+cold index, one run: 412 ms; index size: 241664 bytes
 certain call edges found: 10/13
   missed e4 app/config.py:4 -> app/registry.py#traced (exact, requires syntax) [stored as a decorates edge]
   missed e9 app/legacy.py:8 -> app/registry.py#traced (exact, requires syntax) [stored as a decorates edge]
@@ -377,7 +377,7 @@ depth-1 callers queries, as answered by `codegraph callers`:
     per-result depth in the answer: no
 
 ## python-unknown-empty
-cold index, one run: 336 ms; index size: 217088 bytes
+cold index, one run: 427 ms; index size: 217088 bytes
 certain call edges found: 1/1
 non-heuristic tool call edges: 1; to a labelled symbol with no label allowing it: 0; to a definition the labels do not track: 0
 depth-1 callers queries, as answered by `codegraph callers`:
@@ -391,7 +391,7 @@ depth-1 callers queries, as answered by `codegraph callers`:
     not expected:    -
 
 ## rust-similar-names
-cold index, one run: 342 ms; index size: 245760 bytes
+cold index, one run: 461 ms; index size: 245760 bytes
 certain call edges found: 13/17
   missed e4 src/generated.rs:4 -> src/legacy.rs#parse_config (exact, requires expansion)
   missed e5 src/generated.rs:9 -> src/generated.rs#define_parser (exact, requires syntax)
@@ -424,7 +424,7 @@ depth-1 callers queries, as answered by `codegraph callers`:
     per-result depth in the answer: no
 
 ## typescript-similar-names
-cold index, one run: 355 ms; index size: 241664 bytes
+cold index, one run: 458 ms; index size: 241664 bytes
 certain call edges found: 12/12
 non-heuristic tool call edges: 13; to a labelled symbol with no label allowing it: 0; to a definition the labels do not track: 1
   unlabelled target src/loader.ts:28 -> src/loader.ts#?parseConfig@27

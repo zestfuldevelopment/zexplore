@@ -9,7 +9,7 @@ What the two existing code-graph tools do, where they fall short of the EXP requ
 | Tool | Reuse | Compare against | Differ on |
 | --- | --- | --- | --- |
 | CodeGraph 1.6.7 | Do not adopt it as zexplore's engine. Borrow ideas: one bounded call that returns source and call paths, stored unresolved references, a stale-file notice on answers. | Yes. It is the runnable graph arm (`CC-G`). | Snapshot identity, a completeness state on every answer, atomic publication, visible evidence class, no resolution by name alone. |
-| SpannerCG 0.1.19 | Do not adopt it. Its SCIP overlay and its refusal to publish a weaker graph over a compiler-verified one are worth studying. | On paper only. The project owner decided on 2026-12-22 to compare without running it. | A local store with no server, no dependency whose terms restrict publishing measurements, and evidence classes that reach the caller. |
+| SpannerCG 0.1.19 | Do not adopt it. Its SCIP overlay, and its default check against publishing without SCIP over a graph that has it, are worth studying. | On paper only. The project owner decided on 2026-12-22 to compare without running it. | A local store with no server, no dependency whose terms restrict publishing measurements, and evidence classes that reach the caller. |
 
 The gap zexplore can fill is not "a code graph". CodeGraph already builds one locally, quickly and offline. The gap is an answer that says **which snapshot it describes, how each edge was established and what it could not see**. CodeGraph 1.6.7 did not do this in our probes, and on a partly built index it returned "no callers" as if that were a fact.
 
@@ -44,7 +44,7 @@ Stated plainly, because zexplore should not claim these as its advantage. "Meets
 - **EXP-PRIV-001.** Offline, no credentials, and no repository code ran: the fixture's `build.rs` and `postinstall` markers were not created (**O**).
 - **EXP-DET-001.** Identical graph dump, `explore` and `callers` output from two absolute roots, and on a repeated query (**O**).
 - **EXP-DET-002.** After a rename, deletions and an added file, the incrementally updated graph equalled a clean build. Small fixture only (**O**).
-- **EXP-PERF-001.** A warm MCP `explore` had a median of 23.1 ms and p95 of 37.3 ms over 50 queries on ripgrep 14.1.1, against a 100 ms target (**O**). zexplore has not declared its reference corpus, so this is one repository on one host.
+- **EXP-PERF-001.** A warm MCP `explore` had a median of 23.3 ms and p95 of 32.2 ms over 50 queries on ripgrep 14.1.1, against a 100 ms target (**O**). Every reply was checked for errors and had to include the queried function's source line. zexplore has not declared its reference corpus, so this is one repository on one host.
 - **EXP-ACC-001**, on the probe fixture: same-named definitions in different modules were kept apart and reported as ambiguous, and `--file` narrowed them (**O**).
 
 ## Requirement map
@@ -64,7 +64,7 @@ Stated plainly, because zexplore should not claim these as its advantage. "Meets
 | EXP-EVD-002 same across CLI and MCP | MCP exposes only `codegraph_explore` by default, whose text equalled CLI `explore` (**O**). The JSON that the CLI returns was not available over MCP. `CODEGRAPH_MCP_TOOLS` enables more tools (**S**), not tried. | MCP exposes only `spannercg_explore` by default; an environment variable enables the others (**S**). |
 | EXP-ISO-001 permitted paths only | Symlinks leaving the root are indexed under in-repository paths; names and signatures are returned, the outside body is refused (**O**). | A realpath check guards reads; the walker follows symlinks (**S**). Behaviour **?**. |
 | EXP-ISO-003 authorization per repository | MCP `projectPath` returned source from another indexed directory with no further check (**O**). | `--repo` and `projectPath` reach other repositories; access on Cloud Spanner is by IAM role (**S**, **D**). |
-| EXP-PERF-002 reuse unchanged inputs | No-op `sync` median 204.0 ms (**O**). What it reuses: **?**. | Push diffs content hashes and sends changed files (**S**). |
+| EXP-PERF-002 reuse unchanged inputs | No-op `sync` median 216.9 ms (**O**). What it reuses: **?**. | Push diffs content hashes and sends changed files (**S**). |
 | EXP-PRIV-001 offline, no credentials | Met (**O**). | With no backend configured, `index` skips the push and queries read local SQLite (**S**). Whether that works end to end: **?**. |
 | EXP-PRIV-002 approved destinations | Telemetry is **on by default** on a clean home; `CODEGRAPH_TELEMETRY=0` turned it off (**O**). | Publishes the graph, and optionally source, to the configured database (**S**). Spanner client metrics are disabled and the update check honours `DO_NOT_TRACK` (**S**). |
 | EXP-RES-001 atomic generation | **No** (**O**). See below. | The push deletes changed files' rows, then writes them back in slabs; we found no generation switch (**S**). What a reader sees meanwhile: **?**. |
@@ -81,11 +81,11 @@ The [ZE-M0 fixtures](../../corpus/fixtures) at `28f1821`, scored by [`score.mjs`
 
 | Fixture | Certain call edges found | Cold index, one run | Index size |
 | --- | --- | --- | --- |
-| python-renamed-value | 1 of 1 | 415 ms | 217,088 bytes |
-| python-similar-names | 10 of 13 | 341 ms | 241,664 bytes |
-| python-unknown-empty | 1 of 1 | 336 ms | 217,088 bytes |
-| rust-similar-names | 13 of 17 | 342 ms | 245,760 bytes |
-| typescript-similar-names | 12 of 12 | 355 ms | 241,664 bytes |
+| python-renamed-value | 1 of 1 | 572 ms | 217,088 bytes |
+| python-similar-names | 10 of 13 | 412 ms | 241,664 bytes |
+| python-unknown-empty | 1 of 1 | 427 ms | 217,088 bytes |
+| rust-similar-names | 13 of 17 | 461 ms | 245,760 bytes |
+| typescript-similar-names | 12 of 12 | 458 ms | 241,664 bytes |
 
 Of the 7 certain call edges not found as `calls`:
 
@@ -115,7 +115,7 @@ Labels were written before the tool ran ([`expected.md`](../../spikes/spannercg-
 
 ### Rebuild and publication
 
-On ripgrep 14.1.1 (105 files, 3,791 nodes, 16,696 edges) (**O**), recorded in [`ripgrep-atomicity.txt`](../../spikes/spannercg-codegraph/results/codegraph/ripgrep-atomicity.txt):
+On ripgrep 14.1.1 (213 tracked files, 105 of them indexed; 3,791 nodes, 16,696 edges) (**O**), recorded in [`ripgrep-atomicity.txt`](../../spikes/spannercg-codegraph/results/codegraph/ripgrep-atomicity.txt):
 
 - A full rebuild alone succeeded 10 of 10 times.
 - With `callers` running repeatedly, 1 of 10 rebuilds exited 1 with `database is locked` and left an **empty index**. An earlier unrecorded run saw 2 of 10.
@@ -131,11 +131,13 @@ ripgrep 14.1.1, from [`ripgrep-measure.txt`](../../spikes/spannercg-codegraph/re
 
 | Operation | Samples | Median | p95 |
 | --- | --- | --- | --- |
-| Cold index | 5 | 1,362.8 ms | 1,534.6 ms |
-| `sync` with no changes | 10 | 204.0 ms | 225.8 ms |
-| CLI `callers`, new process | 30 | 64.8 ms | 72.9 ms |
-| CLI `explore`, new process | 30 | 210.3 ms | 225.5 ms |
-| MCP `explore`, warm server | 50 | 23.1 ms | 37.3 ms |
+| Cold index | 5 | 1,560.4 ms | 1,726.2 ms |
+| `sync` with no changes | 10 | 216.9 ms | 243.2 ms |
+| CLI `callers`, new process | 30 | 74.3 ms | 90.5 ms |
+| CLI `explore`, new process | 30 | 267.0 ms | 304.2 ms |
+| MCP `explore`, warm server | 50 | 23.3 ms | 32.2 ms |
+
+The run fails unless each CLI `callers` sample returns a caller and each `explore` reply includes the source line of `search_parallel`. A reply to an unrelated query also names that symbol and its file, so names alone are not checked. All 53 MCP replies passed. The load average was 22 when this run started. Across runs the same day, cold-index medians ranged from 1.36 to 2.16 s and `sync` medians from 204 to 280 ms, so treat these as indicative.
 
 The index was 15,028,224 bytes.
 
@@ -159,7 +161,12 @@ The project owner decided to compare without running it. No Spanner Omni image w
 
 - **Pipeline.** Extraction and resolution run locally into SQLite; publication copies the finished graph to Spanner (**S**).
 - **Compiler evidence.** `index --scip` imports a SCIP index built by the user's CI. For covered files it replaces name matching; other files keep the heuristic path, in the same edge set (**S**, **D**). This is closer to `compiler_confirmed` than anything in CodeGraph, but the caller cannot tell the two apart from the query tools we read.
-- **Downgrade guard.** A publication without `--scip` is refused when the shared graph has SCIP coverage (**S**).
+- **Downgrade check.** By default, a publishing run that applied no SCIP index is refused when the shared graph has at least one SCIP-covered file (**S**). It is a check on the whole run and does not guarantee coverage per file (**S**):
+  - any SCIP index satisfies it, and we found no comparison of which files it covers with what was covered before;
+  - `--no-scip-guard` turns it off for that run;
+  - if the coverage probe itself fails, publication goes ahead.
+
+  So compiler-resolved edges can still be replaced by name-matched ones. We read this from `src/db/scip-guard.ts`, `src/index.ts` and `src/bin/codegraph.ts` and did not try it.
 - **Sharing.** One Spanner instance holds many repositories, with a registry that lets an agent query a repository it has not checked out (**D**, **S**). zexplore has no equivalent before ZE-M4.
 - **Cost of running it.** A Cloud Spanner Enterprise instance autoscaling from 1 to 3 nodes, or a local Spanner Omni container with host networking, for which the README suggests 4 CPUs and 16 GB (**D**).
 - **Telemetry.** Source comments mention usage telemetry, but we found no module that sends it, in the source or the published package (**S**).
@@ -223,8 +230,8 @@ The main files behind the **S** claims are `src/db/spanner-push.ts`, `src/extrac
 
 ## Limits
 
-- One host, one architecture, small fixtures and one 105-file repository. No large repository, no macOS or Windows.
+- One host, one architecture, small fixtures and one repository with 105 indexed files. No large repository, no macOS or Windows.
 - The shared fixtures were written by this project, and each tool result is from one run.
-- The scorer matches a tool definition to a label by file, name and line. It does not score `references`, `imports` or `definitions` queries.
+- The scorer matches a tool definition to a label by file, name and declaration span, and a call edge by source, target, file and line, not column. It does not score `references`, `imports` or `definitions` queries.
 - Source reading covered the paths behind the claims above, not either whole code base.
 - CodeGraph moves quickly. These results hold for 1.6.7.
