@@ -1,0 +1,714 @@
+{
+  "schema_version": 1,
+  "corpus": "python-similar-names",
+  "tree_sha256": "89bdb804432e1f2e3464e2eb7b690c295773552f75937005b9c3a0b593ec3ca7",
+  "labelling": "exhaustive",
+  "derivation": {
+    "method": "source_reading",
+    "author": "explore-graph",
+    "date": "2026-12-22",
+    "notes": "Facts were decided by reading the source. A script turned each chosen token into its line and column. No indexer or language server output was used."
+  },
+  "symbols": [
+    {
+      "id": "app/__init__.py#",
+      "name": "app",
+      "kind": "module",
+      "language": "python",
+      "file": "app/__init__.py",
+      "line": 1,
+      "column": 1,
+      "extent": [1, 2],
+      "container": null,
+      "requires": "syntax"
+    },
+    {
+      "id": "app/config.py#",
+      "name": "config",
+      "kind": "module",
+      "language": "python",
+      "file": "app/config.py",
+      "line": 1,
+      "column": 1,
+      "extent": [1, 20],
+      "container": null,
+      "requires": "syntax"
+    },
+    {
+      "id": "app/legacy.py#",
+      "name": "legacy",
+      "kind": "module",
+      "language": "python",
+      "file": "app/legacy.py",
+      "line": 1,
+      "column": 1,
+      "extent": [1, 16],
+      "container": null,
+      "requires": "syntax"
+    },
+    {
+      "id": "app/loader.py#",
+      "name": "loader",
+      "kind": "module",
+      "language": "python",
+      "file": "app/loader.py",
+      "line": 1,
+      "column": 1,
+      "extent": [1, 30],
+      "container": null,
+      "requires": "syntax"
+    },
+    {
+      "id": "app/registry.py#",
+      "name": "registry",
+      "kind": "module",
+      "language": "python",
+      "file": "app/registry.py",
+      "line": 1,
+      "column": 1,
+      "extent": [1, 9],
+      "container": null,
+      "requires": "syntax"
+    },
+    {
+      "id": "app/source.py#",
+      "name": "source",
+      "kind": "module",
+      "language": "python",
+      "file": "app/source.py",
+      "line": 1,
+      "column": 1,
+      "extent": [1, 16],
+      "container": null,
+      "requires": "syntax"
+    },
+    {
+      "id": "app/config.py#parse_config",
+      "name": "parse_config",
+      "kind": "function",
+      "language": "python",
+      "file": "app/config.py",
+      "line": 5,
+      "column": 5,
+      "extent": [4, 8],
+      "container": "app/config.py#",
+      "requires": "syntax"
+    },
+    {
+      "id": "app/config.py#include",
+      "name": "include",
+      "kind": "function",
+      "language": "python",
+      "file": "app/config.py",
+      "line": 11,
+      "column": 5,
+      "extent": [11, 12],
+      "container": "app/config.py#",
+      "requires": "syntax"
+    },
+    {
+      "id": "app/config.py#parse_config_line",
+      "name": "parse_config_line",
+      "kind": "function",
+      "language": "python",
+      "file": "app/config.py",
+      "line": 15,
+      "column": 5,
+      "extent": [15, 16],
+      "container": "app/config.py#",
+      "requires": "syntax"
+    },
+    {
+      "id": "app/config.py#unused_config",
+      "name": "unused_config",
+      "kind": "function",
+      "language": "python",
+      "file": "app/config.py",
+      "line": 19,
+      "column": 5,
+      "extent": [19, 20],
+      "container": "app/config.py#",
+      "requires": "syntax"
+    },
+    {
+      "id": "app/legacy.py#parse_config",
+      "name": "parse_config",
+      "kind": "function",
+      "language": "python",
+      "file": "app/legacy.py",
+      "line": 4,
+      "column": 5,
+      "extent": [4, 5],
+      "container": "app/legacy.py#",
+      "requires": "syntax"
+    },
+    {
+      "id": "app/legacy.py#parse_yaml",
+      "name": "parse_yaml",
+      "kind": "function",
+      "language": "python",
+      "file": "app/legacy.py",
+      "line": 9,
+      "column": 5,
+      "extent": [8, 10],
+      "container": "app/legacy.py#",
+      "requires": "syntax"
+    },
+    {
+      "id": "app/legacy.py#check",
+      "name": "check",
+      "kind": "function",
+      "language": "python",
+      "file": "app/legacy.py",
+      "line": 13,
+      "column": 5,
+      "extent": [13, 16],
+      "container": "app/legacy.py#",
+      "requires": "syntax"
+    },
+    {
+      "id": "app/loader.py#load",
+      "name": "load",
+      "kind": "function",
+      "language": "python",
+      "file": "app/loader.py",
+      "line": 4,
+      "column": 5,
+      "extent": [4, 5],
+      "container": "app/loader.py#",
+      "requires": "syntax"
+    },
+    {
+      "id": "app/loader.py#reload",
+      "name": "reload",
+      "kind": "function",
+      "language": "python",
+      "file": "app/loader.py",
+      "line": 8,
+      "column": 5,
+      "extent": [8, 9],
+      "container": "app/loader.py#",
+      "requires": "syntax"
+    },
+    {
+      "id": "app/loader.py#start",
+      "name": "start",
+      "kind": "function",
+      "language": "python",
+      "file": "app/loader.py",
+      "line": 12,
+      "column": 5,
+      "extent": [12, 13],
+      "container": "app/loader.py#",
+      "requires": "syntax"
+    },
+    {
+      "id": "app/loader.py#migrate",
+      "name": "migrate",
+      "kind": "function",
+      "language": "python",
+      "file": "app/loader.py",
+      "line": 16,
+      "column": 5,
+      "extent": [16, 17],
+      "container": "app/loader.py#",
+      "requires": "syntax"
+    },
+    {
+      "id": "app/loader.py#shadowed",
+      "name": "shadowed",
+      "kind": "function",
+      "language": "python",
+      "file": "app/loader.py",
+      "line": 20,
+      "column": 5,
+      "extent": [20, 22],
+      "container": "app/loader.py#",
+      "requires": "syntax"
+    },
+    {
+      "id": "app/loader.py#load_all",
+      "name": "load_all",
+      "kind": "function",
+      "language": "python",
+      "file": "app/loader.py",
+      "line": 25,
+      "column": 5,
+      "extent": [25, 26],
+      "container": "app/loader.py#",
+      "requires": "syntax"
+    },
+    {
+      "id": "app/loader.py#load_by_kind",
+      "name": "load_by_kind",
+      "kind": "function",
+      "language": "python",
+      "file": "app/loader.py",
+      "line": 29,
+      "column": 5,
+      "extent": [29, 30],
+      "container": "app/loader.py#",
+      "requires": "syntax"
+    },
+    {
+      "id": "app/registry.py#traced",
+      "name": "traced",
+      "kind": "function",
+      "language": "python",
+      "file": "app/registry.py",
+      "line": 4,
+      "column": 5,
+      "extent": [4, 9],
+      "container": "app/registry.py#",
+      "requires": "syntax"
+    },
+    {
+      "id": "app/registry.py#traced.wrapper",
+      "name": "wrapper",
+      "kind": "function",
+      "language": "python",
+      "file": "app/registry.py",
+      "line": 6,
+      "column": 9,
+      "extent": [5, 7],
+      "container": "app/registry.py#traced",
+      "requires": "syntax"
+    },
+    {
+      "id": "app/source.py#FileSource",
+      "name": "FileSource",
+      "kind": "class",
+      "language": "python",
+      "file": "app/source.py",
+      "line": 1,
+      "column": 7,
+      "extent": [1, 3],
+      "container": "app/source.py#",
+      "requires": "syntax"
+    },
+    {
+      "id": "app/source.py#FileSource.read",
+      "name": "read",
+      "kind": "method",
+      "language": "python",
+      "file": "app/source.py",
+      "line": 2,
+      "column": 9,
+      "extent": [2, 3],
+      "container": "app/source.py#FileSource",
+      "requires": "syntax"
+    },
+    {
+      "id": "app/source.py#MemorySource",
+      "name": "MemorySource",
+      "kind": "class",
+      "language": "python",
+      "file": "app/source.py",
+      "line": 6,
+      "column": 7,
+      "extent": [6, 8],
+      "container": "app/source.py#",
+      "requires": "syntax"
+    },
+    {
+      "id": "app/source.py#MemorySource.read",
+      "name": "read",
+      "kind": "method",
+      "language": "python",
+      "file": "app/source.py",
+      "line": 7,
+      "column": 9,
+      "extent": [7, 8],
+      "container": "app/source.py#MemorySource",
+      "requires": "syntax"
+    },
+    {
+      "id": "app/source.py#read_any",
+      "name": "read_any",
+      "kind": "function",
+      "language": "python",
+      "file": "app/source.py",
+      "line": 11,
+      "column": 5,
+      "extent": [11, 12],
+      "container": "app/source.py#",
+      "requires": "syntax"
+    },
+    {
+      "id": "app/source.py#read_memory",
+      "name": "read_memory",
+      "kind": "function",
+      "language": "python",
+      "file": "app/source.py",
+      "line": 15,
+      "column": 5,
+      "extent": [15, 16],
+      "container": "app/source.py#",
+      "requires": "syntax"
+    }
+  ],
+  "edges": [
+    {
+      "id": "e1",
+      "kind": "re_exports",
+      "from": "app/__init__.py#",
+      "site": {"file": "app/__init__.py", "line": 1, "column": 21, "text": "parse_config"},
+      "resolution": "exact",
+      "to": "app/config.py#parse_config",
+      "requires": "syntax"
+    },
+    {
+      "id": "e2",
+      "kind": "re_exports",
+      "from": "app/__init__.py#",
+      "site": {"file": "app/__init__.py", "line": 2, "column": 21, "text": "parse_config"},
+      "resolution": "exact",
+      "to": "app/legacy.py#parse_config",
+      "requires": "syntax",
+      "alias": "parse_legacy_config"
+    },
+    {
+      "id": "e3",
+      "kind": "imports",
+      "from": "app/config.py#",
+      "site": {"file": "app/config.py", "line": 1, "column": 23, "text": "traced"},
+      "resolution": "exact",
+      "to": "app/registry.py#traced",
+      "requires": "syntax"
+    },
+    {
+      "id": "e4",
+      "kind": "calls",
+      "from": "app/config.py#",
+      "site": {"file": "app/config.py", "line": 4, "column": 2, "text": "traced"},
+      "resolution": "exact",
+      "to": "app/registry.py#traced",
+      "requires": "syntax",
+      "note": "A decorator is called by the code that runs the definition."
+    },
+    {
+      "id": "e5",
+      "kind": "calls",
+      "from": "app/config.py#parse_config",
+      "site": {"file": "app/config.py", "line": 7, "column": 16, "text": "include"},
+      "resolution": "exact",
+      "to": "app/config.py#include",
+      "requires": "syntax"
+    },
+    {
+      "id": "e6",
+      "kind": "calls",
+      "from": "app/config.py#parse_config",
+      "site": {"file": "app/config.py", "line": 8, "column": 12, "text": "parse_config_line"},
+      "resolution": "exact",
+      "to": "app/config.py#parse_config_line",
+      "requires": "syntax"
+    },
+    {
+      "id": "e7",
+      "kind": "calls",
+      "from": "app/config.py#include",
+      "site": {"file": "app/config.py", "line": 12, "column": 12, "text": "parse_config"},
+      "resolution": "exact",
+      "to": "app/config.py#parse_config",
+      "requires": "syntax"
+    },
+    {
+      "id": "e8",
+      "kind": "imports",
+      "from": "app/legacy.py#",
+      "site": {"file": "app/legacy.py", "line": 1, "column": 23, "text": "traced"},
+      "resolution": "exact",
+      "to": "app/registry.py#traced",
+      "requires": "syntax"
+    },
+    {
+      "id": "e9",
+      "kind": "calls",
+      "from": "app/legacy.py#",
+      "site": {"file": "app/legacy.py", "line": 8, "column": 2, "text": "traced"},
+      "resolution": "exact",
+      "to": "app/registry.py#traced",
+      "requires": "syntax",
+      "note": "A decorator is called by the code that runs the definition."
+    },
+    {
+      "id": "e10",
+      "kind": "calls",
+      "from": "app/legacy.py#check",
+      "site": {"file": "app/legacy.py", "line": 16, "column": 34, "text": "parse_config"},
+      "resolution": "exact",
+      "to": "app/legacy.py#parse_config",
+      "requires": "syntax",
+      "note": "A two-byte character precedes this call on the line."
+    },
+    {
+      "id": "e11",
+      "kind": "imports",
+      "from": "app/loader.py#",
+      "site": {"file": "app/loader.py", "line": 1, "column": 31, "text": "parse_config"},
+      "resolution": "exact",
+      "to": "app/config.py#parse_config",
+      "requires": "syntax"
+    },
+    {
+      "id": "e12",
+      "kind": "imports",
+      "from": "app/loader.py#",
+      "site": {"file": "app/loader.py", "line": 1, "column": 45, "text": "parse_legacy_config"},
+      "resolution": "exact",
+      "to": "app/legacy.py#parse_config",
+      "requires": "syntax"
+    },
+    {
+      "id": "e13",
+      "kind": "calls",
+      "from": "app/loader.py#load",
+      "site": {"file": "app/loader.py", "line": 5, "column": 12, "text": "parse_config"},
+      "resolution": "exact",
+      "to": "app/config.py#parse_config",
+      "requires": "syntax"
+    },
+    {
+      "id": "e14",
+      "kind": "calls",
+      "from": "app/loader.py#reload",
+      "site": {"file": "app/loader.py", "line": 9, "column": 19, "text": "parse_config"},
+      "resolution": "exact",
+      "to": "app/config.py#parse_config",
+      "requires": "syntax"
+    },
+    {
+      "id": "e15",
+      "kind": "calls",
+      "from": "app/loader.py#start",
+      "site": {"file": "app/loader.py", "line": 13, "column": 12, "text": "load"},
+      "resolution": "exact",
+      "to": "app/loader.py#load",
+      "requires": "syntax"
+    },
+    {
+      "id": "e16",
+      "kind": "calls",
+      "from": "app/loader.py#start",
+      "site": {"file": "app/loader.py", "line": 13, "column": 25, "text": "reload"},
+      "resolution": "exact",
+      "to": "app/loader.py#reload",
+      "requires": "syntax"
+    },
+    {
+      "id": "e17",
+      "kind": "calls",
+      "from": "app/loader.py#migrate",
+      "site": {"file": "app/loader.py", "line": 17, "column": 12, "text": "parse_legacy_config"},
+      "resolution": "exact",
+      "to": "app/legacy.py#parse_config",
+      "requires": "syntax"
+    },
+    {
+      "id": "e18",
+      "kind": "references",
+      "from": "app/loader.py#load_all",
+      "site": {"file": "app/loader.py", "line": 26, "column": 21, "text": "parse_config"},
+      "resolution": "exact",
+      "to": "app/config.py#parse_config",
+      "requires": "syntax",
+      "note": "Passed as a value to an external function. Not a call."
+    },
+    {
+      "id": "e19",
+      "kind": "calls",
+      "from": "app/loader.py#load_by_kind",
+      "site": {"file": "app/loader.py", "line": 30, "column": 12, "text": "getattr"},
+      "resolution": "unresolvable",
+      "to": null,
+      "requires": "runtime",
+      "reason": "computed_name",
+      "candidates": ["app/legacy.py#parse_config", "app/legacy.py#parse_yaml"],
+      "candidates_complete": true,
+      "note": "The site is the first token of the callee expression. The candidates are the names in legacy that start with parse_."
+    },
+    {
+      "id": "e20",
+      "kind": "calls",
+      "from": "app/registry.py#traced.wrapper",
+      "site": {"file": "app/registry.py", "line": 7, "column": 16, "text": "function"},
+      "resolution": "unresolvable",
+      "to": null,
+      "requires": "runtime",
+      "reason": "function_value",
+      "candidates": ["app/config.py#parse_config", "app/legacy.py#parse_yaml"],
+      "candidates_complete": true,
+      "note": "The target is whichever function was decorated."
+    },
+    {
+      "id": "e21",
+      "kind": "references",
+      "from": "app/registry.py#traced",
+      "site": {"file": "app/registry.py", "line": 9, "column": 12, "text": "wrapper"},
+      "resolution": "exact",
+      "to": "app/registry.py#traced.wrapper",
+      "requires": "syntax"
+    },
+    {
+      "id": "e22",
+      "kind": "calls",
+      "from": "app/source.py#read_any",
+      "site": {"file": "app/source.py", "line": 12, "column": 19, "text": "read"},
+      "resolution": "unresolvable",
+      "to": null,
+      "requires": "runtime",
+      "reason": "untyped_receiver",
+      "candidates": ["app/source.py#FileSource.read", "app/source.py#MemorySource.read"],
+      "candidates_complete": true
+    },
+    {
+      "id": "e23",
+      "kind": "calls",
+      "from": "app/source.py#read_memory",
+      "site": {"file": "app/source.py", "line": 16, "column": 12, "text": "MemorySource"},
+      "resolution": "exact",
+      "to": "app/source.py#MemorySource",
+      "requires": "syntax",
+      "note": "Construction is a call to the class."
+    },
+    {
+      "id": "e24",
+      "kind": "calls",
+      "from": "app/source.py#read_memory",
+      "site": {"file": "app/source.py", "line": 16, "column": 27, "text": "read"},
+      "resolution": "exact",
+      "to": "app/source.py#MemorySource.read",
+      "requires": "types"
+    }
+  ],
+  "text_matches": [
+    {"site": {"file": "app/config.py", "line": 6, "column": 25, "text": "include"}, "reason": "string"},
+    {"site": {"file": "app/legacy.py", "line": 14, "column": 7, "text": "parse_config"}, "reason": "comment"},
+    {"site": {"file": "app/legacy.py", "line": 15, "column": 14, "text": "parse_config"}, "reason": "string"},
+    {
+      "site": {"file": "app/loader.py", "line": 21, "column": 5, "text": "parse_config"},
+      "reason": "local_binding"
+    },
+    {
+      "site": {"file": "app/loader.py", "line": 22, "column": 12, "text": "parse_config"},
+      "reason": "local_binding",
+      "note": "Calls the local name bound on the line above."
+    }
+  ],
+  "queries": [
+    {
+      "id": "define-parse-config",
+      "operation": "definitions",
+      "name": "parse_config",
+      "expected": {
+        "completeness": "complete",
+        "results": [{"symbol": "app/config.py#parse_config"}, {"symbol": "app/legacy.py#parse_config"}],
+        "blockers": []
+      }
+    },
+    {
+      "id": "define-absent",
+      "operation": "definitions",
+      "name": "parse_configuration",
+      "expected": {"completeness": "complete", "results": [], "blockers": []},
+      "note": "Verified empty."
+    },
+    {
+      "id": "callers-current",
+      "operation": "callers",
+      "subject": "app/config.py#parse_config",
+      "depth": 1,
+      "expected": {
+        "completeness": "partial",
+        "results": [
+          {"symbol": "app/config.py#include", "depth": 1, "certainty": "certain"},
+          {"symbol": "app/loader.py#load", "depth": 1, "certainty": "certain"},
+          {"symbol": "app/loader.py#reload", "depth": 1, "certainty": "certain"},
+          {"symbol": "app/registry.py#traced.wrapper", "depth": 1, "certainty": "possible"}
+        ],
+        "blockers": ["e20"]
+      }
+    },
+    {
+      "id": "callers-current-deep",
+      "operation": "callers",
+      "subject": "app/config.py#parse_config",
+      "depth": 3,
+      "expected": {
+        "completeness": "partial",
+        "results": [
+          {"symbol": "app/config.py#include", "depth": 1, "certainty": "certain"},
+          {"symbol": "app/loader.py#load", "depth": 1, "certainty": "certain"},
+          {"symbol": "app/loader.py#reload", "depth": 1, "certainty": "certain"},
+          {"symbol": "app/registry.py#traced.wrapper", "depth": 1, "certainty": "possible"},
+          {"symbol": "app/config.py#parse_config", "depth": 2, "certainty": "certain"},
+          {"symbol": "app/loader.py#start", "depth": 2, "certainty": "certain"}
+        ],
+        "blockers": ["e20"]
+      },
+      "note": "A diamond through load and reload, and a cycle through include."
+    },
+    {
+      "id": "callers-legacy",
+      "operation": "callers",
+      "subject": "app/legacy.py#parse_config",
+      "depth": 1,
+      "expected": {
+        "completeness": "partial",
+        "results": [
+          {"symbol": "app/legacy.py#check", "depth": 1, "certainty": "certain"},
+          {"symbol": "app/loader.py#migrate", "depth": 1, "certainty": "certain"},
+          {"symbol": "app/loader.py#load_by_kind", "depth": 1, "certainty": "possible"}
+        ],
+        "blockers": ["e19"]
+      }
+    },
+    {
+      "id": "callers-yaml",
+      "operation": "callers",
+      "subject": "app/legacy.py#parse_yaml",
+      "depth": 1,
+      "expected": {
+        "completeness": "partial",
+        "results": [
+          {"symbol": "app/loader.py#load_by_kind", "depth": 1, "certainty": "possible"},
+          {"symbol": "app/registry.py#traced.wrapper", "depth": 1, "certainty": "possible"}
+        ],
+        "blockers": ["e19", "e20"]
+      },
+      "note": "No certain caller. Both possible callers need a value known only at run time."
+    },
+    {
+      "id": "callers-unused",
+      "operation": "callers",
+      "subject": "app/config.py#unused_config",
+      "depth": 1,
+      "expected": {"completeness": "complete", "results": [], "blockers": []},
+      "note": "Verified empty."
+    },
+    {
+      "id": "callees-start",
+      "operation": "callees",
+      "subject": "app/loader.py#start",
+      "depth": 3,
+      "expected": {
+        "completeness": "complete",
+        "results": [
+          {"symbol": "app/loader.py#load", "depth": 1, "certainty": "certain"},
+          {"symbol": "app/loader.py#reload", "depth": 1, "certainty": "certain"},
+          {"symbol": "app/config.py#parse_config", "depth": 2, "certainty": "certain"},
+          {"symbol": "app/config.py#include", "depth": 3, "certainty": "certain"},
+          {"symbol": "app/config.py#parse_config_line", "depth": 3, "certainty": "certain"}
+        ],
+        "blockers": []
+      }
+    },
+    {
+      "id": "references-line-parser",
+      "operation": "references",
+      "subject": "app/config.py#parse_config_line",
+      "expected": {"completeness": "complete", "results": [{"edge": "e6"}], "blockers": []}
+    }
+  ]
+}

@@ -1,0 +1,750 @@
+{
+  "schema_version": 1,
+  "corpus": "typescript-similar-names",
+  "tree_sha256": "750189f6b491fdcc01c8b576aad62f41c8a9c51d3e4d4063151883920533ce32",
+  "labelling": "exhaustive",
+  "derivation": {
+    "method": "source_reading",
+    "author": "explore-graph",
+    "date": "2026-12-22",
+    "notes": "Facts were decided by reading the source. A script turned each chosen token into its line and column. No indexer or language server output was used."
+  },
+  "symbols": [
+    {
+      "id": "src/config.ts#",
+      "name": "config",
+      "kind": "module",
+      "language": "typescript",
+      "file": "src/config.ts",
+      "line": 1,
+      "column": 1,
+      "extent": [1, 20],
+      "container": null,
+      "requires": "syntax"
+    },
+    {
+      "id": "src/index.ts#",
+      "name": "index",
+      "kind": "module",
+      "language": "typescript",
+      "file": "src/index.ts",
+      "line": 1,
+      "column": 1,
+      "extent": [1, 2],
+      "container": null,
+      "requires": "syntax"
+    },
+    {
+      "id": "src/legacy.ts#",
+      "name": "legacy",
+      "kind": "module",
+      "language": "typescript",
+      "file": "src/legacy.ts",
+      "line": 1,
+      "column": 1,
+      "extent": [1, 9],
+      "container": null,
+      "requires": "syntax"
+    },
+    {
+      "id": "src/loader.ts#",
+      "name": "loader",
+      "kind": "module",
+      "language": "typescript",
+      "file": "src/loader.ts",
+      "line": 1,
+      "column": 1,
+      "extent": [1, 41],
+      "container": null,
+      "requires": "syntax"
+    },
+    {
+      "id": "src/source.ts#",
+      "name": "source",
+      "kind": "module",
+      "language": "typescript",
+      "file": "src/source.ts",
+      "line": 1,
+      "column": 1,
+      "extent": [1, 23],
+      "container": null,
+      "requires": "syntax"
+    },
+    {
+      "id": "src/config.ts#parseConfig",
+      "name": "parseConfig",
+      "kind": "function",
+      "language": "typescript",
+      "file": "src/config.ts",
+      "line": 3,
+      "column": 17,
+      "extent": [1, 8],
+      "container": "src/config.ts#",
+      "requires": "syntax",
+      "declarations": [
+        {"file": "src/config.ts", "line": 1, "column": 17, "text": "parseConfig"},
+        {"file": "src/config.ts", "line": 2, "column": 17, "text": "parseConfig"}
+      ],
+      "note": "Two overload signatures and one implementation are one symbol."
+    },
+    {
+      "id": "src/config.ts#include",
+      "name": "include",
+      "kind": "function",
+      "language": "typescript",
+      "file": "src/config.ts",
+      "line": 10,
+      "column": 10,
+      "extent": [10, 12],
+      "container": "src/config.ts#",
+      "requires": "syntax"
+    },
+    {
+      "id": "src/config.ts#parseConfigLine",
+      "name": "parseConfigLine",
+      "kind": "function",
+      "language": "typescript",
+      "file": "src/config.ts",
+      "line": 14,
+      "column": 17,
+      "extent": [14, 16],
+      "container": "src/config.ts#",
+      "requires": "syntax"
+    },
+    {
+      "id": "src/config.ts#unusedConfig",
+      "name": "unusedConfig",
+      "kind": "function",
+      "language": "typescript",
+      "file": "src/config.ts",
+      "line": 18,
+      "column": 17,
+      "extent": [18, 20],
+      "container": "src/config.ts#",
+      "requires": "syntax"
+    },
+    {
+      "id": "src/legacy.ts#parseConfig",
+      "name": "parseConfig",
+      "kind": "function",
+      "language": "typescript",
+      "file": "src/legacy.ts",
+      "line": 1,
+      "column": 17,
+      "extent": [1, 3],
+      "container": "src/legacy.ts#",
+      "requires": "syntax"
+    },
+    {
+      "id": "src/legacy.ts#check",
+      "name": "check",
+      "kind": "function",
+      "language": "typescript",
+      "file": "src/legacy.ts",
+      "line": 5,
+      "column": 17,
+      "extent": [5, 9],
+      "container": "src/legacy.ts#",
+      "requires": "syntax"
+    },
+    {
+      "id": "src/loader.ts#handlers",
+      "name": "handlers",
+      "kind": "constant",
+      "language": "typescript",
+      "file": "src/loader.ts",
+      "line": 5,
+      "column": 7,
+      "extent": [5, 8],
+      "container": "src/loader.ts#",
+      "requires": "syntax"
+    },
+    {
+      "id": "src/loader.ts#load",
+      "name": "load",
+      "kind": "function",
+      "language": "typescript",
+      "file": "src/loader.ts",
+      "line": 10,
+      "column": 17,
+      "extent": [10, 12],
+      "container": "src/loader.ts#",
+      "requires": "syntax"
+    },
+    {
+      "id": "src/loader.ts#reload",
+      "name": "reload",
+      "kind": "function",
+      "language": "typescript",
+      "file": "src/loader.ts",
+      "line": 14,
+      "column": 17,
+      "extent": [14, 16],
+      "container": "src/loader.ts#",
+      "requires": "syntax"
+    },
+    {
+      "id": "src/loader.ts#start",
+      "name": "start",
+      "kind": "function",
+      "language": "typescript",
+      "file": "src/loader.ts",
+      "line": 18,
+      "column": 17,
+      "extent": [18, 20],
+      "container": "src/loader.ts#",
+      "requires": "syntax"
+    },
+    {
+      "id": "src/loader.ts#migrate",
+      "name": "migrate",
+      "kind": "function",
+      "language": "typescript",
+      "file": "src/loader.ts",
+      "line": 22,
+      "column": 17,
+      "extent": [22, 24],
+      "container": "src/loader.ts#",
+      "requires": "syntax"
+    },
+    {
+      "id": "src/loader.ts#shadowed",
+      "name": "shadowed",
+      "kind": "function",
+      "language": "typescript",
+      "file": "src/loader.ts",
+      "line": 26,
+      "column": 17,
+      "extent": [26, 29],
+      "container": "src/loader.ts#",
+      "requires": "syntax"
+    },
+    {
+      "id": "src/loader.ts#loadAll",
+      "name": "loadAll",
+      "kind": "function",
+      "language": "typescript",
+      "file": "src/loader.ts",
+      "line": 31,
+      "column": 17,
+      "extent": [31, 33],
+      "container": "src/loader.ts#",
+      "requires": "syntax"
+    },
+    {
+      "id": "src/loader.ts#runNamed",
+      "name": "runNamed",
+      "kind": "function",
+      "language": "typescript",
+      "file": "src/loader.ts",
+      "line": 35,
+      "column": 17,
+      "extent": [35, 37],
+      "container": "src/loader.ts#",
+      "requires": "syntax"
+    },
+    {
+      "id": "src/loader.ts#runPlugin",
+      "name": "runPlugin",
+      "kind": "function",
+      "language": "typescript",
+      "file": "src/loader.ts",
+      "line": 39,
+      "column": 17,
+      "extent": [39, 41],
+      "container": "src/loader.ts#",
+      "requires": "syntax"
+    },
+    {
+      "id": "src/source.ts#Source",
+      "name": "Source",
+      "kind": "interface",
+      "language": "typescript",
+      "file": "src/source.ts",
+      "line": 1,
+      "column": 18,
+      "extent": [1, 3],
+      "container": "src/source.ts#",
+      "requires": "syntax"
+    },
+    {
+      "id": "src/source.ts#Source.read",
+      "name": "read",
+      "kind": "method",
+      "language": "typescript",
+      "file": "src/source.ts",
+      "line": 2,
+      "column": 3,
+      "extent": [2, 2],
+      "container": "src/source.ts#Source",
+      "requires": "syntax"
+    },
+    {
+      "id": "src/source.ts#FileSource",
+      "name": "FileSource",
+      "kind": "class",
+      "language": "typescript",
+      "file": "src/source.ts",
+      "line": 5,
+      "column": 14,
+      "extent": [5, 9],
+      "container": "src/source.ts#",
+      "requires": "syntax"
+    },
+    {
+      "id": "src/source.ts#FileSource.read",
+      "name": "read",
+      "kind": "method",
+      "language": "typescript",
+      "file": "src/source.ts",
+      "line": 6,
+      "column": 3,
+      "extent": [6, 8],
+      "container": "src/source.ts#FileSource",
+      "requires": "syntax"
+    },
+    {
+      "id": "src/source.ts#MemorySource",
+      "name": "MemorySource",
+      "kind": "class",
+      "language": "typescript",
+      "file": "src/source.ts",
+      "line": 11,
+      "column": 14,
+      "extent": [11, 15],
+      "container": "src/source.ts#",
+      "requires": "syntax"
+    },
+    {
+      "id": "src/source.ts#MemorySource.read",
+      "name": "read",
+      "kind": "method",
+      "language": "typescript",
+      "file": "src/source.ts",
+      "line": 12,
+      "column": 3,
+      "extent": [12, 14],
+      "container": "src/source.ts#MemorySource",
+      "requires": "syntax"
+    },
+    {
+      "id": "src/source.ts#readAny",
+      "name": "readAny",
+      "kind": "function",
+      "language": "typescript",
+      "file": "src/source.ts",
+      "line": 17,
+      "column": 17,
+      "extent": [17, 19],
+      "container": "src/source.ts#",
+      "requires": "syntax"
+    },
+    {
+      "id": "src/source.ts#readMemory",
+      "name": "readMemory",
+      "kind": "function",
+      "language": "typescript",
+      "file": "src/source.ts",
+      "line": 21,
+      "column": 17,
+      "extent": [21, 23],
+      "container": "src/source.ts#",
+      "requires": "syntax"
+    }
+  ],
+  "edges": [
+    {
+      "id": "e1",
+      "kind": "calls",
+      "from": "src/config.ts#parseConfig",
+      "site": {"file": "src/config.ts", "line": 7, "column": 40, "text": "include"},
+      "resolution": "exact",
+      "to": "src/config.ts#include",
+      "requires": "syntax"
+    },
+    {
+      "id": "e2",
+      "kind": "calls",
+      "from": "src/config.ts#parseConfig",
+      "site": {"file": "src/config.ts", "line": 7, "column": 65, "text": "parseConfigLine"},
+      "resolution": "exact",
+      "to": "src/config.ts#parseConfigLine",
+      "requires": "syntax"
+    },
+    {
+      "id": "e3",
+      "kind": "calls",
+      "from": "src/config.ts#include",
+      "site": {"file": "src/config.ts", "line": 11, "column": 10, "text": "parseConfig"},
+      "resolution": "exact",
+      "to": "src/config.ts#parseConfig",
+      "requires": "syntax"
+    },
+    {
+      "id": "e4",
+      "kind": "re_exports",
+      "from": "src/index.ts#",
+      "site": {"file": "src/index.ts", "line": 1, "column": 10, "text": "parseConfig"},
+      "resolution": "exact",
+      "to": "src/config.ts#parseConfig",
+      "requires": "syntax"
+    },
+    {
+      "id": "e5",
+      "kind": "re_exports",
+      "from": "src/index.ts#",
+      "site": {"file": "src/index.ts", "line": 1, "column": 23, "text": "parseConfigLine"},
+      "resolution": "exact",
+      "to": "src/config.ts#parseConfigLine",
+      "requires": "syntax"
+    },
+    {
+      "id": "e6",
+      "kind": "re_exports",
+      "from": "src/index.ts#",
+      "site": {"file": "src/index.ts", "line": 2, "column": 10, "text": "parseConfig"},
+      "resolution": "exact",
+      "to": "src/legacy.ts#parseConfig",
+      "requires": "syntax",
+      "alias": "parseLegacyConfig"
+    },
+    {
+      "id": "e7",
+      "kind": "calls",
+      "from": "src/legacy.ts#check",
+      "site": {"file": "src/legacy.ts", "line": 8, "column": 10, "text": "parseConfig"},
+      "resolution": "exact",
+      "to": "src/legacy.ts#parseConfig",
+      "requires": "syntax"
+    },
+    {
+      "id": "e8",
+      "kind": "imports",
+      "from": "src/loader.ts#",
+      "site": {"file": "src/loader.ts", "line": 2, "column": 10, "text": "parseConfig"},
+      "resolution": "exact",
+      "to": "src/config.ts#parseConfig",
+      "requires": "syntax"
+    },
+    {
+      "id": "e9",
+      "kind": "imports",
+      "from": "src/loader.ts#",
+      "site": {"file": "src/loader.ts", "line": 2, "column": 23, "text": "parseLegacyConfig"},
+      "resolution": "exact",
+      "to": "src/legacy.ts#parseConfig",
+      "requires": "syntax"
+    },
+    {
+      "id": "e10",
+      "kind": "references",
+      "from": "src/loader.ts#",
+      "site": {"file": "src/loader.ts", "line": 6, "column": 12, "text": "parseConfig"},
+      "resolution": "exact",
+      "to": "src/config.ts#parseConfig",
+      "requires": "syntax"
+    },
+    {
+      "id": "e11",
+      "kind": "references",
+      "from": "src/loader.ts#",
+      "site": {"file": "src/loader.ts", "line": 7, "column": 15, "text": "parseConfig"},
+      "resolution": "exact",
+      "to": "src/legacy.ts#parseConfig",
+      "requires": "syntax"
+    },
+    {
+      "id": "e12",
+      "kind": "calls",
+      "from": "src/loader.ts#load",
+      "site": {"file": "src/loader.ts", "line": 11, "column": 10, "text": "parseConfig"},
+      "resolution": "exact",
+      "to": "src/config.ts#parseConfig",
+      "requires": "syntax"
+    },
+    {
+      "id": "e13",
+      "kind": "calls",
+      "from": "src/loader.ts#reload",
+      "site": {"file": "src/loader.ts", "line": 15, "column": 17, "text": "parseConfig"},
+      "resolution": "exact",
+      "to": "src/config.ts#parseConfig",
+      "requires": "syntax"
+    },
+    {
+      "id": "e14",
+      "kind": "calls",
+      "from": "src/loader.ts#start",
+      "site": {"file": "src/loader.ts", "line": 19, "column": 10, "text": "load"},
+      "resolution": "exact",
+      "to": "src/loader.ts#load",
+      "requires": "syntax"
+    },
+    {
+      "id": "e15",
+      "kind": "calls",
+      "from": "src/loader.ts#start",
+      "site": {"file": "src/loader.ts", "line": 19, "column": 23, "text": "reload"},
+      "resolution": "exact",
+      "to": "src/loader.ts#reload",
+      "requires": "syntax"
+    },
+    {
+      "id": "e16",
+      "kind": "calls",
+      "from": "src/loader.ts#migrate",
+      "site": {"file": "src/loader.ts", "line": 23, "column": 10, "text": "parseLegacyConfig"},
+      "resolution": "exact",
+      "to": "src/legacy.ts#parseConfig",
+      "requires": "syntax"
+    },
+    {
+      "id": "e17",
+      "kind": "references",
+      "from": "src/loader.ts#loadAll",
+      "site": {"file": "src/loader.ts", "line": 32, "column": 27, "text": "parseConfig"},
+      "resolution": "exact",
+      "to": "src/legacy.ts#parseConfig",
+      "requires": "syntax",
+      "note": "Passed as a value to an external function. Not a call."
+    },
+    {
+      "id": "e18",
+      "kind": "calls",
+      "from": "src/loader.ts#runNamed",
+      "site": {"file": "src/loader.ts", "line": 36, "column": 10, "text": "handlers"},
+      "resolution": "unresolvable",
+      "to": null,
+      "requires": "runtime",
+      "reason": "computed_name",
+      "candidates": ["src/config.ts#parseConfig", "src/legacy.ts#parseConfig"],
+      "candidates_complete": true,
+      "note": "The key is an argument. The candidates are the values of handlers, which nothing else writes to."
+    },
+    {
+      "id": "e19",
+      "kind": "references",
+      "from": "src/loader.ts#runNamed",
+      "site": {"file": "src/loader.ts", "line": 36, "column": 10, "text": "handlers"},
+      "resolution": "exact",
+      "to": "src/loader.ts#handlers",
+      "requires": "syntax"
+    },
+    {
+      "id": "e20",
+      "kind": "calls",
+      "from": "src/loader.ts#runPlugin",
+      "site": {"file": "src/loader.ts", "line": 40, "column": 17, "text": "parseConfig"},
+      "resolution": "unresolvable",
+      "to": null,
+      "requires": "runtime",
+      "reason": "untyped_receiver",
+      "candidates": ["src/config.ts#parseConfig", "src/legacy.ts#parseConfig"],
+      "candidates_complete": true,
+      "note": "plugin is any. The candidates are the symbols a module object can expose under this name."
+    },
+    {
+      "id": "e21",
+      "kind": "implements",
+      "from": "src/source.ts#FileSource",
+      "site": {"file": "src/source.ts", "line": 5, "column": 36, "text": "Source"},
+      "resolution": "exact",
+      "to": "src/source.ts#Source",
+      "requires": "syntax"
+    },
+    {
+      "id": "e22",
+      "kind": "overrides",
+      "from": "src/source.ts#FileSource.read",
+      "site": {"file": "src/source.ts", "line": 6, "column": 3, "text": "read"},
+      "resolution": "exact",
+      "to": "src/source.ts#Source.read",
+      "requires": "syntax"
+    },
+    {
+      "id": "e23",
+      "kind": "implements",
+      "from": "src/source.ts#MemorySource",
+      "site": {"file": "src/source.ts", "line": 11, "column": 38, "text": "Source"},
+      "resolution": "exact",
+      "to": "src/source.ts#Source",
+      "requires": "syntax"
+    },
+    {
+      "id": "e24",
+      "kind": "overrides",
+      "from": "src/source.ts#MemorySource.read",
+      "site": {"file": "src/source.ts", "line": 12, "column": 3, "text": "read"},
+      "resolution": "exact",
+      "to": "src/source.ts#Source.read",
+      "requires": "syntax"
+    },
+    {
+      "id": "e25",
+      "kind": "references",
+      "from": "src/source.ts#readAny",
+      "site": {"file": "src/source.ts", "line": 17, "column": 33, "text": "Source"},
+      "resolution": "exact",
+      "to": "src/source.ts#Source",
+      "requires": "syntax"
+    },
+    {
+      "id": "e26",
+      "kind": "calls",
+      "from": "src/source.ts#readAny",
+      "site": {"file": "src/source.ts", "line": 18, "column": 17, "text": "read"},
+      "resolution": "dispatch",
+      "to": "src/source.ts#Source.read",
+      "requires": "types",
+      "candidates": ["src/source.ts#FileSource.read", "src/source.ts#MemorySource.read"],
+      "candidates_complete": true
+    },
+    {
+      "id": "e27",
+      "kind": "calls",
+      "from": "src/source.ts#readMemory",
+      "site": {"file": "src/source.ts", "line": 22, "column": 14, "text": "MemorySource"},
+      "resolution": "exact",
+      "to": "src/source.ts#MemorySource",
+      "requires": "syntax",
+      "note": "Construction is a call to the class."
+    },
+    {
+      "id": "e28",
+      "kind": "calls",
+      "from": "src/source.ts#readMemory",
+      "site": {"file": "src/source.ts", "line": 22, "column": 29, "text": "read"},
+      "resolution": "exact",
+      "to": "src/source.ts#MemorySource.read",
+      "requires": "types"
+    }
+  ],
+  "text_matches": [
+    {"site": {"file": "src/config.ts", "line": 7, "column": 27, "text": "include"}, "reason": "string"},
+    {"site": {"file": "src/legacy.ts", "line": 6, "column": 6, "text": "parseConfig"}, "reason": "comment"},
+    {"site": {"file": "src/legacy.ts", "line": 7, "column": 18, "text": "parseConfig"}, "reason": "string"},
+    {
+      "site": {"file": "src/loader.ts", "line": 27, "column": 9, "text": "parseConfig"},
+      "reason": "local_binding"
+    },
+    {
+      "site": {"file": "src/loader.ts", "line": 28, "column": 10, "text": "parseConfig"},
+      "reason": "local_binding",
+      "note": "Calls the arrow function bound on the line above."
+    }
+  ],
+  "queries": [
+    {
+      "id": "define-parse-config",
+      "operation": "definitions",
+      "name": "parseConfig",
+      "expected": {
+        "completeness": "complete",
+        "results": [{"symbol": "src/config.ts#parseConfig"}, {"symbol": "src/legacy.ts#parseConfig"}],
+        "blockers": []
+      }
+    },
+    {
+      "id": "define-absent",
+      "operation": "definitions",
+      "name": "parseConfiguration",
+      "expected": {"completeness": "complete", "results": [], "blockers": []},
+      "note": "Verified empty."
+    },
+    {
+      "id": "callers-current",
+      "operation": "callers",
+      "subject": "src/config.ts#parseConfig",
+      "depth": 1,
+      "expected": {
+        "completeness": "partial",
+        "results": [
+          {"symbol": "src/config.ts#include", "depth": 1, "certainty": "certain"},
+          {"symbol": "src/loader.ts#load", "depth": 1, "certainty": "certain"},
+          {"symbol": "src/loader.ts#reload", "depth": 1, "certainty": "certain"},
+          {"symbol": "src/loader.ts#runNamed", "depth": 1, "certainty": "possible"},
+          {"symbol": "src/loader.ts#runPlugin", "depth": 1, "certainty": "possible"}
+        ],
+        "blockers": ["e18", "e20"]
+      }
+    },
+    {
+      "id": "callers-current-deep",
+      "operation": "callers",
+      "subject": "src/config.ts#parseConfig",
+      "depth": 3,
+      "expected": {
+        "completeness": "partial",
+        "results": [
+          {"symbol": "src/config.ts#include", "depth": 1, "certainty": "certain"},
+          {"symbol": "src/loader.ts#load", "depth": 1, "certainty": "certain"},
+          {"symbol": "src/loader.ts#reload", "depth": 1, "certainty": "certain"},
+          {"symbol": "src/loader.ts#runNamed", "depth": 1, "certainty": "possible"},
+          {"symbol": "src/loader.ts#runPlugin", "depth": 1, "certainty": "possible"},
+          {"symbol": "src/config.ts#parseConfig", "depth": 2, "certainty": "certain"},
+          {"symbol": "src/loader.ts#start", "depth": 2, "certainty": "certain"}
+        ],
+        "blockers": ["e18", "e20"]
+      },
+      "note": "A diamond through load and reload, and a cycle through include."
+    },
+    {
+      "id": "callers-legacy",
+      "operation": "callers",
+      "subject": "src/legacy.ts#parseConfig",
+      "depth": 1,
+      "expected": {
+        "completeness": "partial",
+        "results": [
+          {"symbol": "src/legacy.ts#check", "depth": 1, "certainty": "certain"},
+          {"symbol": "src/loader.ts#migrate", "depth": 1, "certainty": "certain"},
+          {"symbol": "src/loader.ts#runNamed", "depth": 1, "certainty": "possible"},
+          {"symbol": "src/loader.ts#runPlugin", "depth": 1, "certainty": "possible"}
+        ],
+        "blockers": ["e18", "e20"]
+      }
+    },
+    {
+      "id": "callers-unused",
+      "operation": "callers",
+      "subject": "src/config.ts#unusedConfig",
+      "depth": 1,
+      "expected": {"completeness": "complete", "results": [], "blockers": []},
+      "note": "Verified empty."
+    },
+    {
+      "id": "callers-file-read",
+      "operation": "callers",
+      "subject": "src/source.ts#FileSource.read",
+      "depth": 1,
+      "expected": {
+        "completeness": "complete",
+        "results": [{"symbol": "src/source.ts#readAny", "depth": 1, "certainty": "possible"}],
+        "blockers": []
+      }
+    },
+    {
+      "id": "callees-start",
+      "operation": "callees",
+      "subject": "src/loader.ts#start",
+      "depth": 3,
+      "expected": {
+        "completeness": "complete",
+        "results": [
+          {"symbol": "src/loader.ts#load", "depth": 1, "certainty": "certain"},
+          {"symbol": "src/loader.ts#reload", "depth": 1, "certainty": "certain"},
+          {"symbol": "src/config.ts#parseConfig", "depth": 2, "certainty": "certain"},
+          {"symbol": "src/config.ts#include", "depth": 3, "certainty": "certain"},
+          {"symbol": "src/config.ts#parseConfigLine", "depth": 3, "certainty": "certain"}
+        ],
+        "blockers": []
+      }
+    },
+    {
+      "id": "references-line-parser",
+      "operation": "references",
+      "subject": "src/config.ts#parseConfigLine",
+      "expected": {"completeness": "complete", "results": [{"edge": "e2"}, {"edge": "e5"}], "blockers": []}
+    }
+  ]
+}

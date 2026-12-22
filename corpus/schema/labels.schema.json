@@ -62,7 +62,7 @@
           "to": { "oneOf": [{ "$ref": "#/$defs/symbol_id" }, { "type": "null" }] },
           "requires": { "$ref": "#/$defs/requires" },
           "candidates": { "type": "array", "items": { "$ref": "#/$defs/symbol_id" }, "description": "Labelled symbols this occurrence may reach at run time." },
-          "candidates_complete": { "type": "boolean", "description": "True when no other symbol in the snapshot can be reached." },
+          "candidates_complete": { "type": "boolean", "description": "True when the source shows that no other labelled symbol can be reached. When false the edge blocks every caller and reference query." },
           "external": { "type": "string", "minLength": 1 },
           "alias": { "type": "string", "minLength": 1, "description": "The new name an import or re-export introduces." },
           "reason": { "enum": ["function_value", "computed_name", "untyped_receiver", "runtime_import", "evaluated_code"] },
@@ -131,7 +131,7 @@
                   ]
                 }
               },
-              "blockers": { "type": "array", "uniqueItems": true, "items": { "type": "string", "pattern": "^e[0-9]+$" }, "description": "Unresolvable edges that prevent a complete answer." }
+              "blockers": { "type": "array", "uniqueItems": true, "items": { "type": "string", "pattern": "^e[0-9]+$" }, "description": "Unresolvable edges that may reach what was asked. Any blocker makes the answer partial." }
             }
           },
           "note": { "type": "string" }

@@ -1,0 +1,139 @@
+{
+  "schema_version": 1,
+  "corpus": "python-unknown-empty",
+  "tree_sha256": "4db3ab83ed00ae73b8e51e468232a789e2dae65611ca0d771bcb6c2efd39a765",
+  "labelling": "exhaustive",
+  "derivation": {
+    "method": "source_reading",
+    "author": "explore-graph",
+    "date": "2026-12-22",
+    "notes": "Facts were decided by reading the source. A script turned each chosen token into its line and column. No indexer or language server output was used."
+  },
+  "symbols": [
+    {
+      "id": "evaluate.py#",
+      "name": "evaluate",
+      "kind": "module",
+      "language": "python",
+      "file": "evaluate.py",
+      "line": 1,
+      "column": 1,
+      "extent": [1, 14],
+      "container": null,
+      "requires": "syntax"
+    },
+    {
+      "id": "evaluate.py#double",
+      "name": "double",
+      "kind": "function",
+      "language": "python",
+      "file": "evaluate.py",
+      "line": 1,
+      "column": 5,
+      "extent": [1, 2],
+      "container": "evaluate.py#",
+      "requires": "syntax"
+    },
+    {
+      "id": "evaluate.py#unused",
+      "name": "unused",
+      "kind": "function",
+      "language": "python",
+      "file": "evaluate.py",
+      "line": 5,
+      "column": 5,
+      "extent": [5, 6],
+      "container": "evaluate.py#",
+      "requires": "syntax"
+    },
+    {
+      "id": "evaluate.py#run",
+      "name": "run",
+      "kind": "function",
+      "language": "python",
+      "file": "evaluate.py",
+      "line": 9,
+      "column": 5,
+      "extent": [9, 10],
+      "container": "evaluate.py#",
+      "requires": "syntax"
+    },
+    {
+      "id": "evaluate.py#evaluate",
+      "name": "evaluate",
+      "kind": "function",
+      "language": "python",
+      "file": "evaluate.py",
+      "line": 13,
+      "column": 5,
+      "extent": [13, 14],
+      "container": "evaluate.py#",
+      "requires": "syntax"
+    }
+  ],
+  "edges": [
+    {
+      "id": "e1",
+      "kind": "calls",
+      "from": "evaluate.py#run",
+      "site": {"file": "evaluate.py", "line": 10, "column": 12, "text": "double"},
+      "resolution": "exact",
+      "to": "evaluate.py#double",
+      "requires": "syntax"
+    },
+    {
+      "id": "e2",
+      "kind": "calls",
+      "from": "evaluate.py#evaluate",
+      "site": {"file": "evaluate.py", "line": 14, "column": 12, "text": "eval"},
+      "resolution": "unresolvable",
+      "to": null,
+      "requires": "runtime",
+      "reason": "evaluated_code",
+      "candidates": [],
+      "candidates_complete": false,
+      "note": "The string can call or define anything."
+    }
+  ],
+  "text_matches": [],
+  "queries": [
+    {
+      "id": "callers-unused",
+      "operation": "callers",
+      "subject": "evaluate.py#unused",
+      "depth": 1,
+      "expected": {"completeness": "partial", "results": [], "blockers": ["e2"]},
+      "note": "Unknown, not verified empty."
+    },
+    {
+      "id": "callers-double",
+      "operation": "callers",
+      "subject": "evaluate.py#double",
+      "depth": 1,
+      "expected": {
+        "completeness": "partial",
+        "results": [{"symbol": "evaluate.py#run", "depth": 1, "certainty": "certain"}],
+        "blockers": ["e2"]
+      }
+    },
+    {
+      "id": "define-absent",
+      "operation": "definitions",
+      "name": "triple",
+      "expected": {"completeness": "partial", "results": [], "blockers": ["e2"]},
+      "note": "Unknown. Evaluated code can define a name."
+    },
+    {
+      "id": "callees-run",
+      "operation": "callees",
+      "subject": "evaluate.py#run",
+      "depth": 1,
+      "expected": {
+        "completeness": "complete",
+        "results": [{"symbol": "evaluate.py#double", "depth": 1, "certainty": "certain"}],
+        "blockers": []
+      },
+      "note": "Complete. run does not reach the evaluated code."
+    }
+  ]
+}

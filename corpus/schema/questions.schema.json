@@ -9,6 +9,7 @@
     "schema_version": { "const": 1 },
     "corpus": { "type": "string", "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$" },
     "tree_sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+    "canary": { "type": "string", "minLength": 1, "description": "Marker for finding this file in training data or an agent's context." },
     "questions": {
       "type": "array",
       "items": {
@@ -18,6 +19,17 @@
         "properties": {
           "id": { "type": "string", "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$" },
           "class": { "enum": ["direct_lookup", "cross_file", "ambiguous", "absent"] },
+          "rank": { "type": "integer", "minimum": 1, "description": "Selection order within the class." },
+          "set": { "enum": ["study", "pilot", "session"] },
+          "scenario": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["id", "turn"],
+            "properties": {
+              "id": { "type": "string", "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$" },
+              "turn": { "type": "integer", "minimum": 1 }
+            }
+          },
           "prompt": { "type": "string", "minLength": 1 },
           "expected": {
             "type": "object",
@@ -27,6 +39,11 @@
               "decidable": { "type": "boolean" },
               "undecidable_reason": { "type": "string", "minLength": 1 },
               "answer": { "type": "string", "minLength": 1 },
+              "required_facts": { "type": "array", "items": { "type": "string", "minLength": 1 }, "description": "Facts a correct answer states." },
+              "wrong_claims": { "type": "array", "items": { "type": "string", "minLength": 1 }, "description": "Claims that make an answer wrong." },
+              "candidates": { "type": "array", "items": { "type": "string", "minLength": 1 }, "description": "Acceptable targets when the evidence is ambiguous." },
+              "unresolved": { "type": "array", "items": { "type": "string", "minLength": 1 }, "description": "What a correct answer reports as unresolved." },
+              "absent_names": { "type": "array", "items": { "type": "string", "minLength": 1 }, "description": "Names that occur in no included file." },
               "citations": {
                 "type": "array",
                 "items": {
@@ -36,6 +53,7 @@
                   "properties": {
                     "file": { "type": "string", "minLength": 1 },
                     "lines": { "type": "array", "prefixItems": [{ "type": "integer", "minimum": 1 }, { "type": "integer", "minimum": 1 }], "minItems": 2, "maxItems": 2 },
+                    "anchor": { "type": "string", "minLength": 1, "description": "Text that must occur within the cited lines." },
                     "supports": { "type": "string", "description": "The part of the answer this range supports." }
                   }
                 }

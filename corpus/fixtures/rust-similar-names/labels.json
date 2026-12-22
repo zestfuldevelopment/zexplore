@@ -1,0 +1,850 @@
+{
+  "schema_version": 1,
+  "corpus": "rust-similar-names",
+  "tree_sha256": "40d43dcaa5cc6568a9027efdd2a720f5e404560d22ec141bbb2c68a6ee11d069",
+  "labelling": "exhaustive",
+  "derivation": {
+    "method": "source_reading",
+    "author": "explore-graph",
+    "date": "2026-12-22",
+    "notes": "Facts were decided by reading the source. A script turned each chosen token into its line and column. No indexer or language server output was used."
+  },
+  "symbols": [
+    {
+      "id": "src/lib.rs#",
+      "name": "lib",
+      "kind": "module",
+      "language": "rust",
+      "file": "src/lib.rs",
+      "line": 1,
+      "column": 1,
+      "extent": [1, 10],
+      "container": null,
+      "requires": "syntax"
+    },
+    {
+      "id": "src/config.rs#",
+      "name": "config",
+      "kind": "module",
+      "language": "rust",
+      "file": "src/config.rs",
+      "line": 1,
+      "column": 1,
+      "extent": [1, 20],
+      "container": null,
+      "requires": "syntax"
+    },
+    {
+      "id": "src/generated.rs#",
+      "name": "generated",
+      "kind": "module",
+      "language": "rust",
+      "file": "src/generated.rs",
+      "line": 1,
+      "column": 1,
+      "extent": [1, 17],
+      "container": null,
+      "requires": "syntax"
+    },
+    {
+      "id": "src/legacy.rs#",
+      "name": "legacy",
+      "kind": "module",
+      "language": "rust",
+      "file": "src/legacy.rs",
+      "line": 1,
+      "column": 1,
+      "extent": [1, 11],
+      "container": null,
+      "requires": "syntax"
+    },
+    {
+      "id": "src/loader.rs#",
+      "name": "loader",
+      "kind": "module",
+      "language": "rust",
+      "file": "src/loader.rs",
+      "line": 1,
+      "column": 1,
+      "extent": [1, 39],
+      "container": null,
+      "requires": "syntax"
+    },
+    {
+      "id": "src/source.rs#",
+      "name": "source",
+      "kind": "module",
+      "language": "rust",
+      "file": "src/source.rs",
+      "line": 1,
+      "column": 1,
+      "extent": [1, 26],
+      "container": null,
+      "requires": "syntax"
+    },
+    {
+      "id": "src/config.rs#parse_config",
+      "name": "parse_config",
+      "kind": "function",
+      "language": "rust",
+      "file": "src/config.rs",
+      "line": 3,
+      "column": 8,
+      "extent": [3, 8],
+      "container": "src/config.rs#",
+      "requires": "syntax"
+    },
+    {
+      "id": "src/config.rs#include",
+      "name": "include",
+      "kind": "function",
+      "language": "rust",
+      "file": "src/config.rs",
+      "line": 10,
+      "column": 4,
+      "extent": [10, 12],
+      "container": "src/config.rs#",
+      "requires": "syntax"
+    },
+    {
+      "id": "src/config.rs#parse_config_line",
+      "name": "parse_config_line",
+      "kind": "function",
+      "language": "rust",
+      "file": "src/config.rs",
+      "line": 14,
+      "column": 8,
+      "extent": [14, 16],
+      "container": "src/config.rs#",
+      "requires": "syntax"
+    },
+    {
+      "id": "src/config.rs#unused_config",
+      "name": "unused_config",
+      "kind": "function",
+      "language": "rust",
+      "file": "src/config.rs",
+      "line": 18,
+      "column": 8,
+      "extent": [18, 20],
+      "container": "src/config.rs#",
+      "requires": "syntax"
+    },
+    {
+      "id": "src/legacy.rs#parse_config",
+      "name": "parse_config",
+      "kind": "function",
+      "language": "rust",
+      "file": "src/legacy.rs",
+      "line": 3,
+      "column": 8,
+      "extent": [3, 5],
+      "container": "src/legacy.rs#",
+      "requires": "syntax"
+    },
+    {
+      "id": "src/legacy.rs#check",
+      "name": "check",
+      "kind": "function",
+      "language": "rust",
+      "file": "src/legacy.rs",
+      "line": 7,
+      "column": 8,
+      "extent": [7, 11],
+      "container": "src/legacy.rs#",
+      "requires": "syntax"
+    },
+    {
+      "id": "src/loader.rs#load",
+      "name": "load",
+      "kind": "function",
+      "language": "rust",
+      "file": "src/loader.rs",
+      "line": 4,
+      "column": 8,
+      "extent": [4, 6],
+      "container": "src/loader.rs#",
+      "requires": "syntax"
+    },
+    {
+      "id": "src/loader.rs#reload",
+      "name": "reload",
+      "kind": "function",
+      "language": "rust",
+      "file": "src/loader.rs",
+      "line": 8,
+      "column": 8,
+      "extent": [8, 10],
+      "container": "src/loader.rs#",
+      "requires": "syntax"
+    },
+    {
+      "id": "src/loader.rs#start",
+      "name": "start",
+      "kind": "function",
+      "language": "rust",
+      "file": "src/loader.rs",
+      "line": 12,
+      "column": 8,
+      "extent": [12, 14],
+      "container": "src/loader.rs#",
+      "requires": "syntax"
+    },
+    {
+      "id": "src/loader.rs#migrate",
+      "name": "migrate",
+      "kind": "function",
+      "language": "rust",
+      "file": "src/loader.rs",
+      "line": 16,
+      "column": 8,
+      "extent": [16, 18],
+      "container": "src/loader.rs#",
+      "requires": "syntax"
+    },
+    {
+      "id": "src/loader.rs#shadowed",
+      "name": "shadowed",
+      "kind": "function",
+      "language": "rust",
+      "file": "src/loader.rs",
+      "line": 20,
+      "column": 8,
+      "extent": [20, 23],
+      "container": "src/loader.rs#",
+      "requires": "syntax"
+    },
+    {
+      "id": "src/loader.rs#load_all",
+      "name": "load_all",
+      "kind": "function",
+      "language": "rust",
+      "file": "src/loader.rs",
+      "line": 25,
+      "column": 8,
+      "extent": [25, 27],
+      "container": "src/loader.rs#",
+      "requires": "syntax"
+    },
+    {
+      "id": "src/loader.rs#run",
+      "name": "run",
+      "kind": "function",
+      "language": "rust",
+      "file": "src/loader.rs",
+      "line": 29,
+      "column": 8,
+      "extent": [29, 31],
+      "container": "src/loader.rs#",
+      "requires": "syntax"
+    },
+    {
+      "id": "src/loader.rs#run_legacy",
+      "name": "run_legacy",
+      "kind": "function",
+      "language": "rust",
+      "file": "src/loader.rs",
+      "line": 33,
+      "column": 8,
+      "extent": [33, 35],
+      "container": "src/loader.rs#",
+      "requires": "syntax"
+    },
+    {
+      "id": "src/loader.rs#run_line",
+      "name": "run_line",
+      "kind": "function",
+      "language": "rust",
+      "file": "src/loader.rs",
+      "line": 37,
+      "column": 8,
+      "extent": [37, 39],
+      "container": "src/loader.rs#",
+      "requires": "syntax"
+    },
+    {
+      "id": "src/generated.rs#define_parser",
+      "name": "define_parser",
+      "kind": "macro",
+      "language": "rust",
+      "file": "src/generated.rs",
+      "line": 1,
+      "column": 14,
+      "extent": [1, 7],
+      "container": "src/generated.rs#",
+      "requires": "syntax"
+    },
+    {
+      "id": "src/generated.rs#parse_config_fast",
+      "name": "parse_config_fast",
+      "kind": "function",
+      "language": "rust",
+      "file": "src/generated.rs",
+      "line": 9,
+      "column": 16,
+      "extent": [9, 9],
+      "container": "src/generated.rs#",
+      "requires": "expansion",
+      "note": "Defined by expanding define_parser. The name is the macro argument."
+    },
+    {
+      "id": "src/generated.rs#use_generated",
+      "name": "use_generated",
+      "kind": "function",
+      "language": "rust",
+      "file": "src/generated.rs",
+      "line": 11,
+      "column": 8,
+      "extent": [11, 13],
+      "container": "src/generated.rs#",
+      "requires": "syntax"
+    },
+    {
+      "id": "src/generated.rs#describe",
+      "name": "describe",
+      "kind": "function",
+      "language": "rust",
+      "file": "src/generated.rs",
+      "line": 15,
+      "column": 8,
+      "extent": [15, 17],
+      "container": "src/generated.rs#",
+      "requires": "syntax"
+    },
+    {
+      "id": "src/source.rs#Source",
+      "name": "Source",
+      "kind": "interface",
+      "language": "rust",
+      "file": "src/source.rs",
+      "line": 1,
+      "column": 11,
+      "extent": [1, 3],
+      "container": "src/source.rs#",
+      "requires": "syntax"
+    },
+    {
+      "id": "src/source.rs#Source.read",
+      "name": "read",
+      "kind": "method",
+      "language": "rust",
+      "file": "src/source.rs",
+      "line": 2,
+      "column": 8,
+      "extent": [2, 2],
+      "container": "src/source.rs#Source",
+      "requires": "syntax"
+    },
+    {
+      "id": "src/source.rs#FileSource",
+      "name": "FileSource",
+      "kind": "struct",
+      "language": "rust",
+      "file": "src/source.rs",
+      "line": 5,
+      "column": 12,
+      "extent": [5, 5],
+      "container": "src/source.rs#",
+      "requires": "syntax"
+    },
+    {
+      "id": "src/source.rs#MemorySource",
+      "name": "MemorySource",
+      "kind": "struct",
+      "language": "rust",
+      "file": "src/source.rs",
+      "line": 6,
+      "column": 12,
+      "extent": [6, 6],
+      "container": "src/source.rs#",
+      "requires": "syntax"
+    },
+    {
+      "id": "src/source.rs#<FileSource as Source>.read",
+      "name": "read",
+      "kind": "method",
+      "language": "rust",
+      "file": "src/source.rs",
+      "line": 9,
+      "column": 8,
+      "extent": [9, 11],
+      "container": "src/source.rs#FileSource",
+      "requires": "syntax"
+    },
+    {
+      "id": "src/source.rs#<MemorySource as Source>.read",
+      "name": "read",
+      "kind": "method",
+      "language": "rust",
+      "file": "src/source.rs",
+      "line": 15,
+      "column": 8,
+      "extent": [15, 17],
+      "container": "src/source.rs#MemorySource",
+      "requires": "syntax"
+    },
+    {
+      "id": "src/source.rs#read_any",
+      "name": "read_any",
+      "kind": "function",
+      "language": "rust",
+      "file": "src/source.rs",
+      "line": 20,
+      "column": 8,
+      "extent": [20, 22],
+      "container": "src/source.rs#",
+      "requires": "syntax"
+    },
+    {
+      "id": "src/source.rs#read_memory",
+      "name": "read_memory",
+      "kind": "function",
+      "language": "rust",
+      "file": "src/source.rs",
+      "line": 24,
+      "column": 8,
+      "extent": [24, 26],
+      "container": "src/source.rs#",
+      "requires": "syntax"
+    }
+  ],
+  "edges": [
+    {
+      "id": "e1",
+      "kind": "calls",
+      "from": "src/config.rs#parse_config",
+      "site": {"file": "src/config.rs", "line": 5, "column": 23, "text": "include"},
+      "resolution": "exact",
+      "to": "src/config.rs#include",
+      "requires": "syntax"
+    },
+    {
+      "id": "e2",
+      "kind": "calls",
+      "from": "src/config.rs#parse_config",
+      "site": {"file": "src/config.rs", "line": 6, "column": 17, "text": "parse_config_line"},
+      "resolution": "exact",
+      "to": "src/config.rs#parse_config_line",
+      "requires": "syntax"
+    },
+    {
+      "id": "e3",
+      "kind": "calls",
+      "from": "src/config.rs#include",
+      "site": {"file": "src/config.rs", "line": 11, "column": 5, "text": "parse_config"},
+      "resolution": "exact",
+      "to": "src/config.rs#parse_config",
+      "requires": "syntax"
+    },
+    {
+      "id": "e4",
+      "kind": "calls",
+      "from": "src/generated.rs#parse_config_fast",
+      "site": {"file": "src/generated.rs", "line": 4, "column": 28, "text": "parse_config"},
+      "resolution": "exact",
+      "to": "src/legacy.rs#parse_config",
+      "requires": "expansion",
+      "note": "Written in the macro body. The caller is the function the macro defines."
+    },
+    {
+      "id": "e5",
+      "kind": "calls",
+      "from": "src/generated.rs#",
+      "site": {"file": "src/generated.rs", "line": 9, "column": 1, "text": "define_parser"},
+      "resolution": "exact",
+      "to": "src/generated.rs#define_parser",
+      "requires": "syntax"
+    },
+    {
+      "id": "e6",
+      "kind": "calls",
+      "from": "src/generated.rs#use_generated",
+      "site": {"file": "src/generated.rs", "line": 12, "column": 5, "text": "parse_config_fast"},
+      "resolution": "exact",
+      "to": "src/generated.rs#parse_config_fast",
+      "requires": "expansion"
+    },
+    {
+      "id": "e7",
+      "kind": "calls",
+      "from": "src/generated.rs#describe",
+      "site": {"file": "src/generated.rs", "line": 16, "column": 34, "text": "parse_config"},
+      "resolution": "exact",
+      "to": "src/config.rs#parse_config",
+      "requires": "expansion",
+      "note": "Inside the arguments of format!. A parser sees tokens and not a call."
+    },
+    {
+      "id": "e8",
+      "kind": "calls",
+      "from": "src/legacy.rs#check",
+      "site": {"file": "src/legacy.rs", "line": 10, "column": 5, "text": "parse_config"},
+      "resolution": "exact",
+      "to": "src/legacy.rs#parse_config",
+      "requires": "syntax"
+    },
+    {
+      "id": "e9",
+      "kind": "re_exports",
+      "from": "src/lib.rs#",
+      "site": {"file": "src/lib.rs", "line": 9, "column": 17, "text": "parse_config"},
+      "resolution": "exact",
+      "to": "src/config.rs#parse_config",
+      "requires": "syntax"
+    },
+    {
+      "id": "e10",
+      "kind": "re_exports",
+      "from": "src/lib.rs#",
+      "site": {"file": "src/lib.rs", "line": 10, "column": 17, "text": "parse_config"},
+      "resolution": "exact",
+      "to": "src/legacy.rs#parse_config",
+      "requires": "syntax",
+      "alias": "parse_legacy_config"
+    },
+    {
+      "id": "e11",
+      "kind": "imports",
+      "from": "src/loader.rs#",
+      "site": {"file": "src/loader.rs", "line": 1, "column": 27, "text": "parse_config"},
+      "resolution": "exact",
+      "to": "src/config.rs#parse_config",
+      "requires": "syntax"
+    },
+    {
+      "id": "e12",
+      "kind": "imports",
+      "from": "src/loader.rs#",
+      "site": {"file": "src/loader.rs", "line": 2, "column": 21, "text": "parse_legacy_config"},
+      "resolution": "exact",
+      "to": "src/legacy.rs#parse_config",
+      "requires": "syntax"
+    },
+    {
+      "id": "e13",
+      "kind": "calls",
+      "from": "src/loader.rs#load",
+      "site": {"file": "src/loader.rs", "line": 5, "column": 5, "text": "parse_config"},
+      "resolution": "exact",
+      "to": "src/config.rs#parse_config",
+      "requires": "syntax"
+    },
+    {
+      "id": "e14",
+      "kind": "calls",
+      "from": "src/loader.rs#reload",
+      "site": {"file": "src/loader.rs", "line": 9, "column": 13, "text": "parse_config"},
+      "resolution": "exact",
+      "to": "src/config.rs#parse_config",
+      "requires": "syntax"
+    },
+    {
+      "id": "e15",
+      "kind": "calls",
+      "from": "src/loader.rs#start",
+      "site": {"file": "src/loader.rs", "line": 13, "column": 5, "text": "load"},
+      "resolution": "exact",
+      "to": "src/loader.rs#load",
+      "requires": "syntax"
+    },
+    {
+      "id": "e16",
+      "kind": "calls",
+      "from": "src/loader.rs#start",
+      "site": {"file": "src/loader.rs", "line": 13, "column": 18, "text": "reload"},
+      "resolution": "exact",
+      "to": "src/loader.rs#reload",
+      "requires": "syntax"
+    },
+    {
+      "id": "e17",
+      "kind": "calls",
+      "from": "src/loader.rs#migrate",
+      "site": {"file": "src/loader.rs", "line": 17, "column": 5, "text": "parse_legacy_config"},
+      "resolution": "exact",
+      "to": "src/legacy.rs#parse_config",
+      "requires": "syntax"
+    },
+    {
+      "id": "e18",
+      "kind": "references",
+      "from": "src/loader.rs#load_all",
+      "site": {"file": "src/loader.rs", "line": 26, "column": 31, "text": "parse_config"},
+      "resolution": "exact",
+      "to": "src/config.rs#parse_config",
+      "requires": "syntax",
+      "note": "Passed as a value to an external function. Not a call."
+    },
+    {
+      "id": "e19",
+      "kind": "calls",
+      "from": "src/loader.rs#run",
+      "site": {"file": "src/loader.rs", "line": 30, "column": 5, "text": "parser"},
+      "resolution": "unresolvable",
+      "to": null,
+      "requires": "runtime",
+      "reason": "function_value",
+      "candidates": ["src/config.rs#parse_config_line", "src/legacy.rs#parse_config"],
+      "candidates_complete": true,
+      "note": "The target depends on the caller. The candidates are the two functions passed to run in this snapshot."
+    },
+    {
+      "id": "e20",
+      "kind": "calls",
+      "from": "src/loader.rs#run_legacy",
+      "site": {"file": "src/loader.rs", "line": 34, "column": 5, "text": "run"},
+      "resolution": "exact",
+      "to": "src/loader.rs#run",
+      "requires": "syntax"
+    },
+    {
+      "id": "e21",
+      "kind": "references",
+      "from": "src/loader.rs#run_legacy",
+      "site": {"file": "src/loader.rs", "line": 34, "column": 17, "text": "parse_config"},
+      "resolution": "exact",
+      "to": "src/legacy.rs#parse_config",
+      "requires": "syntax"
+    },
+    {
+      "id": "e22",
+      "kind": "calls",
+      "from": "src/loader.rs#run_line",
+      "site": {"file": "src/loader.rs", "line": 38, "column": 5, "text": "run"},
+      "resolution": "exact",
+      "to": "src/loader.rs#run",
+      "requires": "syntax"
+    },
+    {
+      "id": "e23",
+      "kind": "references",
+      "from": "src/loader.rs#run_line",
+      "site": {"file": "src/loader.rs", "line": 38, "column": 17, "text": "parse_config_line"},
+      "resolution": "exact",
+      "to": "src/config.rs#parse_config_line",
+      "requires": "syntax"
+    },
+    {
+      "id": "e24",
+      "kind": "implements",
+      "from": "src/source.rs#FileSource",
+      "site": {"file": "src/source.rs", "line": 8, "column": 6, "text": "Source"},
+      "resolution": "exact",
+      "to": "src/source.rs#Source",
+      "requires": "syntax"
+    },
+    {
+      "id": "e25",
+      "kind": "references",
+      "from": "src/source.rs#",
+      "site": {"file": "src/source.rs", "line": 8, "column": 17, "text": "FileSource"},
+      "resolution": "exact",
+      "to": "src/source.rs#FileSource",
+      "requires": "syntax"
+    },
+    {
+      "id": "e26",
+      "kind": "overrides",
+      "from": "src/source.rs#<FileSource as Source>.read",
+      "site": {"file": "src/source.rs", "line": 9, "column": 8, "text": "read"},
+      "resolution": "exact",
+      "to": "src/source.rs#Source.read",
+      "requires": "syntax"
+    },
+    {
+      "id": "e27",
+      "kind": "implements",
+      "from": "src/source.rs#MemorySource",
+      "site": {"file": "src/source.rs", "line": 14, "column": 6, "text": "Source"},
+      "resolution": "exact",
+      "to": "src/source.rs#Source",
+      "requires": "syntax"
+    },
+    {
+      "id": "e28",
+      "kind": "references",
+      "from": "src/source.rs#",
+      "site": {"file": "src/source.rs", "line": 14, "column": 17, "text": "MemorySource"},
+      "resolution": "exact",
+      "to": "src/source.rs#MemorySource",
+      "requires": "syntax"
+    },
+    {
+      "id": "e29",
+      "kind": "overrides",
+      "from": "src/source.rs#<MemorySource as Source>.read",
+      "site": {"file": "src/source.rs", "line": 15, "column": 8, "text": "read"},
+      "resolution": "exact",
+      "to": "src/source.rs#Source.read",
+      "requires": "syntax"
+    },
+    {
+      "id": "e30",
+      "kind": "references",
+      "from": "src/source.rs#read_any",
+      "site": {"file": "src/source.rs", "line": 20, "column": 30, "text": "Source"},
+      "resolution": "exact",
+      "to": "src/source.rs#Source",
+      "requires": "syntax"
+    },
+    {
+      "id": "e31",
+      "kind": "calls",
+      "from": "src/source.rs#read_any",
+      "site": {"file": "src/source.rs", "line": 21, "column": 12, "text": "read"},
+      "resolution": "dispatch",
+      "to": "src/source.rs#Source.read",
+      "requires": "types",
+      "candidates": ["src/source.rs#<FileSource as Source>.read", "src/source.rs#<MemorySource as Source>.read"],
+      "candidates_complete": true
+    },
+    {
+      "id": "e32",
+      "kind": "references",
+      "from": "src/source.rs#read_memory",
+      "site": {"file": "src/source.rs", "line": 25, "column": 5, "text": "MemorySource"},
+      "resolution": "exact",
+      "to": "src/source.rs#MemorySource",
+      "requires": "syntax"
+    },
+    {
+      "id": "e33",
+      "kind": "calls",
+      "from": "src/source.rs#read_memory",
+      "site": {"file": "src/source.rs", "line": 25, "column": 18, "text": "read"},
+      "resolution": "exact",
+      "to": "src/source.rs#<MemorySource as Source>.read",
+      "requires": "types"
+    }
+  ],
+  "text_matches": [
+    {"site": {"file": "src/config.rs", "line": 4, "column": 30, "text": "include"}, "reason": "string"},
+    {"site": {"file": "src/legacy.rs", "line": 8, "column": 8, "text": "parse_config"}, "reason": "comment"},
+    {"site": {"file": "src/legacy.rs", "line": 9, "column": 18, "text": "parse_config"}, "reason": "string"},
+    {
+      "site": {"file": "src/loader.rs", "line": 21, "column": 9, "text": "parse_config"},
+      "reason": "local_binding"
+    },
+    {
+      "site": {"file": "src/loader.rs", "line": 22, "column": 5, "text": "parse_config"},
+      "reason": "local_binding",
+      "note": "Calls the closure bound on the line above."
+    }
+  ],
+  "queries": [
+    {
+      "id": "define-parse-config",
+      "operation": "definitions",
+      "name": "parse_config",
+      "expected": {
+        "completeness": "complete",
+        "results": [{"symbol": "src/config.rs#parse_config"}, {"symbol": "src/legacy.rs#parse_config"}],
+        "blockers": []
+      }
+    },
+    {
+      "id": "define-absent",
+      "operation": "definitions",
+      "name": "parse_configuration",
+      "expected": {"completeness": "complete", "results": [], "blockers": []},
+      "note": "Verified empty. No such definition exists, including in macro output."
+    },
+    {
+      "id": "callers-current",
+      "operation": "callers",
+      "subject": "src/config.rs#parse_config",
+      "depth": 1,
+      "expected": {
+        "completeness": "complete",
+        "results": [
+          {"symbol": "src/config.rs#include", "depth": 1, "certainty": "certain"},
+          {"symbol": "src/generated.rs#describe", "depth": 1, "certainty": "certain"},
+          {"symbol": "src/loader.rs#load", "depth": 1, "certainty": "certain"},
+          {"symbol": "src/loader.rs#reload", "depth": 1, "certainty": "certain"}
+        ],
+        "blockers": []
+      }
+    },
+    {
+      "id": "callers-current-deep",
+      "operation": "callers",
+      "subject": "src/config.rs#parse_config",
+      "depth": 3,
+      "expected": {
+        "completeness": "complete",
+        "results": [
+          {"symbol": "src/config.rs#include", "depth": 1, "certainty": "certain"},
+          {"symbol": "src/generated.rs#describe", "depth": 1, "certainty": "certain"},
+          {"symbol": "src/loader.rs#load", "depth": 1, "certainty": "certain"},
+          {"symbol": "src/loader.rs#reload", "depth": 1, "certainty": "certain"},
+          {"symbol": "src/config.rs#parse_config", "depth": 2, "certainty": "certain"},
+          {"symbol": "src/loader.rs#start", "depth": 2, "certainty": "certain"}
+        ],
+        "blockers": []
+      },
+      "note": "A diamond through load and reload, and a cycle through include."
+    },
+    {
+      "id": "callers-legacy",
+      "operation": "callers",
+      "subject": "src/legacy.rs#parse_config",
+      "depth": 1,
+      "expected": {
+        "completeness": "partial",
+        "results": [
+          {"symbol": "src/generated.rs#parse_config_fast", "depth": 1, "certainty": "certain"},
+          {"symbol": "src/legacy.rs#check", "depth": 1, "certainty": "certain"},
+          {"symbol": "src/loader.rs#migrate", "depth": 1, "certainty": "certain"},
+          {"symbol": "src/loader.rs#run", "depth": 1, "certainty": "possible"}
+        ],
+        "blockers": ["e19"]
+      }
+    },
+    {
+      "id": "callers-unused",
+      "operation": "callers",
+      "subject": "src/config.rs#unused_config",
+      "depth": 1,
+      "expected": {"completeness": "complete", "results": [], "blockers": []},
+      "note": "Verified empty."
+    },
+    {
+      "id": "callers-file-read",
+      "operation": "callers",
+      "subject": "src/source.rs#<FileSource as Source>.read",
+      "depth": 1,
+      "expected": {
+        "completeness": "complete",
+        "results": [{"symbol": "src/source.rs#read_any", "depth": 1, "certainty": "possible"}],
+        "blockers": []
+      }
+    },
+    {
+      "id": "callees-start",
+      "operation": "callees",
+      "subject": "src/loader.rs#start",
+      "depth": 3,
+      "expected": {
+        "completeness": "complete",
+        "results": [
+          {"symbol": "src/loader.rs#load", "depth": 1, "certainty": "certain"},
+          {"symbol": "src/loader.rs#reload", "depth": 1, "certainty": "certain"},
+          {"symbol": "src/config.rs#parse_config", "depth": 2, "certainty": "certain"},
+          {"symbol": "src/config.rs#include", "depth": 3, "certainty": "certain"},
+          {"symbol": "src/config.rs#parse_config_line", "depth": 3, "certainty": "certain"}
+        ],
+        "blockers": []
+      }
+    },
+    {
+      "id": "references-line-parser",
+      "operation": "references",
+      "subject": "src/config.rs#parse_config_line",
+      "expected": {
+        "completeness": "partial",
+        "results": [{"edge": "e2"}, {"edge": "e19"}, {"edge": "e23"}],
+        "blockers": ["e19"]
+      }
+    }
+  ]
+}
