@@ -40,7 +40,7 @@ A result that misses the target is published in the same form as one that meets 
 | `CC-0` | Claude Code | None. This is the ordinary baseline. |
 | `CC-L` | Claude Code | Literal-search control |
 | `CC-G` | Claude Code | [CodeGraph](https://github.com/colbymchenry/codegraph) over MCP |
-| `CC-S` | Claude Code | [SpannerCG](https://github.com/cloudspannerecosystem/spannercg) over MCP, with Spanner Omni on the same host |
+| `CC-S` | Claude Code | [SpannerCG](https://github.com/cloudspannerecosystem/spannercg) over MCP, with Spanner Omni on the same host. **Blocked**, see below. |
 | `CX-0` | Codex | None. This is the ordinary baseline. |
 | `CX-G`, `CX-S` | Codex | As above. Used only if stage 3 needs a Codex confirmation. |
 | `CC-Z1`, `CC-Z2`, `CC-Z3` | Claude Code | Later: deterministic zexplore, model-assisted without the graph, and graph-assisted with a model |
@@ -53,7 +53,16 @@ Every arm keeps the agent's own search and read tools. The added tool is the onl
 
 **No cross-vendor token comparison.** Claude and GPT models use different tokenizers and carry different fixed prompts. Token counts are compared only within one parent agent.
 
-If SpannerCG cannot run on the host, or its licence does not allow publishing results, `CC-S` is recorded as Blocked with the reason. The other arms go ahead.
+**`CC-S` is Blocked.** Section 3.4 of the [Spanner Omni licence terms](https://cloud.google.com/terms/spanner-omni-license-terms) (last modified 2026-04-22) allows benchmark tests, but forbids disclosing the results publicly or to any third party. The exceptions need Google's prior written consent and further conditions. This project publishes its results, so nothing is run or measured with SpannerCG until the project owner decides. The arm stays listed so the gap is visible, and every result says that SpannerCG was not measured.
+
+The design does not depend on it. Each candidate is compared with `CC-0`, the literal-search control still separates graph from search, and `CC-G` still covers a graph tool.
+
+**Adding it later.** Never add `CC-S` runs to blocks that have finished. Run a supplement made of new blocks, with its own shuffle seed:
+
+- a pilot of 4 questions × (`CC-0`, `CC-S`) × 2, which is 16 runs
+- a baseline of 72 questions × (`CC-0`, `CC-S`) × 1, which is 144 runs and about 53 million tokens.
+
+`CC-S` is then compared only with the `CC-0` runs of its own supplement. The stage 2 results stay as published. Any comparison between `CC-S` and `CC-G` is descriptive, because their runs do not share blocks.
 
 ## 3. Isolation
 
@@ -277,7 +286,7 @@ Timed-out runs enter the end-to-end figures at the time limit and are counted be
 | Login | Existing subscription | Existing subscription |
 | Host | Linux ARM64, 20 cores | The same |
 
-Both models default to medium effort (Claude: documented for the API; Codex: observed in its model catalogue). It is set explicitly all the same. Automatic updates are off. CodeGraph and SpannerCG versions come from ZEXP-12 and are recorded in the arm manifest before stage 1.
+Both models default to medium effort (Claude: documented for the API; Codex: observed in its model catalogue). It is set explicitly all the same. Automatic updates are off. The CodeGraph version comes from ZEXP-12 and is recorded in the arm manifest before stage 1.
 
 **Cache.** Leave each CLI's caching at its default and record it. No run is warmed on purpose. FIT is unaffected by cache state, and normalized cost corrects the first request.
 
@@ -439,15 +448,15 @@ No measured run starts until this protocol is merged. The screen and the pilot a
 | --- | --- | --- | --- |
 | 0. Smoke | Prove the runner works | Synthetic fixture | Up to 4 per vendor |
 | 0b. Screen | Replace memorized questions | Up to 84 questions × 2 models, one request each | Up to 168 |
-| 1. Pilot | Check isolation, timeouts, grading and usage per run | 4 pilot questions × 5 arms × 2 | 40 |
-| 2. ZE-M0 baseline | Record both baselines and screen the external tools | 72 questions × (`CC-0`, `CC-L`, `CC-G`, `CC-S`, `CX-0`) × 1 | 360 |
+| 1. Pilot | Check isolation, timeouts, grading and usage per run | 4 pilot questions × (`CC-0`, `CC-L`, `CC-G`, `CX-0`) × 2 | 32 |
+| 2. ZE-M0 baseline | Record both baselines and screen CodeGraph | 72 questions × (`CC-0`, `CC-L`, `CC-G`, `CX-0`) × 1 | 288 |
 | 3. Confirmation | Reach a verdict for one candidate | 48 broad questions × 2 arms × 3 | 288 |
 | 4. Sessions | Measure resident context over three turns | 8 sessions × 3 arms × 2 | 48 sessions, 144 turns |
 | 5. Coding tasks | Describe end-to-end effect | 12 tasks × 2 arms × 2 | 48 |
 
 - **Stage 2 is exploratory for tools.** With one repetition, its quality estimate is too weak for a verdict. It can only say which candidate is worth confirming: the one with the largest median paired reduction among those whose lower bound is above 0 and whose quality point estimate is at least −5 points.
 - **Stage 3 collects new runs for both arms** and does not reuse stage 2. It is optional for ZE-M0. Run it if the choice to reuse an existing tool depends on it.
-- **Stage 4** compares `CC-0`, `CC-L` and the best graph tool. Each scenario asks three related questions in one session.
+- **Stage 4** compares `CC-0`, `CC-L` and `CC-G`. Each scenario asks three related questions in one session.
 - **zexplore** gets its verdict in ZE-M3 or ZE-M5 by repeating stage 3 with one preselected variant and a fresh baseline. Run the other variants beside it as exploratory arms. If the deterministic variant does as well as the model-assisted ones, ship the simpler one.
 
 ### Usage estimate
@@ -457,10 +466,10 @@ These are planning figures, not measurements. CodeGraph's published control runs
 | Stage | Tokens processed | List-price equivalent |
 | --- | --- | --- |
 | 0b. Screen | 4 million | $5 |
-| 1. Pilot | 16 million | $19 |
-| 2. ZE-M0 baseline, Claude arms | 106 million | $106 |
+| 1. Pilot | 13 million | $16 |
+| 2. ZE-M0 baseline, Claude arms | 79 million | $79 |
 | 2. ZE-M0 baseline, `CX-0` | 26 million | $53 |
-| **Needed for ZE-M0** | **152 million** | **$183** |
+| **Needed for ZE-M0, up to 488 runs** | **122 million** | **$153** |
 | 3. Confirmation, Claude | 144 million | $144 |
 | 4. Sessions | 72 million | $72 |
 | 5. Coding tasks | 48 million | $48 |
@@ -475,6 +484,7 @@ Publish per-run derived metrics, arm manifests, the shuffle seed, protocol commi
 
 **Limits to state with every result:**
 
+- SpannerCG was not measured (section 2).
 - The model that served a Codex run cannot be verified.
 - The agent's shell could read a short-lived login token (section 3.3).
 - It covers one host, one effort level and one model per vendor.
