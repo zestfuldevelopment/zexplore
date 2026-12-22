@@ -2,7 +2,7 @@
 
 [Requirements](requirements.md) · [Architecture](architecture.md) · [Milestones](milestones.md)
 
-**62 checks planned. No results recorded.** Components describe proposed implementation responsibilities. Each heading identifies the acceptance milestone.
+**62 checks planned. 2 passed, 60 pending.** Components describe proposed implementation responsibilities. Each heading identifies the acceptance milestone.
 
 When recording a result, link the exact implementation revision, component or symbol, test name, environment, input fixture, expected and observed outcome, date and reviewer. Use Passed, Failed, Blocked or Unsupported. Preserve earlier evidence and rerun after relevant changes. Keep sensitive payloads out of reports.
 
@@ -41,9 +41,9 @@ The declared corpus and host for [EXP-PERF-001](requirements.md#exp-perf-001).
 
 | Requirement | Component | Verification method and expected result | Evidence |
 | --- | --- | --- | --- |
-| [EXP-COV-001](requirements.md#exp-cov-001) | Benchmark corpus | Rebuild a fixture from its manifest and reproduce its expected symbol set. Change one byte, one label and one unsupported marker in copies and require each to be rejected. | Pending |
+| [EXP-COV-001](requirements.md#exp-cov-001) | Benchmark corpus | Rebuild a fixture from its manifest and reproduce its expected symbol set. Change one byte, one label and one unsupported marker in copies and require each to be rejected. | Passed 2026-12-22, for the [corpus reader only](#evidence-for-exp-cov-001) |
 | [EXP-COST-001](requirements.md#exp-cost-001) | Evaluation runner | Replay a known billing fixture with several calls, a delegate, a retry, a failed run, cache reads and writes, and a missing field. Check totals, separate parent and delegate figures, and unknowns against the [protocol's worked examples](evaluation/protocol.md#45-worked-examples). Cost per success is undefined when nothing succeeds. | Pending |
-| [EXP-PLAT-001](requirements.md#exp-plat-001) | Evaluation runner | Build and run the offline fixture reader on all four hosts. Compare corpus digests and labels. Record filesystem semantics and keep timing baselines separate per host. | Pending |
+| [EXP-PLAT-001](requirements.md#exp-plat-001) | Evaluation runner | Build and run the offline fixture reader on all four hosts. Compare corpus digests and labels. Record filesystem semantics and keep timing baselines separate per host. | Passed 2026-12-22, for the [embedded fixtures](#evidence-for-exp-plat-001) |
 | [EXP-EVAL-001](requirements.md#exp-eval-001) | Evaluation runner | Show that the protocol commit and answer-key digest were recorded before the first run they judge. Change a label, an unsupported marker and the grading instructions in copies and require a different digest. Reject a run whose digests differ from its stage. Produce an inconclusive verdict from a synthetic set with too many missing pairs. | Pending |
 | [EXP-EVAL-002](requirements.md#exp-eval-002) | Evaluation runner | Audit the published runs of both agents against the [stage plan](evaluation/protocol.md#10-staged-plan). Check pairing, shuffled order, isolation, every attempt, exclusions by arm and reason, and each unavailable arm with its cause. Screen and pilot runs do not count as the baseline. | Pending |
 | [EXP-EVAL-003](requirements.md#exp-eval-003) | Decision records | Check each decision record against the [rubric](milestones.md#comparison-rubric). Every criterion needs a result or a stated unknown for every option. Rerun one measured claim per record. | Pending |
@@ -80,11 +80,11 @@ The declared corpus and host for [EXP-PERF-001](requirements.md#exp-perf-001).
 | [EXP-ACC-004](requirements.md#exp-acc-004) | Impact analysis | Compare a SCIP fixture and a syntax-only fixture and inspect edge labels. | Pending |
 | [EXP-ACC-007](requirements.md#exp-acc-007) | Graph traversal | Query a direct path, two paths of equal length, a path that needs a possible edge, no path on a complete fixture and no path beside an unresolved call. Compare order, evidence and completeness with the labels. | Pending |
 | [EXP-COV-002](requirements.md#exp-cov-002) | Coverage reporter | Include an unsupported file and a broken source file and require a partial-coverage indication. | Pending |
-| [EXP-COV-003](requirements.md#exp-cov-003) | Result formatter | Compare an absent symbol on a complete fixture with a query stopped at its limit, one with an unresolved call that could reach the symbol, and one that returns some results but may miss others. | Pending |
+| [EXP-COV-003](requirements.md#exp-cov-003) | Result formatter | Compare an absent symbol on a complete fixture with a query stopped at its limit, one with an unresolved call that could reach the symbol, and one that returns some results but may miss others. Name a function only in `pyproject.toml`, as an entry point, and require its callers and references to be unknown and not a verified "none", with the file named. Repeat with the name written with an escape (`ma\u0069n`), and with a `pyproject.toml` that cannot be decoded. No case may return an edge. With a README that does not name the function, require a verified answer that carries the note `not_proof_of_unused`. Require the same for Rust's `main`. Import a function and never call it, and require one reference, and a verified empty callers answer whose note does not say that nothing names the function. Add a notebook and a file of unknown format, one at a time, and require a partial answer. | Pending |
 | [EXP-FRESH-006](requirements.md#exp-fresh-006) | Query engine | Query with no index, a locked index and a stale one. Require either a bounded result with a digest for each cited file and no graph claims, or a partial result with the reason, the known stale files and whether that list is complete. With no index it must be marked incomplete. Reject a result that cites both, and an empty bounded result marked verified. | Pending |
 | [EXP-FRESH-007](requirements.md#exp-fresh-007) | Index reader | Ask for the check on an unchanged tree and require `match`. Then, one at a time: change a file but keep its size and modification time, add a file, delete one, change a link target, and change only an ignore rule. Require `differ` each time, with the right cause, and the index unchanged. Change a file and an ignore rule together. If the reader stops at the first difference, require `differ` with only the cause it found, and no claim that the other side matches. With the early stop turned off, require both causes. Make one file unreadable, stop the check at its limit, and change a file while it is being read. None may give `match`. Ask with no index and require `not_checked` with no digest. Replace the generation during the check and require both digests and the answer to come from one generation. Change files outside a narrowed scope, and withheld files under a path-limited grant, and require identical answers. | Pending |
 | [EXP-EVD-002](requirements.md#exp-evd-002) | MCP adapter | Send the same structured request from Claude Code, Codex and the CLI. Remove only the transport fields listed in the [request contract](architecture.md#zexplore-request-and-result-contract) and compare each response with one independently written answer. | Pending |
-| [EXP-API-001](requirements.md#exp-api-001) | Request parser | Send each supported operation, an unknown version, an unknown operation, an ambiguous name, a malformed request and depth 0 through both transports. Compare structured results and [reason codes](architecture.md#reason-codes): `unsupported` must name the part and `invalid` must cover the malformed ones. Include a `search` with empty text, one with a line break and one with depth 0, all `invalid`, and one with depth 1, which is `unsupported`. Confirm that both read no file, call no provider and report zero usage. Cause a failure after work starts and require a different code. Give a test client an unknown code and require it to report an ordinary failure. | Pending |
+| [EXP-API-001](requirements.md#exp-api-001) | Request parser | Send each supported operation, an unknown version, an unknown operation, an ambiguous name, a malformed request and depth 0 through both transports. Include an unknown field, a repeated key and a `null`, each also inside `limits`, and a limit from a later milestone, which is `unsupported`. Send an unknown version with a repeated key in a field that this version does not know, which is `unsupported`, and the same with a malformed or repeated correlation ID, which is `invalid`. Compare structured results and [reason codes](architecture.md#reason-codes): `unsupported` must name the part and `invalid` must cover the malformed ones. Include a `search` with empty text, one with a line break and one with depth 0, all `invalid`, and one with depth 1, which is `unsupported`. Confirm that both read no file, call no provider and report zero usage. Cause a failure after work starts and require a different code. Give a test client an unknown code and require it to report an ordinary failure. | Pending |
 | [EXP-API-002](requirements.md#exp-api-002) | Request supervisor | Compare the request ID in the first event and the result. Send no correlation ID, a valid one, a malformed one and the same one twice. Require two separate requests for the repeat, and a refusal that does not repeat the malformed value. Over MCP, test with and without a progress token. Send the correlation ID in the [`_meta` key](architecture.md#request-ids-and-cancellation) alone, then in the field alone, then the same ID in both. Each time require it back in the result body only, and the request ID in both the body and the result's `_meta`. Send two different IDs in the key and the field, and require `invalid` with no work started, a request ID and neither value anywhere in the result. | Pending |
 | [EXP-ISO-001](requirements.md#exp-iso-001) | Query scope | Use an excluded module and verify no hidden path, snippet or edge count leaks. Route a call path through that module and compare reachability, counts, digest and diagnostics with a repository that never contained it. Request a path outside the launch grant and require a denial. | Pending |
 | [EXP-PRIV-003](requirements.md#exp-priv-003) | Diagnostics | Seed synthetic markers and inspect logs on both success and parser failure. | Pending |
@@ -128,6 +128,38 @@ The declared corpus and host for [EXP-PERF-001](requirements.md#exp-perf-001).
 | --- | --- | --- | --- |
 | [EXP-PERF-003](requirements.md#exp-perf-003) | Evaluation runner | Check the published timing report against per-phase traces, including timeouts. | Pending |
 | [EXP-COST-004](requirements.md#exp-cost-004) | Evaluation runner | Compare paired baseline and assisted runs. Publish failures, total cost and quality even when savings miss the target. Apply the [verdict rules](evaluation/protocol.md#1-what-we-are-testing) and report direct lookups separately. | Pending |
+
+## Evidence records
+
+Each record belongs to one row above and holds for the revision it names.
+
+Both records below use [run 51194283559](https://github.com/zestfuldevelopment/zexplore/actions/runs/51194283559), a push to main at `94dd8c2a37b8ed9556e414b72d98ee3518cd6f7a` on 2026-12-22, in which all seven jobs passed. explore-review checked its four native logs and accepts the run for both rows. explore-graph checked its logs and artifacts. All jobs used rustc 1.100.1.
+
+| Host | Filesystem | Case-sensitive | Unicode spellings stay apart | Reader without a network, median of 5 |
+| --- | --- | --- | --- | ---: |
+| Linux ARM64 | ext4 | yes | yes | 11.2 ms |
+| Linux x86-64 | ext4 | yes | yes | 14.4 ms |
+| macOS ARM64 | APFS | no | no | 32.8 ms |
+| Windows x86-64 | NTFS | no | yes | 51.7 ms |
+
+### Evidence for EXP-COV-001
+
+- **Component:** the corpus reader, [`zexplore-eval`](https://github.com/zestfuldevelopment/zexplore/blob/94dd8c2a37b8ed9556e414b72d98ee3518cd6f7a/crates/zexplore-eval/src/corpus.rs), and the corpus tool in `corpus/repos/verify`. This says nothing about the product's own extractor, which does not exist yet.
+- **Fixture:** a small repository that the reader's tests write, with the functions `parse` and `parse_all`, and a synthetic corpus that the corpus tool's tests write. Each change is made in a copy.
+- **Tests:** [`exp_cov_001_rebuilds_the_expected_symbol_set`, `exp_cov_001_one_changed_byte_is_detected`, `exp_cov_001_wrong_labels_are_detected`](https://github.com/zestfuldevelopment/zexplore/blob/94dd8c2a37b8ed9556e414b72d98ee3518cd6f7a/crates/zexplore-eval/tests/corpus.rs) and [`exp_cov_001_editing_a_label_or_unsupported_marker_fails`](https://github.com/zestfuldevelopment/zexplore/blob/94dd8c2a37b8ed9556e414b72d98ee3518cd6f7a/corpus/repos/verify/tests/corpus.rs).
+- **Expected:** the reader reports exactly `src/lib.rs#parse` and `src/lib.rs#parse_all` for the rebuilt fixture, and a changed byte, label or unsupported marker is rejected.
+- **Observed:** as expected on all four hosts.
+- **Reviewer:** explore-review, 2026-12-22.
+
+### Evidence for EXP-PLAT-001
+
+- **Component:** `zexplore-eval verify`, built and run natively on each host by [checks.yml](https://github.com/zestfuldevelopment/zexplore/blob/94dd8c2a37b8ed9556e414b72d98ee3518cd6f7a/.github/workflows/checks.yml).
+- **Fixture:** the five labelled fixtures in `corpus/fixtures`, each checked out with LF and with Git asked for CRLF. The nine pinned repositories were also compared.
+- **Expected:** the same digests and labels on every host, with and without a network.
+- **Observed:** all five fixtures pass and their digests and labels are the same on all four hosts, for both checkouts. The nine repositories have the digest `33e3334d96f0db2eb4d6dcb3c5f98e74661b9f1c7b9b11a7d44ef2c04e326146` on every host. The output without a network equals the ordinary output.
+- **How the network was removed:** an empty network namespace on Linux and a sandbox profile on macOS. On Windows a firewall rule blocks the reader's program path only. That is enough for this reader, which starts no other process. It is not isolation of a process tree, so judge it again if the reader changes.
+- **Times** are a baseline for each host, from a debug build and including process start. They are not a claim about speed. Of the five outputs, only the last was compared with the ordinary run.
+- **Reviewer:** explore-review, 2026-12-22.
 
 ## Retired
 

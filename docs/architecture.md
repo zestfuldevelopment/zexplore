@@ -37,8 +37,10 @@ From ZE-M3 a request can carry a free-text question instead:
 }
 ```
 
-- **Operations.** Definitions, references and literal search work from ZE-M1. Callers, callees, dependencies, impact, tests, a path between two symbols and `status` arrive in ZE-M2. `target.path` is optional and names the file that defines the symbol. If a name matches several symbols, return them all as candidates and mark the answer partial. A path answer uses the fewest edges, prefers a certain path to a possible one, and breaks ties by the [result order](design/graph-semantics.md#queries).
+- **Operations.** Definitions, references and literal search work from ZE-M1. Callers, callees, dependencies, impact, tests, a path between two symbols and `status` arrive in ZE-M2. `target.path` is optional and names the file that defines the symbol. `definitions` returns every symbol with the name, and that can be a complete answer. The other operations on a name start from one symbol. If several match, return them all as candidates and mark the answer partial. A path answer uses the fewest edges, prefers a certain path to a possible one, and breaks ties by the [result order](design/graph-semantics.md#queries).
 - **The three ZE-M1 operations** are called `definitions`, `references` and `search`. The first two take `target.name` and an optional `target.path`. `search` takes `target.text` instead, for example `{"version": 1, "operation": "search", "target": {"text": "TODO"}}`. It finds that exact text within one line, with case, and is not a pattern. Text that is empty or contains a line break is `invalid`. None of the three has a depth. A request that gives a depth of 1 or more is `unsupported`, and one that gives 0 or anything else that is not a depth is `invalid`, as for every operation. The CLI and MCP accept these requests from ZE-M2. Before that, a test can pass them straight to the query engine.
+- **Nothing in a request is ignored.** An unknown field, a repeated key, a `null` or a value of the wrong type is `invalid`, at every level. Otherwise a misspelled limit would be dropped without a word. Check the text as it was received, because reading JSON first can lose a repeated key. If `correlation_id` is repeated, the error repeats neither value.
+- **Order of checks.** First JSON that cannot be read, then a malformed or repeated `correlation_id`, then a missing, malformed or repeated `version`: all `invalid`. Next, a version that zexplore does not know is `unsupported`, whatever else the request holds, because a later version can have fields and rules that this one does not know. The rule above applies to the rest of the request only after that. Unknown keys in MCP `_meta` are ignored, because other products put theirs there.
 - **Result.** Return the request ID, status, snapshot identity, answer, evidence, completeness with its reasons, and usage. Each citation has a repository-relative path and an inclusive line range that exists in the selected snapshot. Existence alone cannot establish that the cited code supports the answer.
 - **Status.** One of complete, partial, cancelled, denied or failed. An empty answer also says whether it is verified or unknown. An unsupported or invalid request gets an ordinary result with status failed and a [reason code](#reason-codes), not a transport error.
 - **Exhaustion.** Return partial evidence with the reason. Record unknown usage as unknown. Never silently broaden access or switch to a paid provider.
@@ -51,11 +53,28 @@ Every failed result has a reason with a stable, machine-readable code and a text
 
 | Code | Meaning | Work started |
 | --- | --- | --- |
-| `unsupported` | Well formed, but this version does not offer it. The reason names the part: operation, target, depth or version. | No |
+| `unsupported` | Well formed, but this version does not offer it. The reason names the part: operation, target, depth, limits or version. | No |
 | `invalid` | Malformed, such as a missing target, depth 0 or a correlation ID that is not a lowercase UUID | No |
 | `read_error`, `provider_error`, `internal_error` | Something failed after the request was accepted | Yes |
 
 When no work started, no repository file was read, no provider was called and usage is zero. A code never changes its meaning, but new ones can be added. A client treats a code it does not know as an ordinary failure.
+
+### Why an answer is partial
+
+A partial answer lists every reason that applies. The [completeness rules](design/graph-semantics.md#completeness) say when an answer may be complete. As with reason codes, new ones can be added.
+
+| Code | Meaning |
+| --- | --- |
+| `several_symbols` | The name matches several symbols and the operation starts from one |
+| `subject_not_found` | The operation starts from one symbol and no symbol has the name. An empty answer is then unknown, never verified, because a misspelled name would read as "nobody uses this". `definitions` and `search` never give this reason, and can return a verified empty answer. |
+| `stale_files` | Files that changed since they were indexed, with a flag that says whether the list is complete |
+| `skipped_files` | Files in scope that were not read or not indexed, for example because of their size or language, and submodules |
+| `parse_errors` | Files that were not parsed without errors |
+| `unresolved_sites` | Sites that may reach the subject or define the name. That includes a `dispatch` site with an incomplete candidate list, evaluated code, an import by a computed name and an unexpanded macro. |
+| `name_in_data_file` | A [data file](design/graph-semantics.md#data-files), such as `pyproject.toml`, contains the subject's name and may use it. The reason names the file. |
+| `limit_reached` | A limit ended the work. The reason names it. |
+
+**A verified "none" is not proof that a symbol is unused.** Something can run a function without naming it: the language starts Rust's `main`, a test runner finds tests, and Python calls `__enter__` for a `with` block. Every verified empty answer to a question about who uses a symbol therefore has the note `not_proof_of_unused`. Its text claims only what the operation looked for, such as "No callers were found in scope. The symbol may still run." or "No references were found in scope. The symbol may still run." A symbol that is imported and never called has references and no callers. The note is on every such answer, because a list of special cases would miss some. It is not a reason for a partial answer.
 
 ### Request IDs and cancellation
 
@@ -99,7 +118,7 @@ MCP tasks would cover this too, but they are an optional extension. Do not depen
 | `result_tokens` | Tokens in the answer returned to the caller, counted with a named tokenizer | ZE-M3 |
 | `reads`, `calls` | Follow-up reads and provider calls | ZE-M3 |
 
-"From" is when the CLI and MCP accept the limit. The query engine applies `results` and `wall_ms` from ZE-M1, so a test can pass them to it before then.
+"From" is when the CLI and MCP accept the limit. Before that it is `unsupported`, because a caller must not believe that a limit applies when it does not. The query engine applies `results` and `wall_ms` from ZE-M1, so a test can pass them to it before then.
 
 The effective limit is the smaller of the launch limit and the request limit. Every limit is hard. Before each provider call, reserve the most it could use. If the remaining limit cannot cover that, or the provider gives no upper bound, do not make the call (EXP-COST-005).
 
