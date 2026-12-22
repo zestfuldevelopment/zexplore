@@ -2,9 +2,22 @@
 
 [Requirements](requirements.md) · [Architecture](architecture.md) · [Milestones](milestones.md)
 
-**31 checks planned. No results recorded.** Components describe proposed implementation responsibilities. Each heading identifies the acceptance milestone.
+**36 checks planned. No results recorded.** Components describe proposed implementation responsibilities. Each heading identifies the acceptance milestone.
 
 When recording a result, link the exact implementation revision, component or symbol, test name, environment, input fixture, expected and observed outcome, date and reviewer. Use Passed, Failed, Blocked or Unsupported. Preserve earlier evidence and rerun after relevant changes. Keep sensitive payloads out of reports.
+
+## Native targets
+
+Run ZE-M0 corpus checks and ZE-M1 offline indexing on every host before ZE-M2 CLI and MCP acceptance. Record filesystem type, case behaviour, checkout line endings and parser versions. Compare performance within the same host configuration. Optional inference and compiler integrations need separate results.
+
+| Host | CPU | Native execution evidence |
+| --- | --- | --- |
+| Linux | ARM64 | Pending |
+| Linux | x86-64 | Pending |
+| macOS | ARM64 | Pending |
+| Windows | x86-64 | Pending |
+
+Record results separately for each applicable requirement, release revision, OS version, CPU and configuration. Link the native run, fixture, expected and observed outcomes, date and reviewer. Cross-compilation and emulation are useful build checks. Only native runs count toward host support. A missing runner is Blocked, an untested cell is Pending and an unavailable capability is Unsupported. A successful refusal can pass its own test while the requested capability remains Unsupported. Add a row and repeat the same checks before claiming another target.
 
 ## ZE-M0
 
@@ -12,6 +25,7 @@ When recording a result, link the exact implementation revision, component or sy
 | --- | --- | --- | --- |
 | [EXP-COV-001](requirements.md#exp-cov-001) | Benchmark corpus | Rebuild a fixture from its manifest and reproduce its expected symbol set. | Pending |
 | [EXP-COST-001](requirements.md#exp-cost-001) | Evaluation runner | Replay a known billing fixture with a missing field and check totals and unknowns. | Pending |
+| [EXP-PLAT-001](requirements.md#exp-plat-001) | Evaluation runner | Build and run the offline fixture reader on all four hosts. Compare corpus digests and labels. Record filesystem semantics and keep timing baselines separate per host. | Pending |
 
 ## ZE-M1
 
@@ -27,6 +41,9 @@ When recording a result, link the exact implementation revision, component or sy
 | [EXP-PRIV-001](requirements.md#exp-priv-001) | Local engine | Use a network-disabled fixture with a harmless build marker and confirm the marker is untouched. | Pending |
 | [EXP-DET-001](requirements.md#exp-det-001) | Ranker | Shuffle discovery order and compare ranked paths and tie breaks across runs. | Pending |
 | [EXP-RES-001](requirements.md#exp-res-001) | Index store | Interrupt a write before publication and confirm the prior complete generation remains readable. | Pending |
+| [EXP-PLAT-002](requirements.md#exp-plat-002) | Repository walker | Index a spaced Unicode path, case variants and a link or junction outside scope. Expect distinct citations where representable, a collision diagnostic otherwise and no external content. | Pending |
+| [EXP-PLAT-003](requirements.md#exp-plat-003) | Citation builder | Query paired LF and CRLF snapshots containing multibyte text. Reopen each cited range against its own digest and compare the selected logical lines. Reject a stale digest. | Pending |
+| [EXP-PLAT-004](requirements.md#exp-plat-004) | Index store | Hold a reader open while replacing an index, interrupt publication and restart. Require a complete old or new generation, explicit retry on lock contention and no mixed results. | Pending |
 
 ## ZE-M2
 
@@ -41,6 +58,7 @@ When recording a result, link the exact implementation revision, component or sy
 | [EXP-PRIV-003](requirements.md#exp-priv-003) | Diagnostics | Seed synthetic markers and inspect logs on both success and parser failure. | Pending |
 | [EXP-DET-002](requirements.md#exp-det-002) | Graph builder | Replay a sequence of edits and compare normalized node and edge sets after each generation. | Pending |
 | [EXP-RES-002](requirements.md#exp-res-002) | Request supervisor | Cancel during traversal and inspect outstanding workers, terminal count and status. | Pending |
+| [EXP-PLAT-005](requirements.md#exp-plat-005) | CLI and MCP adapters | Replay the pinned corpus through CLI and stdio MCP from different absolute roots. Compare IDs, relative paths, spans, rank and completeness after excluding timings and request IDs. Include empty and cancelled queries. | Pending |
 
 ## ZE-M3
 

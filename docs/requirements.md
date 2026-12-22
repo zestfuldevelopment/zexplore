@@ -2,7 +2,7 @@
 
 [Architecture](architecture.md) · [Milestones](milestones.md) · [Verification matrix](verification-matrix.md)
 
-**Proposed obligations · 31 requirements**
+**Proposed obligations · 36 requirements**
 
 Each ID names a testable outcome. The milestone identifies the first planned acceptance point. All results start pending. Keep an ID when refining its wording. If its meaning changes, allocate a new ID and retain the retired one with a successor link.
 
@@ -211,3 +211,37 @@ Propagate cancellation and emit one terminal result per request.
 Bound the explorer to one investigation level.
 
 [ZE-M3 · Investigation supervisor](verification-matrix.md#ze-m3)
+
+## Cross-platform requirements
+
+See the [native targets and evidence rules](verification-matrix.md#native-targets).
+
+### EXP-PLAT-001
+
+Keep a portable labelled corpus with fixed source bytes, expected identities, ordered results and explicit filesystem assumptions.
+
+[ZE-M0 · Evaluation runner](verification-matrix.md#ze-m0)
+
+### EXP-PLAT-002
+
+Retain repository-relative identity across separators, case rules and Unicode spellings. Surface collisions explicitly without merging files or following aliases outside scope.
+
+[ZE-M1 · Repository walker](verification-matrix.md#ze-m1)
+
+### EXP-PLAT-003
+
+Resolve line ranges against the exact indexed bytes for both LF and CRLF checkouts.
+
+[ZE-M1 · Citation builder](verification-matrix.md#ze-m1)
+
+### EXP-PLAT-004
+
+Preserve a complete readable index across interrupted replacement and concurrent readers on native filesystems.
+
+[ZE-M1 · Index store](verification-matrix.md#ze-m1)
+
+### EXP-PLAT-005
+
+Produce equivalent ordered evidence and completion state across native hosts and transports for the same snapshot and query.
+
+[ZE-M2 · CLI and MCP adapters](verification-matrix.md#ze-m2)
