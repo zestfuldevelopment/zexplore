@@ -45,11 +45,16 @@ fn main() {
                 Ok(String::new())
             }
             "exit" => std::process::exit(arg.parse().unwrap()),
+            // A line of Codex's session record.
+            "record" => record(arg),
             "raw" => Ok(String::new()),
             _ => Err("unknown action".into()),
         };
         if op == "raw" {
             println!("{arg}");
+        }
+        if matches!(op, "raw" | "record") {
+            result.unwrap();
             continue;
         }
         let (ok, detail) = match result {
@@ -82,6 +87,17 @@ fn busy(n: usize) -> Result<String, String> {
         done.store(true, std::sync::atomic::Ordering::Relaxed);
         Ok(refused.to_string())
     })
+}
+
+fn record(line: &str) -> Result<String, String> {
+    let home = std::env::var("HOME").map_err(|e| e.to_string())?;
+    let mut file = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(home + "/.codex/sessions/s.jsonl")
+        .map_err(|e| e.to_string())?;
+    writeln!(file, "{line}").map_err(|e| e.to_string())?;
+    Ok(String::new())
 }
 
 fn child(line: &str) -> Result<String, String> {

@@ -235,6 +235,30 @@ fn codex_call(item: &Value, shell: &str, mcp: &str) -> Option<Call> {
     }
 }
 
+/// Every tool that Codex offered to any agent in the run, as its session
+/// records list them. None when no record has a list.
+pub fn codex_tools(sessions: &[String]) -> Option<Vec<String>> {
+    fn add(tools: &Value, space: &str, found: &mut BTreeSet<String>) {
+        for tool in tools.as_array().into_iter().flatten() {
+            let name = tool["name"].as_str().or(tool["type"].as_str());
+            let name = format!("{space}{}", name.unwrap_or("unknown"));
+            if tool["type"] == "namespace" {
+                add(&tool["tools"], &format!("{name}."), found);
+            } else {
+                found.insert(name);
+            }
+        }
+    }
+    let (mut found, mut listed) = (BTreeSet::new(), false);
+    for event in sessions.iter().flat_map(|s| events(s)) {
+        if event["payload"]["type"] == "additional_tools" {
+            listed = true;
+            add(&event["payload"]["tools"], "", &mut found);
+        }
+    }
+    listed.then(|| found.into_iter().collect())
+}
+
 /// The agent's final message.
 pub fn answer(cli: Cli, stream: &str) -> Option<String> {
     let text = match cli {

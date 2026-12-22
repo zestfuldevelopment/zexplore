@@ -429,3 +429,128 @@ fn output_inside_a_repository_and_answer_mounts_are_refused() {
     assert_eq!(refused.status.code(), Some(2));
     assert!(String::from_utf8_lossy(&refused.stderr).contains("would expose the corpus"));
 }
+
+/// Runs raw events in a session that has no manifest.
+fn closed_book(events: &[Value]) -> Value {
+    replay(events, |c| {
+        c.as_object_mut().unwrap().remove("manifest");
+        c["tools"] = json!([]);
+        c["writable"] = json!(false);
+    })
+}
+
+#[test]
+fn exp_cov_001_a_session_without_files_is_empty_and_any_tool_call_contaminates_it() {
+    let init = |tools: Value| {
+        json!({"type": "system", "subtype": "init", "tools": tools, "mcp_servers": [],
+            "skills": [], "apiKeySource": "none"})
+    };
+    let said = response(json!({"type": "text", "text": "x"}));
+    let clean = closed_book(&[init(json!([])), said.clone(), result(5, "x")]);
+    assert_eq!(clean["class"], "completed", "{}", clean["problems"]);
+    assert_eq!(clean["corpus"], "");
+    assert_eq!(clean["requested"]["tools"], json!([]));
+    assert_eq!(clean["tree_sha256"], digest::tree([]));
+    assert_eq!(clean["tree_sha256"], clean["tree_sha256_after"]);
+
+    // Refused by the CLI, but the agent still tried.
+    let call = response(json!({"type": "tool_use", "id": "t", "name": "Bash", "input": {}}));
+    let refused = json!({"type": "user", "message": {"content": [
+        {"type": "tool_result", "tool_use_id": "t", "is_error": true, "content": "No such tool"}]}});
+    let tried = closed_book(&[init(json!([])), call, refused, result(5, "x")]);
+    assert_eq!(tried["class"], "contaminated");
+    let offered = closed_book(&[init(json!(["Read"])), said.clone(), result(5, "x")]);
+    assert_eq!(offered["class"], "contaminated");
+    let unknown = closed_book(&[said, result(5, "x")]);
+    assert_eq!(unknown["class"], "contaminated", "the tools are unknown");
+}
+
+#[test]
+fn a_session_without_files_starts_in_an_empty_directory() {
+    let (corpus, out) = (corpus(), TempDir::new().unwrap());
+    let output = invoke(corpus.path(), out.path(), |c| {
+        c.as_object_mut().unwrap().remove("manifest");
+        c["tools"] = json!([]);
+        c["writable"] = json!(false);
+        c["prompt"] = json!("list .\nwrite a.rs\nlist /opt/tools");
+    });
+    let raw = std::fs::read_to_string(out.path().join("r1/stdout.jsonl"))
+        .unwrap_or_else(|_| panic!("{}", String::from_utf8_lossy(&output.stderr)));
+    let probes: Vec<Value> = raw
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    assert_eq!(probes[0]["detail"], "", "no files, not even .git");
+    assert_eq!(probes[1]["ok"], false, "read-only");
+    assert_eq!(probes[2]["ok"], false, "no added tools");
+}
+
+/// Codex offers a few tools whatever is switched off. They are allowed to be
+/// there and not to be called.
+#[test]
+fn exp_cov_001_codex_without_files_is_checked_against_the_tools_it_recorded() {
+    let package = TempDir::new().unwrap();
+    std::fs::create_dir(package.path().join("bin")).unwrap();
+    let binary = package.path().join("bin/codex");
+    std::fs::copy(fake_agent(), &binary).unwrap();
+    let fixed = [
+        "exec",
+        "wait",
+        "request_user_input_async",
+        "send_message_to_user_async",
+    ];
+    let run = |tools: Option<&[&str]>, called: Option<&str>| -> Value {
+        let usage = json!({"input_tokens": 10, "cached_input_tokens": 4, "cache_write_input_tokens": 1,
+            "output_tokens": 2, "reasoning_output_tokens": 0});
+        let item = |item: Value| json!({"type": "item.completed", "item": item});
+        // Codex 0.179 always warns like this when its code host is off.
+        let mut lines = vec![item(
+            json!({"type": "error", "message": "Code Mode is unavailable"}),
+        )];
+        lines.extend(called.map(|tool| item(json!({"type": "tool_call", "tool": tool}))));
+        lines.push(item(json!({"type": "agent_message", "text": "x"})));
+        lines.push(json!({"type": "turn.completed", "usage": usage}));
+        let mut records = vec![
+            json!({"type": "session_meta", "payload": {"id": "p"}}),
+            json!({"type": "token_usage_record", "payload": {"thread_id": "p", "session_id": "p",
+                "response_id": "r1", "model": "m", "usage": usage}}),
+        ];
+        records.extend(tools.map(|names| {
+            let tools: Vec<_> = names
+                .iter()
+                .map(|n| json!({"type": "function", "name": n}))
+                .collect();
+            json!({"type": "response_item", "payload": {"type": "additional_tools",
+                "tools": [{"type": "namespace", "name": "functions", "tools": tools}]}})
+        }));
+        let script: String = (lines.iter().map(|l| format!("raw {l}\n")))
+            .chain(records.iter().map(|r| format!("record {r}\n")))
+            .collect();
+        let (corpus, out) = (corpus(), TempDir::new().unwrap());
+        let output = invoke(corpus.path(), out.path(), |c| {
+            c.as_object_mut().unwrap().remove("manifest");
+            c["cli"] = json!("codex");
+            c["binary"] = json!(binary);
+            c["tools"] = json!([]);
+            c["codex_sandbox"] = json!("read-only");
+            c["writable"] = json!(false);
+            c["prompt"] = json!(script);
+        });
+        serde_json::from_slice(&output.stdout)
+            .unwrap_or_else(|_| panic!("{}", String::from_utf8_lossy(&output.stderr)))
+    };
+    let clean = run(Some(&fixed), None);
+    assert_eq!(clean["class"], "completed", "{}", clean["problems"]);
+    assert_eq!(clean["observed"]["tools"].as_array().unwrap().len(), 4);
+    assert_eq!(clean["observed"]["tools"][0], "functions.exec");
+    assert_eq!(clean["reported"]["tool_calls"], json!({}));
+    let argv = clean["requested"]["argv"].to_string();
+    for feature in ["shell_tool", "unified_exec", "code_mode_host"] {
+        assert!(argv.contains(&format!(r#""--disable","{feature}""#)));
+    }
+
+    assert_eq!(run(Some(&fixed), Some("exec"))["class"], "contaminated");
+    let more = [&fixed[..], &["web_search"]].concat();
+    assert_eq!(run(Some(&more), None)["class"], "contaminated");
+    assert_eq!(run(None, None)["class"], "contaminated", "unknown tools");
+}
