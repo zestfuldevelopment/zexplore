@@ -73,7 +73,7 @@ The draws cover files of the repository's language, tests included. Files that t
 - **In C the unit is the line.** It counts as found only if the engine finds every definition on it. The report says how many lines hold more than one.
 - **D takes the first definition on each line** and asks for all its references. A symbol whose name appears more than 60 times in the repository's code is passed over, so common names are under-represented. If fewer than 10 are left, C's draw continues for D only.
 
-The labellers get A and B as one mixed list of positions. They are not told which draw a position came from, or what the engine said.
+The labellers get A and B as one mixed list of positions. They are not told which draw a position came from, or what the engine said. The draw tool writes only positions. Its messages and errors never show engine output or name the draw. It hands out positions in batches, reads the labels, and says only whether more are needed. All of A is in the first batch, which is made large enough, from the trial, that B rarely needs another.
 
 ## Labelling
 
@@ -88,7 +88,7 @@ The labellers get A and B as one mixed list of positions. They are not told whic
 
 If target agreement is under 90% in a language, or more than 5% of the checked labels are wrong, find the cause, correct the rule and label that language again in full, before scoring.
 
-**After scoring,** a label error would count against the engine, and the floor allows only three wrong answers. So explore-review reads the source again for every answer in A and D that was graded wrong or overclaimed, and sees both targets without being told which is the engine's. To avoid correcting only in the engine's favour, they do the same for as many answers graded right, and for at least 20 in each language. If one of those turns out wrong, they check all of A in that language. Every correction is listed beside the original label.
+**After scoring,** a label error would count against the engine, and the floor allows only three wrong answers. So explore-review reads the source again for every answer in A and D that was graded wrong or overclaimed, and sees both targets without being told which is the engine's. To avoid correcting only in the engine's favour, they do the same for as many answers graded right, and for at least 20 in each language. If one of those turns out wrong, they check all of A in that language. Every correction is listed beside the original label, and the result is published before and after the corrections.
 
 ## Trial
 
@@ -111,6 +111,8 @@ explore-lead accepted both floors on 2026-12-22, before anything was drawn. The 
 | 2% | 63% |
 | 5% | 5% |
 
+**Each repository is also shown on its own.** A language can pass while one repository is worse than 5%, and 77 draws are too few to rule that out unless none is wrong: one wrong answer already puts that repository's own upper bound at 6%. So the report says plainly, for each repository whose own bound is not under 5%, that it was not shown to be under 5%.
+
 If the engine fails on a repository or reports no reference in it, the language is **undetermined**, which does not meet the floor.
 
 **Complete answers that left something out: none in D.** This is only one kind of false completeness. An answer can also be wrong to claim `complete` because of an unresolved call that might reach the symbol, and D does not label those. The fixtures do. With 20 answers in a language, finding none still allows a rate of up to 14% of queries. Over all 60 it allows up to 5%.
@@ -123,10 +125,11 @@ The 5% is a judgement: an agent that follows a wrong reference loses more than o
 
 With counts and exact two-sided 95% intervals:
 
-- **A:** wrong, and right with overclaimed evidence, by evidence class
+- **A:** wrong, and right with overclaimed evidence, by evidence class, for each language and each repository
 - **B and C:** found, over all labels and over those that need only syntax. A target given only as `inferred` is counted apart, and so are disclosed and silent misses
 - **D:** complete answers that left something out, as a share of all queries, and apart from that as a share of the complete claims. If there are no such claims, the second is undefined
-- the agreement, the checks and every corrected label.
+- the agreement, the checks and every corrected label
+- the results before and after corrections, side by side. If a language passes only because of corrections, the headline says so.
 
 B and C are shown for each repository, and for each language as the average of its two repositories. If the engine fails on a repository, everything there counts as missed, and the cause is reported.
 
