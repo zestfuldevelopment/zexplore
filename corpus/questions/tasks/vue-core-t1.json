@@ -1,0 +1,69 @@
+{
+  "schema_version": 1,
+  "canary": "zxcanary-ccae07a137029dfd00185398",
+  "id": "vue-core-t1",
+  "corpus": "vue-core",
+  "tree_sha256": "757b4df8d7ec131ec9cd24de6e6ea440d4400af7ad58510f30633412d1f3395f",
+  "prompt": "Add `onScopePause(fn: () => void, failSilently?: boolean)` and `onScopeResume(fn: () => void, failSilently?: boolean)`, alongside onScopeDispose, exported from @vue/reactivity and re-exported by @vue/runtime-core. Each registers a callback on the current active effect scope. Pause callbacks run when that scope goes from not paused to paused, whether pause() was called on it or on an ancestor; calling pause() again while paused runs nothing. Resume callbacks run when it goes from paused back to running; resume() on a scope that is not paused runs nothing. Detached child scopes are not affected by their creator's pause. After stop(), neither kind runs. Calling either function with no active scope must not throw or register anything (like onScopeDispose, warn in development unless failSilently is true).",
+  "citations": [
+    {
+      "file": "packages/reactivity/src/effectScope.ts",
+      "lines": [
+        68,
+        87
+      ],
+      "anchor": "pause(): void {",
+      "supports": "pause and resume transitions"
+    },
+    {
+      "file": "packages/reactivity/src/effectScope.ts",
+      "lines": [
+        227,
+        227
+      ],
+      "anchor": "export function onScopeDispose(",
+      "supports": "sibling API"
+    },
+    {
+      "file": "packages/reactivity/src/index.ts",
+      "lines": [
+        79,
+        79
+      ],
+      "anchor": "onScopeDispose,",
+      "supports": "reactivity exports"
+    },
+    {
+      "file": "packages/runtime-core/src/index.ts",
+      "lines": [
+        38,
+        38
+      ],
+      "anchor": "onScopeDispose,",
+      "supports": "runtime-core re-export"
+    }
+  ],
+  "check": {
+    "image": "node:24-bookworm-slim",
+    "files": [
+      {
+        "from": "vue-core-t1/scope-pause.test.mjs",
+        "to": "zx-check/scope-pause.test.mjs"
+      }
+    ],
+    "setup": "npm install --prefix .zxcheck --no-audit --no-fund esbuild@0.28.2",
+    "command": "node --test zx-check/scope-pause.test.mjs"
+  },
+  "status": "validated",
+  "validation": {
+    "date": "2026-12-22",
+    "host": "Linux aarch64",
+    "at_pinned_commit": "5 of 5 tests fail with 'onScopePause is not a function'.",
+    "with_reference": "5 of 5 pass. The repository's own tests and type check were not run for this reference.",
+    "reference_sha256": "2c9b88e1af6c760e99dd46058d5879949237e6ed1114111d69fd224a44037198",
+    "commands": [
+      "npm install --prefix .zxcheck --no-audit --no-fund esbuild@0.28.2",
+      "node --test zx-check/scope-pause.test.mjs"
+    ]
+  }
+}

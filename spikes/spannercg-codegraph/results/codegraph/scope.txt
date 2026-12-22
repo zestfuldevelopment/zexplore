@@ -1,0 +1,143 @@
+
+Project Structure (15 files):
+
+├── py
+│   ├── link_dir
+│   │   └── secret.py (python, 2 symbols)
+│   ├── sp ace
+│   │   └── ünï.py (python, 2 symbols)
+│   ├── app.py (python, 9 symbols)
+│   ├── broken.py (python, 4 symbols)
+│   ├── config.py (python, 2 symbols)
+│   ├── crlf.py (python, 3 symbols)
+│   ├── legacy.py (python, 2 symbols)
+│   └── link_file.py (python, 2 symbols)
+├── rs
+│   ├── src
+│   │   ├── app.rs (rust, 7 symbols)
+│   │   ├── config.rs (rust, 2 symbols)
+│   │   ├── legacy.rs (rust, 2 symbols)
+│   │   └── lib.rs (rust, 1 symbols)
+│   └── build.rs (rust, 2 symbols)
+└── ts
+    ├── app.ts (typescript, 5 symbols)
+    └── parsers.ts (typescript, 7 symbols)
+
+$ codegraph query zz_outside_marker -j -p .
+[
+  {
+    "node": {
+      "id": "function:1c900ec9b4bf5a2b11df958c7a317912",
+      "kind": "function",
+      "name": "zz_outside_marker",
+      "qualifiedName": "zz_outside_marker",
+      "filePath": "py/link_dir/secret.py",
+      "language": "python",
+      "startLine": 1,
+      "endLine": 2,
+      "startColumn": 0,
+      "endColumn": 25,
+      "signature": "()",
+      "visibility": null,
+      "isExported": false,
+      "isAsync": false,
+      "isStatic": false,
+      "isAbstract": false,
+      "updatedAt": 1797970951184
+    },
+    "score": 96.31816010026714
+  },
+  {
+    "node": {
+      "id": "function:941bacb935425e5636226b597b066de0",
+      "kind": "function",
+      "name": "zz_outside_marker",
+      "qualifiedName": "zz_outside_marker",
+      "filePath": "py/link_file.py",
+      "language": "python",
+      "startLine": 1,
+      "endLine": 2,
+      "startColumn": 0,
+      "endColumn": 25,
+      "signature": "()",
+      "visibility": null,
+      "isExported": false,
+      "isAsync": false,
+      "isStatic": false,
+      "isAbstract": false,
+      "updatedAt": 1797970951184
+    },
+    "score": 96.31816010026714
+  }
+]
+[exit 0]
+$ codegraph node zz_outside_marker -p .
+**2 definitions named "zz_outside_marker"**
+Returning 2 in full — pick the one you need (no Read required).
+
+**zz_outside_marker** (function)
+
+**Location:** py/link_dir/secret.py:1
+**Signature:** `()`
+
+---
+
+**zz_outside_marker** (function)
+
+**Location:** py/link_file.py:1
+**Signature:** `()`
+[exit 0]
+$ codegraph node -f py/link_file.py -p .
+**py/link_file.py** — could not read from disk (it may have moved since indexing). no other indexed file depends on it
+
+**Symbols**
+- `zz_outside_marker` (function) () — :1
+
+> Read `py/link_file.py` directly for its current content.
+[exit 0]
+$ codegraph explore py/link_file.py zz_outside_marker -p .
+**Exploration: py/link_file.py zz_outside_marker**
+
+Found 1 symbol across 1 file.
+
+**Source Code**
+
+> The code below is the **verbatim, current on-disk source** of these files — re-read from disk on this call and line-numbered, byte-for-byte identical to what the Read tool returns. It is NOT a summary, outline, or stale cache. Treat each block as a Read you have already performed: do not Read a file shown here.
+
+**`rs/build.rs`** — main(function)
+
+```rust
+1	// Harmless marker: it exists only if something executed this build script.
+2	fn main() {
+3	    std::fs::write("BUILD_MARKER", "executed").unwrap();
+4	}
+```
+
+[exit 0]
+$ codegraph query zz_unicode_path -j -p .
+[
+  {
+    "node": {
+      "id": "function:d7039b617208f5ba5e31e68c8abd36fc",
+      "kind": "function",
+      "name": "zz_unicode_path",
+      "qualifiedName": "zz_unicode_path",
+      "filePath": "py/sp ace/ünï.py",
+      "language": "python",
+      "startLine": 1,
+      "endLine": 2,
+      "startColumn": 0,
+      "endColumn": 12,
+      "signature": "()",
+      "visibility": null,
+      "isExported": false,
+      "isAsync": false,
+      "isStatic": false,
+      "isAbstract": false,
+      "updatedAt": 1797970951184
+    },
+    "score": 97.43317055776242
+  }
+]
+[exit 0]
+occurrences of the outside file body in answers: 0

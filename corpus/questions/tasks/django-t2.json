@@ -1,0 +1,68 @@
+{
+ "schema_version": 1,
+ "canary": "zxcanary-653c63b894aab0e9a15bcf4d",
+ "id": "django-t2",
+ "corpus": "django",
+ "tree_sha256": "196165687fd2e49c02c3445803299f5dc2af2108ce8368d35ffd913d24fc91e8",
+ "prompt": "Add a fetch mode `FETCH_WARN`, importable from `django.db.models` and usable with `QuerySet.fetch_mode()`. Whenever it has to load a field or relation on demand, it emits a warning of a new category, `django.core.exceptions.FieldFetchWarning` (a `Warning` subclass), whose message names the model class and field as `Model.field` (for example `Item.title` for a deferred field, or `Owner.profile` for a reverse one-to-one relation), and then loads it for that one instance only, as `FETCH_ONE` does. Values that are already loaded emit nothing. Related objects loaded this way keep the mode, as with the other fetch modes. Pickling and unpickling `FETCH_WARN` gives back the same object.",
+ "citations": [
+  {
+   "file": "django/db/models/fetch_modes.py",
+   "lines": [
+    49,
+    61
+   ],
+   "anchor": "class FetchRaise(FetchMode):",
+   "supports": "the existing fetch modes"
+  },
+  {
+   "file": "django/db/models/__init__.py",
+   "lines": [
+    43,
+    43
+   ],
+   "anchor": "from django.db.models.fetch_modes import",
+   "supports": "public export"
+  },
+  {
+   "file": "django/core/exceptions.py",
+   "lines": [
+    135,
+    135
+   ],
+   "anchor": "class FieldFetchBlocked(FieldError):",
+   "supports": "where the fetch exceptions live"
+  }
+ ],
+ "check": {
+  "image": "python:3.12-slim",
+  "files": [
+   {
+    "from": "django-t2/check_fetch_warn.py",
+    "to": "check_fetch_warn.py"
+   },
+   {
+    "from": "django-t2/checkapp/__init__.py",
+    "to": "checkapp/__init__.py"
+   },
+   {
+    "from": "django-t2/checkapp/models.py",
+    "to": "checkapp/models.py"
+   }
+  ],
+  "setup": "python -m venv .venv && .venv/bin/pip install asgiref==3.14.0 sqlparse==0.5.3",
+  "command": "PYTHONPATH=. .venv/bin/python -B check_fetch_warn.py"
+ },
+ "status": "validated",
+ "validation": {
+  "date": "2026-12-22",
+  "host": "Linux aarch64",
+  "at_pinned_commit": "fails: ImportError, cannot import name FieldFetchWarning from django.core.exceptions",
+  "with_reference": "check exits 0 and prints ok",
+  "reference_sha256": "3074ced00f1c5f7b44cbd32832fb772940189f8e3b70d7f7767074182ba032e6",
+  "commands": [
+   "python -m venv .venv && .venv/bin/pip install asgiref==3.14.0 sqlparse==0.5.3",
+   "PYTHONPATH=. .venv/bin/python -B check_fetch_warn.py"
+  ]
+ }
+}

@@ -1,0 +1,1367 @@
+--- before sync
+$ codegraph callers parse_config -j -p .
+⚠ 3 files changed on disk after they were last indexed (py/config.py, py/crlf.py, rs/src/app.rs), so line numbers from them may be off. Run "codegraph sync" to update the index.
+{
+  "symbol": "parse_config",
+  "targets": [
+    {
+      "name": "parse_config",
+      "kind": "function",
+      "filePath": "py/config.py",
+      "startLine": 1,
+      "id": "function:23c9ae7c1f083987c95b2a60bcee9cf0",
+      "qualifiedName": "parse_config",
+      "language": "python"
+    },
+    {
+      "name": "parse_config",
+      "kind": "function",
+      "filePath": "py/legacy.py",
+      "startLine": 1,
+      "id": "function:54de6e2aed0e0629e1c7e1a7187cc4e1",
+      "qualifiedName": "parse_config",
+      "language": "python"
+    },
+    {
+      "name": "parse_config",
+      "kind": "function",
+      "filePath": "rs/src/config.rs",
+      "startLine": 1,
+      "id": "function:dcc8dbba721d45d2c307457edf09103d",
+      "qualifiedName": "parse_config",
+      "language": "rust"
+    },
+    {
+      "name": "parse_config",
+      "kind": "function",
+      "filePath": "rs/src/legacy.rs",
+      "startLine": 1,
+      "id": "function:90caad31c37e49b4fcb74447a11a9ae7",
+      "qualifiedName": "parse_config",
+      "language": "rust"
+    }
+  ],
+  "ambiguous": true,
+  "aggregation": "union",
+  "filteredOut": false,
+  "changedOnDisk": [
+    "py/config.py",
+    "py/crlf.py",
+    "rs/src/app.rs"
+  ],
+  "definitions": [
+    {
+      "definition": {
+        "name": "parse_config",
+        "kind": "function",
+        "filePath": "py/config.py",
+        "startLine": 1,
+        "id": "function:23c9ae7c1f083987c95b2a60bcee9cf0",
+        "qualifiedName": "parse_config",
+        "language": "python"
+      },
+      "roots": [
+        "function:23c9ae7c1f083987c95b2a60bcee9cf0"
+      ],
+      "callers": [
+        {
+          "id": "function:5720efa7a4b655b219a13fc673f2c161",
+          "name": "load",
+          "kind": "function",
+          "filePath": "py/app.py",
+          "startLine": 5,
+          "relationships": [
+            "calls"
+          ],
+          "lines": [
+            6
+          ],
+          "recursive": false
+        },
+        {
+          "id": "function:c132b966fbb4fd13ac63681b34ee1eff",
+          "name": "before_error",
+          "kind": "function",
+          "filePath": "py/broken.py",
+          "startLine": 4,
+          "relationships": [
+            "calls"
+          ],
+          "lines": [
+            5
+          ],
+          "recursive": false
+        },
+        {
+          "id": "function:c375586481f917f09509a8bd349105a3",
+          "name": "grüße",
+          "kind": "function",
+          "filePath": "py/crlf.py",
+          "startLine": 4,
+          "relationships": [
+            "calls"
+          ],
+          "lines": [
+            6
+          ],
+          "recursive": false
+        },
+        {
+          "id": "function:e741a691fbdf635724034e244896f8ae",
+          "name": "shadowed",
+          "kind": "function",
+          "filePath": "py/app.py",
+          "startLine": 14,
+          "relationships": [
+            "calls"
+          ],
+          "lines": [
+            16
+          ],
+          "recursive": false
+        },
+        {
+          "id": "file:py/app.py",
+          "name": "app.py",
+          "kind": "file",
+          "filePath": "py/app.py",
+          "startLine": 1,
+          "relationships": [
+            "imports"
+          ],
+          "lines": [
+            2
+          ],
+          "recursive": false
+        },
+        {
+          "id": "file:py/broken.py",
+          "name": "broken.py",
+          "kind": "file",
+          "filePath": "py/broken.py",
+          "startLine": 1,
+          "relationships": [
+            "imports"
+          ],
+          "lines": [
+            1
+          ],
+          "recursive": false
+        },
+        {
+          "id": "file:py/crlf.py",
+          "name": "crlf.py",
+          "kind": "file",
+          "filePath": "py/crlf.py",
+          "startLine": 1,
+          "relationships": [
+            "imports"
+          ],
+          "lines": [
+            1
+          ],
+          "recursive": false
+        }
+      ],
+      "edges": [
+        {
+          "source": "function:5720efa7a4b655b219a13fc673f2c161",
+          "target": "function:23c9ae7c1f083987c95b2a60bcee9cf0",
+          "kind": "calls",
+          "metadata": {
+            "confidence": 0.9,
+            "resolvedBy": "import",
+            "refName": "parse_config"
+          },
+          "line": 6,
+          "column": 11,
+          "provenance": null
+        },
+        {
+          "source": "function:c132b966fbb4fd13ac63681b34ee1eff",
+          "target": "function:23c9ae7c1f083987c95b2a60bcee9cf0",
+          "kind": "calls",
+          "metadata": {
+            "confidence": 0.9,
+            "resolvedBy": "import",
+            "refName": "parse_config"
+          },
+          "line": 5,
+          "column": 11,
+          "provenance": null
+        },
+        {
+          "source": "function:c375586481f917f09509a8bd349105a3",
+          "target": "function:23c9ae7c1f083987c95b2a60bcee9cf0",
+          "kind": "calls",
+          "metadata": {
+            "confidence": 0.9,
+            "resolvedBy": "import",
+            "refName": "parse_config"
+          },
+          "line": 6,
+          "column": 11,
+          "provenance": null
+        },
+        {
+          "source": "function:e741a691fbdf635724034e244896f8ae",
+          "target": "function:23c9ae7c1f083987c95b2a60bcee9cf0",
+          "kind": "calls",
+          "metadata": {
+            "confidence": 0.9,
+            "resolvedBy": "import",
+            "refName": "parse_config"
+          },
+          "line": 16,
+          "column": 11,
+          "provenance": null
+        },
+        {
+          "source": "file:py/app.py",
+          "target": "function:23c9ae7c1f083987c95b2a60bcee9cf0",
+          "kind": "imports",
+          "metadata": {
+            "confidence": 0.9,
+            "resolvedBy": "import",
+            "refName": "parse_config"
+          },
+          "line": 2,
+          "column": 19,
+          "provenance": null
+        },
+        {
+          "source": "file:py/broken.py",
+          "target": "function:23c9ae7c1f083987c95b2a60bcee9cf0",
+          "kind": "imports",
+          "metadata": {
+            "confidence": 0.9,
+            "resolvedBy": "import",
+            "refName": "parse_config"
+          },
+          "line": 1,
+          "column": 19,
+          "provenance": null
+        },
+        {
+          "source": "file:py/crlf.py",
+          "target": "function:23c9ae7c1f083987c95b2a60bcee9cf0",
+          "kind": "imports",
+          "metadata": {
+            "confidence": 0.9,
+            "resolvedBy": "import",
+            "refName": "parse_config"
+          },
+          "line": 1,
+          "column": 19,
+          "provenance": null
+        }
+      ],
+      "total": 7,
+      "limit": 20,
+      "truncated": false
+    },
+    {
+      "definition": {
+        "name": "parse_config",
+        "kind": "function",
+        "filePath": "py/legacy.py",
+        "startLine": 1,
+        "id": "function:54de6e2aed0e0629e1c7e1a7187cc4e1",
+        "qualifiedName": "parse_config",
+        "language": "python"
+      },
+      "roots": [
+        "function:54de6e2aed0e0629e1c7e1a7187cc4e1"
+      ],
+      "callers": [
+        {
+          "id": "function:8e2cd015a9f31477f60523f384b0e93e",
+          "name": "load_legacy",
+          "kind": "function",
+          "filePath": "py/app.py",
+          "startLine": 9,
+          "relationships": [
+            "calls"
+          ],
+          "lines": [
+            10
+          ],
+          "recursive": false
+        },
+        {
+          "id": "variable:4d6b8200b8ce545c99b9c9c03e124bae",
+          "name": "HANDLERS",
+          "kind": "variable",
+          "filePath": "py/app.py",
+          "startLine": 19,
+          "relationships": [
+            "references"
+          ],
+          "lines": [
+            19
+          ],
+          "recursive": false
+        }
+      ],
+      "edges": [
+        {
+          "source": "function:8e2cd015a9f31477f60523f384b0e93e",
+          "target": "function:54de6e2aed0e0629e1c7e1a7187cc4e1",
+          "kind": "calls",
+          "metadata": {
+            "confidence": 0.85,
+            "resolvedBy": "import",
+            "refName": "legacy.parse_config"
+          },
+          "line": 10,
+          "column": 11,
+          "provenance": null
+        },
+        {
+          "source": "variable:4d6b8200b8ce545c99b9c9c03e124bae",
+          "target": "function:54de6e2aed0e0629e1c7e1a7187cc4e1",
+          "kind": "references",
+          "metadata": {
+            "confidence": 0.9,
+            "resolvedBy": "function-ref",
+            "refName": "legacy.parse_config",
+            "refKind": "function_ref",
+            "fnRef": true
+          },
+          "line": 19,
+          "column": 29,
+          "provenance": null
+        }
+      ],
+      "total": 2,
+      "limit": 20,
+      "truncated": false
+    },
+    {
+      "definition": {
+        "name": "parse_config",
+        "kind": "function",
+        "filePath": "rs/src/config.rs",
+        "startLine": 1,
+        "id": "function:dcc8dbba721d45d2c307457edf09103d",
+        "qualifiedName": "parse_config",
+        "language": "rust"
+      },
+      "roots": [
+        "function:dcc8dbba721d45d2c307457edf09103d"
+      ],
+      "callers": [
+        {
+          "id": "function:4e784f77b87c4af6d3e2fc7499756dd4",
+          "name": "load",
+          "kind": "function",
+          "filePath": "rs/src/app.rs",
+          "startLine": 3,
+          "relationships": [
+            "calls"
+          ],
+          "lines": [
+            4
+          ],
+          "recursive": false
+        },
+        {
+          "id": "file:rs/src/app.rs",
+          "name": "app.rs",
+          "kind": "file",
+          "filePath": "rs/src/app.rs",
+          "startLine": 1,
+          "relationships": [
+            "imports"
+          ],
+          "lines": [
+            1
+          ],
+          "recursive": false
+        }
+      ],
+      "edges": [
+        {
+          "source": "function:4e784f77b87c4af6d3e2fc7499756dd4",
+          "target": "function:dcc8dbba721d45d2c307457edf09103d",
+          "kind": "calls",
+          "metadata": {
+            "confidence": 0.9,
+            "resolvedBy": "exact-match",
+            "refName": "parse_config"
+          },
+          "line": 4,
+          "column": 4,
+          "provenance": null
+        },
+        {
+          "source": "file:rs/src/app.rs",
+          "target": "function:dcc8dbba721d45d2c307457edf09103d",
+          "kind": "imports",
+          "metadata": {
+            "confidence": 0.9,
+            "resolvedBy": "import",
+            "refName": "crate::config::parse_config"
+          },
+          "line": 1,
+          "column": 4,
+          "provenance": null
+        }
+      ],
+      "total": 2,
+      "limit": 20,
+      "truncated": false
+    },
+    {
+      "definition": {
+        "name": "parse_config",
+        "kind": "function",
+        "filePath": "rs/src/legacy.rs",
+        "startLine": 1,
+        "id": "function:90caad31c37e49b4fcb74447a11a9ae7",
+        "qualifiedName": "parse_config",
+        "language": "rust"
+      },
+      "roots": [
+        "function:90caad31c37e49b4fcb74447a11a9ae7"
+      ],
+      "callers": [
+        {
+          "id": "function:1a7c6da581126fd73f21f8c17c5aac80",
+          "name": "load_legacy",
+          "kind": "function",
+          "filePath": "rs/src/app.rs",
+          "startLine": 7,
+          "relationships": [
+            "calls"
+          ],
+          "lines": [
+            8
+          ],
+          "recursive": false
+        },
+        {
+          "id": "function:78084f0b5a16a958c4a17d60f25447b9",
+          "name": "wire",
+          "kind": "function",
+          "filePath": "rs/src/app.rs",
+          "startLine": 21,
+          "relationships": [
+            "references"
+          ],
+          "lines": [
+            22
+          ],
+          "recursive": false
+        }
+      ],
+      "edges": [
+        {
+          "source": "function:1a7c6da581126fd73f21f8c17c5aac80",
+          "target": "function:90caad31c37e49b4fcb74447a11a9ae7",
+          "kind": "calls",
+          "metadata": {
+            "confidence": 0.9,
+            "resolvedBy": "import",
+            "refName": "crate::legacy::parse_config"
+          },
+          "line": 8,
+          "column": 4,
+          "provenance": null
+        },
+        {
+          "source": "function:78084f0b5a16a958c4a17d60f25447b9",
+          "target": "function:90caad31c37e49b4fcb74447a11a9ae7",
+          "kind": "references",
+          "metadata": {
+            "confidence": 0.9,
+            "resolvedBy": "function-ref",
+            "refName": "crate::legacy::parse_config",
+            "refKind": "function_ref",
+            "fnRef": true
+          },
+          "line": 22,
+          "column": 28,
+          "provenance": null
+        }
+      ],
+      "total": 2,
+      "limit": 20,
+      "truncated": false
+    }
+  ],
+  "callers": [
+    {
+      "name": "load",
+      "kind": "function",
+      "filePath": "py/app.py",
+      "startLine": 5,
+      "relationships": [
+        "calls"
+      ],
+      "lines": [
+        6
+      ],
+      "recursive": false
+    },
+    {
+      "name": "before_error",
+      "kind": "function",
+      "filePath": "py/broken.py",
+      "startLine": 4,
+      "relationships": [
+        "calls"
+      ],
+      "lines": [
+        5
+      ],
+      "recursive": false
+    },
+    {
+      "name": "grüße",
+      "kind": "function",
+      "filePath": "py/crlf.py",
+      "startLine": 4,
+      "relationships": [
+        "calls"
+      ],
+      "lines": [
+        6
+      ],
+      "recursive": false
+    },
+    {
+      "name": "shadowed",
+      "kind": "function",
+      "filePath": "py/app.py",
+      "startLine": 14,
+      "relationships": [
+        "calls"
+      ],
+      "lines": [
+        16
+      ],
+      "recursive": false
+    },
+    {
+      "name": "app.py",
+      "kind": "file",
+      "filePath": "py/app.py",
+      "startLine": 1,
+      "relationships": [
+        "imports"
+      ],
+      "lines": [
+        2
+      ],
+      "recursive": false
+    },
+    {
+      "name": "broken.py",
+      "kind": "file",
+      "filePath": "py/broken.py",
+      "startLine": 1,
+      "relationships": [
+        "imports"
+      ],
+      "lines": [
+        1
+      ],
+      "recursive": false
+    },
+    {
+      "name": "crlf.py",
+      "kind": "file",
+      "filePath": "py/crlf.py",
+      "startLine": 1,
+      "relationships": [
+        "imports"
+      ],
+      "lines": [
+        1
+      ],
+      "recursive": false
+    },
+    {
+      "name": "load_legacy",
+      "kind": "function",
+      "filePath": "py/app.py",
+      "startLine": 9,
+      "relationships": [
+        "calls"
+      ],
+      "lines": [
+        10
+      ],
+      "recursive": false
+    },
+    {
+      "name": "HANDLERS",
+      "kind": "variable",
+      "filePath": "py/app.py",
+      "startLine": 19,
+      "relationships": [
+        "references"
+      ],
+      "lines": [
+        19
+      ],
+      "recursive": false
+    },
+    {
+      "name": "load",
+      "kind": "function",
+      "filePath": "rs/src/app.rs",
+      "startLine": 3,
+      "relationships": [
+        "calls"
+      ],
+      "lines": [
+        4
+      ],
+      "recursive": false
+    },
+    {
+      "name": "app.rs",
+      "kind": "file",
+      "filePath": "rs/src/app.rs",
+      "startLine": 1,
+      "relationships": [
+        "imports"
+      ],
+      "lines": [
+        1
+      ],
+      "recursive": false
+    },
+    {
+      "name": "load_legacy",
+      "kind": "function",
+      "filePath": "rs/src/app.rs",
+      "startLine": 7,
+      "relationships": [
+        "calls"
+      ],
+      "lines": [
+        8
+      ],
+      "recursive": false
+    },
+    {
+      "name": "wire",
+      "kind": "function",
+      "filePath": "rs/src/app.rs",
+      "startLine": 21,
+      "relationships": [
+        "references"
+      ],
+      "lines": [
+        22
+      ],
+      "recursive": false
+    }
+  ],
+  "total": 13,
+  "limit": 20,
+  "truncated": false
+}
+[exit 0]
+$ codegraph status .
+
+CodeGraph Status
+
+Project: /tmp/f
+
+Index Statistics:
+  Files:     12
+  Nodes:     46
+  Edges:     64
+  DB Size:   0.23 MB
+  Backend:   node:sqlite — built-in (full WAL)
+  Journal:   wal
+
+Nodes by Kind:
+  function        21
+  file            12
+  import          6
+  method          3
+  class           2
+  interface       1
+  variable        1
+
+Files by Language:
+  python          5
+  rust            5  (4 with symbols)
+  typescript      2
+
+Pending Changes:
+  Added:     1 files
+  Modified:  2 files
+  Removed:   1 files
+ℹ Run "codegraph sync" to update the index
+
+[exit 0]
+--- explore before sync
+**Exploration: who calls parse_config**
+
+Found 19 symbols across 4 files.
+
+**Blast radius — what depends on these (update/verify before editing)**
+
+- `parse_config` (py/config.py:1) — 7 callers in `py/app.py`, `py/broken.py`, `py/crlf.py`; no tests found within 3 caller hops
+- `parse_config` (rs/src/config.rs:1) — 2 callers in `rs/src/app.rs`; no tests found within 3 caller hops
+- `parse_config` (py/legacy.py:1) — 2 callers in `py/app.py`; no tests found within 3 caller hops
+- `parse_config` (rs/src/legacy.rs:1) — 2 callers in `rs/src/app.rs`; no tests found within 3 caller hops
+- `Parser` (ts/parsers.ts:1) — 2 callers in `ts/app.ts`; no tests found within 3 caller hops
+
+**Source Code**
+
+> The code below is the **verbatim, current on-disk source** of these files — re-read from disk on this call and line-numbered, byte-for-byte identical to what the Read tool returns. It is NOT a summary, outline, or stale cache. Treat each block as a Read you have already performed: do not Read a file shown here.
+
+**`rs/src/config.rs`** — parse_config(function)
+
+```rust
+1	pub fn parse_config(text: &str) -> usize {
+2	    text.len()
+3	}
+```
+
+**`rs/src/app.rs`** — shadowed(function), load(function), load_legacy(function), wire(function), dispatch(function), +1 more · ⚠ changed since last index sync — source below is current; the symbol list may be outdated
+
+```rust
+1	use crate::config::parse_config;
+2	
+3	
+4	pub fn load_legacy() -> usize {
+5	    crate::legacy::parse_config("b")
+6	}
+7	
+8	// parse_config is mentioned in this comment but not called.
+9	pub fn shadowed() -> usize {
+10	    let parse_config = |_: &str| 1;
+11	    parse_config("c")
+12	}
+13	
+--- sync
+$ codegraph sync -q .
+[exit 0]
+--- after sync
+$ codegraph callers parse_config -j -p .
+{
+  "symbol": "parse_config",
+  "targets": [
+    {
+      "name": "parse_config",
+      "kind": "function",
+      "filePath": "py/legacy.py",
+      "startLine": 1,
+      "id": "function:54de6e2aed0e0629e1c7e1a7187cc4e1",
+      "qualifiedName": "parse_config",
+      "language": "python"
+    },
+    {
+      "name": "parse_config",
+      "kind": "function",
+      "filePath": "rs/src/config.rs",
+      "startLine": 1,
+      "id": "function:dcc8dbba721d45d2c307457edf09103d",
+      "qualifiedName": "parse_config",
+      "language": "rust"
+    },
+    {
+      "name": "parse_config",
+      "kind": "function",
+      "filePath": "rs/src/legacy.rs",
+      "startLine": 1,
+      "id": "function:90caad31c37e49b4fcb74447a11a9ae7",
+      "qualifiedName": "parse_config",
+      "language": "rust"
+    }
+  ],
+  "ambiguous": true,
+  "aggregation": "union",
+  "filteredOut": false,
+  "definitions": [
+    {
+      "definition": {
+        "name": "parse_config",
+        "kind": "function",
+        "filePath": "py/legacy.py",
+        "startLine": 1,
+        "id": "function:54de6e2aed0e0629e1c7e1a7187cc4e1",
+        "qualifiedName": "parse_config",
+        "language": "python"
+      },
+      "roots": [
+        "function:54de6e2aed0e0629e1c7e1a7187cc4e1"
+      ],
+      "callers": [
+        {
+          "id": "function:1064a5e3219e8cf39819c0d77bb0de1a",
+          "name": "added",
+          "kind": "function",
+          "filePath": "py/added.py",
+          "startLine": 4,
+          "relationships": [
+            "calls"
+          ],
+          "lines": [
+            5
+          ],
+          "recursive": false
+        },
+        {
+          "id": "function:5720efa7a4b655b219a13fc673f2c161",
+          "name": "load",
+          "kind": "function",
+          "filePath": "py/app.py",
+          "startLine": 5,
+          "relationships": [
+            "calls"
+          ],
+          "lines": [
+            6
+          ],
+          "recursive": false
+        },
+        {
+          "id": "function:8e2cd015a9f31477f60523f384b0e93e",
+          "name": "load_legacy",
+          "kind": "function",
+          "filePath": "py/app.py",
+          "startLine": 9,
+          "relationships": [
+            "calls"
+          ],
+          "lines": [
+            10
+          ],
+          "recursive": false
+        },
+        {
+          "id": "function:c132b966fbb4fd13ac63681b34ee1eff",
+          "name": "before_error",
+          "kind": "function",
+          "filePath": "py/broken.py",
+          "startLine": 4,
+          "relationships": [
+            "calls"
+          ],
+          "lines": [
+            5
+          ],
+          "recursive": false
+        },
+        {
+          "id": "file:py/added.py",
+          "name": "added.py",
+          "kind": "file",
+          "filePath": "py/added.py",
+          "startLine": 1,
+          "relationships": [
+            "imports"
+          ],
+          "lines": [
+            1
+          ],
+          "recursive": false
+        },
+        {
+          "id": "file:py/app.py",
+          "name": "app.py",
+          "kind": "file",
+          "filePath": "py/app.py",
+          "startLine": 1,
+          "relationships": [
+            "imports"
+          ],
+          "lines": [
+            2
+          ],
+          "recursive": false
+        },
+        {
+          "id": "file:py/broken.py",
+          "name": "broken.py",
+          "kind": "file",
+          "filePath": "py/broken.py",
+          "startLine": 1,
+          "relationships": [
+            "imports"
+          ],
+          "lines": [
+            1
+          ],
+          "recursive": false
+        },
+        {
+          "id": "variable:4d6b8200b8ce545c99b9c9c03e124bae",
+          "name": "HANDLERS",
+          "kind": "variable",
+          "filePath": "py/app.py",
+          "startLine": 19,
+          "relationships": [
+            "references"
+          ],
+          "lines": [
+            19
+          ],
+          "recursive": false
+        }
+      ],
+      "edges": [
+        {
+          "source": "function:1064a5e3219e8cf39819c0d77bb0de1a",
+          "target": "function:54de6e2aed0e0629e1c7e1a7187cc4e1",
+          "kind": "calls",
+          "metadata": {
+            "confidence": 0.9,
+            "resolvedBy": "import",
+            "refName": "parse_config"
+          },
+          "line": 5,
+          "column": 11,
+          "provenance": null
+        },
+        {
+          "source": "function:5720efa7a4b655b219a13fc673f2c161",
+          "target": "function:54de6e2aed0e0629e1c7e1a7187cc4e1",
+          "kind": "calls",
+          "metadata": {
+            "confidence": 0.4,
+            "resolvedBy": "exact-match",
+            "refName": "parse_config"
+          },
+          "line": 6,
+          "column": 11,
+          "provenance": null
+        },
+        {
+          "source": "function:8e2cd015a9f31477f60523f384b0e93e",
+          "target": "function:54de6e2aed0e0629e1c7e1a7187cc4e1",
+          "kind": "calls",
+          "metadata": {
+            "confidence": 0.85,
+            "resolvedBy": "import",
+            "refName": "legacy.parse_config"
+          },
+          "line": 10,
+          "column": 11,
+          "provenance": null
+        },
+        {
+          "source": "function:c132b966fbb4fd13ac63681b34ee1eff",
+          "target": "function:54de6e2aed0e0629e1c7e1a7187cc4e1",
+          "kind": "calls",
+          "metadata": {
+            "confidence": 0.4,
+            "resolvedBy": "exact-match",
+            "refName": "parse_config"
+          },
+          "line": 5,
+          "column": 11,
+          "provenance": null
+        },
+        {
+          "source": "file:py/added.py",
+          "target": "function:54de6e2aed0e0629e1c7e1a7187cc4e1",
+          "kind": "imports",
+          "metadata": {
+            "confidence": 0.9,
+            "resolvedBy": "import",
+            "refName": "parse_config"
+          },
+          "line": 1,
+          "column": 19,
+          "provenance": null
+        },
+        {
+          "source": "file:py/app.py",
+          "target": "function:54de6e2aed0e0629e1c7e1a7187cc4e1",
+          "kind": "imports",
+          "metadata": {
+            "confidence": 0.4,
+            "resolvedBy": "exact-match",
+            "refName": "parse_config"
+          },
+          "line": 2,
+          "column": 19,
+          "provenance": null
+        },
+        {
+          "source": "file:py/broken.py",
+          "target": "function:54de6e2aed0e0629e1c7e1a7187cc4e1",
+          "kind": "imports",
+          "metadata": {
+            "confidence": 0.4,
+            "resolvedBy": "exact-match",
+            "refName": "parse_config"
+          },
+          "line": 1,
+          "column": 19,
+          "provenance": null
+        },
+        {
+          "source": "variable:4d6b8200b8ce545c99b9c9c03e124bae",
+          "target": "function:54de6e2aed0e0629e1c7e1a7187cc4e1",
+          "kind": "references",
+          "metadata": {
+            "confidence": 0.9,
+            "resolvedBy": "function-ref",
+            "refName": "legacy.parse_config",
+            "refKind": "function_ref",
+            "fnRef": true
+          },
+          "line": 19,
+          "column": 29,
+          "provenance": null
+        }
+      ],
+      "total": 8,
+      "limit": 20,
+      "truncated": false
+    },
+    {
+      "definition": {
+        "name": "parse_config",
+        "kind": "function",
+        "filePath": "rs/src/config.rs",
+        "startLine": 1,
+        "id": "function:dcc8dbba721d45d2c307457edf09103d",
+        "qualifiedName": "parse_config",
+        "language": "rust"
+      },
+      "roots": [
+        "function:dcc8dbba721d45d2c307457edf09103d"
+      ],
+      "callers": [
+        {
+          "id": "file:rs/src/app.rs",
+          "name": "app.rs",
+          "kind": "file",
+          "filePath": "rs/src/app.rs",
+          "startLine": 1,
+          "relationships": [
+            "imports"
+          ],
+          "lines": [
+            1
+          ],
+          "recursive": false
+        }
+      ],
+      "edges": [
+        {
+          "source": "file:rs/src/app.rs",
+          "target": "function:dcc8dbba721d45d2c307457edf09103d",
+          "kind": "imports",
+          "metadata": {
+            "confidence": 0.9,
+            "resolvedBy": "import",
+            "refName": "crate::config::parse_config"
+          },
+          "line": 1,
+          "column": 4,
+          "provenance": null
+        }
+      ],
+      "total": 1,
+      "limit": 20,
+      "truncated": false
+    },
+    {
+      "definition": {
+        "name": "parse_config",
+        "kind": "function",
+        "filePath": "rs/src/legacy.rs",
+        "startLine": 1,
+        "id": "function:90caad31c37e49b4fcb74447a11a9ae7",
+        "qualifiedName": "parse_config",
+        "language": "rust"
+      },
+      "roots": [
+        "function:90caad31c37e49b4fcb74447a11a9ae7"
+      ],
+      "callers": [
+        {
+          "id": "function:9e2220ba9dacff792df2efb207c9e84e",
+          "name": "load_legacy",
+          "kind": "function",
+          "filePath": "rs/src/app.rs",
+          "startLine": 4,
+          "relationships": [
+            "calls"
+          ],
+          "lines": [
+            5
+          ],
+          "recursive": false
+        },
+        {
+          "id": "function:80f5858af23531c5c829cefd4742ef58",
+          "name": "wire",
+          "kind": "function",
+          "filePath": "rs/src/app.rs",
+          "startLine": 18,
+          "relationships": [
+            "references"
+          ],
+          "lines": [
+            19
+          ],
+          "recursive": false
+        }
+      ],
+      "edges": [
+        {
+          "source": "function:9e2220ba9dacff792df2efb207c9e84e",
+          "target": "function:90caad31c37e49b4fcb74447a11a9ae7",
+          "kind": "calls",
+          "metadata": {
+            "confidence": 0.9,
+            "resolvedBy": "import",
+            "refName": "crate::legacy::parse_config"
+          },
+          "line": 5,
+          "column": 4,
+          "provenance": null
+        },
+        {
+          "source": "function:80f5858af23531c5c829cefd4742ef58",
+          "target": "function:90caad31c37e49b4fcb74447a11a9ae7",
+          "kind": "references",
+          "metadata": {
+            "confidence": 0.9,
+            "resolvedBy": "function-ref",
+            "refName": "crate::legacy::parse_config",
+            "refKind": "function_ref",
+            "fnRef": true
+          },
+          "line": 19,
+          "column": 28,
+          "provenance": null
+        }
+      ],
+      "total": 2,
+      "limit": 20,
+      "truncated": false
+    }
+  ],
+  "callers": [
+    {
+      "name": "added",
+      "kind": "function",
+      "filePath": "py/added.py",
+      "startLine": 4,
+      "relationships": [
+        "calls"
+      ],
+      "lines": [
+        5
+      ],
+      "recursive": false
+    },
+    {
+      "name": "load",
+      "kind": "function",
+      "filePath": "py/app.py",
+      "startLine": 5,
+      "relationships": [
+        "calls"
+      ],
+      "lines": [
+        6
+      ],
+      "recursive": false
+    },
+    {
+      "name": "load_legacy",
+      "kind": "function",
+      "filePath": "py/app.py",
+      "startLine": 9,
+      "relationships": [
+        "calls"
+      ],
+      "lines": [
+        10
+      ],
+      "recursive": false
+    },
+    {
+      "name": "before_error",
+      "kind": "function",
+      "filePath": "py/broken.py",
+      "startLine": 4,
+      "relationships": [
+        "calls"
+      ],
+      "lines": [
+        5
+      ],
+      "recursive": false
+    },
+    {
+      "name": "added.py",
+      "kind": "file",
+      "filePath": "py/added.py",
+      "startLine": 1,
+      "relationships": [
+        "imports"
+      ],
+      "lines": [
+        1
+      ],
+      "recursive": false
+    },
+    {
+      "name": "app.py",
+      "kind": "file",
+      "filePath": "py/app.py",
+      "startLine": 1,
+      "relationships": [
+        "imports"
+      ],
+      "lines": [
+        2
+      ],
+      "recursive": false
+    },
+    {
+      "name": "broken.py",
+      "kind": "file",
+      "filePath": "py/broken.py",
+      "startLine": 1,
+      "relationships": [
+        "imports"
+      ],
+      "lines": [
+        1
+      ],
+      "recursive": false
+    },
+    {
+      "name": "HANDLERS",
+      "kind": "variable",
+      "filePath": "py/app.py",
+      "startLine": 19,
+      "relationships": [
+        "references"
+      ],
+      "lines": [
+        19
+      ],
+      "recursive": false
+    },
+    {
+      "name": "app.rs",
+      "kind": "file",
+      "filePath": "rs/src/app.rs",
+      "startLine": 1,
+      "relationships": [
+        "imports"
+      ],
+      "lines": [
+        1
+      ],
+      "recursive": false
+    },
+    {
+      "name": "load_legacy",
+      "kind": "function",
+      "filePath": "rs/src/app.rs",
+      "startLine": 4,
+      "relationships": [
+        "calls"
+      ],
+      "lines": [
+        5
+      ],
+      "recursive": false
+    },
+    {
+      "name": "wire",
+      "kind": "function",
+      "filePath": "rs/src/app.rs",
+      "startLine": 18,
+      "relationships": [
+        "references"
+      ],
+      "lines": [
+        19
+      ],
+      "recursive": false
+    }
+  ],
+  "total": 11,
+  "limit": 20,
+  "truncated": false
+}
+[exit 0]
+$ codegraph callers parse_settings -j -p .
+{
+  "symbol": "parse_settings",
+  "targets": [
+    {
+      "name": "parse_settings",
+      "kind": "function",
+      "filePath": "py/config.py",
+      "startLine": 1,
+      "id": "function:0e1191cde8dafe5409db105d19f286f1",
+      "qualifiedName": "parse_settings",
+      "language": "python"
+    }
+  ],
+  "ambiguous": false,
+  "aggregation": "definition",
+  "filteredOut": false,
+  "definitions": [
+    {
+      "definition": {
+        "name": "parse_settings",
+        "kind": "function",
+        "filePath": "py/config.py",
+        "startLine": 1,
+        "id": "function:0e1191cde8dafe5409db105d19f286f1",
+        "qualifiedName": "parse_settings",
+        "language": "python"
+      },
+      "roots": [
+        "function:0e1191cde8dafe5409db105d19f286f1"
+      ],
+      "callers": [],
+      "edges": [],
+      "total": 0,
+      "limit": 20,
+      "truncated": false
+    }
+  ],
+  "callers": [],
+  "total": 0,
+  "limit": 20,
+  "truncated": false
+}
+[exit 0]
+--- call edges into parse_config after the rename
+py/added.py:5 added -calls-> py/legacy.py parse_config provenance=- by=import confidence=0.9
+py/app.py:10 load_legacy -calls-> py/legacy.py parse_config provenance=- by=import confidence=0.85
+py/app.py:6 load -calls-> py/legacy.py parse_config provenance=- by=exact-match confidence=0.4
+py/broken.py:5 before_error -calls-> py/legacy.py parse_config provenance=- by=exact-match confidence=0.4
+rs/src/app.rs:5 load_legacy -calls-> rs/src/legacy.rs parse_config provenance=- by=import confidence=0.9
+--- unresolved references
+## unresolved_refs
+py/app.py:16 parse_config calls failed
+py/app.py:23 HANDLERS[key] calls failed
+py/app.py:27 getattr calls failed
+py/app.py:27 getattr(module, name) calls failed
+py/config.py:2 len calls failed
+py/legacy.py:2 text.count calls failed
+rs/build.rs:3 std::fs::write calls failed
+rs/build.rs:3 std::fs::write().unwrap calls failed
+rs/src/app.rs:1 crate imports failed
+rs/src/app.rs:11 parse_config calls failed
+rs/src/app.rs:15 f calls failed
+rs/src/config.rs:2 text.len calls failed
+rs/src/legacy.rs:2 text.lines calls failed
+rs/src/legacy.rs:2 text.lines().count calls failed
+ts/app.ts:11 Record references failed
+ts/parsers.ts:13 text.split calls failed

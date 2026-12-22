@@ -2,7 +2,7 @@
 
 [Architecture](../architecture.md) · [Requirements](../requirements.md) · [Verification matrix](../verification-matrix.md) · [Milestones](../milestones.md)
 
-**Version 2 · No measured run has been made.** This protocol covers [EXP-COV-001](../requirements.md#exp-cov-001), [EXP-COST-001](../requirements.md#exp-cost-001), [EXP-COST-004](../requirements.md#exp-cost-004) and [EXP-PERF-003](../requirements.md#exp-perf-003). It is frozen when it merges to `main`. Every run records the protocol commit it was made under. Section 12 says how it can change.
+**Version 3 · No measured run has been made.** This protocol covers [EXP-COV-001](../requirements.md#exp-cov-001), [EXP-COST-001](../requirements.md#exp-cost-001), [EXP-COST-004](../requirements.md#exp-cost-004) and [EXP-PERF-003](../requirements.md#exp-perf-003). It is frozen when it merges to `main`. Every run records the protocol commit it was made under. Section 12 says how it can change.
 
 Claims about tools are marked **observed** (seen on the project host on 2026-12-22), **documented** (stated by the vendor, not checked here) or **unknown**.
 
@@ -53,11 +53,13 @@ Every arm keeps the agent's own search and read tools. The added tool is the onl
 
 **No cross-vendor token comparison.** Claude and GPT models use different tokenizers and carry different fixed prompts. Token counts are compared only within one parent agent.
 
-**`CC-S` is Blocked.** Section 3.4 of the [Spanner Omni licence terms](https://cloud.google.com/terms/spanner-omni-license-terms) (last modified 2026-04-22) allows benchmark tests, but forbids disclosing the results publicly or to any third party. The exceptions need Google's prior written consent and further conditions. This project publishes its results, so nothing is run or measured with SpannerCG until the project owner decides. The arm stays listed so the gap is visible, and every result says that SpannerCG was not measured.
+**`CC-S` is Blocked by the project owner's decision of 2026-12-22.** SpannerCG is compared from its source and documentation only (ZEXP-12). Nothing of SpannerCG is run, including any mode that needs no Spanner backend. CodeGraph (`CC-G`) is measured instead.
+
+The reason is the licence. Section 3.4 of the [Spanner Omni licence terms](https://cloud.google.com/terms/spanner-omni-license-terms) (last modified 2026-04-22) allows benchmark tests, but forbids disclosing the results publicly or to any third party. The exceptions need Google's prior written consent and further conditions. This project publishes its results. The arm stays listed so the gap is visible, and every result says that SpannerCG was not measured.
 
 The design does not depend on it. Each candidate is compared with `CC-0`, the literal-search control still separates graph from search, and `CC-G` still covers a graph tool.
 
-**Adding it later.** Never add `CC-S` runs to blocks that have finished. Run a supplement made of new blocks, with its own shuffle seed:
+**Adding it later** needs a new decision from the project owner. Never add `CC-S` runs to blocks that have finished. Run a supplement made of new blocks, with its own shuffle seed:
 
 - a pilot of 4 questions × (`CC-0`, `CC-S`) × 2, which is 16 runs
 - a baseline of 72 questions × (`CC-0`, `CC-S`) × 1, which is 144 runs and about 53 million tokens.
@@ -444,7 +446,13 @@ Grader usage is reported as evaluation overhead and never charged to an arm.
 
 ## 10. Staged plan
 
-No measured run starts until this protocol is merged. The screen and the pilot also wait for the merged runner, the recorded corpus digest, a passed negative control (section 3.3) and the project owner's decision on subscription use. Stages 0 and 1 are excluded from results. Each later stage needs explore-lead's go-ahead, based on the usage of the stage before it.
+No measured run starts until this protocol is merged. The screen and the pilot also wait for the merged runner, the recorded corpus digest, a passed negative control (section 3.3) and runner evidence that attributes each provider request to the CLI (section 3.3). If that attribution cannot be verified, the runs do not start. Stages 0 and 1 are excluded from results.
+
+**What the project owner has approved.** On 2026-12-22 the project owner approved the screen and the pilot only, on the existing subscriptions: up to 200 runs (168 + 32) and about 17 million tokens. That estimate left grading out.
+
+We apply those figures as a limit on everything the two stages use: every run started, repeats included, and every token, grading included. This is stricter than what was approved. Before a run that would go past either figure, stop and ask explore-lead, who asks the project owner.
+
+**Stage 2 and every later stage need a new answer from the project owner**, based on the pilot's measured usage. explore-lead's go-ahead alone is not enough.
 
 | Stage | Purpose | Design | Runs |
 | --- | --- | --- | --- |
@@ -476,7 +484,7 @@ These are planning figures, not measurements. CodeGraph's published control runs
 | 4. Sessions | 72 million | $72 |
 | 5. Coding tasks | 48 million | $48 |
 
-These figures assume no savings from any tool and leave out grading, which adds two short requests per answer plus support checks. What share of a subscription they represent is **unknown**. The pilot replaces every number here before stage 2 is approved.
+These figures assume no savings from any tool and leave out grading, which adds two short requests per answer plus support checks. What share of a subscription they represent is **unknown**. The pilot replaces every number here before the project owner is asked about stage 2.
 
 **Usage stops.** Nothing is paid for beyond the existing subscriptions. Claude Code's stream reports the account's limit state (observed). Pause when any reported limit passes 80%, so other work on the account is not blocked. Stop at once if a run reports overage. Resume by starting a new block.
 
@@ -510,6 +518,7 @@ After stage 2 starts, any change makes a new version. Runs made under different 
 | --- | --- | --- |
 | 1 | 2026-12-22 | First version |
 | 2 | 2026-12-22 | Made before any screen, pilot or measured run. Section 4.6: a definite correct answer to a decidable ambiguous question succeeds, where version 1 failed it. Section 8.2: the two kinds are reported. Section 9.1: a replacement keeps the language where it can, and the order is fixed. Section 12: rules other than the gates and margin can be corrected before stage 0b. |
+| 3 | 2026-12-22 | Made before any screen, pilot or measured run. Records the project owner's decisions. Section 2: `CC-S` is Blocked by decision and nothing of SpannerCG is run. Section 10: only the screen and pilot are approved, with limits, and later stages need a new answer. Section 10 also makes provider-request attribution a condition of the first run. |
 
 ## Appendix: power simulation
 

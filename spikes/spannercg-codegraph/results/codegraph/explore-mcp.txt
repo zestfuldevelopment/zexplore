@@ -1,0 +1,112 @@
+**Exploration: who calls parse_config**
+
+Found 19 symbols across 4 files.
+
+**Blast radius — what depends on these (update/verify before editing)**
+
+- `parse_config` (py/config.py:1) — 7 callers in `py/app.py`, `py/broken.py`, `py/crlf.py`; no tests found within 3 caller hops
+- `parse_config` (rs/src/config.rs:1) — 2 callers in `rs/src/app.rs`; no tests found within 3 caller hops
+- `parse_config` (py/legacy.py:1) — 2 callers in `py/app.py`; no tests found within 3 caller hops
+- `parse_config` (rs/src/legacy.rs:1) — 2 callers in `rs/src/app.rs`; no tests found within 3 caller hops
+- `Parser` (ts/parsers.ts:1) — 2 callers in `ts/app.ts`; no tests found within 3 caller hops
+
+**Source Code**
+
+> The code below is the **verbatim, current on-disk source** of these files — re-read from disk on this call and line-numbered, byte-for-byte identical to what the Read tool returns. It is NOT a summary, outline, or stale cache. Treat each block as a Read you have already performed: do not Read a file shown here.
+
+**`rs/src/config.rs`** — parse_config(function)
+
+```rust
+1	pub fn parse_config(text: &str) -> usize {
+2	    text.len()
+3	}
+```
+
+**`rs/src/app.rs`** — shadowed(function), load(function), load_legacy(function), wire(function), dispatch(function), +1 more
+
+```rust
+1	use crate::config::parse_config;
+2	
+3	pub fn load() -> usize {
+4	    parse_config("a")
+5	}
+6	
+7	pub fn load_legacy() -> usize {
+8	    crate::legacy::parse_config("b")
+9	}
+10	
+11	// parse_config is mentioned in this comment but not called.
+12	pub fn shadowed() -> usize {
+13	    let parse_config = |_: &str| 1;
+14	    parse_config("c")
+15	}
+16	
+17	pub fn dispatch(f: fn(&str) -> usize) -> usize {
+18	    f("d")
+19	}
+20	
+21	pub fn wire() -> usize {
+22	    dispatch(crate::legacy::parse_config)
+23	}
+```
+
+**`ts/parsers.ts`** — Parser(interface), parseConfig(method), JsonParser(class), LineParser(class)
+
+```typescript
+1	export interface Parser {
+2	  parseConfig(text: string): number;
+3	}
+4	
+5	export class JsonParser implements Parser {
+6	  parseConfig(text: string): number {
+7	    return text.length;
+8	  }
+9	}
+10	
+11	export class LineParser implements Parser {
+12	  parseConfig(text: string): number {
+13	    return text.split("\n").length;
+14	  }
+15	}
+```
+
+**`py/app.py`** — shadowed(function), load(function), load_legacy(function), HANDLERS(variable), run(function), +1 more
+
+```python
+1	import legacy
+2	from config import parse_config
+3	
+4	
+5	def load():
+6	    return parse_config("a")
+7	
+8	
+9	def load_legacy():
+10	    return legacy.parse_config("b")
+11	
+12	
+13	# parse_config is mentioned in this comment but not called.
+14	def shadowed():
+15	    parse_config = len
+16	    return parse_config("c")
+17	
+18	
+19	HANDLERS = {"legacy": legacy.parse_config}
+20	
+21	
+22	def run(key):
+23	    return HANDLERS[key]("d")
+24	
+25	
+26	def reflect(module, name):
+27	    return getattr(module, name)("e")
+```
+
+**Not shown above — explore these names for their source**
+
+- py/config.py: parse_config:1
+- py/legacy.py: parse_config:1
+- rs/src/legacy.rs: parse_config:1
+- ts/app.ts: loadAny:7, loadJson:3, app.ts:1
+- py/broken.py: before_error:4, broken.py:1
+- py/crlf.py: grüße:4, crlf.py:1

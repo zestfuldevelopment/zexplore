@@ -1,0 +1,40 @@
+complete index: nodes=3791 edges=16696 status.index.state=complete
+query on the complete index: exit=0 json total=1 truncated=false completeness-fields=[] warning-on-stdout=no warning-on-stderr=no
+
+rebuild with no other process, 10 rounds
+  rebuild exit=0; afterwards nodes=3791 edges=16696 status.index.state=complete (x10)
+
+rebuild while `codegraph callers` runs repeatedly, 10 rounds
+  rebuild exit=0; afterwards nodes=3791 edges=16696 status.index.state=complete (x9)
+  rebuild exit=1 "✗ Failed to index: store worker: database is locked"; afterwards nodes=0 edges=0 status.index.state=indexing (x1)
+ answers during the rebuilds
+  exit=0 json total=1 truncated=false completeness-fields=[] warning-on-stdout=no warning-on-stderr=yes (x74)
+  exit=0 text "⚠ An index rebuild ("codegraph index") is running in another process — this answer comes f" warning-on-stdout=no warning-on-stderr=yes (x32)
+  exit=0 json total=0 truncated=false completeness-fields=[] warning-on-stdout=no warning-on-stderr=yes (x56)
+  exit=0 json total=1 truncated=false completeness-fields=[] warning-on-stdout=no warning-on-stderr=no (x15)
+  exit=1 text "✗ callers failed: CodeGraph not initialized in /tmp/repo. Run init() first." warning-on-stdout=no warning-on-stderr=no (x3)
+  exit=0 text "ℹ Symbol "search_parallel" not found" warning-on-stdout=no warning-on-stderr=no (x1)
+  exit=1 text "✗ CodeGraph not initialized in /tmp/repo" warning-on-stdout=no warning-on-stderr=no (x1)
+
+rebuild while a read-only SQLite connection polls every 2 ms (harsher than normal use), 5 rounds
+  rebuild exit=1 "✗ Failed to index: store worker: database is locked"; afterwards nodes=0 edges=0 status.index.state=indexing (x5)
+ answers during the rebuilds
+  nodes=3791 edges=16696 (x117)
+  error: unable to open database file (x4)
+  error: database is locked (x39)
+  error: no such table: nodes (x13)
+  nodes=0 edges=0 (x635)
+
+SIGKILL of a rebuild after a fixed delay, no other process
+  100ms killed: nodes=0 edges=0 status.index.state=null; query exit=0 text "ℹ Symbol "search_parallel" not found" warning-on-stdout=no warning-on-stderr=no
+     status --strict exit=1; then sync exit=0: nodes=3791 edges=16696 status.index.state=null; query exit=0 json total=1 truncated=false completeness-fields=[] warning-on-stdout=no warning-on-stderr=no
+  200ms killed: nodes=0 edges=0 status.index.state=indexing; query exit=0 text "ℹ Symbol "search_parallel" not found" warning-on-stdout=no warning-on-stderr=no
+     status --strict exit=1; then sync exit=0: nodes=3791 edges=16696 status.index.state=complete; query exit=0 json total=1 truncated=false completeness-fields=[] warning-on-stdout=no warning-on-stderr=no
+  400ms killed: nodes=3791 edges=5769 status.index.state=indexing; query exit=0 json total=0 truncated=false completeness-fields=[] warning-on-stdout=no warning-on-stderr=no
+     status --strict exit=1; then sync exit=0: nodes=3791 edges=16696 status.index.state=complete; query exit=0 json total=1 truncated=false completeness-fields=[] warning-on-stdout=no warning-on-stderr=no
+  600ms killed: nodes=3791 edges=6394 status.index.state=indexing; query exit=0 json total=0 truncated=false completeness-fields=[] warning-on-stdout=no warning-on-stderr=no
+     status --strict exit=1; then sync exit=0: nodes=3791 edges=16696 status.index.state=complete; query exit=0 json total=1 truncated=false completeness-fields=[] warning-on-stdout=no warning-on-stderr=no
+  800ms killed: nodes=3791 edges=8833 status.index.state=indexing; query exit=0 json total=1 truncated=false completeness-fields=[] warning-on-stdout=no warning-on-stderr=no
+     status --strict exit=1; then sync exit=0: nodes=3791 edges=16696 status.index.state=complete; query exit=0 json total=1 truncated=false completeness-fields=[] warning-on-stdout=no warning-on-stderr=no
+  1000ms killed: nodes=3791 edges=8833 status.index.state=indexing; query exit=0 json total=1 truncated=false completeness-fields=[] warning-on-stdout=no warning-on-stderr=no
+     status --strict exit=1; then sync exit=0: nodes=3791 edges=16696 status.index.state=complete; query exit=0 json total=1 truncated=false completeness-fields=[] warning-on-stdout=no warning-on-stderr=no

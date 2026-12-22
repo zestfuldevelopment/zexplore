@@ -1,0 +1,253 @@
+{
+  "schema_version": 1,
+  "id": "vue-core",
+  "description": "vuejs/core pinned for ZE-M0 evaluation. Selection reasons are in ../selection.json.",
+  "requirements": [
+    "EXP-COV-001",
+    "EXP-PLAT-001"
+  ],
+  "languages": [
+    "typescript"
+  ],
+  "source": {
+    "type": "git",
+    "url": "https://github.com/vuejs/core",
+    "commit": "132459294e814399d3e9e9f8f0fb8cc5bd30a4e2",
+    "licence": "MIT"
+  },
+  "file_count": 705,
+  "tree_sha256": "757b4df8d7ec131ec9cd24de6e6ea440d4400af7ad58510f30633412d1f3395f",
+  "files": [
+    {
+      "path": "packages/compiler-core/src/compile.ts",
+      "bytes": 3917,
+      "sha256": "3d2659ca9ba18dd6c47d893e79b0d2ccbe0251194c79f67acb80f12f7141d153",
+      "line_endings": "lf",
+      "language": "typescript",
+      "role": "source"
+    },
+    {
+      "path": "packages/compiler-dom/src/index.ts",
+      "bytes": 2405,
+      "sha256": "5934a5795c9fe29dcdd8b49af83d55b3fd3305561bc25b2784d23a41825b7cf0",
+      "line_endings": "lf",
+      "language": "typescript",
+      "role": "source"
+    },
+    {
+      "path": "packages/compiler-dom/src/transforms/stringifyStatic.ts",
+      "bytes": 13287,
+      "sha256": "40234b824b80d2ff81823a9ade26160d1c4475c3ff530be28cf563e14469ebd6",
+      "line_endings": "lf",
+      "language": "typescript",
+      "role": "source"
+    },
+    {
+      "path": "packages/compiler-dom/src/transforms/vModel.ts",
+      "bytes": 3439,
+      "sha256": "f26b8355cd50e179a5184819b0e5336a728974dff212f963abe1e117bc641c44",
+      "line_endings": "lf",
+      "language": "typescript",
+      "role": "source"
+    },
+    {
+      "path": "packages/reactivity/src/effectScope.ts",
+      "bytes": 6740,
+      "sha256": "0c01cbbcbf72172e87b596e7592e8d54a3f60e0299dc93218ad7c1fd308442f0",
+      "line_endings": "lf",
+      "language": "typescript",
+      "role": "source"
+    },
+    {
+      "path": "packages/reactivity/src/index.ts",
+      "bytes": 1772,
+      "sha256": "544c9c181c973e0341e08c326dd9aef97e4b26f69ca2872ca7a7bba015897019",
+      "line_endings": "lf",
+      "language": "typescript",
+      "role": "source"
+    },
+    {
+      "path": "packages/reactivity/src/warning.ts",
+      "bytes": 105,
+      "sha256": "cbde58f39e9fced570ec0ad1dc7853f43c8a2a16db0ffb05e936478428f3f122",
+      "line_endings": "lf",
+      "language": "typescript",
+      "role": "source"
+    },
+    {
+      "path": "packages/reactivity/src/watch.ts",
+      "bytes": 10707,
+      "sha256": "39e3e0b8286ee72f5f57103a42c122e267b6c973d964aa6d1461f78f1b3dc26a",
+      "line_endings": "lf",
+      "language": "typescript",
+      "role": "source"
+    },
+    {
+      "path": "packages/runtime-core/src/apiWatch.ts",
+      "bytes": 8629,
+      "sha256": "9b1857d6f988348d5556580858a057dd57edf7f088937892c0de1b2747425e86",
+      "line_endings": "lf",
+      "language": "typescript",
+      "role": "source"
+    },
+    {
+      "path": "packages/runtime-core/src/component.ts",
+      "bytes": 35639,
+      "sha256": "629b93fbcee9f7059450e42a35d54386b1fa5767b528b4006f12bb217f0ba47c",
+      "line_endings": "lf",
+      "language": "typescript",
+      "role": "source"
+    },
+    {
+      "path": "packages/runtime-core/src/componentOptions.ts",
+      "bytes": 32629,
+      "sha256": "200b9815c3117566a8d94da42ea47de5851a8ee71ba748afc474f7db91cd8804",
+      "line_endings": "lf",
+      "language": "typescript",
+      "role": "source"
+    },
+    {
+      "path": "packages/runtime-core/src/componentPublicInstance.ts",
+      "bytes": 21706,
+      "sha256": "d595b096e4fde4282e6f86932843e971fb069337b7d4bba69264765a75562639",
+      "line_endings": "lf",
+      "language": "typescript",
+      "role": "source"
+    },
+    {
+      "path": "packages/runtime-core/src/components/BaseTransition.ts",
+      "bytes": 19742,
+      "sha256": "4aa084711f1669497e6bbf230b0643bb751a2541c58a5f0f453d18f3e0afaa2a",
+      "line_endings": "lf",
+      "language": "typescript",
+      "role": "source"
+    },
+    {
+      "path": "packages/runtime-core/src/components/Suspense.ts",
+      "bytes": 37639,
+      "sha256": "b7bda3f5875f5592912859b9d83977d4be01b95af38d4dcac9df7b8a52700396",
+      "line_endings": "lf",
+      "language": "typescript",
+      "role": "source"
+    },
+    {
+      "path": "packages/runtime-core/src/errorHandling.ts",
+      "bytes": 6117,
+      "sha256": "b75311fcf2e3d9c6d49041ba7ef904730cdb4d9b77fefcc9142d0f8b206e1ab6",
+      "line_endings": "lf",
+      "language": "typescript",
+      "role": "source"
+    },
+    {
+      "path": "packages/runtime-core/src/featureFlags.ts",
+      "bytes": 1380,
+      "sha256": "10911a6af026d7ab57cff84f291e330453b4eb33c8c80fc7be782edb139334d7",
+      "line_endings": "lf",
+      "language": "typescript",
+      "role": "source"
+    },
+    {
+      "path": "packages/runtime-core/src/hmr.ts",
+      "bytes": 7842,
+      "sha256": "3394ca395c97f726e3f82a9b2ba76333c3f0aaa2ed885485617c63ec40d34bde",
+      "line_endings": "lf",
+      "language": "typescript",
+      "role": "source"
+    },
+    {
+      "path": "packages/runtime-core/src/hydrationStrategies.ts",
+      "bytes": 4455,
+      "sha256": "443efab822066b3b66e29787bd3637e1f2461be63adaafe2c708e08ace88ee6c",
+      "line_endings": "lf",
+      "language": "typescript",
+      "role": "source"
+    },
+    {
+      "path": "packages/runtime-core/src/index.ts",
+      "bytes": 12255,
+      "sha256": "067f105768c3094437cead9f39958c7843b848f6c6e93d324f85361f944adbf7",
+      "line_endings": "lf",
+      "language": "typescript",
+      "role": "source"
+    },
+    {
+      "path": "packages/runtime-core/src/renderer.ts",
+      "bytes": 78355,
+      "sha256": "c598c07d7109834d2434950c5610d45818a2f652d6a0e5d79c3652322b8136dc",
+      "line_endings": "lf",
+      "language": "typescript",
+      "role": "source"
+    },
+    {
+      "path": "packages/runtime-core/src/scheduler.ts",
+      "bytes": 11481,
+      "sha256": "89698a594360813fdc94addfcf63e74fcfe38e1bbcef8fa5bad462f8dd112dc0",
+      "line_endings": "lf",
+      "language": "typescript",
+      "role": "source"
+    },
+    {
+      "path": "packages/runtime-core/src/warning.ts",
+      "bytes": 4932,
+      "sha256": "a7408ca137164fb59184b84f33882daeed2395030bbb928fc28ee21c9ef4962d",
+      "line_endings": "lf",
+      "language": "typescript",
+      "role": "source"
+    },
+    {
+      "path": "packages/runtime-dom/src/index.ts",
+      "bytes": 8797,
+      "sha256": "8f00c12e2ee314a50b496ceae581cf3f070b9181c827ee7086f3e9482dca5bea",
+      "line_endings": "lf",
+      "language": "typescript",
+      "role": "source"
+    },
+    {
+      "path": "packages/server-renderer/src/helpers/ssrCompile.ts",
+      "bytes": 2695,
+      "sha256": "0d247ecc2fd24c54247242ef13aee59ab21ecb4e7723e92497f05da12b1d87ad",
+      "line_endings": "lf",
+      "language": "typescript",
+      "role": "source"
+    },
+    {
+      "path": "packages/server-renderer/src/render.ts",
+      "bytes": 12013,
+      "sha256": "2f0318149a4ef6f697a31009b06f1c369d2b15b964f5919ba25b0fdda21955bc",
+      "line_endings": "lf",
+      "language": "typescript",
+      "role": "source"
+    },
+    {
+      "path": "packages/vue/src/index.ts",
+      "bytes": 2955,
+      "sha256": "4679fb066abd99e24c9ef0b7fd1ef3d045c84598b1f561e5e91aabf7b5c1e28c",
+      "line_endings": "lf",
+      "language": "typescript",
+      "role": "source"
+    },
+    {
+      "path": "packages/vue/src/runtime.ts",
+      "bytes": 715,
+      "sha256": "06ab259ad064e1c411d53b53eecae01a4467ea7fdcb124e5fe0cb13c117bb9fd",
+      "line_endings": "lf",
+      "language": "typescript",
+      "role": "source"
+    },
+    {
+      "path": "rollup.config.js",
+      "bytes": 11978,
+      "sha256": "d1f34db23887f9a6d04d70409827206f791675fc0815601c7acd486a23686fa2",
+      "line_endings": "lf",
+      "language": null,
+      "role": "other"
+    }
+  ],
+  "excluded": [],
+  "filesystem": {
+    "requires_case_sensitive": false,
+    "requires_unicode_preserving": false,
+    "requires_symlinks": false,
+    "longest_path_bytes": 95
+  }
+}
