@@ -1,0 +1,44 @@
+$ codegraph callers run -j -p .
+{
+  "symbol": "run",
+  "targets": [
+    {
+      "name": "run",
+      "kind": "function",
+      "filePath": "py/app.py",
+      "startLine": 22,
+      "id": "function:caad01532581147e682dd6ea3d6ee662",
+      "qualifiedName": "run",
+      "language": "python"
+    }
+  ],
+  "ambiguous": false,
+  "aggregation": "definition",
+  "filteredOut": false,
+  "definitions": [
+    {
+      "definition": {
+        "name": "run",
+        "kind": "function",
+        "filePath": "py/app.py",
+        "startLine": 22,
+        "id": "function:caad01532581147e682dd6ea3d6ee662",
+        "qualifiedName": "run",
+        "language": "python"
+      },
+      "roots": [
+        "function:caad01532581147e682dd6ea3d6ee662"
+      ],
+      "callers": [],
+      "edges": [],
+      "total": 0,
+      "limit": 20,
+      "truncated": false
+    }
+  ],
+  "callers": [],
+  "total": 0,
+  "limit": 20,
+  "truncated": false
+}
+[exit 0]

@@ -1,0 +1,141 @@
+## files
+py/app.py python nodes=9 errors=-
+py/broken.py python nodes=4 errors=-
+py/config.py python nodes=2 errors=-
+py/crlf.py python nodes=3 errors=-
+py/legacy.py python nodes=2 errors=-
+rs/build.rs rust nodes=2 errors=-
+rs/src/app.rs rust nodes=7 errors=-
+rs/src/config.rs rust nodes=2 errors=-
+rs/src/legacy.rs rust nodes=2 errors=-
+rs/src/lib.rs rust nodes=1 errors=-
+ts/app.ts typescript nodes=5 errors=-
+ts/parsers.ts typescript nodes=7 errors=-
+## nodes
+py/app.py:1-1 import legacy
+py/app.py:1-28 file py/app.py
+py/app.py:14-16 function shadowed
+py/app.py:19-19 variable HANDLERS
+py/app.py:2-2 import config
+py/app.py:22-23 function run
+py/app.py:26-27 function reflect
+py/app.py:5-6 function load
+py/app.py:9-10 function load_legacy
+py/broken.py:1-1 import config
+py/broken.py:1-10 file py/broken.py
+py/broken.py:4-5 function before_error
+py/broken.py:8-9 function broken
+py/config.py:1-2 function parse_config
+py/config.py:1-3 file py/config.py
+py/crlf.py:1-1 import config
+py/crlf.py:1-7 file py/crlf.py
+py/crlf.py:4-6 function grüße
+py/legacy.py:1-2 function parse_config
+py/legacy.py:1-3 file py/legacy.py
+rs/build.rs:1-5 file rs/build.rs
+rs/build.rs:2-4 function main
+rs/src/app.rs:1-1 import crate
+rs/src/app.rs:1-24 file rs/src/app.rs
+rs/src/app.rs:12-15 function shadowed
+rs/src/app.rs:17-19 function dispatch
+rs/src/app.rs:21-23 function wire
+rs/src/app.rs:3-5 function load
+rs/src/app.rs:7-9 function load_legacy
+rs/src/config.rs:1-3 function parse_config
+rs/src/config.rs:1-4 file rs/src/config.rs
+rs/src/legacy.rs:1-3 function parse_config
+rs/src/legacy.rs:1-4 file rs/src/legacy.rs
+rs/src/lib.rs:1-4 file rs/src/lib.rs
+ts/app.ts:1-1 import ./parsers
+ts/app.ts:1-14 file ts/app.ts
+ts/app.ts:11-13 function loadByName
+ts/app.ts:3-5 function loadJson
+ts/app.ts:7-9 function loadAny
+ts/parsers.ts:1-16 file ts/parsers.ts
+ts/parsers.ts:1-3 interface Parser
+ts/parsers.ts:11-15 class LineParser
+ts/parsers.ts:12-14 method LineParser::parseConfig
+ts/parsers.ts:2-2 method Parser::parseConfig
+ts/parsers.ts:5-9 class JsonParser
+ts/parsers.ts:6-8 method JsonParser::parseConfig
+## edges
+py/app.py:- py/app.py -contains-> py/app.py HANDLERS provenance=- by=- confidence=-
+py/app.py:- py/app.py -contains-> py/app.py config provenance=- by=- confidence=-
+py/app.py:- py/app.py -contains-> py/app.py legacy provenance=- by=- confidence=-
+py/app.py:- py/app.py -contains-> py/app.py load provenance=- by=- confidence=-
+py/app.py:- py/app.py -contains-> py/app.py load_legacy provenance=- by=- confidence=-
+py/app.py:- py/app.py -contains-> py/app.py reflect provenance=- by=- confidence=-
+py/app.py:- py/app.py -contains-> py/app.py run provenance=- by=- confidence=-
+py/app.py:- py/app.py -contains-> py/app.py shadowed provenance=- by=- confidence=-
+py/app.py:- run -references-> py/app.py HANDLERS provenance=- by=- confidence=-
+py/app.py:1 py/app.py -imports-> py/legacy.py py/legacy.py provenance=- by=import confidence=0.9
+py/app.py:10 load_legacy -calls-> py/legacy.py parse_config provenance=- by=import confidence=0.85
+py/app.py:16 shadowed -calls-> py/config.py parse_config provenance=- by=import confidence=0.9
+py/app.py:19 HANDLERS -references-> py/legacy.py parse_config provenance=- by=function-ref confidence=0.9
+py/app.py:2 py/app.py -imports-> py/config.py parse_config provenance=- by=import confidence=0.9
+py/app.py:2 py/app.py -imports-> py/config.py py/config.py provenance=- by=import confidence=0.9
+py/app.py:6 load -calls-> py/config.py parse_config provenance=- by=import confidence=0.9
+py/broken.py:- py/broken.py -contains-> py/broken.py before_error provenance=- by=- confidence=-
+py/broken.py:- py/broken.py -contains-> py/broken.py broken provenance=- by=- confidence=-
+py/broken.py:- py/broken.py -contains-> py/broken.py config provenance=- by=- confidence=-
+py/broken.py:1 py/broken.py -imports-> py/config.py parse_config provenance=- by=import confidence=0.9
+py/broken.py:1 py/broken.py -imports-> py/config.py py/config.py provenance=- by=import confidence=0.9
+py/broken.py:5 before_error -calls-> py/config.py parse_config provenance=- by=import confidence=0.9
+py/config.py:- py/config.py -contains-> py/config.py parse_config provenance=- by=- confidence=-
+py/crlf.py:- py/crlf.py -contains-> py/crlf.py config provenance=- by=- confidence=-
+py/crlf.py:- py/crlf.py -contains-> py/crlf.py grüße provenance=- by=- confidence=-
+py/crlf.py:1 py/crlf.py -imports-> py/config.py parse_config provenance=- by=import confidence=0.9
+py/crlf.py:1 py/crlf.py -imports-> py/config.py py/config.py provenance=- by=import confidence=0.9
+py/crlf.py:6 grüße -calls-> py/config.py parse_config provenance=- by=import confidence=0.9
+py/legacy.py:- py/legacy.py -contains-> py/legacy.py parse_config provenance=- by=- confidence=-
+rs/build.rs:- rs/build.rs -contains-> rs/build.rs main provenance=- by=- confidence=-
+rs/src/app.rs:- rs/src/app.rs -contains-> rs/src/app.rs crate provenance=- by=- confidence=-
+rs/src/app.rs:- rs/src/app.rs -contains-> rs/src/app.rs dispatch provenance=- by=- confidence=-
+rs/src/app.rs:- rs/src/app.rs -contains-> rs/src/app.rs load provenance=- by=- confidence=-
+rs/src/app.rs:- rs/src/app.rs -contains-> rs/src/app.rs load_legacy provenance=- by=- confidence=-
+rs/src/app.rs:- rs/src/app.rs -contains-> rs/src/app.rs shadowed provenance=- by=- confidence=-
+rs/src/app.rs:- rs/src/app.rs -contains-> rs/src/app.rs wire provenance=- by=- confidence=-
+rs/src/app.rs:1 rs/src/app.rs -imports-> rs/src/config.rs parse_config provenance=- by=import confidence=0.9
+rs/src/app.rs:22 wire -calls-> rs/src/app.rs dispatch provenance=- by=exact-match confidence=0.9
+rs/src/app.rs:22 wire -references-> rs/src/legacy.rs parse_config provenance=- by=function-ref confidence=0.9
+rs/src/app.rs:4 load -calls-> rs/src/config.rs parse_config provenance=- by=exact-match confidence=0.9
+rs/src/app.rs:8 load_legacy -calls-> rs/src/legacy.rs parse_config provenance=- by=import confidence=0.9
+rs/src/config.rs:- rs/src/config.rs -contains-> rs/src/config.rs parse_config provenance=- by=- confidence=-
+rs/src/legacy.rs:- rs/src/legacy.rs -contains-> rs/src/legacy.rs parse_config provenance=- by=- confidence=-
+ts/app.ts:- ts/app.ts -contains-> ts/app.ts ./parsers provenance=- by=- confidence=-
+ts/app.ts:- ts/app.ts -contains-> ts/app.ts loadAny provenance=- by=- confidence=-
+ts/app.ts:- ts/app.ts -contains-> ts/app.ts loadByName provenance=- by=- confidence=-
+ts/app.ts:- ts/app.ts -contains-> ts/app.ts loadJson provenance=- by=- confidence=-
+ts/app.ts:1 ts/app.ts -imports-> ts/parsers.ts JsonParser provenance=- by=import confidence=0.9
+ts/app.ts:1 ts/app.ts -imports-> ts/parsers.ts Parser provenance=- by=import confidence=0.9
+ts/app.ts:1 ts/app.ts -imports-> ts/parsers.ts ts/parsers.ts provenance=- by=import confidence=0.9
+ts/app.ts:4 loadJson -calls-> ts/parsers.ts JsonParser::parseConfig provenance=- by=instance-method confidence=0.9
+ts/app.ts:4 loadJson -instantiates-> ts/parsers.ts JsonParser provenance=- by=import confidence=0.9
+ts/app.ts:7 loadAny -references-> ts/parsers.ts Parser provenance=- by=import confidence=0.9
+ts/app.ts:8 loadAny -calls-> ts/parsers.ts Parser::parseConfig provenance=- by=instance-method confidence=0.9
+ts/parsers.ts:- JsonParser -contains-> ts/parsers.ts JsonParser::parseConfig provenance=- by=- confidence=-
+ts/parsers.ts:- LineParser -contains-> ts/parsers.ts LineParser::parseConfig provenance=- by=- confidence=-
+ts/parsers.ts:- Parser -contains-> ts/parsers.ts Parser::parseConfig provenance=- by=- confidence=-
+ts/parsers.ts:- ts/parsers.ts -contains-> ts/parsers.ts JsonParser provenance=- by=- confidence=-
+ts/parsers.ts:- ts/parsers.ts -contains-> ts/parsers.ts LineParser provenance=- by=- confidence=-
+ts/parsers.ts:- ts/parsers.ts -contains-> ts/parsers.ts Parser provenance=- by=- confidence=-
+ts/parsers.ts:11 LineParser -implements-> ts/parsers.ts Parser provenance=- by=exact-match confidence=0.9
+ts/parsers.ts:2 Parser::parseConfig -calls-> ts/parsers.ts JsonParser::parseConfig provenance=heuristic by=- confidence=-
+ts/parsers.ts:2 Parser::parseConfig -calls-> ts/parsers.ts LineParser::parseConfig provenance=heuristic by=- confidence=-
+ts/parsers.ts:5 JsonParser -implements-> ts/parsers.ts Parser provenance=- by=exact-match confidence=0.9
+## unresolved_refs
+py/app.py:23 HANDLERS[key] calls failed
+py/app.py:27 getattr calls failed
+py/app.py:27 getattr(module, name) calls failed
+py/config.py:2 len calls failed
+py/legacy.py:2 text.count calls failed
+rs/build.rs:3 std::fs::write calls failed
+rs/build.rs:3 std::fs::write().unwrap calls failed
+rs/src/app.rs:1 crate imports failed
+rs/src/app.rs:14 parse_config calls failed
+rs/src/app.rs:18 f calls failed
+rs/src/config.rs:2 text.len calls failed
+rs/src/legacy.rs:2 text.lines calls failed
+rs/src/legacy.rs:2 text.lines().count calls failed
+ts/app.ts:11 Record references failed
+ts/parsers.ts:13 text.split calls failed

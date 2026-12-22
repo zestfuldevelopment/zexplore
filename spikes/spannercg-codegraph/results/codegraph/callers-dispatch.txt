@@ -1,0 +1,87 @@
+$ codegraph callers dispatch -j -p .
+{
+  "symbol": "dispatch",
+  "targets": [
+    {
+      "name": "dispatch",
+      "kind": "function",
+      "filePath": "rs/src/app.rs",
+      "startLine": 17,
+      "id": "function:d5c545b5431b02d131b944ad8fc00142",
+      "qualifiedName": "dispatch",
+      "language": "rust"
+    }
+  ],
+  "ambiguous": false,
+  "aggregation": "definition",
+  "filteredOut": false,
+  "definitions": [
+    {
+      "definition": {
+        "name": "dispatch",
+        "kind": "function",
+        "filePath": "rs/src/app.rs",
+        "startLine": 17,
+        "id": "function:d5c545b5431b02d131b944ad8fc00142",
+        "qualifiedName": "dispatch",
+        "language": "rust"
+      },
+      "roots": [
+        "function:d5c545b5431b02d131b944ad8fc00142"
+      ],
+      "callers": [
+        {
+          "id": "function:78084f0b5a16a958c4a17d60f25447b9",
+          "name": "wire",
+          "kind": "function",
+          "filePath": "rs/src/app.rs",
+          "startLine": 21,
+          "relationships": [
+            "calls"
+          ],
+          "lines": [
+            22
+          ],
+          "recursive": false
+        }
+      ],
+      "edges": [
+        {
+          "source": "function:78084f0b5a16a958c4a17d60f25447b9",
+          "target": "function:d5c545b5431b02d131b944ad8fc00142",
+          "kind": "calls",
+          "metadata": {
+            "confidence": 0.9,
+            "resolvedBy": "exact-match",
+            "refName": "dispatch"
+          },
+          "line": 22,
+          "column": 4,
+          "provenance": null
+        }
+      ],
+      "total": 1,
+      "limit": 20,
+      "truncated": false
+    }
+  ],
+  "callers": [
+    {
+      "name": "wire",
+      "kind": "function",
+      "filePath": "rs/src/app.rs",
+      "startLine": 21,
+      "relationships": [
+        "calls"
+      ],
+      "lines": [
+        22
+      ],
+      "recursive": false
+    }
+  ],
+  "total": 1,
+  "limit": 20,
+  "truncated": false
+}
+[exit 0]

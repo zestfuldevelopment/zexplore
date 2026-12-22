@@ -1,0 +1,94 @@
+⚠️ Some files referenced below were edited since the last index sync — their codegraph entries may be stale:
+  - py/legacy.py (edited 101ms ago, pending sync)
+For accurate content of those specific files, Read them directly. The rest of this response is fresh.
+
+**Exploration: added_late parse_config legacy**
+
+Found 9 symbols across 4 files.
+
+> **Not in the index:** `added_late`. No indexed symbol, file, signature or comment uses this name, so the code below matches the query's other words, not it. If it is defined in this project, the file defining it is not indexed: `codegraph status` shows what is. If it lives in a folder skipped by default, like `build/` or `dist/`, the user can include that folder by adding a re-include such as `!/build/` to `.gitignore`.
+
+**Blast radius — what depends on these (update/verify before editing)**
+
+- `parse_config` (py/config.py:1) — 7 callers in `py/app.py`, `py/broken.py`, `py/crlf.py`; no tests found within 3 caller hops
+- `parse_config` (rs/src/config.rs:1) — 2 callers in `rs/src/app.rs`; no tests found within 3 caller hops
+- `parse_config` (py/legacy.py:1) — 2 callers in `py/app.py`; no tests found within 3 caller hops
+- `parse_config` (rs/src/legacy.rs:1) — 2 callers in `rs/src/app.rs`; no tests found within 3 caller hops
+- `Parser` (ts/parsers.ts:1) — 2 callers in `ts/app.ts`; no tests found within 3 caller hops
+
+**Source Code**
+
+> The code below is the **verbatim, current on-disk source** of these files — re-read from disk on this call and line-numbered, byte-for-byte identical to what the Read tool returns. It is NOT a summary, outline, or stale cache. Treat each block as a Read you have already performed: do not Read a file shown here.
+
+**`rs/src/config.rs`** — parse_config(function)
+
+```rust
+1	pub fn parse_config(text: &str) -> usize {
+2	    text.len()
+3	}
+```
+
+**`py/legacy.py`** — parse_config(function) · ⚠ changed since last index sync — source below is current; the symbol list may be outdated
+
+```python
+1	def parse_config(text):
+2	    return text.count("\n")
+3	
+4	
+5	def added_late():
+6	    return parse_config("z")
+```
+
+**`rs/src/legacy.rs`** — parse_config(function)
+
+```rust
+1	pub fn parse_config(text: &str) -> usize {
+2	    text.lines().count()
+3	}
+```
+
+**`ts/parsers.ts`** — Parser(interface), parseConfig(method), JsonParser(class), LineParser(class)
+
+```typescript
+1	export interface Parser {
+2	  parseConfig(text: string): number;
+3	}
+4	
+5	export class JsonParser implements Parser {
+6	  parseConfig(text: string): number {
+7	    return text.length;
+8	  }
+9	}
+10	
+11	export class LineParser implements Parser {
+12	  parseConfig(text: string): number {
+13	    return text.split("\n").length;
+14	  }
+15	}
+```
+
+
+> ⚠ Changed on disk after the last index sync: py/legacy.py. Line numbers referencing this file elsewhere in this response (flow steps, blast radius, symbol lists) may be shifted until that project's next sync re-indexes it.
+**Not shown above — explore these names for their source**
+
+- rs/src/app.rs: load:3, load_legacy:7, wire:21, dispatch:17, app.rs:1
+- py/app.py: load:5, shadowed:14, load_legacy:9, HANDLERS:19, run:22, app.py:1
+- py/config.py: parse_config:1
+- ts/app.ts: loadAny:7, loadJson:3, app.ts:1
+- py/broken.py: before_error:4, broken.py:1
+- py/crlf.py: grüße:4, crlf.py:1
+**`added_late`** (function) — defined at `py/legacy.py:5`; nothing in the index refers to it.
+
+**`py/legacy.py`** — `added_late`, lines 5-6
+
+```python
+3	
+4	
+5	def added_late():
+6	    return parse_config("z")
+7	
+```
+
+**Calls** `parse_config` (`py/legacy.py:1`)
+
+> The index holds no reference to `added_late` anywhere in the code.
