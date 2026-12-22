@@ -19,6 +19,25 @@ cargo run -p zexplore-eval -- control claude --binary <native binary> --model <n
 
 Exit status: 0 passed, 1 failed, 2 could not run, 3 blocked by this host.
 
+## Check it alone
+
+[`standalone.toml`](../../standalone.toml) says how to build and check this repository from a fresh clone with no account. Only the first two commands need a network.
+
+```sh
+cargo fetch --locked
+cargo fetch --locked --manifest-path corpus/repos/verify/Cargo.toml
+export CARGO_NET_OFFLINE=true
+cargo build --workspace --locked
+cargo test --workspace --locked --no-default-features
+cargo test --locked --manifest-path corpus/repos/verify/Cargo.toml
+cargo install --locked --path crates/zexplore-eval --root /some/empty/directory
+cd corpus/fixtures && /some/empty/directory/bin/zexplore-eval verify */manifest.json
+```
+
+The last command prints `"status": "pass"` for each of the five fixtures and exits 0. This is a demonstration of the fixture check. It says nothing about zexplore's own index, which does not exist yet.
+
+`--no-default-features` leaves out the session tests, which need bubblewrap. On Linux, run `cargo test --workspace` to include them.
+
 ## Sessions
 
 `session` reads a JSON file. Its fields are documented on `Config` in [`src/session.rs`](src/session.rs). A measured run must name the protocol commit, the canary and both frozen corpus digests.

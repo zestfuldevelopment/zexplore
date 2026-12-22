@@ -8,6 +8,16 @@ license.workspace = true
 repository.workspace = true
 publish.workspace = true
 
+[features]
+default = ["sandbox-tests"]
+# Tests that start real sandboxes. On Linux they need bubblewrap and fail without
+# it. Turn this off only where no system package may be needed.
+sandbox-tests = []
+
+[[test]]
+name = "session"
+required-features = ["sandbox-tests"]
+
 [dependencies]
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
