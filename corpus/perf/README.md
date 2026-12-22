@@ -34,7 +34,9 @@ sorted by the SHA-256 of the seed in `queries.json`, the repository, the stratum
 in the counted strata go by name bytes.
 
 Every request is version 1 with `limits.results` 200 and `limits.wall_ms` 5000, and no `depth`. A
-`references` request names the defining file in `target.path`, except for an absent name. `search`
+`references` request names a defining file in `target.path`, except for an absent name. It is a file
+in which the scan saw the name defined once, if there is one, because a name defined twice in that
+file is several symbols and gets only candidates back. `search`
 matches `target.text` exactly, with case, within one line. Each timed entry also records `scan`: the
 defining lines and the source lines that hold the name, from the lexical scan. These are not the
 expected result counts.
@@ -58,6 +60,12 @@ The run also reports, beyond what the reference asks:
 - how many `references` requests with a `path` found no symbol of that name there, not counting the
   absent names.
 
+**The requests go to the query engine.** The [request contract](../../docs/architecture.md#limits) has
+the CLI and MCP answer `unsupported` to `limits.results` and `limits.wall_ms` until ZE-M2, while the
+engine applies both from ZE-M1. A ZE-M1 run through the CLI or MCP would therefore fail every query.
+A time taken at the engine leaves out starting a process and reading JSON, so the report says where
+it was taken.
+
 ## Commands
 
 ```sh
@@ -71,7 +79,8 @@ corpus or the rule shows up there. Do not rewrite the list after any timing has 
 ## Limitations
 
 - The `path` of a `references` request is a file in which the lexical scan saw the name defined. Some
-  may be wrong. The engine then answers with an ordinary empty result, which is usually fast, so many
+  may be wrong, and some may define it more than once, which gets only candidates back. The report
+  shows both, in its `several_symbols` answers and its count of paths that found nothing. The engine then answers with an ordinary empty result, which is usually fast, so many
   wrong paths would make the list look easier than it is. That is why the run reports their number.
 - The scan is not a parser. It misses methods and fields declared without a keyword, such as
   TypeScript class methods, and it can take a word for a definition in code it reads wrongly, such as

@@ -256,12 +256,27 @@ fn request(operation: &str, name: &str, path: Option<&str>) -> Value {
            "limits": {"results": 200, "wall_ms": 5000}})
 }
 
+/// The files that define a name exactly once, or every defining file if none does. A name that
+/// its file defines twice is several symbols, and `references` then answers with candidates only.
+fn single_definitions(paths: &[String]) -> Vec<&String> {
+    let mut counts: BTreeMap<&String, usize> = BTreeMap::new();
+    for path in paths {
+        *counts.entry(path).or_default() += 1;
+    }
+    let once = counts.values().any(|&n| n == 1);
+    counts
+        .into_iter()
+        .filter(|&(_, n)| !once || n == 1)
+        .map(|(path, _)| path)
+        .collect()
+}
+
 fn repository(id: &str, tree: &Tree) -> Result<(Vec<Value>, Vec<Value>)> {
     let names = scan(tree);
     let defined: Vec<&String> = names.defined.keys().collect();
     let path_of = |name: &str, stratum: &str| -> Option<String> {
-        let paths = names.defined.get(name)?;
-        shuffled(id, stratum, paths.iter()).into_iter().next()
+        let paths = single_definitions(names.defined.get(name)?);
+        shuffled(id, stratum, paths.into_iter()).into_iter().next()
     };
     let sample = |n: usize, stratum: &str, used: &BTreeSet<String>| -> Result<Vec<String>> {
         let pool = defined.iter().copied().filter(|name| !used.contains(*name));
@@ -496,6 +511,14 @@ mod tests {
             assert_eq!(request["limits"]["results"], 200);
         }
         fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn exp_perf_001_a_path_prefers_a_file_that_defines_the_name_once() {
+        let paths = ["a.rs", "a.rs", "b.rs"].map(String::from);
+        assert_eq!(single_definitions(&paths), ["b.rs"]);
+        let paths = ["a.rs", "a.rs", "b.rs", "b.rs"].map(String::from);
+        assert_eq!(single_definitions(&paths), ["a.rs", "b.rs"]);
     }
 
     #[test]
