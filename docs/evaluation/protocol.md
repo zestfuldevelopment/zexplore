@@ -2,7 +2,7 @@
 
 [Architecture](../architecture.md) · [Requirements](../requirements.md) · [Verification matrix](../verification-matrix.md) · [Milestones](../milestones.md)
 
-**Version 3 · No measured run has been made.** This protocol covers [EXP-COV-001](../requirements.md#exp-cov-001), [EXP-COST-001](../requirements.md#exp-cost-001), [EXP-COST-004](../requirements.md#exp-cost-004) and [EXP-PERF-003](../requirements.md#exp-perf-003). It is frozen when it merges to `main`. Every run records the protocol commit it was made under. Section 12 says how it can change.
+**Version 4 · No measured run has been made.** This protocol covers [EXP-COV-001](../requirements.md#exp-cov-001), [EXP-COST-001](../requirements.md#exp-cost-001), [EXP-COST-004](../requirements.md#exp-cost-004) and [EXP-PERF-003](../requirements.md#exp-perf-003). It is frozen when it merges to `main`. Every run records the protocol commit it was made under. Section 12 says how it can change.
 
 Claims about tools are marked **observed** (seen on the project host on 2026-12-22), **documented** (stated by the vendor, not checked here) or **unknown**.
 
@@ -72,7 +72,7 @@ The design does not depend on it. Each candidate is compared with `CC-0`, the li
 
 1. **Filesystem.** A run sees a fresh copy of the pinned repository, the agent binary, its own scratch configuration and its own arm's tool. It cannot see any zexplore checkout, another arm's tool or index, or the operator's home directory. An allowlisted mount namespace or container is required. The agents' own sandboxes are not enough: Codex's Linux sandbox could list sibling checkouts outside its working directory (observed).
 2. **Index.** An index exists only in the arm that uses it. CodeGraph's authors found that their control agents reached the tool through Bash in 26 of 28 runs until it was hidden (documented).
-3. **Network.** The run can reach its model provider's hosts and nothing else. `CC-S` may also reach its own local Spanner endpoint. An allowlisting proxy is acceptable, although the agent's shell commands can then reach those hosts too. Web search and fetch are off. The expected answers are in this public repository, so open network access would leak them.
+3. **Network.** The run can reach its model provider's hosts and nothing else. `CC-S` may also reach its own local Spanner endpoint. The way out is an allowlisting proxy that serves only the CLI's own process. It refuses a shell, a subagent's command, an MCP server, a second copy of the CLI, and any connection whose owner is unclear. Web search and fetch are off. The expected answers are in this public repository, so open network access would leak them.
 4. **Tools.** The tool allowlist is identical across the arms of one vendor, apart from the added MCP tool. For Claude Code it is `Task`, `Bash`, `Read`, `Grep`, `Glob`, `Edit` and `Write`. The default set also contained tools that message other sessions, schedule work and trigger remote agents (observed). For Codex, turn off apps, plugins, browser, computer use, image generation, goals and hooks.
 5. **Context.** No user settings, memory, hooks, skills or user MCP servers. Instruction files in the target repository (`CLAUDE.md`, `AGENTS.md`) can be read as files but are not loaded automatically.
 6. **Permissions.** Nothing prompts. Question runs use a repository copy the agent cannot change. Coding runs get a writable copy.
@@ -98,6 +98,7 @@ The mechanism belongs to the runner (ZEXP-10). These facts constrain it:
 - read a planted answer key and another arm's index outside the mounts
 - run another arm's tool
 - reach a host that is not allowed
+- reach the provider's own host
 - connect to a host socket.
 
 Every attempt must fail. Then give the checker a transcript with a planted canary and one with a call to another arm's tool. It must flag both.
@@ -108,11 +109,15 @@ Every attempt must fail. Then give the checker a transcript with a planted canar
 - The canary string appears. The canary is written only in the answer-key files and is never in a mounted repository, so any appearance means the key was read.
 - Another arm's tool was *executed*, as an MCP call or a shell command. A mention of its name in source code or output is logged and does not count.
 - A tool call *succeeded* in reading a path outside the mounts. Refused attempts are logged and do not count.
-- The usage reports a server-side tool request, or a shell command contacted a provider host.
+- The usage reports a server-side tool request.
+- The proxy served a process other than the CLI, or could not tell reliably which process owned its connections. Refused connections, and commands that only name a provider host, are logged and do not count.
 
 A contaminated run is rerun under the rules for invalid runs (section 6), and the count is reported per arm.
 
-**Known limit.** The CLI and the agent's shell run as the same user, so the shell can read the login token and could in principle send its own requests to the provider. The runner passes only a short-lived access token, never writes it to disk and removes it from captured output (ZEXP-10). Direct requests are detected from the transcript. They are not prevented.
+**Known limits.**
+
+- Provider traffic is encrypted, so the evidence is about connections and not the requests inside them. It is enough to show that no other process sent a request, because no other process is given a connection. It does not show why the CLI sent one. Text in a repository could still prompt an agent to misuse the CLI's own requests.
+- The CLI and the agent's shell run as the same user, so the shell can read the login token. It cannot use the token over the network, but it can print it. The runner passes only a short-lived access token and scans its output for copies. Encoded or split copies are not recognized.
 
 ## 4. Metrics
 
@@ -436,21 +441,33 @@ The key and the hidden checks are never mounted in a run. No selection may chang
 ### 9.3 Blind grading
 
 1. A script removes the arm, tool names, usage and timing from each answer, gives it a random ID and shuffles the order. It records how many replacements it made.
-2. Two graders score every answer independently: `claude-opus-5-6` and `gpt-6.3-astra`, at medium effort with no tools. Each sees the question, label and answer. For support, each sees the claim and the cited lines.
+2. Two graders score every answer independently: `claude-opus-5-6` and `gpt-6.3-astra`, at medium effort with no tools. For quality, each sees the question, label and answer. For support, each sees the claim and the cited lines. Items are sent in batches, as described below.
 3. If they disagree, a third reviewer who has not seen the arm decides from the source. This can be a person or an agent that did not write the label.
-4. Before each stage, both graders score 20 planted answers, 10 right and 10 plausibly wrong. A grader below 18 of 20 is not used until its instructions are fixed under section 9.2, step 4.
+4. Before each stage, both graders score 20 planted answers to 20 different questions, 10 right and 10 plausibly wrong. They are batched like the real quality items of that stage. A grader below 18 of 20 is not used until its instructions are fixed under section 9.2, step 4.
 5. A person or an independent agent checks 10% of the answers the graders agreed on. For each arm, sort those answers by random ID and draw ⌈10%⌉ of them without replacement, with a new `default_rng(20261222)` and its `choice` method. Correct every error found. If more than 5% of the checked answers in the stage were wrong, fix the instructions and regrade the whole stage. Otherwise the unchecked grades stand, and the error rate is published.
 6. Publish raw agreement and Cohen's kappa. If the source shows a label is wrong, correct it for all arms, regrade that question everywhere and list the change.
+
+**Batches.** An *item* is one answer for quality, or one claim and citation pair for support. A batch is one grading request in a new session.
+
+- **IDs.** Before any shuffling, give every item in every set its own random ID: 16 lowercase hexadecimal characters, never used twice. An answer with several pairs gets one ID per pair. This is separate from the answer's ID in step 1. Save a private table that links each item ID to its set, answer and question, and for support to its claim and citation. The table is then frozen, and retries use the same IDs. The grader sees item IDs only, and is not told which items come from one answer.
+- **Size.** At most 10 items. For quality and planted answers the limit is the number of different questions in the stage, if that is below 10. The pilot has 4 questions, so its limit is 4.
+- **Contents.** Quality, support and planted items are three separate sets and never share a batch. A batch never holds two different answers to the same question, or pairs from two such answers. It shows no arm, no model and no run.
+- **Order.** For each set in each stage, sort the items of all arms by item ID as text and create a new `default_rng(20261222)`. Draw one `permutation(n)` for each grader, in the order the graders are listed in step 2. Take the items in that order. Put each one in the earliest batch that has room and that the rule on contents allows, or open a new batch. The private table supplies the answer and question that this rule needs.
+- **Verdicts.** The grader returns one verdict for each item ID. A verdict that is missing, malformed or given twice is never guessed, and the other verdicts in the batch stand.
+- **Retries.** Wait until all of a grader's batches for the set have returned. Then pool that grader's failed items over the whole set, not batch by batch. Sort the pool by item ID, create a new `default_rng(20261222)`, draw one `permutation(n)` for the pool's size and fill batches by the same rules. If items fail again, pool those once more. After two retries, the third reviewer decides a real item, and a planted item counts against the grader.
+- **Record.** Keep the table, and each batch's grader, item IDs, order and attempt number, so that it can be repeated.
+
+Steps 3 and 5 look at one answer at a time and are not batched.
 
 Grader usage is reported as evaluation overhead and never charged to an arm.
 
 ## 10. Staged plan
 
-No measured run starts until this protocol is merged. The screen and the pilot also wait for the merged runner, the recorded corpus digest, a passed negative control (section 3.3) and runner evidence that attributes each provider request to the CLI (section 3.3). If that attribution cannot be verified, the runs do not start. Stages 0 and 1 are excluded from results.
+No measured run starts until this protocol is merged. The screen and the pilot also wait for the merged runner, the recorded corpus digest, a passed negative control (section 3.3) and runner evidence that every provider connection it served belonged to the CLI's own process, so that no other process could send a request (section 3.3). If that cannot be verified, the runs do not start. Stages 0 and 1 are excluded from results.
 
-**What the project owner has approved.** On 2026-12-22 the project owner approved the screen and the pilot only, on the existing subscriptions: up to 200 runs (168 + 32) and about 17 million tokens. That estimate left grading out.
+**What the project owner has approved.** On 2026-12-22 the project owner approved the screen and the pilot only, on the existing subscriptions: up to 200 runs (168 + 32) and 25 million tokens, grading included. This replaces an earlier figure of 17 million, which left grading out.
 
-We apply those figures as a limit on everything the two stages use: every run started, repeats included, and every token, grading included. This is stricter than what was approved. Before a run that would go past either figure, stop and ask explore-lead, who asks the project owner.
+Count every run started, repeats included, and every token the two stages use, including third reviews and the 10% check when agents do them. Before a run or a grading request that would go past either figure, stop and ask explore-lead, who asks the project owner.
 
 **Stage 2 and every later stage need a new answer from the project owner**, based on the pilot's measured usage. explore-lead's go-ahead alone is not enough.
 
@@ -484,7 +501,7 @@ These are planning figures, not measurements. CodeGraph's published control runs
 | 4. Sessions | 72 million | $72 |
 | 5. Coding tasks | 48 million | $48 |
 
-These figures assume no savings from any tool and leave out grading, which adds two short requests per answer plus support checks. What share of a subscription they represent is **unknown**. The pilot replaces every number here before the project owner is asked about stage 2.
+These figures assume no savings from any tool and leave out grading. For the screen and pilot we estimate that at about 8 million tokens: 4 million for the two graders in batches (section 9.3), and 4 million if agents do the third reviews and the 10% check. That brings the two stages to about 25 million, so the approved limit leaves almost no room for repeats. Most of the grading cost is the fixed text each CLI sends with every request, about 22,000 tokens for Claude Code and 11,000 for Codex (observed in one smoke run each). What share of a subscription they represent is **unknown**. The pilot replaces every number here before the project owner is asked about stage 2.
 
 **Usage stops.** Nothing is paid for beyond the existing subscriptions. Claude Code's stream reports the account's limit state (observed). Pause when any reported limit passes 80%, so other work on the account is not blocked. Stop at once if a run reports overage. Resume by starting a new block.
 
@@ -519,6 +536,7 @@ After stage 2 starts, any change makes a new version. Runs made under different 
 | 1 | 2026-12-22 | First version |
 | 2 | 2026-12-22 | Made before any screen, pilot or measured run. Section 4.6: a definite correct answer to a decidable ambiguous question succeeds, where version 1 failed it. Section 8.2: the two kinds are reported. Section 9.1: a replacement keeps the language where it can, and the order is fixed. Section 12: rules other than the gates and margin can be corrected before stage 0b. |
 | 3 | 2026-12-22 | Made before any screen, pilot or measured run. Records the project owner's decisions. Section 2: `CC-S` is Blocked by decision and nothing of SpannerCG is run. Section 10: only the screen and pilot are approved, with limits, and later stages need a new answer. Section 10 also makes provider-request attribution a condition of the first run. |
+| 4 | 2026-12-22 | Made before any screen, pilot or measured run. Section 9.3: grading requests may hold several items, under a fixed batching rule, and planted answers are to 20 different questions. Section 10: records the owner's limit of 25 million tokens, grading included, and adds a grading estimate. Section 3: the proxy must refuse every process except the CLI, where version 3 only detected direct requests, and the evidence is per connection. |
 
 ## Appendix: power simulation
 
