@@ -6,7 +6,7 @@ Claims are **observed** (run for this report) unless marked **documented** (a ve
 
 ## Conclusions
 
-- Scoped Tree-sitter resolution made no wrong call edge on the labelled fixtures and found 38 of 44 labelled calls. The misses need types or macro expansion.
+- Scoped Tree-sitter resolution pointed no call edge at a wrong target on the labelled fixtures and found 38 of 44 labelled calls. The misses need types or macro expansion. One correct edge claimed stronger evidence than its label allows.
 - Matching by name alone found 38 of 44 calls too, with 32 wrong edges.
 - SCIP joined to Tree-sitter call sites found 42 of 44 calls with no wrong call edge.
 - SCIP is not ground truth. scip-python 0.6.8 named the wrong class at 4,030 call sites in django.
@@ -61,6 +61,7 @@ docker build -t zexp13-node -f producers/node.Dockerfile producers
 ./repos-bench.sh <dir>/repos <dir>/bench     # parsing, incremental, resolution
 ./repos-scip.sh <dir>/repos <dir>/scip > <dir>/scip-cost.tsv
 ./compare-repos.sh <dir>/repos <dir>/scip <dir>/compare
+python3 -I classify.py target/release/zx-parser-spike <dir>/repos <dir>/scip > <dir>/classification.txt
 ```
 
 Recorded outputs are in `spikes/parsers/results/`. The fixtures at 64a173f are identical to those at 6024294, where the first scores were made.
@@ -139,7 +140,18 @@ The resolver was committed before the fixtures were read (4904a8d, with grader f
 | TypeScript | references | `scoped` | 3/0 of 5 | 5/0 |
 | TypeScript | references | `name` | 3/2 of 5 | 5/10 |
 
-Call results did not change. The "after" column is tuned on the test set and is not independent evidence.
+Call target counts did not change. The "after" column is tuned on the test set and is not independent evidence.
+
+### Claimed evidence
+
+The label says what resolving each site requires. An edge to the right target marked `syntactic`, where the label requires types, claims more than the tool did ("Correct target, overclaimed evidence" in the grading table). The counts above grade targets only.
+
+| Input | Before | After | Sites |
+| --- | --: | --: | --- |
+| `scoped` | 2 | 1 | Rust e33, `MemorySource.read()` (`src/source.rs:25`), both times; TypeScript e26, `source.read()` (`src/source.ts:18`), before only |
+| `name` | 0 | 0 | It marks everything `inferred`. |
+
+e33 is correct by name lookup on a written type, but the label requires types and the resolver marks it `syntactic`. It is not fixed. An index that reports `scoped` edges as `syntactic` has this error.
 
 ## Pinned public repositories
 
@@ -149,19 +161,21 @@ The nine repositories are the ZEXP-11 pins in `repos.tsv`. They have no labels, 
 
 Medians of 5 runs, in milliseconds. "Parse" and "extract" are single-threaded. "Resolve" is the `scoped` tier over the whole project. Peak RSS covers a benchmark process that also ran the `name` tier, which holds far more edges.
 
+This run was made at a load average of 27 to 33 on 20 CPUs. Parse and extract times were 1.0 to 2.9 times those of the run committed at 8ceaac2, made at a load of 17 to 19, so read them as orders of magnitude.
+
 | Repository | Files | Lines | Parse | Parse + extract | ×6 threads | Resolve | SHA-256 of all files | Reparse: incremental / full (median per file) | Files with parse errors | Peak RSS MiB |
 | --- | --: | --: | --: | --: | --: | --: | --: | --- | --: | --: |
-| cargo-codesign-rs (Rust) | 34 | 7,620 | 24 | 26 | 15 | 3 | 0.8 | 0.018 / 0.223 | 0 | 10 |
-| tellus (Rust) | 160 | 98,334 | 290 | 371 | 115 | 167 | 7.7 | 0.031 / 0.653 | 2 | 770 |
-| tokio (Rust) | 824 | 197,486 | 485 | 599 | 178 | 187 | 11.8 | 0.021 / 0.226 | 0 | 941 |
-| vercel-error (TypeScript) | 42 | 5,640 | 17 | 17 | 8 | 2 | 0.3 | 0.012 / 0.136 | 0 | 9 |
-| glm-acp-agent (TypeScript) | 83 | 39,878 | 149 | 194 | 67 | 26 | 3.4 | 0.021 / 0.582 | 0 | 49 |
-| vue-core (TypeScript) | 493 | 172,897 | 413 | 541 | 152 | 166 | 8.7 | 0.024 / 0.306 | 2 | 613 |
-| chibi-yomi (Python) | 27 | 3,129 | 15 | 20 | 9 | 2 | 0.3 | 0.094 / 0.408 | 0 | 9 |
-| s7commplus (Python) | 174 | 63,408 | 209 | 271 | 63 | 65 | 5.2 | 0.079 / 0.439 | 0 | 77 |
-| django (Python) | 2,942 | 533,905 | 1,487 | 1,879 | 407 | 742 | 35.4 | 0.019 / 0.077 | 0 | 1,986 |
+| cargo-codesign-rs (Rust) | 34 | 7,620 | 37 | 47 | 19 | 6 | 0.8 | 0.022 / 0.323 | 0 | 10 |
+| tellus (Rust) | 160 | 98,334 | 423 | 530 | 180 | 245 | 7.4 | 0.033 / 0.843 | 2 | 770 |
+| tokio (Rust) | 824 | 197,486 | 727 | 893 | 359 | 279 | 24.3 | 0.023 / 0.260 | 0 | 942 |
+| vercel-error (TypeScript) | 42 | 5,640 | 20 | 48 | 25 | 4 | 0.4 | 0.023 / 0.258 | 0 | 9 |
+| glm-acp-agent (TypeScript) | 83 | 39,878 | 351 | 312 | 114 | 45 | 6.1 | 0.030 / 1.043 | 0 | 50 |
+| vue-core (TypeScript) | 493 | 172,897 | 635 | 639 | 271 | 182 | 16.0 | 0.025 / 0.309 | 2 | 612 |
+| chibi-yomi (Python) | 27 | 3,129 | 18 | 22 | 16 | 2 | 0.3 | 0.093 / 0.346 | 0 | 9 |
+| s7commplus (Python) | 174 | 63,408 | 209 | 279 | 92 | 82 | 5.6 | 0.077 / 0.437 | 0 | 79 |
+| django (Python) | 2,942 | 533,905 | 1,951 | 2,430 | 608 | 821 | 50.3 | 0.021 / 0.083 | 0 | 1,982 |
 
-The incremental test inserts one comment line in the middle of a file and reparses every file in the smaller repositories and an evenly spaced sample of 200 to 250 files in larger ones. No incremental tree differed from a fresh parse. It measures parsing only, not extraction or resolution.
+The incremental test inserts one comment line in the middle of a file and reparses every file in the smaller repositories and an evenly spaced sample of 200 to 250 files in larger ones. Each incremental tree is compared with a fresh parse node by node (kind, byte range, positions and error flags), and none differed. It measures parsing only, not extraction or resolution. Medians and 95th percentiles follow protocol §4.8.
 
 For EXP-PERF-002: hashing every file costs a small fraction of parsing it, so reusing facts keyed by content hash and parser version is cheap. The spike has no cache, so it does not show that unchanged files are skipped. Resolution runs over the whole project and is not incremental here.
 
@@ -194,22 +208,22 @@ Every call site Tree-sitter found, joined to SCIP by file and start position. "N
 | tellus | 38,404 | 9,906 | 12 | 181 | 5,441 | 22,864 | 64% |
 | tokio | 49,431 | 4,753 | 20 | 1,354 | 11,694 | 31,610 | 29% |
 | vercel-error | 2,118 | 93 | 1 | 406 | 6 | 1,612 | 93% |
-| glm-acp-agent | 17,897 | 4,686 | 737 | 4 | 379 | 12,091 | 81% |
-| vue-core | 65,115 | 9,954 | 1,634 | 118 | 12,836 | 40,573 | 41% |
+| glm-acp-agent | 17,897 | 4,686 | 737 | 0 | 379 | 12,095 | 81% |
+| vue-core | 65,115 | 9,975 | 1,347 | 79 | 13,102 | 40,612 | 41% |
 | chibi-yomi | 1,721 | 244 | 0 | 99 | 21 | 1,357 | 92% |
 | s7commplus | 21,199 | 8,817 | 0 | 5 | 1,006 | 11,371 | 90% |
 | django | 193,794 | 63,191 | 5,459 | 1,642 | 12,783 | 110,719 | 78% |
 
 Why the two differ, where it was checked:
 
-- **django, different (5,459).** At 4,030 sites scip-python gives the symbol `DateTimeField` to another name. For example, its index labels `models.UUIDField` as `DateTimeField` (`tests/model_fields/test_uuid.py:81`). Tree-sitter's targets in the sampled cases were correct. The other 1,429 were not classified.
+- **django, different (5,459).** At 4,030 sites SCIP's target is `class DateTimeField` while the word at the site names another class defined in the same module, `django/db/models/fields/__init__.py`. Tree-sitter's target is the class the site spells at all 4,030. For example, the index labels `models.UUIDField` as `DateTimeField` (`tests/model_fields/test_uuid.py:81`), though it has a separate symbol for `UUIDField` elsewhere. The other 1,429 were not classified.
 - **glm-acp-agent, different (737).** All are in the same file as the other tool's target. The five sampled were `new X()`: Tree-sitter names the class, SCIP the constructor.
-- **vue-core, different (1,634).** 1,348 are in the same file. The five sampled were overloads: each tool picks a different signature.
+- **vue-core, different (1,347).** All are in the same file as the other tool's target. The five sampled were overloads: each tool picks a different signature.
 - **vercel-error, Tree-sitter only (406).** 337 are in `*.spec.ts` files, which the repository's `tsconfig.json` excludes, so SCIP never saw them.
-- **tokio, Tree-sitter only (1,354).** rust-analyzer indexes one configuration. In a coarse check, about half of these sites were in files with a `cfg` attribute on a feature, `loom`, `tokio_unstable` or an OS.
-- **vue-core, SCIP only (12,836).** Tree-sitter reports 11,295 as `not_found`. The cause was not investigated.
+- **tokio, Tree-sitter only (1,354).** rust-analyzer indexes one configuration. 857 of these sites are in files with a `cfg` attribute on a feature, `loom`, `tokio_unstable` or an OS. The check is per file, not per item, so it shows an association, not the cause at each site.
+- **vue-core, SCIP only (13,102).** Tree-sitter reports 11,561 as `not_found`. The cause was not investigated.
 
-The full reason counts are in `results/compare-*.json`.
+The full reason counts are in `results/compare-*.json`. The classes above are counted by `classify.py`, which states each rule, and its output is `results/classification.txt`.
 
 ## Defects found by running on real repositories
 
@@ -217,8 +231,10 @@ The fixtures caught none of these.
 
 1. **Stack overflow.** At eb917af the `scoped` resolver aborted with a stack overflow on `cargo-codesign-rs` and `tokio`, two of the nine. Glob imports that form a cycle recursed without end. Fixed by bounding the walk; two recursive AST walks are now loops, and files cut off by the depth limit of 400 are counted. An index built from untrusted source needs such bounds, and a test on hostile input, from the start.
 2. **Rust namespaces.** `x.f()` resolved to a field named `f`, and `name!()` to a function named `name`. Fixed in 3c1fa85. Disagreements went from 479 to 12 on tellus and from 87 to 20 on tokio; fixture scores did not change.
-3. **scip-python wrong symbol**, described above.
-4. **Windows**, described below.
+3. **TypeScript object literals.** A method such as `render() {}` in an object literal was bound as a name in the enclosing scope, where it could hide an import, so `render()` resolved to it. All 286 of vue-core's disagreements across files were this. Disagreements went from 1,634 to 1,347 there, and four sites in glm-acp-agent that only Tree-sitter resolved are gone; fixture scores did not change.
+4. **Multiline SCIP ranges.** The spike's reader read the end column of a range that spans lines on its first line. Such ranges occur in real indexes (above). Call-site counts did not change when they were skipped.
+5. **scip-python wrong symbol**, described above.
+6. **Windows**, described below.
 
 ## Project code execution (EXP-PRIV-001)
 
@@ -259,7 +275,7 @@ The dependency fetch used for the pinned repositories ran in a container with ne
 
 - zexplore reads `.scip` files and never starts a producer.
 - Whoever produces an index does so in a sandbox with no network, treating the producer as running the repository's code.
-- zexplore treats an index as untrusted input. The spike's reader limits the size to 256 MiB, accepts only relative paths that stay inside the snapshot, and checks every range against the file.
+- zexplore treats an index as untrusted input. The spike's reader limits the size to 256 MiB, and accepts only relative paths that stay inside the snapshot. It checks that each occurrence range is on one line and inside that line. A range that spans lines is counted and not read: tokio's index has 710, tellus's 158, cargo-codesign-rs's 33 and django's 6. Enclosing ranges are counted but not read.
 - The SCIP schema has no per-document digest, and the producers here embedded no document text. zexplore cannot tell which source an index was built from, so it must record that itself. Without it, [graph semantics](../design/graph-semantics.md) limits imported edges to `inferred`.
 - Keep the producer's name and version on each imported edge. The spike's reader labels them `compiler_confirmed`, which holds for the fixture runs because the same script indexed the same files. The django result shows the label says who concluded, not that the conclusion is right.
 
@@ -280,9 +296,9 @@ For Tree-sitter, a broken file still yields its definitions and is flagged with 
 
 ## Native platform support
 
-From CI run 51175413387 at dc6ffdd on pull request 5, standard hosted runners. Producers indexed the two-file synthetic projects.
+From CI run 51178637078 at c86ae25 on pull request 5, standard hosted runners. Producers indexed the two-file synthetic projects.
 
-| Target | Spike build and 14 tests | rust-analyzer | scip-typescript | scip-python |
+| Target | Spike build and 18 tests | rust-analyzer | scip-typescript | scip-python |
 | --- | --- | --- | --- | --- |
 | Linux x86-64 | pass | 2 documents | 2 documents | 2 documents |
 | Linux ARM64 | pass | 2 documents | 2 documents | 2 documents |
@@ -301,7 +317,7 @@ EXP-PLAT-001 asks for the offline fixture reader, which ZEXP-10 owns. This run s
 | --- | --- | --- |
 | EXP-ACC-001, 002 | `scoped` picked the right one of two same-named definitions and ignored the labelled text matches. | Larger labelled sets; `tsconfig` path aliases. |
 | EXP-ACC-003 | Edges carry their caller, which the SCIP join keeps. | No traversal was built. |
-| EXP-ACC-004 | Every edge carries an evidence class, and `scoped` marked none `syntactic` that needed types. | The snapshot binding above. |
+| EXP-ACC-004 | Every edge carries an evidence class. `scoped` marked one edge `syntactic` whose label requires types (Rust e33). | Fix that overclaim; the snapshot binding above. |
 | EXP-COV-002 | Unresolved sites, parse errors and skipped files are all available. | Opaque macro calls are counted but not located. |
 | EXP-PERF-002 | Hashing is cheap; incremental parsing matched fresh parsing. | No cache; resolution is whole-project. |
 | EXP-PRIV-001 | Which producer modes run repository code. | Other platforms; the fetch step. |
