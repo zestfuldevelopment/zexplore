@@ -530,7 +530,7 @@ fn child_read(dir: &Path, kind: &str, files: usize, secs: f64) -> Res<()> {
     let mut s = Some(open(kind, dir, Mode::ReadOnly)?);
     if std::env::var_os("SPIKE_SAY_READY").is_some() {
         s.as_ref().unwrap().snapshot()?;
-        say("READY".into());
+        say("READY");
     }
     // A CLI opens the index afresh for every query. An MCP server keeps it open.
     let reopen = std::env::var_os("SPIKE_REOPEN").is_some();
