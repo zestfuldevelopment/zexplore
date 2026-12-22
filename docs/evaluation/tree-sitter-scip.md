@@ -1,6 +1,6 @@
 # Tree-sitter and SCIP as index inputs (ZEXP-13)
 
-Evidence for EXP-ACC-001 to 004, EXP-COV-002, EXP-PERF-002, EXP-PRIV-001 and EXP-PLAT-001. It is up for review, and every matrix row stays Pending.
+Evidence for EXP-ACC-001 to 004 and 006, EXP-COV-002, EXP-PERF-002, EXP-PRIV-001 and 004, EXP-PLAT-001 and EXP-EVAL-003. It is up for review, and every matrix row stays Pending.
 
 Claims are **observed** (run for this report) unless marked **documented** (a vendor or specification says so) or **unknown**. Recommendations are marked as such.
 
@@ -56,6 +56,7 @@ docker build -t zexp13-node -f producers/node.Dockerfile producers
 ./probes/coverage.sh <dir>/coverage          # what hardened rust-analyzer loses
 ./probes/failures.sh <dir>/failures          # producer failure behaviour
 ./probes/platform.sh <dir>/platform          # do producers run natively
+./probes/offline.sh <dir>/score              # fixture scores with no network
 
 ./fetch-repos.sh <dir>/repos                 # nine pinned public repositories
 ./repos-bench.sh <dir>/repos <dir>/bench     # parsing, incremental, resolution
@@ -290,15 +291,17 @@ Synthetic projects, Linux aarch64 containers, no network (`results/producer-fail
 | No manifest or project config | exit 1, no index | exit 1, no index | baseline has none; exit 0 |
 | Empty directory | exit 1, no index | exit 1, no index | exit 0, an index with no documents |
 
+A SCIP file has no overall length or document count. Cut between two documents it reads as a smaller index; cut inside one it is an error (a synthetic test in `extract/tests/resolve.rs`).
+
 An exit status of 0 says nothing about completeness. Together with the coverage gaps above (`tsconfig.json` excludes, one `cfg` set), an importer has to compare the index's documents with the snapshot's files and report the rest as uncovered (EXP-COV-002).
 
 For Tree-sitter, a broken file still yields its definitions and is flagged with its error count. The spike reports files over 2 MiB as skipped, and unresolved sites carry a reason.
 
 ## Native platform support
 
-From CI run 51178637078 at c86ae25 on pull request 5, standard hosted runners. Producers indexed the two-file synthetic projects.
+From CI run 51180339711 at 69a74d1 on pull request 5, standard hosted runners. Producers indexed the two-file synthetic projects.
 
-| Target | Spike build and 18 tests | rust-analyzer | scip-typescript | scip-python |
+| Target | Spike build and 19 tests | rust-analyzer | scip-typescript | scip-python |
 | --- | --- | --- | --- | --- |
 | Linux x86-64 | pass | 2 documents | 2 documents | 2 documents |
 | Linux ARM64 | pass | 2 documents | 2 documents | 2 documents |
@@ -318,15 +321,36 @@ EXP-PLAT-001 asks for the offline fixture reader, which ZEXP-10 owns. This run s
 | EXP-ACC-001, 002 | `scoped` picked the right one of two same-named definitions and ignored the labelled text matches. | Larger labelled sets; `tsconfig` path aliases. |
 | EXP-ACC-003 | Edges carry their caller, which the SCIP join keeps. | No traversal was built. |
 | EXP-ACC-004 | Every edge carries an evidence class. `scoped` marked one edge `syntactic` whose label requires types (Rust e33). | Fix that overclaim; the snapshot binding above. |
+| EXP-ACC-006 | Every edge carries one evidence class. | The spike names the producer and version once per index, not on each edge. |
 | EXP-COV-002 | Unresolved sites, parse errors and skipped files are all available. | Opaque macro calls are counted but not located. |
 | EXP-PERF-002 | Hashing is cheap; incremental parsing matched fresh parsing. | No cache; resolution is whole-project. |
 | EXP-PRIV-001 | Which producer modes run repository code. | Other platforms; the fetch step. |
+| EXP-PRIV-004 | Reading a SCIP file runs nothing, and the build script and macro traps show why zexplore must not run a producer. | The spike records neither the snapshot nor the configuration of an import, so none of its imports may confirm an edge. |
 
 Recommendation: build on Tree-sitter with scoped resolution, and abstain when more than one target remains. Treat SCIP as an optional import that adds typed method calls, which matters most where Tree-sitter's share was lowest (tokio, vue-core, tellus). Do not let either silently replace the other where they disagree.
+
+## Rubric (EXP-EVAL-003)
+
+The decision is which inputs to index. Each option is scored against the [comparison rubric](../milestones.md#comparison-rubric). **O** is observed, **D** documented, **R** read from source and **U** unknown.
+
+| Criterion | `name` | `scoped` | SCIP alone | SCIP + call sites |
+| --- | --- | --- | --- | --- |
+| Correctness, fixture calls ([other kinds](#fixtures-precision-and-recall)) | 38 of 44 found, 32 wrong (O) | 38 of 44, 0 wrong; 1 overclaim (O) | No call edges. References 74 of 75, 1 wrong (O) | 42 of 44, 0 wrong (O) |
+| Disclosure | Lists unresolved sites; every edge `inferred` (O) | Lists unresolved sites with a reason; `syntactic` or `inferred` (O). Calls in macros are counted, not located | Lists nothing it missed; one class on every edge (R) | Same as SCIP alone: the join drops the unresolved list (R) |
+| Offline use | Yes (O) | Yes (O) | Reading: yes (O). Producing: yes, with no key, once Rust and TypeScript dependencies are fetched (O) | As SCIP alone |
+| Execution of repository code | No (R) | No (R) | Reading: no (R). Producing: rust-analyzer does by default; the other two default modes ran none of the traps (O) | As SCIP alone |
+| Updates: a one-file edit | Reparse is 0.02 to 0.09 ms median per file and equals a fresh parse (O). Resolution reruns over the project, 2 to 3,178 ms (O). Equality of an updated index: U | Reparse as `name`; resolution 2 to 821 ms (O). Equality: U | Only full runs were measured, 0.8 to 62 s (O). Reuse and equality: U | As SCIP alone, plus the Tree-sitter costs |
+| Failure: interrupted write or a concurrent writer | U: no index is stored. A broken source file is flagged and keeps its definitions (O) | As `name` | A file cut between two documents reads as a smaller index without error (O, synthetic). What a killed producer leaves: U | As SCIP alone |
+| Platforms | Built and tested on all four targets (O) | As `name` | Reader on all four (O). Producers: three targets indexed; on Windows two wrote rejected paths and scip-python crashed (O) | As SCIP alone |
+| Terms | MIT (D). The licence text does not restrict publishing results (R) | As `name` | Apache-2.0 reader and scip-typescript, MIT scip-python, MIT or Apache-2.0 rust-analyzer (D). Producers' own dependencies: U | As SCIP alone |
+
+Choice and reason: the recommendation above. Offline use was checked by `probes/offline.sh`, which re-scores all five fixtures, reading their indexes, in a container with only loopback; all five outputs equal `results/after/` (Linux ARM64).
 
 ## Limitations
 
 - The fixtures are small, and the "after" numbers are tuned on them.
+- `scoped` still marks one edge `syntactic` that needs types (Rust e33).
+- These scores are not EXP-ACC-005 results. Its floors are set before the scored run, and nothing here sets them.
 - Query completeness, `implements` and `overrides` were not scored.
 - TypeScript `tsconfig` path aliases and package-name imports are not handled.
 - A Rust `let` later in a block can shadow an earlier call of the same name.
