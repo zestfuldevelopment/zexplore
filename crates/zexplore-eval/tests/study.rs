@@ -11,8 +11,9 @@ use std::process::{Command, Output, Stdio};
 use zexplore_eval::digest;
 use zexplore_eval::grading::Folder;
 use zexplore_eval::grading::cite::Snapshot;
-use zexplore_eval::grading::stage::{self, Inputs, Recorded};
+use zexplore_eval::grading::stage::{self, Frozen, Inputs, Recorded};
 use zexplore_eval::host::TempDir;
+use zexplore_eval::session::Label;
 
 const CORPORA: [&str; 9] = [
     "cargo-codesign-rs",
@@ -28,6 +29,9 @@ const CORPORA: [&str; 9] = [
 
 /// Programs, a repository to stand in for the pinned ones, and a study
 /// directory.
+/// Stands for the merged protocol's commit.
+const COMMIT: &str = "0000000000000000000000000000000000000000";
+
 struct World {
     home: TempDir,
     dir: TempDir,
@@ -91,7 +95,7 @@ impl World {
             .map(|id| (*id, json!({"manifest": "repo/manifest.json"})))
             .collect();
         let mut study = json!({
-            "protocol_commit": "0000000", "seed": 20261222, "corpus": corpus,
+            "protocol_commit": COMMIT, "seed": 20261222, "corpus": corpus,
             "login": "none", "claude": "claude", "codex": "codex/bin/codex",
             "tools": {"search-control": "search-control", "codegraph": "codegraph"},
             "repositories": repositories,
@@ -189,7 +193,14 @@ impl World {
         entries
     }
 
-    /// Counted attempts per planned run.
+    /// Why each stop in the ledger was made, and whether it ends by itself.
+    fn halts(&self) -> Vec<Value> {
+        let entries = self.ledger();
+        let halts = entries.iter().map(|e| &e["halt"]);
+        halts.filter(|h| !h.is_null()).cloned().collect()
+    }
+
+    /// Counted attempts per planned run, leaving out abandoned blocks.
     fn counted(&self) -> BTreeMap<String, usize> {
         let runs: BTreeMap<_, _> = self
             .events("start")
@@ -197,9 +208,15 @@ impl World {
             .map(|e| (e["id"].clone().to_string(), e["run"].clone()))
             .collect();
         let mut counted = BTreeMap::new();
-        for end in self.events("end") {
-            if ["completed", "failed", "timed_out"].contains(&end["class"].as_str().unwrap()) {
-                let run = runs[&end["id"].to_string()].as_str().unwrap().to_string();
+        for entry in self.ledger() {
+            if entry["event"] == "block" {
+                for run in entry["runs"].as_array().unwrap() {
+                    counted.remove(run.as_str().unwrap());
+                }
+            }
+            let class = entry["class"].as_str().unwrap_or_default();
+            if entry["event"] == "end" && ["completed", "failed", "timed_out"].contains(&class) {
+                let run = runs[&entry["id"].to_string()].as_str().unwrap().to_string();
                 *counted.entry(run).or_default() += 1;
             }
         }
@@ -214,6 +231,17 @@ impl World {
             std::thread::sleep(std::time::Duration::from_millis(50));
         }
         panic!("the runner never reached session {n}");
+    }
+
+    /// Waits until a Codex session is under way.
+    fn wait_for_codex(&self) {
+        for _ in 0..1200 {
+            if self.events("start").iter().any(|e| e["cli"] == "codex") {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        panic!("the runner never reached Codex");
     }
 
     fn record(&self, id: &str) -> Value {
@@ -250,7 +278,11 @@ fn exp_cov_001_a_dry_run_makes_the_whole_screen_and_pilot_in_the_seeded_order() 
     let counted = world.counted();
     assert_eq!(counted.len(), 200);
     assert!(counted.values().all(|n| *n == 1));
-    assert!(starts.iter().all(|e| e["split_block"] == false));
+    assert_eq!(
+        world.events("block").len(),
+        84 + 8,
+        "no block was made twice"
+    );
 
     // The same seed gives the same order, and another seed does not.
     assert_eq!(world.planned("pilot"), planned[168..]);
@@ -272,11 +304,15 @@ fn exp_cov_001_a_dry_run_makes_the_whole_screen_and_pilot_in_the_seeded_order() 
         // Grading reads them as they are.
         let answers: Vec<Recorded> = serde_json::from_slice(&std::fs::read(file).unwrap()).unwrap();
         assert_eq!(answers.len(), runs);
-        assert!(
-            answers
-                .iter()
-                .all(|a| a.answer.as_deref() == Some("an answer"))
-        );
+        for run in &answers {
+            assert_eq!(run.answer.as_deref(), Some("an answer"));
+            assert_eq!(
+                run.record,
+                Path::new(&format!("runs/{}/record.json", run.run_id))
+            );
+            let record = world.record(&run.run_id);
+            assert_eq!(record["answer_sha256"], digest::sha256(b"an answer"));
+        }
     }
     // No session reached any host, and each had only its own arm's tool.
     for start in &starts {
@@ -364,7 +400,11 @@ fn exp_cov_001_a_killed_runner_resumes_with_each_run_counted_once() {
     runner.wait().unwrap();
     assert_eq!(world.events("end").len(), 2);
 
-    // What the dead session used is unknown, so nothing more starts.
+    // It was a Codex session, so no reading followed it, and what it used is
+    // unknown. Each on its own stops the study.
+    let printed = world.stops("pilot", "no reading of Codex's limits after");
+    assert_eq!(printed["status"]["unknown"], json!([cut]));
+    world.resume();
     world.stops("pilot", "is unknown");
     assert_eq!(world.events("end")[2]["class"], "invalid");
     assert_eq!(world.events("start").len(), 3);
@@ -387,35 +427,52 @@ fn exp_cov_001_a_killed_runner_resumes_with_each_run_counted_once() {
     let planned = world.planned("pilot");
     assert_eq!(counted.len(), planned.len());
     assert!(counted.values().all(|n| *n == 1), "{counted:?}");
-    // The one extra start is the second attempt at the run that was cut off,
-    // and the block it belongs to is marked.
+    // The block that was cut off is abandoned and made again, all of it.
     let starts = world.events("start");
-    assert_eq!(starts.len(), planned.len() + 1);
-    assert_eq!(starts[2]["run"], starts[3]["run"]);
-    assert!(starts[3]["id"].as_str().unwrap().ends_with(".a2"));
-    assert_eq!(starts[3]["split_block"], true);
+    let runs: Vec<_> = starts.iter().map(|e| e["run"].as_str().unwrap()).collect();
+    assert_eq!(runs, [&planned[..3], &planned[..]].concat());
+    assert!(starts[5]["id"].as_str().unwrap().ends_with(".a2"));
+    // What was abandoned still counts, and is not graded.
+    let status = world.output(&["status", &world.study_file(), &world.dir(), "pilot"]);
+    let status: Value = serde_json::from_slice(&status.stdout).unwrap();
+    assert_eq!(status["runs_started"], planned.len() + 3);
+    let file = world.dir.path().join("pilot-answers.json");
+    let answers: Vec<Recorded> = serde_json::from_slice(&std::fs::read(file).unwrap()).unwrap();
+    let graded: Vec<_> = answers.iter().map(|a| a.run_id.as_str()).collect();
+    let made: Vec<_> = starts[3..]
+        .iter()
+        .map(|e| e["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(graded, made);
 }
 
 #[test]
 fn exp_cost_001_the_two_hundred_first_run_does_not_start() {
-    let world = World::new();
-    world.small(&["", ""], &[]);
-    let mut lines = vec![json!({"event": "open", "real": false})];
-    for n in 0..199 {
-        lines.push(
-            json!({"event": "start", "id": format!("old{n}"), "run": format!("old{n}"),
-            "kind": "screen", "cli": "claude", "split_block": false, "at_ms": 0}),
-        );
-        lines.push(
-            json!({"event": "end", "id": format!("old{n}"), "class": "completed",
-            "tokens": 1, "at_least": 1, "limits": {"reports": 0}, "problems": []}),
-        );
-    }
-    let text: String = lines.iter().map(|l| format!("{l}\n")).collect();
-    std::fs::write(world.dir.path().join("ledger.jsonl"), text).unwrap();
-    let printed = world.stops("screen", "200 runs have started");
+    let with_old = |old: usize| {
+        let world = World::new();
+        world.small(&["", ""], &[]);
+        let mut lines = vec![json!({"event": "open", "real": false})];
+        for n in 0..old {
+            lines.push(
+                json!({"event": "start", "id": format!("old{n}"), "run": format!("old{n}"),
+                "kind": "screen", "cli": "claude", "at_ms": 0}),
+            );
+            lines.push(
+                json!({"event": "end", "id": format!("old{n}"), "class": "completed",
+                "tokens": 1, "at_least": 1, "limits": {"reports": 0}, "problems": []}),
+            );
+        }
+        let text: String = lines.iter().map(|l| format!("{l}\n")).collect();
+        std::fs::write(world.dir.path().join("ledger.jsonl"), text).unwrap();
+        world
+    };
+    // The first block of two fits and the second does not.
+    let printed = with_old(198).stops("screen", "200 runs have started");
     assert_eq!(printed["status"]["runs_started"], 200);
-    assert_eq!(printed["status"]["counted"], 1);
+    assert_eq!(printed["status"]["counted"], 2);
+    // A block that cannot be finished is not begun.
+    let printed = with_old(199).stops("screen", "needs 2 runs and 1 of the 200");
+    assert_eq!(printed["status"]["runs_started"], 199);
 }
 
 #[test]
@@ -457,8 +514,7 @@ fn exp_cost_001_a_limit_past_eighty_percent_pauses_until_it_resets() {
     world.stops("screen", "It resets at unix time 4000000000");
     let started = world.events("start").len();
     assert!(started <= 2, "the first Claude report pauses: {started}");
-    let pause = &world.events("pause")[0];
-    assert_eq!(pause["needs_person"], false);
+    assert_eq!(world.halts()[0]["until_unix_s"], 4_000_000_000u64);
 }
 
 #[test]
@@ -467,7 +523,7 @@ fn exp_cost_001_overage_and_spent_credits_stop_at_once() {
     claude.small(&["FAKE:overage"], &[]);
     claude.stops("screen", "paid extra usage");
     claude.stops("screen", "Say why it is safe");
-    assert_eq!(claude.events("pause")[0]["needs_person"], true);
+    assert_eq!(claude.halts()[0]["until_unix_s"], Value::Null);
 
     // Codex says nothing of spending. A falling balance is the only sign.
     let codex = World::new();
@@ -490,6 +546,12 @@ fn exp_cost_001_codex_does_not_start_without_a_reading_of_its_limits() {
             "not allowed",
         ),
         (window(80, 7).to_string(), "at 80%"),
+        (
+            json!({"rateLimits": {"primary": {"usedPercent": 20},
+                "individualLimit": {"limit": "limited", "remainingPercent": 20}}})
+            .to_string(),
+            "individual limit",
+        ),
         ("not a reply".into(), "could not be read"),
     ] {
         let world = World::new();
@@ -554,8 +616,77 @@ fn exp_cost_001_a_codex_denial_outlasts_restarts_until_use_is_allowed() {
     say(unknown);
     let (sent, why) = ask(&world, "c");
     assert!(!sent && why.contains("denied use earlier"), "{why}");
+    // Neither does a yes from a reading that is stale or has no window.
+    let mut stale = window(10, 7);
+    stale["rateLimits"]["primary"]["resetsAt"] = json!(1);
+    let mut bare = window(10, 7);
+    bare["rateLimits"]["primary"] = Value::Null;
+    for (n, refused) in [stale, bare].into_iter().enumerate() {
+        say(refused);
+        assert!(!ask(&world, &format!("d{n}")).0);
+        let mut unknown = window(10, 7);
+        unknown["ordinaryUsageAllowed"] = Value::Null;
+        say(unknown);
+        let (sent, why) = ask(&world, &format!("e{n}"));
+        assert!(!sent && why.contains("denied use earlier"), "{why}");
+    }
     say(window(20, 7));
-    assert!(ask(&world, "d").0, "allowed again in so many words");
+    assert!(ask(&world, "f").0, "allowed again in so many words");
+}
+
+/// Cuts the ledger after its last line of `event`, as if the runner had died.
+fn cut_after(world: &World, event: &str) {
+    let path = world.dir.path().join("ledger.jsonl");
+    let text = std::fs::read_to_string(&path).unwrap();
+    let lines: Vec<_> = text.lines().collect();
+    let tag = format!("\"event\":\"{event}\"");
+    let last = lines.iter().rposition(|l| l.contains(&tag)).unwrap();
+    std::fs::write(&path, format!("{}\n", lines[..=last].join("\n"))).unwrap();
+}
+
+#[test]
+fn exp_cost_001_a_fallen_balance_stays_stopped_if_the_runner_dies() {
+    let world = World::new();
+    world.small(&[""], &[]);
+    let say = |reply: Value| world.write("codex/bin/limits.json", &reply.to_string());
+    say(window(10, 7));
+    assert!(ask(&world, "a").0);
+    say(window(10, 6));
+    let (sent, why) = ask(&world, "b");
+    assert!(!sent && why.contains("balance fell"), "{why}");
+    // As if it had died before keeping the new balance.
+    std::fs::write(world.dir.path().join("codex-balance.private"), "7").unwrap();
+    let (sent, why) = ask(&world, "c");
+    assert!(!sent && why.contains("balance fell"), "{why}");
+
+    // A balance given as a number is compared just the same.
+    let world = World::new();
+    world.small(&[""], &[]);
+    let numeric = |balance: u64| {
+        let mut reply = window(10, 0);
+        reply["rateLimits"]["credits"]["balance"] = json!(balance);
+        world.write("codex/bin/limits.json", &reply.to_string());
+    };
+    numeric(7);
+    assert!(ask(&world, "a").0);
+    numeric(6);
+    let (sent, why) = ask(&world, "b");
+    assert!(!sent && why.contains("balance fell"), "{why}");
+}
+
+#[test]
+fn exp_cost_001_a_runner_that_dies_before_the_reading_after_stops_the_study() {
+    let world = World::new();
+    world.small(&[""], &[]);
+    assert!(ask(&world, "a").0);
+    cut_after(&world, "end");
+    let (sent, why) = ask(&world, "b");
+    assert!(
+        !sent && why.contains("no reading of Codex's limits after grading-a.a1"),
+        "{why}"
+    );
+    world.resume();
+    assert!(ask(&world, "b").0);
 }
 
 #[test]
@@ -591,7 +722,7 @@ fn exp_cov_001_a_stage_takes_only_the_frozen_digests() {
     world.study(&real_corpus(), |s| s["login"] = json!("subscription"));
     let other = TempDir::new().unwrap();
     let other = other.path().display().to_string();
-    let out = world.output(&["run", &world.study_file(), &other, "screen", "codex"]);
+    let out = world.output(&["run", &world.study_file(), &other, "screen"]);
     let said = String::from_utf8_lossy(&out.stderr);
     assert!(said.contains("real sessions need corpus_sha256"), "{said}");
     assert!(world.events("start").is_empty());
@@ -612,43 +743,19 @@ fn exp_cost_001_the_reading_after_a_codex_request_can_stop_the_stage() {
         world.small(&["FAKE:sleep=2"], &[]);
         world.write("codex/bin/limits.json", &window(10, 7).to_string());
         let runner = world
-            .command(&["run", &world.study_file(), &world.dir(), "screen", "codex"])
+            .command(&["run", &world.study_file(), &world.dir(), "screen"])
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
             .spawn()
             .unwrap();
-        world.wait_for_starts(1);
+        world.wait_for_codex();
         world.write("codex/bin/limits.json", &after);
         let out = runner.wait_with_output().unwrap();
         let printed: Value = serde_json::from_slice(&out.stdout).unwrap();
         let said = printed["end"]["why"].as_str().unwrap();
         assert!(said.contains(why), "expected {why:?}: {printed}");
-        assert_eq!(world.events("pause")[0]["needs_person"], true);
+        assert_eq!(world.halts()[0]["until_unix_s"], Value::Null);
     }
-}
-
-#[test]
-fn exp_cov_001_one_clis_screen_runs_can_be_made_alone() {
-    let world = World::new();
-    world.small(&["", ""], &[""]);
-    let only = |stage: &str, cli: &str| {
-        world.output(&["run", &world.study_file(), &world.dir(), stage, cli])
-    };
-    let out = only("screen", "codex");
-    let printed: Value = serde_json::from_slice(&out.stdout).unwrap();
-    assert_eq!(out.status.code(), Some(1));
-    assert!(
-        printed["end"]["why"]
-            .as_str()
-            .unwrap()
-            .contains("2 runs of the other CLI")
-    );
-    assert!(world.events("start").iter().all(|e| e["cli"] == "codex"));
-    assert!(!world.dir.path().join("screen-answers.json").exists());
-    world.complete("screen");
-    assert_eq!(world.counted().len(), 4);
-    let pilot = only("pilot", "codex");
-    assert!(String::from_utf8_lossy(&pilot.stderr).contains("a run of each arm"));
 }
 
 #[test]
@@ -678,6 +785,9 @@ fn exp_cost_001_later_stages_and_other_arms_are_refused_before_anything_starts()
         assert_eq!(out.status.code(), Some(2), "{stage}");
         assert!(String::from_utf8_lossy(&out.stderr).contains("new answer"));
     }
+    // Neither CLI's runs can be made alone: a block holds a run of each.
+    let out = world.output(&["run", &world.study_file(), &world.dir(), "screen", "codex"]);
+    assert!(String::from_utf8_lossy(&out.stderr).contains("unrecognised"));
     assert!(!world.dir.path().join("ledger.jsonl").exists());
     // A study has no way to name an arm, so none can add CC-S.
     world.study(&world.at("corpus"), |s| s["arms"] = json!(["CC-S"]));
@@ -807,11 +917,22 @@ fn exp_cost_001_grading_sends_through_the_study_and_its_tokens_count() {
         .collect();
     let planted = json!({"schema_version": 1, "stage": "screen", "answers": planted});
     let marks = json!({"schema_version": 1, "stage": "screen", "marks": marks});
+    let record = json!({"label": "smoke", "run_id": "screen-q1-r1",
+        "requested": {"model": "claude-opus-5-6"}, "class": "completed",
+        "protocol_commit": COMMIT, "corpus_sha256": "0".repeat(64), "selection_sha256": null,
+        "answer_sha256": digest::sha256(b"It stops.")});
+    world.write("record.json", &record.to_string());
     let answer = json!({"run_id": "screen-q1-r1", "question_id": "q1", "arm": "closed-claude",
-        "model": "claude-opus-5-6", "class": "completed", "answer": "It stops."});
+        "model": "claude-opus-5-6", "class": "completed", "answer": "It stops.",
+        "record": world.at("record.json")});
     let inputs = Inputs {
         stage: "screen",
-        key_sha256: "00",
+        frozen: &Frozen {
+            label: Label::Smoke,
+            protocol_commit: COMMIT.into(),
+            corpus_sha256: "0".repeat(64),
+            selection_sha256: None,
+        },
         answers: &[serde_json::from_value(answer).unwrap()],
         planted: &serde_json::from_value(planted).unwrap(),
         marks: &serde_json::from_value(marks).unwrap(),
@@ -838,31 +959,195 @@ fn exp_cost_001_grading_sends_through_the_study_and_its_tokens_count() {
 }
 
 #[test]
-fn exp_cov_001_the_selection_is_made_from_the_screens_grade_report() {
+fn exp_cov_001_a_screen_is_graded_and_the_selection_made_from_the_grades() {
     let world = World::new();
-    world.study(&real_corpus(), |s| {
-        s["corpus_sha256"] = json!("0".repeat(64))
-    });
-    let out = world.output(&["plan", &world.study_file(), "screen"]);
-    let plan: Vec<Value> = serde_json::from_slice(&out.stdout).unwrap();
-    let runs: Vec<_> = plan
-        .iter()
-        .map(|r| {
-            let model = match r["arm"].as_str().unwrap() {
-                "closed-claude" => "claude-opus-5-6",
-                _ => "gpt-6.3-astra",
-            };
-            json!({"run_id": r["run"], "question_id": r["question"], "model": model,
-                "success": false})
+    world.study(&real_corpus(), |_| {});
+    let frozen = world.output(&["freeze", &world.study_file()]);
+    let frozen: Value = serde_json::from_slice(&frozen.stdout).unwrap();
+    let frozen = frozen["corpus_sha256"].as_str().unwrap().to_string();
+    world.study(&real_corpus(), |s| s["corpus_sha256"] = json!(frozen));
+    world.complete("screen");
+
+    // Freeze what the screen wrote with `grade prepare` itself, over the real
+    // questions and planted answers that the fake grader can judge.
+    let questions = world.at("graded/questions");
+    std::fs::create_dir_all(&questions).unwrap();
+    for file in std::fs::read_dir(real_corpus().join("questions")).unwrap() {
+        let file = file.unwrap();
+        if file.path().is_file() {
+            std::fs::copy(file.path(), questions.join(file.file_name())).unwrap();
+        }
+    }
+    let extra: Vec<_> = (0..20)
+        .map(|n| {
+            json!({"id": format!("extra-{n}"), "class": "cross_file", "prompt": "What stops?",
+                "expected": {"decidable": true, "answer": "It.", "undecidable_reason": null,
+                "required_facts": ["It stops"]}})
         })
         .collect();
-    world.write(
-        "grades.json",
-        &json!({"schema_version": 1, "runs": runs}).to_string(),
-    );
-    let grades = world.at("grades.json").display().to_string();
-    let out = world.output(&["select", &world.study_file(), &world.dir(), &grades]);
+    let extra = json!({"corpus": "demo", "questions": extra});
+    world.write("graded/questions/extra.json", &extra.to_string());
+    let planted: Vec<_> = (0..20)
+        .map(|n| {
+            let word = if n < 10 { "GOOD" } else { "BAD" };
+            json!({"id": format!("p{n}"), "question": format!("extra-{n}"), "answer": word})
+        })
+        .collect();
+    let marks: Vec<_> = (0..20)
+        .map(|n| json!({"id": format!("p{n}"), "right": n < 10}))
+        .collect();
+    let planted = json!({"schema_version": 1, "stage": "screen", "answers": planted});
+    let marks = json!({"schema_version": 1, "stage": "screen", "marks": marks});
+    world.write("planted/screen.answers.json", &planted.to_string());
+    world.write("planted/screen.marks.json", &marks.to_string());
+
+    let grade = |args: &[&str]| {
+        let out = Command::new(env!("CARGO_BIN_EXE_zexplore-eval"))
+            .arg("grade")
+            .args(args)
+            .output()
+            .unwrap();
+        let said = String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.success(), "{args:?}: {said}");
+    };
+    let text = |path: PathBuf| path.display().to_string();
+    let answers = text(world.dir.path().join("screen-answers.json"));
+    let folder = text(world.at("grading"));
+    grade(&[
+        "prepare",
+        "screen",
+        "--answers",
+        &answers,
+        "--planted",
+        &text(world.at("planted")),
+        "--corpus",
+        &text(world.at("graded")),
+        "--clones",
+        &text(world.at("no-clones")),
+        "--label",
+        "smoke",
+        "--protocol",
+        COMMIT,
+        "--key",
+        &frozen,
+        "--out",
+        &folder,
+    ]);
+
+    let printed = world.output(&["grade", &world.study_file(), &world.dir(), &folder]);
+    let printed: Value = serde_json::from_slice(&printed.stdout)
+        .unwrap_or_else(|_| panic!("{}", String::from_utf8_lossy(&printed.stderr)));
+    assert_eq!(printed, json!({"graded": "done"}));
+    grade(&["status", &folder]);
+    // A reviewer agrees that no screen answer states a fact.
+    let sheets = world.at("grading").join("sheets/check");
+    let verdicts: Vec<_> = std::fs::read_dir(sheets)
+        .unwrap()
+        .map(|sheet| {
+            let path = sheet.unwrap().path();
+            let text = std::fs::read_to_string(&path).unwrap();
+            let item = text.rsplit("<<<item ").next().unwrap();
+            let no = |letter: char| {
+                let numbered = item.lines().filter_map(|line| {
+                    let (name, _) = line.split_once(": ")?;
+                    let n = name.strip_prefix(letter)?.parse::<u32>().ok()?;
+                    Some((format!("{letter}{n}"), json!(false)))
+                });
+                numbered.collect::<serde_json::Map<_, _>>()
+            };
+            let id = path.file_stem().unwrap().to_str().unwrap();
+            json!({"id": id, "facts": no('F'), "wrong": no('W')})
+        })
+        .collect();
+    let review = json!({"reviewer": "a test", "verdicts": verdicts});
+    world.write("review.json", &review.to_string());
+    let review = world.at("review.json").display().to_string();
+    grade(&["decide", &folder, "check", &review]);
+    grade(&["report", &folder]);
+
+    let grades = world.at("grading").join("grades.json");
+    let select = |grades: &Path| {
+        let grades = grades.display().to_string();
+        world.output(&["select", &world.study_file(), &world.dir(), &grades])
+    };
+    let out = select(&grades);
     let report: Value = serde_json::from_slice(&out.stdout)
         .unwrap_or_else(|_| panic!("{}", String::from_utf8_lossy(&out.stderr)));
     assert_eq!(report["selection_sha256"].as_str().unwrap().len(), 64);
+    assert_eq!(report["selection"]["corpus_sha256"], json!(frozen));
+    // The pilot takes the selection it was made for.
+    world.study(&real_corpus(), |s| {
+        s["corpus_sha256"] = json!(frozen);
+        s["selection_sha256"] = report["selection_sha256"].clone();
+    });
+    world.complete("pilot");
+
+    // A failed check, or a report of other runs, chooses nothing.
+    let graded: Value = serde_json::from_slice(&std::fs::read(&grades).unwrap()).unwrap();
+    for (change, why) in [
+        (json!({"check": {"regrade": true}}), "10% check passed"),
+        (json!({"frozen": {"label": "pilot"}}), "frozen.label"),
+        (
+            json!({"stage": "pilot"}),
+            "not a report of this study's screen",
+        ),
+    ] {
+        let mut altered = graded.clone();
+        for (key, value) in change.as_object().unwrap() {
+            altered[key] = value.clone();
+        }
+        world.write("altered.json", &altered.to_string());
+        let out = select(&world.at("altered.json"));
+        let said = String::from_utf8_lossy(&out.stderr);
+        assert!(said.contains(why), "{said}");
+    }
+}
+
+/// A response Codex lost is not reported, so its largest request stands in.
+#[test]
+fn exp_cost_001_each_codex_reconnect_adds_the_largest_request_again() {
+    let world = World::new();
+    world.small(&[""], &[]);
+    let request = json!({"id": "a", "cli": "codex", "model": "gpt-6.3-astra",
+        "effort": "medium", "prompt": "Grade. FAKE:reconnect=2 FAKE:tokens=5000"});
+    world.write("request.json", &request.to_string());
+    let path = world.at("request.json").display().to_string();
+    world.output(&["send", &world.study_file(), &world.dir(), &path]);
+    let end = &world.events("end")[0];
+    assert_eq!(
+        (&end["tokens"], &end["estimate"]),
+        (&json!(5000), &json!(2 * 4990)),
+        "{end}"
+    );
+    let status = world.output(&["status", &world.study_file(), &world.dir(), "screen"]);
+    let status: Value = serde_json::from_slice(&status.stdout).unwrap();
+    assert_eq!(status["tokens_used"], 5000 + 2 * 4990);
+    assert_eq!(status["tokens_estimated"], 2 * 4990);
+}
+
+#[test]
+fn exp_cov_001_the_pilot_takes_only_the_selection_its_digest_was_made_from() {
+    let world = World::new();
+    let claimed = "a".repeat(64);
+    world.study(&real_corpus(), |_| {});
+    let frozen = world.output(&["freeze", &world.study_file()]);
+    let frozen: Value = serde_json::from_slice(&frozen.stdout).unwrap();
+    let frozen = frozen["corpus_sha256"].clone();
+    world.study(&real_corpus(), |s| {
+        s["corpus_sha256"] = frozen.clone();
+        s["selection_sha256"] = json!(claimed);
+    });
+    for selection in [
+        json!({}),
+        json!({"corpus_sha256": frozen}),
+        json!({"corpus_sha256": frozen, "selected": [], "languages": {}, "broad": 0,
+            "broad_little_known": 0, "screen": {}}),
+    ] {
+        let report = json!({"selection_sha256": claimed, "selection": selection});
+        std::fs::write(world.dir.path().join("selection.json"), report.to_string()).unwrap();
+        let out = world.output(&["run", &world.study_file(), &world.dir(), "pilot"]);
+        assert!(!out.status.success(), "{selection}");
+        assert!(String::from_utf8_lossy(&out.stderr).contains("selection.json"));
+    }
+    assert!(world.events("start").is_empty());
 }

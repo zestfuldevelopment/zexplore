@@ -42,6 +42,10 @@ pub struct Limits {
     /// What Codex said of ordinary included usage. None is unknown.
     #[serde(default)]
     pub permitted: Option<bool>,
+    /// A whole, fresh account reading that says in so many words that use is
+    /// allowed. Nothing else lifts an earlier denial.
+    #[serde(default)]
+    pub clears: bool,
     /// How full each window of an account reading was, by its name.
     #[serde(default)]
     pub windows: BTreeMap<String, f64>,
@@ -155,11 +159,7 @@ impl Limits {
                 self.overage = Some(format!("the Codex {name} limit is used up"));
             }
         }
-        let balance = &snapshot["credits"]["balance"];
-        let balance = balance
-            .as_f64()
-            .or_else(|| balance.as_str().and_then(|b| b.parse().ok()));
-        if let Some(balance) = balance {
+        if let Some(balance) = number(&snapshot["credits"]["balance"]) {
             self.credits = Some(self.credits.map_or(balance, |c| c.min(balance)));
         }
         if !snapshot["rate_limit_reached_type"].is_null() {
@@ -222,19 +222,26 @@ pub fn account(reply: &Value, now_unix_s: u64) -> (Limits, Option<String>) {
         }
         let individual = &snapshot["individualLimit"];
         let left = individual["remainingPercent"].as_f64();
+        // Compared as a window is, so that exactly 20% left counts.
         if individual["limit"] != "unlimited"
-            && left.is_some_and(|l| l <= 100.0 * (1.0 - PAUSE_ABOVE))
+            && left.is_some_and(|l| (100.0 - l) / 100.0 >= PAUSE_ABOVE)
         {
             doubts.push("the Codex individual limit is at 80% or more".into());
         }
-        if let Some(balance) = snapshot["credits"]["balance"]
-            .as_str()
-            .and_then(|b| b.parse::<f64>().ok())
-        {
-            limits.credits = Some(limits.credits.map_or(balance, |c| c.min(balance)));
+        let balance = &snapshot["credits"]["balance"];
+        match number(balance) {
+            Some(balance) => {
+                limits.credits = Some(limits.credits.map_or(balance, |c| c.min(balance)));
+            }
+            None if balance.is_null() => {}
+            None => doubts.push("the Codex credit balance could not be read".into()),
         }
     }
     limits.denied = !denials.is_empty();
+    limits.clears = limits.permitted == Some(true)
+        && denials.is_empty()
+        && doubts.is_empty()
+        && limits.reports > 0;
     let refusal = denials
         .into_iter()
         .chain(doubts)
@@ -242,6 +249,12 @@ pub fn account(reply: &Value, now_unix_s: u64) -> (Limits, Option<String>) {
         .or_else(|| (limits.reports == 0).then(|| "Codex reported no limit window".into()))
         .or_else(|| limits.pause.clone());
     (limits, refusal)
+}
+
+/// A figure given as a number or as a string.
+fn number(value: &Value) -> Option<f64> {
+    let parsed = || value.as_str().and_then(|s| s.parse().ok());
+    value.as_f64().or_else(parsed)
 }
 
 /// The single-bucket view of the reply and every bucket by its id.
@@ -408,6 +421,28 @@ mod tests {
         let (read, stale) = account(&reply(window(10), json!(true)), 1000);
         assert_eq!(read.highest, None);
         assert!(stale.unwrap().contains("has reset"));
+        // Only a whole and fresh explicit yes lifts an earlier denial.
+        assert!(account(&reply(window(10), json!(true)), 999).0.clears);
+        for keeps in [
+            reply(window(10), json!(null)),
+            reply(window(10), json!(false)),
+            reply(json!(null), json!(true)),
+            reply(json!({"usedPercent": 10, "resetsAt": 1}), json!(true)),
+        ] {
+            assert!(!account(&keeps, 999).0.clears, "{keeps}");
+        }
+        // Exactly 20% of an individual limit left is 80% used.
+        let mut own = reply(window(20), json!(true));
+        own["rateLimits"]["individualLimit"] = json!({"limit": "limited", "remainingPercent": 20});
+        assert!(account(&own, 999).1.unwrap().contains("individual limit"));
+        own["rateLimits"]["individualLimit"]["remainingPercent"] = json!(21);
+        assert_eq!(account(&own, 999).1, None);
+        // A balance may come as a number. One that is neither is a doubt.
+        let mut numeric = reply(window(20), json!(true));
+        numeric["rateLimits"]["credits"]["balance"] = json!(7);
+        assert_eq!(account(&numeric, 999).0.credits, Some(7.0));
+        numeric["rateLimits"]["credits"]["balance"] = json!({});
+        assert!(account(&numeric, 999).1.unwrap().contains("balance"));
         let mut other = reply(window(10), json!(true));
         other["rateLimitsByLimitId"] = json!({"x": {"primary": window(95)}});
         assert!(account(&other, 999).1.is_some(), "every window counts");

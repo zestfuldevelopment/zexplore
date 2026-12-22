@@ -9,10 +9,11 @@ version = 1
 # checks the pinned corpus and is kept out of the root workspace on purpose.
 manifests = ["Cargo.toml", "corpus/repos/verify/Cargo.toml"]
 
-# `--no-default-features` leaves out one test file, crates/zexplore-eval/tests/
-# session.rs. It starts real sandboxes and needs bubblewrap, and this build may
-# rely only on Rust, Git and a C toolchain. Those tests are not covered by a
-# result from this file. A plain `cargo test --workspace` on Linux runs them.
+# `--no-default-features` leaves out two test files, tests/session.rs and
+# tests/study.rs in crates/zexplore-eval. They start real sandboxes and need
+# bubblewrap, and this build may rely only on Rust, Git and a C toolchain. Those
+# tests are not covered by a result from this file. A plain
+# `cargo test --workspace` on Linux runs them.
 build = [
   ["cargo", "build", "--workspace", "--locked"],
   ["cargo", "test", "--workspace", "--locked", "--no-default-features"],

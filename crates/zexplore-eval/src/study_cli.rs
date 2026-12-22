@@ -13,16 +13,16 @@ use crate::ledger::{Entry, Ledger};
 use crate::schedule::{self, Stage};
 use crate::select::{self, Grade, Repository};
 use crate::send::{Request, Sender};
+use crate::session::LoginKind;
 use crate::study::{Outcome, Runner, Study};
-use crate::usage::Cli;
 use crate::{Result, account, limits, secrets};
 
 pub const HELP: &str = "\
   study plan <study.json> <screen|pilot>
       Print the stage's runs in order. Starts nothing.
-  study run <study.json> <dir> <screen|pilot> [claude|codex]
+  study run <study.json> <dir> <screen|pilot>
       Make the stage's remaining runs, until done or stopped by a limit.
-      Naming a CLI makes only its screen runs.
+      A block that was cut off is made again from its first run.
       <dir> holds the one ledger of the screen, the pilot and their grading.
   study status <study.json> <dir> <screen|pilot>
   study freeze <study.json>
@@ -51,17 +51,11 @@ pub fn command(args: &[&str]) -> Result<u8> {
             let questions = schedule::questions(&study.corpus)?;
             print(&schedule::plan(stage, &questions, study.seed)?)
         }
-        ["run", study, dir, stage, only @ ..] => {
+        ["run", study, dir, stage] => {
             // Refused before anything is opened.
             let stage = Stage::parse(stage)?;
-            let only = match only {
-                [] => None,
-                ["claude"] => Some(Cli::Claude),
-                ["codex"] => Some(Cli::Codex),
-                _ => return Err(format!("unrecognised arguments\n\n{HELP}")),
-            };
             let mut runner = Runner::open(Path::new(study), Path::new(dir))?;
-            let outcome = runner.run(stage, only, |line| eprintln!("{line}"))?;
+            let outcome = runner.run(stage, |line| eprintln!("{line}"))?;
             print(&json!({ "end": outcome, "status": runner.status(stage)? }))?;
             Ok(u8::from(matches!(outcome, Outcome::Stopped { .. })))
         }
@@ -190,8 +184,33 @@ fn selection(study: &Path, dir: &Path, grades: &str) -> Result<u8> {
         let bytes = std::fs::read(path).map_err(|e| at(&e))?;
         serde_json::from_slice(&bytes).map_err(|e| at(&e))
     };
-    let grades = Vec::<Grade>::deserialize(&read(Path::new(grades))?["runs"])
-        .map_err(|e| format!("{grades}: {e}"))?;
+    let graded = read(Path::new(grades))?;
+    if graded["check"]["regrade"] != false {
+        return Err(format!(
+            "{grades}: it does not say that the 10% check passed, so it holds no grades"
+        ));
+    }
+    // The report has to be of this study's own screen. A report of a
+    // rehearsal must not choose the real questions.
+    let label = if study.login == LoginKind::None {
+        "smoke"
+    } else {
+        "pilot"
+    };
+    for (field, expected) in [
+        ("label", json!(label)),
+        ("protocol_commit", json!(study.protocol_commit)),
+        ("corpus_sha256", json!(corpus_sha256)),
+        ("selection_sha256", Value::Null),
+    ] {
+        if graded["stage"] != "screen" || graded["frozen"].get(field) != Some(&expected) {
+            return Err(format!(
+                "{grades}: it is not a report of this study's screen: see frozen.{field}"
+            ));
+        }
+    }
+    let grades =
+        Vec::<Grade>::deserialize(&graded["runs"]).map_err(|e| format!("{grades}: {e}"))?;
     let listed = read(&study.corpus.join("repos/selection.json"))?;
     let mut repositories = BTreeMap::new();
     for repository in listed["repositories"].as_array().into_iter().flatten() {
@@ -209,7 +228,10 @@ fn selection(study: &Path, dir: &Path, grades: &str) -> Result<u8> {
         repositories.insert(id.to_string(), described);
     }
     let selection = select::select(&questions, &repositories, &grades, corpus_sha256)?;
-    let report = json!({ "selection_sha256": selection.sha256(), "selection": selection });
+    let report = select::Report {
+        selection_sha256: selection.sha256(),
+        selection,
+    };
     std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     let path = dir.join("selection.json");
     let text = serde_json::to_vec_pretty(&report).map_err(|e| e.to_string())?;

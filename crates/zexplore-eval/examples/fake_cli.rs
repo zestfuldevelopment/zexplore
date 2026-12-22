@@ -3,7 +3,9 @@
 //!
 //! The prompt steers a session with words such as `FAKE:tokens=9000`:
 //! `tokens`, `used` (percent of a usage limit), `overage`, `credits`, `sleep`
-//! (seconds), `nousage` and `toolcall`. A file `limits.json` beside `codex`
+//! (seconds), `nousage`, `toolcall` and `reconnect` (how often Codex says it
+//! does). A grading request is graded: an answer with the word GOOD states
+//! every fact. A file `limits.json` beside `codex`
 //! is what its app-server says of the account's limits.
 
 use serde_json::{Value, json};
@@ -32,6 +34,7 @@ fn main() {
 
 struct Orders {
     words: Vec<(String, String)>,
+    answer: String,
 }
 
 impl Orders {
@@ -46,7 +49,8 @@ impl Orders {
                 (key.into(), value.into())
             })
             .collect();
-        Self { words }
+        let answer = answer(&prompt);
+        Self { words, answer }
     }
 
     fn get(&self, key: &str) -> Option<&str> {
@@ -56,6 +60,37 @@ impl Orders {
 
     fn number(&self, key: &str, or: u64) -> u64 {
         self.get(key).map_or(or, |v| v.parse().unwrap())
+    }
+}
+
+/// What a session answers. Grading requests get verdicts.
+fn answer(prompt: &str) -> String {
+    let verdicts: Vec<_> = prompt
+        .split("<<<item ")
+        .skip(1)
+        .map(|block| {
+            let (id, rest) = block.split_once(">>>").unwrap();
+            let body = rest.split("<<<end ").next().unwrap();
+            if body.trim_start().starts_with("Claim:") {
+                return json!({"id": id, "verdict": "supports"});
+            }
+            let (question, given) = body.split_once("Answer to grade:").unwrap();
+            let all = |letter: char, value: bool| {
+                let numbered = question.lines().filter_map(|line| {
+                    let (name, _) = line.split_once(": ")?;
+                    let n = name.strip_prefix(letter)?.parse::<u32>().ok()?;
+                    Some((format!("{letter}{n}"), Value::Bool(value)))
+                });
+                Value::Object(numbered.collect())
+            };
+            json!({"id": id, "facts": all('F', given.contains("GOOD")),
+                "wrong": all('W', false)})
+        })
+        .collect();
+    if verdicts.is_empty() {
+        "an answer".into()
+    } else {
+        json!({ "verdicts": verdicts }).to_string()
     }
 }
 
@@ -104,7 +139,7 @@ fn claude(args: &[String]) {
     let input = orders.number("tokens", 1000) - output;
     let usage = json!({"input_tokens": input, "cache_read_input_tokens": 0,
         "cache_creation_input_tokens": 0, "output_tokens": output});
-    let mut content = vec![json!({"type": "text", "text": "an answer"})];
+    let mut content = vec![json!({"type": "text", "text": orders.answer})];
     if orders.get("toolcall").is_some() {
         content.push(json!({"type": "tool_use", "id": "t1", "name": "Bash",
             "input": {"command": "true"}}));
@@ -116,7 +151,7 @@ fn claude(args: &[String]) {
         std::process::exit(1);
     }
     say(
-        &json!({"type": "result", "subtype": "success", "is_error": false, "result": "an answer",
+        &json!({"type": "result", "subtype": "success", "is_error": false, "result": orders.answer,
         "usage": usage, "total_cost_usd": 0.0, "subagent_stats": {"spawned": 0},
         "modelUsage": {model: {"inputTokens": input, "outputTokens": output,
             "cacheReadInputTokens": 0, "cacheCreationInputTokens": 0}}}),
@@ -151,9 +186,12 @@ fn codex(args: &[String]) {
     let text: String = records.iter().map(|r| format!("{r}\n")).collect();
     std::fs::write(home.join(".codex/sessions/rollout.jsonl"), text).unwrap();
     say(&json!({"type": "thread.started", "thread_id": "p"}));
+    for n in 0..orders.number("reconnect", 0) {
+        say(&json!({"type": "error", "message": format!("Reconnecting... {}/5", n + 1)}));
+    }
     std::thread::sleep(std::time::Duration::from_secs(orders.number("sleep", 0)));
     say(&json!({"type": "item.completed",
-        "item": {"id": "i1", "type": "agent_message", "text": "an answer"}}));
+        "item": {"id": "i1", "type": "agent_message", "text": orders.answer}}));
     if orders.get("nousage").is_some() {
         std::process::exit(1);
     }

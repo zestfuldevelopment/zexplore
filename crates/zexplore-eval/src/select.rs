@@ -32,7 +32,7 @@ pub struct Repository {
     pub well_known: bool,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Chosen {
     pub id: String,
     pub class: Class,
@@ -42,7 +42,14 @@ pub struct Chosen {
     pub replaces: Option<String>,
 }
 
-#[derive(Debug, Serialize)]
+/// What `study select` writes and the pilot reads back.
+#[derive(Debug, Serialize, Deserialize)]
+pub struct Report {
+    pub selection_sha256: String,
+    pub selection: Selection,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
 pub struct Selection {
     pub selected: Vec<Chosen>,
     /// Selected questions by language.
