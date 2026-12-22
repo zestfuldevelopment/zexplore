@@ -69,6 +69,9 @@ pub struct Study {
     /// For each CLI, the report `control` printed for this binary.
     #[serde(default)]
     pub controls: BTreeMap<String, PathBuf>,
+    /// Tokens used before this study that the approved limit covers, controls
+    /// left out. The protocol gives the figure. Real sessions need it.
+    pub earlier_tokens: Option<u64>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -351,6 +354,7 @@ impl Runner {
     /// What has to be true before a real session, and what the stage needs.
     fn require(&mut self, stage: Stage, plan: &[Planned]) -> Result<()> {
         self.require_digests(Some(stage))?;
+        self.require_charges()?;
         let mut clis = BTreeMap::new();
         for planned in plan {
             let arm = schedule::parent_arm(&planned.arm)?;
@@ -427,6 +431,54 @@ impl Runner {
                 return Err("the pilot needs selection_sha256, made by `study select`".into());
             }
             None => {}
+        }
+        Ok(())
+    }
+
+    /// A ledger starts at zero, so real sessions wait until the use before
+    /// them is in it: what the study says was used earlier, and each control
+    /// it names (protocol section 10, EXP-COST-001).
+    fn require_charges(&self) -> Result<()> {
+        if !self.study.real() {
+            return Ok(());
+        }
+        let charges = self.ledger.entries().iter().filter_map(|e| match e {
+            Entry::External { id, tokens, .. } => Some((id.as_str(), *tokens)),
+            _ => None,
+        });
+        let mut charged: BTreeMap<&str, u64> = charges.collect();
+        for path in self.study.controls.values() {
+            let at = |e: &dyn std::fmt::Display| format!("{}: {e}", path.display());
+            let bytes = std::fs::read(path).map_err(|e| at(&e))?;
+            let report: Value = serde_json::from_slice(&bytes).map_err(|e| at(&e))?;
+            let record = &report["record"];
+            let id = record["run_id"].as_str().ok_or_else(|| at(&"no run_id"))?;
+            let tree = &record["usage"]["tree"];
+            let used = tree["input_total"].as_u64().zip(tree["output"].as_u64());
+            let used = used.map(|(input, output)| input.saturating_add(output));
+            match (charged.remove(id), used) {
+                (None, _) => {
+                    return Err(format!(
+                        "the control {id} is not in the ledger: enter it with `study charge`"
+                    ));
+                }
+                (Some(given), Some(used)) if given < used => {
+                    return Err(format!(
+                        "the control {id} is charged with {given} tokens and used {used}"
+                    ));
+                }
+                _ => {}
+            }
+        }
+        let earlier = self.study.earlier_tokens.ok_or(
+            "real sessions need earlier_tokens: what was used before this study, from the protocol",
+        )?;
+        let given = charged.values().copied().fold(0, u64::saturating_add);
+        if given < earlier {
+            return Err(format!(
+                "{given} tokens of earlier use are in the ledger and the study says {earlier}: \
+                 enter the rest with `study charge`"
+            ));
         }
         Ok(())
     }
@@ -1160,8 +1212,10 @@ impl Sender for Runner {
             Cli::Claude => arms::get("CC-0"),
             Cli::Codex => arms::get("CX-0"),
         };
-        self.require_cli(&arm.map_err(Stop::Refused)?)
-            .and_then(|()| self.require_digests(None))
+        let arm = arm.map_err(Stop::Refused)?;
+        self.require_digests(None)
+            .and_then(|()| self.require_charges())
+            .and_then(|()| self.require_cli(&arm))
             .map_err(Stop::Refused)?;
         self.ledger
             .may_start(Kind::Grading, now_s())

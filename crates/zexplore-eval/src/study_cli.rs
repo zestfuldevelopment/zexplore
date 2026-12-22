@@ -20,6 +20,8 @@ use crate::{Result, account, limits, secrets};
 pub const HELP: &str = "\
   study plan <study.json> <screen|pilot>
       Print the stage's runs in order. Starts nothing.
+  study init <study.json> <dir>
+      Start the ledger, so that earlier use can be charged to it.
   study run <study.json> <dir> <screen|pilot>
       Make the stage's remaining runs, until done or stopped by a limit.
       A block that was cut off is made again from its first run.
@@ -50,6 +52,10 @@ pub fn command(args: &[&str]) -> Result<u8> {
             let stage = Stage::parse(stage)?;
             let questions = schedule::questions(&study.corpus)?;
             print(&schedule::plan(stage, &questions, study.seed)?)
+        }
+        ["init", study, dir] => {
+            Runner::open(Path::new(study), Path::new(dir))?;
+            Ok(0)
         }
         ["run", study, dir, stage] => {
             // Refused before anything is opened.

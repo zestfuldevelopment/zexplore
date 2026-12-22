@@ -780,6 +780,72 @@ fn exp_cov_001_a_stage_takes_only_the_frozen_digests() {
     assert!(world.events("start").is_empty());
 }
 
+/// The approved tokens cover use from before the study. No login exists here,
+/// and each control below fails its check, so no real session could start.
+#[test]
+fn exp_cost_001_no_real_session_starts_before_earlier_use_is_charged() {
+    let world = World::new();
+    world.study(&real_corpus(), |_| {});
+    let frozen = world.output(&["freeze", &world.study_file()]);
+    let frozen: Value = serde_json::from_slice(&frozen.stdout).unwrap();
+    let study = |earlier: Option<u64>| {
+        world.study(&real_corpus(), |s| {
+            s["corpus_sha256"] = frozen["corpus_sha256"].clone();
+            s["login"] = json!("subscription");
+            s["controls"] = json!({"claude": "claude.json", "codex": "codex.json"});
+            s["earlier_tokens"] = json!(earlier);
+        });
+    };
+    for (cli, output) in [("claude", json!(50)), ("codex", Value::Null)] {
+        let report = json!({"failures": ["it did not pass"], "record": {"run_id": format!("control-{cli}"),
+            "usage": {"tree": {"input_total": 1000, "output": output}}}});
+        world.write(&format!("{cli}.json"), &report.to_string());
+    }
+    let request = json!({"id": "a", "cli": "codex", "model": "gpt-6.3-astra",
+        "effort": "medium", "prompt": "Grade."});
+    world.write("request.json", &request.to_string());
+    let request = world.at("request.json").display().to_string();
+    // A stage and a grading request are refused for the same reason.
+    let refused = |why: &str| {
+        for args in [["run", "screen"], ["send", &request]] {
+            let out = world.output(&[args[0], &world.study_file(), &world.dir(), args[1]]);
+            let said = [out.stdout, out.stderr].concat();
+            let said = String::from_utf8(said).unwrap();
+            assert!(!out.status.success() && said.contains(why), "{why}: {said}");
+        }
+        assert!(world.events("start").is_empty());
+    };
+    let charge = |id: &str, tokens: &str| {
+        let out = world.output(&["charge", &world.dir(), id, tokens, "a test"]);
+        out.status.success()
+    };
+
+    study(Some(600));
+    world.tell(&["init", &world.study_file(), &world.dir()]);
+    refused("the control control-claude is not in the ledger");
+    assert!(charge("control-claude", "1049"));
+    refused("charged with 1049 tokens and used 1050");
+    assert!(!charge("control-claude", "1050"), "charged once");
+
+    // The ledger cannot be corrected, so it starts again.
+    std::fs::remove_file(world.dir.path().join("ledger.jsonl")).unwrap();
+    world.tell(&["init", &world.study_file(), &world.dir()]);
+    assert!(charge("control-claude", "1050"));
+    refused("the control control-codex is not in the ledger");
+    // Its report does not say what it used, so a person's figure is taken.
+    assert!(charge("control-codex", "1"));
+    refused("0 tokens of earlier use are in the ledger and the study says 600");
+    assert!(charge("session-1", "500"));
+    refused("500 tokens of earlier use");
+    study(None);
+    refused("real sessions need earlier_tokens");
+    study(Some(600));
+    assert!(!charge("session-1", "100"), "charged once");
+    assert!(charge("session-2", "100"));
+    // Now the next check is reached.
+    refused("the negative control did not pass");
+}
+
 /// The reading after a request is the one that changes: the reply is replaced
 /// while the session runs.
 #[test]

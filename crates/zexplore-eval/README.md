@@ -153,13 +153,16 @@ Linux only. One study file says what runs on this host. Relative paths are from 
   "codex": "<package>/bin/codex",
   "tools": {"search-control": "<package dir>", "codegraph": "<package dir>"},
   "repositories": {"<corpus id>": {"git_dir": "<clone with the pinned commit>"}},
-  "controls": {"claude": "<control report>", "codex": "<control report>"}
+  "controls": {"claude": "<control report>", "codex": "<control report>"},
+  "earlier_tokens": <what was used before, from the protocol>
 }
 ```
 
 ```sh
 zexplore-eval study freeze study.json                  # the digest to record
 zexplore-eval study plan study.json pilot              # the order, nothing starts
+zexplore-eval study init study.json <dir>              # starts the ledger
+zexplore-eval study charge <dir> <id> <tokens> <why>   # each earlier session and control
 zexplore-eval study run study.json <dir> screen        # until complete or stopped
 zexplore-eval study grade study.json <dir> <grading dir>  # after `grade prepare`
 zexplore-eval study select study.json <dir> <grading dir>/grades.json
@@ -177,6 +180,7 @@ zexplore-eval study resume <dir> <why>
 - **Order** follows from the seed: blocks are shuffled, and the arms within each block. A plan is fixed by its first run, and a changed seed, arm, binary, prompt or digest is refused afterwards.
 - **Tools** are checked before every session by asking about a definition taken from that repository. A failed check starts no session and pauses the study.
 - **Limits**: 230 starts and 25 million tokens, grading included. 200 starts are the planned runs' first ones. 30 are for repeats and for blocks made again, counted apart. A block that no longer fits is not begun. A run that needs a 31st extra start stops everything. A limit reported past 80% pauses until it resets. Overage, a failed isolation check or two invalid attempts in a row pause until `resume`. A stop is saved in the same ledger line as what called for it.
+- **Earlier use** counts towards the 25 million, and a new ledger starts at zero. So no real session starts, grading included, until the ledger holds at least `earlier_tokens` and each control that `controls` names. A control's charge has to cover what its report says it used. An `<id>` can be charged once. A failed control is not named in `controls`, so nothing notices if it is left out. A charge cannot be changed: after a mistake, start a new ledger before the first run.
 - **Lost Codex responses**: for each reconnect Codex reports, the largest input of any one request in that session is counted again, apart from measured use. With no request on record the use is unknown.
 - **Codex** is read before and after every request with `account/rateLimits/read`, in the sandbox with a lent token and no model request.
   - Nothing starts at 80%, or without a current reading that has a usable window.
