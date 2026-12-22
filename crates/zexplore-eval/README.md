@@ -23,7 +23,7 @@ Exit status: 0 passed, 1 failed, 2 could not run, 3 blocked by this host.
 
 `session` reads a JSON file. Its fields are documented on `Config` in [`src/session.rs`](src/session.rs). A measured run must name the protocol commit, the canary and both frozen corpus digests.
 
-Leave out `manifest` for a session without tools or files, as the closed-book screen and the graders need. The workspace is then empty, `corpus` in the record is an empty string, and any setting that would add a tool or a file is refused. The run is contaminated if the agent calls a tool, even one that is refused, or if the CLI offered a tool it should not have. Codex 0.179 cannot switch off four tools. `exec` and `wait` are refused when called. `request_user_input_async` and `send_message_to_user_async` only write to Codex's own output.
+Leave out `manifest` for a session without tools or files, as the closed-book screen and the graders need. The workspace is then empty, `corpus` in the record is an empty string, and any setting that would add a tool or a file is refused. The run is contaminated if the agent calls a tool, even one that is refused, if the CLI offered a tool it should not have, or if the list of tools is missing or cannot be read. `findings.tool_attempts` counts the calls. Codex 0.179 cannot switch off four tools. `exec` and `wait` are refused when called. `request_user_input_async` and `send_message_to_user_async` only write to Codex's own output.
 
 Each run writes `<out>/<run_id>/`:
 

@@ -884,14 +884,13 @@ mod linux {
         let Some(init) = init else {
             return Observed::default();
         };
+        // None if any entry is not a name. A shorter list would mislead.
         let names = |key: &str| -> Option<Vec<String>> {
             let items = init[key].as_array()?;
-            Some(
-                items
-                    .iter()
-                    .filter_map(|v| Some(v.as_str()?.to_string()))
-                    .collect(),
-            )
+            items
+                .iter()
+                .map(|v| Some(v.as_str()?.to_string()))
+                .collect()
         };
         let word = |key: &str| init[key].as_str().map(String::from);
         Observed {
@@ -1013,25 +1012,22 @@ mod linux {
             add(Class::Contaminated, "an API key was used".into());
         }
         if config.manifest.is_none() {
-            let calls: u64 = record.reported.tool_calls.values().sum();
+            let calls = record.findings.as_ref().map_or(0, |f| f.tool_attempts);
             if calls > 0 {
                 let why = format!("{calls} tool calls in a session without tools");
                 add(Class::Contaminated, why);
             }
             if seen.tools.is_none() && record.answer_sha256.is_some() {
-                let why = "the CLI did not say which tools it had";
+                let why = "the tools on offer are unknown";
                 add(Class::Contaminated, why.into());
             }
-        }
-        if let (Cli::Codex, None, Some(tools)) = (config.cli, &config.manifest, &seen.tools) {
-            for tool in tools {
-                if !CODEX_FIXED_TOOLS.contains(&tool.as_str()) {
+            for tool in seen.tools.iter().flatten() {
+                if config.cli == Cli::Claude || !CODEX_FIXED_TOOLS.contains(&tool.as_str()) {
                     let why = format!("tool {tool} was offered in a session without tools");
                     add(Class::Contaminated, why);
                 }
             }
-        }
-        if let (Cli::Claude, Some(tools)) = (config.cli, &seen.tools) {
+        } else if let (Cli::Claude, Some(tools)) = (config.cli, &seen.tools) {
             // Claude Code 2.1 accepts both names for the same tool.
             let name = |t: &String| {
                 if t == "Task" {

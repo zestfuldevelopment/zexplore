@@ -461,6 +461,16 @@ fn exp_cov_001_a_session_without_files_is_empty_and_any_tool_call_contaminates_i
     assert_eq!(tried["class"], "contaminated");
     let offered = closed_book(&[init(json!(["Read"])), said.clone(), result(5, "x")]);
     assert_eq!(offered["class"], "contaminated");
+    // The server list says there is none, but its tool is on offer.
+    let server = closed_book(&[init(json!(["mcp__s__find"])), said.clone(), result(5, "x")]);
+    assert_eq!(server["class"], "contaminated");
+    let unreadable = closed_book(&[
+        init(json!([{"name": "Read"}])),
+        said.clone(),
+        result(5, "x"),
+    ]);
+    assert_eq!(unreadable["observed"]["tools"], json!(null));
+    assert_eq!(unreadable["class"], "contaminated");
     let unknown = closed_book(&[said, result(5, "x")]);
     assert_eq!(unknown["class"], "contaminated", "the tools are unknown");
 }
@@ -485,72 +495,136 @@ fn a_session_without_files_starts_in_an_empty_directory() {
     assert_eq!(probes[2]["ok"], false, "no added tools");
 }
 
-/// Codex offers a few tools whatever is switched off. They are allowed to be
-/// there and not to be called.
-#[test]
-fn exp_cov_001_codex_without_files_is_checked_against_the_tools_it_recorded() {
+/// Runs Codex events and session records without a manifest. The answer and
+/// the usage are always in order, so only `stream` and `records` can matter.
+fn codex_closed_book(stream: &[Value], records: &[Value]) -> Value {
     let package = TempDir::new().unwrap();
     std::fs::create_dir(package.path().join("bin")).unwrap();
     let binary = package.path().join("bin/codex");
     std::fs::copy(fake_agent(), &binary).unwrap();
-    let fixed = [
+    let usage = json!({"input_tokens": 10, "cached_input_tokens": 4, "cache_write_input_tokens": 1,
+        "output_tokens": 2, "reasoning_output_tokens": 0});
+    let mut lines = vec![
+        // Codex 0.179 always warns like this when its code host is off.
+        json!({"type": "item.completed", "item": {"id": "i0", "type": "error",
+            "message": "Code Mode is unavailable"}}),
+    ];
+    lines.extend_from_slice(stream);
+    lines.push(json!({"type": "item.completed", "item": {"id": "i9", "type": "agent_message", "text": "x"}}));
+    lines.push(json!({"type": "turn.completed", "usage": usage}));
+    let mut saved = vec![
+        json!({"type": "session_meta", "payload": {"id": "p"}}),
+        json!({"type": "token_usage_record", "payload": {"thread_id": "p", "session_id": "p",
+            "response_id": "r1", "model": "m", "usage": usage}}),
+        json!({"type": "event_msg", "payload": {"type": "item_completed",
+            "item": {"id": "i9", "type": "AgentMessage"}}}),
+    ];
+    saved.extend_from_slice(records);
+    let script: String = (lines.iter().map(|l| format!("raw {l}\n")))
+        .chain(saved.iter().map(|r| format!("record {r}\n")))
+        .collect();
+    let (corpus, out) = (corpus(), TempDir::new().unwrap());
+    let output = invoke(corpus.path(), out.path(), |c| {
+        c.as_object_mut().unwrap().remove("manifest");
+        c["cli"] = json!("codex");
+        c["binary"] = json!(binary);
+        c["tools"] = json!([]);
+        c["codex_sandbox"] = json!("read-only");
+        c["writable"] = json!(false);
+        c["prompt"] = json!(script);
+    });
+    serde_json::from_slice(&output.stdout)
+        .unwrap_or_else(|_| panic!("{}", String::from_utf8_lossy(&output.stderr)))
+}
+
+/// A session record that lists `tools` as Codex does.
+fn offer(tools: Value) -> Value {
+    json!({"type": "response_item", "payload": {"type": "additional_tools", "tools": tools}})
+}
+
+/// The tools that Codex offers whatever is switched off.
+fn fixed_tools() -> Value {
+    let names = [
         "exec",
         "wait",
         "request_user_input_async",
         "send_message_to_user_async",
     ];
-    let run = |tools: Option<&[&str]>, called: Option<&str>| -> Value {
-        let usage = json!({"input_tokens": 10, "cached_input_tokens": 4, "cache_write_input_tokens": 1,
-            "output_tokens": 2, "reasoning_output_tokens": 0});
-        let item = |item: Value| json!({"type": "item.completed", "item": item});
-        // Codex 0.179 always warns like this when its code host is off.
-        let mut lines = vec![item(
-            json!({"type": "error", "message": "Code Mode is unavailable"}),
-        )];
-        lines.extend(called.map(|tool| item(json!({"type": "tool_call", "tool": tool}))));
-        lines.push(item(json!({"type": "agent_message", "text": "x"})));
-        lines.push(json!({"type": "turn.completed", "usage": usage}));
-        let mut records = vec![
-            json!({"type": "session_meta", "payload": {"id": "p"}}),
-            json!({"type": "token_usage_record", "payload": {"thread_id": "p", "session_id": "p",
-                "response_id": "r1", "model": "m", "usage": usage}}),
-        ];
-        records.extend(tools.map(|names| {
-            let tools: Vec<_> = names
-                .iter()
-                .map(|n| json!({"type": "function", "name": n}))
-                .collect();
-            json!({"type": "response_item", "payload": {"type": "additional_tools",
-                "tools": [{"type": "namespace", "name": "functions", "tools": tools}]}})
-        }));
-        let script: String = (lines.iter().map(|l| format!("raw {l}\n")))
-            .chain(records.iter().map(|r| format!("record {r}\n")))
-            .collect();
-        let (corpus, out) = (corpus(), TempDir::new().unwrap());
-        let output = invoke(corpus.path(), out.path(), |c| {
-            c.as_object_mut().unwrap().remove("manifest");
-            c["cli"] = json!("codex");
-            c["binary"] = json!(binary);
-            c["tools"] = json!([]);
-            c["codex_sandbox"] = json!("read-only");
-            c["writable"] = json!(false);
-            c["prompt"] = json!(script);
-        });
-        serde_json::from_slice(&output.stdout)
-            .unwrap_or_else(|_| panic!("{}", String::from_utf8_lossy(&output.stderr)))
-    };
-    let clean = run(Some(&fixed), None);
+    let tools = names.map(|n| json!({"type": "function", "name": n}));
+    json!({"type": "namespace", "name": "functions", "tools": tools})
+}
+
+#[test]
+fn exp_cov_001_codex_without_files_is_checked_against_the_tools_it_recorded() {
+    let run = |tools: Value| codex_closed_book(&[], &[offer(tools)]);
+    let clean = run(json!([fixed_tools()]));
     assert_eq!(clean["class"], "completed", "{}", clean["problems"]);
     assert_eq!(clean["observed"]["tools"].as_array().unwrap().len(), 4);
     assert_eq!(clean["observed"]["tools"][0], "functions.exec");
     assert_eq!(clean["reported"]["tool_calls"], json!({}));
+    assert_eq!(clean["findings"]["tool_attempts"], 0);
     let argv = clean["requested"]["argv"].to_string();
     for feature in ["shell_tool", "unified_exec", "code_mode_host"] {
         assert!(argv.contains(&format!(r#""--disable","{feature}""#)));
     }
+    let none = run(json!([]));
+    assert_eq!(none["class"], "completed", "an empty list is a known list");
+    assert_eq!(none["observed"]["tools"], json!([]));
+    let more = run(json!([fixed_tools(), {"type": "web_search"}]));
+    assert_eq!(more["class"], "contaminated");
 
-    assert_eq!(run(Some(&fixed), Some("exec"))["class"], "contaminated");
-    let more = [&fixed[..], &["web_search"]].concat();
-    assert_eq!(run(Some(&more), None)["class"], "contaminated");
-    assert_eq!(run(None, None)["class"], "contaminated", "unknown tools");
+    // Lists that cannot be read, alone or beside a good one.
+    let bare = json!({"type": "response_item", "payload": {"type": "additional_tools"}});
+    let good = offer(json!([fixed_tools()]));
+    let bad = [
+        vec![],
+        vec![bare.clone()],
+        vec![good.clone(), bare],
+        vec![
+            good,
+            offer(json!([{"type": "namespace", "name": "functions"}])),
+        ],
+        vec![offer(
+            json!([fixed_tools(), {"type": "namespace", "tools": []}]),
+        )],
+        vec![offer(json!([fixed_tools(), {"description": "unnamed"}]))],
+    ];
+    for records in bad {
+        let run = codex_closed_book(&[], &records);
+        assert_eq!(run["observed"]["tools"], json!(null), "{records:?}");
+        assert_eq!(run["class"], "contaminated", "{records:?}");
+    }
+}
+
+#[test]
+fn exp_cov_001_a_codex_tool_call_counts_wherever_it_was_recorded() {
+    let started =
+        json!({"type": "item.started", "item": {"id": "i1", "type": "tool_call", "tool": "exec"}});
+    let ended = json!({"type": "item.completed", "item": {"id": "i1", "type": "tool_call", "tool": "exec"}});
+    let call = json!({"type": "response_item", "payload": {"type": "function_call", "name": "exec", "call_id": "c1"}});
+    let output = json!({"type": "response_item", "payload": {"type": "function_call_output", "call_id": "c1", "output": "refused"}});
+    let server = json!({"type": "event_msg", "payload": {"type": "item_completed",
+        "item": {"id": "c1", "type": "McpToolCall", "server": "s", "tool": "t", "status": "failed"}}});
+    let cases: [(&[Value], &[Value]); 7] = [
+        (std::slice::from_ref(&started), &[]),
+        (&[started.clone(), ended.clone()], &[]),
+        (&[], std::slice::from_ref(&call)),
+        (&[], std::slice::from_ref(&output)),
+        (&[], &[call.clone(), output.clone()]),
+        (&[], std::slice::from_ref(&server)),
+        // One call in all three places is still one call.
+        (
+            &[started.clone(), ended.clone()],
+            &[call.clone(), output.clone(), server.clone()],
+        ),
+    ];
+    for (stream, records) in cases {
+        let records = [&[offer(json!([fixed_tools()]))], records].concat();
+        let run = codex_closed_book(stream, &records);
+        assert_eq!(run["class"], "contaminated", "{stream:?} {records:?}");
+        assert_eq!(
+            run["findings"]["tool_attempts"], 1,
+            "{stream:?} {records:?}"
+        );
+    }
 }
