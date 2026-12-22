@@ -97,6 +97,8 @@ MCP tasks would cover this too, but they are an optional extension. Do not depen
 | `result_tokens` | Tokens in the answer returned to the caller, counted with a named tokenizer | ZE-M3 |
 | `reads`, `calls` | Follow-up reads and provider calls | ZE-M3 |
 
+"From" is when the CLI and MCP accept the limit. The query engine applies `results` and `wall_ms` from ZE-M1, so a test can pass them to it before then.
+
 The effective limit is the smaller of the launch limit and the request limit. Every limit is hard. Before each provider call, reserve the most it could use. If the remaining limit cannot cover that, or the provider gives no upper bound, do not make the call (EXP-COST-005).
 
 The first cause recorded ends the request. If several are pending at the same check, take them in this order: denied, failed, cancelled, `wall_ms`, `input_tokens`, `output_tokens`, `calls`, `reads`, `bytes_read`, `result_tokens`, `results`.
