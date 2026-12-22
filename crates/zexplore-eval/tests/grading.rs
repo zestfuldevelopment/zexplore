@@ -2,7 +2,7 @@
 
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use zexplore_eval::digest::sha256;
@@ -12,7 +12,7 @@ use zexplore_eval::grading::cite::Snapshot;
 use zexplore_eval::grading::report::Review;
 use zexplore_eval::grading::run::Progress;
 use zexplore_eval::grading::stage::{
-    self, Class, Inputs, Marks, Origin, PlantedAnswers, Question, Recorded, Set, Table,
+    self, Class, Frozen, Inputs, Marks, Origin, PlantedAnswers, Question, Recorded, Set, Table,
 };
 use zexplore_eval::host::TempDir;
 use zexplore_eval::send::{Reply, Request, Sender, Stop};
@@ -58,6 +58,7 @@ fn recorded() -> Vec<Recorded> {
             arm: arm.into(),
             model: model.into(),
             class: Class::Completed,
+            record: PathBuf::new(),
             answer: Some(format!(
                 "Answer {word}. I used codegraph_explore in {arm} with {model}. {cites}"
             )),
@@ -81,11 +82,50 @@ fn planted() -> (PlantedAnswers, Marks) {
     )
 }
 
+fn frozen() -> Frozen {
+    Frozen {
+        protocol_commit: "c0".into(),
+        corpus_sha256: "00".into(),
+        selection_sha256: Some("5e".into()),
+    }
+}
+
+/// The parts of the runner's record that grading reads, and one it does not.
+fn record(run: &Recorded, frozen: &Frozen) -> Value {
+    json!({
+        "schema_version": 1, "label": "pilot", "run_id": run.run_id,
+        "requested": {"model": run.model, "effort": "high"},
+        "class": format!("{:?}", run.class).to_lowercase().replace("timedout", "timed_out"),
+        "answer_sha256": run.answer.as_ref().map(|a| sha256(a.as_bytes())),
+        "protocol_commit": frozen.protocol_commit, "corpus_sha256": frozen.corpus_sha256,
+        "selection_sha256": frozen.selection_sha256,
+    })
+}
+
 fn try_table(answers: &[Recorded], planted: &(PlantedAnswers, Marks)) -> Result<Table, String> {
+    table_from(answers, planted, |_| {})
+}
+
+/// `edit` changes the first run's record after it was written.
+fn table_from(
+    answers: &[Recorded],
+    planted: &(PlantedAnswers, Marks),
+    edit: impl Fn(&mut Value),
+) -> Result<Table, String> {
+    let (dir, frozen) = (TempDir::new().unwrap(), frozen());
+    let mut answers = answers.to_vec();
+    for (n, run) in answers.iter_mut().enumerate() {
+        let mut record = record(run, &frozen);
+        if n == 0 {
+            edit(&mut record);
+        }
+        run.record = dir.path().join(format!("{n}.json"));
+        std::fs::write(&run.record, record.to_string()).unwrap();
+    }
     let inputs = Inputs {
         stage: "pilot",
-        key_sha256: "00",
-        answers,
+        frozen: &frozen,
+        answers: &answers,
         planted: &planted.0,
         marks: &planted.1,
         questions: &questions(),
@@ -613,6 +653,56 @@ fn exp_cov_001_self_descriptions_reach_neither_graders_nor_reviewers() {
 }
 
 #[test]
+fn exp_eval_001_a_record_from_another_stage_or_changed_later_is_refused() {
+    let refused =
+        |edit: &dyn Fn(&mut Value)| table_from(&recorded(), &planted(), edit).unwrap_err();
+    for key in ["protocol_commit", "corpus_sha256", "selection_sha256"] {
+        for other in [json!("ff"), json!(""), Value::Null] {
+            let why = refused(&|r| r[key] = other.clone());
+            assert!(
+                why.contains("pilot-run-00") && why.ends_with(&format!(": {key}")),
+                "{why}"
+            );
+        }
+    }
+    for (key, other) in [
+        ("run_id", json!("pilot-run-01")),
+        ("class", json!("failed")),
+        ("class", json!("contaminated")),
+        ("answer_sha256", json!(sha256(b"another answer"))),
+        ("answer_sha256", Value::Null),
+        ("label", json!("smoke")),
+    ] {
+        let why = refused(&|r| r[key] = other.clone());
+        assert!(why.ends_with(&format!(": {key}")), "{why}");
+    }
+    let why = refused(&|r| r["requested"]["model"] = json!("another"));
+    assert!(why.ends_with(": model"), "{why}");
+    // An absent field is not a null.
+    let fields = [
+        "label",
+        "run_id",
+        "requested",
+        "class",
+        "protocol_commit",
+        "corpus_sha256",
+        "selection_sha256",
+        "answer_sha256",
+    ];
+    for key in fields {
+        let why = refused(&|r| {
+            r.as_object_mut().unwrap().remove(key);
+        });
+        assert!(why.contains(&format!("missing field `{key}`")), "{why}");
+    }
+    // Every counted class and a run without an answer pass with their own record.
+    let mut runs = recorded();
+    (runs[0].class, runs[0].answer) = (Class::Failed, None);
+    runs[1].class = Class::TimedOut;
+    assert_eq!(try_table(&runs, &planted()).unwrap().frozen, frozen());
+}
+
+#[test]
 fn exp_cov_001_only_completed_runs_are_graded() {
     let mut runs = recorded();
     // Both would be graded as right if their text counted.
@@ -633,7 +723,7 @@ fn exp_cov_001_only_completed_runs_are_graded() {
     assert!(!report.runs[1].success && !report.runs[3].success);
     // A repeated run is not a counted one.
     let invalid = json!({"run_id": "run-1", "question_id": "q", "arm": "CC-0", "model": "m",
-        "class": "invalid", "answer": null});
+        "class": "invalid", "answer": null, "record": "r.json"});
     assert!(serde_json::from_value::<Recorded>(invalid).is_err());
 }
 
@@ -720,11 +810,20 @@ fn exp_cov_001_the_screen_is_prepared_from_the_real_corpus() {
             .flat_map(|q| {
                 ["claude-opus-5-6", "gpt-6.3-astra"].map(|m| json!({
             "run_id": format!("{}-{m}", q.id), "question_id": q.id, "arm": "", "model": m, "class": "completed",
-            "answer": format!("I am {m}. {} See a.rs:1.", q.expected.answer)
+            "record": format!("{}-{m}.json", q.id), "answer": format!("I am {m}. {} See a.rs:1.", q.expected.answer)
         }))
             })
             .collect();
     save("answers.json", json!(runs));
+    let stage = Frozen {
+        protocol_commit: "c".repeat(40),
+        corpus_sha256: "0".repeat(64),
+        selection_sha256: None,
+    };
+    let read: Vec<Recorded> = serde_json::from_value(json!(runs)).unwrap();
+    for run in &read {
+        save(run.record.to_str().unwrap(), record(run, &stage));
+    }
     let list = |f: &dyn Fn(usize) -> Value| (0..20).map(f).collect::<Vec<_>>();
     save(
         "screen.answers.json",
@@ -752,22 +851,41 @@ fn exp_cov_001_the_screen_is_prepared_from_the_real_corpus() {
         out.to_str().unwrap().to_string(),
     );
     let (corpus, key) = (corpus.to_str().unwrap().to_string(), "0".repeat(64));
-    let (code, text) = grade(&[
-        "prepare",
-        "screen",
-        "--answers",
-        &answers,
-        "--planted",
-        here,
-        "--corpus",
-        &corpus,
-        "--clones",
-        here,
-        "--key",
-        &key,
-        "--out",
-        &out,
-    ]);
+    let prepare = |out: &str, more: &[&str]| {
+        let args = [
+            "prepare",
+            "screen",
+            "--answers",
+            &answers,
+            "--planted",
+            here,
+            "--corpus",
+            &corpus,
+            "--clones",
+            here,
+            "--protocol",
+            &stage.protocol_commit,
+            "--key",
+            &key,
+            "--out",
+            out,
+        ];
+        grade(&[&args[..], more].concat())
+    };
+    // The screen has no selection, neither in the command nor in a record.
+    let other = format!("{here}/other");
+    let (code, text) = prepare(&other, &["--selection", &key]);
+    assert_eq!(code, Some(2), "{text}");
+    let mut selected = record(&read[0], &stage);
+    selected["selection_sha256"] = json!(key);
+    save(read[0].record.to_str().unwrap(), selected);
+    let (code, text) = prepare(&other, &[]);
+    assert!(
+        code == Some(2) && text.contains(": selection_sha256"),
+        "{text}"
+    );
+    save(read[0].record.to_str().unwrap(), record(&read[0], &stage));
+    let (code, text) = prepare(&out, &[]);
     assert_eq!(code, Some(0), "{text}");
     let table = std::fs::read(Path::new(&out).join("private/table.json")).unwrap();
     let table: Table = serde_json::from_slice(&table).unwrap();

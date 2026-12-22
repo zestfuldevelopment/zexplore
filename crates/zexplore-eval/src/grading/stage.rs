@@ -3,12 +3,13 @@
 
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use super::batch::LIMIT;
 use super::cite::{self, Counts, Pair, Snapshot};
 use super::hide::{Hider, Match, Subject};
 use super::verdict::Shape;
+use crate::session::Label;
 use crate::usage::Cli;
 use crate::{Result, corpus, digest, host};
 
@@ -49,6 +50,84 @@ pub struct Recorded {
     /// `null` when the run gave no final answer.
     #[serde(deserialize_with = "crate::labels::nullable")]
     pub answer: Option<String>,
+    /// The runner's `record.json`, which the fields above must match.
+    pub record: PathBuf,
+}
+
+/// What a stage was frozen under (protocol 9.2). Every run in it must have
+/// been made under the same.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Frozen {
+    pub protocol_commit: String,
+    /// The answer key's digest from step 1, which covers the instructions.
+    pub corpus_sha256: String,
+    /// `None` in the screen, which comes before the selection.
+    pub selection_sha256: Option<String>,
+}
+
+/// The parts of a `record.json` that grading checks. A field that is absent
+/// is an error, so it cannot pass for a null.
+#[derive(Deserialize)]
+struct Record {
+    label: Label,
+    run_id: String,
+    requested: Requested,
+    class: String,
+    #[serde(deserialize_with = "crate::labels::nullable")]
+    protocol_commit: Option<String>,
+    #[serde(deserialize_with = "crate::labels::nullable")]
+    corpus_sha256: Option<String>,
+    #[serde(deserialize_with = "crate::labels::nullable")]
+    selection_sha256: Option<String>,
+    #[serde(deserialize_with = "crate::labels::nullable")]
+    answer_sha256: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct Requested {
+    model: String,
+}
+
+impl Recorded {
+    /// Refuses a run made under anything but `frozen`, and one that was
+    /// changed after its record was written (EXP-EVAL-001).
+    fn check(&self, frozen: &Frozen) -> Result<()> {
+        let record: Record = super::read_json(&self.record)?;
+        let class = match self.class {
+            Class::Completed => "completed",
+            Class::Failed => "failed",
+            Class::TimedOut => "timed_out",
+        };
+        let answer = self.answer.as_ref().map(|a| digest::sha256(a.as_bytes()));
+        let same = [
+            ("run_id", record.run_id == self.run_id),
+            ("model", record.requested.model == self.model),
+            ("class", record.class == class),
+            ("answer_sha256", record.answer_sha256 == answer),
+            (
+                "protocol_commit",
+                record.protocol_commit.as_ref() == Some(&frozen.protocol_commit),
+            ),
+            (
+                "corpus_sha256",
+                record.corpus_sha256.as_ref() == Some(&frozen.corpus_sha256),
+            ),
+            (
+                "selection_sha256",
+                record.selection_sha256 == frozen.selection_sha256,
+            ),
+            ("label", record.label != Label::Smoke),
+        ];
+        let wrong: Vec<_> = same.iter().filter(|(_, ok)| !ok).map(|(n, _)| *n).collect();
+        if wrong.is_empty() {
+            return Ok(());
+        }
+        Err(format!(
+            "run {}: its record does not belong to this stage or was changed: {}",
+            self.run_id,
+            wrong.join(", ")
+        ))
+    }
 }
 
 /// Unknown fields, such as the canary, are ignored and go no further.
@@ -227,8 +306,7 @@ pub struct Item {
 pub struct Table {
     pub schema_version: u32,
     pub stage: String,
-    /// Digest of the answer key that every grade here was made under.
-    pub key_sha256: String,
+    pub frozen: Frozen,
     /// Digests of the three instruction files.
     pub instructions_sha256: [String; 3],
     pub hide: Vec<String>,
@@ -246,7 +324,7 @@ pub fn instructions() -> [String; 3] {
 
 pub struct Inputs<'a> {
     pub stage: &'a str,
-    pub key_sha256: &'a str,
+    pub frozen: &'a Frozen,
     pub answers: &'a [Recorded],
     pub planted: &'a PlantedAnswers,
     pub marks: &'a Marks,
@@ -282,8 +360,12 @@ pub fn freeze(inputs: &Inputs, mut source: impl FnMut(&str) -> Result<Snapshot>)
     if runs.is_empty() || runs.len() != inputs.answers.len() {
         return Err("the stage needs at least one run, each with its own run_id".into());
     }
+    if screen != inputs.frozen.selection_sha256.is_none() {
+        return Err("every stage except the screen needs the selection's digest".into());
+    }
     let mut pending: Vec<(Origin, &str, Option<&str>)> = Vec::new();
     for a in inputs.answers {
+        a.check(inputs.frozen)?;
         let origin = Origin::Run {
             run_id: a.run_id.clone(),
             arm: a.arm.clone(),
@@ -388,7 +470,7 @@ pub fn freeze(inputs: &Inputs, mut source: impl FnMut(&str) -> Result<Snapshot>)
     Ok(Table {
         schema_version: 1,
         stage: inputs.stage.into(),
-        key_sha256: inputs.key_sha256.into(),
+        frozen: inputs.frozen.clone(),
         instructions_sha256: instructions(),
         hide: names,
         limit,

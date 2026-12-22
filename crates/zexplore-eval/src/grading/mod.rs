@@ -20,12 +20,14 @@ use crate::send::Sender;
 use crate::{Result, git};
 use report::{Draw, Review};
 use run::{Done, Offline, Progress};
-use stage::{Inputs, Table};
+use stage::{Frozen, Inputs, Table};
 
 pub const HELP: &str = "\
   grade prepare <stage> --answers <json> --planted <dir> --corpus <dir>
-        --clones <dir> --key <sha256> [--hide <name>]... --out <dir>
-      Freeze recorded answers into a private table. Sends nothing.
+        --clones <dir> --protocol <commit> --key <sha256>
+        [--selection <sha256>] [--hide <name>]... --out <dir>
+      Freeze recorded answers into a private table. Sends nothing. Every
+      stage except the screen needs --selection.
   grade status <dir>
       Show progress. When both graders are done, write a page for each item
       that needs a reviewer.
@@ -205,7 +207,8 @@ fn prepare(stage: &str, options: &[&str]) -> Result<u8> {
         match option {
             ["--hide", name] => hide.push((*name).to_string()),
             [
-                name @ ("--answers" | "--planted" | "--corpus" | "--clones" | "--key" | "--out"),
+                name @ ("--answers" | "--planted" | "--corpus" | "--clones" | "--protocol"
+                | "--key" | "--selection" | "--out"),
                 value,
             ] if single.insert(*name, *value).is_none() => {}
             _ => return Err(format!("unrecognised option {option:?}\n\n{HELP}")),
@@ -217,16 +220,35 @@ fn prepare(stage: &str, options: &[&str]) -> Result<u8> {
             .copied()
             .ok_or(format!("{name} is missing"))
     };
-    let key = get("--key")?;
-    if key.len() != 64 || !key.bytes().all(|b| b.is_ascii_hexdigit()) {
-        return Err("--key must be the SHA-256 digest of the answer key".into());
-    }
+    let hex = |name: &str, lengths: &[usize]| {
+        let value = get(name)?;
+        let digits = value
+            .bytes()
+            .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'));
+        if digits && lengths.contains(&value.len()) {
+            return Ok(value.to_string());
+        }
+        Err(format!("{name} must be a whole digest in lowercase hex"))
+    };
+    let frozen = Frozen {
+        protocol_commit: hex("--protocol", &[40, 64])?,
+        corpus_sha256: hex("--key", &[64])?,
+        selection_sha256: match single.get("--selection") {
+            Some(_) => Some(hex("--selection", &[64])?),
+            None => None,
+        },
+    };
     let (corpus, clones) = (Path::new(get("--corpus")?), Path::new(get("--clones")?));
     let planted = Path::new(get("--planted")?);
-    let answers: Vec<stage::Recorded> = read_json(Path::new(get("--answers")?))?;
+    let path = Path::new(get("--answers")?);
+    let mut answers: Vec<stage::Recorded> = read_json(path)?;
+    // A relative path to a record starts at the answers file.
+    for run in &mut answers {
+        run.record = path.with_file_name("").join(&run.record);
+    }
     let inputs = Inputs {
         stage,
-        key_sha256: key,
+        frozen: &frozen,
         answers: &answers,
         planted: &read_json(&planted.join(format!("{stage}.answers.json")))?,
         marks: &read_json(&planted.join(format!("{stage}.marks.json")))?,

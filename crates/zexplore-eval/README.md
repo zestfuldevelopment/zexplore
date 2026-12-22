@@ -65,7 +65,9 @@ Each run writes `<out>/<run_id>/`:
 4. `grade decide` records a reviewer's reply, exactly as the page asks for it: `{"reviewer": "...", "verdicts": [...]}`. Give it one reply at a time, or join the `verdicts` of one reviewer.
 5. `grade report` writes `grades.json`, which holds numbers and IDs only. It refuses while any item lacks its reviewer.
 
-`--answers` is a JSON array with one entry for each counted run: `run_id`, `question_id`, `arm`, `model`, `class` and `answer`. Only a `completed` run is graded. A `failed` or `timed_out` run scores 0 whatever text it left, and its citations are not counted.
+`--answers` is a JSON array with one entry for each counted run: `run_id`, `question_id`, `arm`, `model`, `class`, `answer` and `record`, the path to its `record.json`. A relative path starts at the answers file. Only a `completed` run is graded. A `failed` or `timed_out` run scores 0 whatever text it left, and its citations are not counted.
+
+**A run from another stage is refused (EXP-EVAL-001).** `--protocol` is the commit of the frozen protocol, `--key` the answer-key digest that `zexplore-corpus freeze` prints, and `--selection` the digest of the question selection, which every stage except the screen needs. Each run's `record.json` must hold the same three values. It must also agree with the entry on run ID, model, class and the answer's digest, and must not be a smoke run. The record holds neither arm nor question ID, so grading takes those from the scheduler unchecked.
 
 **If a reviewer stops:**
 
