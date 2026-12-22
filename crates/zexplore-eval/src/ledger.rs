@@ -8,7 +8,7 @@
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::fs::File;
-use std::io::{Read, Write};
+use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 
 use crate::Result;
@@ -170,9 +170,11 @@ impl Ledger {
         if create.is_some() {
             std::fs::create_dir_all(dir).map_err(at)?;
         }
+        // Not opened to append: Windows will not shorten such a file.
         let mut file = File::options()
             .read(true)
-            .append(true)
+            .write(true)
+            .truncate(false)
             .create(create.is_some())
             .open(&path)
             .map_err(at)?;
@@ -185,6 +187,8 @@ impl Ledger {
         if whole < text.len() {
             file.set_len(whole as u64).map_err(at)?;
         }
+        // The lock keeps others out, so every append goes on from here.
+        file.seek(SeekFrom::Start(whole as u64)).map_err(at)?;
         let entries = text[..whole]
             .lines()
             .enumerate()
