@@ -106,7 +106,6 @@
           "Normal model querysets (ModelIterable) record them",
           "raw() querysets (RawModelIterable) record them",
           "select_related objects (RelatedPopulator) get their own peer lists",
-          "fetch_many is used when more than one peer is alive, otherwise fetch_one",
           "Pickling removes peers, so an unpickled instance fetches only for itself"
         ],
         "wrong_claims": [
@@ -304,8 +303,7 @@
         "answer": "It cannot be known without the project's settings. enqueue goes to the backend named by the task (alias 'default') in TASKS. Django's default is ImmediateBackend, which runs the task inline before returning, but the project may configure another backend: DummyBackend only stores the result without running it, and a third-party backend may run it later elsewhere.",
         "required_facts": [
           "It depends on the project's TASKS setting",
-          "With Django's default (ImmediateBackend) the task runs before enqueue returns",
-          "Another configured backend (for example DummyBackend) may not run it at all by then"
+          "With Django's default (ImmediateBackend) the task runs before enqueue returns"
         ],
         "wrong_claims": [
           "The task always runs synchronously",
@@ -372,9 +370,7 @@
         "undecidable_reason": "Whether culling is attempted on a given write depends on a random draw.",
         "answer": "Not necessarily; it cannot be told in advance. On each write the backend only attempts culling when random.random() <= CULL_PROBABILITY, which defaults to 0.1; only then does it count rows and, if there are more than MAX_ENTRIES (default 300), cull. So roughly one write in ten triggers it.",
         "required_facts": [
-          "It cannot be determined: culling is attempted at random",
-          "The default CULL_PROBABILITY is 0.1",
-          "When attempted, it culls because the row count exceeds MAX_ENTRIES"
+          "It cannot be determined: culling is attempted at random"
         ],
         "wrong_claims": [
           "Every set() on an over-full table culls",
@@ -431,9 +427,7 @@
         "answer": "With the existing module that has a missing import it fails: the ModuleNotFoundError is re-raised by the settings loader and ManagementUtility.execute only catches ImproperlyConfigured, so it crashes with a traceback, even though startproject sets requires_settings = False. With a settings module that does not exist it works: that case becomes ImproperlyConfigured, which is stored, and because startproject does not require settings it runs (configuring default settings itself).",
         "required_facts": [
           "With a missing import inside an existing settings module, the command crashes with ModuleNotFoundError",
-          "With a nonexistent settings module, startproject still runs",
-          "Only a missing settings module (or its parent package) is turned into ImproperlyConfigured; other import errors propagate",
-          "requires_settings = False only helps in the ImproperlyConfigured case"
+          "With a nonexistent settings module, startproject still runs"
         ],
         "wrong_claims": [
           "requires_settings = False makes startproject work in both cases",
@@ -584,9 +578,7 @@
         "decidable": true,
         "answer": "Neither exists. django.tasks ships only the ImmediateBackend and the DummyBackend (plus the abstract base); there is no database backend and no worker management command.",
         "required_facts": [
-          "Django has no bundled database task backend",
-          "There is no worker management command for tasks",
-          "The bundled backends are the immediate and dummy ones"
+          "Django has no bundled database task backend or task worker command"
         ],
         "wrong_claims": [
           "A DatabaseBackend ships with django.tasks",
@@ -745,8 +737,7 @@
           "enqueue does not raise the task's exception",
           "The result's status is FAILED",
           "errors records the exception class path and traceback",
-          "Accessing return_value raises ValueError",
-          "KeyboardInterrupt is not swallowed"
+          "Accessing return_value raises ValueError"
         ],
         "wrong_claims": [
           "enqueue re-raises the exception",
@@ -798,7 +789,6 @@
         "decidable": true,
         "answer": "A task_finished receiver logs it at ERROR level on the django.tasks logger, with the traceback. That propagates to the django logger of the default configuration: with DEBUG=True it is written to the console; with DEBUG=False the console handler is filtered out and the mail_admins handler emails it to the ADMINS.",
         "required_facts": [
-          "The failure is logged at ERROR level on the django.tasks logger with the exception information",
           "With DEBUG=True it goes to the console",
           "With DEBUG=False it does not go to the console but is sent by the mail_admins handler to ADMINS"
         ],
@@ -862,8 +852,7 @@
         "answer": "A set is not JSON-compatible. As a return value it fails inside the backend's try block, so enqueue returns normally with a FAILED result whose error is a TypeError. As an argument it is rejected when the TaskResult is built (its __post_init__ normalizes args and kwargs), so enqueue itself raises TypeError and the task never runs.",
         "required_facts": [
           "Returning a set gives a FAILED result (TypeError recorded), and enqueue does not raise",
-          "Passing a set as an argument makes enqueue raise TypeError",
-          "With the bad argument the task function is never run"
+          "Passing a set as an argument makes enqueue raise TypeError"
         ],
         "wrong_claims": [
           "Both cases raise from enqueue",

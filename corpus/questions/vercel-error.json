@@ -167,8 +167,7 @@
           "Status is 500",
           "Content-Type is text/plain+ansi; charset=utf-8",
           "The body header line reads error: VercelError [db:down] An error occurred.",
-          "Neither the developer reason nor the developer message is in the body",
-          "A Vary header is included because a request was supplied"
+          "Neither the developer reason nor the developer message is in the body"
         ],
         "wrong_claims": [
           "The body contains 'pool exhausted' or 'boom'",
@@ -245,8 +244,7 @@
         "answer": "error.link is 'https://docs.example.com/errors/card_declined' (trailing slashes are stripped, then /code is appended). The client receives no link: the response data copies only scope, code and the fields of source.public, and with no public details the message is the generic one. To send a link, public.link must be set.",
         "required_facts": [
           "error.link is https://docs.example.com/errors/card_declined with a single slash",
-          "The response body contains no link",
-          "Response data takes text only from public, not from the developer link field"
+          "The response body contains no link"
         ],
         "wrong_claims": [
           "The docs URL is included in the response body",
@@ -304,8 +302,7 @@
         "answer": "isVercelError returns true: its public-details check (isPublicErrorDetails in is-vercel-error) only requires message to be a string. errorResponse() does not succeed: buildErrorResponseData passes the recognition check and then calls pickPublicErrorDetails, which rejects a blank message with a TypeError.",
         "required_facts": [
           "isVercelError returns true",
-          "errorResponse throws a TypeError",
-          "The two checks are different: recognition only tests the type, serialization requires a nonblank message"
+          "errorResponse throws a TypeError"
         ],
         "wrong_claims": [
           "isVercelError returns false for the blank message",
@@ -410,8 +407,7 @@
         "answer": "'X-Error-Format, Accept, User-Agent'. It is included only when options.request is supplied (not undefined), for both the JSON and the ANSI body.",
         "required_facts": [
           "The value is X-Error-Format, Accept, User-Agent",
-          "It is included only when a request option is supplied",
-          "It applies to both JSON and ANSI responses"
+          "It is included only when a request option is supplied"
         ],
         "wrong_claims": [
           "Vary is always set",
@@ -450,8 +446,7 @@
         "decidable": true,
         "answer": "The string '[<ConstructorName> - JSON serialization failed]', using the object's constructor.name. If reading the constructor throws or the name is not a string, 'Object' is used. The fallback argument is not used for objects.",
         "required_facts": [
-          "Returns [ConstructorName - JSON serialization failed]",
-          "Uses Object when the constructor lookup fails or the name is not a string"
+          "Returns [ConstructorName - JSON serialization failed]"
         ],
         "wrong_claims": [
           "It returns the fallback argument",
@@ -491,9 +486,7 @@
         "decidable": true,
         "answer": "There is none. errorResponse() sets only Content-Type and, when a request is supplied, Vary; neither ErrorResponseOptions nor VercelErrorOptions has any retry delay setting.",
         "required_facts": [
-          "No Retry-After support exists",
-          "errorResponse only returns Content-Type and Vary headers",
-          "A caller has to add the header itself"
+          "No Retry-After support exists"
         ],
         "wrong_claims": [
           "A retryAfter option exists",
@@ -542,8 +535,7 @@
         "answer": "Symbol.for('@vercel/error/VercelError'). The constructor adds it with Object.defineProperty giving only value: true, so it is not enumerable (and not writable or configurable).",
         "required_facts": [
           "The symbol is Symbol.for('@vercel/error/VercelError')",
-          "The property is non-enumerable",
-          "Its value is true"
+          "The property is non-enumerable"
         ],
         "wrong_claims": [
           "A unique non-registry Symbol() is used",
@@ -638,9 +630,7 @@
         "decidable": true,
         "answer": "It is serialized. instanceof fails across copies, but Symbol.for gives both copies the same symbol, so the tag is found and, with valid field types, isVercelError accepts it. The response uses its public details (or the generic message), scope, code and statusCode as usual.",
         "required_facts": [
-          "It is accepted and serialized",
-          "The registry symbol is shared between copies",
-          "Recognition does not depend on instanceof succeeding"
+          "It is accepted and serialized"
         ],
         "wrong_claims": [
           "It throws because it fails instanceof",

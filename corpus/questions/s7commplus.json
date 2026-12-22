@@ -15,8 +15,7 @@
         "required_facts": [
           "Browsing (browse() / _browse_layout) reconnects and retries even with auto_reconnect off",
           "refresh_tag_catalog(), and so operations that build the tag catalog by browsing, go through the same path",
-          "The retry is done by _with_reconnect, which does not check auto_reconnect",
-          "It wraps the type-info RID read and the type-info container explore"
+          "The retry is done by _with_reconnect, which does not check auto_reconnect"
         ],
         "wrong_claims": [
           "With auto_reconnect off nothing ever reconnects by itself",
@@ -102,10 +101,8 @@
         "answer": "A username needs a password and TLS, otherwise connect raises ValueError before any network I/O. After the session is up, connect calls authenticate(password, username). If the firmware only supports the legacy SHA-1 XOR exchange, a username makes it raise S7ConnectionError. In the new exchange, the username changes the plaintext that is AES-256-CBC encrypted: with a username the payload's LegitimationType is NEW, it carries the username and the password itself (UTF-8); without one the type is LEGACY, the username is empty and the password field is the SHA-1 hash of the password.",
         "required_facts": [
           "username requires a password and use_tls, checked before connecting (ValueError)",
-          "connect passes it through to authenticate()",
           "With a username the encrypted payload has LegitimationType NEW and the password as plain UTF-8 bytes",
-          "Without a username the payload has LegitimationType LEGACY and the SHA-1 hash of the password",
-          "A username on firmware that only supports the legacy exchange raises S7ConnectionError"
+          "Without a username the payload has LegitimationType LEGACY and the SHA-1 hash of the password"
         ],
         "wrong_claims": [
           "The password is SHA-1 hashed when a username is given",
@@ -182,10 +179,8 @@
         "decidable": true,
         "answer": "It is enforced in the server's SetMultiVariables handling: both write routes refuse a read-only block, `_write_item` (byte-range writes) and `_write_address` (symbolic writes via write_symbol), so the client gets an item error for that item. It does not stop server-side code: DataBlock.write, write_variable and write_symbol never look at read_only.",
         "required_facts": [
-          "Client writes are refused in the server's write handling, not in DataBlock",
           "_write_item refuses byte-range writes to a read-only block",
           "_write_address refuses symbolic writes to a read-only block",
-          "The client receives an item error for the refused item",
           "DataBlock.write (and write_variable/write_symbol) do not check read_only, so server-side code can still change the block"
         ],
         "wrong_claims": [
@@ -254,9 +249,7 @@
         "answer": "They differ. The sync client raises the stored S7ConnectionError \"Legacy SessionKey renewal failed: ...\": its _require_connected only checks that a connection object exists, so the call reaches the connection's send path, which raises the stored error. The async client raises S7NotConnectedError(\"Not connected\"): the failed renewal closes the session, and db_read's _require_connected sees that the connection is no longer connected before the stored renewal error could be raised.",
         "required_facts": [
           "The sync client's db_read raises S7ConnectionError saying the legacy SessionKey renewal failed",
-          "The async client's db_read raises S7NotConnectedError ('Not connected')",
-          "The async _require_connected checks the connected state, which the failed renewal cleared",
-          "The sync _require_connected only checks that a connection object exists"
+          "The async client's db_read raises S7NotConnectedError ('Not connected')"
         ],
         "wrong_claims": [
           "Both clients raise the renewal-failed error from db_read",
@@ -412,8 +405,7 @@
         "decidable": true,
         "answer": "The server emulator's DataBlock from server.py (an emulated PLC data block holding bytes, variables and a lock). The other class, tag_browser.DataBlock (a listing entry with name, number and RID parsed from the PLC), is exported from the package as ExploreDataBlock.",
         "required_facts": [
-          "`from s7commplus import DataBlock` is s7commplus.server.DataBlock, the emulator's data block",
-          "tag_browser.DataBlock is exported under the name ExploreDataBlock"
+          "`from s7commplus import DataBlock` is s7commplus.server.DataBlock, the emulator's data block"
         ],
         "wrong_claims": [
           "It is the tag_browser listing entry with name, number and rid",
@@ -534,8 +526,7 @@
         "answer": "It cannot be told from the source. Three family-01 keys are bundled (A95850575DF7B3DE, AC9BE476CB324E65, BD426B091F08731A). With legacy key fallback allowed (the default) the client tries them on fresh connections in that order (a previously cached winner for the same host and port goes first), and keeps and caches the first one the PLC accepts. Which one that is depends on the PLC.",
         "required_facts": [
           "It depends on which key the PLC accepts, so the source alone cannot say",
-          "The candidates are 01:A95850575DF7B3DE, 01:AC9BE476CB324E65 and 01:BD426B091F08731A",
-          "They are tried one per fresh session and the accepted one is cached per host and port"
+          "The candidates are 01:A95850575DF7B3DE, 01:AC9BE476CB324E65 and 01:BD426B091F08731A"
         ],
         "wrong_claims": [
           "The client always uses 01:BD426B091F08731A",
@@ -650,8 +641,7 @@
         "decidable": true,
         "answer": "There is none. Subscriptions are remembered across a reconnect, but only an explicit call to resubscribe() recreates them; with auto_reconnect on, a dropped read does not even reconnect while subscriptions depend on the session.",
         "required_facts": [
-          "No argument or setting recreates subscriptions automatically",
-          "resubscribe() has to be called explicitly"
+          "No argument or setting recreates subscriptions automatically"
         ],
         "wrong_claims": [
           "connect(auto_reconnect=True) restores subscriptions",
@@ -704,8 +694,7 @@
         "decidable": true,
         "answer": "There is no rate limit to configure. S7RateLimitError is only defined (and exported); nothing in the package raises it, and neither client has a setting for a request rate.",
         "required_facts": [
-          "No part of the package raises S7RateLimitError",
-          "There is no request-rate limiter or setting for one"
+          "There is no client request-rate limiter or setting, and nothing raises S7RateLimitError"
         ],
         "wrong_claims": [
           "The client limits requests to some number per second",
@@ -756,7 +745,6 @@
         "answer": "Nothing comes back by itself. reconnect() remembers the data subscriptions that were live; call resubscribe() to recreate them with their items, cycle, credit, queue size and callbacks. The PLC gives new ids, mapped from the old ones in the result's restored; rejected ones are in failed and stay pending. Alarm subscriptions are not restored and must be created again, and notifications from the gap are not replayed.",
         "required_facts": [
           "Data subscriptions are not recreated until resubscribe() is called",
-          "resubscribe() returns new ids mapped from the old ones",
           "Alarm subscriptions are not restored",
           "Notifications from the gap are not replayed"
         ],
@@ -811,8 +799,7 @@
         "answer": "The read is not retried and the client does not reconnect: auto-reconnect stands down and db_read raises S7ConnectionError (with the message that subscriptions depend on the session, chained from the drop). The failed subscription is still pending restore, and the restored ones are live; either is enough.",
         "required_facts": [
           "No automatic reconnect happens",
-          "db_read raises S7ConnectionError explaining that subscriptions depend on the session",
-          "The failed subscription is still pending restore, which by itself causes this (the restored live ones do too)"
+          "db_read raises S7ConnectionError explaining that subscriptions depend on the session"
         ],
         "wrong_claims": [
           "The client reconnects and retries the read",
@@ -873,9 +860,7 @@
         "decidable": true,
         "answer": "Not in that situation. forget_lost_subscriptions() only discards the ones waiting for resubscribe(). Auto-reconnect also stands down while any data subscription is live or any alarm subscription exists, so the successfully restored subscriptions still block it; they would have to go too, for example with delete_subscription and their new ids (delete_alarm_subscription for alarm ones).",
         "required_facts": [
-          "forget_lost_subscriptions() only drops the pending (not yet restored) subscriptions",
-          "It is not enough: the live restored subscriptions still make auto-reconnect stand down",
-          "Automatic retries resume only once no live data or alarm subscription remains (for example after deleting them)"
+          "It is not enough: the live restored subscriptions still make auto-reconnect stand down"
         ],
         "wrong_claims": [
           "Yes, forget_lost_subscriptions() re-enables auto-reconnect here",

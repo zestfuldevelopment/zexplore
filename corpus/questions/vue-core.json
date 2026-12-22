@@ -163,7 +163,6 @@
         "decidable": true,
         "answer": "doWatch sets the base watcher's call option to callWithAsyncErrorHandling with the owning instance; the base watch invokes the callback through it with WATCH_CALLBACK. The catch calls handleError, which runs errorCaptured hooks of the parent chain (not the component's own), stopping if one returns false; then app.config.errorHandler if set, which ends handling. Otherwise logError: in dev it warns 'Unhandled error during execution of watcher callback' and rethrows; in production it console.errors the error unless app.config.throwUnhandledErrorInProduction is true, in which case it throws.",
         "required_facts": [
-          "The callback is invoked through callWithAsyncErrorHandling supplied by runtime-core",
           "errorCaptured hooks of ancestors run first, starting at the parent",
           "A hook returning false stops propagation",
           "app.config.errorHandler is used next",
@@ -247,8 +246,7 @@
           "The full entry registers compileToFunction via registerRuntimeCompiler",
           "finishComponentSetup invokes the compiler",
           "app.config.compilerOptions overrides isCustomElement and the component delimiters",
-          "The component compilerOptions override app.config.compilerOptions",
-          "compileToFunction uses the compiler-dom compile function"
+          "The component compilerOptions override app.config.compilerOptions"
         ],
         "wrong_claims": [
           "The renderer imports the compiler directly",
@@ -316,7 +314,6 @@
         "answer": "It is the reactivity package's own warn (packages/reactivity/src/warning.ts), a plain console.warn with a '[Vue warn]' prefix. It adds no component trace and does not consult app.config.warnHandler; those belong to runtime-core's separate warn.",
         "required_facts": [
           "effectScope uses reactivity/src/warning.ts warn",
-          "It only calls console.warn",
           "No component trace and no warnHandler"
         ],
         "wrong_claims": [
@@ -381,7 +378,6 @@
         "answer": "It is runtime-core's watch in apiWatch.ts, re-exported through runtime-dom and vue. It wraps the reactivity package's base watch (imported as baseWatch), adding component error handling, pre/post/sync scheduling through the Vue scheduler, instance ownership and SSR behaviour. The reactivity watch is not what 'vue' exports.",
         "required_facts": [
           "It is the watch defined in runtime-core/src/apiWatch.ts",
-          "It calls the reactivity package's watch",
           "It adds scheduling by flush option",
           "It adds component instance based error handling"
         ],
@@ -455,7 +451,6 @@
         "undecidable_reason": "The behaviour depends on which build of @vue/server-renderer the application resolves (CJS or ESM).",
         "answer": "Source alone cannot say: the server renderer calls ssrCompile for such a component, and ssrCompile throws 'On-the-fly template compilation is not supported' unless it is running as the CJS build. So the CJS build compiles it (with compiler-ssr) and the ESM builds throw.",
         "required_facts": [
-          "render.ts calls ssrCompile for a string template without a render function",
           "The CJS build of server-renderer compiles it",
           "Non-CJS builds throw an error",
           "Which build runs depends on how the package is resolved"
@@ -515,7 +510,6 @@
         "undecidable_reason": "__VUE_OPTIONS_API__ is defined by the consuming application's build, which the repository does not contain.",
         "answer": "It depends on the application's bundler configuration. The Options API is applied only if __FEATURE_OPTIONS_API__ is true, and in esm-bundler builds that is the __VUE_OPTIONS_API__ define. It is applied by default (if not defined, it is set to true with a dev warning) but is skipped if the bundler defines it as false.",
         "required_facts": [
-          "Options are applied behind __FEATURE_OPTIONS_API__",
           "In esm-bundler builds it maps to __VUE_OPTIONS_API__",
           "Left undefined it defaults to true",
           "Defined as false, data() is not applied"
@@ -653,8 +647,7 @@
         "decidable": true,
         "answer": "It does not. WatchOptions has only immediate, deep, flush and once (plus the debugger hooks onTrack and onTrigger), and no debounced watch function exists. Debouncing has to be done by the user inside the callback or with an external utility.",
         "required_facts": [
-          "No debounce option or debounced watch exists",
-          "WatchOptions offers immediate, deep, flush and once"
+          "No debounce option or debounced watch exists"
         ],
         "wrong_claims": [
           "watch accepts a debounce option",
@@ -760,8 +753,7 @@
         "answer": "RECURSION_LIMIT is 100: once a job has been counted more than 100 times in a flush, the scheduler reports a 'Maximum recursive updates exceeded' error through handleError. The check runs only in development (__DEV__); production has no cap.",
         "required_facts": [
           "The limit is 100",
-          "The check only runs in development builds",
-          "Exceeding it reports a maximum recursive updates error"
+          "The check only runs in development builds"
         ],
         "wrong_claims": [
           "The cap also applies in production",
@@ -813,7 +805,6 @@
         "answer": "The post scheduler calls queuePostRenderEffect(job, instance.suspense), which is queueEffectWithSuspense: with a pending branch the job is pushed onto suspense.effects instead of the post-flush queue. When the boundary resolves, those buffered effects are handed to a pending ancestor boundary if there is one, and otherwise queued with queuePostFlushCb (after the leave transition if entering is delayed).",
         "required_facts": [
           "The job is buffered in suspense.effects while the branch is pending",
-          "It goes through queueEffectWithSuspense",
           "On resolve it is queued with queuePostFlushCb when no ancestor is pending",
           "With a pending ancestor the effects are merged into the ancestor's effects"
         ],
@@ -876,8 +867,7 @@
         "decidable": true,
         "answer": "The Suspense-aware queueEffectWithSuspense. The choice depends on __FEATURE_SUSPENSE__ and __TEST__, and the build config sets __FEATURE_SUSPENSE__ to true and __TEST__ to false for the published builds. The queuePostFlushCb arm is not taken.",
         "required_facts": [
-          "Published builds use queueEffectWithSuspense",
-          "__FEATURE_SUSPENSE__ is set to true by the build config"
+          "Published builds use queueEffectWithSuspense"
         ],
         "wrong_claims": [
           "It is queuePostFlushCb",

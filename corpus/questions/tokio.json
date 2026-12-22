@@ -75,9 +75,7 @@
         "answer": "Only tasks spawned as mandatory run: writes on `tokio::fs::File` (`poll_write` and `poll_write_vectored`) and writes and flushes of `tokio::io::stdout()` and `tokio::io::stderr()`. Everything else queued but not started, including ordinary `spawn_blocking` closures and `asyncify`-based fs functions such as `tokio::fs::write`, is shut down without running. Work submitted after shutdown has begun is refused even if mandatory.",
         "required_facts": [
           "File writes (poll_write / poll_write_vectored) use spawn_mandatory_blocking",
-          "stdout and stderr writes and flushes are mandatory",
-          "Ordinary spawn_blocking tasks that have not started are cancelled",
-          "tokio::fs::write is not mandatory"
+          "stdout and stderr writes and flushes are mandatory"
         ],
         "wrong_claims": [
           "All queued blocking tasks run to completion on shutdown",
@@ -312,7 +310,6 @@
         "decidable": true,
         "answer": "The capacity is rounded up to 8. The first recv returns `Err(Lagged(12))` and moves the cursor to the oldest retained message, so the following recv returns message 13.",
         "required_facts": [
-          "Capacity 5 is rounded up to the next power of two, 8",
           "The first recv returns Lagged(12)",
           "The next recv returns message 13"
         ],
@@ -357,9 +354,7 @@
         "answer": "Source cannot give one number. When `global_queue_interval` is not set, each worker tunes it at run time: 200 microseconds divided by an exponentially weighted average of task poll time, clamped to between 2 and 127. It starts at 61 (the average is seeded that way) and is only changed when the new value differs by more than 2. If configured explicitly it is used unchanged.",
         "required_facts": [
           "The default is self-tuned at run time, not fixed",
-          "It is derived from the measured mean task poll time with a 200 microsecond target",
-          "It is clamped to the range 2 to 127 and starts around 61",
-          "An explicitly configured value disables tuning"
+          "It is derived from the measured mean task poll time with a 200 microsecond target"
         ],
         "wrong_claims": [
           "It is always 61",
@@ -649,8 +644,7 @@
         "decidable": true,
         "answer": "32 on 64-bit targets and 16 on other pointer widths (`BLOCK_CAP`); 2 only under loom testing.",
         "required_facts": [
-          "32 slots on 64-bit targets",
-          "16 slots on non-64-bit targets"
+          "A block has 32 slots (on 64-bit targets)"
         ],
         "wrong_claims": [
           "The block size equals the channel capacity",
@@ -689,8 +683,7 @@
         "decidable": true,
         "answer": "There is none. The builder offers `max_blocking_threads` (and keep-alive and queue-implementation options), but nothing that bounds the blocking pool's queue; tasks queue without limit.",
         "required_facts": [
-          "No builder setting bounds the blocking task queue",
-          "max_blocking_threads limits threads, not queued tasks"
+          "No builder setting bounds the blocking task queue"
         ],
         "wrong_claims": [
           "max_blocking_threads rejects tasks beyond the limit",
@@ -739,8 +732,7 @@
         "decidable": true,
         "answer": "The default behaviour is `Burst`: each next deadline is the previous scheduled one plus the period, so overdue ticks fire back to back until the schedule has caught up. A tick counts as missed only when it is observed more than 5 ms after its scheduled instant.",
         "required_facts": [
-          "The default MissedTickBehavior is Burst",
-          "Burst schedules from the previous deadline so overdue ticks fire immediately until caught up",
+          "Overdue ticks fire immediately until caught up (Burst, the default)",
           "A tick is treated as missed only if more than 5 ms late"
         ],
         "wrong_claims": [
@@ -837,10 +829,7 @@
         "decidable": true,
         "answer": "No. They set the next deadline directly (now + period, now, and the given instant respectively) without consulting the missed-tick behaviour. The behaviour only applies afterwards, if that tick is observed more than 5 ms late, and then relative to the new deadline.",
         "required_facts": [
-          "reset sets now + period",
-          "reset_immediately sets now; reset_at sets the given deadline",
-          "None of the three consults MissedTickBehavior",
-          "The behaviour can still apply when the new deadline itself is observed late"
+          "None of the three consults MissedTickBehavior"
         ],
         "wrong_claims": [
           "reset keeps the old phase under Skip",

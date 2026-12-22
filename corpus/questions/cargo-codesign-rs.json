@@ -13,10 +13,7 @@
         "decidable": true,
         "answer": "Nothing. `--dry-run` is declared as a global flag on the argument struct but its value is never read: `main` only forwards `config` and `verbose`, so the macOS app flow codesigns, notarizes, staples and builds the DMG exactly as without the flag.",
         "required_facts": [
-          "The `--dry-run` flag is declared (global, on the argument struct) and documented as validating without executing",
-          "The parsed `dry_run` value is never read anywhere in the code",
-          "`cmd_macos` receives no dry-run argument, so signing, notarization, stapling and DMG creation still run",
-          "Therefore `--dry-run` prevents nothing"
+          "`--dry-run` prevents nothing: signing, notarization, stapling and DMG creation still run"
         ],
         "wrong_claims": [
           "Dry run skips the notarization submission",
@@ -75,9 +72,7 @@
         "answer": "It is read from `UPDATE_SIGNING_KEY` (the default of the `--key-env` option), or whatever `--key-env` names. The `update` subcommand never loads sign.toml, so `MY_UPDATE_KEY` is ignored by signing. The `signing-key` setting is consumed by `cargo codesign status`, which checks that the named variable is set and non-empty; CI workflow generation ignores the whole `[update]` section.",
         "required_facts": [
           "The key is read from the variable named by `--key-env`, default `UPDATE_SIGNING_KEY`",
-          "`cmd_update` does not load sign.toml, so `signing-key` does not affect which variable signing reads",
-          "`check_status` (the `status` command) is what reads `update.env.signing_key`",
-          "CI workflow generation emits jobs and secrets only for macos, windows and linux, not update"
+          "`check_status` (the `status` command) is what reads `update.env.signing_key`"
         ],
         "wrong_claims": [
           "Signing reads MY_UPDATE_KEY",
@@ -144,10 +139,9 @@
         "decidable": true,
         "answer": "Only arguments wrapped as `Arg::Sensitive` are masked. In certificate import the ephemeral keychain password and the .p12 certificate password are masked as `****`. Both notarization functions use `run`, which turns every argument into `Arg::Plain`: in apple-id mode the app-specific password (with the Apple ID and team ID) is printed in clear; in api-key mode the key ID and issuer ID are printed, plus the path of the temporary .p8 key file (not its contents).",
         "required_facts": [
-          "`run` converts all arguments to `Arg::Plain`, so nothing passed through it is redacted",
           "In apple-id mode the app-specific password is printed in clear text by `--verbose`",
           "In api-key mode the key ID and issuer ID are printed, and the key only as a file path",
-          "During certificate import the certificate password and keychain password are redacted because they use `run_args` with `Arg::sensitive`"
+          "During certificate import the certificate password and keychain password are redacted"
         ],
         "wrong_claims": [
           "The app-specific password is redacted",
@@ -414,7 +408,7 @@
       "id": "cargo-codesign-rs-07",
       "class": "ambiguous",
       "set": "study",
-      "prompt": "`cargo codesign windows --install-tools` has been run repeatedly on my build machine, so `.signing-tools` now holds several versions of the Trusted Signing client package. Which version's Azure.CodeSigning.Dlib.dll will the tool sign with?",
+      "prompt": "`cargo codesign windows --install-tools` has been run repeatedly on my build machine, so `.signing-tools` now holds several versions of the Trusted Signing client package. The next time I run it with `--install-tools`, which version's Azure.CodeSigning.Dlib.dll will the tool sign with?",
       "expected": {
         "decidable": false,
         "undecidable_reason": "The choice depends on the order in which the filesystem returns directory entries and on what is installed on the machine.",
@@ -543,11 +537,10 @@
       "prompt": "In `delete_keychain`, suppose removing the keychain from the user search list fails but `security delete-keychain` then succeeds. What does the function return to its caller, and is the first failure reported anywhere?",
       "expected": {
         "decidable": true,
-        "answer": "It returns `Ok(())`. The search-list error is bound and discarded with `let _ = e;`, so it is neither returned nor logged by the tool, even though the comment beside it says callers will see it.",
+        "answer": "It returns `Ok(())`. The search-list error is bound and discarded with `let _ = e;`, so it is neither returned nor logged by the tool, even though the comment beside it says callers will see it. With --verbose the failed `security` command's own stderr is still echoed by the subprocess runner.",
         "required_facts": [
           "The function returns Ok(()) in that case",
-          "The search-list removal error is discarded and not logged",
-          "The code comment claiming callers see the error does not match the code"
+          "The search-list removal error is discarded rather than returned or logged"
         ],
         "wrong_claims": [
           "It returns the search-list error",
@@ -619,9 +612,7 @@
         "decidable": true,
         "answer": "It does not. There is no log retrieval: the two notarize functions run `xcrun notarytool submit ... --wait` once and, if the command fails, return its stdout and stderr in a `NotarizationFailed` error. No submission ID is parsed and `notarytool log` is never invoked.",
         "required_facts": [
-          "No function fetches the notarization log",
-          "Only `notarytool submit` with `--wait` is invoked",
-          "On failure the command's stdout and stderr are included in the error and nothing further is queried"
+          "No function fetches the notarization log"
         ],
         "wrong_claims": [
           "A function calls `notarytool log` with the submission ID",
@@ -730,7 +721,6 @@
         "answer": "The import step writes the absolute path of the ephemeral keychain to the state file `target/.codesign-keychain` (a path relative to the current working directory). The cleanup step reads that file, deletes that keychain (also removing it from the search list) and removes the state file.",
         "required_facts": [
           "Import saves the keychain's absolute path into target/.codesign-keychain",
-          "The state file path is relative (target/.codesign-keychain), not derived from cargo metadata",
           "Cleanup loads the path from that file, deletes the keychain and removes the state file"
         ],
         "wrong_claims": [
@@ -849,9 +839,7 @@
         "answer": "Cleanup looks for `target/.codesign-keychain` relative to its own working directory, finds nothing, prints that there is nothing to clean up and returns successfully (exit code 0). The keychain is not deleted and stays on the user's keychain search list. This contradicts the doc comment on `keychain_state_path`, which says a different working directory works.",
         "required_facts": [
           "The state file is looked up relative to the current directory, so it is not found",
-          "Cleanup warns that there is nothing to clean up and returns successfully",
-          "The keychain is neither deleted nor removed from the search list",
-          "The doc comment claiming a different working directory works is not borne out by the relative path"
+          "The keychain is neither deleted nor removed from the search list"
         ],
         "wrong_claims": [
           "Cleanup still finds the keychain because the stored path is absolute",

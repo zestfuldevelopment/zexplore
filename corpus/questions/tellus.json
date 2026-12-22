@@ -227,9 +227,8 @@
         "answer": "The events stay in the store: the append already succeeded and nothing removes them. The failure is classed as after durability, so the stash is settled (stash requests from this command take effect and survive into a restart) before supervision applies. The continuations are dropped without running and no snapshot is saved. A restarted incarnation replays the persisted events, running `apply` on them again.",
         "required_facts": [
           "The appended events remain in the store",
-          "The failure is FailedOnceDurable, so the stash is still settled",
-          "Continuations (thens) are dropped unrun and no snapshot is taken",
-          "Recovery after a restart replays those events through apply"
+          "Stash requests made while handling the command are still settled",
+          "Continuations (thens) are dropped unrun and no snapshot is taken"
         ],
         "wrong_claims": [
           "The append is rolled back",
@@ -411,7 +410,6 @@
         "undecidable_reason": "The store type is a generic parameter supplied by the application.",
         "answer": "It cannot be determined from the library source: the loop is generic over `E: EventStore` and calls `event_store.append`; the concrete type is whatever store the application put in the `Persistence` it passes when spawning. The implementations shipped are `InMemoryStore` and, in the postgres crate, `PostgresStore`; applications may supply their own.",
         "required_facts": [
-          "The call is generic over E: EventStore",
           "The concrete store is chosen by the caller through Persistence at spawn time",
           "Shipped candidates are InMemoryStore and PostgresStore, plus user implementations"
         ],
@@ -597,9 +595,7 @@
         "decidable": true,
         "answer": "There is none. The `EventStore` trait offers only `append` and `read`, `SnapshotStore` has no event deletion, and neither shipped store prunes or compacts events.",
         "required_facts": [
-          "No API or setting deletes or compacts events",
-          "EventStore exposes only append and read",
-          "Neither the in-memory nor the Postgres store removes old events"
+          "No API or setting deletes or compacts events"
         ],
         "wrong_claims": [
           "Saving a snapshot deletes the events it covers",
@@ -645,8 +641,7 @@
         "decidable": true,
         "answer": "tellus does not implement a cluster singleton (nor sharding). It is only described as future work in the READMEs and roadmap; there is no spawn function or type for it.",
         "required_facts": [
-          "No cluster singleton is implemented",
-          "It appears only as planned work in the documentation"
+          "No cluster singleton is implemented"
         ],
         "wrong_claims": [
           "There is a spawn_singleton or ClusterSingleton API",
@@ -725,9 +720,8 @@
         "decidable": true,
         "answer": "It checks once per idle timeout: a small ticker child sleeps for `idle_timeout`, and when its termination signal arrives the host sweeps and starts the next ticker. Only messages routed through the host (including the one that created the entity) refresh an entity's last-message time; an entity idle for at least the timeout is sent `Passivate`. Messages sent directly to the entity's ActorRef do not count.",
         "required_facts": [
-          "The sweep happens once per idle_timeout, driven by a ticker child actor",
-          "Only messages routed through the host refresh last_message",
-          "Entities idle for at least idle_timeout are sent Hosted::Passivate"
+          "The check runs once per idle_timeout",
+          "Only messages routed through the host refresh last_message"
         ],
         "wrong_claims": [
           "Entities are passivated exactly idle_timeout after their last message",

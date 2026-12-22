@@ -1,0 +1,468 @@
+{
+  "canary": "zxcanary-ea830ad905fdada4cc25b875",
+  "date": "2026-12-22",
+  "method": "A fresh agent of the same model family received exported sources and the prompts only. It was told not to read anything else; this was not enforced by a sandbox. The corpus author judged agreement.",
+  "sample": 29,
+  "answers": [
+    {
+      "id": "vue-core-03",
+      "decidable": true,
+      "confidence": "high",
+      "answer": "Assumes the default flush ('pre'), not immediate. The callback runs through callWithAsyncErrorHandling, so the throw is caught and passed to handleError with type WATCH_CALLBACK ('watcher callback'). Order: (1) onErrorCaptured/errorCaptured hooks of the ancestors only, starting at the parent and walking to the root, skipping unmounted ones, hooks of one component in registration order; the component's own hooks are not consulted; a hook returning false stops everything. A hook that itself throws has its error handled separately and propagation of the original continues. (2) app.config.errorHandler(err, instance proxy, info), after which handling ends (info is the readable string in dev, an error-reference URL in prod); if the handler throws, its error is logged (rethrown in dev). (3) Otherwise logError. Development: warns 'Unhandled error during execution of watcher callback' and rethrows. Production: console.error(err) and carry on, unless app.config.throwUnhandledErrorInProduction is true, which rethrows. Subtlety when rethrown: a pre-flush watcher job runs inside the scheduler's callWithErrorHandling with job.i = the component, so the rethrown error goes through handleError a second time (the errorCaptured hooks run again, then a 'component update' unhandled warning) and is thrown again out of flushJobs, abandoning the rest of the pre/update queue (post callbacks are still flushed in finally). With flush 'sync', 'post' or immediate: true the outer path differs (e.g. immediate goes through the setup() wrapper).",
+      "citations": [
+        "packages/runtime-core/src/apiWatch.ts:217-255",
+        "packages/reactivity/src/watch.ts:289-292",
+        "packages/runtime-core/src/errorHandling.ts:70-97",
+        "packages/runtime-core/src/errorHandling.ts:112-192",
+        "packages/runtime-core/src/scheduler.ts:297-336",
+        "packages/runtime-core/src/apiLifecycle.ts:31-45"
+      ],
+      "issue": "The path after the first rethrow depends on flush timing and on immediate, which the question does not state. The second pass through handleError is easy to omit.",
+      "same_conclusion_as_label": true,
+      "same_decidability_as_label": true,
+      "label_changed_afterwards": true
+    },
+    {
+      "id": "chibi-yomi-01",
+      "decidable": true,
+      "confidence": "high",
+      "answer": "It is computed on the machine that launches the run: the local entrypoint `recipe` calls config.commit(), which runs `git rev-parse HEAD` in the repository and appends '-dirty' if `git status --porcelain` prints anything. The string is passed to recipe_all.remote(name, commit, date), which puts `--commit <value>` into the arguments of both train calls (pretrain and finetune). train() forwards them to chibi_yomi.train.main, where commit = args.commit or C.commit(), and save() stores it in best.pt/last.pt. keep() calls checkpoint() on the finetune run's best.pt, which copies saved['commit'] into config['source']['commit'], and C.write writes config.json. So the value is the one in effect when the finetune best.pt was saved; if an earlier run directory is resumed and no step beats the old best, the older commit remains. The pretrain run's commit is not carried over by --init.",
+      "citations": [
+        "src/chibi_yomi/modal/app.py:231-236",
+        "src/chibi_yomi/config.py:32-39",
+        "src/chibi_yomi/modal/app.py:186-192",
+        "src/chibi_yomi/modal/app.py:155-183",
+        "src/chibi_yomi/train.py:97",
+        "src/chibi_yomi/train.py:155-158",
+        "src/chibi_yomi/train.py:202-208",
+        "src/chibi_yomi/config.py:62-69"
+      ],
+      "same_conclusion_as_label": true,
+      "same_decidability_as_label": true,
+      "label_changed_afterwards": false
+    },
+    {
+      "id": "tokio-04",
+      "decidable": true,
+      "confidence": "high",
+      "answer": "Before blocking, deferred (yielded) wakers are woken, the worker core is taken from the thread context, and any task in the LIFO slot (typically the one just woken) is moved to the back of the local run queue (overflowing to the inject queue if full) so it can be run or stolen. The core, with its whole queue, is put back in the worker slot and a new blocking-pool thread is spawned to run it, so queued tasks continue on another thread while the closure runs (if the blocking pool is saturated that thread may not start at once; queued tasks can then only progress by being stolen). Budget: the task's remaining cooperative budget is saved and replaced by an unconstrained one while the closure runs, then the saved remainder is restored (not refilled to 128). Afterwards the thread tries to take the core back; if the new thread already has it, this thread finishes the current poll without a core and then leaves the worker loop. If block_in_place was already called earlier in the same poll and the core was lost, no hand-off happens.",
+      "citations": [
+        "tokio/src/runtime/scheduler/multi_thread/worker.rs:366-421",
+        "tokio/src/runtime/scheduler/multi_thread/worker.rs:469-509",
+        "tokio/src/runtime/scheduler/multi_thread/worker.rs:562-591",
+        "tokio/src/runtime/scheduler/multi_thread/worker.rs:734-745",
+        "tokio/src/task/coop/mod.rs:229-246"
+      ],
+      "same_conclusion_as_label": true,
+      "same_decidability_as_label": true,
+      "label_changed_afterwards": false
+    },
+    {
+      "id": "glm-acp-agent-02",
+      "decidable": true,
+      "confidence": "high",
+      "answer": "'max' is a known level but glm-4.7 only offers ['none','on'], so resolveThoughtLevel falls back to the last entry and stores 'on' (persisted; no error). On the next prompt, with ACP_GLM_THINKING unset, the request carries thinking: {type: 'enabled'} and no reasoning_effort (glm-4.7 is not a reasoning-effort model). Separately, earlier assistant messages in history may still carry reasoning_content, which is replayed with the messages.",
+      "citations": [
+        "src/protocol/agent.ts:977-989",
+        "src/llm/glm-client.ts:57-58",
+        "src/llm/glm-client.ts:121-130",
+        "src/llm/glm-client.ts:913-961",
+        "src/protocol/agent.ts:2883-2886",
+        "src/protocol/agent.ts:3003-3008"
+      ],
+      "issue": "'Thinking-related fields' could or could not include replayed reasoning_content.",
+      "same_conclusion_as_label": true,
+      "same_decidability_as_label": true,
+      "label_changed_afterwards": true
+    },
+    {
+      "id": "tellus-02",
+      "decidable": true,
+      "confidence": "high",
+      "answer": "(a) Store load fails (error, timeout or panic): recovery fails; logged at error level as 'actor failed to recover'; no events are replayed. (b) Payload cannot be decoded (decode error or panic): only a warning 'snapshot discarded, replaying in full'; the actor starts from init() and replays all events from sequence number 0, so recovery can succeed. (c) init_from_snapshot returns Err (or panics): recovery fails like (a); there is no fallback to init() and full replay. A failed recovery goes to the supervision strategy: the default Stop stops the actor; Restart retries recovery with backoff, which would load the same snapshot again.",
+      "citations": [
+        "tellus/src/persistence/spawn.rs:817-865",
+        "tellus/src/persistence/spawn.rs:59",
+        "tellus/src/persistence/spawn.rs:1109-1121",
+        "tellus/src/actor_config.rs:21-24",
+        "tellus/src/actor_context.rs:895-904"
+      ],
+      "same_conclusion_as_label": true,
+      "same_decidability_as_label": true,
+      "label_changed_afterwards": false
+    },
+    {
+      "id": "cargo-codesign-rs-07",
+      "decidable": false,
+      "confidence": "high",
+      "answer": "Not determined by the code. With --install-tools, after running nuget install, the tool iterates .signing-tools with std::fs::read_dir and returns the first entry containing bin/x64/Azure.CodeSigning.Dlib.dll. There is no version comparison or sorting, and read_dir order is platform/filesystem dependent, so it is not necessarily the newest (on NTFS name order is typical, which would favour an older version, but that is not guaranteed by the code). Without --install-tools it does not look in .signing-tools at all and passes the bare name 'Azure.CodeSigning.Dlib.dll' to signtool.",
+      "citations": [
+        "src/platform/windows.rs:97-133",
+        "src/main.rs:776-784"
+      ],
+      "issue": "The question presumes .signing-tools is consulted on signing; that happens only when --install-tools is passed on that invocation.",
+      "same_conclusion_as_label": true,
+      "same_decidability_as_label": true,
+      "label_changed_afterwards": true
+    },
+    {
+      "id": "chibi-yomi-05",
+      "decidable": true,
+      "confidence": "high",
+      "answer": "ChibiYomi.read is called by: Reader.kana_log_probs (infer.py, via self.model.read); train.main in the training loop; and the nested evaluate() inside train.main. Indirectly, Reader._read (and so read_tokens/read_batch/Reader.read) reaches it through kana_log_probs, as does a test. Reader.read, config.read and the CLI's `read` command are different functions.",
+      "citations": [
+        "src/chibi_yomi/model.py:76-83",
+        "src/chibi_yomi/infer.py:67-69",
+        "src/chibi_yomi/train.py:143",
+        "src/chibi_yomi/train.py:170",
+        "src/chibi_yomi/infer.py:106-109",
+        "tests/test_infer.py:35"
+      ],
+      "issue": "'Which functions call' may mean direct callers only (three) or include indirect ones.",
+      "same_conclusion_as_label": true,
+      "same_decidability_as_label": true,
+      "label_changed_afterwards": true
+    },
+    {
+      "id": "glm-acp-agent-06",
+      "decidable": true,
+      "confidence": "high",
+      "answer": "'read_file' runs the built-in tool: the executor's switch matches case 'read_file' and calls ToolExecutor.readFile. Because built-in names are reserved in usedNames, the server's tool is exposed as 'docs_read_file' (with a _2, _3... suffix only if that is also taken). Calling it falls to the default branch, ToolExecutor.sessionMcpTool, then SessionMcpTools.callTool('docs_read_file'), which calls the server client's callTool (HttpMcpClient or StdioMcpClient) with the original name 'read_file' (MCP tools/call).",
+      "citations": [
+        "src/tools/session-mcp-client.ts:144",
+        "src/tools/session-mcp-client.ts:1006-1017",
+        "src/tools/session-mcp-client.ts:105-113",
+        "src/tools/executor.ts:366-391",
+        "src/tools/executor.ts:1621-1641"
+      ],
+      "same_conclusion_as_label": true,
+      "same_decidability_as_label": true,
+      "label_changed_afterwards": false
+    },
+    {
+      "id": "django-06",
+      "decidable": false,
+      "confidence": "high",
+      "answer": "Not necessarily: it is random. set() counts the rows and culls only if random.random() <= CULL_PROBABILITY, which defaults to 0.1, so about a 10% chance per write. When it does cull (count > MAX_ENTRIES, default 300), it deletes expired rows and then, if the remainder still exceeds the maximum, about one third of the remaining rows (CULL_FREQUENCY 3), lowest cache keys first. Otherwise nothing is deleted.",
+      "citations": [
+        "django/core/cache/backends/db.py:38-41",
+        "django/core/cache/backends/db.py:135-139",
+        "django/core/cache/backends/db.py:265-295",
+        "django/core/cache/backends/base.py:71-81"
+      ],
+      "issue": "'Will it delete?' has the definite answer 'not necessarily'; decidable=false refers to the outcome of a particular call.",
+      "same_conclusion_as_label": true,
+      "same_decidability_as_label": true,
+      "label_changed_afterwards": true
+    },
+    {
+      "id": "vercel-error-05",
+      "decidable": true,
+      "confidence": "high",
+      "answer": "isVercelError() returns true: the tag is true, message is a string, and the recognition check only requires public.message to be a string, so a blank one passes. errorResponse() does not succeed: status resolves to 500, but building the response data runs pickPublicErrorDetails on public, which throws TypeError('Public error message must be a nonblank string'). It does not fall back to the generic message.",
+      "citations": [
+        "src/is-vercel-error/index.ts:21-32",
+        "src/is-vercel-error/index.ts:73-82",
+        "src/error-response-data/index.ts:131-151",
+        "src/_internal/index.ts:51-59"
+      ],
+      "same_conclusion_as_label": true,
+      "same_decidability_as_label": true,
+      "label_changed_afterwards": true
+    },
+    {
+      "id": "django-08",
+      "decidable": true,
+      "confidence": "high",
+      "answer": "At most the first 4096 characters of str(e). trim_value cuts there, and a suffix '… <trimmed N chars out of M>' is added to the message. The kept part is then unicode_escape-encoded by log_message, so it can occupy more than 4096 characters in the record (newlines, non-ASCII). No exc_info is attached, so the full message is not carried by a traceback. The level is warning.",
+      "citations": [
+        "django/db/models/query_utils.py:197-210",
+        "django/utils/text.py:261-275",
+        "django/utils/log.py:279-289"
+      ],
+      "issue": "Only constraint validation that goes through Q.check() behaves this way (e.g. CheckConstraint); a plain UniqueConstraint query uses exists() and a DatabaseError would propagate. The limit is in source characters, not escaped ones.",
+      "same_conclusion_as_label": true,
+      "same_decidability_as_label": true,
+      "label_changed_afterwards": false
+    },
+    {
+      "id": "vue-core-08",
+      "decidable": false,
+      "confidence": "high",
+      "answer": "It depends on how the application's bundler defines __VUE_OPTIONS_API__. In the esm-bundler build __FEATURE_OPTIONS_API__ is that identifier. If left undefined, initFeatureFlags (run when a renderer is created) sets it to true on the global object and warns in dev, so data() is applied by default. If the bundler defines it as false, applyOptions is not called (and can be tree-shaken), so data() is ignored. If defined true, it is applied.",
+      "citations": [
+        "rollup.config.js:191-193",
+        "packages/runtime-core/src/featureFlags.ts:8-14",
+        "packages/runtime-core/src/component.ts:1074-1083"
+      ],
+      "issue": "Default configuration answer is 'yes'; the final answer depends on the application's build config, which is not given.",
+      "same_conclusion_as_label": true,
+      "same_decidability_as_label": true,
+      "label_changed_afterwards": true
+    },
+    {
+      "id": "cargo-codesign-rs-05",
+      "decidable": true,
+      "confidence": "high",
+      "answer": "`cargo codesign windows` reads only endpoint, account-name and cert-profile: each names an environment variable whose value is put into the signtool metadata (a missing entry or unset variable exits). tenant-id, client-id and client-secret are never read by the signing path. They are used by `cargo codesign status` (which checks all six entries are configured and their variables set) and by `cargo codesign ci` workflow generation (all six names become secrets env lines). The tool does not pass those three credentials to signtool; presumably the Azure dlib picks up the standard AZURE_* variables from the environment itself (not shown in this repository). `init` only writes the table with default names.",
+      "citations": [
+        "src/main.rs:786-788",
+        "src/main.rs:667-676",
+        "src/status.rs:62-81",
+        "src/ci.rs:75-97",
+        "src/platform/windows.rs:44-66",
+        "src/init.rs:60-66"
+      ],
+      "same_conclusion_as_label": true,
+      "same_decidability_as_label": true,
+      "label_changed_afterwards": false
+    },
+    {
+      "id": "vercel-error-03",
+      "decidable": true,
+      "confidence": "high",
+      "answer": "Status 500. Headers: Content-Type 'text/plain+ansi; charset=utf-8' (curl/ in the User-Agent selects ANSI) and Vary 'X-Error-Format, Accept, User-Agent'. Body, ANSI codes removed: 'error: VercelError [db:down] An error occurred.' The developer reason 'pool exhausted' (and the message 'boom') does not appear: without public, only scope, code and the generic message are used.",
+      "citations": [
+        "src/to-error-response/index.ts:64-116",
+        "src/wants-ansi/index.ts:32-47",
+        "src/error-response-data/index.ts:139-151",
+        "src/format/index.ts:40-60"
+      ],
+      "same_conclusion_as_label": true,
+      "same_decidability_as_label": true,
+      "label_changed_afterwards": true
+    },
+    {
+      "id": "glm-acp-agent-10",
+      "decidable": true,
+      "confidence": "high",
+      "answer": "It does not store any: there is no 'always allow' feature. The permission prompt offers only allow_once ('allow') and reject_once ('reject'), and each call that needs permission asks again, so there is nothing to clear. The only way to avoid prompts is the session mode: bypass_permissions (everything silent) or accept_edits (edits silent, commands still prompt). The mode is per session and persisted with it; switch back to 'default' to restore prompting.",
+      "citations": [
+        "src/tools/executor.ts:1676-1711",
+        "src/tools/executor.ts:1742-1751",
+        "src/protocol/session-store.ts:35",
+        "src/protocol/agent.ts:937-945"
+      ],
+      "same_conclusion_as_label": true,
+      "same_decidability_as_label": true,
+      "label_changed_afterwards": true
+    },
+    {
+      "id": "tokio-07",
+      "decidable": false,
+      "confidence": "high",
+      "answer": "Depends on the environment at the time the Builder is created. The default is the single-mutex queue; the sharded one is used if TOKIO_UNSTABLE_SHARDED_BLOCKING_QUEUE is set to a non-empty value other than '0' (this check does not require the tokio_unstable cfg). The code shown never calls enable_sharded_blocking_queue(), and enable_all() does not affect the choice.",
+      "citations": [
+        "tokio/src/runtime/builder.rs:254-262",
+        "tokio/src/runtime/builder.rs:379",
+        "tokio/src/runtime/blocking/pool.rs:290-294",
+        "tokio/src/runtime/builder.rs:532-536"
+      ],
+      "issue": "A reasonable answer is 'single mutex (by default)' with the environment variable as a caveat; the source alone cannot know the environment. The builder docs say 'any value other than 0', but an empty value also counts as off.",
+      "same_conclusion_as_label": true,
+      "same_decidability_as_label": true,
+      "label_changed_afterwards": false
+    },
+    {
+      "id": "s7commplus-08",
+      "decidable": false,
+      "confidence": "high",
+      "answer": "Cannot be determined from source: it depends on which key the PLC accepts. With allow_legacy_key_fallback on (default), the client tries the bundled family-01 keys on fresh sessions in order 01:A95850575DF7B3DE, 01:AC9BE476CB324E65, 01:BD426B091F08731A and keeps the first whose session setup succeeds, caching it per (host, port) in the process (a cached key is tried first next time). If all are rejected, connect fails with S7ConnectionError.",
+      "citations": [
+        "s7commplus/client.py:1042-1068",
+        "s7commplus/client.py:1128-1147",
+        "s7commplus/v1_session_key/keys.py:90-100",
+        "s7commplus/v1_session_key/keys.py:183-186",
+        "s7commplus/connection.py:184-206"
+      ],
+      "same_conclusion_as_label": true,
+      "same_decidability_as_label": true,
+      "label_changed_afterwards": true
+    },
+    {
+      "id": "s7commplus-04",
+      "decidable": true,
+      "confidence": "high",
+      "answer": "Synchronous client: db_read raises the stored failure, S7ConnectionError('Legacy SessionKey renewal failed: <cause>'), because it goes straight to send_request, which re-raises _session_key_refresh_error (cleared only on disconnect or a new connect). Async client: db_read raises S7NotConnectedError('Not connected') (a subclass of S7ConnectionError and RuntimeError), because _require_connected sees the closed session before send_request could raise the stored error. Only a read already past that check and waiting on the request lock would get the renewal error.",
+      "citations": [
+        "s7commplus/connection.py:990-1008",
+        "s7commplus/connection.py:1060-1063",
+        "s7commplus/client.py:1267-1282",
+        "s7commplus/async_connection.py:587-605",
+        "s7commplus/async_client.py:692-699",
+        "s7commplus/async_client.py:745-749",
+        "s7commplus/error.py:32-38"
+      ],
+      "same_conclusion_as_label": true,
+      "same_decidability_as_label": true,
+      "label_changed_afterwards": true
+    },
+    {
+      "id": "django-07",
+      "decidable": true,
+      "confidence": "high",
+      "answer": "No. With a settings module that exists but imports a missing package, the ModuleNotFoundError is re-raised as is (the missing name is not the settings module or a parent), ManagementUtility.execute only catches ImproperlyConfigured when probing settings.INSTALLED_APPS, so django-admin crashes with a traceback before running any command. If the variable names a module (or parent package) that does not exist, it becomes ImproperlyConfigured, is stored as settings_exception, and startproject still works: it has requires_settings = False and calls settings.configure() itself for template rendering.",
+      "citations": [
+        "django/conf/__init__.py:253-262",
+        "django/core/management/__init__.py:381-386",
+        "django/core/management/__init__.py:273-275",
+        "django/core/management/commands/startproject.py:12",
+        "django/core/management/templates.py:155-158"
+      ],
+      "same_conclusion_as_label": true,
+      "same_decidability_as_label": true,
+      "label_changed_afterwards": true
+    },
+    {
+      "id": "tokio-10",
+      "decidable": true,
+      "confidence": "high",
+      "answer": "By default a single write accepts at most 2 MiB (2 * 1024 * 1024 bytes, DEFAULT_MAX_BUF_SIZE); a longer slice gets a short write of that size. File::set_max_buf_size changes it (panics on 0).",
+      "citations": [
+        "tokio/src/io/blocking.rs:29",
+        "tokio/src/fs/file.rs:643-646",
+        "tokio/src/fs/file.rs:833",
+        "tokio/src/io/blocking.rs:285-292"
+      ],
+      "same_conclusion_as_label": true,
+      "same_decidability_as_label": true,
+      "label_changed_afterwards": false
+    },
+    {
+      "id": "django-03",
+      "decidable": true,
+      "confidence": "high",
+      "answer": "View column: the class's '<module>.<qualname>' (the command swaps the as_view function for view_class), e.g. 'app.views.MyView'. Name column: the instance namespaces of both includes and the URL name joined by colons, 'outer:inner:name' (includes without a namespace contribute nothing). If the pattern has no name, the column is an empty string, with no namespace prefix (stacked format omits the Name line; JSON gives \"\"). With colour on, the class name and URL name are highlighted.",
+      "citations": [
+        "django/core/management/commands/listurls.py:100-108",
+        "django/urls/utils.py:175-190",
+        "django/core/management/commands/listurls.py:124-133",
+        "django/core/management/commands/listurls.py:167-168"
+      ],
+      "same_conclusion_as_label": true,
+      "same_decidability_as_label": true,
+      "label_changed_afterwards": false
+    },
+    {
+      "id": "tellus-11",
+      "decidable": true,
+      "confidence": "high",
+      "answer": "There is nothing to call: a cluster singleton is not implemented. docs/roadmap.md lists it as 'Planned, not started', with a proposed singleton::spawn(name, factory) that exists only as design text (and even that would be only eventually unique, with possible duplicates during partitions). Host is per-actor-system keyed hosting, not cluster-wide uniqueness; the receptionist allows several actors per key.",
+      "citations": [
+        "docs/roadmap.md:217-233",
+        "docs/roadmap.md:249-254",
+        "README.md:97-98",
+        "tellus/src/host.rs:22-31"
+      ],
+      "same_conclusion_as_label": true,
+      "same_decidability_as_label": true,
+      "label_changed_afterwards": true
+    },
+    {
+      "id": "cargo-codesign-rs-09",
+      "decidable": true,
+      "confidence": "high",
+      "answer": "It returns Ok(()). The search-list removal error is discarded (`let _ = e`), despite the comment saying callers will see it, so it is not returned or logged, and the cleanup command proceeds as if successful. The only trace is with --verbose, where the subprocess runner echoes the `security` commands and their stderr.",
+      "citations": [
+        "src/platform/macos.rs:751-771",
+        "src/subprocess.rs:70-93",
+        "src/main.rs:644-647"
+      ],
+      "same_conclusion_as_label": true,
+      "same_decidability_as_label": true,
+      "label_changed_afterwards": true
+    },
+    {
+      "id": "tellus-06",
+      "decidable": true,
+      "confidence": "high",
+      "answer": "settle_stash() calls S::settle(token, &mut self.stash), dispatched on the actor's Stash type. Unstashed: an empty function (nothing runs). Stashed: table.get_mut().settle(), which calls apply_requests() if anything is pending (applying stash and unstash_all requests). The public testing::settle is not involved: it is a test helper that applies an Effect's events and runs its thens. In the event-sourced loop settle_stash is skipped when settlement failed before events became durable.",
+      "citations": [
+        "tellus/src/actor_context.rs:229-231",
+        "tellus/src/stash.rs:174-179",
+        "tellus/src/stash.rs:284-286",
+        "tellus/src/stash.rs:510-514",
+        "tellus/src/testing.rs:416-431",
+        "tellus/src/persistence/spawn.rs:323-325",
+        "tellus/src/actor_context.rs:667-671"
+      ],
+      "same_conclusion_as_label": true,
+      "same_decidability_as_label": true,
+      "label_changed_afterwards": false
+    },
+    {
+      "id": "vercel-error-09",
+      "decidable": true,
+      "confidence": "high",
+      "answer": "None. Neither errorResponse() (options are only request and onSerialize) nor VercelError has a retry-after option, and no Retry-After header is added anywhere in the repository; 429 and 503 are treated like other statuses. The only headers returned are Content-Type and, when a request is given, Vary. The caller must add Retry-After itself.",
+      "citations": [
+        "src/to-error-response/index.ts:18-35",
+        "src/to-error-response/index.ts:64-94",
+        "src/vercel-error/index.ts:46-63"
+      ],
+      "same_conclusion_as_label": true,
+      "same_decidability_as_label": true,
+      "label_changed_afterwards": true
+    },
+    {
+      "id": "chibi-yomi-07",
+      "decidable": false,
+      "confidence": "high",
+      "answer": "Not determined by the source. The Modal train function requests gpu=['H100', 'A100-80GB'], a preference list: an H100 if Modal can provide one, otherwise an 80 GB A100, and it can differ between the pretrain run, the finetune run and restarts. The code does not log the GPU name. The README's '2.6 hours on one H100' describes a past run only.",
+      "citations": [
+        "src/chibi_yomi/modal/app.py:153-154",
+        "README.md:104"
+      ],
+      "same_conclusion_as_label": true,
+      "same_decidability_as_label": true,
+      "label_changed_afterwards": false
+    },
+    {
+      "id": "vue-core-10",
+      "decidable": true,
+      "confidence": "high",
+      "answer": "A run of consecutive eligible (cached/static, stringifiable) siblings is stringified if it totals at least 20 nodes (NODE_COUNT, counting nested descendants) OR at least 5 elements that have any attribute/binding (ELEMENT_WITH_BINDING_COUNT, nested ones included); either is enough. This only happens in the non-browser (Node) build of compiler-dom with hoistStatic on, and not inside slot content.",
+      "citations": [
+        "packages/compiler-dom/src/transforms/stringifyStatic.ts:41-44",
+        "packages/compiler-dom/src/transforms/stringifyStatic.ts:95-99",
+        "packages/compiler-dom/src/transforms/stringifyStatic.ts:226-305",
+        "packages/compiler-dom/src/index.ts:62"
+      ],
+      "same_conclusion_as_label": true,
+      "same_decidability_as_label": true,
+      "label_changed_afterwards": false
+    },
+    {
+      "id": "s7commplus-09",
+      "decidable": true,
+      "confidence": "high",
+      "answer": "Reassembly fails with S7ConnectionError once the reply exceeds 16 MiB of data (16*1024*1024 bytes) or 4096 fragments. It also gives up if more than 16 SystemEvents are interleaved (S7ProtocolError). There is no overall deadline: each further chunk is bounded by the request timeout (the explore timeout, default 30 s, for EXPLORE). Bad framing, a version change or a failed HMAC also abort it.",
+      "citations": [
+        "s7commplus/_session_core.py:1271-1272",
+        "s7commplus/_session_core.py:1356-1358",
+        "s7commplus/_session_core.py:251",
+        "s7commplus/_session_core.py:1320-1322",
+        "s7commplus/connection.py:1312-1314"
+      ],
+      "issue": "'Limits' may mean only size and fragment count.",
+      "same_conclusion_as_label": true,
+      "same_decidability_as_label": true,
+      "label_changed_afterwards": false
+    },
+    {
+      "id": "chibi-yomi-10",
+      "decidable": true,
+      "confidence": "high",
+      "answer": "There is no such option. The Python package has only greedy CTC decoding of the kana (Reader.decode_kana calls ctc_greedy: argmax per slot, collapsing repeats and blanks); there is no beam search and no beam width setting, in the API or the `read` CLI.",
+      "citations": [
+        "src/chibi_yomi/model.py:86-97",
+        "src/chibi_yomi/infer.py:71-72",
+        "src/chibi_yomi/infer.py:106-109",
+        "src/chibi_yomi/cli.py:90-93"
+      ],
+      "same_conclusion_as_label": true,
+      "same_decidability_as_label": true,
+      "label_changed_afterwards": true
+    }
+  ]
+}

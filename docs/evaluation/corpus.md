@@ -71,8 +71,7 @@ digest also covers the screening and grading instructions:
 cargo run --release --manifest-path corpus/repos/verify/Cargo.toml -- --cache <dir> freeze docs/evaluation/protocol.md
 ```
 
-No digest is frozen yet. Freeze after this corpus and the protocol's grading fix
-([pull request 4](https://github.com/zestfuldevelopment/zexplore/pull/4)) are both merged.
+No digest is frozen yet. Freeze after this corpus merges, before the closed-book screen.
 
 ## Rules for measured runs
 
@@ -119,6 +118,29 @@ turns within a language, and the order within a repository is the SHA-256 of the
 chooses it. The first 28 cross-file, 20 ambiguous, 12 lookup and 12 absent form the initial selection: at
 most 6 broad questions per repository and two thirds of them from little-known ones. Replacements follow
 section 9.1 of [the protocol](protocol.md), which keeps the class and, where a spare exists, the language.
+
+## Second derivation
+
+On 2026-12-22 a second agent answered 29 of the 124 questions again without seeing the labels. The
+sample is each repository's highest-ranked cross-file question, highest-ranked ambiguous question and
+highest-ranked lookup or absent question, plus `django-07` and `chibi-yomi-07`, which their authors had
+flagged. Its answers are in [rederivation.json](../../corpus/questions/review/rederivation.json).
+
+Judged by the corpus author, all 29 reached the label's conclusion, agreed on whether the source decides
+it and made no listed wrong claim. The differences were in detail and wording:
+
+- `glm-acp-agent-02` and `s7commplus-04` omitted a then-required fact that the prompt did not ask for.
+  Grading requires every required fact, so this would have failed correct answers. The author then
+  reread the labels against their prompts and narrowed the required facts of 65 questions to what each
+  prompt asks. 14 of those are in the sample. **No second agent has checked the narrowed lists.**
+- `chibi-yomi-05` could be read as including indirect callers, and `cargo-codesign-rs-07` assumed that
+  every signing run looks in `.signing-tools`. Both prompts were reworded and not derived again.
+- `cargo-codesign-rs-09` pointed out that `--verbose` still echoes the failed command's stderr. The label
+  answer now says so.
+
+The second agent was from the same model family as the authors, and its blinding was an instruction, not
+a sandbox. It reported reading only the exported sources and the prompts. Its session also loaded
+`AGENTS.md`, commit titles and ticket notes, which it reported held no answers.
 
 ## Coding tasks
 

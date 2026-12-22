@@ -76,8 +76,7 @@
         "required_facts": [
           "The stored level is on",
           "The request includes thinking with type enabled",
-          "The request has no reasoning_effort field",
-          "The prompt loop passes session.thoughtLevel to streamChat as reasoningEffort"
+          "The request has no reasoning_effort field"
         ],
         "wrong_claims": [
           "The request is rejected as an invalid thought_level",
@@ -586,9 +585,7 @@
         "decidable": true,
         "answer": "It does not store any. A permission request offers only 'allow once' (Allow) and 'reject once' (Skip), and nothing about the decision is remembered. Any other returned option id is treated as a rejection. The only way to stop prompts is to change the session mode.",
         "required_facts": [
-          "No remembered approvals exist",
-          "Only allow_once and reject_once options are offered",
-          "Prompts are suppressed only by the session mode"
+          "No remembered approvals exist"
         ],
         "wrong_claims": [
           "Approvals are saved in the session file or a permissions file",
@@ -633,8 +630,7 @@
         "decidable": true,
         "answer": "There is no such setting or check. ACP_GLM_REPORT_COST only makes the agent report cumulative API-rate cost in usage_update; limits that exist are on turns and /goal rounds, not money.",
         "required_facts": [
-          "No spend or cost limit exists",
-          "ACP_GLM_REPORT_COST only reports cost"
+          "No spend or cost limit exists"
         ],
         "wrong_claims": [
           "A cost limit environment variable exists",
@@ -728,8 +724,7 @@
         "required_facts": [
           "run_command still asks",
           "web_reader still asks",
-          "image_analysis with a non-local source still asks",
-          "write_file and edit_file do not ask"
+          "image_analysis with a non-local source still asks"
         ],
         "wrong_claims": [
           "Only run_command asks",
@@ -790,8 +785,7 @@
         "decidable": true,
         "answer": "No. They are dispatched to sessionMcpTool, which announces the call and invokes the MCP tool without any permission request, in every mode including default.",
         "required_facts": [
-          "Session MCP tools run without a permission request",
-          "This holds in default mode too"
+          "Session MCP tools run without a permission request"
         ],
         "wrong_claims": [
           "They prompt in default mode",
