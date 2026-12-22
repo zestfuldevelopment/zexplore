@@ -1,0 +1,69 @@
+{
+ "schema_version": 1,
+ "canary": "zxcanary-7e36a7ff0d62fa303b99d8e4",
+ "id": "cargo-codesign-rs-t2",
+ "corpus": "cargo-codesign-rs",
+ "tree_sha256": "303b1435eb53c240c6d68d57ad02b82d9d1465f9809289cc8bb306f431f8660e",
+ "prompt": "`cargo codesign update` reads the private key from `UPDATE_SIGNING_KEY` unless `--key-env` is given, even when sign.toml names another variable in `[update.env] signing-key`. Change how the variable name is chosen: (1) an explicit `--key-env NAME` wins; (2) otherwise use the `signing-key` value of `[update.env]` in the configuration, which is the file given with `--config`, or else the one discovered the same way other subcommands discover it (`./sign.toml`, then `./.cargo/sign.toml`); (3) otherwise use `UPDATE_SIGNING_KEY`, which applies when no configuration file is found, or it has no `[update]` section or no `signing-key`. When `--key-env` is not given and the `--config` file cannot be read, or the selected configuration file cannot be parsed, exit with status 2 without writing a signature. If the chosen variable is not set, fail with a message naming that variable and write no signature; do not fall back to a different variable. The rest of the command is unchanged.",
+ "citations": [
+  {
+   "file": "src/main.rs",
+   "lines": [
+    101,
+    102
+   ],
+   "anchor": "default_value = \"UPDATE_SIGNING_KEY\"",
+   "supports": "current default"
+  },
+  {
+   "file": "src/main.rs",
+   "lines": [
+    1235,
+    1247
+   ],
+   "anchor": "fn cmd_update(",
+   "supports": "reads the variable"
+  },
+  {
+   "file": "src/config/resolve.rs",
+   "lines": [
+    34,
+    61
+   ],
+   "anchor": "pub fn resolve_config(",
+   "supports": "discovery order"
+  },
+  {
+   "file": "src/config/mod.rs",
+   "lines": [
+    114,
+    116
+   ],
+   "anchor": "pub struct UpdateEnvConfig {",
+   "supports": "the setting"
+  }
+ ],
+ "check": {
+  "image": "rust:1.100.1-slim-bookworm",
+  "files": [
+   {
+    "from": "cargo-codesign-rs-t2/zc_update_key_env.rs",
+    "to": "tests/zc_update_key_env.rs"
+   }
+  ],
+  "setup": "CARGO_HOME=/w/.zc-cargo cargo fetch",
+  "command": "CARGO_HOME=/w/.zc-cargo cargo test --offline -j 6 --test zc_update_key_env"
+ },
+ "status": "validated",
+ "validation": {
+  "date": "2026-12-22",
+  "host": "Linux aarch64",
+  "at_pinned_commit": "exit 101: 3 tests pass (unchanged behaviour), 7 fail because sign.toml is not consulted",
+  "with_reference": "exit 0: 10 of 10 pass; the repository's full `cargo test` also passed",
+  "reference_sha256": "b479dafab756e0123a1c31b80250ba49aa4fe2ddc52fa4bc8ab7d6af35123f7d",
+  "commands": [
+   "CARGO_HOME=/w/.zc-cargo cargo fetch",
+   "CARGO_HOME=/w/.zc-cargo cargo test --offline -j 6 --test zc_update_key_env"
+  ]
+ }
+}

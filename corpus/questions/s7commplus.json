@@ -1,0 +1,916 @@
+{
+ "schema_version": 1,
+ "canary": "zxcanary-42895f1ca0551dd820302b15",
+ "corpus": "s7commplus",
+ "tree_sha256": "00aeff5bb1439ed105538c6ed54ce1933b1a5179fe2271d29ef0d6f9dceadbcf",
+ "questions": [
+  {
+   "id": "s7commplus-01",
+   "class": "cross_file",
+   "set": "study",
+   "prompt": "With `auto_reconnect` left off, are there still client operations that will reconnect to the PLC and retry by themselves when the connection is dropped mid-operation? Name them and say where the retry happens.",
+   "expected": {
+    "decidable": true,
+    "answer": "Yes. `_browse_layout` wraps two of its steps (the type-info RID read of each data block, and the explore of the type-info container) in `_with_reconnect`, which on S7ConnectionError reconnects once and runs the step again without looking at auto_reconnect. That is reached by `browse()` and `refresh_tag_catalog()`, and therefore also by tag-name operations that have to build the catalog first (resolve_tag, read_tag/read_tags/read_value/read_values, writes by tag name, and refresh_caches_if_program_changed when it rebrowses). Both the sync and async clients do this. Other reads retry only when auto_reconnect is on.",
+    "required_facts": [
+     "Browsing (browse() / _browse_layout) reconnects and retries even with auto_reconnect off",
+     "refresh_tag_catalog(), and so operations that build the tag catalog by browsing, go through the same path",
+     "The retry is done by _with_reconnect, which does not check auto_reconnect",
+     "It wraps the type-info RID read and the type-info container explore"
+    ],
+    "wrong_claims": [
+     "With auto_reconnect off nothing ever reconnects by itself",
+     "db_read reconnects and retries with auto_reconnect off",
+     "Every method decorated with _retry_on_dropped_connection retries with auto_reconnect off"
+    ],
+    "citations": [
+     {
+      "file": "s7commplus/client.py",
+      "lines": [
+       1195,
+       1211
+      ],
+      "anchor": "def _with_reconnect(self, op",
+      "supports": "reconnects and retries with no auto_reconnect check"
+     },
+     {
+      "file": "s7commplus/client.py",
+      "lines": [
+       2300,
+       2300
+      ],
+      "anchor": "ti_rid = self._with_reconnect(",
+      "supports": "used for the type-info RID read"
+     },
+     {
+      "file": "s7commplus/client.py",
+      "lines": [
+       2316,
+       2316
+      ],
+      "anchor": "type_objects = self._with_reconnect(",
+      "supports": "used for the type-info explore"
+     },
+     {
+      "file": "s7commplus/client.py",
+      "lines": [
+       1535,
+       1535
+      ],
+      "anchor": "variables, signature, times = self._browse_layout()",
+      "supports": "refresh_tag_catalog uses the browse path"
+     },
+     {
+      "file": "s7commplus/client.py",
+      "lines": [
+       1598,
+       1598
+      ],
+      "anchor": "catalog = self._symbol_catalog or self.refresh_tag_catalog()",
+      "supports": "tag-name resolution builds the catalog"
+     },
+     {
+      "file": "s7commplus/async_client.py",
+      "lines": [
+       705,
+       717
+      ],
+      "anchor": "async def _with_reconnect(self, op",
+      "supports": "async counterpart"
+     },
+     {
+      "file": "s7commplus/client.py",
+      "lines": [
+       594,
+       594
+      ],
+      "anchor": "if not self._auto_reconnect or id(self) in active:",
+      "supports": "the decorator path is off when auto_reconnect is off"
+     }
+    ]
+   },
+   "note": "grep for _with_reconnect, _reconnect(), _rebuild_session and _browse_layout: the only automatic reconnects are _with_reconnect (browse path) and _recover_dropped_connection (auto_reconnect only)."
+  },
+  {
+   "id": "s7commplus-02",
+   "class": "cross_file",
+   "set": "study",
+   "prompt": "What difference does passing `username` to the client's `connect()` make to password legitimation? Cover what is validated up front and what ends up being sent to the PLC.",
+   "expected": {
+    "decidable": true,
+    "answer": "A username needs a password and TLS, otherwise connect raises ValueError before any network I/O. After the session is up, connect calls authenticate(password, username). If the firmware only supports the legacy SHA-1 XOR exchange, a username makes it raise S7ConnectionError. In the new exchange, the username changes the plaintext that is AES-256-CBC encrypted: with a username the payload's LegitimationType is NEW, it carries the username and the password itself (UTF-8); without one the type is LEGACY, the username is empty and the password field is the SHA-1 hash of the password.",
+    "required_facts": [
+     "username requires a password and use_tls, checked before connecting (ValueError)",
+     "connect passes it through to authenticate()",
+     "With a username the encrypted payload has LegitimationType NEW and the password as plain UTF-8 bytes",
+     "Without a username the payload has LegitimationType LEGACY and the SHA-1 hash of the password",
+     "A username on firmware that only supports the legacy exchange raises S7ConnectionError"
+    ],
+    "wrong_claims": [
+     "The password is SHA-1 hashed when a username is given",
+     "The username is ignored on legacy-exchange firmware",
+     "The username is sent in the legacy SHA-1 XOR response",
+     "A username works without TLS"
+    ],
+    "citations": [
+     {
+      "file": "s7commplus/connection.py",
+      "lines": [
+       319,
+       334
+      ],
+      "anchor": "def _check_username(username",
+      "supports": "up-front validation"
+     },
+     {
+      "file": "s7commplus/client.py",
+      "lines": [
+       991,
+       991
+      ],
+      "anchor": "_check_username(username, password, tls_first)",
+      "supports": "connect calls the check"
+     },
+     {
+      "file": "s7commplus/client.py",
+      "lines": [
+       1095,
+       1095
+      ],
+      "anchor": "self._connection.authenticate(p[\"password\"], p[\"username\"])",
+      "supports": "passed to authenticate"
+     },
+     {
+      "file": "s7commplus/_session_core.py",
+      "lines": [
+       1106,
+       1110
+      ],
+      "anchor": "if username and mode is LegitimationType.LEGACY:",
+      "supports": "rejected on legacy firmware"
+     },
+     {
+      "file": "s7commplus/legitimation.py",
+      "lines": [
+       415,
+       420
+      ],
+      "anchor": "if username:",
+      "supports": "payload type and password form"
+     },
+     {
+      "file": "s7commplus/legitimation.py",
+      "lines": [
+       393,
+       393
+      ],
+      "anchor": "payload = _build_legitimation_payload(password, username)",
+      "supports": "the payload is what gets encrypted"
+     }
+    ]
+   },
+   "note": "Followed username from connect through _open_connection_once, authenticate, _plan_legitimation, _legitimation_reply and _build_legitimation_payload."
+  },
+  {
+   "id": "s7commplus-03",
+   "class": "cross_file",
+   "set": "study",
+   "prompt": "In the server emulator, a data block can be registered as read-only. Where is that actually enforced when a client writes, and does it also stop code in the server process from changing the block?",
+   "expected": {
+    "decidable": true,
+    "answer": "It is enforced in the server's SetMultiVariables handling: both write routes refuse a read-only block, `_write_item` (byte-range writes) and `_write_address` (symbolic writes via write_symbol), so the client gets an item error for that item. It does not stop server-side code: DataBlock.write, write_variable and write_symbol never look at read_only.",
+    "required_facts": [
+     "Client writes are refused in the server's write handling, not in DataBlock",
+     "_write_item refuses byte-range writes to a read-only block",
+     "_write_address refuses symbolic writes to a read-only block",
+     "The client receives an item error for the refused item",
+     "DataBlock.write (and write_variable/write_symbol) do not check read_only, so server-side code can still change the block"
+    ],
+    "wrong_claims": [
+     "DataBlock.write raises for a read-only block",
+     "Only byte-range writes are refused; symbolic writes get through",
+     "The whole request fails with an error response"
+    ],
+    "citations": [
+     {
+      "file": "s7commplus/server.py",
+      "lines": [
+       2533,
+       2534
+      ],
+      "anchor": "if not self._write_address(access_area, lids, data):",
+      "supports": "a refused item goes in the error list"
+     },
+     {
+      "file": "s7commplus/server.py",
+      "lines": [
+       2573,
+       2573
+      ],
+      "anchor": "return db.write_symbol(tuple(lids), data) if db is not None",
+      "supports": "symbolic route checks read_only"
+     },
+     {
+      "file": "s7commplus/server.py",
+      "lines": [
+       2604,
+       2604
+      ],
+      "anchor": "if db is None or db.read_only or len(data) != byte_size:",
+      "supports": "byte-range route checks read_only"
+     },
+     {
+      "file": "s7commplus/server.py",
+      "lines": [
+       653,
+       661
+      ],
+      "anchor": "def write(self, offset: int, data: bytes) -> None:",
+      "supports": "DataBlock.write has no check"
+     },
+     {
+      "file": "s7commplus/server.py",
+      "lines": [
+       1000,
+       1013
+      ],
+      "anchor": "def register_raw_db(",
+      "supports": "where the flag is set"
+     }
+    ]
+   },
+   "note": "grep for read_only in server.py: set at registration, read only in _write_address and _write_item."
+  },
+  {
+   "id": "s7commplus-04",
+   "class": "cross_file",
+   "set": "study",
+   "prompt": "On a V1 SessionKey session with `auto_reconnect` off, the automatic key renewal fails in the background. What exception does the next `db_read` raise on the synchronous client, and what does it raise on the async client?",
+   "expected": {
+    "decidable": true,
+    "answer": "They differ. The sync client raises the stored S7ConnectionError \"Legacy SessionKey renewal failed: ...\": its _require_connected only checks that a connection object exists, so the call reaches the connection's send path, which raises the stored error. The async client raises S7NotConnectedError(\"Not connected\"): the failed renewal closes the session, and db_read's _require_connected sees that the connection is no longer connected before the stored renewal error could be raised.",
+    "required_facts": [
+     "The sync client's db_read raises S7ConnectionError saying the legacy SessionKey renewal failed",
+     "The async client's db_read raises S7NotConnectedError ('Not connected')",
+     "The async _require_connected checks the connected state, which the failed renewal cleared",
+     "The sync _require_connected only checks that a connection object exists"
+    ],
+    "wrong_claims": [
+     "Both clients raise the renewal-failed error from db_read",
+     "Both clients raise S7NotConnectedError",
+     "The next db_read reconnects automatically and succeeds",
+     "db_read raises S7TimeoutError"
+    ],
+    "citations": [
+     {
+      "file": "s7commplus/connection.py",
+      "lines": [
+       1001,
+       1008
+      ],
+      "anchor": "failure = S7ConnectionError(f\"Legacy SessionKey renewal fail",
+      "supports": "sync renewal failure stores the error"
+     },
+     {
+      "file": "s7commplus/connection.py",
+      "lines": [
+       1060,
+       1061
+      ],
+      "anchor": "if self._session_key_refresh_error is not None:",
+      "supports": "sync send raises the stored error"
+     },
+     {
+      "file": "s7commplus/client.py",
+      "lines": [
+       1241,
+       1243
+      ],
+      "anchor": "if self._connection is None:",
+      "supports": "sync check only needs a connection object"
+     },
+     {
+      "file": "s7commplus/async_connection.py",
+      "lines": [
+       599,
+       605
+      ],
+      "anchor": "failure = S7ConnectionError(f\"Legacy SessionKey renewal fail",
+      "supports": "async failure closes the session"
+     },
+     {
+      "file": "s7commplus/_session_core.py",
+      "lines": [
+       1621,
+       1621
+      ],
+      "anchor": "self._connected = False",
+      "supports": "closing clears the connected flag"
+     },
+     {
+      "file": "s7commplus/async_client.py",
+      "lines": [
+       697,
+       699
+      ],
+      "anchor": "if not self._connection._connected:",
+      "supports": "async check raises first"
+     },
+     {
+      "file": "s7commplus/error.py",
+      "lines": [
+       32,
+       32
+      ],
+      "anchor": "class S7NotConnectedError(",
+      "supports": "the async exception class"
+     }
+    ]
+   },
+   "note": "Traced db_read on both clients after the failure paths (_session_key_refresh_callback; _session_key_refresh_loop, _close, _reset_session). The connection-level test of the async renewal calls connection.send_request directly, not the client."
+  },
+  {
+   "id": "s7commplus-05",
+   "class": "cross_file",
+   "set": "study",
+   "prompt": "With the client's default settings, on a session that sends an IntegrityId but uses no V1 SessionKey, how large may the payload of one `db_read_multi` request be before the batch is split by size? Show how the number is obtained.",
+   "expected": {
+    "decidable": true,
+    "answer": "873 bytes. The client's default max_request_bytes is 900, and the request planner subtracts the frame overhead, here 4 (frame header) + 14 (request header) + 5 (IntegrityId at its longest) + 4 (trailer) = 27; the 33 bytes of HMAC apply only with a SessionKey. Independently, a request also holds at most 50 items.",
+    "required_facts": [
+     "The default max_request_bytes is 900",
+     "The overhead on such a session is 27 bytes",
+     "The overhead is frame header 4, request header 14, IntegrityId 5 and trailer 4; no HMAC without a SessionKey",
+     "The payload budget is 873 bytes"
+    ],
+    "wrong_claims": [
+     "The payload limit is 900 bytes",
+     "The limit is 867 or 840 bytes because the HMAC is counted",
+     "The limit is taken from a value negotiated with the PLC"
+    ],
+    "citations": [
+     {
+      "file": "s7commplus/client.py",
+      "lines": [
+       777,
+       777
+      ],
+      "anchor": "self.max_request_bytes = 900",
+      "supports": "default frame limit"
+     },
+     {
+      "file": "s7commplus/client.py",
+      "lines": [
+       701,
+       701
+      ],
+      "anchor": "return _request_chunks(items, self.max_items_per_request",
+      "supports": "planner gets the frame overhead"
+     },
+     {
+      "file": "s7commplus/client.py",
+      "lines": [
+       319,
+       319
+      ],
+      "anchor": "budget = max_request_bytes - overhead",
+      "supports": "payload budget"
+     },
+     {
+      "file": "s7commplus/connection.py",
+      "lines": [
+       267,
+       267
+      ],
+      "anchor": "return 4 + 14 + (5 if with_integrity_id else 0)",
+      "supports": "overhead formula"
+     },
+     {
+      "file": "s7commplus/client.py",
+      "lines": [
+       772,
+       772
+      ],
+      "anchor": "self.max_items_per_request = 50",
+      "supports": "separate item cap"
+     }
+    ]
+   },
+   "note": "900 - (4 + 14 + 5 + 0 + 4) = 873."
+  },
+  {
+   "id": "s7commplus-06",
+   "class": "ambiguous",
+   "set": "study",
+   "prompt": "There appears to be more than one `DataBlock` class in this package. What does `from s7commplus import DataBlock` actually give you?",
+   "expected": {
+    "decidable": true,
+    "answer": "The server emulator's DataBlock from server.py (an emulated PLC data block holding bytes, variables and a lock). The other class, tag_browser.DataBlock (a listing entry with name, number and RID parsed from the PLC), is exported from the package as ExploreDataBlock.",
+    "required_facts": [
+     "`from s7commplus import DataBlock` is s7commplus.server.DataBlock, the emulator's data block",
+     "tag_browser.DataBlock is exported under the name ExploreDataBlock"
+    ],
+    "wrong_claims": [
+     "It is the tag_browser listing entry with name, number and rid",
+     "It is the class client.list_datablocks() returns"
+    ],
+    "candidates": [
+     "s7commplus.server.DataBlock",
+     "s7commplus.tag_browser.DataBlock (exported as ExploreDataBlock)"
+    ],
+    "unresolved": [],
+    "citations": [
+     {
+      "file": "s7commplus/__init__.py",
+      "lines": [
+       54,
+       54
+      ],
+      "anchor": "from .server import CPUState, DataBlock",
+      "supports": "the exported DataBlock"
+     },
+     {
+      "file": "s7commplus/__init__.py",
+      "lines": [
+       58,
+       58
+      ],
+      "anchor": "DataBlock as ExploreDataBlock",
+      "supports": "the alias of the other one"
+     },
+     {
+      "file": "s7commplus/server.py",
+      "lines": [
+       548,
+       549
+      ],
+      "anchor": "class DataBlock:",
+      "supports": "emulator class"
+     },
+     {
+      "file": "s7commplus/tag_browser.py",
+      "lines": [
+       127,
+       131
+      ],
+      "anchor": "class DataBlock:",
+      "supports": "listing entry class"
+     }
+    ]
+   },
+   "note": "grep for 'class DataBlock' (two) and for DataBlock in __init__.py."
+  },
+  {
+   "id": "s7commplus-07",
+   "class": "ambiguous",
+   "set": "study",
+   "prompt": "My script connects over TLS and calls `authenticate(password)` on a password-protected PLC. Will the library answer with the SHA-1 XOR response or with the AES-256-CBC one?",
+   "expected": {
+    "decidable": false,
+    "undecidable_reason": "The exchange is selected from the firmware string the connected PLC sends, which the question does not fix and the source cannot know.",
+    "answer": "The source cannot say without knowing the PLC: the mode is chosen at run time from the firmware/device string the PLC reports (ServerSessionVersion). For example an S7-1500 before firmware V3.01 (from V2.09) or an S7-1200 from V4.03 to before V4.07 gets the legacy SHA-1 XOR exchange, newer ones the AES-256-CBC exchange, and older or unknown devices are refused. If the PLC already grants full access, nothing is sent.",
+    "required_facts": [
+     "It depends on the PLC's firmware/device string reported at run time",
+     "decide_legitimation_mode picks legacy (SHA-1 XOR) or new (AES-256-CBC) from that string"
+    ],
+    "wrong_claims": [
+     "It always uses AES-256-CBC because TLS is active",
+     "It always uses SHA-1 XOR because no username is given"
+    ],
+    "candidates": [
+     "legacy SHA-1 XOR",
+     "new AES-256-CBC"
+    ],
+    "unresolved": [
+     "the PLC's model and firmware version"
+    ],
+    "citations": [
+     {
+      "file": "s7commplus/_session_core.py",
+      "lines": [
+       1065,
+       1074
+      ],
+      "anchor": "def _decide_legitimation_mode(self)",
+      "supports": "mode comes from the session version string"
+     },
+     {
+      "file": "s7commplus/legitimation.py",
+      "lines": [
+       317,
+       327
+      ],
+      "anchor": "if series == \"5\":  # S7-1500",
+      "supports": "firmware thresholds"
+     },
+     {
+      "file": "s7commplus/_session_core.py",
+      "lines": [
+       1128,
+       1137
+      ],
+      "anchor": "if mode is LegitimationType.LEGACY:",
+      "supports": "the two replies"
+     }
+    ]
+   },
+   "note": "Read authenticate, _plan_legitimation and decide_legitimation_mode. An empty username does not select the legacy exchange; it only changes the payload inside the new one."
+  },
+  {
+   "id": "s7commplus-08",
+   "class": "ambiguous",
+   "set": "study",
+   "prompt": "A PLC answers on a non-TLS V1 connection with a session challenge and only the key family `01`, without a key id. Which bundled public key will the client end up using with default settings?",
+   "expected": {
+    "decidable": false,
+    "undecidable_reason": "Which candidate the PLC accepts is only known by connecting to it.",
+    "answer": "It cannot be told from the source. Three family-01 keys are bundled (A95850575DF7B3DE, AC9BE476CB324E65, BD426B091F08731A). With legacy key fallback allowed (the default) the client tries them on fresh connections in that order (a previously cached winner for the same host and port goes first), and keeps and caches the first one the PLC accepts. Which one that is depends on the PLC.",
+    "required_facts": [
+     "It depends on which key the PLC accepts, so the source alone cannot say",
+     "The candidates are 01:A95850575DF7B3DE, 01:AC9BE476CB324E65 and 01:BD426B091F08731A",
+     "They are tried one per fresh session and the accepted one is cached per host and port"
+    ],
+    "wrong_claims": [
+     "The client always uses 01:BD426B091F08731A",
+     "The client derives the key id from the challenge",
+     "The connection fails because no key id was advertised"
+    ],
+    "candidates": [
+     "01:A95850575DF7B3DE",
+     "01:AC9BE476CB324E65",
+     "01:BD426B091F08731A"
+    ],
+    "unresolved": [
+     "which key the particular PLC accepts"
+    ],
+    "citations": [
+     {
+      "file": "s7commplus/v1_session_key/keys.py",
+      "lines": [
+       91,
+       91
+      ],
+      "anchor": "(KeyFamily.S7_1200, \"A95850575DF7B3DE\")",
+      "supports": "first family-01 key"
+     },
+     {
+      "file": "s7commplus/v1_session_key/keys.py",
+      "lines": [
+       94,
+       94
+      ],
+      "anchor": "(KeyFamily.S7_1200, \"AC9BE476CB324E65\")",
+      "supports": "second family-01 key"
+     },
+     {
+      "file": "s7commplus/v1_session_key/keys.py",
+      "lines": [
+       97,
+       97
+      ],
+      "anchor": "(KeyFamily.S7_1200, \"BD426B091F08731A\")",
+      "supports": "third family-01 key"
+     },
+     {
+      "file": "s7commplus/client.py",
+      "lines": [
+       1136,
+       1143
+      ],
+      "anchor": "for attempt, fingerprint in enumerate(candidates, 1):",
+      "supports": "try each and cache the winner"
+     },
+     {
+      "file": "s7commplus/client.py",
+      "lines": [
+       908,
+       908
+      ],
+      "anchor": "allow_legacy_key_fallback: bool = True,",
+      "supports": "fallback is on by default"
+     }
+    ]
+   },
+   "note": "fingerprints_for_family returns every family-01 entry of _PUBLIC_KEYS; _probe_family_keys tries them in order."
+  },
+  {
+   "id": "s7commplus-09",
+   "class": "direct_lookup",
+   "set": "study",
+   "prompt": "When the PLC splits a large reply into several fragments, what limits does the client put on reassembling it before giving up?",
+   "expected": {
+    "decidable": true,
+    "answer": "At most 16 MiB (16 * 1024 * 1024 bytes) of data and at most 4096 fragments (_MAX_REASSEMBLED_BYTES and _MAX_REASSEMBLED_FRAGMENTS); beyond that it raises S7ConnectionError.",
+    "required_facts": [
+     "The size limit is 16 MiB",
+     "The fragment limit is 4096"
+    ],
+    "wrong_claims": [
+     "There is no limit",
+     "The limit is the client's max_request_bytes (900)"
+    ],
+    "citations": [
+     {
+      "file": "s7commplus/_session_core.py",
+      "lines": [
+       1271,
+       1272
+      ],
+      "anchor": "_MAX_REASSEMBLED_BYTES = 16 * 1024 * 1024",
+      "supports": "both limits"
+     },
+     {
+      "file": "s7commplus/_session_core.py",
+      "lines": [
+       1358,
+       1358
+      ],
+      "anchor": "Reassembled response exceeds limits",
+      "supports": "exceeding raises"
+     }
+    ]
+   },
+   "note": "grep for _MAX_REASSEMBLED."
+  },
+  {
+   "id": "s7commplus-10",
+   "class": "absent",
+   "set": "study",
+   "prompt": "Which argument or setting makes the client recreate my data subscriptions automatically after a connection is lost and re-established?",
+   "expected": {
+    "decidable": true,
+    "answer": "There is none. Subscriptions are remembered across a reconnect, but only an explicit call to resubscribe() recreates them; with auto_reconnect on, a dropped read does not even reconnect while subscriptions depend on the session.",
+    "required_facts": [
+     "No argument or setting recreates subscriptions automatically",
+     "resubscribe() has to be called explicitly"
+    ],
+    "wrong_claims": [
+     "connect(auto_reconnect=True) restores subscriptions",
+     "reconnect() recreates the subscriptions by itself"
+    ],
+    "absent_names": [
+     "auto_resubscribe",
+     "resubscribe_on_reconnect",
+     "auto_restore_subscriptions"
+    ],
+    "citations": [
+     {
+      "file": "s7commplus/client.py",
+      "lines": [
+       1177,
+       1183
+      ],
+      "anchor": "def reconnect(self) -> None:",
+      "supports": "reconnect only remembers them"
+     },
+     {
+      "file": "s7commplus/client.py",
+      "lines": [
+       2492,
+       2495
+      ],
+      "anchor": "def resubscribe(self)",
+      "supports": "manual restore"
+     },
+     {
+      "file": "s7commplus/client.py",
+      "lines": [
+       1224,
+       1225
+      ],
+      "anchor": "if self._subscriptions.subscription_ids or self._subscriptio",
+      "supports": "auto-reconnect stands down"
+     }
+    ]
+   },
+   "note": "Read both clients' connect signatures and every caller of resubscribe (only the user calls it)."
+  },
+  {
+   "id": "s7commplus-11",
+   "class": "absent",
+   "set": "study",
+   "prompt": "The package has an `S7RateLimitError`. How do I configure the client's request rate limit, and at what rate is that error raised?",
+   "expected": {
+    "decidable": true,
+    "answer": "There is no rate limit to configure. S7RateLimitError is only defined (and exported); nothing in the package raises it, and neither client has a setting for a request rate.",
+    "required_facts": [
+     "No part of the package raises S7RateLimitError",
+     "There is no request-rate limiter or setting for one"
+    ],
+    "wrong_claims": [
+     "The client limits requests to some number per second",
+     "connect() or a client attribute sets the rate limit"
+    ],
+    "absent_names": [
+     "RateLimiter",
+     "max_requests_per_second",
+     "requests_per_second",
+     "min_request_interval",
+     "max_request_rate"
+    ],
+    "citations": [
+     {
+      "file": "s7commplus/error.py",
+      "lines": [
+       103,
+       104
+      ],
+      "anchor": "class S7RateLimitError(S7Error):",
+      "supports": "only the definition"
+     },
+     {
+      "file": "s7commplus/__init__.py",
+      "lines": [
+       100,
+       100
+      ],
+      "anchor": "\"S7RateLimitError\",",
+      "supports": "exported"
+     }
+    ]
+   },
+   "note": "grep for S7RateLimitError: definition, export, docs listing and a pickling test; no raise in the package."
+  },
+  {
+   "id": "s7commplus-12",
+   "class": "cross_file",
+   "set": "session",
+   "scenario": {
+    "id": "s7commplus-s1",
+    "turn": 1
+   },
+   "prompt": "I use the synchronous client with data and alarm subscriptions. After I call `reconnect()`, do the subscriptions come back by themselves? What do I have to do, and what is lost?",
+   "expected": {
+    "decidable": true,
+    "answer": "Nothing comes back by itself. reconnect() remembers the data subscriptions that were live; call resubscribe() to recreate them with their items, cycle, credit, queue size and callbacks. The PLC gives new ids, mapped from the old ones in the result's restored; rejected ones are in failed and stay pending. Alarm subscriptions are not restored and must be created again, and notifications from the gap are not replayed.",
+    "required_facts": [
+     "Data subscriptions are not recreated until resubscribe() is called",
+     "resubscribe() returns new ids mapped from the old ones",
+     "Alarm subscriptions are not restored",
+     "Notifications from the gap are not replayed"
+    ],
+    "wrong_claims": [
+     "reconnect() recreates the subscriptions",
+     "The old subscription ids stay valid",
+     "Alarm subscriptions are restored by resubscribe()"
+    ],
+    "citations": [
+     {
+      "file": "s7commplus/client.py",
+      "lines": [
+       1159,
+       1167
+      ],
+      "anchor": "def _rebuild_session(self)",
+      "supports": "rebuild clears subscriptions, remembering data ones"
+     },
+     {
+      "file": "s7commplus/subscription.py",
+      "lines": [
+       215,
+       234
+      ],
+      "anchor": "def clear(self) -> None:",
+      "supports": "live data subscriptions are remembered"
+     },
+     {
+      "file": "s7commplus/client.py",
+      "lines": [
+       2507,
+       2524
+      ],
+      "anchor": "for spec in self._subscriptions.pending_restore:",
+      "supports": "resubscribe recreates them"
+     }
+    ]
+   },
+   "note": "Read reconnect, _rebuild_session, SubscriptionRegistry.clear and resubscribe."
+  },
+  {
+   "id": "s7commplus-13",
+   "class": "cross_file",
+   "set": "session",
+   "scenario": {
+    "id": "s7commplus-s1",
+    "turn": 2
+   },
+   "prompt": "Suppose `resubscribe()` restored most of my subscriptions but put one in `failed` (a tag had been renamed). Later, with `auto_reconnect=True`, the connection drops during a `db_read`. What happens?",
+   "expected": {
+    "decidable": true,
+    "answer": "The read is not retried and the client does not reconnect: auto-reconnect stands down and db_read raises S7ConnectionError (with the message that subscriptions depend on the session, chained from the drop). The failed subscription is still pending restore, and the restored ones are live; either is enough.",
+    "required_facts": [
+     "No automatic reconnect happens",
+     "db_read raises S7ConnectionError explaining that subscriptions depend on the session",
+     "The failed subscription is still pending restore, which by itself causes this (the restored live ones do too)"
+    ],
+    "wrong_claims": [
+     "The client reconnects and retries the read",
+     "The failed subscription was discarded, so auto-reconnect proceeds",
+     "The client reconnects and resubscribes automatically"
+    ],
+    "citations": [
+     {
+      "file": "s7commplus/client.py",
+      "lines": [
+       2518,
+       2519
+      ],
+      "anchor": "failed[spec.subscription_id] = exc",
+      "supports": "a failed one is not marked restored"
+     },
+     {
+      "file": "s7commplus/client.py",
+      "lines": [
+       1224,
+       1225
+      ],
+      "anchor": "if self._subscriptions.subscription_ids or self._subscriptio",
+      "supports": "stand down"
+     },
+     {
+      "file": "s7commplus/client.py",
+      "lines": [
+       554,
+       558
+      ],
+      "anchor": "_AUTO_RECONNECT_STAND_DOWN = (",
+      "supports": "the message"
+     },
+     {
+      "file": "s7commplus/client.py",
+      "lines": [
+       602,
+       603
+      ],
+      "anchor": "if not self._recover_dropped_connection(generation, exc):",
+      "supports": "called from the read wrapper"
+     }
+    ]
+   },
+   "note": "Read resubscribe, the retry decorator and _recover_dropped_connection."
+  },
+  {
+   "id": "s7commplus-14",
+   "class": "cross_file",
+   "set": "session",
+   "scenario": {
+    "id": "s7commplus-s1",
+    "turn": 3
+   },
+   "prompt": "I no longer care about the subscription that failed to restore. Is calling `forget_lost_subscriptions()` enough to have dropped reads retried automatically again?",
+   "expected": {
+    "decidable": true,
+    "answer": "Not in that situation. forget_lost_subscriptions() only discards the ones waiting for resubscribe(). Auto-reconnect also stands down while any data subscription is live or any alarm subscription exists, so the successfully restored subscriptions still block it; they would have to go too, for example with delete_subscription and their new ids (delete_alarm_subscription for alarm ones).",
+    "required_facts": [
+     "forget_lost_subscriptions() only drops the pending (not yet restored) subscriptions",
+     "It is not enough: the live restored subscriptions still make auto-reconnect stand down",
+     "Automatic retries resume only once no live data or alarm subscription remains (for example after deleting them)"
+    ],
+    "wrong_claims": [
+     "Yes, forget_lost_subscriptions() re-enables auto-reconnect here",
+     "forget_lost_subscriptions() deletes the live subscriptions too",
+     "Only reconnecting with a new client object can re-enable it"
+    ],
+    "citations": [
+     {
+      "file": "s7commplus/client.py",
+      "lines": [
+       723,
+       725
+      ],
+      "anchor": "def forget_lost_subscriptions(self)",
+      "supports": "what it calls"
+     },
+     {
+      "file": "s7commplus/subscription.py",
+      "lines": [
+       254,
+       256
+      ],
+      "anchor": "def forget_pending_restore(self)",
+      "supports": "clears only the pending list"
+     },
+     {
+      "file": "s7commplus/client.py",
+      "lines": [
+       1224,
+       1224
+      ],
+      "anchor": "if self._subscriptions.subscription_ids or self._subscriptio",
+      "supports": "live ones also block"
+     },
+     {
+      "file": "s7commplus/client.py",
+      "lines": [
+       2593,
+       2596
+      ],
+      "anchor": "def delete_subscription(self, subscription_id",
+      "supports": "how to drop a live one"
+     }
+    ]
+   },
+   "note": "The stand-down condition has three parts; forget_lost_subscriptions clears only the second."
+  }
+ ]
+}

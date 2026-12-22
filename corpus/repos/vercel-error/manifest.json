@@ -19,12 +19,108 @@
   "tree_sha256": "bc20e14d5093677b7f53cbf8a1a961894f3231ae72d5496eda5f2b67a380f637",
   "files": [
     {
-      "path": "LICENSE",
-      "bytes": 1079,
-      "sha256": "592702a2a974fdaf3f43acb336275c4b8ab0a7cfcbeb248f897848f96954c5ed",
+      "path": "src/_internal/index.ts",
+      "bytes": 2186,
+      "sha256": "7483555284033f43db3f84ee157200dd29745b2b83bce5c6b2b45338e549eaf2",
       "line_endings": "lf",
-      "language": null,
-      "role": "other"
+      "language": "typescript",
+      "role": "source"
+    },
+    {
+      "path": "src/create-errors/index.ts",
+      "bytes": 7058,
+      "sha256": "35fb635469d1b5fbb932e15694db356b9766b7908717c598ff73d5764525e441",
+      "line_endings": "lf",
+      "language": "typescript",
+      "role": "source"
+    },
+    {
+      "path": "src/error-response-data/index.ts",
+      "bytes": 9468,
+      "sha256": "074126effe73f77eb4a08d07aa88fd71a9cd4e3656427486f221242aefb95325",
+      "line_endings": "lf",
+      "language": "typescript",
+      "role": "source"
+    },
+    {
+      "path": "src/format/index.ts",
+      "bytes": 9098,
+      "sha256": "fea65d58e99a94533eb313de5b3a5aec68b942c7df3d934ea1f6b81bca25cf36",
+      "line_endings": "lf",
+      "language": "typescript",
+      "role": "source"
+    },
+    {
+      "path": "src/from-http-response/index.ts",
+      "bytes": 2826,
+      "sha256": "48c76f534a699a5e8a5470cc320f55f01ddf04ab90774ebd9416e461ec0427b1",
+      "line_endings": "lf",
+      "language": "typescript",
+      "role": "source"
+    },
+    {
+      "path": "src/get-message/index.ts",
+      "bytes": 1406,
+      "sha256": "0dded7109a872bed2a17a26a0f2aea75b47785544c82d6faba073ca2df8462af",
+      "line_endings": "lf",
+      "language": "typescript",
+      "role": "source"
+    },
+    {
+      "path": "src/get-root-cause/index.ts",
+      "bytes": 668,
+      "sha256": "ca9704c51314a84d6e067392b4737c57824182d3d9727681e20f5d2f26e54850",
+      "line_endings": "lf",
+      "language": "typescript",
+      "role": "source"
+    },
+    {
+      "path": "src/index.ts",
+      "bytes": 744,
+      "sha256": "b83eb6e7c8c8077cf0c581f8ebb7eb730fd2646f59682967c429e9411d876a38",
+      "line_endings": "lf",
+      "language": "typescript",
+      "role": "source"
+    },
+    {
+      "path": "src/is-vercel-error/index.ts",
+      "bytes": 2806,
+      "sha256": "3f13a586a04bace71b3685693eda505307e5a50f0a2d4a613f5bb2e7e884f8c0",
+      "line_endings": "lf",
+      "language": "typescript",
+      "role": "source"
+    },
+    {
+      "path": "src/to-error-response/index.ts",
+      "bytes": 3903,
+      "sha256": "46a7de3ca819e5aac0599849848e51917e1d768cb576978a5edbc0e25aa501c4",
+      "line_endings": "lf",
+      "language": "typescript",
+      "role": "source"
+    },
+    {
+      "path": "src/vercel-error/index.ts",
+      "bytes": 4118,
+      "sha256": "a6f05ae3d056be3ece129117703c9a0fd8424054e0fecf2b53f2713694b0ce5f",
+      "line_endings": "lf",
+      "language": "typescript",
+      "role": "source"
+    },
+    {
+      "path": "src/vercel-error/tag.ts",
+      "bytes": 180,
+      "sha256": "193ea82c5dc07b1b1fd3a71496f70ee18fd1b0371a8ceb226126e9aedd5e8272",
+      "line_endings": "lf",
+      "language": "typescript",
+      "role": "source"
+    },
+    {
+      "path": "src/wants-ansi/index.ts",
+      "bytes": 4354,
+      "sha256": "b28ba70c0e4bce020a67ca5fa91cbd82df3fcfc8baeaab79ab8b94501228db84",
+      "line_endings": "lf",
+      "language": "typescript",
+      "role": "source"
     }
   ],
   "excluded": [],

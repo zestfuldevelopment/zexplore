@@ -1,0 +1,60 @@
+{
+ "schema_version": 1,
+ "canary": "zxcanary-42895f1ca0551dd820302b15",
+ "id": "s7commplus-t1",
+ "corpus": "s7commplus",
+ "tree_sha256": "00aeff5bb1439ed105538c6ed54ce1933b1a5179fe2271d29ef0d6f9dceadbcf",
+ "prompt": "Add `add_write_listener(listener)` to the server emulator `S7CommPlusServer`. Each registered listener is called as `listener(db_number, byte_offset, data)` once for every item a client writes successfully, for both raw byte-range writes and symbolic writes, after the data has been stored. For a symbolic write, `byte_offset` is the symbol's byte offset and `data` is the value bytes the client sent (for a Bool, its one byte). Refused items (read-only block, unknown block or symbol, out of range, wrong size) are not reported, and neither are writes made in the server process, such as `DataBlock.write`. Listeners are called in the order they were added. An exception raised by one is caught (and logged); it does not stop the other listeners or change the reply to the client.",
+ "citations": [
+  {
+   "file": "s7commplus/server.py",
+   "lines": [
+    2567,
+    2573
+   ],
+   "anchor": "def _write_address(self, access_area",
+   "supports": "accepted symbolic writes"
+  },
+  {
+   "file": "s7commplus/server.py",
+   "lines": [
+    2593,
+    2610
+   ],
+   "anchor": "def _write_item(self, item",
+   "supports": "accepted byte-range writes"
+  },
+  {
+   "file": "s7commplus/server.py",
+   "lines": [
+    1000,
+    1000
+   ],
+   "anchor": "def register_raw_db(",
+   "supports": "public server API"
+  }
+ ],
+ "check": {
+  "image": "python:3.12-slim",
+  "files": [
+   {
+    "from": "s7commplus-t1/check_write_listener.py",
+    "to": "check_write_listener.py"
+   }
+  ],
+  "setup": "python -m venv .venv && .venv/bin/pip install cryptography==46.0.3",
+  "command": "PYTHONPATH=. .venv/bin/python -B check_write_listener.py"
+ },
+ "status": "validated",
+ "validation": {
+  "date": "2026-12-22",
+  "host": "Linux aarch64",
+  "at_pinned_commit": "fails: AttributeError, S7CommPlusServer has no attribute add_write_listener",
+  "with_reference": "check exits 0 and prints ok",
+  "reference_sha256": "f06a77ac96b6edc84719aca90ad6d5cbcd3be981e060cd7ad1fa060e60f41403",
+  "commands": [
+   "python -m venv .venv && .venv/bin/pip install cryptography==46.0.3",
+   "PYTHONPATH=. .venv/bin/python -B check_write_listener.py"
+  ]
+ }
+}

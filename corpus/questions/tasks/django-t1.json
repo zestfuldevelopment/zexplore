@@ -1,0 +1,60 @@
+{
+ "schema_version": 1,
+ "canary": "zxcanary-2860fc97a3ec64a2b1ebba86",
+ "id": "django-t1",
+ "corpus": "django",
+ "tree_sha256": "196165687fd2e49c02c3445803299f5dc2af2108ce8368d35ffd913d24fc91e8",
+ "prompt": "Add a `--namespace NAME` option to the `listurls` management command that lists only the URL patterns inside that URL namespace. NAME may be a colon-separated chain such as `outer:inner`. It is matched against the pattern's namespaces starting from the outermost one, whole segments only: `blog` does not match `blogging`, and `inner` alone does not match `outer:inner`. Everything under the namespace is listed, including nested namespaces, patterns from include()s without a namespace of their own, and patterns without a name. The option combines with `--prefix` (a pattern must satisfy both). If nothing matches, the command raises CommandError. Without the option the output is unchanged.",
+ "citations": [
+  {
+   "file": "django/core/management/commands/listurls.py",
+   "lines": [
+    35,
+    35
+   ],
+   "anchor": "def add_arguments(self, parser: CommandParser):",
+   "supports": "where options are declared"
+  },
+  {
+   "file": "django/core/management/commands/listurls.py",
+   "lines": [
+    85,
+    107
+   ],
+   "anchor": "def get_url_patterns(cls, prefixes=None):",
+   "supports": "where patterns and their namespaces are collected and filtered"
+  },
+  {
+   "file": "django/core/management/commands/listurls.py",
+   "lines": [
+    65,
+    65
+   ],
+   "anchor": "raise CommandError(",
+   "supports": "error when nothing matches"
+  }
+ ],
+ "check": {
+  "image": "python:3.12-slim",
+  "files": [
+   {
+    "from": "django-t1/check_listurls_namespace.py",
+    "to": "check_listurls_namespace.py"
+   }
+  ],
+  "setup": "python -m venv .venv && .venv/bin/pip install asgiref==3.14.0 sqlparse==0.5.3",
+  "command": "PYTHONPATH=. .venv/bin/python -B check_listurls_namespace.py"
+ },
+ "status": "validated",
+ "validation": {
+  "date": "2026-12-22",
+  "host": "Linux aarch64",
+  "at_pinned_commit": "fails: CommandError, unrecognized arguments: --namespace blog",
+  "with_reference": "check exits 0 and prints ok",
+  "reference_sha256": "48b32128532cd7a1f9fe78bc9c36aa02367b911e75135f0f0eb4d09a272c7f9c",
+  "commands": [
+   "python -m venv .venv && .venv/bin/pip install asgiref==3.14.0 sqlparse==0.5.3",
+   "PYTHONPATH=. .venv/bin/python -B check_listurls_namespace.py"
+  ]
+ }
+}

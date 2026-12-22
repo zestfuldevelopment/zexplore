@@ -1,0 +1,32 @@
+diff --git a/src/get-cause-chain/index.ts b/src/get-cause-chain/index.ts
+new file mode 100644
+index 0000000..d9ee351
+--- /dev/null
++++ b/src/get-cause-chain/index.ts
+@@ -0,0 +1,20 @@
++import { isObject } from '../_internal';
++
++/** List a value followed by each `cause`, visiting each object once. */
++export function getCauseChain(error: unknown): unknown[] {
++  const chain: unknown[] = [error];
++  const visited = new Set<unknown>([error]);
++  let current: unknown = error;
++
++  while (isObject(current) && current['cause'] !== undefined) {
++    const cause: unknown = current['cause'];
++    if (isObject(cause) && visited.has(cause)) {
++      break;
++    }
++    visited.add(cause);
++    chain.push(cause);
++    current = cause;
++  }
++
++  return chain;
++}
+diff --git a/src/index.ts b/src/index.ts
+index 08eab57..b6f28a0 100644
+--- a/src/index.ts
++++ b/src/index.ts
+@@ -8,0 +9 @@
++export { getCauseChain } from './get-cause-chain';

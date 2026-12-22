@@ -1,0 +1,69 @@
+{
+ "schema_version": 1,
+ "canary": "zxcanary-9519179649711126ffe00eab",
+ "id": "tokio-t1",
+ "corpus": "tokio",
+ "tree_sha256": "735ab47b555f7f455d5f191291fe780f4861261ffc268ae71b2f6cbbee4373a2",
+ "prompt": "Add `pub fn skip_to_latest(&mut self) -> u64` to `tokio::sync::broadcast::Receiver<T>`. It discards every message this receiver has not yet received except the most recently sent one, and returns how many messages were discarded. Messages the receiver had already lost by lagging behind count toward the returned number, and no `Lagged` error is reported for them afterwards: the next `recv` or `try_recv` returns the latest message. With zero or one unread message it returns 0 and changes nothing. Discarded messages count as received by this receiver: `Sender::len` reflects that, and their values are released just as if this receiver had received them. Other receivers are unaffected. It must also work after all senders have been dropped: the latest message is still delivered, and then `Closed`. The method does not wait.",
+ "citations": [
+  {
+   "file": "tokio/src/sync/broadcast.rs",
+   "lines": [
+    1256,
+    1256
+   ],
+   "anchor": "fn recv_ref(",
+   "supports": "how a receiver advances"
+  },
+  {
+   "file": "tokio/src/sync/broadcast.rs",
+   "lines": [
+    1339,
+    1356
+   ],
+   "anchor": "let next = tail.pos.wrapping_sub(self.shared.buffer.len()",
+   "supports": "lag handling"
+  },
+  {
+   "file": "tokio/src/sync/broadcast.rs",
+   "lines": [
+    1766,
+    1774
+   ],
+   "anchor": "impl<'a, T> Drop for RecvGuard<'a, T> {",
+   "supports": "value release"
+  },
+  {
+   "file": "tokio/src/sync/broadcast.rs",
+   "lines": [
+    1198,
+    1201
+   ],
+   "anchor": "let next_send_pos = self.shared.tail.lock().pos;",
+   "supports": "unread count"
+  }
+ ],
+ "check": {
+  "image": "rust:1.100.1-slim-bookworm",
+  "files": [
+   {
+    "from": "tokio-t1/zc_broadcast_skip.rs",
+    "to": "tokio/tests/zc_broadcast_skip.rs"
+   }
+  ],
+  "setup": "CARGO_HOME=/w/.zc-cargo cargo fetch",
+  "command": "CARGO_HOME=/w/.zc-cargo cargo test --offline -j 6 -p tokio --features full --test zc_broadcast_skip"
+ },
+ "status": "validated",
+ "validation": {
+  "date": "2026-12-22",
+  "host": "Linux aarch64",
+  "at_pinned_commit": "exit 101: the check does not compile, `skip_to_latest` does not exist (E0599)",
+  "with_reference": "exit 0: 8 of 8 pass. The repository has no Cargo.lock, so the setup step resolves dependency versions at fetch time",
+  "reference_sha256": "9f877968abcb9c25041e76b9845cff14f7a8cb54bd6f9a1685b8340c9b4f4c0d",
+  "commands": [
+   "CARGO_HOME=/w/.zc-cargo cargo fetch",
+   "CARGO_HOME=/w/.zc-cargo cargo test --offline -j 6 -p tokio --features full --test zc_broadcast_skip"
+  ]
+ }
+}

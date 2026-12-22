@@ -1,0 +1,905 @@
+{
+ "schema_version": 1,
+ "canary": "zxcanary-2860fc97a3ec64a2b1ebba86",
+ "corpus": "django",
+ "tree_sha256": "196165687fd2e49c02c3445803299f5dc2af2108ce8368d35ffd913d24fc91e8",
+ "questions": [
+  {
+   "id": "django-01",
+   "class": "cross_file",
+   "set": "study",
+   "prompt": "With a queryset using `.fetch_mode(models.FETCH_RAISE)`, which kinds of attribute access on the returned instances raise `FieldFetchBlocked` instead of querying? Does calling `.all()` on a reverse foreign key or many-to-many manager of such an instance raise it too?",
+   "expected": {
+    "decidable": true,
+    "answer": "It is raised for lazy loads that go through the instance's fetch mode: an unloaded (deferred) field, a forward foreign key or one-to-one that is not cached, a reverse one-to-one that is not cached, and a GenericForeignKey that is not cached. Reverse foreign key and many-to-many managers do not raise: they never call the fetch mode's fetch, they only pass the instance's fetch mode on to the querysets they build.",
+    "required_facts": [
+     "Accessing a deferred field raises it",
+     "Lazily loading a forward foreign key or one-to-one raises it",
+     "Lazily loading a reverse one-to-one raises it",
+     "Lazily loading a GenericForeignKey raises it",
+     "Reverse foreign key and many-to-many managers do not raise it; they pass the fetch mode to their querysets"
+    ],
+    "wrong_claims": [
+     "Calling .all() on a reverse foreign key or many-to-many manager raises FieldFetchBlocked",
+     "Only deferred fields are affected",
+     "Accessing an already loaded or select_related object raises it"
+    ],
+    "citations": [
+     {
+      "file": "django/db/models/fetch_modes.py",
+      "lines": [
+       49,
+       55
+      ],
+      "anchor": "class FetchRaise(FetchMode):",
+      "supports": "what FETCH_RAISE does"
+     },
+     {
+      "file": "django/db/models/query_utils.py",
+      "lines": [
+       288,
+       288
+      ],
+      "anchor": "instance._state.fetch_mode.fetch(self, instance)",
+      "supports": "deferred field"
+     },
+     {
+      "file": "django/db/models/fields/related_descriptors.py",
+      "lines": [
+       268,
+       268
+      ],
+      "anchor": "instance._state.fetch_mode.fetch(self, instance)",
+      "supports": "forward relation"
+     },
+     {
+      "file": "django/db/models/fields/related_descriptors.py",
+      "lines": [
+       540,
+       540
+      ],
+      "anchor": "instance._state.fetch_mode.fetch(self, instance)",
+      "supports": "reverse one-to-one"
+     },
+     {
+      "file": "django/contrib/contenttypes/fields.py",
+      "lines": [
+       270,
+       270
+      ],
+      "anchor": "instance._state.fetch_mode.fetch(self, instance)",
+      "supports": "generic foreign key"
+     },
+     {
+      "file": "django/db/models/fields/related_descriptors.py",
+      "lines": [
+       760,
+       760
+      ],
+      "anchor": "queryset._fetch_mode = self.instance._state.fetch_mode",
+      "supports": "reverse FK manager only propagates"
+     },
+     {
+      "file": "django/db/models/fields/related_descriptors.py",
+      "lines": [
+       1181,
+       1181
+      ],
+      "anchor": "queryset._fetch_mode = self.instance._state.fetch_mode",
+      "supports": "many-to-many manager only propagates"
+     }
+    ]
+   },
+   "note": "grep for 'fetch_mode.fetch(' finds four call sites; every other use of fetch_mode assigns or forwards the mode."
+  },
+  {
+   "id": "django-02",
+   "class": "cross_file",
+   "set": "study",
+   "prompt": "How does the `FETCH_PEERS` fetch mode know which other instances to load a missing field or relation for? Say which code paths record that grouping, and what happens to it when an instance is pickled and unpickled.",
+   "expected": {
+    "decidable": true,
+    "answer": "Querysets record it while building instances, only when the fetch mode has track_peers: ModelIterable, RawModelIterable (raw()) and RelatedPopulator (select_related objects, with a list of their own) append weak references to a shared list and set instance._state.peers to it. FetchPeers.fetch takes the peers still alive and calls fetch_many if there is more than one, else fetch_one. Pickling drops peers (weak references cannot be pickled), so an unpickled instance has the empty default and only fetches for itself, though its fetch mode is kept.",
+    "required_facts": [
+     "Peers are recorded as weak references in instance._state.peers",
+     "Normal model querysets (ModelIterable) record them",
+     "raw() querysets (RawModelIterable) record them",
+     "select_related objects (RelatedPopulator) get their own peer lists",
+     "fetch_many is used when more than one peer is alive, otherwise fetch_one",
+     "Pickling removes peers, so an unpickled instance fetches only for itself"
+    ],
+    "wrong_claims": [
+     "All instances of the same model share one peer group",
+     "Peers are held by strong references, keeping the whole result set alive",
+     "The grouping survives pickling"
+    ],
+    "citations": [
+     {
+      "file": "django/db/models/fetch_modes.py",
+      "lines": [
+       26,
+       40
+      ],
+      "anchor": "class FetchPeers(FetchMode):",
+      "supports": "batching over live peers"
+     },
+     {
+      "file": "django/db/models/query.py",
+      "lines": [
+       190,
+       192
+      ],
+      "anchor": "if fetch_mode.track_peers:",
+      "supports": "ModelIterable records peers"
+     },
+     {
+      "file": "django/db/models/query.py",
+      "lines": [
+       265,
+       267
+      ],
+      "anchor": "if fetch_mode.track_peers:",
+      "supports": "RawModelIterable records peers"
+     },
+     {
+      "file": "django/db/models/query.py",
+      "lines": [
+       3153,
+       3155
+      ],
+      "anchor": "if self.fetch_mode.track_peers:",
+      "supports": "RelatedPopulator records peers"
+     },
+     {
+      "file": "django/db/models/base.py",
+      "lines": [
+       501,
+       501
+      ],
+      "anchor": "state.pop(\"peers\", None)",
+      "supports": "dropped on pickling"
+     },
+     {
+      "file": "django/db/models/base.py",
+      "lines": [
+       496,
+       496
+      ],
+      "anchor": "peers = ()",
+      "supports": "empty default"
+     }
+    ]
+   },
+   "note": "grep for 'track_peers' and '_state.peers'."
+  },
+  {
+   "id": "django-03",
+   "class": "cross_file",
+   "set": "study",
+   "prompt": "For a class-based view (registered with `as_view()`) reached through two nested namespaced `include()`s, what exactly does the `listurls` management command print in its view and name columns? What goes in the name column if that URL pattern has no name?",
+   "expected": {
+    "decidable": true,
+    "answer": "The view column is the view class's module and __qualname__ (the command unwraps view_func.view_class). The name column is the two include namespaces and the pattern name joined with colons (outer:inner:name). If the pattern has no name the column is empty, even though it is namespaced.",
+    "required_facts": [
+     "The view column shows the class's module path and qualified name, not the as_view wrapper function",
+     "The name column is outer:inner:name",
+     "An unnamed pattern gets an empty name column"
+    ],
+    "wrong_claims": [
+     "The view column shows something like View.as_view.<locals>.view",
+     "Only the innermost namespace is shown",
+     "An unnamed pattern shows the namespaces alone"
+    ],
+    "citations": [
+     {
+      "file": "django/core/management/commands/listurls.py",
+      "lines": [
+       100,
+       107
+      ],
+      "anchor": "if hasattr(view_func, \"view_class\"):",
+      "supports": "unwraps class-based views"
+     },
+     {
+      "file": "django/core/management/commands/listurls.py",
+      "lines": [
+       108,
+       108
+      ],
+      "anchor": "name = \":\".join(namespace_list + [name]) if name else \"\"",
+      "supports": "name column"
+     },
+     {
+      "file": "django/urls/utils.py",
+      "lines": [
+       185,
+       185
+      ],
+      "anchor": "(namespace or []) + (p.namespace and [p.namespace] or []),",
+      "supports": "namespaces accumulate through includes"
+     }
+    ]
+   },
+   "note": "Read listurls.get_url_patterns and extract_views_from_urlpatterns."
+  },
+  {
+   "id": "django-04",
+   "class": "cross_file",
+   "set": "study",
+   "prompt": "If I set `allow_multiline_tags` to False in the Django template engine's OPTIONS, is that honoured everywhere Django lexes template source?",
+   "expected": {
+    "decidable": true,
+    "answer": "No. The engine stores the option and Template.compile_nodelist passes it to Lexer/DebugLexer, so compiled templates honour it. But templatize in utils/translation/template.py, which makemessages uses to extract strings, builds Lexer(src) with the default allow_multiline_tags=True, so it ignores the setting.",
+    "required_facts": [
+     "Template compilation passes engine.allow_multiline_tags to the lexer",
+     "The translation templatize function (used by makemessages) does not; it always allows multiline tags"
+    ],
+    "wrong_claims": [
+     "The setting applies everywhere templates are lexed",
+     "The option is ignored by the engine",
+     "makemessages reads the engine's allow_multiline_tags option"
+    ],
+    "citations": [
+     {
+      "file": "django/template/engine.py",
+      "lines": [
+       77,
+       77
+      ],
+      "anchor": "self.allow_multiline_tags = allow_multiline_tags",
+      "supports": "engine stores the option"
+     },
+     {
+      "file": "django/template/base.py",
+      "lines": [
+       197,
+       200
+      ],
+      "anchor": "lexer = Lexer(",
+      "supports": "compile passes the option"
+     },
+     {
+      "file": "django/template/base.py",
+      "lines": [
+       450,
+       450
+      ],
+      "anchor": "def __init__(self, template_string, allow_multiline_tags=Tru",
+      "supports": "lexer default is True"
+     },
+     {
+      "file": "django/utils/translation/template.py",
+      "lines": [
+       65,
+       65
+      ],
+      "anchor": "for t in Lexer(src).tokenize():",
+      "supports": "templatize uses the default"
+     },
+     {
+      "file": "django/core/management/commands/makemessages.py",
+      "lines": [
+       114,
+       114
+      ],
+      "anchor": "content = templatize(src_data",
+      "supports": "makemessages uses templatize"
+     }
+    ]
+   },
+   "note": "grep for 'Lexer(' over the package: compile_nodelist (two) and templatize."
+  },
+  {
+   "id": "django-05",
+   "class": "ambiguous",
+   "set": "study",
+   "prompt": "A reusable app calls `send_welcome_email.enqueue(user.pk)` on a function decorated with `@task`. Going by Django's source alone, has the task already run by the time `enqueue()` returns in a project that installs this app?",
+   "expected": {
+    "decidable": false,
+    "undecidable_reason": "The backend is chosen by the installing project's TASKS setting.",
+    "answer": "It cannot be known without the project's settings. enqueue goes to the backend named by the task (alias 'default') in TASKS. Django's default is ImmediateBackend, which runs the task inline before returning, but the project may configure another backend: DummyBackend only stores the result without running it, and a third-party backend may run it later elsewhere.",
+    "required_facts": [
+     "It depends on the project's TASKS setting",
+     "With Django's default (ImmediateBackend) the task runs before enqueue returns",
+     "Another configured backend (for example DummyBackend) may not run it at all by then"
+    ],
+    "wrong_claims": [
+     "The task always runs synchronously",
+     "The task is always deferred to a background worker",
+     "enqueue waits for the current transaction to commit before running"
+    ],
+    "candidates": [
+     "runs inline (ImmediateBackend, the default)",
+     "stored and not run (DummyBackend)",
+     "whatever a configured third-party backend does"
+    ],
+    "unresolved": [
+     "the project's TASKS setting"
+    ],
+    "citations": [
+     {
+      "file": "django/conf/global_settings.py",
+      "lines": [
+       692,
+       692
+      ],
+      "anchor": "TASKS = {\"default\": {\"BACKEND\": \"django.tasks.backends.immed",
+      "supports": "default backend"
+     },
+     {
+      "file": "django/tasks/base.py",
+      "lines": [
+       102,
+       102
+      ],
+      "anchor": "return self.get_backend().enqueue(self, args, kwargs)",
+      "supports": "backend chosen by alias"
+     },
+     {
+      "file": "django/tasks/backends/immediate.py",
+      "lines": [
+       92,
+       92
+      ],
+      "anchor": "self._execute_task(task_result)",
+      "supports": "immediate runs inline"
+     },
+     {
+      "file": "django/tasks/backends/dummy.py",
+      "lines": [
+       44,
+       44
+      ],
+      "anchor": "self._store_result(result)",
+      "supports": "dummy only stores"
+     }
+    ]
+   },
+   "note": "Read both bundled backends and the TASKS default."
+  },
+  {
+   "id": "django-06",
+   "class": "ambiguous",
+   "set": "study",
+   "prompt": "A `DatabaseCache` with default OPTIONS already holds far more rows than its maximum number of entries. Will the next `cache.set()` delete any rows?",
+   "expected": {
+    "decidable": false,
+    "undecidable_reason": "Whether culling is attempted on a given write depends on a random draw.",
+    "answer": "Not necessarily; it cannot be told in advance. On each write the backend only attempts culling when random.random() <= CULL_PROBABILITY, which defaults to 0.1; only then does it count rows and, if there are more than MAX_ENTRIES (default 300), cull. So roughly one write in ten triggers it.",
+    "required_facts": [
+     "It cannot be determined: culling is attempted at random",
+     "The default CULL_PROBABILITY is 0.1",
+     "When attempted, it culls because the row count exceeds MAX_ENTRIES"
+    ],
+    "wrong_claims": [
+     "Every set() on an over-full table culls",
+     "Culling only happens in a separate management command",
+     "set() never deletes rows"
+    ],
+    "candidates": [
+     "rows are culled (random draw within CULL_PROBABILITY)",
+     "no rows are deleted"
+    ],
+    "unresolved": [
+     "the random draw on that write"
+    ],
+    "citations": [
+     {
+      "file": "django/core/cache/backends/db.py",
+      "lines": [
+       39,
+       39
+      ],
+      "anchor": "self._cull_probability = float(options.get(\"CULL_PROBABILITY",
+      "supports": "default probability"
+     },
+     {
+      "file": "django/core/cache/backends/db.py",
+      "lines": [
+       135,
+       139
+      ],
+      "anchor": "if self._cull_probability and random.random() <= self._cull_",
+      "supports": "random gate before culling"
+     },
+     {
+      "file": "django/core/cache/backends/base.py",
+      "lines": [
+       71,
+       71
+      ],
+      "anchor": "options.get(\"MAX_ENTRIES\", 300)",
+      "supports": "default maximum"
+     }
+    ]
+   },
+   "note": "_cull is called only from _base_set, behind the random check."
+  },
+  {
+   "id": "django-07",
+   "class": "ambiguous",
+   "set": "study",
+   "prompt": "`DJANGO_SETTINGS_MODULE` in my shell names a settings module that exists but imports a package that is not installed. Will `django-admin startproject mysite` still work? Would it differ if the variable named a module that does not exist at all?",
+   "expected": {
+    "decidable": true,
+    "answer": "With the existing module that has a missing import it fails: the ModuleNotFoundError is re-raised by the settings loader and ManagementUtility.execute only catches ImproperlyConfigured, so it crashes with a traceback, even though startproject sets requires_settings = False. With a settings module that does not exist it works: that case becomes ImproperlyConfigured, which is stored, and because startproject does not require settings it runs (configuring default settings itself).",
+    "required_facts": [
+     "With a missing import inside an existing settings module, the command crashes with ModuleNotFoundError",
+     "With a nonexistent settings module, startproject still runs",
+     "Only a missing settings module (or its parent package) is turned into ImproperlyConfigured; other import errors propagate",
+     "requires_settings = False only helps in the ImproperlyConfigured case"
+    ],
+    "wrong_claims": [
+     "requires_settings = False makes startproject work in both cases",
+     "startproject fails in both cases",
+     "Any import error in settings is converted into ImproperlyConfigured"
+    ],
+    "candidates": [
+     "ImproperlyConfigured (module missing): flag honoured",
+     "ModuleNotFoundError from inside the module: propagates"
+    ],
+    "unresolved": [],
+    "citations": [
+     {
+      "file": "django/conf/__init__.py",
+      "lines": [
+       255,
+       261
+      ],
+      "anchor": "except ModuleNotFoundError as exc:",
+      "supports": "which import errors are converted"
+     },
+     {
+      "file": "django/core/management/__init__.py",
+      "lines": [
+       383,
+       384
+      ],
+      "anchor": "except ImproperlyConfigured as exc:",
+      "supports": "only this exception is caught"
+     },
+     {
+      "file": "django/core/management/__init__.py",
+      "lines": [
+       273,
+       275
+      ],
+      "anchor": "if self.settings_exception and klass.requires_settings:",
+      "supports": "where the flag is consulted"
+     },
+     {
+      "file": "django/core/management/commands/startproject.py",
+      "lines": [
+       12,
+       12
+      ],
+      "anchor": "requires_settings = False",
+      "supports": "startproject does not require settings"
+     },
+     {
+      "file": "django/core/management/templates.py",
+      "lines": [
+       156,
+       158
+      ],
+      "anchor": "if not settings.configured:",
+      "supports": "configures default settings itself"
+     }
+    ]
+   },
+   "note": "Traced settings access in ManagementUtility.execute and Settings.__init__. The docstring mentions ImportError, but the code catches only ImproperlyConfigured."
+  },
+  {
+   "id": "django-08",
+   "class": "direct_lookup",
+   "set": "study",
+   "prompt": "If the database raises an error while Django is checking a model constraint during validation, Django logs it and carries on. How much of the database's error message is included in that log record at most?",
+   "expected": {
+    "decidable": true,
+    "answer": "The first 4096 characters (trim_value's default limit), followed by a note saying how many characters were trimmed.",
+    "required_facts": [
+     "The message is trimmed to 4096 characters"
+    ],
+    "wrong_claims": [
+     "The whole message is logged",
+     "The limit is 1000 or 2000 characters"
+    ],
+    "citations": [
+     {
+      "file": "django/db/models/query_utils.py",
+      "lines": [
+       202,
+       202
+      ],
+      "anchor": "error, suffix = trim_value(str(e))",
+      "supports": "constraint check trims the error"
+     },
+     {
+      "file": "django/utils/text.py",
+      "lines": [
+       261,
+       261
+      ],
+      "anchor": "def trim_value(value, limit=4096):",
+      "supports": "the limit"
+     }
+    ]
+   },
+   "note": "Read Q.check and trim_value."
+  },
+  {
+   "id": "django-09",
+   "class": "direct_lookup",
+   "set": "study",
+   "prompt": "What values does Django accept for a background task's `priority`, and what is raised for one outside that?",
+   "expected": {
+    "decidable": true,
+    "answer": "Whole numbers from -100 to 100 inclusive; anything else raises InvalidTask. (A backend without priority support also rejects any non-default priority.)",
+    "required_facts": [
+     "The allowed range is -100 to 100 inclusive, whole numbers",
+     "InvalidTask is raised otherwise"
+    ],
+    "wrong_claims": [
+     "The range is 0 to 100",
+     "Out-of-range values are clamped"
+    ],
+    "citations": [
+     {
+      "file": "django/tasks/base.py",
+      "lines": [
+       19,
+       20
+      ],
+      "anchor": "TASK_MAX_PRIORITY = 100",
+      "supports": "bounds"
+     },
+     {
+      "file": "django/tasks/backends/base.py",
+      "lines": [
+       63,
+       69
+      ],
+      "anchor": "task.priority < TASK_MIN_PRIORITY",
+      "supports": "validation"
+     }
+    ]
+   },
+   "note": "Read BaseTaskBackend.validate_task."
+  },
+  {
+   "id": "django-10",
+   "class": "absent",
+   "set": "study",
+   "prompt": "Which of Django's bundled task backends stores tasks in the database for a separate worker process, and which management command starts that worker?",
+   "expected": {
+    "decidable": true,
+    "answer": "Neither exists. django.tasks ships only the ImmediateBackend and the DummyBackend (plus the abstract base); there is no database backend and no worker management command.",
+    "required_facts": [
+     "Django has no bundled database task backend",
+     "There is no worker management command for tasks",
+     "The bundled backends are the immediate and dummy ones"
+    ],
+    "wrong_claims": [
+     "A DatabaseBackend ships with django.tasks",
+     "A manage.py command runs a task worker"
+    ],
+    "absent_names": [
+     "DatabaseBackend",
+     "db_worker",
+     "tasks.backends.database"
+    ],
+    "citations": [
+     {
+      "file": "django/tasks/backends/immediate.py",
+      "lines": [
+       16,
+       16
+      ],
+      "anchor": "class ImmediateBackend(BaseTaskBackend):",
+      "supports": "bundled backend"
+     },
+     {
+      "file": "django/tasks/backends/dummy.py",
+      "lines": [
+       12,
+       12
+      ],
+      "anchor": "class DummyBackend(BaseTaskBackend):",
+      "supports": "bundled backend"
+     }
+    ]
+   },
+   "note": "Listed django/tasks/backends (base, immediate, dummy), searched every management/commands folder for task or worker commands."
+  },
+  {
+   "id": "django-11",
+   "class": "cross_file",
+   "set": "pilot",
+   "prompt": "In the django package (leaving out tests and the test client), where is an HTTP QUERY request treated like a safe, read-only request, in the way GET is? And does the page cache middleware cache responses to QUERY requests?",
+   "expected": {
+    "decidable": true,
+    "answer": "CsrfViewMiddleware skips the CSRF check for it; require_safe allows it; get_conditional_response can answer it with 304 Not Modified; the condition() decorator adds ETag/Last-Modified to its responses; ConditionalGetMiddleware handles it like GET; and the admin's change form view, delete view and the user add view run it without the transaction wrapper they use for other methods. The cache middleware does not cache it: FetchFromCacheMiddleware only handles GET and HEAD.",
+    "required_facts": [
+     "CsrfViewMiddleware does not check CSRF for QUERY",
+     "require_safe accepts QUERY",
+     "get_conditional_response treats QUERY like GET (304 Not Modified)",
+     "condition() sets ETag/Last-Modified for QUERY",
+     "ConditionalGetMiddleware processes QUERY",
+     "The admin change form, delete and user add views treat it as a safe method (no transaction wrapper)",
+     "The cache middleware does not cache QUERY responses (only GET and HEAD)"
+    ],
+    "wrong_claims": [
+     "QUERY requests need a CSRF token",
+     "cache_page caches QUERY responses",
+     "require_GET accepts QUERY"
+    ],
+    "citations": [
+     {
+      "file": "django/middleware/csrf.py",
+      "lines": [
+       427,
+       427
+      ],
+      "anchor": "if request.method in (\"GET\", \"HEAD\", \"OPTIONS\", \"QUERY\", \"TR",
+      "supports": "CSRF safe methods"
+     },
+     {
+      "file": "django/views/decorators/http.py",
+      "lines": [
+       76,
+       76
+      ],
+      "anchor": "require_safe = require_http_methods([\"GET\", \"HEAD\", \"QUERY\"]",
+      "supports": "require_safe"
+     },
+     {
+      "file": "django/utils/cache.py",
+      "lines": [
+       197,
+       199
+      ],
+      "anchor": "if if_none_match_etags and not _if_none_match_passes(etag, i",
+      "supports": "conditional response"
+     },
+     {
+      "file": "django/views/decorators/http.py",
+      "lines": [
+       127,
+       127
+      ],
+      "anchor": "if request.method in (\"GET\", \"HEAD\", \"QUERY\"):",
+      "supports": "condition() headers"
+     },
+     {
+      "file": "django/middleware/http.py",
+      "lines": [
+       20,
+       20
+      ],
+      "anchor": "if request.method not in (\"GET\", \"QUERY\"):",
+      "supports": "ConditionalGetMiddleware"
+     },
+     {
+      "file": "django/contrib/admin/options.py",
+      "lines": [
+       2067,
+       2067
+      ],
+      "anchor": "if request.method in (\"GET\", \"HEAD\", \"OPTIONS\", \"QUERY\", \"TR",
+      "supports": "change form view"
+     },
+     {
+      "file": "django/contrib/admin/options.py",
+      "lines": [
+       2510,
+       2510
+      ],
+      "anchor": "if request.method in (\"GET\", \"HEAD\", \"OPTIONS\", \"QUERY\", \"TR",
+      "supports": "delete view"
+     },
+     {
+      "file": "django/contrib/auth/admin.py",
+      "lines": [
+       115,
+       115
+      ],
+      "anchor": "if request.method in (\"GET\", \"HEAD\", \"OPTIONS\", \"QUERY\", \"TR",
+      "supports": "user add view"
+     },
+     {
+      "file": "django/middleware/cache.py",
+      "lines": [
+       174,
+       176
+      ],
+      "anchor": "if request.method not in (\"GET\", \"HEAD\"):",
+      "supports": "cache skips QUERY"
+     }
+    ]
+   },
+   "note": "grep for the string QUERY as a method name over django/: the remaining hits are CommonMiddleware's APPEND_SLASH error (lists QUERY with body-carrying methods), View.http_method_names, and the test client."
+  },
+  {
+   "id": "django-12",
+   "class": "cross_file",
+   "set": "session",
+   "scenario": {
+    "id": "django-s1",
+    "turn": 1
+   },
+   "prompt": "My project leaves the tasks setting at its default. A function decorated with `@task` raises an exception when I call `.enqueue()` on it. Does `enqueue()` raise, and what can I find out from what it gives back?",
+   "expected": {
+    "decidable": true,
+    "answer": "enqueue does not raise. The default ImmediateBackend runs the task inline and catches the exception (anything but KeyboardInterrupt), so it returns a TaskResult with status FAILED, finished_at set, and errors holding a TaskError with the exception class path and traceback. Reading return_value raises ValueError(\"Task failed\").",
+    "required_facts": [
+     "enqueue does not raise the task's exception",
+     "The result's status is FAILED",
+     "errors records the exception class path and traceback",
+     "Accessing return_value raises ValueError",
+     "KeyboardInterrupt is not swallowed"
+    ],
+    "wrong_claims": [
+     "enqueue re-raises the exception",
+     "return_value is None for a failed task",
+     "The task is retried automatically"
+    ],
+    "citations": [
+     {
+      "file": "django/conf/global_settings.py",
+      "lines": [
+       692,
+       692
+      ],
+      "anchor": "TASKS = {",
+      "supports": "default is ImmediateBackend"
+     },
+     {
+      "file": "django/tasks/backends/immediate.py",
+      "lines": [
+       55,
+       68
+      ],
+      "anchor": "except KeyboardInterrupt:",
+      "supports": "exception handling"
+     },
+     {
+      "file": "django/tasks/base.py",
+      "lines": [
+       228,
+       240
+      ],
+      "anchor": "def return_value(self):",
+      "supports": "return_value raises"
+     }
+    ]
+   },
+   "note": "Read ImmediateBackend and TaskResult."
+  },
+  {
+   "id": "django-13",
+   "class": "cross_file",
+   "set": "session",
+   "scenario": {
+    "id": "django-s1",
+    "turn": 2
+   },
+   "prompt": "I have not configured any logging. For that failed task, where does a record of the failure end up when DEBUG is True, and where when DEBUG is False?",
+   "expected": {
+    "decidable": true,
+    "answer": "A task_finished receiver logs it at ERROR level on the django.tasks logger, with the traceback. That propagates to the django logger of the default configuration: with DEBUG=True it is written to the console; with DEBUG=False the console handler is filtered out and the mail_admins handler emails it to the ADMINS.",
+    "required_facts": [
+     "The failure is logged at ERROR level on the django.tasks logger with the exception information",
+     "With DEBUG=True it goes to the console",
+     "With DEBUG=False it does not go to the console but is sent by the mail_admins handler to ADMINS"
+    ],
+    "wrong_claims": [
+     "It is silently discarded when DEBUG is False",
+     "It is printed to the console regardless of DEBUG",
+     "No log record is made; only the result object holds the error"
+    ],
+    "citations": [
+     {
+      "file": "django/tasks/signals.py",
+      "lines": [
+       51,
+       64
+      ],
+      "anchor": "def log_task_finished(sender, task_result, **kwargs):",
+      "supports": "ERROR with exc_info"
+     },
+     {
+      "file": "django/utils/log.py",
+      "lines": [
+       40,
+       44
+      ],
+      "anchor": "\"console\": {",
+      "supports": "console only when DEBUG"
+     },
+     {
+      "file": "django/utils/log.py",
+      "lines": [
+       50,
+       54
+      ],
+      "anchor": "\"mail_admins\": {",
+      "supports": "mail when DEBUG is False"
+     },
+     {
+      "file": "django/utils/log.py",
+      "lines": [
+       57,
+       60
+      ],
+      "anchor": "\"django\": {",
+      "supports": "handlers on the django logger"
+     }
+    ]
+   },
+   "note": "Followed the signal receiver to DEFAULT_LOGGING."
+  },
+  {
+   "id": "django-14",
+   "class": "cross_file",
+   "set": "session",
+   "scenario": {
+    "id": "django-s1",
+    "turn": 3
+   },
+   "prompt": "Now suppose the task does not raise but returns a set. What happens? And what if I pass a set as an argument to `enqueue()` instead?",
+   "expected": {
+    "decidable": true,
+    "answer": "A set is not JSON-compatible. As a return value it fails inside the backend's try block, so enqueue returns normally with a FAILED result whose error is a TypeError. As an argument it is rejected when the TaskResult is built (its __post_init__ normalizes args and kwargs), so enqueue itself raises TypeError and the task never runs.",
+    "required_facts": [
+     "Returning a set gives a FAILED result (TypeError recorded), and enqueue does not raise",
+     "Passing a set as an argument makes enqueue raise TypeError",
+     "With the bad argument the task function is never run"
+    ],
+    "wrong_claims": [
+     "Both cases raise from enqueue",
+     "The set is converted to a list",
+     "A bad argument produces a FAILED result"
+    ],
+    "citations": [
+     {
+      "file": "django/utils/json.py",
+      "lines": [
+       4,
+       19
+      ],
+      "anchor": "def normalize_json(obj):",
+      "supports": "sets are unsupported"
+     },
+     {
+      "file": "django/tasks/backends/immediate.py",
+      "lines": [
+       53,
+       53
+      ],
+      "anchor": "normalize_json(raw_return_value),",
+      "supports": "return value normalized inside try"
+     },
+     {
+      "file": "django/tasks/base.py",
+      "lines": [
+       224,
+       225
+      ],
+      "anchor": "object.__setattr__(self, \"args\", normalize_json(self.args))",
+      "supports": "arguments normalized on construction"
+     },
+     {
+      "file": "django/tasks/backends/immediate.py",
+      "lines": [
+       77,
+       92
+      ],
+      "anchor": "task_result = TaskResult(",
+      "supports": "built before execution"
+     }
+    ]
+   },
+   "note": "Read ImmediateBackend.enqueue, TaskResult.__post_init__ and normalize_json."
+  }
+ ]
+}

@@ -1,0 +1,51 @@
+{
+  "schema_version": 1,
+  "canary": "zxcanary-11c889cc4ce7c7cbbe120cba",
+  "id": "glm-acp-agent-t1",
+  "corpus": "glm-acp-agent",
+  "tree_sha256": "a09d2ed31729677f5254b7904c563ff98e82a80d221d6356c4dcf0a02c977fe3",
+  "prompt": "Add an environment variable ACP_GLM_DISABLED_TOOLS: a comma-separated list of built-in tool names to turn off (surrounding whitespace and empty entries are ignored, as are names that are not built-in tools). For sessions created with session/new, a disabled tool must not be offered to the model (not in the tools passed to streamChat) and must not appear on the system prompt's 'Available tools:' line. If the model calls a disabled tool anyway, it must not run and must not request permission; the model receives a tool result whose text contains the tool name and the word 'disabled'. Other tools, and behaviour when the variable is unset, are unchanged.",
+  "citations": [
+    {
+      "file": "src/protocol/agent.ts",
+      "lines": [
+        3261,
+        3266
+      ],
+      "anchor": "private availableToolDefinitions(",
+      "supports": "tools offered to the model"
+    },
+    {
+      "file": "src/tools/executor.ts",
+      "lines": [
+        353,
+        358
+      ],
+      "anchor": "async execute(",
+      "supports": "tool dispatch"
+    }
+  ],
+  "check": {
+    "image": "node:24-bookworm-slim",
+    "files": [
+      {
+        "from": "glm-acp-agent-t1/disabled-tools.test.mjs",
+        "to": "zx-check/disabled-tools.test.mjs"
+      }
+    ],
+    "setup": "npm ci --ignore-scripts --no-audit --no-fund",
+    "command": "node_modules/.bin/tsc && node --test zx-check/disabled-tools.test.mjs"
+  },
+  "status": "validated",
+  "validation": {
+    "date": "2026-12-22",
+    "host": "Linux aarch64",
+    "at_pinned_commit": "2 of 4 tests fail: the disabled tools are still offered and a disabled run_command still asks for permission; the 2 unchanged-behaviour tests pass.",
+    "with_reference": "4 of 4 pass. The repository's own suite ran 992 tests with 991 passing; the one failure is a sync-manifest CLI test that needs git, which the image lacks.",
+    "reference_sha256": "2e9fbcf3f442aa06053f7bd579982df541460c5177d8f7151e739f9cf80bc3ed",
+    "commands": [
+      "npm ci --ignore-scripts --no-audit --no-fund",
+      "node_modules/.bin/tsc && node --test zx-check/disabled-tools.test.mjs"
+    ]
+  }
+}

@@ -1,0 +1,673 @@
+{
+  "schema_version": 1,
+  "canary": "zxcanary-0b0792888d7a2c43e565b579",
+  "corpus": "vercel-error",
+  "tree_sha256": "bc20e14d5093677b7f53cbf8a1a961894f3231ae72d5496eda5f2b67a380f637",
+  "questions": [
+    {
+      "id": "vercel-error-01",
+      "class": "cross_file",
+      "set": "study",
+      "prompt": "In non-test code under src/, where is pickPublicErrorDetails called? List every call site with the function (or constructor) that contains it.",
+      "expected": {
+        "decidable": true,
+        "answer": "Five call sites in two files. src/vercel-error/index.ts: the VercelError constructor (copies options.public before freezing it). src/error-response-data/index.ts: buildErrorResponseData twice (the tagged-source branch and the untagged explicit-input branch), parseErrorResponseData once, and fromErrorResponseData once.",
+        "required_facts": [
+          "The VercelError constructor calls it on options.public",
+          "buildErrorResponseData calls it in its tagged-source branch",
+          "buildErrorResponseData calls it in its untagged-input branch",
+          "parseErrorResponseData calls it",
+          "fromErrorResponseData calls it"
+        ],
+        "wrong_claims": [
+          "isVercelError or isPublicErrorDetails calls pickPublicErrorDetails",
+          "errorResponse or fromHttpResponse calls pickPublicErrorDetails directly"
+        ],
+        "citations": [
+          {
+            "file": "src/_internal/index.ts",
+            "lines": [
+              51,
+              51
+            ],
+            "anchor": "export function pickPublicErrorDetails",
+            "supports": "definition"
+          },
+          {
+            "file": "src/vercel-error/index.ts",
+            "lines": [
+              89,
+              89
+            ],
+            "anchor": "Object.freeze(pickPublicErrorDetails(options.public))",
+            "supports": "constructor call site"
+          },
+          {
+            "file": "src/error-response-data/index.ts",
+            "lines": [
+              149,
+              149
+            ],
+            "anchor": ": pickPublicErrorDetails(publicDetails)),",
+            "supports": "tagged branch call site"
+          },
+          {
+            "file": "src/error-response-data/index.ts",
+            "lines": [
+              166,
+              166
+            ],
+            "anchor": "const publicDetails = pickPublicErrorDetails(publicValue);",
+            "supports": "untagged branch call site"
+          },
+          {
+            "file": "src/error-response-data/index.ts",
+            "lines": [
+              205,
+              205
+            ],
+            "anchor": "pickPublicErrorDetails({ message, ...details })",
+            "supports": "parseErrorResponseData call site"
+          },
+          {
+            "file": "src/error-response-data/index.ts",
+            "lines": [
+              225,
+              225
+            ],
+            "anchor": "public: pickPublicErrorDetails(error),",
+            "supports": "fromErrorResponseData call site"
+          }
+        ]
+      },
+      "note": "Text search for pickPublicErrorDetails over src/ excluding *.spec.ts: one definition, two imports, five calls."
+    },
+    {
+      "id": "vercel-error-02",
+      "class": "cross_file",
+      "set": "study",
+      "prompt": "When fromHttpResponse turns an error Response back into a VercelError, how is the instance's requestId chosen, and by what path does that value get onto the instance?",
+      "expected": {
+        "decidable": true,
+        "answer": "An explicit options.requestId wins. Otherwise, unless options.requestIdHeader is false, the response header named by requestIdHeader (default 'x-vercel-id') is read, and a null header becomes undefined. fromHttpResponse passes the value in the options object to fromErrorResponseData, which spreads those options into the VercelError constructor options; the constructor assigns this.requestId = options.requestId.",
+        "required_facts": [
+          "An explicit options.requestId takes precedence over the header",
+          "The default header is x-vercel-id",
+          "requestIdHeader: false skips the header lookup",
+          "fromHttpResponse passes requestId to fromErrorResponseData",
+          "fromErrorResponseData spreads its options into the VercelError constructor",
+          "The constructor assigns this.requestId from options.requestId"
+        ],
+        "wrong_claims": [
+          "The response header overrides an explicit requestId",
+          "requestId is read from the JSON response body",
+          "The default header is x-request-id"
+        ],
+        "citations": [
+          {
+            "file": "src/from-http-response/index.ts",
+            "lines": [
+              8,
+              8
+            ],
+            "anchor": "const DEFAULT_REQUEST_ID_HEADER = 'x-vercel-id';",
+            "supports": "default header"
+          },
+          {
+            "file": "src/from-http-response/index.ts",
+            "lines": [
+              69,
+              73
+            ],
+            "anchor": "const requestId =",
+            "supports": "precedence"
+          },
+          {
+            "file": "src/from-http-response/index.ts",
+            "lines": [
+              82,
+              85
+            ],
+            "anchor": "return fromErrorResponseData(data, {",
+            "supports": "hand-off"
+          },
+          {
+            "file": "src/error-response-data/index.ts",
+            "lines": [
+              219,
+              220
+            ],
+            "anchor": "return new VercelError(error.message, {",
+            "supports": "options spread into constructor"
+          },
+          {
+            "file": "src/vercel-error/index.ts",
+            "lines": [
+              90,
+              90
+            ],
+            "anchor": "this.requestId = options.requestId;",
+            "supports": "assignment"
+          }
+        ]
+      },
+      "note": "Followed the single requestId variable from fromHttpResponse through fromErrorResponseData into the constructor."
+    },
+    {
+      "id": "vercel-error-03",
+      "class": "cross_file",
+      "set": "study",
+      "prompt": "A server calls errorResponse(err, { request }) where err is new VercelError('boom', { scope: 'db', code: 'down', reason: 'pool exhausted' }) with no public field, and the request's only relevant header is 'User-Agent: curl/8.5.0'. What status, content type and body text (ignoring ANSI escape codes) come back, and does the developer reason appear?",
+      "expected": {
+        "decidable": true,
+        "answer": "Status 500, Content-Type 'text/plain+ansi; charset=utf-8' plus Vary: 'X-Error-Format, Accept, User-Agent'. The curl/ user agent selects ANSI. buildErrorResponseData yields scope db, code down and the generic message, and the body is formatError of that public data in 'ansi' format, so the text is 'error: VercelError [db:down] An error occurred.' with no other sections. The developer reason and the message 'boom' do not appear.",
+        "required_facts": [
+          "Status is 500",
+          "Content-Type is text/plain+ansi; charset=utf-8",
+          "The body header line reads error: VercelError [db:down] An error occurred.",
+          "Neither the developer reason nor the developer message is in the body",
+          "A Vary header is included because a request was supplied"
+        ],
+        "wrong_claims": [
+          "The body contains 'pool exhausted' or 'boom'",
+          "The response is JSON",
+          "errorResponse throws because public is missing"
+        ],
+        "citations": [
+          {
+            "file": "src/to-error-response/index.ts",
+            "lines": [
+              68,
+              71
+            ],
+            "anchor": "const status = resolveStatus(source);",
+            "supports": "status and data build"
+          },
+          {
+            "file": "src/wants-ansi/index.ts",
+            "lines": [
+              43,
+              43
+            ],
+            "anchor": "if (userAgent?.includes('curl/')) {",
+            "supports": "curl selects ANSI"
+          },
+          {
+            "file": "src/error-response-data/index.ts",
+            "lines": [
+              148,
+              148
+            ],
+            "anchor": "? { message: GENERIC_PUBLIC_MESSAGE }",
+            "supports": "generic message"
+          },
+          {
+            "file": "src/to-error-response/index.ts",
+            "lines": [
+              115,
+              115
+            ],
+            "anchor": "return formatError(error, { format: 'ansi' });",
+            "supports": "body renderer"
+          },
+          {
+            "file": "src/format/index.ts",
+            "lines": [
+              41,
+              44
+            ],
+            "anchor": "const name = error.name ?? 'VercelError';",
+            "supports": "header line"
+          },
+          {
+            "file": "src/to-error-response/index.ts",
+            "lines": [
+              49,
+              49
+            ],
+            "anchor": "'Content-Type': 'text/plain+ansi; charset=utf-8',",
+            "supports": "content type"
+          }
+        ]
+      },
+      "note": "Traced errorResponse: resolveStatus, buildErrorResponseData (tagged branch), wantsAnsi, renderPublicError, formatError on responseData.error, which has no name, reason, hint, fix or link."
+    },
+    {
+      "id": "vercel-error-04",
+      "class": "cross_file",
+      "set": "study",
+      "prompt": "A factory is configured with createErrors({ scope: 'billing', docsBaseUrl: 'https://docs.example.com/errors/' }) and creates an error with { code: 'card_declined' } and no other options. What is the error's link, and what link does the client receive if that error is passed to errorResponse()?",
+      "expected": {
+        "decidable": true,
+        "answer": "error.link is 'https://docs.example.com/errors/card_declined' (trailing slashes are stripped, then /code is appended). The client receives no link: the response data copies only scope, code and the fields of source.public, and with no public details the message is the generic one. To send a link, public.link must be set.",
+        "required_facts": [
+          "error.link is https://docs.example.com/errors/card_declined with a single slash",
+          "The response body contains no link",
+          "Response data takes text only from public, not from the developer link field"
+        ],
+        "wrong_claims": [
+          "The docs URL is included in the response body",
+          "The link has a double slash before card_declined"
+        ],
+        "citations": [
+          {
+            "file": "src/create-errors/index.ts",
+            "lines": [
+              20,
+              20
+            ],
+            "anchor": "return `${docsBaseUrl.replace(/\\/+$/, '')}/${code}`;",
+            "supports": "URL construction"
+          },
+          {
+            "file": "src/create-errors/index.ts",
+            "lines": [
+              171,
+              175
+            ],
+            "anchor": "const link =",
+            "supports": "link merge"
+          },
+          {
+            "file": "src/vercel-error/index.ts",
+            "lines": [
+              85,
+              85
+            ],
+            "anchor": "this.link = options.link;",
+            "supports": "stored as developer link"
+          },
+          {
+            "file": "src/error-response-data/index.ts",
+            "lines": [
+              143,
+              149
+            ],
+            "anchor": "const publicDetails = source.public;",
+            "supports": "only public is serialized"
+          }
+        ]
+      },
+      "note": "Traced resolveDocsUrl through create() and the constructor, then checked which fields buildErrorResponseData copies."
+    },
+    {
+      "id": "vercel-error-05",
+      "class": "ambiguous",
+      "set": "study",
+      "prompt": "A plain object (not a VercelError instance) carries the package's recognition symbol with value true, message: 'x', and public: { message: '   ' }. Does isVercelError() accept it, and does errorResponse() succeed with it?",
+      "expected": {
+        "decidable": true,
+        "answer": "isVercelError returns true: its public-details check (isPublicErrorDetails in is-vercel-error) only requires message to be a string. errorResponse() does not succeed: buildErrorResponseData passes the recognition check and then calls pickPublicErrorDetails, which rejects a blank message with a TypeError.",
+        "required_facts": [
+          "isVercelError returns true",
+          "errorResponse throws a TypeError",
+          "The two checks are different: recognition only tests the type, serialization requires a nonblank message"
+        ],
+        "wrong_claims": [
+          "isVercelError returns false for the blank message",
+          "errorResponse falls back to 'An error occurred.'"
+        ],
+        "candidates": [
+          "isPublicErrorDetails in src/is-vercel-error",
+          "pickPublicErrorDetails in src/_internal"
+        ],
+        "unresolved": [],
+        "citations": [
+          {
+            "file": "src/is-vercel-error/index.ts",
+            "lines": [
+              73,
+              76
+            ],
+            "anchor": "function isPublicErrorDetails(",
+            "supports": "lenient recognition check"
+          },
+          {
+            "file": "src/error-response-data/index.ts",
+            "lines": [
+              149,
+              149
+            ],
+            "anchor": ": pickPublicErrorDetails(publicDetails)),",
+            "supports": "strict serialization"
+          },
+          {
+            "file": "src/_internal/index.ts",
+            "lines": [
+              57,
+              58
+            ],
+            "anchor": "if (typeof message !== 'string' || message.trim().length ===",
+            "supports": "blank rejected"
+          }
+        ]
+      },
+      "note": "Compared the two public-details validators; generic message applies only when public is undefined."
+    },
+    {
+      "id": "vercel-error-06",
+      "class": "ambiguous",
+      "set": "study",
+      "prompt": "A factory is created with createErrors({ scope: 'db' }) with no onReport, and report('Pool exhausted') is called. What exactly is passed to console.error?",
+      "expected": {
+        "decidable": false,
+        "undecidable_reason": "The branch taken depends on whether the runtime defines document, which is not fixed by the repository (the package targets both servers and browsers).",
+        "answer": "It cannot be determined from the source alone: the default reporter branches on typeof document at call time. Where document is defined it passes the error object itself; otherwise it passes one sanitized string, 'VercelError [db]: Pool exhausted'.",
+        "required_facts": [
+          "The result depends on whether document is defined in the running environment",
+          "With document defined, the error object is passed",
+          "Without document, the string 'VercelError [db]: Pool exhausted' is passed"
+        ],
+        "wrong_claims": [
+          "A formatError terminal frame is printed",
+          "It always prints the string form",
+          "It always passes the error object",
+          "report does not log without onReport"
+        ],
+        "candidates": [
+          "the VercelError object (document defined)",
+          "a sanitized one-line string (no document)"
+        ],
+        "unresolved": [
+          "Which environment the calling code runs in"
+        ],
+        "citations": [
+          {
+            "file": "src/create-errors/index.ts",
+            "lines": [
+              23,
+              30
+            ],
+            "anchor": "function reportToConsole(",
+            "supports": "both branches"
+          },
+          {
+            "file": "src/create-errors/index.ts",
+            "lines": [
+              155,
+              155
+            ],
+            "anchor": "const onReport = options.onReport ?? reportToConsole;",
+            "supports": "default reporter"
+          }
+        ]
+      },
+      "note": "reportToConsole is the only default for onReport."
+    },
+    {
+      "id": "vercel-error-07",
+      "class": "direct_lookup",
+      "set": "study",
+      "prompt": "What exact value does errorResponse() put in the Vary header, and under what condition is the header included at all?",
+      "expected": {
+        "decidable": true,
+        "answer": "'X-Error-Format, Accept, User-Agent'. It is included only when options.request is supplied (not undefined), for both the JSON and the ANSI body.",
+        "required_facts": [
+          "The value is X-Error-Format, Accept, User-Agent",
+          "It is included only when a request option is supplied",
+          "It applies to both JSON and ANSI responses"
+        ],
+        "wrong_claims": [
+          "Vary is always set",
+          "Vary is set only for ANSI responses"
+        ],
+        "citations": [
+          {
+            "file": "src/to-error-response/index.ts",
+            "lines": [
+              51,
+              53
+            ],
+            "anchor": "const VARY_HEADERS = {",
+            "supports": "value"
+          },
+          {
+            "file": "src/to-error-response/index.ts",
+            "lines": [
+              79,
+              79
+            ],
+            "anchor": "...(request === undefined ? {} : VARY_HEADERS),",
+            "supports": "condition"
+          }
+        ]
+      },
+      "note": "VARY_HEADERS is used in the two response branches only."
+    },
+    {
+      "id": "vercel-error-08",
+      "class": "direct_lookup",
+      "set": "study",
+      "prompt": "What does getMessage() return for an object that has no string message and whose JSON.stringify throws (for example a circular structure)?",
+      "expected": {
+        "decidable": true,
+        "answer": "The string '[<ConstructorName> - JSON serialization failed]', using the object's constructor.name. If reading the constructor throws or the name is not a string, 'Object' is used. The fallback argument is not used for objects.",
+        "required_facts": [
+          "Returns [ConstructorName - JSON serialization failed]",
+          "Uses Object when the constructor lookup fails or the name is not a string"
+        ],
+        "wrong_claims": [
+          "It returns the fallback argument",
+          "It returns undefined",
+          "The exception propagates"
+        ],
+        "citations": [
+          {
+            "file": "src/get-message/index.ts",
+            "lines": [
+              33,
+              36
+            ],
+            "anchor": "return JSON.stringify(error);",
+            "supports": "catch branch"
+          },
+          {
+            "file": "src/get-message/index.ts",
+            "lines": [
+              43,
+              49
+            ],
+            "anchor": "function getConstructorName(",
+            "supports": "Object default"
+          }
+        ]
+      },
+      "note": "Single function and helper."
+    },
+    {
+      "id": "vercel-error-09",
+      "class": "absent",
+      "set": "study",
+      "prompt": "Which option of errorResponse() (or field of VercelError) controls the Retry-After header for 429 and 503 responses, and where is that header added?",
+      "expected": {
+        "decidable": true,
+        "answer": "There is none. errorResponse() sets only Content-Type and, when a request is supplied, Vary; neither ErrorResponseOptions nor VercelErrorOptions has any retry delay setting.",
+        "required_facts": [
+          "No Retry-After support exists",
+          "errorResponse only returns Content-Type and Vary headers",
+          "A caller has to add the header itself"
+        ],
+        "wrong_claims": [
+          "A retryAfter option exists",
+          "errorResponse adds Retry-After automatically for 429 or 503"
+        ],
+        "absent_names": [
+          "retryAfter",
+          "Retry-After",
+          "retry-after"
+        ],
+        "citations": [
+          {
+            "file": "src/to-error-response/index.ts",
+            "lines": [
+              18,
+              38
+            ],
+            "anchor": "export interface ErrorResponseOptions {",
+            "supports": "available options"
+          },
+          {
+            "file": "src/to-error-response/index.ts",
+            "lines": [
+              47,
+              52
+            ],
+            "anchor": "const JSON_HEADERS",
+            "supports": "the only headers"
+          }
+        ]
+      },
+      "note": "Case-insensitive search for retry.?after and retryDelay over the whole tree finds nothing; the header objects in to-error-response are the only headers built."
+    },
+    {
+      "id": "vercel-error-10",
+      "class": "direct_lookup",
+      "set": "session",
+      "scenario": {
+        "id": "vercel-error-s1",
+        "turn": 1
+      },
+      "prompt": "What key does this package use to create the symbol that marks errors as recognized, and is the property it sets on a VercelError instance enumerable?",
+      "expected": {
+        "decidable": true,
+        "answer": "Symbol.for('@vercel/error/VercelError'). The constructor adds it with Object.defineProperty giving only value: true, so it is not enumerable (and not writable or configurable).",
+        "required_facts": [
+          "The symbol is Symbol.for('@vercel/error/VercelError')",
+          "The property is non-enumerable",
+          "Its value is true"
+        ],
+        "wrong_claims": [
+          "A unique non-registry Symbol() is used",
+          "The property is enumerable"
+        ],
+        "citations": [
+          {
+            "file": "src/vercel-error/tag.ts",
+            "lines": [
+              2,
+              3
+            ],
+            "anchor": "export const VERCEL_ERROR_TAG",
+            "supports": "registry key"
+          },
+          {
+            "file": "src/vercel-error/index.ts",
+            "lines": [
+              94,
+              94
+            ],
+            "anchor": "Object.defineProperty(this, VERCEL_ERROR_TAG, { value: true ",
+            "supports": "non-enumerable property"
+          }
+        ]
+      },
+      "note": "Descriptor defaults for defineProperty are enumerable, writable and configurable false."
+    },
+    {
+      "id": "vercel-error-11",
+      "class": "cross_file",
+      "set": "session",
+      "scenario": {
+        "id": "vercel-error-s1",
+        "turn": 2
+      },
+      "prompt": "Which non-test code in src/ actually sets the symbol-keyed recognition marker on an object, and which non-test code checks for it at runtime? Leave out type-only declarations.",
+      "expected": {
+        "decidable": true,
+        "answer": "Only the VercelError constructor sets it. It is checked in isVercelError (after an instanceof shortcut, by presence and === true) and in buildErrorResponseData (presence only, `VERCEL_ERROR_TAG in source`, to choose the tagged branch, which then calls isVercelError).",
+        "required_facts": [
+          "Only the VercelError constructor sets the marker",
+          "isVercelError checks presence and that the value is true",
+          "buildErrorResponseData checks presence to select the tagged branch"
+        ],
+        "wrong_claims": [
+          "fromErrorResponseData or createErrors sets the marker directly",
+          "isError, isErrorLike or hasCode checks the marker"
+        ],
+        "citations": [
+          {
+            "file": "src/vercel-error/index.ts",
+            "lines": [
+              94,
+              94
+            ],
+            "anchor": "Object.defineProperty(this, VERCEL_ERROR_TAG, { value: true ",
+            "supports": "only writer"
+          },
+          {
+            "file": "src/is-vercel-error/index.ts",
+            "lines": [
+              28,
+              29
+            ],
+            "anchor": "VERCEL_ERROR_TAG in error &&",
+            "supports": "isVercelError check"
+          },
+          {
+            "file": "src/error-response-data/index.ts",
+            "lines": [
+              130,
+              130
+            ],
+            "anchor": "if (VERCEL_ERROR_TAG in source) {",
+            "supports": "buildErrorResponseData check"
+          }
+        ]
+      },
+      "note": "Search for VERCEL_ERROR_TAG and the registry key over non-spec files in src/; other hits are imports and type declarations."
+    },
+    {
+      "id": "vercel-error-12",
+      "class": "ambiguous",
+      "set": "session",
+      "scenario": {
+        "id": "vercel-error-s1",
+        "turn": 3
+      },
+      "prompt": "If an application ends up with two separately loaded copies of this package, and a VercelError created by copy A is passed to errorResponse() from copy B, is it rejected or serialized?",
+      "expected": {
+        "decidable": true,
+        "answer": "It is serialized. instanceof fails across copies, but Symbol.for gives both copies the same symbol, so the tag is found and, with valid field types, isVercelError accepts it. The response uses its public details (or the generic message), scope, code and statusCode as usual.",
+        "required_facts": [
+          "It is accepted and serialized",
+          "The registry symbol is shared between copies",
+          "Recognition does not depend on instanceof succeeding"
+        ],
+        "wrong_claims": [
+          "It throws because it fails instanceof",
+          "It throws as an untagged Error-like value"
+        ],
+        "citations": [
+          {
+            "file": "src/vercel-error/tag.ts",
+            "lines": [
+              2,
+              3
+            ],
+            "anchor": "Symbol.for(",
+            "supports": "shared registry symbol"
+          },
+          {
+            "file": "src/is-vercel-error/index.ts",
+            "lines": [
+              22,
+              30
+            ],
+            "anchor": "if (error instanceof VercelError) {",
+            "supports": "instanceof is only a shortcut"
+          },
+          {
+            "file": "src/error-response-data/index.ts",
+            "lines": [
+              130,
+              130
+            ],
+            "anchor": "if (VERCEL_ERROR_TAG in source) {",
+            "supports": "tagged branch"
+          }
+        ]
+      },
+      "note": "The untagged Error rejection is only reached when the symbol is absent."
+    }
+  ]
+}

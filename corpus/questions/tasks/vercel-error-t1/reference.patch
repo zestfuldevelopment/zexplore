@@ -1,0 +1,21 @@
+diff --git a/src/to-error-response/index.ts b/src/to-error-response/index.ts
+index eb4783b..8b1e7bd 100644
+--- a/src/to-error-response/index.ts
++++ b/src/to-error-response/index.ts
+@@ -21,0 +22,3 @@
++  /** Seconds for a `Retry-After` header; a non-negative safe integer. */
++  readonly retryAfterSeconds?: number;
++
+@@ -70,0 +74,7 @@
++  const retryAfter = options.retryAfterSeconds;
++  if (
++    retryAfter !== undefined &&
++    (!Number.isSafeInteger(retryAfter) || retryAfter < 0)
++  ) {
++    throw new RangeError('retryAfterSeconds must be a non-negative integer');
++  }
+@@ -91,0 +102,4 @@
++  if (retryAfter !== undefined) {
++    result.headers['Retry-After'] = String(retryAfter);
++  }
++

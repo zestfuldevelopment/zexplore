@@ -1,0 +1,809 @@
+{
+  "schema_version": 1,
+  "canary": "zxcanary-11c889cc4ce7c7cbbe120cba",
+  "corpus": "glm-acp-agent",
+  "tree_sha256": "a09d2ed31729677f5254b7904c563ff98e82a80d221d6356c4dcf0a02c977fe3",
+  "questions": [
+    {
+      "id": "glm-acp-agent-01",
+      "class": "cross_file",
+      "set": "study",
+      "prompt": "A user starts the CLI with '--max-turns abc' while ACP_GLM_MAX_TURNS=7 is set. What per-prompt turn limit does the agent use, and how does the flag value reach it? Also say what happens when the flag is omitted.",
+      "expected": {
+        "decidable": true,
+        "answer": "The limit is 100 (DEFAULT_MAX_TURNS): parseMaxTurnsFlag warns and returns the default, not undefined, for an invalid value, so the env var is never consulted. index.ts passes { maxTurns } to startAgentRuntime, which hands the options to the GlmAcpAgent constructor inside the AgentSideConnection factory; the constructor takes options.maxTurns ?? envMaxTurns() ?? DEFAULT_MAX_TURNS. With the flag omitted parseMaxTurnsFlag returns undefined and ACP_GLM_MAX_TURNS=7 applies.",
+        "required_facts": [
+          "An invalid flag value gives a limit of 100, not 7",
+          "index.ts passes the parsed value to startAgentRuntime",
+          "startAgentRuntime passes the options to the GlmAcpAgent constructor",
+          "The constructor prefers options.maxTurns over ACP_GLM_MAX_TURNS",
+          "Without the flag the limit is 7"
+        ],
+        "wrong_claims": [
+          "An invalid flag falls back to the environment variable",
+          "An invalid flag aborts startup"
+        ],
+        "citations": [
+          {
+            "file": "src/index.ts",
+            "lines": [
+              74,
+              74
+            ],
+            "anchor": "const runtime = startAgentRuntime({ maxTurns: parseMaxTurnsF",
+            "supports": "entry point"
+          },
+          {
+            "file": "src/cli-args.ts",
+            "lines": [
+              21,
+              23
+            ],
+            "anchor": "ignoring invalid --max-turns \"${argv[idx + 1]}\"",
+            "supports": "invalid flag returns default"
+          },
+          {
+            "file": "src/protocol/connection.ts",
+            "lines": [
+              40,
+              40
+            ],
+            "anchor": "(conn) => (agent = new GlmAcpAgent(conn, agentOptions)),",
+            "supports": "options hand-off"
+          },
+          {
+            "file": "src/protocol/agent.ts",
+            "lines": [
+              551,
+              551
+            ],
+            "anchor": "const candidateMaxTurns = options.maxTurns ?? envMaxTurns() ",
+            "supports": "precedence"
+          }
+        ]
+      },
+      "note": "Followed maxTurns from index.ts to the constructor; parseMaxTurnsFlag returns undefined only when the flag is absent."
+    },
+    {
+      "id": "glm-acp-agent-02",
+      "class": "cross_file",
+      "set": "study",
+      "prompt": "A session is on model glm-4.7 and the client calls set_config_option with thought_level 'max'. What level is stored, and what thinking-related fields go to the provider on the next prompt? Assume ACP_GLM_THINKING is unset.",
+      "expected": {
+        "decidable": true,
+        "answer": "The value is accepted (it is a known level) and resolved by resolveThoughtLevel to 'on', because glm-4.7 only offers none/on. It is persisted as 'on'. The prompt loop passes it as reasoningEffort to streamChat, and buildThinkingParams produces thinking: {type: 'enabled'} with no reasoning_effort field.",
+        "required_facts": [
+          "The stored level is on",
+          "The request includes thinking with type enabled",
+          "The request has no reasoning_effort field",
+          "The prompt loop passes session.thoughtLevel to streamChat as reasoningEffort"
+        ],
+        "wrong_claims": [
+          "The request is rejected as an invalid thought_level",
+          "reasoning_effort: 'max' is sent",
+          "The stored level stays max"
+        ],
+        "citations": [
+          {
+            "file": "src/protocol/agent.ts",
+            "lines": [
+              989,
+              989
+            ],
+            "anchor": "session.thoughtLevel = resolveThoughtLevel(session.model, pa",
+            "supports": "stored level"
+          },
+          {
+            "file": "src/llm/glm-client.ts",
+            "lines": [
+              58,
+              58
+            ],
+            "anchor": "const LEVELS_DEFAULT: ThoughtLevel[] = [\"none\", \"on\"];",
+            "supports": "levels for other models"
+          },
+          {
+            "file": "src/llm/glm-client.ts",
+            "lines": [
+              129,
+              129
+            ],
+            "anchor": "return valid[valid.length - 1]!;",
+            "supports": "fallback to last level"
+          },
+          {
+            "file": "src/protocol/agent.ts",
+            "lines": [
+              2886,
+              2886
+            ],
+            "anchor": "reasoningEffort: session.thoughtLevel,",
+            "supports": "passed to streamChat"
+          },
+          {
+            "file": "src/llm/glm-client.ts",
+            "lines": [
+              944,
+              957
+            ],
+            "anchor": "params[\"thinking\"] = { type: \"enabled\" };",
+            "supports": "request params"
+          }
+        ]
+      },
+      "note": "Followed setSessionConfigOption, resolveThoughtLevel, the streamChat call in the prompt loop, and buildThinkingParams."
+    },
+    {
+      "id": "glm-acp-agent-03",
+      "class": "cross_file",
+      "set": "study",
+      "prompt": "Which non-test code calls the streamChat method of the GLM client (directly or through an interface that the client satisfies)? Say what each caller passes for tools.",
+      "expected": {
+        "decidable": true,
+        "answer": "Two call sites. The agent's prompt loop (runPromptLoop in src/protocol/agent.ts) passes session.toolDefinitions. evaluateGoal in src/protocol/goal-evaluator.ts, the /goal judge, calls client.streamChat with options that set tools to null, so no tool fields are sent.",
+        "required_facts": [
+          "runPromptLoop calls streamChat with session.toolDefinitions",
+          "evaluateGoal calls streamChat for the /goal judge",
+          "The judge passes tools: null"
+        ],
+        "wrong_claims": [
+          "There is only one caller",
+          "The slash-command or quota code calls streamChat",
+          "The judge uses the default built-in tools"
+        ],
+        "citations": [
+          {
+            "file": "src/protocol/agent.ts",
+            "lines": [
+              2883,
+              2886
+            ],
+            "anchor": "for await (const chunk of this.glm.streamChat(session.messag",
+            "supports": "prompt loop call"
+          },
+          {
+            "file": "src/protocol/goal-evaluator.ts",
+            "lines": [
+              178,
+              178
+            ],
+            "anchor": "for await (const chunk of client.streamChat(judgeMessages, i",
+            "supports": "judge call"
+          },
+          {
+            "file": "src/protocol/goal-evaluator.ts",
+            "lines": [
+              160,
+              160
+            ],
+            "anchor": "tools: null",
+            "supports": "judge tools"
+          },
+          {
+            "file": "src/protocol/agent.ts",
+            "lines": [
+              2621,
+              2621
+            ],
+            "anchor": "verdict = await evaluateGoal(this.glm, {",
+            "supports": "judge receives the GLM client"
+          }
+        ]
+      },
+      "note": "Search for streamChat( outside src/tests: the method definition, one interface declaration in goal-evaluator.ts, and these two calls."
+    },
+    {
+      "id": "glm-acp-agent-04",
+      "class": "cross_file",
+      "set": "study",
+      "prompt": "What happens between the CLI receiving SIGTERM and the process exiting? Give the time limits at each stage and the exit code, including the case where cleanup does not finish in time.",
+      "expected": {
+        "decidable": true,
+        "answer": "index.ts calls finish('sigterm', 143), which awaits runtime.shutdown() for at most 5000 ms. That reaches GlmAcpAgent.shutdown, which terminates tracked command processes, aborts prompts and drains within its own budget of 4000 ms by default. If shutdown resolves in time, the transport is closed and the exit code is 143. If it times out or rejects, a 'shutdown deadline exceeded' message is written, forceShutdown is given 1000 ms to force-kill commands, and process.exit is called with 143.",
+        "required_facts": [
+          "The CLI waits at most 5000 ms for shutdown",
+          "The agent's own drain budget defaults to 4000 ms",
+          "On timeout or failure forceShutdown is given 1000 ms and the process is forced to exit",
+          "The exit code is 143 for SIGTERM in both paths"
+        ],
+        "wrong_claims": [
+          "The exit code becomes 1 when the deadline is exceeded after SIGTERM",
+          "There is no deadline"
+        ],
+        "citations": [
+          {
+            "file": "src/index.ts",
+            "lines": [
+              83,
+              95
+            ],
+            "anchor": "const clean = await settlesWithin(runtime.shutdown(reason), ",
+            "supports": "CLI deadline"
+          },
+          {
+            "file": "src/index.ts",
+            "lines": [
+              108,
+              108
+            ],
+            "anchor": "process.on(\"SIGTERM\"",
+            "supports": "signal handler"
+          },
+          {
+            "file": "src/protocol/connection.ts",
+            "lines": [
+              45,
+              45
+            ],
+            "anchor": "agent?.shutdown(reason) ?? Promise.resolve();",
+            "supports": "reaches agent"
+          },
+          {
+            "file": "src/protocol/agent.ts",
+            "lines": [
+              571,
+              571
+            ],
+            "anchor": "this.shutdownDrainTimeoutMs = options.shutdownDrainTimeoutMs",
+            "supports": "drain budget"
+          },
+          {
+            "file": "src/protocol/agent.ts",
+            "lines": [
+              1643,
+              1644
+            ],
+            "anchor": "async forceShutdown(): Promise<void> {",
+            "supports": "forced cleanup"
+          }
+        ]
+      },
+      "note": "settlesWithin in index.ts resolves false on rejection as well as timeout; signalExitCode overrides the fallback 1."
+    },
+    {
+      "id": "glm-acp-agent-05",
+      "class": "cross_file",
+      "set": "study",
+      "prompt": "For the built-in tools web_search, web_reader and image_analysis: which client class actually talks to the Z.AI service for each, over what kind of transport, and which of them always ask for permission in the default mode?",
+      "expected": {
+        "decidable": true,
+        "answer": "web_search and web_reader go through callZaiMcpTool, which uses a module-level ZaiMcpClient: MCP over HTTP to the web_search_prime and web_reader endpoints. image_analysis uses the agent's vision client, by default StdioVisionMcpClient, which spawns the @z_ai/mcp-server package with npx and talks over stdio. web_reader always asks; image_analysis asks only for non-local sources; web_search never asks.",
+        "required_facts": [
+          "web_search and web_reader use ZaiMcpClient over HTTP",
+          "image_analysis uses StdioVisionMcpClient, a spawned subprocess over stdio",
+          "web_reader asks for permission in default mode",
+          "web_search does not ask for permission",
+          "image_analysis asks only when the source is not a local path"
+        ],
+        "wrong_claims": [
+          "All three use ZaiMcpClient",
+          "web_search asks for permission",
+          "image_analysis uses the HTTP MCP client"
+        ],
+        "citations": [
+          {
+            "file": "src/tools/executor.ts",
+            "lines": [
+              1408,
+              1410
+            ],
+            "anchor": "const mcpResult = await callZaiMcpTool({",
+            "supports": "web_search dispatch"
+          },
+          {
+            "file": "src/tools/zai-mcp-client.ts",
+            "lines": [
+              270,
+              273
+            ],
+            "anchor": "const defaultClient = new ZaiMcpClient();",
+            "supports": "HTTP client"
+          },
+          {
+            "file": "src/protocol/agent.ts",
+            "lines": [
+              588,
+              588
+            ],
+            "anchor": "this._visionClient = new StdioVisionMcpClient({ apiKey });",
+            "supports": "vision client"
+          },
+          {
+            "file": "src/tools/vision-mcp-client.ts",
+            "lines": [
+              169,
+              176
+            ],
+            "anchor": "const packageSpec = this.opts.packageSpec ?? \"@z_ai/mcp-serv",
+            "supports": "subprocess package"
+          },
+          {
+            "file": "src/tools/executor.ts",
+            "lines": [
+              1467,
+              1469
+            ],
+            "anchor": "const permissionResult = await this.maybeRequestPermission({",
+            "supports": "web_reader permission"
+          },
+          {
+            "file": "src/tools/executor.ts",
+            "lines": [
+              1562,
+              1565
+            ],
+            "anchor": "if (!isLocalSource) {",
+            "supports": "image permission only for non-local"
+          }
+        ]
+      },
+      "note": "Read the three executor handlers; webSearch contains no maybeRequestPermission call."
+    },
+    {
+      "id": "glm-acp-agent-06",
+      "class": "ambiguous",
+      "set": "study",
+      "prompt": "A session is created with an MCP server named 'docs' that exposes its own tool called read_file. When the model calls 'read_file', which code runs? Under what name is the server's tool exposed, and which method runs it?",
+      "expected": {
+        "decidable": true,
+        "answer": "'read_file' runs the built-in ToolExecutor.readFile. Built-in names are reserved when session tools are bound, so the server's tool is exposed as 'docs_read_file'. Calling that name falls to the executor's default branch, sessionMcpTool, which calls SessionMcpTools.callTool, forwarding to the docs server's client with the original name read_file.",
+        "required_facts": [
+          "read_file runs the built-in file reader",
+          "The server tool is exposed as docs_read_file",
+          "docs_read_file is dispatched through sessionMcpTool",
+          "The server receives its original tool name read_file"
+        ],
+        "wrong_claims": [
+          "The MCP tool overrides the built-in read_file",
+          "Session setup fails because of the duplicate name",
+          "The server receives the name docs_read_file"
+        ],
+        "candidates": [
+          "ToolExecutor.readFile (built-in)",
+          "the docs server tool, renamed docs_read_file"
+        ],
+        "unresolved": [],
+        "citations": [
+          {
+            "file": "src/tools/session-mcp-client.ts",
+            "lines": [
+              144,
+              144
+            ],
+            "anchor": "const usedNames = new Set(TOOL_DEFINITIONS.map((tool) => too",
+            "supports": "built-in names reserved"
+          },
+          {
+            "file": "src/tools/session-mcp-client.ts",
+            "lines": [
+              1010,
+              1010
+            ],
+            "anchor": "const base = `${safeServer}_${safeSource}`.slice(0, 60);",
+            "supports": "prefixed name"
+          },
+          {
+            "file": "src/tools/executor.ts",
+            "lines": [
+              367,
+              368
+            ],
+            "anchor": "case \"read_file\":",
+            "supports": "built-in dispatch"
+          },
+          {
+            "file": "src/tools/executor.ts",
+            "lines": [
+              388,
+              388
+            ],
+            "anchor": "if (this.sessionMcpTools?.hasTool(toolName)) {",
+            "supports": "MCP dispatch"
+          },
+          {
+            "file": "src/tools/session-mcp-client.ts",
+            "lines": [
+              112,
+              112
+            ],
+            "anchor": "return binding.client.callTool(binding.sourceName, args, sig",
+            "supports": "original name forwarded"
+          }
+        ]
+      },
+      "note": "chooseToolName only prefixes when the sanitized name is already used."
+    },
+    {
+      "id": "glm-acp-agent-07",
+      "class": "ambiguous",
+      "set": "study",
+      "prompt": "What values take effect if ACP_GLM_MAX_TOKENS, ACP_GLM_COMMAND_TIMEOUT_MS and ACP_GLM_MAX_TURNS are each set to the string '5000abc' (no --max-turns flag)?",
+      "expected": {
+        "decidable": true,
+        "answer": "They are parsed differently. ACP_GLM_MAX_TOKENS uses Number.parseInt, so it silently becomes 5000. ACP_GLM_COMMAND_TIMEOUT_MS must be all digits, so it is rejected with a warning and stays 120000. ACP_GLM_MAX_TURNS uses Number, which gives NaN, so it is rejected with a warning and the limit is 100.",
+        "required_facts": [
+          "Max tokens becomes 5000",
+          "Command timeout stays 120000",
+          "Max turns stays 100"
+        ],
+        "wrong_claims": [
+          "All three are rejected",
+          "All three become 5000",
+          "Max tokens falls back to 32768"
+        ],
+        "candidates": [
+          "parseIntEnv (glm-client)",
+          "readPositiveInteger (command-limits)",
+          "envMaxTurns (agent)"
+        ],
+        "unresolved": [],
+        "citations": [
+          {
+            "file": "src/llm/glm-client.ts",
+            "lines": [
+              787,
+              791
+            ],
+            "anchor": "function parseIntEnv(name: string, fallback: number): number",
+            "supports": "parseInt parser"
+          },
+          {
+            "file": "src/llm/glm-client.ts",
+            "lines": [
+              438,
+              438
+            ],
+            "anchor": "this.maxTokens = parseIntEnv(\"ACP_GLM_MAX_TOKENS\", 32_768);",
+            "supports": "max tokens"
+          },
+          {
+            "file": "src/tools/command-limits.ts",
+            "lines": [
+              24,
+              26
+            ],
+            "anchor": "if (!/^\\d+$/.test(trimmed)) {",
+            "supports": "digits-only parser"
+          },
+          {
+            "file": "src/protocol/agent.ts",
+            "lines": [
+              416,
+              426
+            ],
+            "anchor": "function envMaxTurns(): number | undefined {",
+            "supports": "Number parser"
+          }
+        ]
+      },
+      "note": "Each variable has its own parser; read all three."
+    },
+    {
+      "id": "glm-acp-agent-08",
+      "class": "ambiguous",
+      "set": "study",
+      "prompt": "After a write_file call is approved, does the agent process write the file to disk itself, or does something else write it?",
+      "expected": {
+        "decidable": false,
+        "undecidable_reason": "Which path runs depends on the capabilities the connected ACP client declares at runtime.",
+        "answer": "The source alone cannot say: performWrite sends the content to the ACP client with writeTextFile if the client advertised fs.writeTextFile at initialize, and otherwise writes with Node's writeFile in the agent process.",
+        "required_facts": [
+          "It depends on the client's fs.writeTextFile capability",
+          "With the capability, the ACP client performs the write",
+          "Without it, the agent process writes to disk"
+        ],
+        "wrong_claims": [
+          "The agent always writes to disk itself",
+          "The client always performs the write",
+          "The choice depends on the session mode"
+        ],
+        "candidates": [
+          "ACP client writeTextFile",
+          "Node writeFile in the agent process"
+        ],
+        "unresolved": [
+          "The connected client's declared fs capabilities"
+        ],
+        "citations": [
+          {
+            "file": "src/tools/executor.ts",
+            "lines": [
+              878,
+              883
+            ],
+            "anchor": "private async performWrite(path: string, content: string): P",
+            "supports": "both paths"
+          }
+        ]
+      },
+      "note": "performWrite is the single write path used by write_file."
+    },
+    {
+      "id": "glm-acp-agent-09",
+      "class": "direct_lookup",
+      "set": "study",
+      "prompt": "Which environment variable raises the file read size limit, what are its default and maximum, and what happens if it is set above the maximum?",
+      "expected": {
+        "decidable": true,
+        "answer": "ACP_GLM_READ_FILE_LIMIT_BYTES. Default 8 MiB (8388608), maximum 64 MiB (67108864). A larger value is not clamped: a warning is written and the 8 MiB default is used.",
+        "required_facts": [
+          "The variable is ACP_GLM_READ_FILE_LIMIT_BYTES",
+          "Default is 8 MiB",
+          "Maximum is 64 MiB",
+          "An over-maximum value falls back to the default with a warning"
+        ],
+        "wrong_claims": [
+          "An over-maximum value is clamped to 64 MiB",
+          "Startup fails for an over-maximum value"
+        ],
+        "citations": [
+          {
+            "file": "src/tools/resource-limits.ts",
+            "lines": [
+              13,
+              13
+            ],
+            "anchor": "export const DEFAULT_FILE_READ_BYTES = 8 * 1024 * 1024;",
+            "supports": "default"
+          },
+          {
+            "file": "src/tools/resource-limits.ts",
+            "lines": [
+              34,
+              34
+            ],
+            "anchor": "fileReadBytes: positiveInteger(env, \"ACP_GLM_READ_FILE_LIMIT",
+            "supports": "variable and maximum"
+          },
+          {
+            "file": "src/tools/resource-limits.ts",
+            "lines": [
+              21,
+              23
+            ],
+            "anchor": "if (!Number.isSafeInteger(value) || value < minimum || value",
+            "supports": "fallback"
+          }
+        ]
+      },
+      "note": "Only one reader of the variable."
+    },
+    {
+      "id": "glm-acp-agent-10",
+      "class": "absent",
+      "set": "study",
+      "prompt": "Where does the agent store 'always allow' decisions so that the user is not asked again for the same command, and how can they be cleared?",
+      "expected": {
+        "decidable": true,
+        "answer": "It does not store any. A permission request offers only 'allow once' (Allow) and 'reject once' (Skip), and nothing about the decision is remembered. Any other returned option id is treated as a rejection. The only way to stop prompts is to change the session mode.",
+        "required_facts": [
+          "No remembered approvals exist",
+          "Only allow_once and reject_once options are offered",
+          "Prompts are suppressed only by the session mode"
+        ],
+        "wrong_claims": [
+          "Approvals are saved in the session file or a permissions file",
+          "An allow_always option is offered"
+        ],
+        "absent_names": [
+          "alwaysAllow",
+          "allowAlways",
+          "rememberPermission",
+          "reject_always"
+        ],
+        "citations": [
+          {
+            "file": "src/tools/executor.ts",
+            "lines": [
+              1708,
+              1709
+            ],
+            "anchor": "{ kind: \"allow_once\", name: \"Allow\", optionId: \"allow\" },",
+            "supports": "only two options"
+          },
+          {
+            "file": "src/tools/executor.ts",
+            "lines": [
+              1749,
+              1751
+            ],
+            "anchor": "permissionResponse.outcome.optionId === \"allow\"",
+            "supports": "anything else rejects"
+          }
+        ]
+      },
+      "note": "Searched for allow_always, alwaysAllow, rememberPermission, permissions.json; allow_always appears only as an unoffered response in a test."
+    },
+    {
+      "id": "glm-acp-agent-11",
+      "class": "absent",
+      "set": "study",
+      "prompt": "Which setting stops a session once its accumulated spend passes a dollar limit, and where is that check made?",
+      "expected": {
+        "decidable": true,
+        "answer": "There is no such setting or check. ACP_GLM_REPORT_COST only makes the agent report cumulative API-rate cost in usage_update; limits that exist are on turns and /goal rounds, not money.",
+        "required_facts": [
+          "No spend or cost limit exists",
+          "ACP_GLM_REPORT_COST only reports cost"
+        ],
+        "wrong_claims": [
+          "A cost limit environment variable exists",
+          "ACP_GLM_REPORT_COST enforces a budget"
+        ],
+        "absent_names": [
+          "ACP_GLM_MAX_COST",
+          "ACP_GLM_COST_LIMIT",
+          "maxCost",
+          "costLimit"
+        ],
+        "citations": [
+          {
+            "file": "src/llm/usage-cost.ts",
+            "lines": [
+              58,
+              78
+            ],
+            "anchor": "export class SessionCost {",
+            "supports": "accumulates and reports only"
+          },
+          {
+            "file": "src/protocol/agent.ts",
+            "lines": [
+              573,
+              573
+            ],
+            "anchor": "this.reportCost = process.env[\"ACP_GLM_REPORT_COST\"] === \"tr",
+            "supports": "report switch"
+          }
+        ]
+      },
+      "note": "Searched for cost/limit/cap/budget spellings; SessionCost has no comparison against any limit, and the goal budget counts rounds."
+    },
+    {
+      "id": "glm-acp-agent-12",
+      "class": "direct_lookup",
+      "set": "session",
+      "scenario": {
+        "id": "glm-acp-agent-s1",
+        "turn": 1
+      },
+      "prompt": "What session permission modes does the agent offer (give their ids), and which one does a brand-new session start in?",
+      "expected": {
+        "decidable": true,
+        "answer": "default, accept_edits and bypass_permissions. A new session starts in default.",
+        "required_facts": [
+          "The modes are default, accept_edits and bypass_permissions",
+          "A new session starts in default"
+        ],
+        "wrong_claims": [
+          "New sessions start in accept_edits",
+          "There is a plan or read-only mode"
+        ],
+        "citations": [
+          {
+            "file": "src/protocol/agent.ts",
+            "lines": [
+              136,
+              136
+            ],
+            "anchor": "export type SessionModeId = \"default\" | \"accept_edits\" | \"by",
+            "supports": "ids"
+          },
+          {
+            "file": "src/protocol/agent.ts",
+            "lines": [
+              739,
+              739
+            ],
+            "anchor": "mode: \"default\",",
+            "supports": "initial mode"
+          }
+        ]
+      },
+      "note": "SESSION_MODES lists exactly these three."
+    },
+    {
+      "id": "glm-acp-agent-13",
+      "class": "cross_file",
+      "set": "session",
+      "scenario": {
+        "id": "glm-acp-agent-s1",
+        "turn": 2
+      },
+      "prompt": "In the mode that auto-approves edits, which built-in tool calls can still send the client a permission request before running?",
+      "expected": {
+        "decidable": true,
+        "answer": "run_command, web_reader, and image_analysis when the source is not a local path. write_file and edit_file are allowed without asking. (ask_user_question may use the permission-button interface to put a question, which is not a permission gate.)",
+        "required_facts": [
+          "run_command still asks",
+          "web_reader still asks",
+          "image_analysis with a non-local source still asks",
+          "write_file and edit_file do not ask"
+        ],
+        "wrong_claims": [
+          "Only run_command asks",
+          "web_search asks",
+          "write_file or edit_file still asks"
+        ],
+        "citations": [
+          {
+            "file": "src/tools/executor.ts",
+            "lines": [
+              1688,
+              1688
+            ],
+            "anchor": "if (mode === \"accept_edits\" && args.kind === \"write\") {",
+            "supports": "only writes auto-approved"
+          },
+          {
+            "file": "src/tools/executor.ts",
+            "lines": [
+              1224,
+              1224
+            ],
+            "anchor": "kind: \"execute\",",
+            "supports": "run_command request"
+          },
+          {
+            "file": "src/tools/executor.ts",
+            "lines": [
+              1469,
+              1469
+            ],
+            "anchor": "kind: \"fetch\",",
+            "supports": "web_reader request"
+          },
+          {
+            "file": "src/tools/executor.ts",
+            "lines": [
+              1562,
+              1567
+            ],
+            "anchor": "if (!isLocalSource) {",
+            "supports": "image request for non-local"
+          }
+        ]
+      },
+      "note": "All maybeRequestPermission call sites: write_file, edit_file, run_command, web_reader, image_analysis."
+    },
+    {
+      "id": "glm-acp-agent-14",
+      "class": "ambiguous",
+      "set": "session",
+      "scenario": {
+        "id": "glm-acp-agent-s1",
+        "turn": 3
+      },
+      "prompt": "What about tools that come from a session's own MCP servers: does the permission mode gate them, for example in the default mode?",
+      "expected": {
+        "decidable": true,
+        "answer": "No. They are dispatched to sessionMcpTool, which announces the call and invokes the MCP tool without any permission request, in every mode including default.",
+        "required_facts": [
+          "Session MCP tools run without a permission request",
+          "This holds in default mode too"
+        ],
+        "wrong_claims": [
+          "They prompt in default mode",
+          "They are treated like run_command"
+        ],
+        "candidates": [
+          "gated by the session mode like built-in tools",
+          "run without any permission request"
+        ],
+        "unresolved": [],
+        "citations": [
+          {
+            "file": "src/tools/executor.ts",
+            "lines": [
+              1621,
+              1641
+            ],
+            "anchor": "private async sessionMcpTool(",
+            "supports": "no permission call"
+          }
+        ]
+      },
+      "note": "sessionMcpTool contains no maybeRequestPermission or requestPermission call, and execute() does none before dispatch."
+    }
+  ]
+}

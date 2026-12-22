@@ -1,0 +1,51 @@
+{
+  "schema_version": 1,
+  "canary": "zxcanary-0b0792888d7a2c43e565b579",
+  "id": "vercel-error-t2",
+  "corpus": "vercel-error",
+  "tree_sha256": "bc20e14d5093677b7f53cbf8a1a961894f3231ae72d5496eda5f2b67a380f637",
+  "prompt": "Add a function `getCauseChain(error: unknown): unknown[]` and export it from the package root entry (src/index.ts). It returns a new array whose first element is the input, followed by each successive `cause`. A cause is followed only from a non-array object whose `cause` is not undefined; null and primitive causes are included as the final element. A non-object input gives a one-element array. In a cyclic chain each object appears only once and the walk stops before repeating one. For acyclic chains the last element is what getRootCause() returns.",
+  "citations": [
+    {
+      "file": "src/get-root-cause/index.ts",
+      "lines": [
+        8,
+        8
+      ],
+      "anchor": "export function getRootCause(",
+      "supports": "the existing traversal"
+    },
+    {
+      "file": "src/index.ts",
+      "lines": [
+        8,
+        8
+      ],
+      "anchor": "export { getRootCause } from './get-root-cause';",
+      "supports": "root exports"
+    }
+  ],
+  "check": {
+    "image": "node:24-bookworm-slim",
+    "files": [
+      {
+        "from": "vercel-error-t2/cause-chain.spec.ts",
+        "to": "src/zz-check/cause-chain.spec.ts"
+      }
+    ],
+    "setup": "npx -y pnpm@10.32.1 install --frozen-lockfile --ignore-scripts",
+    "command": "node_modules/.bin/vitest run src/zz-check"
+  },
+  "status": "validated",
+  "validation": {
+    "date": "2026-12-22",
+    "host": "Linux aarch64",
+    "at_pinned_commit": "7 of 7 tests fail with 'getCauseChain is not a function'.",
+    "with_reference": "7 of 7 pass. tsc --noEmit is clean and the repository's own tests pass (350 tests including these 7).",
+    "reference_sha256": "94ad9ed3898915a4c40027089627fdd8648be2f5652cfd74389dcbf130ef224b",
+    "commands": [
+      "npx -y pnpm@10.32.1 install --frozen-lockfile --ignore-scripts",
+      "node_modules/.bin/vitest run src/zz-check"
+    ]
+  }
+}
