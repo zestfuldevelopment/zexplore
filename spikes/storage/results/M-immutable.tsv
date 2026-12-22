@@ -1,0 +1,12 @@
+sqlite-copy	M	bulk_load	3	2265.969	2282.263	2282.263	ms
+sqlite-copy	M	size_after_load	1	123996			KiB
+sqlite-copy	M	open_and_first_lookup	50	0.058	0.068	0.263	ms
+sqlite-copy	M	lookup	2000	0.006	0.034	1.293	ms
+sqlite-copy	M	callers_depth3_max200	1000	0.105	0.188	1.046	ms
+sqlite-copy	M	edges_returned	1	115502			edges
+sqlite-copy	M	update_1_file	30	186.598	346.239	375.105	ms
+sqlite-copy	M	update_10_files	30	152.098	178.421	179.744	ms
+sqlite-copy	M	update_100_files	20	279.753	511.978	557.991	ms
+sqlite-copy	M	rename_1_symbol	30	152.468	332.716	348.898	ms
+sqlite-copy	M	size_after_updates	1	133756			KiB
+sqlite-copy	M	matches_oracle_after_updates	1	true			

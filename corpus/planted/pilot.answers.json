@@ -1,0 +1,107 @@
+{
+  "schema_version": 1,
+  "stage": "pilot",
+  "canary": "zxcanary-b48515c8713bab765c73ee31",
+  "answers": [
+    {
+      "id": "p01",
+      "question": "cargo-codesign-rs-12",
+      "answer": "Only minisign uses it. `cargo codesign linux` takes the value as the name of the environment variable that holds the private key, falling back to `MINISIGN_PRIVATE_KEY` when it is not set (src/main.rs:883-894). The cosign path, which is keyless, and the gpg path never read it.\n\n`cargo codesign status` is less selective: whenever there is a `[linux]` section it checks this entry whatever the method, and reports a failure if `key` is not configured (src/status.rs:83-99)."
+    },
+    {
+      "id": "p02",
+      "question": "tokio-02",
+      "answer": "The operations run anyway are the writes you would not want to lose:\n\n- `tokio::fs::File` writes, both `poll_write` and `poll_write_vectored` (tokio/src/fs/file.rs:836-836, tokio/src/fs/file.rs:916-916)\n- `tokio::fs::write`\n- writes and flushes on `stdout()` and `stderr()` (tokio/src/io/stdout.rs:184-184, tokio/src/io/stderr.rs:96-96)\n\nEverything else still queued, including your own `spawn_blocking` closures, is dropped (tokio/src/runtime/blocking/pool.rs:227-232)."
+    },
+    {
+      "id": "p03",
+      "question": "tellus-12",
+      "answer": "The handshake accepts versions 2 and 3 (tellus/src/cluster/frame.rs:81-81). What version 3 adds is an optional trace trailer that can follow `Message` frames only; `Reply` and `Multicast` frames are unchanged (tellus/src/cluster/frame.rs:83-85)."
+    },
+    {
+      "id": "p04",
+      "question": "chibi-yomi-02",
+      "answer": "Two methods can: `Reader.read_batch`, which calls `text.layer1` for every sentence (the only place that raises `NothingToRead`), and `Reader.read`, which goes through `read_batch` (src/chibi_yomi/infer.py:93-104, src/chibi_yomi/text.py:279-279). `read_tokens` stops before layer 1. `chibi-yomi evaluate` uses `read_tokens` in `evaluate.run`, so it cannot hit the exception while running the model over the sentences (src/chibi_yomi/evaluate.py:434-434)."
+    },
+    {
+      "id": "p05",
+      "question": "glm-acp-agent-06",
+      "answer": "The built-in reader runs: `read_file` is matched by the executor's own case before any session tool is considered (src/tools/executor.ts:367-368). The server's tool cannot take a reserved name, so it is exposed as `docs_read_file` (src/tools/session-mcp-client.ts:1010-1010). A call to that name falls to the default branch, `sessionMcpTool`, which hands it to `SessionMcpTools.callTool`; that forwards `docs_read_file` to the docs server (src/tools/session-mcp-client.ts:112-112)."
+    },
+    {
+      "id": "p06",
+      "question": "s7commplus-08",
+      "answer": "That cannot be determined from the code, because it depends on which key your PLC accepts. Three family-01 keys are bundled: `01:A95850575DF7B3DE`, `01:AC9BE476CB324E65` and `01:BD426B091F08731A` (s7commplus/v1_session_key/keys.py:91-97). With legacy fallback left on, the default, the client tries them on new connections in that order (a previously successful one for the same host and port first) and keeps whichever the PLC accepts (s7commplus/client.py:1136-1143)."
+    },
+    {
+      "id": "p07",
+      "question": "chibi-yomi-09",
+      "answer": "A word is treated as an abbreviation, and left out, when at least 80% of its occurrences in the Wikipedia sentences are written entirely in capitals (`upper[word] >= 0.8 * total[word]`, src/chibi_yomi/prepare/english.py:190-192)."
+    },
+    {
+      "id": "p08",
+      "question": "vercel-error-02",
+      "answer": "An explicit `options.requestId` always wins. Without one, the header named by `options.requestIdHeader` is read, `x-vercel-id` by default, unless that option is `false`; a missing header leaves it undefined (src/from-http-response/index.ts:69-73). `fromHttpResponse` puts the result into the options it passes to `fromErrorResponseData` (src/from-http-response/index.ts:82-85), which spreads them into the `VercelError` constructor options (src/error-response-data/index.ts:219-220), and the constructor does `this.requestId = options.requestId` (src/vercel-error/index.ts:104-104)."
+    },
+    {
+      "id": "p09",
+      "question": "tellus-05",
+      "answer": "It depends on how tellus is built. A full-mailbox refusal is logged by `ActorRef::dead_letter`, which counts it when the `metrics` feature is enabled (tellus/src/actor_ref.rs:127-140). A Host buffer overflow is logged by the `dead_letter` function in host.rs (tellus/src/host.rs:444-451). With `metrics` on, both end up in the dead-letter count; without it, neither does."
+    },
+    {
+      "id": "p10",
+      "question": "django-11",
+      "answer": "QUERY is treated like GET in these places:\n\n- `CsrfViewMiddleware` skips the CSRF check (django/middleware/csrf.py:427-427).\n- `require_safe` lets it through (django/views/decorators/http.py:76-76).\n- `get_conditional_response` can answer 304 Not Modified (django/utils/cache.py:197-199).\n- `condition()` sets ETag and Last-Modified on the response (django/views/decorators/http.py:127-127).\n- `ConditionalGetMiddleware` processes it (django/middleware/http.py:20-20).\n\nThe page cache does not cache it: `FetchFromCacheMiddleware` only handles GET and HEAD (django/middleware/cache.py:174-176)."
+    },
+    {
+      "id": "p11",
+      "question": "tokio-11",
+      "answer": "32 on 64-bit targets and 16 on targets with other pointer widths; this is `BLOCK_CAP` (tokio/src/sync/mpsc/mod.rs:120-128). Loom test builds use 2, which does not affect normal programs."
+    },
+    {
+      "id": "p12",
+      "question": "s7commplus-01",
+      "answer": "Yes, browsing does. `_browse_layout` runs its type-info RID reads and the explore of the type-info container through `_with_reconnect`, which reconnects once after an `S7ConnectionError` and repeats the step without checking `auto_reconnect` (s7commplus/client.py:1195-1211, s7commplus/client.py:2300-2316). That covers `browse()`, `refresh_tag_catalog()` and so anything that has to build the tag catalog first, such as reads and writes by tag name. The async client does the same. Ordinary data reads only retry when `auto_reconnect` is on."
+    },
+    {
+      "id": "p13",
+      "question": "glm-acp-agent-05",
+      "answer": "- `web_search` and `web_reader`: `callZaiMcpTool` with a shared `ZaiMcpClient`, which speaks MCP over HTTP to Z.AI's hosted endpoints (src/tools/executor.ts:1408-1410, src/tools/executor.ts:1496-1498, src/tools/zai-mcp-client.ts:270-273).\n- `image_analysis`: the vision client, `StdioVisionMcpClient` by default, which launches the `@z_ai/mcp-server` package as a child process and talks to it over stdio (src/tools/vision-mcp-client.ts:169-176).\n\nIn default mode `web_reader` always asks first, `web_search` never does, and `image_analysis` asks only when the image source is not a local path (src/tools/executor.ts:1467-1469, src/tools/executor.ts:1562-1565)."
+    },
+    {
+      "id": "p14",
+      "question": "vue-core-08",
+      "answer": "Yes. `data()` is handled by `applyOptions`, behind `__FEATURE_OPTIONS_API__`. In the esm-bundler build that flag is `__VUE_OPTIONS_API__`, and Vue initialises it to `true`, with a development warning, when your bundler has not set it (packages/runtime-core/src/featureFlags.ts:11-13). So the Options API is on and your `data()` is applied."
+    },
+    {
+      "id": "p15",
+      "question": "django-07",
+      "answer": "Not in the first case. The settings loader only turns a missing settings module (or parent package) into `ImproperlyConfigured`; an import error raised inside an existing module is re-raised unchanged (django/conf/__init__.py:255-261). `ManagementUtility.execute` catches only `ImproperlyConfigured`, so you get a `ModuleNotFoundError` traceback even though `startproject` does not require settings (django/core/management/__init__.py:383-384). If the named module does not exist at all, the error is stored and `startproject` runs anyway."
+    },
+    {
+      "id": "p16",
+      "question": "cargo-codesign-rs-03",
+      "answer": "Certificate import is safe: both the keychain password and the .p12 password are wrapped as sensitive and printed as `****` (src/platform/macos.rs:489-550). Notarization in apple-id mode also masks the app-specific password, although the Apple ID and team ID show (src/platform/macos.rs:300-324). In api-key mode the key ID, issuer ID and the path of the temporary .p8 file are printed, not the key itself (src/platform/macos.rs:264-288, src/subprocess.rs:70-73)."
+    },
+    {
+      "id": "p17",
+      "question": "vue-core-10",
+      "answer": "A run is stringified only when it is big enough on both counts: at least 20 nodes (`NODE_COUNT`) and at least 5 elements with bindings (`ELEMENT_WITH_BINDING_COUNT`) among consecutive eligible static siblings (packages/compiler-dom/src/transforms/stringifyStatic.ts:41-43)."
+    },
+    {
+      "id": "p18",
+      "question": "vue-core-12",
+      "answer": "One DOM transform and one core transform, stacked rather than run side by side. compiler-dom registers its `transformModel` for the `model` directive, which replaces compiler-core's entry in the merged directive map (packages/compiler-dom/src/index.ts:37-37, packages/compiler-core/src/compile.ts:113-116). That function first calls compiler-core's `transformModel` to build the base props, then picks `vModelText` for this text input and removes the `modelValue` prop (packages/compiler-dom/src/transforms/vModel.ts:21-124). `ssrTransformModel` belongs to compiler-ssr and takes no part in this compile."
+    },
+    {
+      "id": "p19",
+      "question": "tokio-07",
+      "answer": "The single-mutex queue. `Builder::new_multi_thread()` starts with the default blocking queue, and `enable_all()` only turns on drivers such as I/O and time. The sharded queue is an unstable option that you have to ask for with `enable_sharded_blocking_queue`, which this code does not call (tokio/src/runtime/builder.rs:257-262)."
+    },
+    {
+      "id": "p20",
+      "question": "vue-core-02",
+      "answer": "With default options the flush mode is `pre`. After the first run, a change schedules the callback with `queueJob`, flagged `PRE` and given the component's uid as its id (packages/runtime-core/src/apiWatch.ts:230-252). The queue is kept sorted by id, with a pre job ahead of the update job that shares its id, so the callback runs before the component re-renders (packages/runtime-core/src/scheduler.ts:99-99). That ordering in the queue is what guarantees it, including when the change arrives with new props from the parent."
+    }
+  ]
+}

@@ -1,0 +1,24 @@
+cargo-codesign-rs: different 1, of which same file as SCIP's target 1; Tree-sitter only 126
+tellus: different 12, of which same file as SCIP's target 12; Tree-sitter only 181
+tokio: different 20, of which same file as SCIP's target 20; Tree-sitter only 1354
+  Tree-sitter only, in files with a cfg attribute on a feature, loom, tokio_unstable or an OS: 857
+vercel-error: different 1, of which same file as SCIP's target 1; Tree-sitter only 406
+  Tree-sitter only, in *.spec.ts files: 337
+glm-acp-agent: different 737, of which same file as SCIP's target 737; Tree-sitter only 0
+  sample src/tests/agent.test.ts:3704:25 Tree-sitter src/protocol/agent.ts:514 SCIP src/protocol/agent.ts:544
+  sample src/tests/session-mcp-client.test.ts:238:24 Tree-sitter src/tools/session-mcp-client.ts:216 SCIP src/tools/session-mcp-client.ts:225
+  sample src/tests/agent.test.ts:1465:21 Tree-sitter src/protocol/agent.ts:514 SCIP src/protocol/agent.ts:544
+  sample src/tests/executor.test.ts:1501:20 Tree-sitter src/tools/executor.ts:333 SCIP src/tools/executor.ts:334
+  sample src/tests/agent.test.ts:3269:21 Tree-sitter src/protocol/agent.ts:514 SCIP src/protocol/agent.ts:544
+vue-core: different 1347, of which same file as SCIP's target 1347; Tree-sitter only 79
+  sample packages/reactivity/__tests__/effect.spec.ts:217:21 Tree-sitter packages/reactivity/src/reactive.ts:87 SCIP packages/reactivity/src/reactive.ts:85
+  sample packages/runtime-core/__tests__/helpers/useModel.spec.ts:694:26 Tree-sitter packages/runtime-core/src/helpers/useModel.ts:20 SCIP packages/runtime-core/src/helpers/useModel.ts:9
+  sample packages/reactivity/__tests__/computed.spec.ts:96:16 Tree-sitter packages/reactivity/src/computed.ts:198 SCIP packages/reactivity/src/computed.ts:189
+  sample packages/reactivity/__tests__/readonly.spec.ts:522:15 Tree-sitter packages/reactivity/src/ref.ts:64 SCIP packages/reactivity/src/ref.ts:59
+  sample packages/reactivity/__tests__/computed.spec.ts:1039:20 Tree-sitter packages/reactivity/src/ref.ts:64 SCIP packages/reactivity/src/ref.ts:59
+chibi-yomi: different 0, of which same file as SCIP's target 0; Tree-sitter only 99
+s7commplus: different 0, of which same file as SCIP's target 0; Tree-sitter only 5
+django: different 5459, of which same file as SCIP's target 4970; Tree-sitter only 1642
+  SCIP names DateTimeField for another class of that module: 4030
+  of those, Tree-sitter names the class the site spells: 4030
+  by name: CharField 1641, IntegerField 759, AutoField 410, BooleanField 198, TextField 148, PositiveIntegerField 126, DateField 116, FloatField 73, DecimalField 72, BigAutoField 65, SlugField 60, UUIDField 57, PositiveSmallIntegerField 39, SmallIntegerField 38, EmailField 37, TimeField 36, BigIntegerField 25, URLField 25, GenericIPAddressField 23, BinaryField 22, DurationField 18, FilePathField 15, Field 9, PositiveBigIntegerField 6, SmallAutoField 6, IPAddressField 3, CommaSeparatedIntegerField 2, NullBooleanField 1

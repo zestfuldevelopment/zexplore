@@ -1,0 +1,44 @@
+      1 lmdb reader: caller has no definition
+      1 lmdb reader: caller has no definition
+      1 lmdb reader: MDB_CORRUPTED: Located page was wrong type
+      4 Error: NeedsWriter
+      4 sqlite-immutable-on-live reader: caller has no definition
+flat	held	trial=1	expected	snapshot_after_3s_of_commits=SAME	writer: DONE 122 29.186 50.698
+flat	idle	expected	works	readers_failed_to_run=0/4	queries=464345	errors=0	mixed=0	generations_seen=1	files_unchanged: gen-0000000000000001.seg write.lock 	writer: 
+flat	killed	expected	works	readers_failed_to_run=0/4	queries=526036	errors=0	mixed=0	generations_seen=1	files_changed: gen-0000000000000016.seg write.lock 	writer: P 22
+flat	live	expected	works	readers_failed_to_run=0/4	queries=315771	errors=0	mixed=0	generations_seen=57	files_changed: gen-0000000000000079.seg write.lock 	writer: DONE 120 29.262 48.017
+flat	reopen	expected	works	readers_failed_to_run=0/4	queries=46892	errors=0	mixed=0	generations_seen=54	files_changed: gen-0000000000000074.seg write.lock 	writer: DONE 115 31.723 57.597
+lmdb	held	trial=1	expected	snapshot_after_3s_of_commits=UNREADABLE: meta has rows and no generation	writer: DONE 183 19.416 42.686
+lmdb	held	trial=2	expected	snapshot_after_3s_of_commits=UNREADABLE: meta has rows and no generation	writer: DONE 213 15.776 34.993
+lmdb	held	trial=3	expected	snapshot_after_3s_of_commits=UNREADABLE: meta has rows and no generation	writer: DONE 202 16.094 38.374
+lmdb	held	trial=4	expected	snapshot_after_3s_of_commits=UNREADABLE: meta has rows and no generation	writer: DONE 233 15.308 28.152
+lmdb	held	trial=5	expected	snapshot_after_3s_of_commits=UNREADABLE: meta has rows and no generation	writer: DONE 234 15.180 27.462
+lmdb	idle	expected	works	readers_failed_to_run=0/4	queries=195087	errors=0	mixed=0	generations_seen=1	files_unchanged: data.mdb lock.mdb 	writer: 
+lmdb	killed	expected	works	readers_failed_to_run=0/4	queries=318841	errors=0	mixed=0	generations_seen=1	files_unchanged: data.mdb lock.mdb 	writer: B 41
+lmdb	live	UNEXPECTED	damaged	readers_failed_to_run=0/4	queries=222897	errors=1	mixed=0	generations_seen=76	files_unchanged: data.mdb lock.mdb 	writer: DONE 180 19.750 43.471
+lmdb	reopen	UNEXPECTED	damaged	readers_failed_to_run=1/4	queries=16146	errors=1	mixed=0	generations_seen=85	files_unchanged: data.mdb lock.mdb 	writer: DONE 192 18.123 38.643
+redb	held	trial=1	expected	snapshot_after_3s_of_commits=SAME	writer: DONE 76 48.412 106.931
+redb	idle	expected	works	readers_failed_to_run=0/4	queries=42523	errors=0	mixed=0	generations_seen=1	files_unchanged: index.redb 	writer: 
+redb	killed	expected	refused	readers_failed_to_run=4/4	queries=0	errors=0	mixed=0	generations_seen=0	files_unchanged: index.redb 	writer: B 12
+redb	live	expected	works	readers_failed_to_run=0/4	queries=49077	errors=0	mixed=0	generations_seen=26	files_unchanged: index.redb 	writer: DONE 64 57.684 128.191
+redb	reopen	expected	works	readers_failed_to_run=0/4	queries=23873	errors=0	mixed=0	generations_seen=24	files_unchanged: index.redb 	writer: DONE 71 46.129 122.803
+sqlite-copy	held	trial=1	expected	snapshot_after_3s_of_commits=SAME	writer: DONE 78 46.355 96.610
+sqlite-copy	idle	expected	works	readers_failed_to_run=0/4	queries=66363	errors=0	mixed=0	generations_seen=1	files_unchanged: gen-0000000000000001.db write.lock 	writer: 
+sqlite-copy	killed	expected	works	readers_failed_to_run=0/4	queries=54685	errors=0	mixed=0	generations_seen=1	files_changed: gen-0000000000000010.db next.tmp write.lock 	writer: B 17
+sqlite-copy	live	expected	works	readers_failed_to_run=0/4	queries=35512	errors=0	mixed=0	generations_seen=24	files_changed: gen-000000000000003a.db write.lock 	writer: DONE 57 62.665 156.683
+sqlite-copy	reopen	expected	works	readers_failed_to_run=0/4	queries=21200	errors=0	mixed=0	generations_seen=29	files_changed: gen-0000000000000045.db write.lock 	writer: DONE 68 53.683 137.416
+sqlite-export	held	trial=1	expected	snapshot_after_3s_of_commits=SAME	writer: DONE 51 - -
+sqlite-export	idle	expected	works	readers_failed_to_run=0/4	queries=86889	errors=0	mixed=0	generations_seen=1	files_unchanged: gen-0000000000000002.db 	writer: 
+sqlite-export	killed	expected	works	readers_failed_to_run=0/4	queries=73812	errors=0	mixed=0	generations_seen=1	files_changed: gen-000000000000000a.db next.tmp next.tmp-journal 	writer: 
+sqlite-export	live	expected	works	readers_failed_to_run=0/4	queries=71306	errors=0	mixed=0	generations_seen=26	files_changed: gen-0000000000000034.db 	writer: DONE 50 - -
+sqlite-export	reopen	expected	works	readers_failed_to_run=0/4	queries=37180	errors=0	mixed=0	generations_seen=28	files_changed: gen-0000000000000036.db 	writer: DONE 52 - -
+sqlite-full	held	trial=1	expected	snapshot_after_3s_of_commits=SAME	writer: DONE 153 22.787 46.467
+sqlite-full	idle	expected	works	readers_failed_to_run=0/4	queries=82819	errors=0	mixed=0	generations_seen=1	files_unchanged: index.db index.db-shm index.db-wal 	writer: 
+sqlite-full	killed	expected	works	readers_failed_to_run=0/4	queries=105845	errors=0	mixed=0	generations_seen=1	files_unchanged: index.db index.db-shm index.db-wal 	writer: B 26
+sqlite-full	live	expected	works	readers_failed_to_run=0/4	queries=110629	errors=0	mixed=0	generations_seen=76	files_unchanged: index.db index.db-shm index.db-wal 	writer: DONE 157 22.730 48.250
+sqlite-full	reopen	expected	works	readers_failed_to_run=0/4	queries=20871	errors=0	mixed=0	generations_seen=64	files_unchanged: index.db index.db-shm index.db-wal 	writer: DONE 150 23.581 46.867
+sqlite-immutable-on-live	held	trial=1	expected	snapshot_after_3s_of_commits=SAME	writer: DONE 106 30.766 77.399
+sqlite-immutable-on-live	idle	expected	works	readers_failed_to_run=0/4	queries=58673	errors=0	mixed=0	generations_seen=1	files_unchanged: index.db index.db-shm index.db-wal 	writer: 
+sqlite-immutable-on-live	killed	expected	works	readers_failed_to_run=0/4	queries=95589	errors=0	mixed=0	generations_seen=1	files_unchanged: index.db index.db-shm index.db-wal 	writer: B 23
+sqlite-immutable-on-live	live	expected	works	readers_failed_to_run=0/4	queries=47550	errors=0	mixed=0	generations_seen=1	files_unchanged: index.db index.db-shm index.db-wal 	writer: DONE 110 34.144 65.451
+sqlite-immutable-on-live	reopen	expected	damaged	readers_failed_to_run=0/4	queries=20199	errors=612	mixed=38	generations_seen=18	files_unchanged: index.db index.db-shm index.db-wal 	writer: DONE 111 29.982 74.358

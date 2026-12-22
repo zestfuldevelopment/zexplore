@@ -1,0 +1,80 @@
+diff --git a/extract/src/lang/python.rs b/extract/src/lang/python.rs
+index 975928c..903b23e 100644
+--- a/extract/src/lang/python.rs
++++ b/extract/src/lang/python.rs
+@@ -166,13 +166,6 @@ pub(super) fn walk(b: &mut Builder, node: Node, scope: usize, depth: u32) {
+             }
+         }
+         "attribute" => {
+-            let object = node
+-                .child_by_field_name("object")
+-                .filter(|o| o.kind() == "identifier");
+-            if let (Some(o), Some(attr)) = (object, node.child_by_field_name("attribute")) {
+-                let qualifier = Qualifier::Ident(b.text(o));
+-                b.occurrence(OccKind::Reference, attr, qualifier, scope);
+-            }
+             if let Some(o) = node.child_by_field_name("object") {
+                 walk(b, o, scope, d);
+             }
+diff --git a/extract/src/lang/typescript.rs b/extract/src/lang/typescript.rs
+index eaab274..bf7f4d2 100644
+--- a/extract/src/lang/typescript.rs
++++ b/extract/src/lang/typescript.rs
+@@ -177,13 +177,6 @@ pub(super) fn walk(b: &mut Builder, node: Node, scope: usize, depth: u32) {
+             }
+         }
+         "member_expression" => {
+-            let object = node
+-                .child_by_field_name("object")
+-                .filter(|o| o.kind() == "identifier");
+-            if let (Some(o), Some(property)) = (object, node.child_by_field_name("property")) {
+-                let qualifier = Qualifier::Ident(b.text(o));
+-                b.occurrence(OccKind::Reference, property, qualifier, scope);
+-            }
+             if let Some(o) = node.child_by_field_name("object") {
+                 walk(b, o, scope, d);
+             }
+diff --git a/extract/src/resolve.rs b/extract/src/resolve.rs
+index 917120f..f201264 100644
+--- a/extract/src/resolve.rs
++++ b/extract/src/resolve.rs
+@@ -622,11 +622,9 @@ impl<'a> Project<'a> {
+     pub fn analyze(&self, tier: Tier) -> Analysis {
+         let mut out = Analysis::default();
+         let mut by_name: HashMap<&str, Vec<(usize, usize)>> = HashMap::new();
+-        for (f, (lang, facts)) in self.files.iter().enumerate() {
++        for (f, (_, facts)) in self.files.iter().enumerate() {
+             for (d, def) in facts.defs.iter().enumerate() {
+-                if !(*lang == Lang::Rust && def.kind == DefKind::Module && def.body.is_none()) {
+-                    out.symbols.push((def.kind, def.site.clone()));
+-                }
++                out.symbols.push((def.kind, def.site.clone()));
+                 by_name
+                     .entry(def.site.text.as_str())
+                     .or_default()
+@@ -662,9 +660,7 @@ impl<'a> Project<'a> {
+                         if found.len() > 1 {
+                             (Vec::new(), "ambiguous", "syntactic")
+                         } else {
+-                            let typed = matches!(&occ.qualifier, Qualifier::Ident(r)
+-                                if matches!(self.binding(f, occ.scope, r), Ok((_, Binding::Local { .. }))));
+-                            (found, reason, if typed { "inferred" } else { "syntactic" })
++                            (found, reason, "syntactic")
+                         }
+                     }
+                 };
+@@ -693,13 +689,7 @@ impl<'a> Project<'a> {
+                 if imp.local.is_none() {
+                     continue;
+                 }
+-                let package = facts
+-                    .path
+-                    .rsplit('/')
+-                    .next()
+-                    .is_some_and(|n| n.starts_with("__init__."));
+-                let reexport = imp.reexport && (*lang != Lang::Python || package);
+-                let kind = if reexport {
++                let kind = if imp.reexport && *lang != Lang::Python {
+                     EdgeKind::ReExports
+                 } else {
+                     EdgeKind::Imports

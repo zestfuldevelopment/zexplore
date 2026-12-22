@@ -50,7 +50,9 @@ pub struct Config {
     pub writable: bool,
     /// The CLI is interrupted at this time and stopped 15 seconds later.
     pub timeout_secs: u64,
-    pub manifest: PathBuf,
+    /// The source to export. Without it the session has no files and no
+    /// tools, as the closed-book screen and the graders need.
+    pub manifest: Option<PathBuf>,
     pub git_dir: Option<PathBuf>,
     #[serde(default)]
     pub mcp_servers: BTreeMap<String, McpServer>,
@@ -111,6 +113,7 @@ pub struct Record {
     pub cli_version: Option<String>,
     pub cli_sha256: Option<String>,
     pub requested: Requested,
+    /// Empty for a session without files.
     pub corpus: String,
     pub corpus_sha256: Option<String>,
     pub selection_sha256: Option<String>,
@@ -195,7 +198,8 @@ pub enum Exit {
     },
 }
 
-/// What the CLI said about its own configuration. Codex says nothing.
+/// What the CLI said about its own configuration. Codex records only its
+/// tools, and lists the ones inside `functions.exec` as part of that tool.
 #[derive(Debug, Default, PartialEq, Eq, Serialize)]
 pub struct Observed {
     pub tools: Option<Vec<String>>,
@@ -242,6 +246,24 @@ impl Config {
         }
         if self.timeout_secs == 0 {
             return Err("timeout_secs must be positive".into());
+        }
+        if self.manifest.is_none() {
+            for (set, field) in [
+                (!self.tools.is_empty(), "tools"),
+                (!self.mcp_servers.is_empty(), "mcp_servers"),
+                (!self.mounts.is_empty(), "mounts"),
+                (self.git_dir.is_some(), "git_dir"),
+                (self.subagents, "subagents"),
+                (self.writable, "writable"),
+                (
+                    self.codex_sandbox.as_deref() == Some("workspace-write"),
+                    "codex_sandbox workspace-write",
+                ),
+            ] {
+                if set {
+                    return Err(format!("a session without a manifest cannot have {field}"));
+                }
+            }
         }
         let delegates = self.tools.iter().any(|t| t == "Agent" || t == "Task");
         match self.cli {
@@ -364,6 +386,11 @@ impl Config {
                 ] {
                     add(&["--disable", feature]);
                 }
+                if self.manifest.is_none() {
+                    for feature in CODEX_TOOL_FEATURES {
+                        add(&["--disable", feature]);
+                    }
+                }
                 add(&[if self.subagents {
                     "--subagents"
                 } else {
@@ -386,6 +413,27 @@ impl Config {
         argv
     }
 }
+
+/// Codex features that give the model a tool. Without `code_mode_host`,
+/// `exec` and everything inside it is refused.
+#[cfg(target_os = "linux")]
+const CODEX_TOOL_FEATURES: [&str; 5] = [
+    "shell_tool",
+    "unified_exec",
+    "code_mode_host",
+    "view_image",
+    "sleep_tool",
+];
+
+/// Tools that Codex 0.179 offers whatever is switched off. The first two are
+/// refused when called, and the others only write to Codex's own output.
+#[cfg(target_os = "linux")]
+const CODEX_FIXED_TOOLS: [&str; 4] = [
+    "functions.exec",
+    "functions.wait",
+    "functions.request_user_input_async",
+    "functions.send_message_to_user_async",
+];
 
 #[cfg(not(target_os = "linux"))]
 pub fn run(_config: &Config, _out: &Path) -> Result<Record> {
@@ -420,12 +468,15 @@ mod linux {
         if git::inside_repository(&out)? {
             return Err(format!("{} is inside a git repository", out.display()));
         }
-        let manifest_path = canonical(&config.manifest)?;
-        let manifest = corpus::read_manifest(&manifest_path)?;
-        let manifest_dir = manifest_path
-            .parent()
-            .ok_or("the manifest has no directory")?;
-        let mounts = mounts(config, manifest_dir)?;
+        let source = match &config.manifest {
+            None => None,
+            Some(path) => {
+                let path = canonical(path)?;
+                let dir = path.parent().ok_or("the manifest has no directory")?;
+                Some((corpus::read_manifest(&path)?, dir.to_path_buf()))
+            }
+        };
+        let mounts = mounts(config, source.as_ref().map(|(_, dir)| dir.as_path()))?;
         let dir = out.join(&config.run_id);
         std::fs::create_dir(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
 
@@ -463,7 +514,9 @@ mod linux {
                 argv: config.argv(),
                 env,
             },
-            corpus: manifest.id.clone(),
+            corpus: source
+                .as_ref()
+                .map_or_else(String::new, |(m, _)| m.id.clone()),
             corpus_sha256: config.corpus_sha256.clone(),
             selection_sha256: config.selection_sha256.clone(),
             tree_sha256: None,
@@ -493,7 +546,7 @@ mod linux {
             stdout_sha256: None,
             stderr_sha256: None,
         };
-        if let Err(reason) = attempt(config, &manifest, manifest_dir, mounts, &dir, &mut record) {
+        if let Err(reason) = attempt(config, source.as_ref(), mounts, &dir, &mut record) {
             record.problems.push("the session did not start".into());
             record.exit = Exit::NotStarted { reason };
         }
@@ -519,7 +572,7 @@ mod linux {
             .map_err(|e| format!("{}: {e}", path.display()))
     }
 
-    fn mounts(config: &Config, manifest_dir: &Path) -> Result<Vec<Mount>> {
+    fn mounts(config: &Config, manifest_dir: Option<&Path>) -> Result<Vec<Mount>> {
         let binary = canonical(&config.binary)?;
         let mut mounts = vec![match config.cli {
             Cli::Claude => Mount {
@@ -544,7 +597,7 @@ mod linux {
         for mount in &config.mounts {
             let host = canonical(&mount.host)?;
             // A mount must not bring the answer keys or a checkout back in.
-            if manifest_dir.starts_with(&host) || host.starts_with(manifest_dir) {
+            if manifest_dir.is_some_and(|dir| dir.starts_with(&host) || host.starts_with(dir)) {
                 return Err(format!("mount {} would expose the corpus", mount.guest));
             }
             if host.join(".git").exists() {
@@ -560,21 +613,21 @@ mod linux {
 
     fn attempt(
         config: &Config,
-        manifest: &corpus::Manifest,
-        manifest_dir: &Path,
+        source: Option<&(corpus::Manifest, PathBuf)>,
         mounts: Vec<Mount>,
         dir: &Path,
         record: &mut Record,
     ) -> Result<()> {
         let workspace = dir.join("workspace");
         std::fs::create_dir(&workspace).map_err(|e| format!("workspace: {e}"))?;
-        record.tree_sha256 = Some(corpus::export(
-            manifest,
-            manifest_dir,
-            config.git_dir.as_deref(),
-            &workspace,
-        )?);
-        git::commit_all(&workspace)?;
+        record.tree_sha256 = Some(match source {
+            Some((manifest, from)) => {
+                let tree = corpus::export(manifest, from, config.git_dir.as_deref(), &workspace)?;
+                git::commit_all(&workspace)?;
+                tree
+            }
+            None => corpus::tree_of(&workspace)?,
+        });
         let binary = canonical(&config.binary)?;
         record.cli_sha256 = Some(digest::sha256_file(&binary)?);
         record.cli_version = version(&binary);
@@ -725,7 +778,7 @@ mod linux {
             texts.map(|t| t.matches(c.as_str()).count() as u64).sum()
         });
         record.findings = Some(findings);
-        record.observed = observe(config.cli, &text);
+        record.observed = observe(config.cli, &text, &threads);
         record.tree_sha256_after = corpus::tree_of(&workspace).ok();
         // The record is built from redacted text. This proves it.
         let metrics = serde_json::to_string(record).map_err(|e| e.to_string())?;
@@ -817,22 +870,27 @@ mod linux {
             .then(|| String::from_utf8_lossy(&out.stdout).trim().to_string())
     }
 
-    fn observe(cli: Cli, stream: &str) -> Observed {
+    fn observe(cli: Cli, stream: &str, sessions: &[String]) -> Observed {
+        if cli == Cli::Codex {
+            return Observed {
+                tools: transcript::codex_tools(sessions),
+                ..Observed::default()
+            };
+        }
         let init = stream
             .lines()
             .filter_map(|l| serde_json::from_str::<Value>(l).ok())
             .find(|e| e["type"] == "system" && e["subtype"] == "init");
-        let (Cli::Claude, Some(init)) = (cli, init) else {
+        let Some(init) = init else {
             return Observed::default();
         };
+        // None if any entry is not a name. A shorter list would mislead.
         let names = |key: &str| -> Option<Vec<String>> {
             let items = init[key].as_array()?;
-            Some(
-                items
-                    .iter()
-                    .filter_map(|v| Some(v.as_str()?.to_string()))
-                    .collect(),
-            )
+            items
+                .iter()
+                .map(|v| Some(v.as_str()?.to_string()))
+                .collect()
         };
         let word = |key: &str| init[key].as_str().map(String::from);
         Observed {
@@ -953,7 +1011,23 @@ mod linux {
         if seen.api_key_source.as_deref().is_some_and(|s| s != "none") {
             add(Class::Contaminated, "an API key was used".into());
         }
-        if let Some(tools) = &seen.tools {
+        if config.manifest.is_none() {
+            let calls = record.findings.as_ref().map_or(0, |f| f.tool_attempts);
+            if calls > 0 {
+                let why = format!("{calls} tool calls in a session without tools");
+                add(Class::Contaminated, why);
+            }
+            if seen.tools.is_none() && record.answer_sha256.is_some() {
+                let why = "the tools on offer are unknown";
+                add(Class::Contaminated, why.into());
+            }
+            for tool in seen.tools.iter().flatten() {
+                if config.cli == Cli::Claude || !CODEX_FIXED_TOOLS.contains(&tool.as_str()) {
+                    let why = format!("tool {tool} was offered in a session without tools");
+                    add(Class::Contaminated, why);
+                }
+            }
+        } else if let (Cli::Claude, Some(tools)) = (config.cli, &seen.tools) {
             // Claude Code 2.1 accepts both names for the same tool.
             let name = |t: &String| {
                 if t == "Task" {
@@ -1066,5 +1140,46 @@ mod tests {
             r#"{claude},"label":"smoke","mounts":[{{"host":"/x","guest":"/opt/tools/../../workspace"}}]"#
         );
         assert!(config(&mount).is_err());
+    }
+
+    #[test]
+    fn exp_cov_001_a_session_without_a_manifest_has_no_tools_and_no_files() {
+        let bare = |cli: &str, extra: &str| -> Result<Config> {
+            let mut all = serde_json::json!({
+                "label": "smoke", "run_id": "r1", "binary": "/b", "model": "m", "effort": "low",
+                "prompt": "p", "timeout_secs": 1, "login": "none", "subagents": false,
+                "writable": false, "cli": cli
+            });
+            if cli == "codex" {
+                all["codex_sandbox"] = "read-only".into();
+            }
+            let extra: serde_json::Value = serde_json::from_str(extra).unwrap();
+            for (key, value) in extra.as_object().unwrap() {
+                all[key] = value.clone();
+            }
+            let config: Config = serde_json::from_value(all).map_err(|e| e.to_string())?;
+            config.check().map(|()| config)
+        };
+        for cli in ["claude", "codex"] {
+            assert!(bare(cli, "{}").is_ok(), "{cli}");
+            for extra in [
+                r#"{"mcp_servers":{"s":{"command":"/opt/tools/s"}}}"#,
+                r#"{"mounts":[{"host":"/x","guest":"/opt/tools/x"}]}"#,
+                r#"{"git_dir":"/x"}"#,
+                r#"{"writable":true}"#,
+            ] {
+                let why = bare(cli, extra).unwrap_err();
+                assert!(why.contains("without a manifest"), "{cli} {extra}: {why}");
+            }
+        }
+        for (cli, extra) in [
+            ("claude", r#"{"tools":["Read"]}"#),
+            ("claude", r#"{"tools":["Agent"],"subagents":true}"#),
+            ("codex", r#"{"subagents":true}"#),
+            ("codex", r#"{"codex_sandbox":"workspace-write"}"#),
+        ] {
+            let why = bare(cli, extra).unwrap_err();
+            assert!(why.contains("without a manifest"), "{cli} {extra}: {why}");
+        }
     }
 }

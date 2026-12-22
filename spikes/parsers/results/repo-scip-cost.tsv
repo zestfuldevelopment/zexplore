@@ -1,0 +1,13 @@
+id	mode	exit	seconds	peak_kib	index_bytes
+cargo-codesign-rs	rust	0	4.22	963464	1111550
+cargo-codesign-rs	rust-hardened	0	1.81	929100	1107767
+tellus	rust	0	25.51	3500664	19460083
+tellus	rust-hardened	0	9.83	3248568	19397647
+tokio	rust	0	15.01	2315868	22881252
+tokio	rust-hardened	0	11.97	2194392	22813247
+vercel-error	typescript	0	0.75	314460	226600
+glm-acp-agent	typescript	0	2.86	553008	9170596
+vue-core	typescript	0	10.23	1207460	23873781
+chibi-yomi	python	0	3.30	284904	505217
+s7commplus	python	0	15.31	1009504	10292663
+django	python	0	62.44	4060796	81810294
