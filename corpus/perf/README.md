@@ -52,7 +52,8 @@ belongs to the evaluation's own warm lookup.
 Report each repository on its own, pooled and for each operation: sample count, median (the mean of
 the two middle values), 95th percentile (position ⌈0.95 × n⌉: the 57th of 60, the 19th of 20), the
 maximum, failures, partial answers and the result count of each query. Record the host and its load
-average.
+average. Report too how many `references` requests with a `path` found no symbol of that name there,
+not counting the absent names.
 
 Many answers here are correctly `partial`: a name matches several symbols, a result limit is reached,
 or references stay unresolved. The performance reference says a partial answer is never treated as a
@@ -72,6 +73,9 @@ corpus or the rule shows up there. Do not rewrite the list after any timing has 
 
 ## Limitations
 
+- The `path` of a `references` request is a file in which the lexical scan saw the name defined. Some
+  may be wrong. The engine then answers with an ordinary empty result, which is usually fast, so many
+  wrong paths would make the list look easier than it is. That is why the run reports their number.
 - The scan is not a parser. It misses methods and fields declared without a keyword, such as
   TypeScript class methods, and it can take a word for a definition in code it reads wrongly, such as
   a TypeScript regular expression that holds a quote.
