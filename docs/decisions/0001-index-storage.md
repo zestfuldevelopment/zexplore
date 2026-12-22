@@ -1,6 +1,6 @@
 # 0001 · Index storage and generations
 
-**Status: proposed.** It stays proposed until the parser evidence (ZEXP-13) and the reuse evidence (ZEXP-12) are merged. ZEXP-14 owns this record.
+**Status: recommended. Waiting for the project owner's acceptance.** The evidence it waited for is merged: [parsers and SCIP](../evaluation/tree-sitter-scip.md) (ZEXP-13) and [SpannerCG and CodeGraph](../evaluation/spannercg-codegraph.md) (ZEXP-12). Only the project owner's answer changes the status to accepted. Written under ZEXP-14, updated under ZEXP-39.
 
 It covers EXP-FRESH-001, 002, 004 and 005, EXP-PERF-001 and 002, EXP-RES-001, EXP-DET-001 and 002, EXP-EVAL-003, and EXP-PLAT-002, 004 and 006. No verification matrix entry changes: the measurements come from a [spike](../../spikes/storage) on synthetic graphs.
 
@@ -17,7 +17,9 @@ Claims are marked **observed** (this spike), **documented** (by a vendor, not te
 
 ## Why SQLite
 
-Query speed does not decide this. At 50,000 files every store finds the callers of a symbol in under 5 ms at the median, and the slowest p95 for any query is 28 ms. That p95 comes from names shared by thousands of definitions. The EXP-PERF-001 target is 100 ms, but on a corpus that is not declared yet.
+Query speed does not decide this. At 50,000 files every store finds the callers of a symbol in under 5 ms at the median, and the slowest p95 for any query is 28 ms. That p95 comes from names shared by thousands of definitions.
+
+**The 100 ms target of EXP-PERF-001 is still unproven.** Its [corpus](../verification-matrix.md#performance-reference) is declared: nine pinned repositories, each of which must meet the target. The largest, django, has 2,943 Python files. The spike used larger graphs, but synthetic ones, and timed only the store. It did not run any of the nine repositories, a real parser, or the CLI and MCP layers.
 
 The stores differ in what an update costs and in what happens when several processes share an index.
 
@@ -74,7 +76,7 @@ The `sqlite-copy` query times above were taken before the spike opened finished 
 
 **Readers beside a writer**, on the local Linux host (observed). With eight reader processes and one writer at 10,000 files, no store returned an error or a mixed generation, and the writer finished. The worst reader's p95 was 0.28 ms for SQLite. In a second test the writer was killed 179 to 491 times per store beside one live reader. The reader checked two canary rows and one sampled caller query per snapshot, not every row, and found no error or mixed generation. After the last kill, every row matched the oracle.
 
-ZEXP-12 found that a CodeGraph rebuild can fail this kind of check. A kill or a competing reader left an empty index, and the query exited 0 with no results.
+**Using SQLite is not enough.** CodeGraph 1.6.7 also stores its graph in SQLite, and its rebuild is not atomic ([observed by ZEXP-12](../evaluation/spannercg-codegraph.md#rebuild-and-publication)). With a reader running, 1 of 10 rebuilds failed and left an empty index. After a kill in the first 600 ms, the next query found nothing and exited 0 without a warning. After a later kill, about half the edges were missing. The safety here comes from publishing each generation in one transaction, and from never reporting an unpublished index as an empty answer.
 
 ### Settings that matter
 
@@ -99,7 +101,7 @@ A write transaction replaces the facts of the changed files, rebinds the affecte
 - **Where it is.** The format version is a whole number, raised by any change to the tables or their meaning. It is in the file name, `index-v<format>-<digest>.db`, so two versions normally never open the same file. It is also in the SQLite header: `user_version` holds the number and `application_id` marks the file as zexplore's.
 - **Creating a file.** Set both fields in one transaction, then switch to WAL, then build the index. In that order the main file's header is right even while later commits are only in the WAL file. Stamped after the switch, the header still read 0 (observed). The number never changes afterwards.
 - **Before anything is written.** Read the two fields from the first 100 bytes, without opening the file through SQLite, because opening a database for writing can change it. Reading them changed no file, and `VACUUM INTO` copied both fields to the export (observed). A writer checks again inside its write transaction.
-- **Unknown version or marker.** Leave the file untouched and build beside it. If the name itself is taken by such a file, add `-2`, `-3` and so on. Never overwrite, migrate or delete a file with another format version, because another zexplore may be using it. The cost is disk space, so list such files and let the user remove them.
+- **Unknown version or marker.** Leave the file untouched and build beside it. A file that is not empty and has no version counts as unknown, even if an interrupted build made it. If the name itself is taken by such a file, add `-2`, `-3` and so on. Never overwrite, migrate or delete a file with another format version, because another zexplore may be using it. The cost is disk space, so list such files with their `-wal`, `-shm` and `-journal` companions and let the user remove them. Only a caller granted the whole repository gets the list, because the sizes hint at hidden content.
 - **Cannot write.** If there is no file with a known version and none can be built, report the index as unusable and give the version found. Never report an empty answer (EXP-COV-003). The same applies to an exported file in a sandbox.
 
 An empty file with zexplore's own name is a creation that was interrupted, and may be filled. The spike does not implement these rules. ZE-M1 needs a test in which two format versions share a directory.
@@ -170,13 +172,13 @@ The generation number is a local counter and never appears in a citation.
 
 Pointing a re-export from `a::run` to `b::run` shows why the names alone are not enough. The re-export keeps its name and the importer is not edited, but its call now reaches another function. The spike tests this through a chain of two re-exports, with a missing target, a cycle and an ambiguous pair. It also applies 39 generations of random edits, renames, deletions, additions and retargeted re-exports. After each one, every store matched a clean build (observed, EXP-FRESH-001 and EXP-DET-002). Both tests fail if step 3 and the alias target are left out.
 
-A real resolver has more rules, so each binding must record every key it consulted along the way. Glob imports consult the whole export list of a module. Bound every walk over names from source. An early resolver in the parser spike overflowed its stack on 2 of 9 real repositories, on cycles of glob imports. Bounding the walk fixed it (reported by ZEXP-13 in [PR 5](https://github.com/zestfuldevelopment/zexplore/pull/5), not reviewed yet).
+A real resolver has more rules, so each binding must record every key it consulted along the way. Glob imports consult the whole export list of a module. Bound every walk over names from source. An early resolver in the parser spike overflowed its stack on 2 of the 9 pinned repositories, on cycles of glob imports. Bounding the walk fixed it ([observed by ZEXP-13](../evaluation/tree-sitter-scip.md#defects-found-by-running-on-real-repositories)).
 
-**Rebinding only what changed is not yet shown with a real resolver.** The ZEXP-13 resolver works on the whole project. On django, 2,942 files, it took 0.7 s, after 1.9 s to parse and extract every file (same source). ZE-M1 may start by resolving everything after each edit and storing only the bindings that differ. The clean-build comparison applies either way.
+**Rebinding only what changed is not yet shown with a real resolver.** The ZEXP-13 resolver works on the whole project. On django it took 0.8 s, after 2.4 s to parse and extract every file on one thread ([medians of 5 runs](../evaluation/tree-sitter-scip.md#tree-sitter-cost) on a heavily loaded host, so read them as orders of magnitude). ZE-M1 may start by resolving everything after each edit and storing only the bindings that differ. The clean-build comparison applies either way.
 
 Files such as `Cargo.toml`, `tsconfig.json`, `package.json` and `__init__.py` change how names resolve. Treat a change to one as dirtying every binding in its package. If the affected set cannot be bounded, rebuild.
 
-**Completeness needs data too.** The graph semantics allow a "no callers" answer only if every file parsed and no unresolved site could reach the symbol. So store the status of each file, including skipped files and parse errors, and keep unresolved references as rows with the key they looked up.
+**Completeness needs data too.** The graph semantics allow a "no callers" answer only if every file parsed and no unresolved site could reach the symbol. So store the status of each file, including skipped files and parse errors, and keep unresolved references as rows with the key they looked up and the reason. Also store how many calls each file has inside macros, because the parser spike can count those but not locate them.
 
 **Checks for ZE-M1:** the comparison with a clean build runs as a test on every fixture, and `zexplore` offers a command that does the same on a real index.
 
@@ -207,10 +209,11 @@ SCIP data sits beside syntactic data and never overwrites it.
 - **The class is worked out when a query runs.** The layer stores what the producer claimed. A query returns `compiler_confirmed` only if the layer's snapshot and configuration equal the current ones. Otherwise the edge is at most `inferred`, following the graph semantics. This is one comparison per layer, with no rewriting.
 - **A stale edge must be checked at both ends before it is returned.** An unchanged caller can still name a definition that was deleted or renamed. Return the edge only if the file at the site is unchanged and the target resolves to a definition in the selected snapshot. Cite the target's lines from that snapshot, never from the layer. Otherwise leave the edge out, mark the result partial and give the reason (EXP-FRESH-001, EXP-EVD-001).
 - **An edit anywhere therefore downgrades the whole layer.** That is strict, and it means compiler evidence is rarely current while an agent is editing. ZE-M2 should show it as extra evidence and should not depend on it.
-- **zexplore reads SCIP files and never runs a producer.** explore-parsers observed rust-analyzer's SCIP command running a build script and a procedural macro from the repository (ZEXP-13, [PR 5](https://github.com/zestfuldevelopment/zexplore/pull/5), not reviewed yet). That would break EXP-PRIV-001.
-- **The importer must be told which snapshot the data describes.** ZEXP-13 found no digest per document in SCIP. Without a record of the producer's inputs, import the data as `inferred`.
-- **The producer can be wrong or silent.** ZEXP-13 reports that scip-python named the wrong class at 4,030 call sites in django, and that producers exit 0 when dependencies are missing. So every edge must lead back to its producer and version through its layer, and the layer must list the source files it does not cover.
-- **Normalize paths on import.** ZEXP-13 reports that rust-analyzer and scip-typescript write backslashes on Windows, although the SCIP schema requires `/`. Convert them only for a file known to come from Windows, before any path check. Elsewhere a backslash can be part of a name, so reject the document and list it as not covered.
+- **zexplore reads SCIP files and never runs a producer.** By default, rust-analyzer's `scip` command ran a build script and a procedural macro from the repository ([observed by ZEXP-13](../evaluation/tree-sitter-scip.md#project-code-execution-exp-priv-001)). That would break EXP-PRIV-001 and 004.
+- **The importer must be told which snapshot the data describes.** The SCIP schema has no digest per document, and the producers tested embedded no source text (ZEXP-13). Without a record of the producer's inputs, import the data as `inferred`.
+- **The producer can be wrong or silent.** At 4,030 call sites in django, scip-python's target was `DateTimeField` while the site names another class from the same module. ZEXP-13 did not resolve each site independently. All three producers also exited 0 with a dependency missing. So every edge must lead back to its producer and version through its layer, and the layer must list the source files it does not cover.
+- **Ranges can span lines.** ZEXP-13 counted 710 such ranges in tokio's index and skipped them. Check both ends of a range against the source before storing it, or skip it, count it and report the gap.
+- **Normalize paths on import.** On Windows, rust-analyzer and scip-typescript wrote backslashes, although the SCIP schema requires `/` (ZEXP-13). Convert them only for a file known to come from Windows, before any path check. That conversion is not tested. Elsewhere a backslash can be part of a name, so reject the document and list it as not covered.
 
 ## Rejected options
 
@@ -223,15 +226,20 @@ SCIP data sits beside syntactic data and never overwrites it.
 | Not measured: RocksDB and fjall | Log-structured stores suit heavy writes, which this is not | Sustained indexing of very large repositories |
 | Not measured: DuckDB | Built for scans, while these queries are short lookups | Analytical questions over whole graphs |
 
-**Reopen the decision** if the pinned corpus shows a warm median near 100 ms, if updates after a typical edit exceed about a second, or if the parser evidence needs a data model this one cannot hold.
+**Reopen the decision** if any of these happens:
+
+- On one of the nine pinned repositories, storage takes a large part of a warm median near or above 100 ms.
+- Storing a typical edit takes more than about a second, not counting parsing and resolution.
+- A power cut or a supported file system damages a published generation.
+- The ZE-M1 resolver needs data that these tables cannot hold. The merged parser evidence does not: unresolved sites with reasons, counts for each file, and a producer for each edge all fit as rows.
 
 ## Comparison rubric
 
-EXP-EVAL-003 asks for every option on every criterion in the [rubric](../milestones.md#comparison-rubric). SQLite here is the WAL design with its export. *O* is observed in this spike, *S* is read from source or licence files, and unknown means not tested.
+EXP-EVAL-003 asks for every option on every criterion in the [rubric](../milestones.md#comparison-rubric). SQLite here is the WAL design with its export. *O* is observed in this spike, *S* is read from source or licence files, and unknown means not tested. The last column stands for three options, and each "unknown" there applies to all three.
 
 | Criterion | SQLite, WAL (chosen) | SQLite file per generation | redb | LMDB | Flat file | RocksDB, fjall, DuckDB |
 | --- | --- | --- | --- | --- | --- | --- |
-| Correctness | Expected callers on this spike's fixture (O). Precision and recall unknown. | Same | Same | Same | Same | Unknown |
+| Correctness | Expected callers on this spike's fixture (O). Precision and recall, by language and edge kind: unknown. | Same | Same | Same | Same | Unknown |
 | Disclosure | Keeps ambiguous and unresolved references, and tells "no index" from "no callers" (O) | Same | Same | Same | Same | Unknown |
 | Offline use | Tests pass with no network (O) | Same | Same | Same | Same | Unknown |
 | Execution | Stores rows and runs no repository code (O) | Same | Same | Same | Same | Unknown |
@@ -241,13 +249,13 @@ EXP-EVAL-003 asks for every option on every criterion in the [rubric](../milesto
 | Platforms run | All four | All four | All four | All four | All four | None |
 | Terms | SQLite is public domain, rusqlite is MIT (S) | Same | MIT or Apache-2.0 (S) | OpenLDAP Public License, heed is MIT (S) | Our own code | RocksDB: GPL-2.0 or Apache-2.0. fjall: MIT or Apache-2.0. DuckDB: MIT (S). |
 
-- **Precision and recall belong to the parser and resolver.** Every store returned the same rows, so the choice of store does not change them. The parser record scores them (ZEXP-13).
+- **Precision and recall belong to the parser and resolver.** Every store returned the same rows, so the choice of store does not change them. The parser evaluation [scores them by language and edge kind](../evaluation/tree-sitter-scip.md#fixtures-precision-and-recall). It did not use any of these stores.
 - **Terms** were read in the crates used, and in each project's repository for the three that were not measured. The licences of the measured stores do not restrict publishing results.
 
 ## Limits of the evidence
 
-- **RocksDB, fjall and DuckDB were not run.** Unknown does not count against them. They were left out because of their purpose, as the table above says.
-- **Synthetic graphs.** 20 definitions and 100 references per file, with a skewed choice of targets. Repeat with real facts once a parser exists.
+- **RocksDB, fjall and DuckDB were not run.** Nothing blocked them. They were left out because of their purpose, as the table of rejected options says. Unknown does not count for or against them.
+- **Synthetic graphs.** 20 definitions and 100 references per file, with a skewed choice of targets. Repeat with facts from the pinned repositories in ZE-M1.
 - **The binding rule is a stand-in**, so update costs show storage work, not resolver work. Parsing is excluded.
 - **SQLite's row in the read-only mount table** needs the WAL files to exist, and the spike keeps them.
 - **The live reader in the kill test samples.** It would miss damage outside the canaries and the callers it asked for. The other kill tests compare every row.
