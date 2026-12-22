@@ -1,0 +1,224 @@
+# Graph semantics and ground-truth labels
+
+[Architecture](../architecture.md) · [Requirements](../requirements.md) · [Verification matrix](../verification-matrix.md)
+
+This document fixes what a definition, a reference, a call and an unresolved edge mean. A labeller, an indexer and a grader all use it. It supports EXP-COV-001 and EXP-PLAT-001 in ZE-M0 and defines the terms behind EXP-ACC-001 to EXP-ACC-004, EXP-COV-002 and EXP-COV-003.
+
+The schemas are in [`corpus/schema`](../../corpus/schema) and the first fixtures in [`corpus/fixtures`](../../corpus/fixtures).
+
+## Two separate questions
+
+A **label** says what is true of the source. A **tool's edge** says what the tool concluded and how it found out. They use different fields, because a person reading source cannot produce compiler evidence and a tool cannot define its own ground truth.
+
+| Side | Field | Values |
+| --- | --- | --- |
+| Label | `resolution` | `exact`, `dispatch`, `external`, `unresolvable` |
+| Label | `requires` | `syntax`, `types`, `expansion`, `runtime` |
+| Tool | evidence class | `compiler_confirmed`, `syntactic`, `inferred`, `unresolved` |
+
+## Snapshots and positions
+
+A snapshot is a set of files with fixed bytes. Everything below is relative to one snapshot. Code outside it is not considered, so "no callers" means no callers in the snapshot.
+
+- **Path.** Relative, separated by `/`, spelled exactly as stored.
+- **Line.** One plus the number of `0x0A` bytes before the position. A carriage return belongs to the line it ends.
+- **Column.** One plus the number of bytes since the start of the line. Columns count UTF-8 bytes, not characters or UTF-16 units. Convert SCIP and language-server positions before comparing.
+- **Extent.** The inclusive first and last line of a definition. It includes decorators, attributes and overload signatures and excludes comments above them.
+- **Tree digest.** SHA-256 over one line per file, `<file sha256>  <path>\n`, sorted by the UTF-8 bytes of the path. For a Git source, hash blob bytes. A checkout may have converted line endings.
+
+File modes are left out of the digest because Windows does not keep the executable bit.
+
+## Symbols
+
+A symbol is one definition in one snapshot. Its label ID is `<path>#<qualified name>`, for example `src/legacy.rs#parse_config`. Names are joined with `.`. A Rust trait method names its implementation, as in `src/source.rs#<FileSource as Source>.read`. A path followed by an empty name, `src/legacy.rs#`, is the file's module and owns top-level code.
+
+Two definitions with the same qualified name in one file get `~2`, `~3` and so on in source order. This covers conditional compilation and Python redefinition.
+
+**Match a tool's definition to a label by the position of its name, never by the ID string.** Tools spell identities differently.
+
+| Case | Rule |
+| --- | --- |
+| Same name in two modules | Two symbols. |
+| Overloads that share one body (TypeScript, Python `typing.overload`) | One symbol at the implementation. The signatures are listed in `declarations`, and a match on any of them counts. |
+| Overloads with separate bodies (Swift, Kotlin) | One symbol each. |
+| Re-export or import alias | Not a symbol. It is another name for the same symbol. |
+| Decorated definition | One symbol: the function as written. A use of the name refers to it even if the decorator returns a wrapper. |
+| Definition produced by a macro | A symbol at the token that supplies its name, with `requires: expansion`. |
+| Checked-in generated file | Ordinary symbols. The manifest gives the file the role `generated`. |
+| Generated file that is absent | Not in the snapshot. Uses of it are `external`. |
+| Locals and parameters | Not labelled. A local that hides a labelled name is a text match with the reason `local_binding`. |
+
+## Edges
+
+Each edge has a source symbol (`from`), a site and a target (`to`). The source is the innermost named function or method that contains the site. Closures belong to the function around them. Top-level code belongs to the module.
+
+| Kind | Meaning |
+| --- | --- |
+| `calls` | The site invokes the target. Constructing a class is a call to the class. If a tool reports the constructor instead, map it to the class. Applying a decorator is a call by the code that runs the definition. Invoking a macro is a call to the macro. |
+| `references` | The site names the target without calling it. Passing a function as a value is a reference. |
+| `imports` | The site brings the target into a file. |
+| `re_exports` | The site makes the target available under this module. In Python this applies to `__init__.py`. |
+| `implements` | A type declares that it implements or extends another. |
+| `overrides` | A method fulfils or replaces a method of a supertype. |
+
+Containment is the `container` field and is not an edge. File dependencies and suggested tests are derived from these edges and are always reported separately from them (EXP-ACC-004). A test that reaches a symbol by a path of certain calls covers it by that path. Any other suggestion, such as a matching file name, is `inferred`.
+
+The site is the token that names the target. For a call whose callee has no name, such as `handlers[name](text)`, it is the first token of the callee expression.
+
+A name in a comment, a string or a hidden local is a **text match**, never an edge (EXP-ACC-002).
+
+### Resolution
+
+| Value | Meaning |
+| --- | --- |
+| `exact` | The source fixes one target. |
+| `dispatch` | The declared target is known and a subtype may run instead. `to` is the declared method and `candidates` lists the implementations. |
+| `external` | The target is outside the snapshot. This is resolved, not unknown. |
+| `unresolvable` | No single target follows from the source. `candidates` lists what the source shows it may reach. |
+
+`candidates_complete` is true when the source shows that nothing else labelled can be reached. It is false for evaluated code and for modules imported by a computed name.
+
+### Least evidence
+
+| `requires` | Enough to establish the fact |
+| --- | --- |
+| `syntax` | Parse trees, lexical scope and the language's module rules, including re-exports and aliases. |
+| `types` | Type checking, for example to find the method behind a receiver. |
+| `expansion` | Macro expansion or generated source. |
+| `runtime` | Not decidable from source. |
+
+A tool without type information should leave a `types` edge unresolved or mark it `inferred`. That is a coverage limit, not an error.
+
+## Evidence classes for tools
+
+Every edge a tool returns carries one class and names its producer and version.
+
+| Class | Use when |
+| --- | --- |
+| `compiler_confirmed` | A compiler or type checker for the language bound this name on exactly this snapshot. Data imported from one, such as SCIP, counts under the same condition. |
+| `syntactic` | Parse trees, scope and module rules lead to one definition. A unique name alone is not enough. |
+| `inferred` | A heuristic, a name match or a model suggested the target. |
+| `unresolved` | The tool found the site and does not know the target. |
+
+**Compiler data from another snapshot cannot confirm an edge.** Types cross files, so every input the producer read must match, including configuration and dependency locks. If any differs, or the producer did not record its inputs, the edge is at most `inferred`.
+
+The evidence class of a path is its weakest edge, in the order of the table.
+
+## Queries
+
+**Definitions** takes a simple name and returns every symbol with that name. Resolving a qualified identity returns one symbol or none.
+
+**References** returns every site that names the subject, including calls, imports and re-exports, each with its kind. It leaves out the definition itself and `overrides` edges.
+
+**Callers** and **callees** return distinct symbols, not call sites. Two calls from one function give one caller. The sites are evidence for that caller.
+
+- Depth 1 is direct callers. Depth 2 adds their callers, and so on. Each symbol appears once at its smallest depth.
+- Depth 0 is an invalid request. Its empty result could be read as "no callers".
+- The start symbol appears only if a cycle leads back to it, at the length of the shortest cycle. A directly recursive function is its own caller at depth 1.
+- An alias leads to the symbol it names. It never adds a result.
+- A result is `certain` when some path within the depth uses only edges whose `to` is the next symbol. It is `possible` when every path needs a candidate.
+- Paths ignore calling context. If two functions pass different values to one helper, both are possible callers of either value.
+
+**Order.** Definitions and references sort by path bytes, line and column. Callers and callees sort by depth first. This is the comparison order for labels (EXP-DET-001). A ranker may present results differently.
+
+## Completeness
+
+An answer is `complete` or `partial`. Completeness is relative to the authorized scope of the query.
+
+| Results | Completeness | Meaning |
+| --- | --- | --- |
+| Some | `complete` | These are all of them. |
+| Some | `partial` | These exist and there may be more. |
+| None | `complete` | **Verified empty.** |
+| None | `partial` | **Unknown.** Never report this as "none". |
+
+A tool may claim `complete` only when all of these hold:
+
+1. The subject resolved to one symbol. For a definitions query, no unexpanded macro or evaluated code could define the name.
+2. Every file in scope was read, is in a supported language and parsed without errors.
+3. The index matches the bytes of the snapshot.
+4. No limit, timeout or cancellation cut the search short.
+5. No unresolved site in scope may reach the subject or any symbol the search expanded.
+
+Point 5 needs care. A site can be ruled out only if its candidates are known in full and exclude the subject. For example, `plugin.parse_config()` with an unknown receiver cannot reach a function that is never exposed under that name. A tool that cannot show this must answer `partial`. `eval` rules out nothing, so it makes every caller and reference query over its scope partial.
+
+An unresolvable site stays a blocker even when all its candidates are known, because the source does not say which one runs. A `dispatch` site with complete candidates is not a blocker. Its implementations are returned as `possible`.
+
+A partial answer lists its reasons. If files were left out by permission, say that the answer covers the authorized scope and do not reveal names, counts or edges from outside it (EXP-ISO-001).
+
+In a label, `completeness` is the strongest claim the source supports and `blockers` names the edges that prevent more.
+
+## Grading
+
+| Label | Tool answer | Grade |
+| --- | --- | --- |
+| `exact` or `dispatch` | The `to` symbol, with evidence at least as strong as `requires` | Correct |
+| `exact` or `dispatch` | The `to` symbol as `syntactic`, when `requires` is `types` or `expansion` | Correct target, overclaimed evidence |
+| `exact` or `dispatch` | The `to` symbol as `inferred` | Correct target, counted separately |
+| `exact` or `dispatch` | `unresolved` | Missed, disclosed |
+| `exact` or `dispatch` | No edge | Missed, silent |
+| Any | A symbol that is neither `to` nor a labelled candidate | Wrong |
+| `unresolvable` | `unresolved` | Correct |
+| `unresolvable` | Candidates as `inferred` | Correct if every one is a labelled candidate |
+| `unresolvable` | One target as `syntactic` or `compiler_confirmed` | Wrong |
+| Text match | Any edge | Wrong |
+
+For whole answers, claiming `complete` when the label is `partial`, or while results are missing, is **false completeness**. Count it on its own, because it is the error that makes an agent act on a wrong "no callers". Claiming `partial` when the label is `complete` is a coverage limit.
+
+Compute precision and recall per language and edge kind, with counts. Leave out edges to external symbols, locals, parameters and modules. SCIP has no call role, so score its occurrences as references, where a labelled call also counts as a reference.
+
+A file labelled `exhaustive` allows false positives to be counted. A file labelled `selected` allows only its listed facts to be graded, which suits real repositories.
+
+## First fixtures
+
+All source is synthetic. The labels come from reading it, and no indexer or language server output was used.
+
+| Fixture | Similar names | Direct callers of the current parser |
+| --- | --- | --- |
+| `rust-similar-names` | `config.rs#parse_config`, `legacy.rs#parse_config`, plus `parse_config_line` | `include`, `describe`, `load`, `reload` |
+| `typescript-similar-names` | `config.ts#parseConfig`, `legacy.ts#parseConfig`, plus `parseConfigLine` | `include`, `load`, `reload`; possibly `runNamed`, `runPlugin` |
+| `python-similar-names` | `config.py#parse_config`, `legacy.py#parse_config`, plus `parse_config_line` | `include`, `load`, `reload`; possibly `traced.wrapper` |
+| `python-unknown-empty` | None. It pairs with the verified-empty queries above. | `unused` has no known caller and the answer is unknown |
+
+Each of the first three also holds a comment, a string and a hidden local that contain the name, an alias, a function passed as a value, a diamond, a cycle, an unused function whose empty answer is verified, and an absent name.
+
+### What a parser cannot resolve
+
+| Fixture | Site | Why | `requires` |
+| --- | --- | --- | --- |
+| Rust | `parser(text)` in `run` | The target is a function pointer argument. | `runtime` |
+| Rust | `source.read()` in `read_any` | A trait object may be either implementation. | `types` |
+| Rust | `MemorySource.read()` in `read_memory` | The method depends on the receiver's type. | `types` |
+| Rust | `parse_config_fast`, and the call in the macro body | The function exists only after expansion. | `expansion` |
+| Rust | The call inside `format!` in `describe` | Macro arguments are tokens until expanded. | `expansion` |
+| TypeScript | `handlers[name](text)` in `runNamed` | The key is an argument. | `runtime` |
+| TypeScript | `plugin.parseConfig(text)` in `runPlugin` | The receiver is `any`. | `runtime` |
+| TypeScript | `source.read()` in `readAny`, `new MemorySource().read()` in `readMemory` | The method depends on the receiver's type. | `types` |
+| Python | `function(*args)` in `traced.wrapper` | The target is whichever function was decorated. | `runtime` |
+| Python | `getattr(legacy, f"parse_{kind}")(text)` in `load_by_kind` | The name is computed. | `runtime` |
+| Python | `source.read()` in `read_any` | The receiver has no type. | `runtime` |
+| Python | `MemorySource().read()` in `read_memory` | The method depends on the receiver's type. | `types` |
+| Python | `eval(expression)` in `evaluate` | The string can call anything. | `runtime` |
+
+### Checking them
+
+```sh
+uv run corpus/schema/check.py --self-test
+```
+
+The checker validates both files against their schemas, compares every digest and position with the bytes on disk, and finds any use of a labelled name that has no label. It recomputes each expected answer from the labelled edges. The self-test breaks a copy of each fixture in nine ways and requires a rejection for the right reason. The checker reads files only. It never runs fixture code.
+
+It cannot tell whether a label is true, and it does not notice a definition that nobody labelled. Those need review.
+
+[`corpus/fixtures/.gitattributes`](../../corpus/fixtures/.gitattributes) stops Git from converting line endings. `app/legacy.py` is stored with CRLF and has a two-byte character before a call, so a wrong line or column conversion fails.
+
+### Filesystem assumptions
+
+The fixtures need no case-sensitive filesystem, no Unicode paths and no symlinks, so all four native targets can hold them. A corpus that does need one says so in its manifest, and a host without it reports Blocked. Case collisions, Unicode spellings and links outside the scope (EXP-PLAT-002) cannot be checked out everywhere. Tests for those must create the files at run time.
+
+## Not covered yet
+
+- Imports of modules, and modules named in a path such as `config::parse_config`, are not labelled.
+- No fixture has a broken or unsupported file (EXP-COV-002), an excluded scope (EXP-ISO-001) or paired LF and CRLF copies (EXP-PLAT-003).
+- No fixture exercises conditional compilation, checked-in generated files, Rust procedural macros, inherited methods without an override, or TypeScript decorators. The rules above are untested for those.
+- Swift, Kotlin and Dart arrive in ZE-M4. The overload rule is a proposal until then.
