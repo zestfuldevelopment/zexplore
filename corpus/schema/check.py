@@ -1,0 +1,371 @@
+#!/usr/bin/env python3
+# /// script
+# requires-python = ">=3.10"
+# dependencies = ["jsonschema==4.25.1"]
+# ///
+"""Check embedded corpus fixtures (EXP-COV-001, EXP-PLAT-001).
+
+    uv run corpus/schema/check.py             check every fixture
+    uv run corpus/schema/check.py --self-test also prove that broken input is rejected
+
+The rules are in docs/design/graph-semantics.md. Reads files only: it never runs
+fixture code and never uses the network.
+"""
+import copy
+import hashlib
+import json
+import re
+import shutil
+import sys
+import tempfile
+import unicodedata
+from pathlib import Path
+
+from jsonschema import Draft202012Validator
+
+SCHEMA_DIR = Path(__file__).resolve().parent
+FIXTURE_DIR = SCHEMA_DIR.parent / "fixtures"
+WINDOWS_RESERVED = re.compile(r"(?i)^(con|prn|aux|nul|com[0-9]|lpt[0-9])(\.|$)")
+
+
+def sha256(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+def path_key(path):
+    return path.encode("utf-8")
+
+
+def line_endings(data):
+    crlf = data.count(b"\r\n")
+    lf = data.count(b"\n") - crlf
+    return "mixed" if crlf and lf else "crlf" if crlf else "lf" if lf else "none"
+
+
+def tree_digest(files):
+    rows = sorted(files, key=lambda f: path_key(f["path"]))
+    return sha256(b"".join(f"{f['sha256']}  {f['path']}\n".encode("utf-8") for f in rows))
+
+
+def schema_errors(name, document):
+    validator = Draft202012Validator(json.loads((SCHEMA_DIR / name).read_text("utf-8")))
+    return [f"{name}: {'/'.join(map(str, e.path)) or '(root)'}: {e.message}"
+            for e in validator.iter_errors(document)]
+
+
+def check_manifest(directory, manifest):
+    """Compare the manifest with the bytes on disk. Return (errors, {path: bytes})."""
+    errors = schema_errors("manifest.schema.json", manifest)
+    if errors:
+        return errors, {}
+    if manifest["source"]["type"] != "embedded":
+        return ["only embedded sources can be checked offline"], {}
+    if manifest["id"] != directory.name:
+        errors.append(f"id {manifest['id']} differs from directory {directory.name}")
+
+    root = directory / manifest["source"]["root"]
+    on_disk = {}
+    for entry in root.rglob("*"):
+        if entry.is_symlink():
+            errors.append(f"symlink on disk: {entry.name}")
+        elif entry.is_file():
+            on_disk[entry.relative_to(root).as_posix()] = entry.read_bytes()
+
+    paths = [f["path"] for f in manifest["files"]]
+    if paths != sorted(set(paths), key=path_key):
+        errors.append("files are not unique and sorted by path bytes")
+    for path in sorted(on_disk.keys() - set(paths)):
+        errors.append(f"not in manifest: {path}")
+    for f in manifest["files"]:
+        path = f["path"]
+        if "\n" in path or any(part in ("", ".", "..") for part in path.split("/")):
+            errors.append(f"path is not normalized: {path}")
+        elif path not in on_disk:
+            errors.append(f"missing on disk: {path}")
+        else:
+            data = on_disk[path]
+            for field, actual in (("bytes", len(data)), ("sha256", sha256(data)),
+                                  ("line_endings", line_endings(data))):
+                if f[field] != actual:
+                    errors.append(f"{path}: {field} is {actual}, manifest says {f[field]}")
+
+    if manifest["file_count"] != len(paths):
+        errors.append(f"file_count is {len(paths)}")
+    if manifest["tree_sha256"] != tree_digest(manifest["files"]):
+        errors.append(f"tree_sha256 is {tree_digest(manifest['files'])}")
+    actual = {
+        "requires_case_sensitive": len({p.casefold() for p in paths}) != len(paths),
+        "requires_unicode_preserving": not all(p.isascii() for p in paths),
+        "requires_symlinks": any(e["reason"] == "symlink" for e in manifest["excluded"]),
+        "longest_path_bytes": max(len(path_key(p)) for p in paths),
+    }
+    if manifest["filesystem"] != actual:
+        errors.append(f"filesystem is {actual}")
+    if len({unicodedata.normalize("NFC", p) for p in paths}) != len(paths):
+        errors.append("two paths differ only by Unicode normalization")
+    for path in paths:
+        if any(WINDOWS_RESERVED.match(part) or part.endswith((".", " ")) or re.search(r'[<>:"|?*]', part)
+               for part in path.split("/")):
+            errors.append(f"path cannot exist on Windows: {path}")
+    return errors, on_disk
+
+
+def reaches(edge, symbol):
+    """'certain', 'possible' or None."""
+    if edge["to"] == symbol:
+        return "certain"
+    return "possible" if symbol in edge.get("candidates", []) else None
+
+
+def traverse(edges, start, depth, direction):
+    """Return {symbol: (distance, certainty)} for callers or callees."""
+    calls = [e for e in edges if e["kind"] == "calls"]
+
+    def step(symbol, certain_only):
+        for e in calls:
+            if direction == "callers":
+                how = reaches(e, symbol)
+                pairs = [(e["from"], how)] if how else []
+            else:
+                pairs = [(t, reaches(e, t)) for t in {e["to"], *e.get("candidates", [])} - {None}
+                         ] if e["from"] == symbol else []
+            for other, how in pairs:
+                if how == "certain" or not certain_only:
+                    yield other
+
+    def distances(certain_only):
+        found, frontier = {}, {start}
+        for distance in range(1, depth + 1):
+            frontier = {o for s in frontier for o in step(s, certain_only)} - found.keys()
+            found.update(dict.fromkeys(frontier, distance))
+        return found
+
+    certain = distances(True)
+    return {s: (d, "certain" if s in certain else "possible") for s, d in distances(False).items()}
+
+
+def expected_answer(labels, query):
+    """Recompute a query's answer from the labelled symbols and edges."""
+    symbols = {s["id"]: s for s in labels["symbols"]}
+    edges = labels["edges"]
+    # A dispatch edge with an incomplete candidate list hides targets just as an unresolvable edge does.
+    uncertain = [e for e in edges if e["resolution"] == "unresolvable" or not e.get("candidates_complete", True)]
+
+    def may_reach(targets):
+        return [e for e in uncertain if not e["candidates_complete"]
+                or e["resolution"] == "unresolvable" and targets & set(e["candidates"])]
+
+    def position(symbol_id):
+        s = symbols[symbol_id]
+        return path_key(s["file"]), s["line"], s["column"], path_key(symbol_id)
+
+    operation = query["operation"]
+    if operation == "definitions":
+        ids = [s["id"] for s in labels["symbols"] if s["name"] == query["name"] and s["kind"] != "module"]
+        results = [{"symbol": i} for i in sorted(ids, key=position)]
+        blockers = [e for e in uncertain if e.get("reason") == "evaluated_code"]
+    elif operation == "references":
+        hits = [e for e in edges if e["kind"] != "overrides" and e["to"] == query["subject"]]
+        hits.sort(key=lambda e: (path_key(e["site"]["file"]), e["site"]["line"], e["site"]["column"], int(e["id"][1:])))
+        results = [{"edge": e["id"]} for e in hits]
+        blockers = may_reach({query["subject"]})
+    else:
+        found = traverse(edges, query["subject"], query["depth"], operation)
+        order = sorted(found, key=lambda s: (found[s][0], position(s)))
+        results = [{"symbol": s, "depth": found[s][0], "certainty": found[s][1]} for s in order]
+        expanded = {query["subject"]} | {s for s in found if found[s][0] < query["depth"]}
+        blockers = may_reach(expanded) if operation == "callers" else [e for e in uncertain if e["from"] in expanded]
+    return {"completeness": "partial" if blockers else "complete", "results": results,
+            "blockers": sorted((e["id"] for e in blockers), key=lambda i: int(i[1:]))}
+
+
+def check_labels(manifest, labels, contents):
+    errors = schema_errors("labels.schema.json", labels)
+    if errors:
+        return errors
+    if labels["corpus"] != manifest["id"]:
+        errors.append("labels name another corpus")
+    if labels["tree_sha256"] != manifest["tree_sha256"]:
+        errors.append("labels are stale: tree_sha256 differs from the manifest")
+    lines = {path: data.split(b"\n") for path, data in contents.items()}
+    symbols = {s["id"]: s for s in labels["symbols"]}
+    edges = {e["id"]: e for e in labels["edges"]}
+    if len(symbols) != len(labels["symbols"]):
+        errors.append("duplicate symbol id")
+    if len(edges) != len(labels["edges"]):
+        errors.append("duplicate edge id")
+
+    def check_site(site, what):
+        rows = lines.get(site["file"])
+        start, token = site["column"] - 1, site["text"].encode("utf-8")
+        if rows is None or site["line"] > len(rows) or rows[site["line"] - 1][start:start + len(token)] != token:
+            errors.append(f"{what}: {site['text']!r} is not at {site['file']}:{site['line']}:{site['column']}")
+
+    def need(symbol_id, what):
+        if symbol_id is not None and symbol_id not in symbols:
+            errors.append(f"{what}: unknown symbol {symbol_id}")
+
+    accounted = set()
+    names = {}
+    for s in labels["symbols"]:
+        what = f"symbol {s['id']}"
+        if not s["id"].startswith(s["file"] + "#"):
+            errors.append(f"{what}: id does not start with its file")
+        need(s["container"], what)
+        first, last = s["extent"]
+        total = len(contents.get(s["file"], b"").splitlines())
+        if not first <= s["line"] <= last <= total:
+            errors.append(f"{what}: extent does not hold the name or leaves the file")
+        if s["kind"] == "module":
+            continue
+        names.setdefault(s["name"], set()).add(s["id"])
+        for site in [dict(file=s["file"], line=s["line"], column=s["column"], text=s["name"])] + s.get("declarations", []):
+            check_site(site, what)
+            accounted.add((site["file"], site["line"], site["column"]))
+    for e in labels["edges"]:
+        if "alias" in e:
+            names.setdefault(e["alias"], set()).add(e["to"])
+    for e in labels["edges"]:
+        what = f"edge {e['id']}"
+        for symbol_id in [e["from"], e["to"], *e.get("candidates", [])]:
+            need(symbol_id, what)
+        site = e["site"]
+        check_site(site, what)
+        accounted.add((site["file"], site["line"], site["column"]))
+        if e["to"] and e["to"] not in names.get(site["text"], ()):
+            errors.append(f"{what}: {site['text']!r} is not a name of {e['to']}")
+        if "alias" in e and site["file"] in lines and site["line"] <= len(lines[site["file"]]):
+            row = lines[site["file"]][site["line"] - 1]
+            at = row.find(e["alias"].encode("utf-8"), site["column"] - 1 + len(site["text"].encode("utf-8")))
+            if at < 0:
+                errors.append(f"{what}: alias is not on the line")
+            accounted.add((site["file"], site["line"], at + 1))
+    for m in labels["text_matches"]:
+        check_site(m["site"], "text match")
+        where = (m["site"]["file"], m["site"]["line"], m["site"]["column"])
+        if where in accounted:
+            errors.append(f"text match is also a definition or an edge: {where}")
+        accounted.add(where)
+    if errors:
+        return errors
+
+    if labels["labelling"] == "exhaustive":
+        word = re.compile(rb"(?<![A-Za-z0-9_])(" + b"|".join(
+            re.escape(n.encode("utf-8")) for n in sorted(names)) + rb")(?![A-Za-z0-9_])")
+        for f in manifest["files"]:
+            if f["language"] is None:
+                continue
+            for number, row in enumerate(lines[f["path"]], 1):
+                for match in word.finditer(row):
+                    if (f["path"], number, match.start() + 1) not in accounted:
+                        errors.append(f"unlabelled {match.group().decode()} at {f['path']}:{number}:{match.start() + 1}")
+    ids = [q["id"] for q in labels["queries"]]
+    if len(ids) != len(set(ids)):
+        errors.append("duplicate query id")
+    for q in labels["queries"]:
+        if q.get("subject") is not None and q["subject"] not in symbols:
+            errors.append(f"query {q['id']}: unknown subject")
+        elif q["expected"] != (actual := expected_answer(labels, q)):
+            errors.append(f"query {q['id']}: edges give {json.dumps(actual)}")
+    return errors
+
+
+def check_fixture(directory):
+    manifest = json.loads((directory / "manifest.json").read_text("utf-8"))
+    labels = json.loads((directory / "labels.json").read_text("utf-8"))
+    errors, contents = check_manifest(directory, manifest)
+    return errors or check_labels(manifest, labels, contents), manifest, labels
+
+
+def self_test(directory):
+    """Break a copy of one fixture in known ways. Each must be rejected for the stated reason."""
+    _, manifest, labels = check_fixture(directory)
+    source = next(f["path"] for f in manifest["files"] if f["language"])
+
+    def flip_byte(root, _):
+        path = root / "files" / source
+        data = bytearray(path.read_bytes())
+        data[0] ^= 1
+        path.write_bytes(data)
+
+    def convert_line_endings(root, _):
+        path = root / "files" / source
+        path.write_bytes(path.read_bytes().replace(b"\n", b"\r\n"))
+
+    def add_file(root, _):
+        (root / "files" / "extra.txt").write_bytes(b"extra\n")
+
+    def edit(change):
+        def apply(root, documents):
+            change(documents)
+            for name, document in documents.items():
+                (root / f"{name}.json").write_text(json.dumps(document), "utf-8")
+        return apply
+
+    first_exact = next(i for i, e in enumerate(labels["edges"]) if e["resolution"] == "exact" and "alias" not in e)
+    empty = next(i for i, q in enumerate(labels["queries"]) if not q["expected"]["results"])
+    cases = [
+        ("changed byte", flip_byte, "sha256 is"),
+        ("converted line endings", convert_line_endings, "line_endings is crlf"),
+        ("extra file", add_file, "not in manifest"),
+        ("stale labels", edit(lambda d: d["labels"].update(tree_sha256="0" * 64)), "stale"),
+        ("shifted column", edit(lambda d: d["labels"]["edges"][first_exact]["site"].update(column=99)), "is not at"),
+        ("dropped edge", edit(lambda d: d["labels"]["edges"].pop(first_exact)), "unlabelled"),
+        ("exact edge without target", edit(lambda d: d["labels"]["edges"][first_exact].update(to=None)), "labels.schema.json"),
+        ("flipped completeness", edit(lambda d: d["labels"]["queries"][empty]["expected"].update(
+            completeness="partial" if d["labels"]["queries"][empty]["expected"]["completeness"] == "complete" else "complete")), "edges give"),
+        ("newline at the end of a path", edit(lambda d: d["manifest"]["excluded"].append(
+            {"path": "link\n", "reason": "symlink"})), "manifest.schema.json: excluded/0/path"),
+        ("unknown field", edit(lambda d: d["manifest"].update(extra=1)), "manifest.schema.json"),
+    ]
+    dispatch = next((i for i, e in enumerate(labels["edges"]) if e["resolution"] == "dispatch"), None)
+    if dispatch is not None:
+        def hide_implementation(documents):
+            """Drop one implementation from an incomplete list, then claim that it has no callers."""
+            edge = documents["labels"]["edges"][dispatch]
+            hidden = edge["candidates"].pop(0)
+            edge["candidates_complete"] = False
+            documents["labels"]["queries"] = [{
+                "id": "false-empty", "operation": "callers", "subject": hidden, "depth": 1,
+                "expected": {"completeness": "complete", "results": [], "blockers": []}}]
+        cases.append(("incomplete dispatch claimed as verified empty", edit(hide_implementation),
+                      f'query false-empty: edges give {{"completeness": "partial", "results": [], "blockers": ["{labels["edges"][dispatch]["id"]}"]}}'))
+    failed = 0
+    for name, breaker, reason in cases:
+        with tempfile.TemporaryDirectory() as scratch:
+            root = Path(scratch) / directory.name
+            shutil.copytree(directory, root)
+            breaker(root, copy.deepcopy({"manifest": manifest, "labels": labels}))
+            errors, _, _ = check_fixture(root)
+        ok = any(reason in e for e in errors)
+        failed += not ok
+        print(f"{'ok  ' if ok else 'FAIL'} self-test {directory.name}: {name}")
+    return failed
+
+
+def main():
+    if sys.argv[1:] not in ([], ["--self-test"]):
+        sys.exit(__doc__)
+    for schema in sorted(SCHEMA_DIR.glob("*.schema.json")):
+        Draft202012Validator.check_schema(json.loads(schema.read_text("utf-8")))
+        print(f"ok   {schema.name}")
+    fixtures = sorted(p.parent for p in FIXTURE_DIR.glob("*/manifest.json"))
+    failed = 0 if fixtures else 1
+    for directory in sorted(p for p in FIXTURE_DIR.iterdir() if p.is_dir()):
+        if directory not in fixtures:
+            print(f"FAIL {directory.name}: no manifest.json")
+            failed += 1
+    for directory in fixtures:
+        errors, manifest, labels = check_fixture(directory)
+        failed += bool(errors)
+        counts = f"{len(labels['symbols'])} symbols, {len(labels['edges'])} edges, {len(labels['queries'])} queries"
+        print(f"{'FAIL' if errors else 'ok  '} {directory.name}: {counts}, tree {manifest['tree_sha256'][:12]}")
+        for error in errors:
+            print(f"     {error}")
+        if not errors and "--self-test" in sys.argv:
+            failed += self_test(directory)
+    sys.exit(1 if failed else 0)
+
+
+if __name__ == "__main__":
+    main()

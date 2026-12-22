@@ -1,0 +1,27 @@
+{
+  "schema_version": 1,
+  "id": "python-unknown-empty",
+  "description": "One Python file that evaluates a string. Nothing in it can be verified as having no callers.",
+  "requirements": ["EXP-COV-001", "EXP-PLAT-001", "EXP-COV-003"],
+  "languages": ["python"],
+  "source": {"type": "embedded", "root": "files"},
+  "file_count": 1,
+  "tree_sha256": "4db3ab83ed00ae73b8e51e468232a789e2dae65611ca0d771bcb6c2efd39a765",
+  "files": [
+    {
+      "path": "evaluate.py",
+      "bytes": 168,
+      "sha256": "16fabe04f56586409e0969fa9019bf517939fc8cefe3fca763455f171e7060aa",
+      "line_endings": "lf",
+      "language": "python",
+      "role": "source"
+    }
+  ],
+  "excluded": [],
+  "filesystem": {
+    "requires_case_sensitive": false,
+    "requires_unicode_preserving": false,
+    "requires_symlinks": false,
+    "longest_path_bytes": 11
+  }
+}
