@@ -7,6 +7,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::Arc;
 use std::time::SystemTime;
 
 use super::scope::Scope;
@@ -60,8 +61,8 @@ pub(crate) struct Recording {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Facts {
     pub head: Head,
-    pub commit: Recording,
-    pub index: Recording,
+    pub commit: Arc<Recording>,
+    pub index: Arc<Recording>,
     /// `None` if there is no index file.
     index_stamp: Option<Stamp>,
     /// Whether an equal stamp later means the same index.
@@ -180,12 +181,12 @@ impl Git<'_> {
         let tree_id = |head: &Head| head.base.as_ref().map(|base| base.tree_id.clone());
         let commit = match (known, tree_id(&head)) {
             (Some(known), tree) if tree_id(&known.head) == tree => known.commit.clone(),
-            (_, None) => Recording::default(),
+            (_, None) => Arc::default(),
             (_, Some(tree)) => {
                 self.recording(scope, &["ls-tree", "-r", "-z", "--full-tree", &tree])?
             }
         };
-        let index_stamp = Stamp::of_path(&head.index).ok();
+        let index_stamp = Stamp::of_path(&head.index);
         let same_index = |known: &&Facts| known.settled && known.index_stamp == index_stamp;
         let index = match known.filter(same_index) {
             Some(known) => known.index.clone(),
@@ -205,12 +206,12 @@ impl Git<'_> {
     /// Whether HEAD and the Git index are still the ones that `facts` came from.
     pub fn still_hold(&self, facts: &Facts) -> bool {
         self.head().is_ok_and(|head| head == facts.head)
-            && Stamp::of_path(&facts.head.index).ok() == facts.index_stamp
+            && Stamp::of_path(&facts.head.index) == facts.index_stamp
     }
 
     /// Reads the output of `ls-tree` (`<mode> <type> <object>\t<path>`) or of `ls-files`
     /// (`<mode> <object> <stage>\t<path>`).
-    fn recording(&self, scope: &Scope, args: &[&str]) -> Result<Recording, GitError> {
+    fn recording(&self, scope: &Scope, args: &[&str]) -> Result<Arc<Recording>, GitError> {
         let is_tree = args[0] == "ls-tree";
         let mut args = args.to_vec();
         args.push("--");
@@ -241,7 +242,7 @@ impl Git<'_> {
                 }
             }
         }
-        Ok(recording)
+        Ok(Arc::new(recording))
     }
 
     /// A true or false setting, or `None` if it is unset or has another value.

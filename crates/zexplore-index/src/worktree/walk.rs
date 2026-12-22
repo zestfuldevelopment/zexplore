@@ -2,6 +2,7 @@
 //! `Readme` and `README` stay apart even where the filesystem would open either.
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use ignore::gitignore::{Gitignore, GitignoreBuilder};
 
@@ -26,18 +27,25 @@ pub(crate) struct Walk {
     pub ignored: bool,
 }
 
-/// The rules of one `.gitignore`, for paths below its directory.
+/// The rules of one `.gitignore`, for paths below its directory, and those that it can override.
 struct Rules {
     directory: String,
     matcher: Gitignore,
+    above: Option<Arc<Rules>>,
+}
+
+/// A directory that is still to be listed.
+struct Place {
+    directory: String,
+    /// Whether a rule matches it or a directory above. Tracked files in it count all the same.
+    ignored: bool,
+    rules: Arc<Rules>,
 }
 
 struct Walker<'a> {
     root: &'a Path,
     grant: &'a Scope,
     tracked: &'a Tree,
-    rules: Vec<Rules>,
-    walk: Walk,
 }
 
 /// Lists the regular files, links and submodules in `scope`: every tracked one, and every other
@@ -50,26 +58,70 @@ pub(crate) fn walk(
     tracked: &Tree,
     outer_rules: &str,
 ) -> Walk {
-    let mut walker = Walker {
+    let walker = Walker {
         root,
         grant,
         tracked,
-        rules: vec![Rules {
+    };
+    let top = || Place {
+        directory: String::new(),
+        ignored: false,
+        rules: Arc::new(Rules {
             directory: String::new(),
             matcher: matcher(outer_rules),
-        }],
-        walk: Walk::default(),
+            above: None,
+        }),
     };
+    let (mut walk, mut places) = (Walk::default(), Vec::new());
     match scope.starts() {
-        None => walker.directory("", false),
+        None => places.push(top()),
         Some(starts) => {
             for start in starts {
-                walker.start(start);
-                walker.rules.truncate(1);
+                walker.start(top(), start, &mut walk, &mut places);
             }
         }
     }
-    walker.walk
+    // One level of directories at a time, shared among threads if there are many.
+    while !places.is_empty() {
+        let parts = in_parallel(&places, 64, |part| {
+            let (mut walk, mut below) = (Walk::default(), Vec::new());
+            for place in part {
+                walker.directory(place, &mut walk, &mut below);
+            }
+            (walk, below)
+        });
+        places.clear();
+        for (part, below) in parts {
+            walk.found.extend(part.found);
+            walk.skipped.extend(part.skipped);
+            walk.ignored |= part.ignored;
+            places.extend(below);
+        }
+    }
+    walk
+}
+
+/// Applies `work` to parts of `items`, in order, on up to eight threads. Fewer than `few` items
+/// are not worth a thread.
+pub(crate) fn in_parallel<T: Sync, R: Send>(
+    items: &[T],
+    few: usize,
+    work: impl Fn(&[T]) -> R + Sync,
+) -> Vec<R> {
+    let threads = std::thread::available_parallelism().map_or(1, |n| n.get().min(8));
+    if threads == 1 || items.len() < few {
+        return vec![work(items)];
+    }
+    std::thread::scope(|scope| {
+        let work = &work;
+        let parts: Vec<_> = items
+            .chunks(items.len().div_ceil(threads))
+            .map(|part| scope.spawn(move || work(part)))
+            .collect();
+        let done = parts.into_iter();
+        done.map(|part| part.join().expect("the work does not panic"))
+            .collect()
+    })
 }
 
 fn matcher(rules: &str) -> Gitignore {
@@ -105,62 +157,47 @@ impl Walker<'_> {
         self.root.join(path)
     }
 
-    fn skip(&mut self, path: String, why: Why) {
-        self.walk.skipped.push(Skipped { path, why });
-    }
-
-    fn is_ignored(&self, path: &str, is_directory: bool) -> bool {
-        let matched = self.rules.iter().rev().find_map(|rules| {
-            let below = path.strip_prefix(rules.directory.as_str())?;
-            let found = rules
-                .matcher
-                .matched(below.trim_start_matches('/'), is_directory);
-            (!found.is_none()).then(|| found.is_ignore())
-        });
-        matched.unwrap_or(false)
-    }
-
     /// Reads the `.gitignore` of a directory, if the caller may see it. Git does not follow a link
     /// there, and neither does this.
-    fn add_rules(&mut self, directory: &str) {
+    fn rules_in(&self, directory: &str, above: &Arc<Rules>) -> Option<Arc<Rules>> {
         let path = join(directory, ".gitignore");
         if !self.grant.contains(&path) {
-            return;
+            return None;
         }
-        let Ok(mut file) = read::open(&self.on_disk(&path)) else {
-            return;
-        };
         let mut bytes = Vec::new();
-        if std::io::Read::read_to_end(&mut file, &mut bytes).is_ok() {
-            self.rules.push(Rules {
-                directory: directory.into(),
-                matcher: matcher(&String::from_utf8_lossy(&bytes)),
-            });
-        }
+        let mut file = read::open(&self.on_disk(&path)).ok()?;
+        std::io::Read::read_to_end(&mut file, &mut bytes).ok()?;
+        Some(Arc::new(Rules {
+            directory: directory.into(),
+            matcher: matcher(&String::from_utf8_lossy(&bytes)),
+            above: Some(above.clone()),
+        }))
     }
 
     /// Goes down to a path of the scope, one listed name at a time. A link on the way is not
     /// followed, so there is nothing at the path then.
-    fn start(&mut self, start: &str) {
-        let (mut directory, mut ignored) = (String::new(), false);
+    fn start(&self, mut place: Place, start: &str, walk: &mut Walk, below: &mut Vec<Place>) {
         let mut names = start.split('/').peekable();
         while let Some(name) = names.next() {
-            self.add_rules(&directory);
-            let Ok(entries) = fs::read_dir(self.on_disk(&directory)) else {
+            if let Some(rules) = self.rules_in(&place.directory, &place.rules) {
+                place.rules = rules;
+            }
+            let Ok(entries) = fs::read_dir(self.on_disk(&place.directory)) else {
                 return;
             };
             let Some(entry) = entries.flatten().find(|entry| entry.file_name() == name) else {
                 return;
             };
             if names.peek().is_none() {
-                return self.entry(&directory, name, &entry, ignored);
+                return self.entry(&place, name, &entry, walk, below);
             }
-            let path = join(&directory, name);
-            if !entry.file_type().is_ok_and(|kind| kind.is_dir()) || self.is_repository(&path) {
+            let path = join(&place.directory, name);
+            let is_directory = entry.file_type().is_ok_and(|kind| kind.is_dir());
+            if !is_directory || self.is_submodule(&path) || self.has_own_git(&path) {
                 return;
             }
-            ignored = ignored || self.is_ignored(&path, true);
-            directory = path;
+            place.ignored |= is_ignored(&place.rules, &path, true);
+            place.directory = path;
         }
     }
 
@@ -169,9 +206,8 @@ impl Walker<'_> {
         recorded.is_some_and(|recorded| recorded.mode == SUBMODULE)
     }
 
-    /// Whether a directory below the root has a `.git` of its own.
-    fn is_repository(&self, path: &str) -> bool {
-        self.is_submodule(path) || fs::symlink_metadata(self.on_disk(path).join(".git")).is_ok()
+    fn has_own_git(&self, path: &str) -> bool {
+        fs::symlink_metadata(self.on_disk(path).join(".git")).is_ok()
     }
 
     fn tracks_below(&self, path: &str) -> bool {
@@ -180,10 +216,11 @@ impl Walker<'_> {
         next.is_some_and(|(tracked, _)| tracked.starts_with(&below))
     }
 
-    fn directory(&mut self, directory: &str, ignored: bool) {
+    fn directory(&self, place: &Place, walk: &mut Walk, below: &mut Vec<Place>) {
+        let directory = place.directory.as_str();
         let listed = fs::read_dir(self.on_disk(directory)).and_then(Iterator::collect);
         let Ok(entries): Result<Vec<_>, _> = listed else {
-            self.walk.found.push((directory.into(), Kind::Unlisted));
+            walk.found.push((directory.into(), Kind::Unlisted));
             return;
         };
         let holds = |wanted: &str| {
@@ -191,52 +228,81 @@ impl Walker<'_> {
             entries.iter().any(is)
         };
         if !directory.is_empty() && holds(".git") {
-            self.skip(directory.into(), Why::NestedRepository);
+            let (path, why) = (directory.into(), Why::NestedRepository);
+            walk.skipped.push(Skipped { path, why });
             return;
         }
-        let depth = self.rules.len();
-        if holds(".gitignore") {
-            self.add_rules(directory);
-        }
-        for entry in entries {
+        let own = holds(".gitignore").then(|| self.rules_in(directory, &place.rules));
+        let place = Place {
+            directory: directory.into(),
+            ignored: place.ignored,
+            rules: own.flatten().unwrap_or_else(|| place.rules.clone()),
+        };
+        for entry in &entries {
             match entry.file_name().to_str() {
                 Some(name) if name.eq_ignore_ascii_case(".git") => {}
-                Some(name) if !name.contains('\n') => {
-                    self.entry(directory, name, &entry, ignored);
-                }
+                Some(name) if !name.contains('\n') => self.entry(&place, name, entry, walk, below),
                 _ => {
-                    let name = entry.file_name().to_string_lossy().into_owned();
-                    self.skip(join(directory, &name), Why::UnsupportedName);
+                    let path = join(directory, &entry.file_name().to_string_lossy());
+                    let why = Why::UnsupportedName;
+                    walk.skipped.push(Skipped { path, why });
                 }
             }
         }
-        self.rules.truncate(depth);
     }
 
-    fn entry(&mut self, directory: &str, name: &str, entry: &fs::DirEntry, ignored: bool) {
-        let path = join(directory, name);
+    fn entry(
+        &self,
+        place: &Place,
+        name: &str,
+        entry: &fs::DirEntry,
+        walk: &mut Walk,
+        below: &mut Vec<Place>,
+    ) {
+        let path = join(&place.directory, name);
         let Ok(kind) = entry.file_type() else {
-            self.walk.found.push((path, Kind::File));
+            walk.found.push((path, Kind::File));
             return;
         };
-        let ignored = ignored || self.is_ignored(&path, kind.is_dir());
+        let ignored = place.ignored || is_ignored(&place.rules, &path, kind.is_dir());
         // On Windows a junction counts as a link here, so it is not entered either.
         if kind.is_dir() {
             if self.is_submodule(&path) {
-                self.walk.found.push((path, Kind::Submodule));
+                walk.found.push((path, Kind::Submodule));
             } else if ignored && !self.tracks_below(&path) {
-                self.walk.ignored |= self.walk.ignored || holds_a_file(&self.on_disk(&path));
+                walk.ignored = walk.ignored || holds_a_file(&self.on_disk(&path));
             } else {
-                self.directory(&path, ignored);
+                below.push(Place {
+                    directory: path,
+                    ignored,
+                    rules: place.rules.clone(),
+                });
             }
         } else if ignored && !self.tracked.contains_key(&path) {
-            self.walk.ignored = true;
+            walk.ignored = true;
         } else if kind.is_symlink() {
-            self.walk.found.push((path, Kind::Link));
+            walk.found.push((path, Kind::Link));
         } else if kind.is_file() {
-            self.walk.found.push((path, Kind::File));
+            walk.found.push((path, Kind::File));
         } else {
-            self.skip(path, Why::NotAFile);
+            let why = Why::NotAFile;
+            walk.skipped.push(Skipped { path, why });
         }
     }
+}
+
+/// The last matching rule of the deepest `.gitignore` that has one decides.
+fn is_ignored(rules: &Arc<Rules>, path: &str, is_directory: bool) -> bool {
+    let mut next = Some(rules);
+    while let Some(rules) = next {
+        if let Some(below) = path.strip_prefix(rules.directory.as_str()) {
+            let below = below.trim_start_matches('/');
+            let found = rules.matcher.matched(below, is_directory);
+            if !found.is_none() {
+                return found.is_ignore();
+            }
+        }
+        next = rules.above.as_ref();
+    }
+    false
 }

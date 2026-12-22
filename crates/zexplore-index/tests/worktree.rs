@@ -308,7 +308,8 @@ fn exp_plat_002_a_linked_directory_adds_no_outside_content() {
 #[test]
 fn exp_plat_002_spellings_stay_apart_or_collide_visibly() {
     let dir = Dir::repository();
-    // Git records both, whatever this filesystem can hold.
+    // Git records both, whatever this filesystem can hold. On macOS it would join the second pair.
+    dir.git(&["config", "core.precomposeunicode", "false"]);
     let blob = dir.git(&["rev-parse", "HEAD:src/a.rs"]);
     let pairs = [("Case.rs", "case.rs"), ("caf\u{e9}.rs", "cafe\u{301}.rs")];
     for name in pairs.iter().flat_map(|(a, b)| [a, b]) {
@@ -316,13 +317,7 @@ fn exp_plat_002_spellings_stay_apart_or_collide_visibly() {
         dir.git(&["update-index", "--add", "--cacheinfo", &record]);
     }
     dir.git(&["commit", "-q", "-m", "pairs"]);
-    dir.git(&[
-        "-c",
-        "core.precomposeunicode=false",
-        "reset",
-        "-q",
-        "--hard",
-    ]);
+    dir.git(&["reset", "-q", "--hard"]);
     let listing = dir.list();
     let mut missing = 0;
     for (a, b) in pairs.map(|(a, b)| (format!("src/{a}"), format!("src/{b}"))) {
@@ -494,6 +489,9 @@ fn exp_fresh_004_only_files_that_may_have_changed_are_read_again() {
     let reuses = known.files_read == 0;
     println!("files are reused on this filesystem: {reuses}");
     assert!(reuses || known.files_read == 3);
+    if cfg!(not(target_os = "linux")) {
+        assert!(!reuses);
+    }
 
     dir.write("src/a.rs", "fn b() {}\n");
     dir.write("src/new.rs", "");

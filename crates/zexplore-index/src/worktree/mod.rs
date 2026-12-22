@@ -280,15 +280,7 @@ impl Worktree {
                 }
             }
         };
-        let threads = std::thread::available_parallelism().map_or(1, |n| n.get().min(8));
-        let size = found.len().div_ceil(threads).max(1);
-        let parts: Vec<Vec<_>> = std::thread::scope(|threads| {
-            let part = |part| threads.spawn(move || Vec::from_iter(<[_]>::iter(part).map(one)));
-            let parts: Vec<_> = found.chunks(size).map(part).collect();
-            let done = parts.into_iter();
-            done.map(|part| part.join().expect("reading does not panic"))
-                .collect()
-        });
+        let parts = walk::in_parallel(found, 64, |part| Vec::from_iter(part.iter().map(one)));
         let mut files_read = 0;
         let readings = parts.into_iter().flatten().map(|(path, reading, read)| {
             files_read += usize::from(read);
@@ -299,11 +291,8 @@ impl Worktree {
 
     /// Whether the file certainly has the bytes that were read before.
     fn still_holds(&self, path: &str, old: &Reading, trusted: Option<u64>) -> bool {
-        let Some(stamp) = old.stamp.as_ref().filter(|_| old.settled) else {
-            return false;
-        };
-        trusted == Some(stamp.device)
-            && Stamp::of_path(&self.root.join(path)).is_ok_and(|now| now == *stamp)
+        let stamp = old.stamp.as_ref().filter(|_| old.settled);
+        stamp.is_some_and(|stamp| stamp.still_holds(&self.root.join(path), trusted))
     }
 
     fn read_one(&self, path: &str, kind: Kind, format: Option<&str>) -> Reading {

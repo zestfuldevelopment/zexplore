@@ -82,7 +82,7 @@ pub(crate) fn open(path: &Path) -> io::Result<File> {
     #[cfg(windows)]
     {
         use std::os::windows::fs::OpenOptionsExt;
-        use windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT;
+        const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
         options.custom_flags(FILE_FLAG_OPEN_REPARSE_POINT);
     }
     let file = options.open(path)?;
@@ -97,7 +97,8 @@ fn read_once(path: &Path, format: Option<&str>) -> io::Result<Option<Contents>> 
     let now = SystemTime::now();
     let mut file = open(path)?;
     let flushed = stamp::flush_mapped_writes(&file);
-    let (stamp, expected) = (Stamp::of_file(&file)?, file.metadata()?.len());
+    let before = file.metadata()?;
+    let (stamp, expected) = (Stamp::of(&before), before.len());
     let mut object = format.and_then(|format| ObjectHasher::new(format, expected));
     let (mut hasher, mut length) = (Hasher::new(), 0);
     let mut buffer = [0; 1 << 14];
@@ -114,7 +115,7 @@ fn read_once(path: &Path, format: Option<&str>) -> io::Result<Option<Contents>> 
             object.update(&buffer[..n]);
         }
     }
-    let steady = length == expected && Stamp::of_file(&file)? == stamp;
+    let steady = length == expected && Stamp::of(&file.metadata()?) == stamp;
     Ok(steady.then(|| Contents {
         sha256: Sha256::try_from(hex(&hasher.finalize())).expect("a digest is hexadecimal"),
         object: object.map(ObjectHasher::finish),
