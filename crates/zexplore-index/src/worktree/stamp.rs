@@ -96,25 +96,112 @@ pub(crate) fn flush_mapped_writes(_: &File) -> bool {
     false
 }
 
-/// The device of `root`, if an unchanged stamp there means unchanged bytes. Another filesystem
-/// that is mounted below `root` has another device.
+/// The device of `root`, if an unchanged stamp there means unchanged bytes. That is so only where
+/// the kernel says "ext4". ext2, ext3, network and overlay filesystems and an unknown type are read
+/// in full. Another filesystem that is mounted below `root` has another device.
 #[cfg(target_os = "linux")]
 pub(crate) fn trusted_device(root: &Path) -> Option<u64> {
-    use std::os::unix::ffi::OsStrExt;
-    let path = std::ffi::CString::new(root.as_os_str().as_bytes()).ok()?;
-    let mut status = std::mem::MaybeUninit::<libc::statfs>::uninit();
-    // SAFETY: `path` ends in NUL and `status` has room for the result.
-    let failed = unsafe { libc::statfs(path.as_ptr(), status.as_mut_ptr()) };
-    if failed != 0 {
-        return None;
-    }
-    // SAFETY: the call succeeded, so it wrote the result.
-    let kind = unsafe { status.assume_init() }.f_type;
     let device = Stamp::of(&std::fs::metadata(root).ok()?).device;
-    (kind == libc::EXT4_SUPER_MAGIC).then_some(device)
+    let mounts = std::fs::read_to_string("/proc/self/mountinfo").ok()?;
+    let number = format!("{}:{}", libc::major(device), libc::minor(device));
+    is_ext4(&mounts, &number).then_some(device)
+}
+
+/// Whether every mount of the device `number` is ext4, and there is one.
+#[cfg(target_os = "linux")]
+fn is_ext4(mounts: &str, number: &str) -> bool {
+    // `<id> <parent> <major:minor> <root> <mount point> <options> [<tag>...] - <type> ...`
+    let mut types = mounts.lines().filter_map(|line| {
+        let (mount, filesystem) = line.split_once(" - ")?;
+        let of_device = mount.split(' ').nth(2) == Some(number);
+        of_device.then(|| filesystem.split(' ').next())
+    });
+    let first = types.next();
+    first == Some(Some("ext4")) && types.all(|kind| kind == Some("ext4"))
 }
 
 #[cfg(not(target_os = "linux"))]
 pub(crate) fn trusted_device(_: &Path) -> Option<u64> {
     None
+}
+
+/// Names this start of the machine. After a crash a file can have new bytes and its old time, so
+/// what was read before a restart is not used again.
+#[cfg(target_os = "linux")]
+pub(crate) fn boot() -> Option<String> {
+    let id = std::fs::read_to_string("/proc/sys/kernel/random/boot_id").ok()?;
+    Some(id.trim().into())
+}
+
+#[cfg(not(target_os = "linux"))]
+pub(crate) fn boot() -> Option<String> {
+    None
+}
+
+impl Stamp {
+    /// As text for a later process.
+    pub fn save(&self) -> String {
+        let Stamp {
+            size,
+            modified,
+            changed,
+            device,
+            file,
+            mode,
+        } = self;
+        format!("{size} {modified} {changed} {device} {file} {mode}")
+    }
+
+    pub fn load(text: &str) -> Option<Stamp> {
+        let fields: Vec<&str> = text.split(' ').collect();
+        let [size, modified, changed, device, file, mode] = fields[..] else {
+            return None;
+        };
+        Some(Stamp {
+            size: size.parse().ok()?,
+            modified: modified.parse().ok()?,
+            changed: changed.parse().ok()?,
+            device: device.parse().ok()?,
+            file: file.parse().ok()?,
+            mode: mode.parse().ok()?,
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn exp_fresh_004_only_a_settled_time_counts() {
+        let mut stamp = Stamp::load("1 0 10000000000 1 1 33188").unwrap();
+        let at = |seconds| UNIX_EPOCH + Duration::from_secs(seconds);
+        assert!(stamp.is_settled(at(13)));
+        assert!(!stamp.is_settled(at(12)));
+        // The clock was put back after the change.
+        assert!(!stamp.is_settled(at(5)));
+        assert_eq!(Stamp::load(&stamp.save()), Some(stamp.clone()));
+        stamp.changed += 1;
+        assert_ne!(Stamp::load("1 0 10000000000 1 1 33188"), Some(stamp));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn exp_fresh_004_only_ext4_is_trusted() {
+        let mounts = "\
+22 1 259:2 / / rw,relatime shared:1 - ext4 /dev/a rw
+23 22 0:22 / /tmp rw shared:2 - tmpfs tmpfs rw
+24 22 8:1 / /old rw - ext3 /dev/b rw
+25 22 0:50 / /merged rw - overlay overlay rw,lowerdir=/ - ext4
+26 22 0:51 / /net rw - nfs4 host:/x rw
+27 22 259:2 /home /bind rw shared:1 - ext4 /dev/a rw
+28 22 8:2 / /a rw - ext4 /dev/c rw
+29 22 8:2 / /b rw - ext2 /dev/c rw
+";
+        assert!(is_ext4(mounts, "259:2"));
+        for other in ["0:22", "8:1", "0:50", "0:51", "8:2", "9:9", "59:2"] {
+            assert!(!is_ext4(mounts, other), "{other}");
+        }
+        assert!(!is_ext4("", "259:2"));
+    }
 }

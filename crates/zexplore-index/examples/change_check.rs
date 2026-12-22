@@ -10,11 +10,14 @@ fn main() {
         outer_ignore_rules: String::new(),
     };
     let mut known = Known::default();
+    let start = Instant::now();
     let first = worktree.check(None, &mut known).expect("a listing");
+    let ms = start.elapsed().as_secs_f64() * 1000.0;
+    println!("first pass: {ms:.1} ms, {} files read", known.files_read);
     println!("{} entries, {:?}", first.entries.len(), first.content_state);
     for (what, warm) in [("check", true), ("read every byte", false)] {
         let mut ms = Vec::new();
-        for _ in 0..20 {
+        for _ in 0..50 {
             let start = Instant::now();
             let listing = if warm {
                 worktree.check(None, &mut known)
@@ -27,8 +30,8 @@ fn main() {
         }
         ms.sort_by(f64::total_cmp);
         println!(
-            "{what}: median {:.1} ms, min {:.1}, max {:.1}, {} files read",
-            ms[10], ms[0], ms[19], known.files_read
+            "{what}: median {:.1} ms, p95 {:.1}, min {:.1}, max {:.1}, {} files read",
+            ms[24], ms[47], ms[0], ms[49], known.files_read
         );
     }
 }

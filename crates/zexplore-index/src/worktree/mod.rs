@@ -129,9 +129,79 @@ struct Reading {
 pub struct Known {
     scope: Option<Scope>,
     facts: Option<Facts>,
+    /// Git's object format, which decides how `Reading::object` names contents.
+    object_format: Option<String>,
     readings: BTreeMap<String, Reading>,
     /// How many files the last pass opened to read their bytes.
     pub files_read: usize,
+}
+
+/// The first word of a saved context. Change it with the text of a record.
+const RECORDS: &str = "zexplore-known-1";
+
+impl Known {
+    fn context_of(object_format: Option<&str>) -> Option<String> {
+        let format = object_format.unwrap_or("-");
+        Some(format!("{RECORDS} {format} {}", stamp::boot()?))
+    }
+
+    /// What `restore` needs besides the records. `None` where no record is ever used again.
+    pub fn context(&self) -> Option<String> {
+        Known::context_of(self.object_format.as_deref())
+    }
+
+    /// Every path of the last pass, with text from which another process can go on.
+    pub fn records(&self) -> impl Iterator<Item = (&str, &Entry, String)> {
+        self.readings.iter().map(|(path, reading)| {
+            let or_none = |name: &Option<String>| name.clone().unwrap_or_else(|| "-".into());
+            let kept = reading.stamp.as_ref().filter(|_| reading.settled);
+            let record = kept.map(|stamp| {
+                let (object, unix) = (or_none(&reading.object), or_none(&reading.unix_object));
+                format!("{object} {unix} {}", stamp.save())
+            });
+            (path.as_str(), &reading.entry, record.unwrap_or_default())
+        })
+    }
+
+    /// What `records` gave for `scope`. A file whose record is missing, damaged or from before a
+    /// restart of the machine is read again.
+    pub fn restore(
+        scope: Scope,
+        context: &str,
+        records: impl IntoIterator<Item = (String, Entry, String)>,
+    ) -> Known {
+        let mut known = Known {
+            scope: Some(scope),
+            ..Known::default()
+        };
+        let format = match context.split(' ').nth(1) {
+            None | Some("-") => None,
+            Some(format) => Some(format.to_owned()),
+        };
+        if Known::context_of(format.as_deref()).as_deref() != Some(context) {
+            return known;
+        }
+        known.object_format = format;
+        for (path, entry, record) in records {
+            let fields: Vec<&str> = record.splitn(3, ' ').collect();
+            let [object, unix, stamp] = fields[..] else {
+                continue;
+            };
+            let (Some(stamp), Entry::File { .. }) = (Stamp::load(stamp), &entry) else {
+                continue;
+            };
+            let or_none = |name: &str| (name != "-").then(|| name.to_owned());
+            let reading = Reading {
+                entry,
+                object: or_none(object),
+                unix_object: or_none(unix),
+                stamp: Some(stamp),
+                settled: true,
+            };
+            known.readings.insert(path, reading);
+        }
+        known
+    }
 }
 
 /// How a path differs between two listings.
@@ -188,6 +258,17 @@ impl Worktree {
         Err(ListError::Moving)
     }
 
+    /// The bytes of a listed file, or `None` if they are not the ones with this digest any more.
+    pub fn bytes(&self, path: &str, sha256: &Sha256) -> Option<Vec<u8>> {
+        if !self.grant.contains(path) {
+            return None;
+        }
+        let mut bytes = Vec::new();
+        let mut file = read::open(&self.root.join(path)).ok()?;
+        std::io::Read::read_to_end(&mut file, &mut bytes).ok()?;
+        (read::sha256(&bytes) == *sha256).then_some(bytes)
+    }
+
     /// `None` if Git's records changed during the pass, because they would not fit the files.
     fn check_once(&self, scope: &Scope, known: &mut Known) -> Option<Listing> {
         let git = Git { root: &self.root };
@@ -199,9 +280,8 @@ impl Worktree {
             Some(Err(error)) => (None, Some(error)),
             None => (None, None),
         };
-        let format = |facts: &Facts| facts.head.object_format.clone();
-        let object_format = facts.as_ref().map(format);
-        if object_format != known.facts.as_ref().map(format) {
+        let object_format = facts.as_ref().map(|facts| facts.head.object_format.clone());
+        if object_format != known.object_format {
             // The names that Git gives to contents are other ones now.
             known.readings.clear();
         }
@@ -257,6 +337,7 @@ impl Worktree {
         listing.entries = entries.collect();
         listing.digest = digest(&listing.entries);
         known.facts = facts;
+        known.object_format = object_format;
         known.readings = readings;
         known.files_read = files_read;
         still_holds.then_some(listing)

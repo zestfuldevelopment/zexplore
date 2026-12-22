@@ -555,6 +555,71 @@ fn exp_fresh_004_only_files_that_may_have_changed_are_read_again() {
     assert_eq!(paths(&listing), ["src/a.rs", "src/new.rs"]);
 }
 
+/// EXP-FRESH-004: what one process found is of use to the next, and never hides a change.
+#[test]
+fn exp_fresh_004_a_saved_pass_can_be_restored() {
+    let dir = Dir::repository();
+    let mut known = Known::default();
+    settle();
+    let first = check(&dir, &mut known);
+    let own = |(path, entry, record): (&str, &Entry, String)| (path.into(), entry.clone(), record);
+    let records: Vec<(String, Entry, String)> = known.records().map(own).collect();
+    assert!(records.iter().map(|r| (&r.0, &r.1)).eq(&first.entries));
+    let Some(context) = known.context() else {
+        assert_ne!(std::env::consts::OS, "linux");
+        return;
+    };
+    let restore = |context: &str, records: &[(String, Entry, String)]| {
+        let mut known = Known::restore(Scope::whole(), context, records.to_vec());
+        check(&dir, &mut known);
+        known.files_read
+    };
+    // 0 on ext4, and 3 where nothing is reused.
+    let reused = 3 - restore(&context, &records);
+    assert!(reused == 3 || reused == 0);
+    let damaged: Vec<_> = records
+        .iter()
+        .map(|(path, entry, record)| (path.clone(), entry.clone(), record.replace(' ', "")))
+        .collect();
+    assert_eq!(restore(&context, &damaged), 3);
+    assert_eq!(restore(&context, &[]), 3);
+    // Another start of the machine, object format or version of the records.
+    let another = [
+        format!("{context}0"),
+        context.replace("sha1", "sha256"),
+        context.replace("known-1", "known-2"),
+        String::new(),
+    ];
+    for context in another {
+        assert_eq!(restore(&context, &records), 3, "{context}");
+    }
+    dir.write("src/a.rs", "fn b() {}\n");
+    assert_eq!(
+        restore(&context, &records),
+        3 - reused + usize::from(reused == 3)
+    );
+}
+
+#[test]
+fn the_bytes_of_a_file_are_the_ones_that_were_listed() {
+    let dir = Dir::repository();
+    let worktree = dir.worktree(Scope::paths(&["src"]).unwrap());
+    let listing = worktree.list(None).unwrap();
+    let Entry::File { sha256 } = &listing.entries["src/a.rs"] else {
+        panic!("not a file");
+    };
+    let bytes = worktree.bytes("src/a.rs", sha256);
+    assert_eq!(bytes.as_deref(), Some(&b"fn a() {}\n"[..]));
+    dir.write("docs/b.md", "fn a() {}\n");
+    assert_eq!(
+        worktree.bytes("docs/b.md", sha256),
+        None,
+        "outside the grant"
+    );
+    dir.write("src/a.rs", "fn b() {}\n");
+    assert_eq!(worktree.bytes("src/a.rs", sha256), None);
+}
+
 /// Changes the second byte through a memory mapping whose page is dirty already.
 struct Mapped {
     at: *mut u8,
