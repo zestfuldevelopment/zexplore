@@ -147,7 +147,7 @@ jobs:
       - name: Corpus tool tests
         run: cargo test --locked --manifest-path corpus/repos/verify/Cargo.toml
 
-      # The sandbox session tests need bubblewrap and have their own job below.
+      # The sandbox tests need bubblewrap and run in the session-tests jobs below.
       - name: Workspace tests, without the sandbox session tests
         run: |
           echo "Session tests are not part of this check; see the session-tests jobs." >> "$GITHUB_STEP_SUMMARY"
@@ -162,8 +162,8 @@ jobs:
           if-no-files-found: warn
 
   # The session tests start real sandboxes, so without them a result says nothing
-  # about the isolation of measured runs. A runner that forbids the sandbox makes
-  # this job Blocked: it fails, with the cause, and the sandbox is left as it is.
+  # about the isolation of measured runs. A runner that will not make the sandbox
+  # makes this job Blocked: it fails, with the cause.
   session-tests:
     name: session tests (${{ matrix.name }})
     runs-on: ${{ matrix.runner }}
@@ -188,21 +188,58 @@ jobs:
           sudo apt-get install -y -q bubblewrap
           bwrap --version
 
-      - name: Can this runner make the sandbox?
+      - name: Sandbox before the profile
         run: |
+          if why=$(bwrap --unshare-all --ro-bind / / true 2>&1); then
+            echo "bwrap already works on this runner"
+          else
+            echo "refused: $why"
+          fi
+
+      # Ubuntu refuses unprivileged user namespaces to programs without an
+      # AppArmor profile. This is the profile of the measuring host, so that CI
+      # matches it. The system-wide setting stays on. It covers /usr/bin/bwrap
+      # and, by inheritance, what bwrap starts. It lasts as long as the runner,
+      # which is discarded after the job. Approved by explore-lead for these
+      # jobs only.
+      - name: AppArmor profile for bubblewrap
+        run: |
+          sudo tee /etc/apparmor.d/bwrap <<'PROFILE'
+          abi <abi/4.0>,
+          include <tunables/global>
+          profile bwrap /usr/bin/bwrap flags=(unconfined) {
+            userns,
+            include if exists <local/bwrap>
+          }
+          PROFILE
+          sudo apparmor_parser -r /etc/apparmor.d/bwrap
+
+      - name: Sandbox after the profile
+        run: |
+          setting=$(sysctl -n kernel.apparmor_restrict_unprivileged_userns)
           if ! why=$(bwrap --unshare-all --ro-bind / / true 2>&1); then
-            policy=$(sysctl -n kernel.apparmor_restrict_unprivileged_userns 2>/dev/null || echo absent)
-            why="$why (kernel.apparmor_restrict_unprivileged_userns=$policy)"
             echo "::error title=Blocked::The session tests did not run: $why"
             echo "**Blocked**, the session tests did not run: $why" >> "$GITHUB_STEP_SUMMARY"
             exit 1
           fi
+          echo "bwrap works; kernel.apparmor_restrict_unprivileged_userns=$setting"
+          test "$setting" = 1
 
-      - name: Session tests
+      # A plain workspace test: it builds the examples the sandbox tests run, and
+      # takes in every test that the sandbox-tests feature gates.
+      - name: Workspace tests, with the sandbox tests
         run: |
           rustup toolchain install
-          cargo test --locked -p zexplore-eval --test session 2>&1 | tee test.log
-          grep -E '^test result: ok\. [1-9][0-9]* passed' test.log
+          cargo test --workspace --locked 2>&1 | tee test.log
+          gated=$(cargo metadata --no-deps --format-version 1 |
+            jq -r '.packages[].targets[] | select(."required-features" // [] | index("sandbox-tests")) | .name')
+          test -n "$gated"
+          for target in $gated; do
+            result=$(awk -v file="tests/$target.rs" \
+              '$1 == "Running" && $2 == file {on = 1; next} on && /^test result:/ {print; exit}' test.log)
+            echo "$target: $result" | tee -a "$GITHUB_STEP_SUMMARY"
+            grep -q -E 'ok\. [1-9][0-9]* passed' <<< "$result"
+          done
 
   hosts-agree:
     name: hosts agree
