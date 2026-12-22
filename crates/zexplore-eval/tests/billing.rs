@@ -281,3 +281,63 @@ fn exp_cost_001_claude_reconciles_only_with_a_whole_run_total() {
     assert_eq!(usage.tree.input_total, whole.tree.input_total);
     assert_eq!(usage.tree.cache_write_short, None);
 }
+
+#[test]
+fn exp_cost_001_claude_retries_and_failures_keep_what_was_used() {
+    let input = |u: &Usage| (u.parent.input_total, u.tree.input_total);
+    let retried = replay("claude-retry");
+    assert_eq!(input(&retried), (Some(494), Some(494)));
+    assert_eq!(retried.parent.output, Some(9));
+    assert_eq!((retried.requests.len(), retried.retries_seen), (2, 1));
+    assert_eq!(retried.reconciles, Some(true));
+
+    // The CLI counted 254 tokens for a response that it never showed.
+    let lost = replay("claude-retry-lost");
+    assert_eq!(input(&lost), (Some(748), Some(748)));
+    let shown: u64 = lost
+        .requests
+        .iter()
+        .filter_map(|r| r.tokens.input_total)
+        .sum();
+    assert_eq!((shown, lost.retries_seen), (494, 1));
+    assert_eq!(lost.reconciles, Some(false));
+    assert!(lost.notes.iter().any(|n| n.contains("cut off and retried")));
+
+    let (failed, reported) = parse(Cli::Claude, &read("claude-failed"), &[]);
+    assert_eq!(input(&failed), (Some(240), Some(240)));
+    assert_eq!((failed.requests.len(), failed.retries_seen), (1, 2));
+    assert_eq!(reported.is_error, Some(true));
+    assert_eq!(reported.error.as_deref(), Some("server_error"));
+}
+
+#[test]
+fn exp_cost_001_codex_retries_and_failures_keep_what_was_used() {
+    let replay = |name: &str| {
+        let session = read(&format!("{name}.session"));
+        parse(Cli::Codex, &read(name), &[session])
+    };
+    let (lost, reported) = replay("codex-retry-lost");
+    assert_eq!(lost.parent.input_total, Some(540));
+    assert_eq!((lost.requests.len(), lost.retries_seen), (2, 1));
+    assert_eq!(lost.reconciles, Some(true), "nothing shows what is missing");
+    assert!(lost.notes.iter().any(|n| n.contains("may be too low")));
+    assert_eq!((reported.is_error, reported.error), (Some(false), None));
+
+    let (failed, reported) = replay("codex-failed");
+    assert_eq!(
+        failed.parent, UNKNOWN,
+        "Codex prints no total for a failed turn"
+    );
+    assert_eq!(failed.parent_input_at_least, Some(240));
+    assert_eq!(failed.requests[0].tokens.output, Some(1));
+    assert_eq!(reported.is_error, Some(true));
+    assert_eq!(reported.error.as_deref(), Some("internal_server_error"));
+
+    // Other versions give the cause its own event, or as an object.
+    let own = read("codex-failed.session").replace(
+        r#""type":"task_complete","error":{"message":"synthetic","codex_error_info":"internal_server_error"}"#,
+        r#""type":"error","codex_error_info":{"http_connection_failed":{"http_status_code":502}}"#,
+    );
+    let (_, reported) = parse(Cli::Codex, &read("codex-failed"), &[own]);
+    assert_eq!(reported.error.as_deref(), Some("http_connection_failed"));
+}

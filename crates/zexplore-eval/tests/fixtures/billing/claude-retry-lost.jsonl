@@ -1,0 +1,5 @@
+{"type":"assistant","parent_tool_use_id":null,"message":{"id":"msg_1","model":"model-a","content":[{"type":"tool_use","id":"tool_1","name":"Read","input":{}}],"usage":{"input_tokens":10,"cache_read_input_tokens":200,"cache_creation_input_tokens":30,"output_tokens":1}}}
+{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"tool_1","content":"synthetic"}]}}
+{"type":"system","subtype":"api_retry","attempt":1,"max_retries":2,"retry_delay_ms":500,"error_status":null,"error":"unknown"}
+{"type":"assistant","parent_tool_use_id":null,"message":{"id":"msg_3","model":"model-a","content":[{"type":"text","text":"synthetic"}],"usage":{"input_tokens":4,"cache_read_input_tokens":230,"cache_creation_input_tokens":20,"output_tokens":1}}}
+{"type":"result","subtype":"success","is_error":false,"result":"synthetic","total_cost_usd":0.001,"usage":{"input_tokens":18,"cache_read_input_tokens":660,"cache_creation_input_tokens":70,"output_tokens":10},"modelUsage":{"model-a":{"inputTokens":18,"cacheReadInputTokens":660,"cacheCreationInputTokens":70,"outputTokens":10}},"subagent_stats":{"spawned":0},"terminal_reason":"completed"}
