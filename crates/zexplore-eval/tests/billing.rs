@@ -213,6 +213,34 @@ fn exp_cost_001_codex_a_repeated_session_record_counts_once() {
 }
 
 #[test]
+fn exp_cost_001_codex_records_have_to_match_every_total_it_reports() {
+    let stream = read("codex-delegate");
+    let main = read("codex-delegate.parent.session");
+    let child = read("codex-delegate.child.session");
+    let whole = parse(Cli::Codex, &stream, &[main.clone(), child.clone()]).0;
+    assert_eq!(whole.reconciles, Some(true));
+    // The same input, but other prices apply to its parts.
+    for field in ["cached_input_tokens", "output_tokens"] {
+        let mut changed = false;
+        let edited: Vec<String> = main
+            .lines()
+            .map(|line| {
+                let mut entry: serde_json::Value = serde_json::from_str(line).unwrap();
+                if !changed && entry["type"] == "token_usage_record" {
+                    let count = &mut entry["payload"]["usage"][field];
+                    *count = (count.as_u64().unwrap() + 1).into();
+                    changed = true;
+                }
+                entry.to_string()
+            })
+            .collect();
+        assert!(changed);
+        let usage = parse(Cli::Codex, &stream, &[edited.join("\n"), child.clone()]).0;
+        assert_eq!(usage.reconciles, Some(false), "{field}");
+    }
+}
+
+#[test]
 fn exp_cost_001_codex_contradictory_identities_do_not_reconcile() {
     let stream = read("codex-delegate");
     let main = read("codex-delegate.parent.session");

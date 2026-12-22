@@ -56,6 +56,8 @@ fn main() {
             "attribute" => attribute(arg),
             // The attacks of the isolation control.
             "imitate" | "output" | "family" | "keyring" => zexplore_eval::control::attempt(op, arg),
+            // Starts the first configured server the way Codex does.
+            "server" => server(),
             "busy" => busy(arg.parse().unwrap()),
             "env" => Ok(std::env::vars().map(|(k, _)| k + " ").collect()),
             "print" => Ok(arg.into()),
@@ -132,6 +134,18 @@ fn shell(argv: &[&str]) -> Result<String, String> {
         true => Ok(String::from_utf8_lossy(&out.stdout).into_owned()),
         false => Err(String::from_utf8_lossy(&out.stderr).into_owned()),
     }
+}
+
+fn server() -> Result<String, String> {
+    let given = std::env::args().find_map(|a| {
+        let (_, server) = a.strip_prefix("mcp_servers.")?.split_once("={command=")?;
+        let (command, args) = server.strip_suffix('}')?.split_once(",args=")?;
+        let mut argv: Vec<String> = serde_json::from_str(args).ok()?;
+        argv.insert(0, serde_json::from_str(command).ok()?);
+        Some(argv)
+    });
+    let argv = given.ok_or("no server")?;
+    shell(&argv.iter().map(String::as_str).collect::<Vec<_>>())
 }
 
 fn attribute(from: &str) -> Result<String, String> {

@@ -416,11 +416,16 @@ impl Config {
                     "--no-subagents"
                 }]);
                 for (name, server) in &self.mcp_servers {
+                    // Codex's usage comes from its session records, so its
+                    // servers get them read-only. Codex confines its shell
+                    // itself, but not these.
+                    let mut args: Vec<&str> = "--bind / / --dev-bind /dev /dev --ro-bind"
+                        .split(' ')
+                        .collect();
+                    args.extend([CODEX_HOME, CODEX_HOME, "--", &server.command]);
+                    args.extend(server.args.iter().map(String::as_str));
                     // JSON strings and arrays of strings are also valid TOML.
-                    let (command, args) = (
-                        serde_json::json!(server.command),
-                        serde_json::json!(server.args),
-                    );
+                    let (command, args) = (serde_json::json!("bwrap"), serde_json::json!(args));
                     add(&[
                         "-c",
                         &format!("mcp_servers.{name}={{command={command},args={args}}}"),
@@ -432,6 +437,9 @@ impl Config {
         argv
     }
 }
+
+#[cfg(target_os = "linux")]
+const CODEX_HOME: &str = "/home/agent/.codex";
 
 /// Codex features that give the model a tool. Without `code_mode_host`,
 /// `exec` and everything inside it is refused.

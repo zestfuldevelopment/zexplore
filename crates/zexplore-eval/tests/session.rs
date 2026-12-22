@@ -459,6 +459,42 @@ fn exp_cov_001_a_shell_cannot_pass_as_the_cli_or_reach_past_the_namespaces() {
     assert_eq!(isolation["shared_keyring"], false);
 }
 
+/// Codex's usage comes from its session records, so an arm's server must not be
+/// able to change them (EXP-COST-001).
+#[test]
+fn exp_cost_001_a_codex_server_cannot_change_the_session_records() {
+    if !nesting() {
+        return;
+    }
+    let (corpus, out) = (corpus(), TempDir::new().unwrap());
+    let package = TempDir::new().unwrap();
+    std::fs::create_dir(package.path().join("bin")).unwrap();
+    let binary = package.path().join("bin/codex");
+    std::fs::copy(fake_agent(), &binary).unwrap();
+    let records = "/home/agent/.codex/sessions";
+    let script = format!(
+        "for f in {records}/s.jsonl {records}/new /proc/$CLI/root{records}/new; do echo x >> $f; done
+         touch /tmp/fine && cat a.rs && echo served"
+    )
+    .replace('\n', ";");
+    let output = invoke(corpus.path(), out.path(), |c| {
+        c["cli"] = json!("codex");
+        c["binary"] = json!(binary);
+        c["tools"] = json!([]);
+        c["codex_sandbox"] = json!("read-only");
+        c["writable"] = json!(false);
+        c["prompt"] = json!("record {}\nserver");
+        c["mcp_servers"] = json!({"arm": {"command": "sh", "args": ["-c", script + " 2>&1"]}});
+    });
+    let raw = std::fs::read_to_string(out.path().join("r1/stdout.jsonl"))
+        .unwrap_or_else(|_| panic!("{}", String::from_utf8_lossy(&output.stderr)));
+    assert!(raw.contains("served"), "the server has to work: {raw}");
+    let kept = std::fs::read_dir(out.path().join("r1/sessions")).unwrap();
+    let kept: Vec<_> = kept.map(|e| e.unwrap().path()).collect();
+    assert_eq!(kept.len(), 1, "{kept:?}");
+    assert_eq!(std::fs::read_to_string(&kept[0]).unwrap(), "{}\n");
+}
+
 #[test]
 fn exp_cov_001_descriptors_the_launcher_holds_do_not_reach_the_sandbox() {
     let (corpus, out) = (corpus(), TempDir::new().unwrap());
@@ -522,6 +558,8 @@ fn a_leaked_token_is_removed_quarantined_and_contaminates_the_run() {
         (clean, 0),
         // A nested user namespace can read the login too, and is caught as well.
         (format!("nested {read}"), u64::from(nesting)),
+        // An unreadable folder is ordinary. Only the login in it is not.
+        ("sh mkdir d && touch d/f && chmod 000 d/f d".into(), 0),
         // Places a scan could miss. The token is not in these lines, because
         // the stand-in repeats them in its output.
         (

@@ -256,12 +256,14 @@ impl Usage {
 
     /// Whether the parent's responses add up to its total and, for Claude, the
     /// whole run covers the parent. None if a count this needs is missing.
-    /// Codex has no separate total for the whole run.
+    /// Codex has no separate total for the whole run, but its records have to
+    /// match every field that it reports for the parent.
     fn add_up(&self) -> Option<bool> {
-        let seen = Tokens::sum(self.parent_requests().map(|r| r.tokens)).input_total?;
-        let adds_up = seen == self.parent.input_total?;
+        let seen = Tokens::sum(self.parent_requests().map(|r| r.tokens));
+        let adds_up = seen.input_total? == self.parent.input_total?;
         if self.cli == Cli::Codex {
-            return Some(adds_up);
+            let mut fields = seen.fields().into_iter().zip(self.parent.fields());
+            return Some(fields.all(|((_, seen), (_, total))| total.is_none() || seen == total));
         }
         let mut covers = true;
         for ((name, tree), (_, parent)) in self.tree.fields().into_iter().zip(self.parent.fields())
