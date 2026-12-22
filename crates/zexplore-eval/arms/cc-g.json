@@ -1,0 +1,19 @@
+{
+  "id": "CC-G",
+  "cli": "claude",
+  "cli_version": "2.1.356",
+  "model": "claude-opus-5-6",
+  "effort": "medium",
+  "tools": ["Task", "Bash", "Read", "Grep", "Glob", "Edit", "Write"],
+  "subagents": true,
+  "timeout_secs": 600,
+  "tool": {
+    "package": "codegraph",
+    "version": "1.6.7",
+    "server": "codegraph",
+    "program": "bin/codegraph",
+    "wrapper": true,
+    "index": { "args": ["init", "/workspace"], "dir": ".codegraph" },
+    "probe": { "tool": "codegraph_explore", "argument": "query", "send": "name" }
+  }
+}

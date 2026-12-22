@@ -18,6 +18,10 @@ sandbox-tests = []
 name = "session"
 required-features = ["sandbox-tests"]
 
+[[test]]
+name = "study"
+required-features = ["sandbox-tests"]
+
 [dependencies]
 getrandom = "0.3"
 regex = "1"
