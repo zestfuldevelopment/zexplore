@@ -1,0 +1,10 @@
+# Pinned by ZEXP-11 (zexp-11-corpus at 0db3717). id, size class, url, commit.
+cargo-codesign-rs	small	https://github.com/sassman/cargo-codesign-rs	3ccc786f1a6eec5f717fc4202270f7d40030af53
+tellus	medium	https://github.com/tellus-rs/tellus	4217873c55f843fd1ebbf17e2c08308caea69a94
+tokio	large	https://github.com/tokio-rs/tokio	5215cd5653846f36a767c8a8e3da9801a5fc750a
+vercel-error	small	https://github.com/vercel-labs/error	4cc0518fe9b3e967252e078fd7e0b44cef51ca2f
+glm-acp-agent	medium	https://github.com/natchster/glm-acp-agent	b0d89f90b56cb9673861b5a38a49eaff6497f410
+vue-core	large	https://github.com/vuejs/core	132459294e814399d3e9e9f8f0fb8cc5bd30a4e2
+chibi-yomi	small	https://github.com/simulacra-inc/chibi-yomi	ed5ebba7e4efe26f8cc51f1da48443aa7d1a0b49
+s7commplus	medium	https://github.com/gijzelaerr/s7commplus-python	fc35abe41f8e5732b458eaab290840dc0cb1a847
+django	large	https://github.com/django/django	bb4be85f88aa6535bcebf2cf2f7ea5661d8b45b5

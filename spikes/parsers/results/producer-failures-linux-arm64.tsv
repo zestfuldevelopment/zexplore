@@ -1,0 +1,15 @@
+producer	case	exit	index_bytes	documents	definitions
+rust	baseline	0	750	2	2
+rust	syntax-error	0	893	2	3
+rust	missing-dependency	0	750	2	2
+rust	no-manifest	1	-	-	-
+rust	empty	1	-	-	-
+typescript	baseline	0	834	2	2
+typescript	syntax-error	0	992	2	3
+typescript	missing-dependency	0	1140	3	3
+typescript	no-manifest	1	-	-	-
+typescript	empty	1	-	-	-
+python	baseline	0	723	2	2
+python	syntax-error	0	892	2	3
+python	missing-dependency	0	951	3	2
+python	empty	0	44	0	0

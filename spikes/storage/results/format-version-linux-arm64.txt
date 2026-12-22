@@ -1,0 +1,7 @@
+# python3 format-version.py DIR, Linux ARM64, ext4, Python's own SQLite (not the 3.55.0 used by the spike)
+sqlite 3.45.1
+after rollback (0,) (0,)
+raw header with an uncheckpointed WAL (version, app id, 2=WAL) (7, 1514494032, 2) wal bytes 12392
+reading 100 raw bytes changed files: False
+export header (7, 1514494032, 1)
+stamped after WAL, raw header (0, 0, 2)

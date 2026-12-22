@@ -3,9 +3,6 @@
 The fixed list of structured requests for EXP-PERF-001 at ZE-M1. It was chosen before anyone timed
 anything, by the rule below. EXP-PERF-001 stays Pending.
 
-**Not frozen yet.** How a correct `partial` answer counts towards the median is undecided; see
-[Timing](#timing).
-
 | File | Holds |
 | --- | --- |
 | `queries.json` | For each of the nine repositories, 10 warm-up and 60 timed requests |
@@ -44,22 +41,22 @@ expected result counts.
 
 ## Timing
 
-Run the 10 warm-up requests, then the 60 timed ones once each, in file order. A time runs from query
-sent to full response received, so it includes the freshness check before each query
-(EXP-FRESH-004). The performance reference asks for at least 50 timed queries; the 50 in protocol 4.8
-belongs to the evaluation's own warm lookup.
+The [performance reference](../../docs/verification-matrix.md#performance-reference) says how an
+answer is grouped, which times count and what to report. Its rules are not repeated here.
 
-Report each repository on its own, pooled and for each operation: sample count, median (the mean of
-the two middle values), 95th percentile (position ⌈0.95 × n⌉: the 57th of 60, the 19th of 20), the
-maximum, failures, partial answers and the result count of each query. Record the host and its load
-average. Report too how many `references` requests with a `path` found no symbol of that name there,
-not counting the absent names.
+For this list: run the 10 warm-up requests, then the 60 timed ones once each, in file order. A time
+runs from query sent to full response received, so it includes the freshness check before each query
+(EXP-FRESH-004). The reference asks for at least 50 timed queries; the 50 in protocol 4.8 belongs to
+the evaluation's own warm lookup. The median of 60 uses the 30th and 31st times and the 95th
+percentile is the 57th.
 
-Many answers here are correctly `partial`: a name matches several symbols, a result limit is reached,
-or references stay unresolved. The performance reference says a partial answer is never treated as a
-fast one, which would leave much of the list out of the median. A change to that wording is proposed
-(ZEXP-42) and waits for the project owner. The list is not frozen before that. The list itself works
-under either wording, since every request fixes both limits in advance.
+The run also reports, beyond what the reference asks:
+
+- the same figures for each operation, where 20 queries make the 95th percentile the 19th time, and
+  the maximum beside it;
+- the result count of each query;
+- how many `references` requests with a `path` found no symbol of that name there, not counting the
+  absent names.
 
 ## Commands
 

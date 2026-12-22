@@ -2,7 +2,7 @@
 
 [Architecture](architecture.md) · [Milestones](milestones.md) · [Verification matrix](verification-matrix.md)
 
-**Proposed obligations · 52 requirements**
+**Proposed obligations · 60 requirements, 1 retired**
 
 Each ID names a testable outcome. The milestone identifies the first planned acceptance point. All results start pending. Keep an ID when refining its wording. If its meaning changes, allocate a new ID and retain the retired one with a successor link.
 
@@ -287,6 +287,64 @@ Bound the explorer to one investigation level.
 Keep one terminal record for each request that the caller can match to its own call, so that the outcome and usage of a cancelled request stay readable when the transport allows no reply.
 
 [ZE-M2 · Request supervisor](verification-matrix.md#ze-m2)
+
+### EXP-RES-005
+
+**Retired.** Replaced by [EXP-RES-008](#exp-res-008), which lets the user remove such an index. The approved text was: Give every index a format version and check it before any write. Never change or delete an index whose version is missing, unknown or different. Build a separate one, or report the index as unusable.
+
+[Retired](verification-matrix.md#retired)
+
+### EXP-RES-006
+
+Before opening an index, take a shared lock on a separate lock file, and hold it until the index is closed. Record there when the index was last used. Never change how that file is named or locked, so that every later version can tell when an index is in use. In a read-only location, take the lock if the file exists, and create and record nothing. An exported copy has no lock file.
+
+[ZE-M1 · Index store](verification-matrix.md#ze-m1)
+
+### EXP-RES-007
+
+Let the user list this repository's leftover indexes with their sizes and, after confirming, remove them. Remove only an index that carries zexplore's marker and whose lock shows that nobody uses it. Keep every other one and give the reason. Never start a removal for a repository's settings or an MCP request.
+
+[ZE-M2 · Index store](verification-matrix.md#ze-m2)
+
+### EXP-RES-008
+
+Give every index a format version and check it before any write. Never change or delete an index whose version is missing, unknown or different, except when the user removes it through EXP-RES-007. Build a separate one, or report the index as unusable.
+
+[ZE-M1 · Index store](verification-matrix.md#ze-m1)
+
+## Settings
+
+### EXP-CFG-001
+
+Give every stored settings file a format version. Refuse to run on a missing or unknown version, before changing any file. Let the user turn repository settings off at launch, but never let a repository or a request do so.
+
+[ZE-M2 · Settings loader](verification-matrix.md#ze-m2)
+
+### EXP-CFG-002
+
+Combine limits on access, destinations and budget to the strictest of the sources that were read. Settings from a repository can never widen the paths searched, the model route or the budget.
+
+[ZE-M2 · Settings loader](verification-matrix.md#ze-m2)
+
+### EXP-CFG-003
+
+Name the kind of source that set each value in effect. For a settings file outside the caller's grant, never give its path, or anything in it except values in effect and its format version. Never reveal that a repository settings file exists outside the grant.
+
+[ZE-M2 · Settings loader](verification-matrix.md#ze-m2)
+
+### EXP-CFG-004
+
+Document the order in which ordinary settings apply and how limits combine, and keep the behaviour the same as the document.
+
+[ZE-M2 · Settings loader](verification-matrix.md#ze-m2)
+
+## Releases
+
+### EXP-REL-001
+
+Every released artifact names its public source commit, toolchain, locked dependencies and target, and can be rebuilt from them. List every difference between the released and the rebuilt artifact.
+
+[ZE-M2 · Release process](verification-matrix.md#ze-m2)
 
 ## Evaluation
 

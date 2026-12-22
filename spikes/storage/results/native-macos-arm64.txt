@@ -1,0 +1,93 @@
+# run 51177851379, job 158064280730, commit 8f0da426bce1af05b64621a52231c862b5c89a4f (storage code 94685b2), hosted runner
+rustc 1.100.1 (20ddd0171 2026-11-25)
+host: aarch64-apple-darwin
+/dev/disk2s1s1 on / (apfs, sealed, local, read-only, journaled)
+/dev/disk2s5 on /System/Volumes/Data (apfs, local, journaled, nobrowse, root data)
+case-insensitive
+nothing	rename_over	allowed	holder_still_sees_old_bytes=-
+nothing	delete	allowed	holder_still_sees_old_bytes=-
+std::fs::File	rename_over	allowed	holder_still_sees_old_bytes=true
+std::fs::File	delete	allowed	holder_still_sees_old_bytes=true
+mmap	rename_over	allowed	holder_still_sees_old_bytes=true
+mmap	delete	allowed	holder_still_sees_old_bytes=true
+sqlite	rename_over	allowed	holder_still_sees_old_bytes=-
+sqlite	delete	allowed	holder_still_sees_old_bytes=-
+redb	rename_over	allowed	holder_still_sees_old_bytes=-
+redb	delete	allowed	holder_still_sees_old_bytes=-
+lmdb	rename_over	allowed	holder_still_sees_old_bytes=-
+lmdb	delete	allowed	holder_still_sees_old_bytes=-
+sqlite-full	XS	readers=2	queries=121922	median_of_reader_p50_ms=0.047	worst_reader_p95_ms=0.228	errors=0	mixed=0	generations_seen=409	writer[n p50 p95]=501 10.646 17.705	readers_crashed=0	KiB_before=2548	KiB_after=2940
+sqlite-normal	XS	readers=2	queries=122484	median_of_reader_p50_ms=0.045	worst_reader_p95_ms=0.205	errors=0	mixed=0	generations_seen=408	writer[n p50 p95]=489 10.567 19.902	readers_crashed=0	KiB_before=2548	KiB_after=2876
+sqlite-copy	XS	readers=2	queries=90835	median_of_reader_p50_ms=0.068	worst_reader_p95_ms=0.312	errors=0	mixed=0	generations_seen=123	writer[n p50 p95]=151 38.132 55.984	readers_crashed=0	KiB_before=2516	KiB_after=2780
+redb	XS	readers=2	queries=198095	median_of_reader_p50_ms=0.033	worst_reader_p95_ms=0.117	errors=0	mixed=0	generations_seen=269	writer[n p50 p95]=320 17.302 24.876	readers_crashed=0	KiB_before=4356	KiB_after=17412
+lmdb	XS	readers=2	queries=271499	median_of_reader_p50_ms=0.023	worst_reader_p95_ms=0.089	errors=0	mixed=0	generations_seen=458	writer[n p50 p95]=552 9.766 14.517	readers_crashed=0	KiB_before=3248	KiB_after=15968
+flat	XS	readers=2	queries=336689	median_of_reader_p50_ms=0.023	worst_reader_p95_ms=0.055	errors=0	mixed=0	generations_seen=328	writer[n p50 p95]=403 13.271 18.093	readers_crashed=0	KiB_before=1941	KiB_after=1973
+test tests::writer_output_is_not_taken_on_trust ... ok
+test exp_fresh_001_labelled_fixture_and_edits ... ok
+test exp_fresh_001_retargeted_re_export_rebinds_an_unchanged_importer ... ok
+test exp_plat_002_spellings_stay_distinct ... ok
+test exp_res_001_no_generation_is_an_error_not_an_empty_answer ... ok
+test exp_plat_004_blocked_writer_does_not_claim_to_publish ... ok
+test exp_det_002_incremental_equals_clean ... ok
+flat	read_during_write=Ok(1) in 0.2ms	second_writer_after_ms=2008	result=error: index is locked by another writer: lock acquisition failed because the operation would block
+lmdb	read_during_write=Ok(1) in 0.0ms	second_writer_after_ms=6094	result=waited, then succeeded
+redb	read_during_write=Ok(1) in 0.1ms	second_writer_after_ms=2025	result=error: Another write transaction is in progress
+sqlite-copy	read_during_write=Ok(1) in 0.4ms	second_writer_after_ms=2015	result=error: index is locked by another writer: lock acquisition failed because the operation would block
+sqlite-full	read_during_write=Ok(1) in 0.1ms	second_writer_after_ms=3098	result=error: database is locked
+sqlite-normal	read_during_write=Ok(1) in 0.1ms	second_writer_after_ms=2890	result=error: database is locked
+flat	held_snapshot=SAME	failed_writes=0	KiB_start=9585	KiB_while_held=9588	KiB_after_release_and_close=9589
+lmdb	held_snapshot=SAME	failed_writes=0	KiB_start=15040	KiB_while_held=2735328	KiB_after_release_and_close=2735328
+redb	held_snapshot=SAME	failed_writes=0	KiB_start=17412	KiB_while_held=2228228	KiB_after_release_and_close=2227776
+sqlite-copy	held_snapshot=SAME	failed_writes=0	KiB_start=12408	KiB_while_held=13404	KiB_after_release_and_close=13404
+sqlite-full	held_snapshot=SAME	failed_writes=0	KiB_start=24920	KiB_while_held=1281731	KiB_after_release_and_close=15900
+sqlite-normal	held_snapshot=SAME	failed_writes=0	KiB_start=24920	KiB_while_held=1281731	KiB_after_release_and_close=15900
+flat	first	rounds=40	killed_inside_write=36	old_complete=25	new_complete=9	unpublished_confirmed=2	needed_a_writer_to_repair=0	killed_after_a_commit=38	longest_delay_ms=120
+flat	rebuild	rounds=40	killed_inside_write=34	old_complete=28	new_complete=6	unpublished_confirmed=0	needed_a_writer_to_repair=0	killed_after_a_commit=39	longest_delay_ms=120
+flat	update	rounds=120	killed_inside_write=119	old_complete=94	new_complete=25	unpublished_confirmed=0	needed_a_writer_to_repair=0	killed_after_a_commit=114	longest_delay_ms=113
+lmdb	first	rounds=40	killed_inside_write=40	old_complete=29	new_complete=2	unpublished_confirmed=9	needed_a_writer_to_repair=0	killed_after_a_commit=30	longest_delay_ms=120
+lmdb	rebuild	rounds=40	killed_inside_write=40	old_complete=40	new_complete=0	unpublished_confirmed=0	needed_a_writer_to_repair=0	killed_after_a_commit=36	longest_delay_ms=120
+lmdb	update	rounds=120	killed_inside_write=118	old_complete=113	new_complete=5	unpublished_confirmed=0	needed_a_writer_to_repair=0	killed_after_a_commit=102	longest_delay_ms=61
+redb	first	rounds=40	killed_inside_write=40	old_complete=25	new_complete=0	unpublished_confirmed=15	needed_a_writer_to_repair=40	killed_after_a_commit=25	longest_delay_ms=210
+redb	rebuild	rounds=40	killed_inside_write=40	old_complete=37	new_complete=3	unpublished_confirmed=0	needed_a_writer_to_repair=40	killed_after_a_commit=30	longest_delay_ms=302
+redb	update	rounds=120	killed_inside_write=120	old_complete=107	new_complete=13	unpublished_confirmed=0	needed_a_writer_to_repair=120	killed_after_a_commit=114	longest_delay_ms=280
+sqlite-copy	first	rounds=40	killed_inside_write=39	old_complete=22	new_complete=4	unpublished_confirmed=13	needed_a_writer_to_repair=0	killed_after_a_commit=25	longest_delay_ms=150
+sqlite-copy	rebuild	rounds=40	killed_inside_write=40	old_complete=38	new_complete=2	unpublished_confirmed=0	needed_a_writer_to_repair=0	killed_after_a_commit=28	longest_delay_ms=120
+sqlite-copy	update	rounds=120	killed_inside_write=120	old_complete=113	new_complete=7	unpublished_confirmed=0	needed_a_writer_to_repair=0	killed_after_a_commit=86	longest_delay_ms=99
+sqlite-full	first	rounds=40	killed_inside_write=40	old_complete=24	new_complete=6	unpublished_confirmed=10	needed_a_writer_to_repair=0	killed_after_a_commit=29	longest_delay_ms=129
+sqlite-full	rebuild	rounds=40	killed_inside_write=40	old_complete=37	new_complete=3	unpublished_confirmed=0	needed_a_writer_to_repair=0	killed_after_a_commit=32	longest_delay_ms=153
+sqlite-full	update	rounds=120	killed_inside_write=120	old_complete=88	new_complete=32	unpublished_confirmed=0	needed_a_writer_to_repair=0	killed_after_a_commit=107	longest_delay_ms=42
+sqlite-normal	first	rounds=40	killed_inside_write=40	old_complete=24	new_complete=5	unpublished_confirmed=11	needed_a_writer_to_repair=0	killed_after_a_commit=29	longest_delay_ms=120
+sqlite-normal	rebuild	rounds=40	killed_inside_write=40	old_complete=38	new_complete=2	unpublished_confirmed=0	needed_a_writer_to_repair=0	killed_after_a_commit=32	longest_delay_ms=144
+sqlite-normal	update	rounds=120	killed_inside_write=113	old_complete=95	new_complete=18	unpublished_confirmed=0	needed_a_writer_to_repair=0	killed_after_a_commit=106	longest_delay_ms=40
+flat	longest_delay_ms=60	kills_beside_a_reader=171	inside_write=166	reader_queries=484930	errors=0	mixed=0	generations_seen=910	final_generation=910	final_rows_match_oracle=true
+lmdb	longest_delay_ms=60	kills_beside_a_reader=167	inside_write=164	reader_queries=311400	errors=0	mixed=0	generations_seen=836	final_generation=838	final_rows_match_oracle=true
+redb	longest_delay_ms=82	kills_beside_a_reader=137	inside_write=136	reader_queries=245058	errors=0	mixed=0	generations_seen=489	final_generation=489	final_rows_match_oracle=true
+sqlite-copy	longest_delay_ms=316	kills_beside_a_reader=98	inside_write=98	reader_queries=140747	errors=0	mixed=0	generations_seen=357	final_generation=357	final_rows_match_oracle=true
+sqlite-full	longest_delay_ms=60	kills_beside_a_reader=236	inside_write=227	reader_queries=182221	errors=0	mixed=0	generations_seen=1108	final_generation=1121	final_rows_match_oracle=true
+sqlite-normal	longest_delay_ms=60	kills_beside_a_reader=265	inside_write=260	reader_queries=231597	errors=0	mixed=0	generations_seen=1327	final_generation=1385	final_rows_match_oracle=true
+flat	writer_running=false	read_only_directory_readable=true
+flat	writer_running=true	read_only_directory_readable=true
+Error: Io(Os { code: 13, kind: PermissionDenied, message: "Permission denied" })
+lmdb	writer_running=false	read_only_directory_readable=false
+Error: Io(Os { code: 13, kind: PermissionDenied, message: "Permission denied" })
+lmdb	writer_running=true	read_only_directory_readable=false
+redb	writer_running=false	read_only_directory_readable=true
+redb	writer_running=true	read_only_directory_readable=true
+sqlite-copy	writer_running=false	read_only_directory_readable=true
+sqlite-copy	writer_running=true	read_only_directory_readable=true
+sqlite-full	writer_running=false	read_only_directory_readable=true
+sqlite-full	writer_running=true	read_only_directory_readable=true
+sqlite-normal	writer_running=false	read_only_directory_readable=true
+sqlite-normal	writer_running=true	read_only_directory_readable=true
+nothing	rename_over	allowed	holder_still_sees_old_bytes=-
+nothing	delete	allowed	holder_still_sees_old_bytes=-
+std::fs::File	rename_over	allowed	holder_still_sees_old_bytes=true
+std::fs::File	delete	allowed	holder_still_sees_old_bytes=true
+mmap	rename_over	allowed	holder_still_sees_old_bytes=true
+mmap	delete	allowed	holder_still_sees_old_bytes=true
+sqlite	rename_over	allowed	holder_still_sees_old_bytes=-
+sqlite	delete	allowed	holder_still_sees_old_bytes=-
+redb	rename_over	allowed	holder_still_sees_old_bytes=-
+redb	delete	allowed	holder_still_sees_old_bytes=-
+lmdb	rename_over	allowed	holder_still_sees_old_bytes=-
+lmdb	delete	allowed	holder_still_sees_old_bytes=-

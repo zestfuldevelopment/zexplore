@@ -37,7 +37,8 @@ From ZE-M3 a request can carry a free-text question instead:
 }
 ```
 
-- **Operations.** Definitions, references and literal search work from ZE-M1. Callers, callees, dependencies, impact, tests, a path between two symbols and `status` arrive in ZE-M2. `target.path` is optional. If a name matches several symbols, return them all as candidates and mark the answer partial. A path answer uses the fewest edges, prefers a certain path to a possible one, and breaks ties by the [result order](design/graph-semantics.md#queries).
+- **Operations.** Definitions, references and literal search work from ZE-M1. Callers, callees, dependencies, impact, tests, a path between two symbols and `status` arrive in ZE-M2. `target.path` is optional and names the file that defines the symbol. If a name matches several symbols, return them all as candidates and mark the answer partial. A path answer uses the fewest edges, prefers a certain path to a possible one, and breaks ties by the [result order](design/graph-semantics.md#queries).
+- **The three ZE-M1 operations** are called `definitions`, `references` and `search`. The first two take `target.name` and an optional `target.path`. `search` takes `target.text` instead, for example `{"version": 1, "operation": "search", "target": {"text": "TODO"}}`. It finds that exact text within one line, with case, and is not a pattern. Text that is empty or contains a line break is `invalid`. None of the three has a depth. A request that gives a depth of 1 or more is `unsupported`, and one that gives 0 or anything else that is not a depth is `invalid`, as for every operation. The CLI and MCP accept these requests from ZE-M2. Before that, a test can pass them straight to the query engine.
 - **Result.** Return the request ID, status, snapshot identity, answer, evidence, completeness with its reasons, and usage. Each citation has a repository-relative path and an inclusive line range that exists in the selected snapshot. Existence alone cannot establish that the cited code supports the answer.
 - **Status.** One of complete, partial, cancelled, denied or failed. An empty answer also says whether it is verified or unknown. An unsupported or invalid request gets an ordinary result with status failed and a [reason code](#reason-codes), not a transport error.
 - **Exhaustion.** Return partial evidence with the reason. Record unknown usage as unknown. Never silently broaden access or switch to a paid provider.
@@ -59,6 +60,17 @@ When no work started, no repository file was read, no provider was called and us
 ### Request IDs and cancellation
 
 zexplore creates its own request ID in every mode (EXP-API-002). It identifies one request, including its terminal record. A caller may add a correlation ID, written as a lowercase UUID. zexplore echoes it on every event and result and does nothing else with it: two requests with the same correlation ID are two requests. A malformed one is refused before any work starts, and the error does not repeat the value.
+
+Over MCP both IDs also travel in `_meta`, under names that other products can rely on:
+
+| Key | Where | Value |
+| --- | --- | --- |
+| `dev.zestful.zexplore/correlation-id` | `_meta` of the `tools/call` request | The caller's correlation ID |
+| `dev.zestful.zexplore/request-id` | `_meta` of the result | zexplore's request ID, the same as in the result body |
+
+The `correlation_id` field stays, and the CLI uses only that. An MCP caller can use the key, the field or both. If both are present and differ, the request is `invalid`. It is refused before any work starts, and the error repeats neither value.
+
+zexplore returns the correlation ID in one place, the `correlation_id` field of the result body, whichever way the caller sent it. It is not in the result's `_meta`. A refused request still gets a request ID in both places, but if its correlation ID was malformed or conflicting, the result has no correlation ID.
 
 The [MCP specification](https://modelcontextprotocol.io/specification/2026-07-28/basic/utilities/cancellation) (revision 2026-07-28, documented) limits what a stdio server can send:
 
@@ -86,6 +98,8 @@ MCP tasks would cover this too, but they are an optional extension. Do not depen
 | `input_tokens`, `output_tokens` | Provider tokens, summed over every call in the request | ZE-M3 |
 | `result_tokens` | Tokens in the answer returned to the caller, counted with a named tokenizer | ZE-M3 |
 | `reads`, `calls` | Follow-up reads and provider calls | ZE-M3 |
+
+"From" is when the CLI and MCP accept the limit. The query engine applies `results` and `wall_ms` from ZE-M1, so a test can pass them to it before then.
 
 The effective limit is the smaller of the launch limit and the request limit. Every limit is hard. Before each provider call, reserve the most it could use. If the remaining limit cannot cover that, or the provider gives no upper bound, do not make the call (EXP-COST-005).
 
@@ -129,11 +143,50 @@ An ignored file in scope rules out `exact_commit`, and so does a checkout that c
 
 A `status` request returns the identity of the index without running a query. It says whether the current tree was checked against it. If not, the content state is `unknown`. The check can take as long as reading every file in scope. The same rules about the grant apply.
 
+### Settings
+
+Values come from built-in defaults, the user's settings, the repository's settings, launch flags and the request. The first two rules below are the documented behaviour (EXP-CFG-004). A pull request that changes the behaviour changes them too.
+
+- **Ordinary defaults.** The last source in that list that sets a value wins. A default depth is an example.
+- **Limits.** Access, approved destinations and budget combine to the strictest of the sources that were read (EXP-CFG-002). For paths and destinations that is what all of them allow, which can be nothing. A built-in value applies when neither the user nor the launch sets one. They can raise it, and a repository cannot. A launch flag that exceeds a limit in the user's settings is refused. A request that asks for more than the launch limit gets the launch limit, and the result says so. A path outside the grant is denied.
+- **Repository settings are untrusted.** They can replace ordinary defaults, but they can only narrow limits. They are read only if they lie inside the grant. Otherwise zexplore behaves as if the file did not exist.
+- **If you launch zexplore with a grant for part of a repository, set any limit you depend on yourself**, with a launch flag or in the user's settings. A stricter limit in a repository settings file outside the grant does not apply, and zexplore does not say so, because that would reveal the file.
+- **Source of a value.** zexplore names the kind of source that set each value in effect, such as "user settings" (EXP-CFG-003). If several sources shaped a limit, it names each kind, without the values that were overruled. The user's file normally lies outside the grant, so its path is never given, and nothing in it except values in effect and its format version.
+- **Version.** Every stored settings file carries a format version. If it is missing or unknown, zexplore refuses to run and changes nothing (EXP-CFG-001). It does not fall back to defaults, because that could drop a limit the user had set. The refusal names the source, and gives the path only if the file is inside the grant.
+- **Turning repository settings off.** A cloned repository could otherwise stop zexplore with an unknown version. The user can launch with repository settings turned off. The user's own limits still apply, and every result says that repository settings were turned off, whether or not such a file exists. Neither the repository nor a request can turn them off.
+
+### Index format version
+
+Another version of zexplore may be using an index in the same directory, so a version that cannot read an index leaves it alone (EXP-RES-008). A first release without this rule could not be fixed later, because the older program is the one that has to refuse.
+
+- Check the version before any write. If it is missing, unknown or different, leave every byte unchanged and build a separate index beside it. Never overwrite, migrate or delete the other one, unless the user removes it with the [cleanup command](#cleaning-up-old-indexes). An empty file under zexplore's own name is not an index. It is a build that was interrupted, and it may be filled. A file that is not empty and has no version is left alone, even if an interrupted build made it.
+- If nothing can be built, for example in a read-only sandbox, report the index as unusable and give the version found. The [fallback](#local-code-graph-and-model-routing) then applies, and the answer is never a verified empty one.
+- **These files stay until the user removes them, and they take disk space.** To a caller granted the whole repository, `status` lists each one that belongs to this repository with its format version, its size and all of its files, including any `-wal`, `-shm` and `-journal` companions, so that none is left behind. Other callers get no names, count or sizes, because those hint at how much is hidden. The cleanup command removes them when the user asks.
+
+**Accepted by the project owner on 2026-12-22:** the [storage record](decisions/0001-index-storage.md#format-version) says where the version is stored and how files are named.
+
+### Cleaning up old indexes
+
+**zexplore cannot always know whether another version still uses an index.** A lock shows a process that has it open now. Nothing shows a version that will open it again tomorrow, or a reader of an exported copy. Whether a lock is visible from a sandbox with its own kernel is unknown.
+
+- **Lock file, from ZE-M1 (EXP-RES-006).** Each index has an empty lock file beside it, created before the index. Every version takes a shared lock on it before opening the index and holds it until the index is closed. It checks that the index exists only after it has the lock, because cleanup may have removed it in the meantime. The first release must do this, because a later version cannot detect one that does not.
+- **Without a lock.** An exported copy has no lock file. An index in a read-only location may lack one, and zexplore then opens it anyway and creates nothing. Nobody can see that such a file is in use.
+- **Last use.** The lock file's modification time says when the index was last used, updated at most once a day. It is only a hint. A read-only consumer cannot update it and clocks change, so an old time never proves that an index is unused.
+- **Cleanup command, from ZE-M2 (EXP-RES-007).** It lists this repository's leftover indexes with path, version, size, last use and companion files. It removes them only after the user confirms. It needs a grant for the whole repository, because the list hints at hidden content.
+- **What it removes.** Only an index that carries zexplore's marker and has a lock file, and only while the command holds the exclusive lock. With both, a missing or unknown version does not prevent it, because the user has confirmed. It does not wait for that lock: if it cannot have it, the index is in use and stays. It never creates a missing lock file, because a reader that opened the index without one would then look absent.
+- **What it refuses.** Everything else stays, with the reason: no lock file, no marker or an exported copy. The user can delete such a file outside zexplore, and has to know that nobody uses it.
+- **Order.** With the exclusive lock held, rename the main file from `X` to `X.removing`. Sync the directory where the system allows it. Remove `X-wal`, `X-shm` and `X-journal`, then `X.removing`, and keep the empty lock file. The rename is one step, so a removal that is killed leaves a whole index or none. Removing `X-wal` first could leave a main file that opens and shows an older generation. **This order does not protect readers. Only the lock does.**
+- **After an interruption.** The next run lists the unfinished removal and continues only after the user confirms again. It takes the exclusive lock, checks zexplore's marker in `X.removing` and goes on from the directory sync. If `X` exists too, it changes neither and reports both. Companions without a `.removing` file stay and are listed.
+- **What ZE-M1 needs.** A version without the command finds no index at `X`, so it needs to know only one rule: a build uses no name that has companions or a `.removing` file.
+- **Unknown.** Power loss is not tested, and neither is whether Windows can sync a directory this way.
+- **Who can start it.** Never a repository's settings or an MCP request. An agent that can run shell commands can run this one too, and zexplore cannot tell it from the user.
+- **No automatic cleanup of other versions' files.** A wrong removal costs a rebuild, and compiler data must be imported again. A read-only consumer cannot rebuild at all. The lock and the time of last use keep this possible later, as a setting that is off by default. zexplore's removal of old files in its own format takes the same exclusive lock.
+
 ## Local code graph and model routing
 
 Build a reusable index of definitions, references, imports, calls and test relationships. For a question about callers, return matching edges and cited source ranges directly. For a question about behaviour, use the graph to select bounded source excerpts before asking a model. Give every edge an [evidence class](design/graph-semantics.md#evidence-classes-for-tools) and disclose incomplete coverage, so a missing edge cannot silently become a claim that there are no callers.
 
-- **Storage.** Evaluate a Rust indexer with Tree-sitter, imported SCIP data and embedded SQLite behind the Rust CLI and MCP interface. Keep storage replaceable. The local path must work without a cloud account or model key. A prepared index must also open from a read-only location (EXP-PLAT-006). **Provisional:** the storage choice is in review in [PR 3](https://github.com/zestfuldevelopment/zexplore/pull/3) and the parser choice in [PR 5](https://github.com/zestfuldevelopment/zexplore/pull/5).
+- **Storage.** Evaluate a Rust indexer with Tree-sitter, imported SCIP data and embedded SQLite behind the Rust CLI and MCP interface. Keep storage replaceable. The local path must work without a cloud account or model key. A prepared index must also open from a read-only location (EXP-PLAT-006). **Accepted by the project owner on 2026-12-22:** SQLite, in the [storage record](decisions/0001-index-storage.md), and Tree-sitter with imported SCIP data, in the [parser report](evaluation/tree-sitter-scip.md).
 - **Compiler data.** Producing SCIP data can run project code, such as build scripts and macros. zexplore therefore only reads a file the user supplies and never runs a producer (EXP-PRIV-004). The user runs the producer, outside zexplore, and accepts what it executes. Data that does not state its inputs, or was made from another snapshot or configuration, cannot confirm an edge.
 - **Freshness.** From ZE-M1, index the current bytes of the one active worktree, including uncommitted changes (EXP-FRESH-004). Check for changes before each query. Update first if few files changed. Otherwise return a partial result with a list of the stale files in scope and a flag that says whether the list is complete. It is incomplete when there is no index to compare with, or when the check stopped at a limit. A short or empty list then proves nothing about the other files.
 - **Sharing.** From ZE-M4, share immutable base indexes by repository, revision and indexer configuration. Apply a private overlay for changed, new and deleted files in each worktree. Include the overlay identity in citations and cache keys.

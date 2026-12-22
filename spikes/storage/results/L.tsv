@@ -1,0 +1,72 @@
+sqlite-full	L	bulk_load	3	14324.484	14937.241	14937.241	ms
+sqlite-full	L	size_after_load	1	629508			KiB
+sqlite-full	L	open_and_first_lookup	50	0.117	0.179	0.735	ms
+sqlite-full	L	lookup	2000	0.007	6.384	10.678	ms
+sqlite-full	L	callers_depth3_max200	1000	0.161	0.318	3.194	ms
+sqlite-full	L	edges_returned	1	113942			edges
+sqlite-full	L	update_1_file	30	31.157	46.528	46.777	ms
+sqlite-full	L	update_10_files	30	106.967	137.386	142.636	ms
+sqlite-full	L	update_100_files	9	694.713	743.954	743.954	ms
+sqlite-full	L	rename_1_symbol	30	17.505	29.333	33.280	ms
+sqlite-full	L	size_after_updates	1	674420			KiB
+sqlite-full	L	matches_oracle_after_updates	1	true			
+sqlite-normal	L	bulk_load	3	15380.104	16250.252	16250.252	ms
+sqlite-normal	L	size_after_load	1	629508			KiB
+sqlite-normal	L	open_and_first_lookup	50	0.102	0.123	0.626	ms
+sqlite-normal	L	lookup	2000	0.007	5.750	9.850	ms
+sqlite-normal	L	callers_depth3_max200	1000	0.137	0.280	2.790	ms
+sqlite-normal	L	edges_returned	1	113942			edges
+sqlite-normal	L	update_1_file	30	30.643	34.466	39.554	ms
+sqlite-normal	L	update_10_files	30	95.165	117.814	126.354	ms
+sqlite-normal	L	update_100_files	10	636.248	685.441	685.441	ms
+sqlite-normal	L	rename_1_symbol	30	11.288	38.290	55.316	ms
+sqlite-normal	L	size_after_updates	1	676370			KiB
+sqlite-normal	L	matches_oracle_after_updates	1	true			
+sqlite-copy	L	bulk_load	3	12325.190	12946.492	12946.492	ms
+sqlite-copy	L	size_after_load	1	628260			KiB
+sqlite-copy	L	open_and_first_lookup	50	0.082	0.103	0.299	ms
+sqlite-copy	L	lookup	2000	0.017	28.041	760.176	ms
+sqlite-copy	L	callers_depth3_max200	1000	4.274	12.295	22.685	ms
+sqlite-copy	L	edges_returned	1	113942			edges
+sqlite-copy	L	update_1_file	9	509.922	1843.840	1843.840	ms
+sqlite-copy	L	update_10_files	10	570.049	791.597	791.597	ms
+sqlite-copy	L	update_100_files	7	870.933	950.700	950.700	ms
+sqlite-copy	L	rename_1_symbol	11	561.287	634.335	634.335	ms
+sqlite-copy	L	size_after_updates	1	667892			KiB
+sqlite-copy	L	matches_oracle_after_updates	1	true			
+redb	L	bulk_load	3	19502.174	20520.458	20520.458	ms
+redb	L	size_after_load	1	1095820			KiB
+redb	L	open_and_first_lookup	50	0.031	0.036	0.134	ms
+redb	L	lookup	2000	0.011	4.826	5.518	ms
+redb	L	callers_depth3_max200	1000	0.099	0.192	2.197	ms
+redb	L	edges_returned	1	113942			edges
+redb	L	update_1_file	30	19.436	22.950	28.598	ms
+redb	L	update_10_files	30	85.739	95.273	136.538	ms
+redb	L	update_100_files	10	625.528	686.911	686.911	ms
+redb	L	rename_1_symbol	30	15.036	18.085	47.059	ms
+redb	L	size_after_updates	1	2191636			KiB
+redb	L	matches_oracle_after_updates	1	true			
+lmdb	L	bulk_load	3	10625.875	11166.716	11166.716	ms
+lmdb	L	size_after_load	1	752444			KiB
+lmdb	L	open_and_first_lookup	50	0.040	0.048	0.147	ms
+lmdb	L	lookup	2000	0.003	3.710	4.898	ms
+lmdb	L	callers_depth3_max200	1000	0.076	0.153	1.881	ms
+lmdb	L	edges_returned	1	113942			edges
+lmdb	L	update_1_file	30	11.042	13.563	19.610	ms
+lmdb	L	update_10_files	30	46.290	58.485	60.095	ms
+lmdb	L	update_100_files	18	341.207	397.695	397.695	ms
+lmdb	L	rename_1_symbol	30	7.232	9.844	10.317	ms
+lmdb	L	size_after_updates	1	1227144			KiB
+lmdb	L	matches_oracle_after_updates	1	true			
+flat	L	bulk_load	3	911.753	1079.204	1079.204	ms
+flat	L	size_after_load	1	481757			KiB
+flat	L	open_and_first_lookup	50	0.064	0.073	0.115	ms
+flat	L	lookup	2000	0.005	3.063	3.574	ms
+flat	L	callers_depth3_max200	1000	0.077	0.152	1.714	ms
+flat	L	edges_returned	1	113942			edges
+flat	L	update_1_file	5	5423.758	6412.301	6412.301	ms
+flat	L	update_10_files	5	5691.761	5982.642	5982.642	ms
+flat	L	update_100_files	5	5279.406	5694.299	5694.299	ms
+flat	L	rename_1_symbol	5	5510.722	6018.992	6018.992	ms
+flat	L	size_after_updates	1	481755			KiB
+flat	L	matches_oracle_after_updates	1	true			

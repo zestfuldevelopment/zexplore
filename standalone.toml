@@ -1,0 +1,41 @@
+# How to build and check this repository alone: from an anonymous clone, with no
+# account, no sibling checkout and no network once `cargo fetch` has run.
+#
+# Each command is an argument list and runs without a shell. `{prefix}` is an
+# empty directory to install into.
+version = 1
+
+# Independent Cargo workspaces, each with its own Cargo.lock. The second one
+# checks the pinned corpus and is kept out of the root workspace on purpose.
+manifests = ["Cargo.toml", "corpus/repos/verify/Cargo.toml"]
+
+# `--no-default-features` leaves out one test file, crates/zexplore-eval/tests/
+# session.rs. It starts real sandboxes and needs bubblewrap, and this build may
+# rely only on Rust, Git and a C toolchain. Those tests are not covered by a
+# result from this file. A plain `cargo test --workspace` on Linux runs them.
+build = [
+  ["cargo", "build", "--workspace", "--locked"],
+  ["cargo", "test", "--workspace", "--locked", "--no-default-features"],
+  ["cargo", "test", "--locked", "--manifest-path", "corpus/repos/verify/Cargo.toml"],
+]
+
+install = [["cargo", "install", "--locked", "--path", "crates/zexplore-eval", "--root", "{prefix}"]]
+
+# A demonstration of what exists today. It checks the evaluation fixtures: their
+# bytes, digests, labels and expected answers. It does not index code or answer
+# a question about it, so it is no evidence that zexplore's own query works.
+# Exit status 0 means that every fixture passed.
+[[demonstration]]
+name = "fixtures-offline"
+targets = ["linux-arm64", "linux-x86_64", "macos-arm64", "windows-x86_64"]
+input = "corpus/fixtures"
+run = [
+  "zexplore-eval", "verify",
+  "python-renamed-value/manifest.json",
+  "python-similar-names/manifest.json",
+  "python-unknown-empty/manifest.json",
+  "rust-similar-names/manifest.json",
+  "typescript-similar-names/manifest.json",
+]
+exit = 0
+stdout_contains = "\"status\": \"pass\""

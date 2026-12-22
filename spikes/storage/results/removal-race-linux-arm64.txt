@@ -1,0 +1,29 @@
+$ target/release/removal-race <work dir>   # at 242b84111cd3864a262ee595c4c422d7fedee12b
+load average before: 22.44 25.49 29.94
+linux aarch64, SQLite 3.55.0, 3 openers, 7 s per case, 500 us pause after each deletion
+lock	ok	free before anyone uses the index
+lock	ok	two processes share it, exclusive refused
+lock	ok	time of last use can be set while it is shared
+lock	note	deleting an index that another process has open: allowed
+lock	ok	one closed, one left, exclusive refused
+lock	ok	the last one was killed, exclusive granted
+paused	found, not opened	removal allowed	error: unable to open database file: <work dir>/removal-race/found-not-opened/index.db
+paused	opened, not read	removal allowed	error: disk I/O error
+case	removals	right	errors	older	removed while open	kept, in use	deletion refused	companions left
+none main-first, rebuilt after 0 ms	704	498	89	109	19	0	0	0
+  84 x error: disk I/O error
+  5 x error: unable to open database file: <work dir>/removal-race/none-main-first-0/index.db
+none main-first, rebuilt after 60 ms	91	73	59	0	6	0	0	0
+  58 x error: disk I/O error
+  1 x error: unable to open database file: <work dir>/removal-race/none-main-first-60/index.db
+none wal-first, rebuilt after 0 ms	715	525	69	211	21	0	0	74
+  59 x error: disk I/O error
+  10 x error: unable to open database file: <work dir>/removal-race/none-wal-first-0/index.db
+none wal-first, rebuilt after 60 ms	100	80	73	15	2	0	0	4
+  73 x error: disk I/O error
+lock main-first, rebuilt after 0 ms	325	940	0	0	0	9519	0	0
+lock main-first, rebuilt after 60 ms	87	246	0	0	0	2335	0	0
+lock wal-first, rebuilt after 0 ms	344	953	0	0	0	9563	0	0
+lock wal-first, rebuilt after 60 ms	87	242	0	0	0	2413	0	0
+ok
+exit 0

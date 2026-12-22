@@ -53,6 +53,11 @@ pub struct Config {
     /// The source to export. Without it the session has no files and no
     /// tools, as the closed-book screen and the graders need.
     pub manifest: Option<PathBuf>,
+    /// The session is a grading request and not a run, so a complete reply is
+    /// kept even if Codex reconnected (protocol section 10). Every other check
+    /// is the same. Only a session without a manifest can be one.
+    #[serde(default)]
+    pub grading: bool,
     pub git_dir: Option<PathBuf>,
     #[serde(default)]
     pub mcp_servers: BTreeMap<String, McpServer>,
@@ -64,8 +69,12 @@ pub struct Config {
     /// Programs and MCP servers that belong to other arms.
     #[serde(default)]
     pub other_tools: Vec<String>,
-    /// Digests of the frozen corpus and of the question selection made from
-    /// it. Required for a measured run.
+    /// The digest frozen before the screen, which covers the repositories,
+    /// questions, answer keys and instructions (protocol section 9.2). It is
+    /// what `zexplore-corpus freeze` prints. The field of the same name in
+    /// `corpus.lock.json` leaves out the instructions and must not be used.
+    /// `selection_sha256` is the digest of the questions selected later. A
+    /// measured run needs both.
     pub corpus_sha256: Option<String>,
     pub selection_sha256: Option<String>,
     pub login: LoginKind,
@@ -152,6 +161,8 @@ pub struct Requested {
     pub writable: bool,
     pub timeout_secs: u64,
     pub prompt_sha256: String,
+    /// A grading request, which is not a run.
+    pub grading: bool,
     pub mcp_servers: BTreeMap<String, McpServer>,
     pub mounts: Vec<String>,
     /// Command line inside the sandbox. The prompt goes through stdin.
@@ -246,6 +257,9 @@ impl Config {
         }
         if self.timeout_secs == 0 {
             return Err("timeout_secs must be positive".into());
+        }
+        if self.grading && self.manifest.is_some() {
+            return Err("a grading request cannot have a manifest".into());
         }
         if self.manifest.is_none() {
             for (set, field) in [
@@ -509,6 +523,7 @@ mod linux {
                 writable: config.writable,
                 timeout_secs: config.timeout_secs,
                 prompt_sha256: digest::sha256(config.prompt.as_bytes()),
+                grading: config.grading,
                 mcp_servers: config.mcp_servers.clone(),
                 mounts: config.mounts.iter().map(|m| m.guest.clone()).collect(),
                 argv: config.argv(),
@@ -1102,6 +1117,13 @@ mod linux {
                 None => "usage records cannot be checked against the CLI's totals",
             };
             add(Class::Invalid, why.into());
+        } else if record.cli == Cli::Codex && record.usage.retries_seen > 0 && !config.grading {
+            // Protocol 4.1: Codex leaves out a response that was cut off, so
+            // its totals can agree and still be too low. A grading reply is
+            // kept all the same, and `retries_seen` tells the scheduler to add
+            // its estimate to the count.
+            let why = "Codex reconnected, so a response may be missing from its usage";
+            add(Class::Invalid, why.into());
         }
         let class = found
             .iter()
@@ -1172,6 +1194,9 @@ mod tests {
                 assert!(why.contains("without a manifest"), "{cli} {extra}: {why}");
             }
         }
+        assert!(bare("codex", r#"{"grading":true}"#).is_ok());
+        let why = bare("codex", r#"{"grading":true,"manifest":"m.json"}"#).unwrap_err();
+        assert!(why.contains("a grading request"), "{why}");
         for (cli, extra) in [
             ("claude", r#"{"tools":["Read"]}"#),
             ("claude", r#"{"tools":["Agent"],"subagents":true}"#),
