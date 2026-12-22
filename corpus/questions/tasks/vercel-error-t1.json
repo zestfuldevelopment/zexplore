@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "canary": "zxcanary-0b0792888d7a2c43e565b579",
+  "canary": "zxcanary-50b98df9d8c8de468edf3d3b",
   "id": "vercel-error-t1",
   "corpus": "vercel-error",
   "tree_sha256": "bc20e14d5093677b7f53cbf8a1a961894f3231ae72d5496eda5f2b67a380f637",
@@ -42,7 +42,7 @@
     "host": "Linux aarch64",
     "at_pinned_commit": "9 of 11 tests fail because no Retry-After header is set and invalid values do not throw; the 2 omission tests pass.",
     "with_reference": "11 of 11 pass. tsc --noEmit is clean and the repository's own tests pass (354 tests including these 11).",
-    "reference_sha256": "1ea47354d0e5dc2f223e1ed2c5dac0769101ab853d45433d32a83cfa5e3deab1",
+    "reference_sha256": "ea238989f181d6bf968048fbf20614717f1916110ca56c22f01a1e3aa7d6159e",
     "commands": [
       "npx -y pnpm@10.32.1 install --frozen-lockfile --ignore-scripts",
       "node_modules/.bin/vitest run src/zz-check"

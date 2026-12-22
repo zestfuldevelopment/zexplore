@@ -1,3 +1,4 @@
+Reference solution for vercel-error-t2. zxcanary-e64dda2556c20a758ada0203
 diff --git a/src/get-cause-chain/index.ts b/src/get-cause-chain/index.ts
 new file mode 100644
 index 0000000..d9ee351

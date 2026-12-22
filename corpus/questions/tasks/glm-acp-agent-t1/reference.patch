@@ -1,3 +1,4 @@
+Reference solution for glm-acp-agent-t1. zxcanary-f7336ed3b89a98dcc2de7f76
 diff --git a/src/tools/disabled-tools.ts b/src/tools/disabled-tools.ts
 new file mode 100644
 index 0000000..b9a56b8

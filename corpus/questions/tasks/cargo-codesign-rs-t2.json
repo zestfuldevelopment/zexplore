@@ -1,6 +1,6 @@
 {
  "schema_version": 1,
- "canary": "zxcanary-7e36a7ff0d62fa303b99d8e4",
+ "canary": "zxcanary-82e18881d4c4513b10756c78",
  "id": "cargo-codesign-rs-t2",
  "corpus": "cargo-codesign-rs",
  "tree_sha256": "303b1435eb53c240c6d68d57ad02b82d9d1465f9809289cc8bb306f431f8660e",

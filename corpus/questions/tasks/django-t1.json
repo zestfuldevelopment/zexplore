@@ -1,6 +1,6 @@
 {
  "schema_version": 1,
- "canary": "zxcanary-2860fc97a3ec64a2b1ebba86",
+ "canary": "zxcanary-9d44f60975f5c5e2def4c3d1",
  "id": "django-t1",
  "corpus": "django",
  "tree_sha256": "196165687fd2e49c02c3445803299f5dc2af2108ce8368d35ffd913d24fc91e8",

@@ -1,867 +1,878 @@
 {
- "schema_version": 1,
- "canary": "zxcanary-2d9f8b2062dd2df700e13422",
- "corpus": "tellus",
- "tree_sha256": "204dbba24cf8be5a5f4871ba5435eabdccc0c020c4540c44dbd892fc0cbc878e",
- "questions": [
-  {
-   "id": "tellus-01",
-   "class": "cross_file",
-   "set": "study",
-   "prompt": "In tellus, which kinds of items can still get into an actor's bounded mailbox when it is already full? For each, say whether it still counts against the mailbox capacity. Non-test code only, and do not count queues other than actor mailboxes.",
-   "expected": {
-    "decidable": true,
-    "answer": "Four: (1) results of futures passed to `pipe_to_self`, (2) replies delivered to a destination made with `reply_to`, (3) messages a `Host` buffered for an entity it was passivating, replayed to the new incarnation, and (4) `Terminated` signals for watched actors. The first three use the forced send, which skips the limit but still increments the quota count, so ordinary sends stay refused until they are received. Terminated signals are pushed uncounted.",
-    "required_facts": [
-     "pipe_to_self results bypass the limit and are counted",
-     "reply_to replies bypass the limit and are counted",
-     "Host-buffered messages replayed to a new entity bypass the limit and are counted",
-     "Terminated signals bypass the limit and are not counted against capacity"
-    ],
-    "wrong_claims": [
-     "Terminated signals count against the capacity",
-     "Forced messages are not counted against the capacity",
-     "Timer messages or stashed messages are pushed into the full mailbox",
-     "`tell` or `try_tell` can exceed the capacity"
-    ],
-    "citations": [
-     {
-      "file": "tellus/src/actor_context.rs",
-      "lines": [
-       137,
-       137
-      ],
-      "anchor": "actor_ref.tell_forced(message, trace);",
-      "supports": "pipe_to_self result"
-     },
-     {
-      "file": "tellus/src/request_response.rs",
-      "lines": [
-       130,
-       130
-      ],
-      "anchor": "actor_ref.tell_forced(message, trace);",
-      "supports": "reply_to reply"
-     },
-     {
-      "file": "tellus/src/host.rs",
-      "lines": [
-       141,
-       141
-      ],
-      "anchor": ".try_tell_forced(Hosted::Message(message), trace)",
-      "supports": "Host replay"
-     },
-     {
-      "file": "tellus/src/quota.rs",
-      "lines": [
-       59,
-       65
-      ],
-      "anchor": "pub(crate) fn try_send_forced(&self, item: T)",
-      "supports": "forced send counts"
-     },
-     {
-      "file": "tellus/src/quota.rs",
-      "lines": [
-       151,
-       157
-      ],
-      "anchor": "fn reserve_forced(&self)",
-      "supports": "count incremented without limit check"
-     },
-     {
-      "file": "tellus/src/quota.rs",
-      "lines": [
-       96,
-       96
-      ],
-      "anchor": "self.try_send_uncounted(Envelope::terminated(actor_id))",
-      "supports": "terminated uncounted"
-     }
-    ]
-   },
-   "note": "Grepped tell_forced, try_tell_forced, try_send_forced*, try_send_uncounted and handle_terminated across tellus/src; cluster/lanes.rs uses try_send_uncounted for an outbound frame queue, not an actor mailbox."
-  },
-  {
-   "id": "tellus-02",
-   "class": "cross_file",
-   "set": "study",
-   "prompt": "An event-sourced actor in tellus has a stored snapshot. How does recovery behave differently if (a) the snapshot store fails to load it, (b) it loads but its payload cannot be decoded, and (c) it decodes but `init_from_snapshot` returns an error?",
-   "expected": {
-    "decidable": true,
-    "answer": "(a) Recovery fails (actor failure in the recovery phase, then the supervision strategy decides). (b) The failure is only warned, the snapshot is discarded, and recovery continues from `init()` replaying events from sequence number zero. (c) Recovery fails like (a); there is no fallback to replaying from the start.",
-    "required_facts": [
-     "A load error, timeout or panic fails recovery",
-     "A decode error is logged as a warning and the snapshot is discarded",
-     "After a discarded snapshot the state starts from init() and all events are replayed from sequence zero",
-     "An init_from_snapshot error fails recovery without falling back to replay"
-    ],
-    "wrong_claims": [
-     "A load failure falls back to replaying all events",
-     "A decode failure stops the actor",
-     "An init_from_snapshot error makes tellus call init() instead"
-    ],
-    "citations": [
-     {
-      "file": "tellus/src/persistence/spawn.rs",
-      "lines": [
-       819,
-       829
-      ],
-      "anchor": "log_failure(FAILED_TO_RECOVER, loaded)?;",
-      "supports": "load failure returns early"
-     },
-     {
-      "file": "tellus/src/persistence/spawn.rs",
-      "lines": [
-       837,
-       847
-      ],
-      "anchor": ".warn_failure(SNAPSHOT_DISCARDED, decoded)",
-      "supports": "decode failure discarded"
-     },
-     {
-      "file": "tellus/src/persistence/spawn.rs",
-      "lines": [
-       855,
-       855
-      ],
-      "anchor": "actor.init_from_snapshot(snapshot))?;",
-      "supports": "init_from_snapshot error propagates"
-     },
-     {
-      "file": "tellus/src/persistence/spawn.rs",
-      "lines": [
-       860,
-       863
-      ],
-      "anchor": "(state, SeqNo::ZERO)",
-      "supports": "replay from zero"
-     }
-    ]
-   },
-   "note": "Read recover_or_log_failure in full."
-  },
-  {
-   "id": "tellus-03",
-   "class": "cross_file",
-   "set": "study",
-   "prompt": "An event-sourced actor with a stash runs under a restart policy. While handling a command, `handle` stashes something and also returns events, and the append is rejected with a conflict. What happens to the new stash request, to messages stashed earlier, to the mailbox, timers and children, and to the state? Assume the restart limit is not exhausted and the parent does not stop the actor.",
-   "expected": {
-    "decidable": true,
-    "answer": "The conflict is a failure before anything became durable, so the stash is not settled: the stash request made during this handling is discarded (dropped at restart), while previously stashed messages are handed back to be delivered to the restarted incarnation. Timer messages are dropped, child actors are stopped, the actor waits for the backoff, then recovers afresh from snapshot/store, picking up whatever the store holds. The mailbox is kept; the failed command itself is not redelivered and its continuations never run.",
-    "required_facts": [
-     "The stash is not settled when the append fails, so the pending stash request is discarded",
-     "Previously stashed messages are handed back to the new incarnation",
-     "Timers' messages are dropped and children are stopped before the restart",
-     "The state is rebuilt by recovery from the store",
-     "The mailbox is kept, and the failed command is not retried and its thens do not run"
-    ],
-    "wrong_claims": [
-     "The stash request made during the failed handling still takes effect",
-     "All stashed messages are lost on restart",
-     "tellus retries the append or redelivers the command",
-     "Children survive the restart"
-    ],
-    "citations": [
-     {
-      "file": "tellus/src/persistence/spawn.rs",
-      "lines": [
-       996,
-       998
-      ],
-      "anchor": "return Settlement::FailedBeforeDurable(failure);",
-      "supports": "append failure classification"
-     },
-     {
-      "file": "tellus/src/persistence/spawn.rs",
-      "lines": [
-       323,
-       325
-      ],
-      "anchor": "if !matches!(settlement, Settlement::FailedBeforeDurable(_))",
-      "supports": "settle skipped"
-     },
-     {
-      "file": "tellus/src/stash.rs",
-      "lines": [
-       603,
-       614
-      ],
-      "anchor": "fn hand_back_all(&mut self)",
-      "supports": "requested discarded, items handed back"
-     },
-     {
-      "file": "tellus/src/actor_context.rs",
-      "lines": [
-       912,
-       914
-      ],
-      "anchor": "T::drop_timer_messages(timers::Token(()), actor_id",
-      "supports": "restart steps"
-     },
-     {
-      "file": "tellus/src/persistence/spawn.rs",
-      "lines": [
-       356,
-       369
-      ],
-      "anchor": "let restart = should_restart(",
-      "supports": "restart then recover"
-     }
-    ]
-   },
-   "note": "Traced Settlement::FailedBeforeDurable through run_event_sourced!, should_restart and Stash::hand_back_all."
-  },
-  {
-   "id": "tellus-04",
-   "class": "cross_file",
-   "set": "study",
-   "prompt": "If `apply` panics for one of the events an event-sourced actor has just persisted, are those events still in the store, what happens to stash requests made while handling that command, and do snapshotting and the continuations still happen?",
-   "expected": {
-    "decidable": true,
-    "answer": "The events stay in the store: the append already succeeded and nothing removes them. The failure is classed as after durability, so the stash is settled (stash requests from this command take effect and survive into a restart) before supervision applies. The continuations are dropped without running and no snapshot is saved. A restarted incarnation replays the persisted events, running `apply` on them again.",
-    "required_facts": [
-     "The appended events remain in the store",
-     "The failure is FailedOnceDurable, so the stash is still settled",
-     "Continuations (thens) are dropped unrun and no snapshot is taken",
-     "Recovery after a restart replays those events through apply"
-    ],
-    "wrong_claims": [
-     "The append is rolled back",
-     "Stash requests are discarded as for an append failure",
-     "Continuations run before apply"
-    ],
-    "citations": [
-     {
-      "file": "tellus/src/persistence/spawn.rs",
-      "lines": [
-       1001,
-       1009
-      ],
-      "anchor": "return Settlement::FailedOnceDurable(failure);",
-      "supports": "apply panic classification"
-     },
-     {
-      "file": "tellus/src/persistence/spawn.rs",
-      "lines": [
-       323,
-       325
-      ],
-      "anchor": "if !matches!(settlement, Settlement::FailedBeforeDurable(_))",
-      "supports": "stash settled"
-     },
-     {
-      "file": "tellus/src/persistence/spawn.rs",
-      "lines": [
-       895,
-       895
-      ],
-      "anchor": "replay_page(actor, &persistence.codec, state, next_seq_no, p",
-      "supports": "replay on recovery"
-     }
-    ]
-   },
-   "note": "Read settle_or_log_failure in full; EventStore has no delete or rollback operation."
-  },
-  {
-   "id": "tellus-05",
-   "class": "ambiguous",
-   "set": "study",
-   "prompt": "Is a message that tellus's `Host` drops because the buffer for a passivating entity overflowed counted by the dead-letter metric, the way a message refused by a full mailbox is? Say which function logs each of the two.",
-   "expected": {
-    "decidable": true,
-    "answer": "No. The overflow goes through the private free function `dead_letter` in host.rs, which only emits a warn log. A message refused by a full mailbox goes through `ActorRef::dead_letter`, which with the `metrics` feature also counts it (via the mailbox's count_dead_letter for a local target, or metric::dead_letter for a remote one).",
-    "required_facts": [
-     "Host buffer overflow is logged by the free function dead_letter in host.rs",
-     "That function only logs a warning and records no metric",
-     "A full-mailbox refusal is logged by ActorRef::dead_letter, which counts it when the metrics feature is on"
-    ],
-    "wrong_claims": [
-     "Both are counted in the dead-letter metric",
-     "The host calls ActorRef::dead_letter or metric::dead_letter for overflow"
-    ],
-    "candidates": [
-     "free fn dead_letter in host.rs",
-     "ActorRef::dead_letter (two cfg variants) in actor_ref.rs",
-     "metric::dead_letter",
-     "dead_letter in cluster/peer.rs"
-    ],
-    "unresolved": [],
-    "citations": [
-     {
-      "file": "tellus/src/host.rs",
-      "lines": [
-       102,
-       102
-      ],
-      "anchor": "dead_letter::<M>(*actor_id, \"host buffer full\");",
-      "supports": "overflow call"
-     },
-     {
-      "file": "tellus/src/host.rs",
-      "lines": [
-       444,
-       451
-      ],
-      "anchor": "fn dead_letter<M>(actor_id: ActorId",
-      "supports": "log only"
-     },
-     {
-      "file": "tellus/src/actor_ref.rs",
-      "lines": [
-       127,
-       140
-      ],
-      "anchor": "pub(crate) fn dead_letter(&self, error: &dyn DeadLetterReaso",
-      "supports": "counted variant"
-     }
-    ]
-   },
-   "note": "Listed every `fn dead_letter` definition (host.rs, actor_ref.rs twice by cfg, metric.rs, cluster/peer.rs); host.rs contains no metric call."
-  },
-  {
-   "id": "tellus-06",
-   "class": "ambiguous",
-   "set": "study",
-   "prompt": "The actor loops call `context.settle_stash()` after handling a message. What code does that actually run for an actor declared with `type Stash = Unstashed` versus `Stashed`, and is the public `testing::settle` function part of this path?",
-   "expected": {
-    "decidable": true,
-    "answer": "`settle_stash` calls `S::settle` on the actor's StashMode. For `Unstashed` it is an empty function. For `Stashed` it calls `Stash::settle`, which applies pending stash/unstash requests only if any are pending. `testing::settle` is unrelated: it is a test helper that applies an `Effect` to a state and does not touch a stash.",
-    "required_facts": [
-     "The call dispatches on the StashMode type through S::settle",
-     "For Unstashed it does nothing",
-     "For Stashed it runs Stash::settle, which applies pending requests",
-     "testing::settle is not on this path"
-    ],
-    "wrong_claims": [
-     "testing::settle is what the actor loop calls",
-     "Unstashed actors run the same request application with an empty stash"
-    ],
-    "candidates": [
-     "<Unstashed as StashMode>::settle",
-     "<Stashed as StashMode>::settle then Stash::settle",
-     "testing::settle (not involved)"
-    ],
-    "unresolved": [],
-    "citations": [
-     {
-      "file": "tellus/src/actor_context.rs",
-      "lines": [
-       229,
-       231
-      ],
-      "anchor": "pub(crate) fn settle_stash(&mut self)",
-      "supports": "generic dispatch"
-     },
-     {
-      "file": "tellus/src/stash.rs",
-      "lines": [
-       179,
-       179
-      ],
-      "anchor": "fn settle<M>(_: Token, _: &mut Self::Table<M>) {}",
-      "supports": "Unstashed no-op"
-     },
-     {
-      "file": "tellus/src/stash.rs",
-      "lines": [
-       284,
-       285
-      ],
-      "anchor": "table.get_mut().settle();",
-      "supports": "Stashed delegates"
-     },
-     {
-      "file": "tellus/src/stash.rs",
-      "lines": [
-       510,
-       514
-      ],
-      "anchor": "fn settle(&mut self) {",
-      "supports": "applies pending requests"
-     },
-     {
-      "file": "tellus/src/testing.rs",
-      "lines": [
-       416,
-       416
-      ],
-      "anchor": "pub fn settle<A>(",
-      "supports": "unrelated test helper"
-     }
-    ]
-   },
-   "note": "Followed the call and listed all `fn settle` definitions under tellus/src."
-  },
-  {
-   "id": "tellus-07",
-   "class": "ambiguous",
-   "set": "study",
-   "prompt": "In the event-sourced actor loop, when a command's events are persisted, which concrete implementation of `EventStore::append` is executed?",
-   "expected": {
-    "decidable": false,
-    "undecidable_reason": "The store type is a generic parameter supplied by the application.",
-    "answer": "It cannot be determined from the library source: the loop is generic over `E: EventStore` and calls `event_store.append`; the concrete type is whatever store the application put in the `Persistence` it passes when spawning. The implementations shipped are `InMemoryStore` and, in the postgres crate, `PostgresStore`; applications may supply their own.",
-    "required_facts": [
-     "The call is generic over E: EventStore",
-     "The concrete store is chosen by the caller through Persistence at spawn time",
-     "Shipped candidates are InMemoryStore and PostgresStore, plus user implementations"
-    ],
-    "wrong_claims": [
-     "It always runs PostgresStore::append",
-     "InMemoryStore is used by default when nothing is chosen"
-    ],
-    "candidates": [
-     "InMemoryStore::append",
-     "PostgresStore::append",
-     "an application-defined EventStore"
-    ],
-    "unresolved": [
-     "which Persistence value the application passes at spawn"
-    ],
-    "citations": [
-     {
-      "file": "tellus/src/persistence/spawn.rs",
-      "lines": [
-       1198,
-       1212
-      ],
-      "anchor": "async fn append_events<E>(",
-      "supports": "generic append"
-     },
-     {
-      "file": "tellus/src/persistence/spawn.rs",
-      "lines": [
-       127,
-       127
-      ],
-      "anchor": "persistence: Persistence<E, S, C>,",
-      "supports": "chosen at spawn"
-     },
-     {
-      "file": "tellus/src/persistence/in_memory_store.rs",
-      "lines": [
-       46,
-       46
-      ],
-      "anchor": "impl EventStore for InMemoryStore",
-      "supports": "candidate"
-     },
-     {
-      "file": "tellus-persistence-postgres/src/lib.rs",
-      "lines": [
-       107,
-       107
-      ],
-      "anchor": "impl EventStore for PostgresStore",
-      "supports": "candidate"
-     }
-    ]
-   },
-   "note": "Searched for `EventStore for` across the workspace: two non-test implementations; the others are in tests."
-  },
-  {
-   "id": "tellus-08",
-   "class": "direct_lookup",
-   "set": "study",
-   "prompt": "When an event-sourced actor recovers, how many events does tellus ask the store for in each read, and how does it decide that it has read them all?",
-   "expected": {
-    "decidable": true,
-    "answer": "512 per read (`REPLAY_PAGE`). It keeps paging until a page comes back with fewer than 512 events, which it takes as the end of the stream.",
-    "required_facts": [
-     "The page size is 512 events",
-     "Replay stops at the first page shorter than the page size"
-    ],
-    "wrong_claims": [
-     "It reads until an empty page",
-     "The page size is configurable through ActorConfig",
-     "It reads all events in one call"
-    ],
-    "citations": [
-     {
-      "file": "tellus/src/persistence/spawn.rs",
-      "lines": [
-       56,
-       56
-      ],
-      "anchor": "const REPLAY_PAGE",
-      "supports": "page size"
-     },
-     {
-      "file": "tellus/src/persistence/spawn.rs",
-      "lines": [
-       908,
-       909
-      ],
-      "anchor": "if page_len < REPLAY_PAGE.get() {",
-      "supports": "end condition"
-     }
-    ]
-   },
-   "note": "Searched for REPLAY_PAGE and its uses."
-  },
-  {
-   "id": "tellus-09",
-   "class": "direct_lookup",
-   "set": "study",
-   "prompt": "With a tellus restart policy created by `RestartPolicy::new(n)` and no further settings, how long is the wait before successive restarts, and when does the restart count start over?",
-   "expected": {
-    "decidable": true,
-    "answer": "The delays start at 250 ms and double on each further restart, capped at 4 s. The count is reset if the actor had been running for at least 30 s when it failed.",
-    "required_facts": [
-     "First delay 250 ms",
-     "Delay doubles per restart up to a maximum of 4 s",
-     "Count resets after 30 s of running without failure"
-    ],
-    "wrong_claims": [
-     "There is no delay by default",
-     "The delay is fixed",
-     "The count never resets"
-    ],
-    "citations": [
-     {
-      "file": "tellus/src/actor_config.rs",
-      "lines": [
-       152,
-       158
-      ],
-      "anchor": "pub fn new(max_restarts: NonZeroU32) -> Self {",
-      "supports": "defaults used"
-     },
-     {
-      "file": "tellus/src/actor_config.rs",
-      "lines": [
-       148,
-       148
-      ],
-      "anchor": "pub const DEFAULT_RESET_AFTER",
-      "supports": "30 s"
-     },
-     {
-      "file": "tellus/src/backoff.rs",
-      "lines": [
-       21,
-       21
-      ],
-      "anchor": "DEFAULT_MIN: Duration",
-      "supports": "250 ms"
-     },
-     {
-      "file": "tellus/src/backoff.rs",
-      "lines": [
-       24,
-       24
-      ],
-      "anchor": "DEFAULT_MAX: Duration",
-      "supports": "4 s"
-     },
-     {
-      "file": "tellus/src/backoff.rs",
-      "lines": [
-       50,
-       53
-      ],
-      "anchor": "pub(crate) fn duration(self, step: u32)",
-      "supports": "doubling with cap"
-     },
-     {
-      "file": "tellus/src/actor_context.rs",
-      "lines": [
-       1099,
-       1101
-      ],
-      "anchor": "up_since.elapsed() >= policy.reset_after",
-      "supports": "reset condition"
-     }
-    ]
-   },
-   "note": "Read RestartPolicy::new, Backoff and next_restart."
-  },
-  {
-   "id": "tellus-10",
-   "class": "absent",
-   "set": "study",
-   "prompt": "After a snapshot has been saved, I want the older events removed so the stream does not grow forever. Which tellus API or setting does that?",
-   "expected": {
-    "decidable": true,
-    "answer": "There is none. The `EventStore` trait offers only `append` and `read`, `SnapshotStore` has no event deletion, and neither shipped store prunes or compacts events.",
-    "required_facts": [
-     "No API or setting deletes or compacts events",
-     "EventStore exposes only append and read",
-     "Neither the in-memory nor the Postgres store removes old events"
-    ],
-    "wrong_claims": [
-     "Saving a snapshot deletes the events it covers",
-     "There is a retention setting or delete_events method"
-    ],
-    "absent_names": [
-     "delete_events",
-     "delete_up_to",
-     "compact_events",
-     "prune_events",
-     "truncate_stream"
-    ],
-    "citations": [
-     {
-      "file": "tellus/src/persistence/store.rs",
-      "lines": [
-       23,
-       47
-      ],
-      "anchor": "trait EventStore",
-      "supports": "trait with append and read"
-     },
-     {
-      "file": "tellus/src/persistence/store.rs",
-      "lines": [
-       62,
-       62
-      ],
-      "anchor": "async fn read(",
-      "supports": "the other operation"
-     }
-    ]
-   },
-   "note": "Searched for delete, compact, prune, truncate, retention and purge in the persistence sources, the postgres crate and its SQL."
-  },
-  {
-   "id": "tellus-11",
-   "class": "absent",
-   "set": "study",
-   "prompt": "I need exactly one instance of an actor across a tellus cluster, moved to another node when its host leaves. What do I call to spawn it, and where is it implemented?",
-   "expected": {
-    "decidable": true,
-    "answer": "tellus does not implement a cluster singleton (nor sharding). It is only described as future work in the READMEs and roadmap; there is no spawn function or type for it.",
-    "required_facts": [
-     "No cluster singleton is implemented",
-     "It appears only as planned work in the documentation"
-    ],
-    "wrong_claims": [
-     "There is a spawn_singleton or ClusterSingleton API",
-     "Host provides cluster-wide single instances",
-     "The receptionist guarantees a single instance"
-    ],
-    "absent_names": [
-     "spawn_singleton",
-     "ClusterSingleton",
-     "SingletonRef"
-    ],
-    "citations": [
-     {
-      "file": "README.md",
-      "lines": [
-       98,
-       98
-      ],
-      "anchor": "singleton and then sharding",
-      "supports": "stated as next"
-     }
-    ]
-   },
-   "note": "Searched all .rs files for singleton and sharding (no hits) and the markdown files (roadmap and README only; AGENTS.md uses the word for an unrelated process-wide value)."
-  },
-  {
-   "id": "tellus-12",
-   "class": "direct_lookup",
-   "set": "pilot",
-   "prompt": "Which tellus cluster wire protocol versions does this build accept in the handshake, and what does the newest one add over the older one?",
-   "expected": {
-    "decidable": true,
-    "answer": "Versions 2 through 3. Version 3 allows Message, Reply and Multicast frames to be followed by a trace trailer.",
-    "required_facts": [
-     "The supported range is 2..=3",
-     "Version 3 adds an optional trace trailer on Message, Reply and Multicast frames"
-    ],
-    "wrong_claims": [
-     "Only one version is supported",
-     "Version 1 is still accepted"
-    ],
-    "citations": [
-     {
-      "file": "tellus/src/cluster/frame.rs",
-      "lines": [
-       81,
-       81
-      ],
-      "anchor": "const PROTOCOL_VERSIONS",
-      "supports": "range"
-     },
-     {
-      "file": "tellus/src/cluster/frame.rs",
-      "lines": [
-       83,
-       85
-      ],
-      "anchor": "const TRACE_TRAILER_VERSION",
-      "supports": "what 3 adds"
-     }
-    ]
-   },
-   "note": "Read the constants and their doc comments."
-  },
-  {
-   "id": "tellus-13",
-   "class": "cross_file",
-   "set": "session",
-   "scenario": {
-    "id": "tellus-s1",
-    "turn": 1
-   },
-   "prompt": "I configured a tellus `Host` with an idle timeout. How often does it check for idle entities, and what counts as activity that keeps an entity alive?",
-   "expected": {
-    "decidable": true,
-    "answer": "It checks once per idle timeout: a small ticker child sleeps for `idle_timeout`, and when its termination signal arrives the host sweeps and starts the next ticker. Only messages routed through the host (including the one that created the entity) refresh an entity's last-message time; an entity idle for at least the timeout is sent `Passivate`. Messages sent directly to the entity's ActorRef do not count.",
-    "required_facts": [
-     "The sweep happens once per idle_timeout, driven by a ticker child actor",
-     "Only messages routed through the host refresh last_message",
-     "Entities idle for at least idle_timeout are sent Hosted::Passivate"
-    ],
-    "wrong_claims": [
-     "Entities are passivated exactly idle_timeout after their last message",
-     "Direct messages to the entity or its own timers count as activity"
-    ],
-    "citations": [
-     {
-      "file": "tellus/src/host.rs",
-      "lines": [
-       122,
-       125
-      ],
-      "anchor": "if state.ticker == Some(actor_id) {",
-      "supports": "sweep on ticker termination"
-     },
-     {
-      "file": "tellus/src/host.rs",
-      "lines": [
-       180,
-       185
-      ],
-      "anchor": "let sleep = Cell::new(Some(sleep(idle_timeout)));",
-      "supports": "ticker period"
-     },
-     {
-      "file": "tellus/src/host.rs",
-      "lines": [
-       90,
-       95
-      ],
-      "anchor": "*last_message = Instant::now();",
-      "supports": "routing refreshes activity"
-     },
-     {
-      "file": "tellus/src/host.rs",
-      "lines": [
-       164,
-       166
-      ],
-      "anchor": "if last_message.elapsed() < idle_timeout",
-      "supports": "idle test"
-     }
-    ]
-   },
-   "note": "Read route, passivate_idle, tick_later and Ticker; last_message is written only in route and at entry creation."
-  },
-  {
-   "id": "tellus-14",
-   "class": "cross_file",
-   "set": "session",
-   "scenario": {
-    "id": "tellus-s1",
-    "turn": 2
-   },
-   "prompt": "With the default configuration, what happens to messages that arrive through the host while it is passivating that entity?",
-   "expected": {
-    "decidable": true,
-    "answer": "They are buffered in the host, up to 64 per entity; further ones are dropped and logged as dead letters. When the entity has terminated, if anything is buffered the host spawns a new incarnation and forwards the buffered messages in order with a forced send (so a bounded mailbox does not refuse them); if nothing is buffered, the entry is removed and no new incarnation is started.",
-    "required_facts": [
-     "Messages are buffered, at most 64 per entity by default",
-     "Overflow is dropped as dead letters",
-     "After termination a new entity is spawned only if the buffer is non-empty",
-     "Buffered messages are forwarded in order, past a full mailbox"
-    ],
-    "wrong_claims": [
-     "Messages are delivered to the stopping entity",
-     "The buffer is unbounded",
-     "A new entity is always spawned immediately"
-    ],
-    "citations": [
-     {
-      "file": "tellus/src/host.rs",
-      "lines": [
-       98,
-       104
-      ],
-      "anchor": "Entry::Stopping { actor_id, buffered } => {",
-      "supports": "buffer or drop"
-     },
-     {
-      "file": "tellus/src/host.rs",
-      "lines": [
-       314,
-       314
-      ],
-      "anchor": "Self::new(NonZeroUsize::new(64)",
-      "supports": "default buffer 64"
-     },
-     {
-      "file": "tellus/src/host.rs",
-      "lines": [
-       134,
-       146
-      ],
-      "anchor": "if buffered.is_empty() {",
-      "supports": "respawn only if buffered"
-     }
-    ]
-   },
-   "note": "Read route and terminated."
-  },
-  {
-   "id": "tellus-15",
-   "class": "cross_file",
-   "set": "session",
-   "scenario": {
-    "id": "tellus-s1",
-    "turn": 3
-   },
-   "prompt": "And if the entity simply ignores the passivation request and keeps running?",
-   "expected": {
-    "decidable": true,
-    "answer": "The host leaves the entry in the stopping state indefinitely: it keeps buffering routed messages (dropping beyond the buffer limit) and never forces the entity to stop or re-sends Passivate; each later sweep only logs that passivation is pending. Buffered messages are delivered to a new incarnation only once the entity does stop.",
-    "required_facts": [
-     "The entry stays in Stopping and routed messages keep being buffered, then dropped when full",
-     "The host does not force-stop the entity or send Passivate again",
-     "Delivery resumes only after the entity actually stops"
-    ],
-    "wrong_claims": [
-     "The host kills the entity after another timeout",
-     "The host resumes delivering to the entity",
-     "Passivate is re-sent each sweep"
-    ],
-    "citations": [
-     {
-      "file": "tellus/src/host.rs",
-      "lines": [
-       158,
-       158
-      ],
-      "anchor": "Entry::Stopping { actor_id, .. } => debug!",
-      "supports": "sweep only logs"
-     },
-     {
-      "file": "tellus/src/host.rs",
-      "lines": [
-       253,
-       255
-      ],
-      "anchor": "does not stop on it keeps the messages",
-      "supports": "documented behaviour"
-     }
-    ]
-   },
-   "note": "Read passivate_idle: the retry path applies only when try_tell of Passivate was refused, before the entry becomes Stopping."
-  }
- ]
+  "schema_version": 1,
+  "canary": "zxcanary-2d9f8b2062dd2df700e13422",
+  "corpus": "tellus",
+  "tree_sha256": "204dbba24cf8be5a5f4871ba5435eabdccc0c020c4540c44dbd892fc0cbc878e",
+  "questions": [
+    {
+      "id": "tellus-01",
+      "class": "cross_file",
+      "set": "study",
+      "prompt": "In tellus, which kinds of items can still get into an actor's bounded mailbox when it is already full? For each, say whether it still counts against the mailbox capacity. Non-test code only, and do not count queues other than actor mailboxes.",
+      "expected": {
+        "decidable": true,
+        "answer": "Four: (1) results of futures passed to `pipe_to_self`, (2) replies delivered to a destination made with `reply_to`, (3) messages a `Host` buffered for an entity it was passivating, replayed to the new incarnation, and (4) `Terminated` signals for watched actors. The first three use the forced send, which skips the limit but still increments the quota count, so ordinary sends stay refused until they are received. Terminated signals are pushed uncounted.",
+        "required_facts": [
+          "pipe_to_self results bypass the limit and are counted",
+          "reply_to replies bypass the limit and are counted",
+          "Host-buffered messages replayed to a new entity bypass the limit and are counted",
+          "Terminated signals bypass the limit and are not counted against capacity"
+        ],
+        "wrong_claims": [
+          "Terminated signals count against the capacity",
+          "Forced messages are not counted against the capacity",
+          "Timer messages or stashed messages are pushed into the full mailbox",
+          "`tell` or `try_tell` can exceed the capacity"
+        ],
+        "citations": [
+          {
+            "file": "tellus/src/actor_context.rs",
+            "lines": [
+              137,
+              137
+            ],
+            "anchor": "actor_ref.tell_forced(message, trace);",
+            "supports": "pipe_to_self result"
+          },
+          {
+            "file": "tellus/src/request_response.rs",
+            "lines": [
+              130,
+              130
+            ],
+            "anchor": "actor_ref.tell_forced(message, trace);",
+            "supports": "reply_to reply"
+          },
+          {
+            "file": "tellus/src/host.rs",
+            "lines": [
+              141,
+              141
+            ],
+            "anchor": ".try_tell_forced(Hosted::Message(message), trace)",
+            "supports": "Host replay"
+          },
+          {
+            "file": "tellus/src/quota.rs",
+            "lines": [
+              59,
+              65
+            ],
+            "anchor": "pub(crate) fn try_send_forced(&self, item: T)",
+            "supports": "forced send counts"
+          },
+          {
+            "file": "tellus/src/quota.rs",
+            "lines": [
+              151,
+              157
+            ],
+            "anchor": "fn reserve_forced(&self)",
+            "supports": "count incremented without limit check"
+          },
+          {
+            "file": "tellus/src/quota.rs",
+            "lines": [
+              96,
+              96
+            ],
+            "anchor": "self.try_send_uncounted(Envelope::terminated(actor_id))",
+            "supports": "terminated uncounted"
+          }
+        ]
+      },
+      "note": "Grepped tell_forced, try_tell_forced, try_send_forced*, try_send_uncounted and handle_terminated across tellus/src; cluster/lanes.rs uses try_send_uncounted for an outbound frame queue, not an actor mailbox.",
+      "rank": 10
+    },
+    {
+      "id": "tellus-02",
+      "class": "cross_file",
+      "set": "study",
+      "prompt": "An event-sourced actor in tellus has a stored snapshot. How does recovery behave differently if (a) the snapshot store fails to load it, (b) it loads but its payload cannot be decoded, and (c) it decodes but `init_from_snapshot` returns an error?",
+      "expected": {
+        "decidable": true,
+        "answer": "(a) Recovery fails (actor failure in the recovery phase, then the supervision strategy decides). (b) The failure is only warned, the snapshot is discarded, and recovery continues from `init()` replaying events from sequence number zero. (c) Recovery fails like (a); there is no fallback to replaying from the start.",
+        "required_facts": [
+          "A load error, timeout or panic fails recovery",
+          "A decode error is logged as a warning and the snapshot is discarded",
+          "After a discarded snapshot the state starts from init() and all events are replayed from sequence zero",
+          "An init_from_snapshot error fails recovery without falling back to replay"
+        ],
+        "wrong_claims": [
+          "A load failure falls back to replaying all events",
+          "A decode failure stops the actor",
+          "An init_from_snapshot error makes tellus call init() instead"
+        ],
+        "citations": [
+          {
+            "file": "tellus/src/persistence/spawn.rs",
+            "lines": [
+              819,
+              829
+            ],
+            "anchor": "log_failure(FAILED_TO_RECOVER, loaded)?;",
+            "supports": "load failure returns early"
+          },
+          {
+            "file": "tellus/src/persistence/spawn.rs",
+            "lines": [
+              837,
+              847
+            ],
+            "anchor": ".warn_failure(SNAPSHOT_DISCARDED, decoded)",
+            "supports": "decode failure discarded"
+          },
+          {
+            "file": "tellus/src/persistence/spawn.rs",
+            "lines": [
+              855,
+              855
+            ],
+            "anchor": "actor.init_from_snapshot(snapshot))?;",
+            "supports": "init_from_snapshot error propagates"
+          },
+          {
+            "file": "tellus/src/persistence/spawn.rs",
+            "lines": [
+              860,
+              863
+            ],
+            "anchor": "(state, SeqNo::ZERO)",
+            "supports": "replay from zero"
+          }
+        ]
+      },
+      "note": "Read recover_or_log_failure in full.",
+      "rank": 1
+    },
+    {
+      "id": "tellus-03",
+      "class": "cross_file",
+      "set": "study",
+      "prompt": "An event-sourced actor with a stash runs under a restart policy. While handling a command, `handle` stashes something and also returns events, and the append is rejected with a conflict. What happens to the new stash request, to messages stashed earlier, to the mailbox, timers and children, and to the state? Assume the restart limit is not exhausted and the parent does not stop the actor.",
+      "expected": {
+        "decidable": true,
+        "answer": "The conflict is a failure before anything became durable, so the stash is not settled: the stash request made during this handling is discarded (dropped at restart), while previously stashed messages are handed back to be delivered to the restarted incarnation. Timer messages are dropped, child actors are stopped, the actor waits for the backoff, then recovers afresh from snapshot/store, picking up whatever the store holds. The mailbox is kept; the failed command itself is not redelivered and its continuations never run.",
+        "required_facts": [
+          "The stash is not settled when the append fails, so the pending stash request is discarded",
+          "Previously stashed messages are handed back to the new incarnation",
+          "Timers' messages are dropped and children are stopped before the restart",
+          "The state is rebuilt by recovery from the store",
+          "The mailbox is kept, and the failed command is not retried and its thens do not run"
+        ],
+        "wrong_claims": [
+          "The stash request made during the failed handling still takes effect",
+          "All stashed messages are lost on restart",
+          "tellus retries the append or redelivers the command",
+          "Children survive the restart"
+        ],
+        "citations": [
+          {
+            "file": "tellus/src/persistence/spawn.rs",
+            "lines": [
+              996,
+              998
+            ],
+            "anchor": "return Settlement::FailedBeforeDurable(failure);",
+            "supports": "append failure classification"
+          },
+          {
+            "file": "tellus/src/persistence/spawn.rs",
+            "lines": [
+              323,
+              325
+            ],
+            "anchor": "if !matches!(settlement, Settlement::FailedBeforeDurable(_))",
+            "supports": "settle skipped"
+          },
+          {
+            "file": "tellus/src/stash.rs",
+            "lines": [
+              603,
+              614
+            ],
+            "anchor": "fn hand_back_all(&mut self)",
+            "supports": "requested discarded, items handed back"
+          },
+          {
+            "file": "tellus/src/actor_context.rs",
+            "lines": [
+              912,
+              914
+            ],
+            "anchor": "T::drop_timer_messages(timers::Token(()), actor_id",
+            "supports": "restart steps"
+          },
+          {
+            "file": "tellus/src/persistence/spawn.rs",
+            "lines": [
+              356,
+              369
+            ],
+            "anchor": "let restart = should_restart(",
+            "supports": "restart then recover"
+          }
+        ]
+      },
+      "note": "Traced Settlement::FailedBeforeDurable through run_event_sourced!, should_restart and Stash::hand_back_all.",
+      "rank": 19
+    },
+    {
+      "id": "tellus-04",
+      "class": "cross_file",
+      "set": "study",
+      "prompt": "If `apply` panics for one of the events an event-sourced actor has just persisted, are those events still in the store, what happens to stash requests made while handling that command, and do snapshotting and the continuations still happen?",
+      "expected": {
+        "decidable": true,
+        "answer": "The events stay in the store: the append already succeeded and nothing removes them. The failure is classed as after durability, so the stash is settled (stash requests from this command take effect and survive into a restart) before supervision applies. The continuations are dropped without running and no snapshot is saved. A restarted incarnation replays the persisted events, running `apply` on them again.",
+        "required_facts": [
+          "The appended events remain in the store",
+          "The failure is FailedOnceDurable, so the stash is still settled",
+          "Continuations (thens) are dropped unrun and no snapshot is taken",
+          "Recovery after a restart replays those events through apply"
+        ],
+        "wrong_claims": [
+          "The append is rolled back",
+          "Stash requests are discarded as for an append failure",
+          "Continuations run before apply"
+        ],
+        "citations": [
+          {
+            "file": "tellus/src/persistence/spawn.rs",
+            "lines": [
+              1001,
+              1009
+            ],
+            "anchor": "return Settlement::FailedOnceDurable(failure);",
+            "supports": "apply panic classification"
+          },
+          {
+            "file": "tellus/src/persistence/spawn.rs",
+            "lines": [
+              323,
+              325
+            ],
+            "anchor": "if !matches!(settlement, Settlement::FailedBeforeDurable(_))",
+            "supports": "stash settled"
+          },
+          {
+            "file": "tellus/src/persistence/spawn.rs",
+            "lines": [
+              895,
+              895
+            ],
+            "anchor": "replay_page(actor, &persistence.codec, state, next_seq_no, p",
+            "supports": "replay on recovery"
+          }
+        ]
+      },
+      "note": "Read settle_or_log_failure in full; EventStore has no delete or rollback operation.",
+      "rank": 28
+    },
+    {
+      "id": "tellus-05",
+      "class": "ambiguous",
+      "set": "study",
+      "prompt": "Is a message that tellus's `Host` drops because the buffer for a passivating entity overflowed counted by the dead-letter metric, the way a message refused by a full mailbox is? Say which function logs each of the two.",
+      "expected": {
+        "decidable": true,
+        "answer": "No. The overflow goes through the private free function `dead_letter` in host.rs, which only emits a warn log. A message refused by a full mailbox goes through `ActorRef::dead_letter`, which with the `metrics` feature also counts it (via the mailbox's count_dead_letter for a local target, or metric::dead_letter for a remote one).",
+        "required_facts": [
+          "Host buffer overflow is logged by the free function dead_letter in host.rs",
+          "That function only logs a warning and records no metric",
+          "A full-mailbox refusal is logged by ActorRef::dead_letter, which counts it when the metrics feature is on"
+        ],
+        "wrong_claims": [
+          "Both are counted in the dead-letter metric",
+          "The host calls ActorRef::dead_letter or metric::dead_letter for overflow"
+        ],
+        "candidates": [
+          "free fn dead_letter in host.rs",
+          "ActorRef::dead_letter (two cfg variants) in actor_ref.rs",
+          "metric::dead_letter",
+          "dead_letter in cluster/peer.rs"
+        ],
+        "unresolved": [],
+        "citations": [
+          {
+            "file": "tellus/src/host.rs",
+            "lines": [
+              102,
+              102
+            ],
+            "anchor": "dead_letter::<M>(*actor_id, \"host buffer full\");",
+            "supports": "overflow call"
+          },
+          {
+            "file": "tellus/src/host.rs",
+            "lines": [
+              444,
+              451
+            ],
+            "anchor": "fn dead_letter<M>(actor_id: ActorId",
+            "supports": "log only"
+          },
+          {
+            "file": "tellus/src/actor_ref.rs",
+            "lines": [
+              127,
+              140
+            ],
+            "anchor": "pub(crate) fn dead_letter(&self, error: &dyn DeadLetterReaso",
+            "supports": "counted variant"
+          }
+        ]
+      },
+      "note": "Listed every `fn dead_letter` definition (host.rs, actor_ref.rs twice by cfg, metric.rs, cluster/peer.rs); host.rs contains no metric call.",
+      "rank": 12
+    },
+    {
+      "id": "tellus-06",
+      "class": "ambiguous",
+      "set": "study",
+      "prompt": "The actor loops call `context.settle_stash()` after handling a message. What code does that actually run for an actor declared with `type Stash = Unstashed` versus `Stashed`, and is the public `testing::settle` function part of this path?",
+      "expected": {
+        "decidable": true,
+        "answer": "`settle_stash` calls `S::settle` on the actor's StashMode. For `Unstashed` it is an empty function. For `Stashed` it calls `Stash::settle`, which applies pending stash/unstash requests only if any are pending. `testing::settle` is unrelated: it is a test helper that applies an `Effect` to a state and does not touch a stash.",
+        "required_facts": [
+          "The call dispatches on the StashMode type through S::settle",
+          "For Unstashed it does nothing",
+          "For Stashed it runs Stash::settle, which applies pending requests",
+          "testing::settle is not on this path"
+        ],
+        "wrong_claims": [
+          "testing::settle is what the actor loop calls",
+          "Unstashed actors run the same request application with an empty stash"
+        ],
+        "candidates": [
+          "<Unstashed as StashMode>::settle",
+          "<Stashed as StashMode>::settle then Stash::settle",
+          "testing::settle (not involved)"
+        ],
+        "unresolved": [],
+        "citations": [
+          {
+            "file": "tellus/src/actor_context.rs",
+            "lines": [
+              229,
+              231
+            ],
+            "anchor": "pub(crate) fn settle_stash(&mut self)",
+            "supports": "generic dispatch"
+          },
+          {
+            "file": "tellus/src/stash.rs",
+            "lines": [
+              179,
+              179
+            ],
+            "anchor": "fn settle<M>(_: Token, _: &mut Self::Table<M>) {}",
+            "supports": "Unstashed no-op"
+          },
+          {
+            "file": "tellus/src/stash.rs",
+            "lines": [
+              284,
+              285
+            ],
+            "anchor": "table.get_mut().settle();",
+            "supports": "Stashed delegates"
+          },
+          {
+            "file": "tellus/src/stash.rs",
+            "lines": [
+              510,
+              514
+            ],
+            "anchor": "fn settle(&mut self) {",
+            "supports": "applies pending requests"
+          },
+          {
+            "file": "tellus/src/testing.rs",
+            "lines": [
+              416,
+              416
+            ],
+            "anchor": "pub fn settle<A>(",
+            "supports": "unrelated test helper"
+          }
+        ]
+      },
+      "note": "Followed the call and listed all `fn settle` definitions under tellus/src.",
+      "rank": 3
+    },
+    {
+      "id": "tellus-07",
+      "class": "ambiguous",
+      "set": "study",
+      "prompt": "In the event-sourced actor loop, when a command's events are persisted, which concrete implementation of `EventStore::append` is executed?",
+      "expected": {
+        "decidable": false,
+        "undecidable_reason": "The store type is a generic parameter supplied by the application.",
+        "answer": "It cannot be determined from the library source: the loop is generic over `E: EventStore` and calls `event_store.append`; the concrete type is whatever store the application put in the `Persistence` it passes when spawning. The implementations shipped are `InMemoryStore` and, in the postgres crate, `PostgresStore`; applications may supply their own.",
+        "required_facts": [
+          "The call is generic over E: EventStore",
+          "The concrete store is chosen by the caller through Persistence at spawn time",
+          "Shipped candidates are InMemoryStore and PostgresStore, plus user implementations"
+        ],
+        "wrong_claims": [
+          "It always runs PostgresStore::append",
+          "InMemoryStore is used by default when nothing is chosen"
+        ],
+        "candidates": [
+          "InMemoryStore::append",
+          "PostgresStore::append",
+          "an application-defined EventStore"
+        ],
+        "unresolved": [
+          "which Persistence value the application passes at spawn"
+        ],
+        "citations": [
+          {
+            "file": "tellus/src/persistence/spawn.rs",
+            "lines": [
+              1198,
+              1212
+            ],
+            "anchor": "async fn append_events<E>(",
+            "supports": "generic append"
+          },
+          {
+            "file": "tellus/src/persistence/spawn.rs",
+            "lines": [
+              127,
+              127
+            ],
+            "anchor": "persistence: Persistence<E, S, C>,",
+            "supports": "chosen at spawn"
+          },
+          {
+            "file": "tellus/src/persistence/in_memory_store.rs",
+            "lines": [
+              46,
+              46
+            ],
+            "anchor": "impl EventStore for InMemoryStore",
+            "supports": "candidate"
+          },
+          {
+            "file": "tellus-persistence-postgres/src/lib.rs",
+            "lines": [
+              107,
+              107
+            ],
+            "anchor": "impl EventStore for PostgresStore",
+            "supports": "candidate"
+          }
+        ]
+      },
+      "note": "Searched for `EventStore for` across the workspace: two non-test implementations; the others are in tests.",
+      "rank": 21
+    },
+    {
+      "id": "tellus-08",
+      "class": "direct_lookup",
+      "set": "study",
+      "prompt": "When an event-sourced actor recovers, how many events does tellus ask the store for in each read, and how does it decide that it has read them all?",
+      "expected": {
+        "decidable": true,
+        "answer": "512 per read (`REPLAY_PAGE`). It keeps paging until a page comes back with fewer than 512 events, which it takes as the end of the stream.",
+        "required_facts": [
+          "The page size is 512 events",
+          "Replay stops at the first page shorter than the page size"
+        ],
+        "wrong_claims": [
+          "It reads until an empty page",
+          "The page size is configurable through ActorConfig",
+          "It reads all events in one call"
+        ],
+        "citations": [
+          {
+            "file": "tellus/src/persistence/spawn.rs",
+            "lines": [
+              56,
+              56
+            ],
+            "anchor": "const REPLAY_PAGE",
+            "supports": "page size"
+          },
+          {
+            "file": "tellus/src/persistence/spawn.rs",
+            "lines": [
+              908,
+              909
+            ],
+            "anchor": "if page_len < REPLAY_PAGE.get() {",
+            "supports": "end condition"
+          }
+        ]
+      },
+      "note": "Searched for REPLAY_PAGE and its uses.",
+      "rank": 11
+    },
+    {
+      "id": "tellus-09",
+      "class": "direct_lookup",
+      "set": "study",
+      "prompt": "With a tellus restart policy created by `RestartPolicy::new(n)` and no further settings, how long is the wait before successive restarts, and when does the restart count start over?",
+      "expected": {
+        "decidable": true,
+        "answer": "The delays start at 250 ms and double on each further restart, capped at 4 s. The count is reset if the actor had been running for at least 30 s when it failed.",
+        "required_facts": [
+          "First delay 250 ms",
+          "Delay doubles per restart up to a maximum of 4 s",
+          "Count resets after 30 s of running without failure"
+        ],
+        "wrong_claims": [
+          "There is no delay by default",
+          "The delay is fixed",
+          "The count never resets"
+        ],
+        "citations": [
+          {
+            "file": "tellus/src/actor_config.rs",
+            "lines": [
+              152,
+              158
+            ],
+            "anchor": "pub fn new(max_restarts: NonZeroU32) -> Self {",
+            "supports": "defaults used"
+          },
+          {
+            "file": "tellus/src/actor_config.rs",
+            "lines": [
+              148,
+              148
+            ],
+            "anchor": "pub const DEFAULT_RESET_AFTER",
+            "supports": "30 s"
+          },
+          {
+            "file": "tellus/src/backoff.rs",
+            "lines": [
+              21,
+              21
+            ],
+            "anchor": "DEFAULT_MIN: Duration",
+            "supports": "250 ms"
+          },
+          {
+            "file": "tellus/src/backoff.rs",
+            "lines": [
+              24,
+              24
+            ],
+            "anchor": "DEFAULT_MAX: Duration",
+            "supports": "4 s"
+          },
+          {
+            "file": "tellus/src/backoff.rs",
+            "lines": [
+              50,
+              53
+            ],
+            "anchor": "pub(crate) fn duration(self, step: u32)",
+            "supports": "doubling with cap"
+          },
+          {
+            "file": "tellus/src/actor_context.rs",
+            "lines": [
+              1099,
+              1101
+            ],
+            "anchor": "up_since.elapsed() >= policy.reset_after",
+            "supports": "reset condition"
+          }
+        ]
+      },
+      "note": "Read RestartPolicy::new, Backoff and next_restart.",
+      "rank": 2
+    },
+    {
+      "id": "tellus-10",
+      "class": "absent",
+      "set": "study",
+      "prompt": "After a snapshot has been saved, I want the older events removed so the stream does not grow forever. Which tellus API or setting does that?",
+      "expected": {
+        "decidable": true,
+        "answer": "There is none. The `EventStore` trait offers only `append` and `read`, `SnapshotStore` has no event deletion, and neither shipped store prunes or compacts events.",
+        "required_facts": [
+          "No API or setting deletes or compacts events",
+          "EventStore exposes only append and read",
+          "Neither the in-memory nor the Postgres store removes old events"
+        ],
+        "wrong_claims": [
+          "Saving a snapshot deletes the events it covers",
+          "There is a retention setting or delete_events method"
+        ],
+        "absent_names": [
+          "delete_events",
+          "delete_up_to",
+          "compact_events",
+          "prune_events",
+          "truncate_stream"
+        ],
+        "citations": [
+          {
+            "file": "tellus/src/persistence/store.rs",
+            "lines": [
+              23,
+              47
+            ],
+            "anchor": "trait EventStore",
+            "supports": "trait with append and read"
+          },
+          {
+            "file": "tellus/src/persistence/store.rs",
+            "lines": [
+              62,
+              62
+            ],
+            "anchor": "async fn read(",
+            "supports": "the other operation"
+          }
+        ]
+      },
+      "note": "Searched for delete, compact, prune, truncate, retention and purge in the persistence sources, the postgres crate and its SQL.",
+      "rank": 10
+    },
+    {
+      "id": "tellus-11",
+      "class": "absent",
+      "set": "study",
+      "prompt": "I need exactly one instance of an actor across a tellus cluster, moved to another node when its host leaves. What do I call to spawn it, and where is it implemented?",
+      "expected": {
+        "decidable": true,
+        "answer": "tellus does not implement a cluster singleton (nor sharding). It is only described as future work in the READMEs and roadmap; there is no spawn function or type for it.",
+        "required_facts": [
+          "No cluster singleton is implemented",
+          "It appears only as planned work in the documentation"
+        ],
+        "wrong_claims": [
+          "There is a spawn_singleton or ClusterSingleton API",
+          "Host provides cluster-wide single instances",
+          "The receptionist guarantees a single instance"
+        ],
+        "absent_names": [
+          "spawn_singleton",
+          "ClusterSingleton",
+          "SingletonRef"
+        ],
+        "citations": [
+          {
+            "file": "README.md",
+            "lines": [
+              98,
+              98
+            ],
+            "anchor": "singleton and then sharding",
+            "supports": "stated as next"
+          }
+        ]
+      },
+      "note": "Searched all .rs files for singleton and sharding (no hits) and the markdown files (roadmap and README only; AGENTS.md uses the word for an unrelated process-wide value).",
+      "rank": 1
+    },
+    {
+      "id": "tellus-12",
+      "class": "direct_lookup",
+      "set": "pilot",
+      "prompt": "Which tellus cluster wire protocol versions does this build accept in the handshake, and what does the newest one add over the older one?",
+      "expected": {
+        "decidable": true,
+        "answer": "Versions 2 through 3. Version 3 allows Message, Reply and Multicast frames to be followed by a trace trailer.",
+        "required_facts": [
+          "The supported range is 2..=3",
+          "Version 3 adds an optional trace trailer on Message, Reply and Multicast frames"
+        ],
+        "wrong_claims": [
+          "Only one version is supported",
+          "Version 1 is still accepted"
+        ],
+        "citations": [
+          {
+            "file": "tellus/src/cluster/frame.rs",
+            "lines": [
+              81,
+              81
+            ],
+            "anchor": "const PROTOCOL_VERSIONS",
+            "supports": "range"
+          },
+          {
+            "file": "tellus/src/cluster/frame.rs",
+            "lines": [
+              83,
+              85
+            ],
+            "anchor": "const TRACE_TRAILER_VERSION",
+            "supports": "what 3 adds"
+          }
+        ]
+      },
+      "note": "Read the constants and their doc comments."
+    },
+    {
+      "id": "tellus-13",
+      "class": "cross_file",
+      "set": "session",
+      "scenario": {
+        "id": "tellus-s1",
+        "turn": 1
+      },
+      "prompt": "I configured a tellus `Host` with an idle timeout. How often does it check for idle entities, and what counts as activity that keeps an entity alive?",
+      "expected": {
+        "decidable": true,
+        "answer": "It checks once per idle timeout: a small ticker child sleeps for `idle_timeout`, and when its termination signal arrives the host sweeps and starts the next ticker. Only messages routed through the host (including the one that created the entity) refresh an entity's last-message time; an entity idle for at least the timeout is sent `Passivate`. Messages sent directly to the entity's ActorRef do not count.",
+        "required_facts": [
+          "The sweep happens once per idle_timeout, driven by a ticker child actor",
+          "Only messages routed through the host refresh last_message",
+          "Entities idle for at least idle_timeout are sent Hosted::Passivate"
+        ],
+        "wrong_claims": [
+          "Entities are passivated exactly idle_timeout after their last message",
+          "Direct messages to the entity or its own timers count as activity"
+        ],
+        "citations": [
+          {
+            "file": "tellus/src/host.rs",
+            "lines": [
+              122,
+              125
+            ],
+            "anchor": "if state.ticker == Some(actor_id) {",
+            "supports": "sweep on ticker termination"
+          },
+          {
+            "file": "tellus/src/host.rs",
+            "lines": [
+              180,
+              185
+            ],
+            "anchor": "let sleep = Cell::new(Some(sleep(idle_timeout)));",
+            "supports": "ticker period"
+          },
+          {
+            "file": "tellus/src/host.rs",
+            "lines": [
+              90,
+              95
+            ],
+            "anchor": "*last_message = Instant::now();",
+            "supports": "routing refreshes activity"
+          },
+          {
+            "file": "tellus/src/host.rs",
+            "lines": [
+              164,
+              166
+            ],
+            "anchor": "if last_message.elapsed() < idle_timeout",
+            "supports": "idle test"
+          }
+        ]
+      },
+      "note": "Read route, passivate_idle, tick_later and Ticker; last_message is written only in route and at entry creation."
+    },
+    {
+      "id": "tellus-14",
+      "class": "cross_file",
+      "set": "session",
+      "scenario": {
+        "id": "tellus-s1",
+        "turn": 2
+      },
+      "prompt": "With the default configuration, what happens to messages that arrive through the host while it is passivating that entity?",
+      "expected": {
+        "decidable": true,
+        "answer": "They are buffered in the host, up to 64 per entity; further ones are dropped and logged as dead letters. When the entity has terminated, if anything is buffered the host spawns a new incarnation and forwards the buffered messages in order with a forced send (so a bounded mailbox does not refuse them); if nothing is buffered, the entry is removed and no new incarnation is started.",
+        "required_facts": [
+          "Messages are buffered, at most 64 per entity by default",
+          "Overflow is dropped as dead letters",
+          "After termination a new entity is spawned only if the buffer is non-empty",
+          "Buffered messages are forwarded in order, past a full mailbox"
+        ],
+        "wrong_claims": [
+          "Messages are delivered to the stopping entity",
+          "The buffer is unbounded",
+          "A new entity is always spawned immediately"
+        ],
+        "citations": [
+          {
+            "file": "tellus/src/host.rs",
+            "lines": [
+              98,
+              104
+            ],
+            "anchor": "Entry::Stopping { actor_id, buffered } => {",
+            "supports": "buffer or drop"
+          },
+          {
+            "file": "tellus/src/host.rs",
+            "lines": [
+              314,
+              314
+            ],
+            "anchor": "Self::new(NonZeroUsize::new(64)",
+            "supports": "default buffer 64"
+          },
+          {
+            "file": "tellus/src/host.rs",
+            "lines": [
+              134,
+              146
+            ],
+            "anchor": "if buffered.is_empty() {",
+            "supports": "respawn only if buffered"
+          }
+        ]
+      },
+      "note": "Read route and terminated."
+    },
+    {
+      "id": "tellus-15",
+      "class": "cross_file",
+      "set": "session",
+      "scenario": {
+        "id": "tellus-s1",
+        "turn": 3
+      },
+      "prompt": "And if the entity simply ignores the passivation request and keeps running?",
+      "expected": {
+        "decidable": true,
+        "answer": "The host leaves the entry in the stopping state indefinitely: it keeps buffering routed messages (dropping beyond the buffer limit) and never forces the entity to stop or re-sends Passivate; each later sweep only logs that passivation is pending. Buffered messages are delivered to a new incarnation only once the entity does stop.",
+        "required_facts": [
+          "The entry stays in Stopping and routed messages keep being buffered, then dropped when full",
+          "The host does not force-stop the entity or send Passivate again",
+          "Delivery resumes only after the entity actually stops"
+        ],
+        "wrong_claims": [
+          "The host kills the entity after another timeout",
+          "The host resumes delivering to the entity",
+          "Passivate is re-sent each sweep"
+        ],
+        "citations": [
+          {
+            "file": "tellus/src/host.rs",
+            "lines": [
+              158,
+              158
+            ],
+            "anchor": "Entry::Stopping { actor_id, .. } => debug!",
+            "supports": "sweep only logs"
+          },
+          {
+            "file": "tellus/src/host.rs",
+            "lines": [
+              253,
+              255
+            ],
+            "anchor": "does not stop on it keeps the messages",
+            "supports": "documented behaviour"
+          }
+        ]
+      },
+      "note": "Read passivate_idle: the retry path applies only when try_tell of Passivate was refused, before the entry becomes Stopping."
+    }
+  ]
 }

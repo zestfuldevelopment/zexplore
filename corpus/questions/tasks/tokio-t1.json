@@ -1,6 +1,6 @@
 {
  "schema_version": 1,
- "canary": "zxcanary-9519179649711126ffe00eab",
+ "canary": "zxcanary-be6dfaaf92683f59b2f6fd16",
  "id": "tokio-t1",
  "corpus": "tokio",
  "tree_sha256": "735ab47b555f7f455d5f191291fe780f4861261ffc268ae71b2f6cbbee4373a2",
@@ -60,7 +60,7 @@
   "host": "Linux aarch64",
   "at_pinned_commit": "exit 101: the check does not compile, `skip_to_latest` does not exist (E0599)",
   "with_reference": "exit 0: 8 of 8 pass. The repository has no Cargo.lock, so the setup step resolves dependency versions at fetch time",
-  "reference_sha256": "9f877968abcb9c25041e76b9845cff14f7a8cb54bd6f9a1685b8340c9b4f4c0d",
+  "reference_sha256": "c01bbeb1b6edf57ec605bfe36932056ce1fcf19041374e1360fa24939464cc08",
   "commands": [
    "CARGO_HOME=/w/.zc-cargo cargo fetch",
    "CARGO_HOME=/w/.zc-cargo cargo test --offline -j 6 -p tokio --features full --test zc_broadcast_skip"

@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "canary": "zxcanary-7affb04b3fdcf1294ebe06d1",
+  "canary": "zxcanary-ccae07a137029dfd00185398",
   "id": "vue-core-t1",
   "corpus": "vue-core",
   "tree_sha256": "757b4df8d7ec131ec9cd24de6e6ea440d4400af7ad58510f30633412d1f3395f",
@@ -60,7 +60,7 @@
     "host": "Linux aarch64",
     "at_pinned_commit": "5 of 5 tests fail with 'onScopePause is not a function'.",
     "with_reference": "5 of 5 pass. The repository's own tests and type check were not run for this reference.",
-    "reference_sha256": "4a48e2ca6bd0ba7c1a0ee50807545284c871f55abd4c7a49151e5d0d5e35cd21",
+    "reference_sha256": "2c9b88e1af6c760e99dd46058d5879949237e6ed1114111d69fd224a44037198",
     "commands": [
       "npm install --prefix .zxcheck --no-audit --no-fund esbuild@0.28.2",
       "node --test zx-check/scope-pause.test.mjs"

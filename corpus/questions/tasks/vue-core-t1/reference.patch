@@ -1,3 +1,4 @@
+Reference solution for vue-core-t1. zxcanary-3f1c4faf815336fa68295727
 diff --git a/packages/reactivity/src/effectScope.ts b/packages/reactivity/src/effectScope.ts
 index 0a930b5..e775084 100644
 --- a/packages/reactivity/src/effectScope.ts

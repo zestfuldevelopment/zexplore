@@ -77,14 +77,14 @@ impl Fixture {
         .collect();
         put(
             &fixture.questions(),
-            &json!({"schema_version": 1, "corpus": "demo",
+            &json!({"schema_version": 1, "corpus": "demo", "canary": "zxcanary-demo",
                     "tree_sha256": zexplore_corpus::hex(listing.as_bytes()),
                     "questions": [
-                      {"id": "demo-1", "class": "direct_lookup", "prompt": "Where is parse?",
-                       "expected": {"decidable": true, "answer": "lib.py line 1",
+                      {"id": "demo-1", "class": "direct_lookup", "set": "study", "prompt": "Where is parse?",
+                       "expected": {"decidable": true, "answer": "lib.py line 1", "required_facts": ["line 1"],
                          "citations": [{"file": "lib.py", "lines": [1, 2], "anchor": "def parse("}]}},
-                      {"id": "demo-2", "class": "absent", "prompt": "Where is parse_args?",
-                       "expected": {"decidable": true, "answer": "It does not exist.",
+                      {"id": "demo-2", "class": "absent", "set": "study", "prompt": "Where is parse_args?",
+                       "expected": {"decidable": true, "answer": "It does not exist.", "required_facts": ["not found"],
                          "citations": [], "absent_names": ["parse_args"]}}]}),
         );
         fixture
@@ -158,4 +158,31 @@ fn exp_plat_001_export_reproduces_blob_bytes() {
     zexplore_corpus::export(&f.root, &f.cache, "demo", &dest).unwrap();
     assert_eq!(fs::read(dest.join("win.txt")).unwrap(), CRLF);
     assert!(!dest.join(".git").exists());
+}
+
+#[test]
+fn exp_cov_001_ranks_and_canaries_are_enforced() {
+    let f = Fixture::new("rank");
+    f.run(true);
+    assert_eq!(get(&f.questions())["questions"][0]["rank"], 1);
+    f.edit(|q| {
+        q["questions"][0]["rank"] = json!(2);
+        q["canary"] = json!("");
+    });
+    let errors = f.run(false).join("\n");
+    for expected in ["not at its fixed rank", "canary is missing or reused"] {
+        assert!(errors.contains(expected), "{expected}: {errors}");
+    }
+}
+
+#[test]
+fn exp_cov_001_freeze_digest_follows_instructions() {
+    let f = Fixture::new("freeze");
+    f.run(true);
+    let grading = f.root.join("grading.md");
+    let digest = |text: &str| {
+        fs::write(&grading, text).unwrap();
+        zexplore_corpus::freeze_digest(&f.root, &["grading.md".into()]).unwrap()
+    };
+    assert_ne!(digest("strict"), digest("lenient"));
 }

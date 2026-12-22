@@ -14,6 +14,7 @@ use std::process::{Command, Stdio};
 
 pub type Result<T> = std::result::Result<T, String>;
 
+const CANARY_PREFIX: &str = "zxcanary-";
 const INSTRUCTION_NAMES: [&str; 5] = [
     "AGENTS.md",
     "CLAUDE.md",
@@ -353,6 +354,121 @@ fn list(value: &Value) -> &[Value] {
     value.as_array().map(Vec::as_slice).unwrap_or(&[])
 }
 
+/// The evaluation protocol extracts citations with a pattern that excludes
+/// these characters and wants a letter in the path.
+fn citable(path: &str) -> bool {
+    path.chars().any(|c| c.is_ascii_alphabetic())
+        && !path
+            .chars()
+            .any(|c| c.is_whitespace() || "`\"'(),;:<>[]*".contains(c))
+}
+
+/// The classes of the study set and the language each one starts on, so the
+/// remainder of a top-N cut does not always fall to the same language.
+const CLASS_ROTATION: [(&str, usize); 4] = [
+    ("cross_file", 0),
+    ("ambiguous", 1),
+    ("direct_lookup", 2),
+    ("absent", 0),
+];
+const LANGUAGES: [&str; 3] = ["rust", "typescript", "python"];
+
+fn interleave(mut queues: Vec<Vec<String>>) -> Vec<String> {
+    let mut out = Vec::new();
+    for turn in 0.. {
+        let before = out.len();
+        out.extend(queues.iter_mut().filter_map(|q| q.get(turn).cloned()));
+        if out.len() == before {
+            break;
+        }
+    }
+    out
+}
+
+/// Fixed rank of every study question within its class: languages take turns,
+/// repositories take turns within a language, and the order within a
+/// repository is the SHA-256 of the question id.
+fn ranks(selection: &Value, documents: &[(PathBuf, Value)]) -> BTreeMap<String, u64> {
+    let mut out = BTreeMap::new();
+    for (class, start) in CLASS_ROTATION {
+        let by_language = (0..LANGUAGES.len())
+            .map(|i| LANGUAGES[(start + i) % LANGUAGES.len()])
+            .map(|language| {
+                let mut repos: Vec<&str> = list(&selection["repositories"])
+                    .iter()
+                    .filter(|r| text(r, "primary_language") == language)
+                    .map(|r| text(r, "id"))
+                    .collect();
+                repos.sort_by_key(|id| hex(id.as_bytes()));
+                interleave(
+                    repos
+                        .iter()
+                        .map(|repo| {
+                            let mut ids: Vec<String> = documents
+                                .iter()
+                                .filter(|(_, d)| text(d, "corpus") == *repo)
+                                .flat_map(|(_, d)| list(&d["questions"]))
+                                .filter(|q| text(q, "set") == "study" && text(q, "class") == class)
+                                .map(|q| text(q, "id").to_string())
+                                .collect();
+                            ids.sort_by_key(|id| hex(id.as_bytes()));
+                            ids
+                        })
+                        .collect(),
+                )
+            })
+            .collect();
+        for (at, id) in interleave(by_language).into_iter().enumerate() {
+            out.insert(id, at as u64 + 1);
+        }
+    }
+    out
+}
+
+/// Answer files carry one marker each; task checks and reference patches match
+/// what the task records.
+fn check_answer_files(root: &Path, documents: &[(PathBuf, Value)]) -> Vec<String> {
+    let mut errors = Vec::new();
+    let mut canaries = BTreeSet::new();
+    for (path, document) in documents {
+        let name = path.strip_prefix(root).unwrap_or(path).display();
+        let canary = text(document, "canary");
+        if !canary.starts_with(CANARY_PREFIX) || !canaries.insert(canary) {
+            errors.push(format!("{name}: canary is missing or reused"));
+        }
+        if document["check"].is_null() {
+            continue;
+        }
+        let tasks = path.parent().expect("has parent");
+        for file in list(&document["check"]["files"]) {
+            if !tasks.join(text(file, "from")).is_file() {
+                errors.push(format!("{name}: check file {} is missing", file["from"]));
+            }
+        }
+        let patch = tasks.join(text(document, "id")).join("reference.patch");
+        if let Ok(bytes) = fs::read(patch) {
+            if hex(&bytes) != text(&document["validation"], "reference_sha256") {
+                errors.push(format!("{name}: reference.patch differs from the record"));
+            }
+        }
+    }
+    errors
+}
+
+/// The digest to record before screening: the locked corpus together with the
+/// screening and grading instructions.
+pub fn freeze_digest(root: &Path, instructions: &[PathBuf]) -> Result<String> {
+    if instructions.is_empty() {
+        return Err("name at least one instruction file".into());
+    }
+    let mut listing = format!("{}  corpus\n", text(&lock(root)?, "corpus_sha256"));
+    for path in instructions {
+        let bytes = fs::read(root.join(path)).map_err(|e| format!("{}: {e}", path.display()))?;
+        listing.push_str(&format!("{}  {}\n", hex(&bytes), path.display()));
+    }
+    Ok(hex(listing.as_bytes()))
+}
+
 /// Check one citation against the pinned bytes.
 fn check_citation(tree: &Tree, citation: &Value) -> Result<()> {
     let file = text(citation, "file");
@@ -360,6 +476,11 @@ fn check_citation(tree: &Tree, citation: &Value) -> Result<()> {
         .files
         .get(file)
         .ok_or_else(|| format!("cited file {file:?} is not in the snapshot"))?;
+    if !citable(file) {
+        return Err(format!(
+            "{file:?} cannot be matched by the citation pattern"
+        ));
+    }
     let all = lines(bytes);
     let (start, end) = (
         citation["lines"][0].as_u64().unwrap_or(0) as usize,
@@ -400,6 +521,22 @@ fn check_question(tree: &Tree, question: &Value) -> Vec<String> {
             errors.push("undecidable without a reason".into())
         }
         _ => {}
+    }
+    let set = text(question, "set");
+    if !["study", "pilot", "session"].contains(&set) {
+        errors.push(format!("unknown set {set:?}"));
+    }
+    if (set == "session") != question["scenario"].is_object() {
+        errors.push("session questions, and only those, name a scenario".into());
+    }
+    if list(&expected["required_facts"]).is_empty() {
+        errors.push("no required fact".into());
+    }
+    if set == "study" && class == "ambiguous" && list(&expected["candidates"]).is_empty() {
+        errors.push("ambiguous without candidates".into());
+    }
+    if text(question, "prompt").contains(CANARY_PREFIX) {
+        errors.push("prompt carries a canary".into());
     }
     let citations = list(&expected["citations"]);
     let absent = list(&expected["absent_names"]);
@@ -456,8 +593,36 @@ pub fn run(root: &Path, cache: &Path, write: bool) -> Result<Vec<String>> {
     let repos = root.join("corpus/repos");
     let selection_path = repos.join("selection.json");
     let mut selection = read_json(&selection_path)?;
-    let documents = documents(root)?;
-    let mut errors = Vec::new();
+    let mut documents = documents(root)?;
+    let ranks = ranks(&selection, &documents);
+    for (path, document) in &mut documents {
+        let mut changed = false;
+        for question in document["questions"].as_array_mut().into_iter().flatten() {
+            let rank = ranks.get(text(question, "id")).map(|r| json!(r));
+            if write {
+                if let Some(rank) = rank.filter(|r| question["rank"] != *r) {
+                    question["rank"] = rank;
+                    changed = true;
+                }
+            }
+        }
+        if changed {
+            write_json(path, document)?;
+        }
+    }
+    let mut errors = check_answer_files(root, &documents);
+    for (path, document) in &documents {
+        for question in list(&document["questions"]) {
+            let expected = ranks.get(text(question, "id")).map(|r| json!(r));
+            if question["rank"] != expected.unwrap_or(Value::Null) {
+                errors.push(format!(
+                    "{}: {} is not at its fixed rank",
+                    path.display(),
+                    text(question, "id")
+                ));
+            }
+        }
+    }
     let mut seen_questions = BTreeSet::new();
     let ids = ids(root)?;
     if list(&selection["repositories"]).len() != ids.len() {

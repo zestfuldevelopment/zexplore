@@ -90,7 +90,8 @@
           }
         ]
       },
-      "note": "Search for the word queueJob over packages/*/src excluding __tests__; other hits are the definition and imports. It is not re-exported from the runtime-core index."
+      "note": "Search for the word queueJob over packages/*/src excluding __tests__; other hits are the definition and imports. It is not re-exported from the runtime-core index.",
+      "rank": 35
     },
     {
       "id": "vue-core-02",
@@ -150,7 +151,8 @@
           }
         ]
       },
-      "note": "Followed doWatch, the scheduler's ordering and the renderer's pre-render step."
+      "note": "Followed doWatch, the scheduler's ordering and the renderer's pre-render step.",
+      "rank": 17
     },
     {
       "id": "vue-core-03",
@@ -230,7 +232,8 @@
           }
         ]
       },
-      "note": "Followed the call option into reactivity's watch and back into errorHandling."
+      "note": "Followed the call option into reactivity's watch and back into errorHandling.",
+      "rank": 8
     },
     {
       "id": "vue-core-04",
@@ -300,7 +303,8 @@
           }
         ]
       },
-      "note": "extend() assigns later objects over earlier ones, so the nesting order gives the precedence."
+      "note": "extend() assigns later objects over earlier ones, so the nesting order gives the precedence.",
+      "rank": 26
     },
     {
       "id": "vue-core-05",
@@ -364,7 +368,8 @@
           }
         ]
       },
-      "note": "The import is relative to the reactivity package."
+      "note": "The import is relative to the reactivity package.",
+      "rank": 25
     },
     {
       "id": "vue-core-06",
@@ -437,7 +442,8 @@
           }
         ]
       },
-      "note": "Checked the runtime-core index: watch comes from ./apiWatch, and the @vue/reactivity export list does not include watch."
+      "note": "Checked the runtime-core index: watch comes from ./apiWatch, and the @vue/reactivity export list does not include watch.",
+      "rank": 16
     },
     {
       "id": "vue-core-07",
@@ -496,7 +502,8 @@
           }
         ]
       },
-      "note": "finishComponentSetup skips compilation when isSSR, so ssrCompile is the only path."
+      "note": "finishComponentSetup skips compilation when isSSR, so ssrCompile is the only path.",
+      "rank": 22
     },
     {
       "id": "vue-core-08",
@@ -563,7 +570,8 @@
           }
         ]
       },
-      "note": "The value is injected by the consumer's bundler, outside this repository."
+      "note": "The value is injected by the consumer's bundler, outside this repository.",
+      "rank": 7
     },
     {
       "id": "vue-core-09",
@@ -592,7 +600,8 @@
           }
         ]
       },
-      "note": "Single definition of hydrateOnIdle."
+      "note": "Single definition of hydrateOnIdle.",
+      "rank": 15
     },
     {
       "id": "vue-core-10",
@@ -632,7 +641,8 @@
           }
         ]
       },
-      "note": "Single enum, used in one condition."
+      "note": "Single enum, used in one condition.",
+      "rank": 9
     },
     {
       "id": "vue-core-11",
@@ -668,7 +678,8 @@
           }
         ]
       },
-      "note": "Search for debounce (any case) finds it only in example HTML pages, their e2e test and the template explorer, never in packages/*/src."
+      "note": "Search for debounce (any case) finds it only in example HTML pages, their e2e test and the template explorer, never in packages/*/src.",
+      "rank": 8
     },
     {
       "id": "vue-core-12",

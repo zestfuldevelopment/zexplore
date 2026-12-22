@@ -4,7 +4,8 @@ use std::process::ExitCode;
 const USAGE: &str = "usage: zexplore-corpus --cache <dir> [--root <repo>] <command>
   verify              rebuild every repository and compare digests, citations and the lock
   write               recompute manifest fields, counts and the lock (authoring only)
-  export <id> <dir>   write one repository's pinned source, without git metadata";
+  export <id> <dir>   write one repository's pinned source, without git metadata
+  freeze <file>...    print the digest of the corpus plus these instruction files";
 
 fn run(mut args: Vec<String>) -> Result<bool, String> {
     let mut take = |flag: &str| -> Option<PathBuf> {
@@ -41,6 +42,11 @@ fn run(mut args: Vec<String>) -> Result<bool, String> {
         }
         ["export", id, dest] => {
             zexplore_corpus::export(&root, &cache, id, &PathBuf::from(dest))?;
+            Ok(true)
+        }
+        ["freeze", files @ ..] => {
+            let files: Vec<PathBuf> = files.iter().map(PathBuf::from).collect();
+            println!("{}", zexplore_corpus::freeze_digest(&root, &files)?);
             Ok(true)
         }
         _ => Err(USAGE.into()),

@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "canary": "zxcanary-0b0792888d7a2c43e565b579",
+  "canary": "zxcanary-5835847af72a859db98fb317",
   "id": "vercel-error-t2",
   "corpus": "vercel-error",
   "tree_sha256": "bc20e14d5093677b7f53cbf8a1a961894f3231ae72d5496eda5f2b67a380f637",
@@ -42,7 +42,7 @@
     "host": "Linux aarch64",
     "at_pinned_commit": "7 of 7 tests fail with 'getCauseChain is not a function'.",
     "with_reference": "7 of 7 pass. tsc --noEmit is clean and the repository's own tests pass (350 tests including these 7).",
-    "reference_sha256": "94ad9ed3898915a4c40027089627fdd8648be2f5652cfd74389dcbf130ef224b",
+    "reference_sha256": "ae4e1cec578d4a1ef24cb2397467732de28c663c6d686d5a8b0a4124c60be24e",
     "commands": [
       "npx -y pnpm@10.32.1 install --frozen-lockfile --ignore-scripts",
       "node_modules/.bin/vitest run src/zz-check"

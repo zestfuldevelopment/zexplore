@@ -1,3 +1,4 @@
+Reference solution for vercel-error-t1. zxcanary-211e0e8cd30174ebff596d3a
 diff --git a/src/to-error-response/index.ts b/src/to-error-response/index.ts
 index eb4783b..8b1e7bd 100644
 --- a/src/to-error-response/index.ts

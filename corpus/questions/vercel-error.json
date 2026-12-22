@@ -80,7 +80,8 @@
           }
         ]
       },
-      "note": "Text search for pickPublicErrorDetails over src/ excluding *.spec.ts: one definition, two imports, five calls."
+      "note": "Text search for pickPublicErrorDetails over src/ excluding *.spec.ts: one definition, two imports, five calls.",
+      "rank": 14
     },
     {
       "id": "vercel-error-02",
@@ -151,7 +152,8 @@
           }
         ]
       },
-      "note": "Followed the single requestId variable from fromHttpResponse through fromErrorResponseData into the constructor."
+      "note": "Followed the single requestId variable from fromHttpResponse through fromErrorResponseData into the constructor.",
+      "rank": 23
     },
     {
       "id": "vercel-error-03",
@@ -230,7 +232,8 @@
           }
         ]
       },
-      "note": "Traced errorResponse: resolveStatus, buildErrorResponseData (tagged branch), wantsAnsi, renderPublicError, formatError on responseData.error, which has no name, reason, hint, fix or link."
+      "note": "Traced errorResponse: resolveStatus, buildErrorResponseData (tagged branch), wantsAnsi, renderPublicError, formatError on responseData.error, which has no name, reason, hint, fix or link.",
+      "rank": 5
     },
     {
       "id": "vercel-error-04",
@@ -288,7 +291,8 @@
           }
         ]
       },
-      "note": "Traced resolveDocsUrl through create() and the constructor, then checked which fields buildErrorResponseData copies."
+      "note": "Traced resolveDocsUrl through create() and the constructor, then checked which fields buildErrorResponseData copies.",
+      "rank": 32
     },
     {
       "id": "vercel-error-05",
@@ -342,7 +346,8 @@
           }
         ]
       },
-      "note": "Compared the two public-details validators; generic message applies only when public is undefined."
+      "note": "Compared the two public-details validators; generic message applies only when public is undefined.",
+      "rank": 4
     },
     {
       "id": "vercel-error-06",
@@ -392,7 +397,8 @@
           }
         ]
       },
-      "note": "reportToConsole is the only default for onReport."
+      "note": "reportToConsole is the only default for onReport.",
+      "rank": 13
     },
     {
       "id": "vercel-error-07",
@@ -432,7 +438,8 @@
           }
         ]
       },
-      "note": "VARY_HEADERS is used in the two response branches only."
+      "note": "VARY_HEADERS is used in the two response branches only.",
+      "rank": 12
     },
     {
       "id": "vercel-error-08",
@@ -472,7 +479,8 @@
           }
         ]
       },
-      "note": "Single function and helper."
+      "note": "Single function and helper.",
+      "rank": 6
     },
     {
       "id": "vercel-error-09",
@@ -517,7 +525,8 @@
           }
         ]
       },
-      "note": "Case-insensitive search for retry.?after and retryDelay over the whole tree finds nothing; the header objects in to-error-response are the only headers built."
+      "note": "Case-insensitive search for retry.?after and retryDelay over the whole tree finds nothing; the header objects in to-error-response are the only headers built.",
+      "rank": 5
     },
     {
       "id": "vercel-error-10",

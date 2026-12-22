@@ -62,7 +62,8 @@
           }
         ]
       },
-      "note": "Followed maxTurns from index.ts to the constructor; parseMaxTurnsFlag returns undefined only when the flag is absent."
+      "note": "Followed maxTurns from index.ts to the constructor; parseMaxTurnsFlag returns undefined only when the flag is absent.",
+      "rank": 38
     },
     {
       "id": "glm-acp-agent-02",
@@ -131,7 +132,8 @@
           }
         ]
       },
-      "note": "Followed setSessionConfigOption, resolveThoughtLevel, the streamChat call in the prompt loop, and buildThinkingParams."
+      "note": "Followed setSessionConfigOption, resolveThoughtLevel, the streamChat call in the prompt loop, and buildThinkingParams.",
+      "rank": 2
     },
     {
       "id": "glm-acp-agent-03",
@@ -190,7 +192,8 @@
           }
         ]
       },
-      "note": "Search for streamChat( outside src/tests: the method definition, one interface declaration in goal-evaluator.ts, and these two calls."
+      "note": "Search for streamChat( outside src/tests: the method definition, one interface declaration in goal-evaluator.ts, and these two calls.",
+      "rank": 11
     },
     {
       "id": "glm-acp-agent-04",
@@ -258,7 +261,8 @@
           }
         ]
       },
-      "note": "settlesWithin in index.ts resolves false on rejection as well as timeout; signalExitCode overrides the fallback 1."
+      "note": "settlesWithin in index.ts resolves false on rejection as well as timeout; signalExitCode overrides the fallback 1.",
+      "rank": 20
     },
     {
       "id": "glm-acp-agent-05",
@@ -337,7 +341,8 @@
           }
         ]
       },
-      "note": "Read the three executor handlers; webSearch contains no maybeRequestPermission call."
+      "note": "Read the three executor handlers; webSearch contains no maybeRequestPermission call.",
+      "rank": 29
     },
     {
       "id": "glm-acp-agent-06",
@@ -411,7 +416,8 @@
           }
         ]
       },
-      "note": "chooseToolName only prefixes when the sanitized name is already used."
+      "note": "chooseToolName only prefixes when the sanitized name is already used.",
+      "rank": 1
     },
     {
       "id": "glm-acp-agent-07",
@@ -476,7 +482,8 @@
           }
         ]
       },
-      "note": "Each variable has its own parser; read all three."
+      "note": "Each variable has its own parser; read all three.",
+      "rank": 19
     },
     {
       "id": "glm-acp-agent-08",
@@ -516,7 +523,8 @@
           }
         ]
       },
-      "note": "performWrite is the single write path used by write_file."
+      "note": "performWrite is the single write path used by write_file.",
+      "rank": 10
     },
     {
       "id": "glm-acp-agent-09",
@@ -566,7 +574,8 @@
           }
         ]
       },
-      "note": "Only one reader of the variable."
+      "note": "Only one reader of the variable.",
+      "rank": 3
     },
     {
       "id": "glm-acp-agent-10",
@@ -612,7 +621,8 @@
           }
         ]
       },
-      "note": "Searched for allow_always, alwaysAllow, rememberPermission, permissions.json; allow_always appears only as an unoffered response in a test."
+      "note": "Searched for allow_always, alwaysAllow, rememberPermission, permissions.json; allow_always appears only as an unoffered response in a test.",
+      "rank": 2
     },
     {
       "id": "glm-acp-agent-11",
@@ -657,7 +667,8 @@
           }
         ]
       },
-      "note": "Searched for cost/limit/cap/budget spellings; SessionCost has no comparison against any limit, and the goal budget counts rounds."
+      "note": "Searched for cost/limit/cap/budget spellings; SessionCost has no comparison against any limit, and the goal budget counts rounds.",
+      "rank": 11
     },
     {
       "id": "glm-acp-agent-12",
