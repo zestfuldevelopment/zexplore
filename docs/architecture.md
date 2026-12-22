@@ -109,6 +109,22 @@ The first cause recorded ends the request. If several are pending at the same ch
 
 **Late replies.** The terminal result is written once and its status and reason never change. A call still in flight at that moment is listed with usage `missing` and its reservation as the upper bound, so the first reader sees an unknown total with a limit and not a low number. If the reply arrives later, discard its content. The MCP server fills in the usage on the existing record and marks when it did. That is not a second terminal result. A CLI process has already exited, so there the usage stays missing.
 
+### Destinations
+
+A destination is a provider that receives data from the request. From ZE-M3 a request can name the ones it permits, in a field called `destinations` (EXP-PRIV-005).
+
+| `destinations` | Meaning |
+| --- | --- |
+| A list | Only these, and only if the launcher approved them too. A request can narrow the approval and never widen it. |
+| An empty list | None. A structured request still works, because it needs no provider. |
+| Missing | Only the launcher's approval applied. The result says that the request set no limit. |
+
+- **Missing does not mean checked.** zexplore sees one request, not the caller's whole session. Without a list, nobody has checked whether the caller's content may go to that provider. An integrating product treats this as "not enforced".
+- **Refusal.** If no permitted destination can serve the request, its status is `denied` and nothing was sent.
+- **Failure halfway.** If a permitted provider fails after a call, data has already gone to it. zexplore does not move to one that is not permitted. It returns a partial or failed result.
+- **In the result.** Name every destination that received data, also when the call failed.
+- **A model on the same machine is a destination too**, because it receives data from the request. **Open until ZE-M3:** how it is named and approved.
+
 ### Snapshot identity
 
 Every result from an index names the bytes that were indexed (EXP-FRESH-005): a snapshot digest with its rule name, a configuration digest, whether the authorized scope has uncommitted changes, and its [content state](#content-state). A caller granted the whole repository also gets the base revision, its Git tree ID and the Git object format. The configuration digest covers parser versions, launch settings, and the configuration and ignore files inside the grant. Files outside the grant are not read for this, so the launcher supplies any ignore rules that live there. A local generation number never appears in a citation.
