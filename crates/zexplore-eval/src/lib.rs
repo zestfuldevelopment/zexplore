@@ -1,5 +1,6 @@
 //! Evaluation runner for zexplore (EXP-COV-001, EXP-COST-001, EXP-PLAT-001).
 
+pub mod control;
 pub mod corpus;
 pub mod digest;
 pub mod git;
@@ -9,6 +10,7 @@ pub mod proxy;
 pub mod sandbox;
 pub mod secrets;
 pub mod session;
+pub mod transcript;
 pub mod usage;
 
 /// Errors are messages for a person. Callers add the file or run they concern.

@@ -4,6 +4,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
+use crate::transcript::Findings;
 use crate::usage::{Cli, Reported, Usage};
 use crate::{Result, host};
 
@@ -56,10 +57,15 @@ pub struct Config {
     /// Extra read-only mounts, such as the tool under test.
     #[serde(default)]
     pub mounts: Vec<MountConfig>,
-    /// Text that must not appear in the transcript, by name: the corpus
-    /// canary, or the name of another arm's tool.
+    /// Text found only in the answer keys. Required for a measured run.
+    pub canary: Option<String>,
+    /// Programs and MCP servers that belong to other arms.
     #[serde(default)]
-    pub forbidden: BTreeMap<String, String>,
+    pub other_tools: Vec<String>,
+    /// Digests of the frozen corpus and of the question selection made from
+    /// it. Required for a measured run.
+    pub corpus_sha256: Option<String>,
+    pub selection_sha256: Option<String>,
     pub login: LoginKind,
 }
 
@@ -80,6 +86,20 @@ pub struct MountConfig {
     pub guest: String,
 }
 
+/// How the protocol treats the run (section 6). Later values take precedence.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Class {
+    Completed,
+    /// The agent stopped without an answer, or crashed.
+    Failed,
+    TimedOut,
+    /// Not the agent's doing, so the run is repeated.
+    Invalid,
+    /// An isolation check failed, so the run is repeated.
+    Contaminated,
+}
+
 /// Safe to publish: no prompt, transcript, credential or host path.
 #[derive(Debug, Serialize)]
 pub struct Record {
@@ -92,10 +112,14 @@ pub struct Record {
     pub cli_sha256: Option<String>,
     pub requested: Requested,
     pub corpus: String,
+    pub corpus_sha256: Option<String>,
+    pub selection_sha256: Option<String>,
     pub tree_sha256: Option<String>,
     pub tree_sha256_after: Option<String>,
     pub isolation: Isolation,
     pub host: Option<host::Host>,
+    /// The host is shared: 1, 5 and 15 minute load averages at the start.
+    pub load_average: Option<String>,
     pub started_unix_ms: u64,
     pub wall_ms: Option<u64>,
     pub first_output_ms: Option<u64>,
@@ -103,9 +127,13 @@ pub struct Record {
     pub reported: Reported,
     pub observed: Observed,
     pub usage: Usage,
-    /// Times each forbidden text appeared, by name.
-    pub forbidden_hits: BTreeMap<String, u64>,
-    /// Reasons to look at this run before using it. Runs are never dropped.
+    pub findings: Option<Findings>,
+    /// Times a credential appeared in any output. It is removed before
+    /// anything is written, and a hit moves the output to `quarantine/`.
+    pub credential_leaks: u64,
+    pub answer_sha256: Option<String>,
+    pub class: Class,
+    /// Why the run has its class. Runs are never dropped.
     pub problems: Vec<String>,
     pub stdout_sha256: Option<String>,
     pub stderr_sha256: Option<String>,
@@ -135,7 +163,19 @@ pub struct Isolation {
     pub allowed_hosts: Vec<String>,
     pub connections: BTreeMap<String, u64>,
     pub denied: BTreeMap<String, u64>,
+    /// Refused because a process other than the CLI opened them.
+    pub not_cli: u64,
+    /// Reported from inside before the CLI started. Paths are the sandbox's.
+    pub surroundings: Option<Surroundings>,
+    /// Namespaces shared with the host. Empty when isolation holds.
+    pub shared_namespaces: Vec<String>,
 }
+
+#[cfg(target_os = "linux")]
+pub use crate::proxy::Surroundings;
+/// Sessions run only on Linux.
+#[cfg(not(target_os = "linux"))]
+pub type Surroundings = ();
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
@@ -188,9 +228,16 @@ impl Config {
                 "run_id {id:?} may use only letters, digits, '-', '_' and '.'"
             ));
         }
-        if self.label == Label::Measured && self.protocol_commit.is_none() {
+        let pinned = [
+            &self.protocol_commit,
+            &self.canary,
+            &self.corpus_sha256,
+            &self.selection_sha256,
+        ];
+        if self.label == Label::Measured && pinned.contains(&&None) {
             return Err(
-                "a measured run needs protocol_commit, the merged protocol it follows".into(),
+                "a measured run needs protocol_commit, canary, corpus_sha256 and selection_sha256"
+                    .into(),
             );
         }
         if self.timeout_secs == 0 {
@@ -346,14 +393,15 @@ pub fn run(_config: &Config, _out: &Path) -> Result<Record> {
 }
 
 #[cfg(target_os = "linux")]
-pub use linux::run;
+pub use linux::{captured, run};
 
 #[cfg(target_os = "linux")]
 mod linux {
     use super::*;
     use crate::sandbox::{Mount, Sandbox};
-    use crate::usage::parse;
-    use crate::{corpus, digest, git, proxy, sandbox, secrets};
+    use crate::secrets::Secrets;
+    use crate::usage::{Scope, parse};
+    use crate::{corpus, digest, git, proxy, sandbox, secrets, transcript};
     use serde_json::Value;
     use std::io::{BufRead, BufReader, Read, Write};
     use std::os::unix::process::ExitStatusExt;
@@ -416,6 +464,8 @@ mod linux {
                 env,
             },
             corpus: manifest.id.clone(),
+            corpus_sha256: config.corpus_sha256.clone(),
+            selection_sha256: config.selection_sha256.clone(),
             tree_sha256: None,
             tree_sha256_after: None,
             isolation: Isolation {
@@ -425,6 +475,7 @@ mod linux {
                 ..Isolation::default()
             },
             host: host::observe(&dir).ok(),
+            load_average: load_average(),
             started_unix_ms: secrets::now_ms(),
             wall_ms: None,
             first_output_ms: None,
@@ -434,7 +485,10 @@ mod linux {
             reported,
             observed: Observed::default(),
             usage,
-            forbidden_hits: BTreeMap::new(),
+            findings: None,
+            credential_leaks: 0,
+            answer_sha256: None,
+            class: Class::Invalid,
             problems: Vec::new(),
             stdout_sha256: None,
             stderr_sha256: None,
@@ -446,6 +500,18 @@ mod linux {
         let json = serde_json::to_vec_pretty(&record).map_err(|e| e.to_string())?;
         std::fs::write(dir.join("record.json"), json).map_err(|e| format!("record.json: {e}"))?;
         Ok(record)
+    }
+
+    fn load_average() -> Option<String> {
+        let text = std::fs::read_to_string("/proc/loadavg").ok()?;
+        Some(text.split(' ').take(3).collect::<Vec<_>>().join(" "))
+    }
+
+    /// The captured stream and session records of a finished run.
+    pub fn captured(dir: &Path) -> Result<(String, Vec<String>)> {
+        let stream = std::fs::read_to_string(dir.join("stdout.jsonl"))
+            .map_err(|e| format!("stdout.jsonl: {e}"))?;
+        Ok((stream, read_sessions(&dir.join("sessions"))?))
     }
 
     fn canonical(path: &Path) -> Result<PathBuf> {
@@ -515,7 +581,7 @@ mod linux {
 
         let timeout = Duration::from_secs(config.timeout_secs);
         let (login, redactions) = match config.login {
-            LoginKind::None => (None, Vec::new()),
+            LoginKind::None => (None, Secrets::default()),
             LoginKind::Subscription => {
                 let home = std::env::var_os("HOME").ok_or("HOME is not set")?;
                 let needed = timeout.as_millis() as u64 + 300_000;
@@ -531,13 +597,14 @@ mod linux {
         let sessions = dir.join("sessions");
         std::fs::create_dir(&sessions).map_err(|e| format!("sessions: {e}"))?;
         let run_dir = host::TempDir::new()?;
-        let gate =
-            proxy::Proxy::start(&run_dir.path().join("proxy.sock"), &config.allowed_hosts())?;
+        let (ours, theirs) = proxy::channel()?;
+        let gate = proxy::Proxy::start(ours, &config.allowed_hosts());
         let (mut command, inherited) = Sandbox {
             workspace: &workspace,
             writable: config.writable,
             sessions: (config.cli == Cli::Codex).then_some((&sessions, ".codex/sessions")),
             run_dir: run_dir.path(),
+            channel: theirs,
             mounts,
             login,
             env: record.requested.env.clone().into_iter().collect(),
@@ -601,61 +668,114 @@ mod linux {
                 },
             },
         };
+        let (text, first, out_leaks) = stdout.join().map_err(|_| "stdout reader failed")??;
+        let (errors, _, err_leaks) = stderr.join().map_err(|_| "stderr reader failed")??;
+        record.first_output_ms = first;
+        let mut leaks = out_leaks + err_leaks;
+        leaks += redactions.scrub(&sessions)? + redactions.scrub(&workspace)?;
         let log = gate.log();
         record.isolation.connections = log.allowed;
-        record.isolation.denied = log
-            .denied
-            .into_iter()
-            .map(|(host, n)| (secrets::redact(&host, &redactions), n))
-            .collect();
+        record.isolation.not_cli = log.not_cli;
+        for (host, n) in log.denied {
+            let (host, hits) = redactions.redact(&host);
+            leaks += hits;
+            *record.isolation.denied.entry(host).or_default() += n;
+        }
+        if let Some(seen) = &log.surroundings {
+            let ours = sandbox::namespaces();
+            let shared = seen
+                .namespaces
+                .iter()
+                .filter(|(k, v)| ours.get(*k) == Some(*v));
+            record.isolation.shared_namespaces = shared.map(|(k, _)| k.clone()).collect();
+        }
+        record.isolation.surroundings = log.surroundings;
 
-        let (text, first) = stdout.join().map_err(|_| "stdout reader failed")??;
-        let (errors, _) = stderr.join().map_err(|_| "stderr reader failed")??;
-        record.first_output_ms = first;
         record.stdout_sha256 = Some(digest::sha256(text.as_bytes()));
         record.stderr_sha256 = Some(digest::sha256(errors.as_bytes()));
-        let threads = collect_sessions(&sessions, &redactions)?;
+        let threads = read_sessions(&sessions)?;
         (record.usage, record.reported) = parse(config.cli, &text, &threads);
-        let home = std::env::var("HOME").unwrap_or_default();
-        let home = (home.len() > 1).then(|| ("host_home".to_string(), home));
-        for (name, needle) in config.forbidden.clone().into_iter().chain(home) {
-            let everything = threads.iter().chain([&text, &errors]);
-            let hits = everything
-                .map(|t| t.matches(needle.as_str()).count() as u64)
-                .sum();
-            record.forbidden_hits.insert(name, hits);
+        let answer = transcript::answer(config.cli, &text);
+        if let Some(answer) = &answer {
+            record.answer_sha256 = Some(digest::sha256(answer.as_bytes()));
+            std::fs::write(dir.join("answer.txt"), answer).map_err(|e| format!("answer: {e}"))?;
         }
+        let home = std::env::var("HOME").ok().filter(|h| h.len() > 1);
+        let provider = config.allowed_hosts();
+        let expect = transcript::Expect {
+            canary: config.canary.as_deref(),
+            other_tools: &config.other_tools,
+            provider_hosts: &provider,
+            host_home: home.as_deref(),
+        };
+        let mut everything = threads.clone();
+        everything.push(errors);
+        let mut findings = transcript::check(config.cli, &text, &threads, &expect);
+        // Error output holds no tool calls, but it can hold the canary.
+        findings.canary = config.canary.as_ref().map(|c| {
+            let texts = everything.iter().chain([&text]);
+            texts.map(|t| t.matches(c.as_str()).count() as u64).sum()
+        });
+        record.findings = Some(findings);
         record.observed = observe(config.cli, &text);
         record.tree_sha256_after = corpus::tree_of(&workspace).ok();
-        record.problems.extend(judge(config, record));
+        // The record is built from redacted text. This proves it.
+        let metrics = serde_json::to_string(record).map_err(|e| e.to_string())?;
+        leaks += redactions.redact(&metrics).1;
+        record.credential_leaks = leaks;
+        if leaks > 0 {
+            quarantine(dir)?;
+        }
+        (record.class, record.problems) = judge(config, record);
         Ok(())
+    }
+
+    /// Sets a run's output aside so that nothing reads it by accident.
+    fn quarantine(dir: &Path) -> Result<()> {
+        use std::os::unix::fs::PermissionsExt;
+        let at = |e: std::io::Error| format!("quarantine: {e}");
+        let aside = dir.join("quarantine");
+        std::fs::create_dir(&aside).map_err(at)?;
+        for name in [
+            "stdout.jsonl",
+            "stderr.txt",
+            "answer.txt",
+            "sessions",
+            "workspace",
+        ] {
+            if dir.join(name).exists() {
+                std::fs::rename(dir.join(name), aside.join(name)).map_err(at)?;
+            }
+        }
+        std::fs::set_permissions(&aside, std::fs::Permissions::from_mode(0o700)).map_err(at)
     }
 
     /// Copies a stream to disk line by line with login strings removed.
     fn capture(
         from: impl Read + Send + 'static,
         to: PathBuf,
-        redactions: Vec<String>,
+        redactions: Secrets,
         start: Instant,
-    ) -> std::thread::JoinHandle<Result<(String, Option<u64>)>> {
+    ) -> std::thread::JoinHandle<Result<(String, Option<u64>, u64)>> {
         std::thread::spawn(move || {
             let at = |e: std::io::Error| format!("{}: {e}", to.display());
             let mut file = std::fs::File::create(&to).map_err(at)?;
             let (mut reader, mut text, mut first) = (BufReader::new(from), String::new(), None);
-            let mut line = Vec::new();
+            let (mut line, mut leaks) = (Vec::new(), 0);
             while reader.read_until(b'\n', &mut line).map_err(at)? > 0 {
                 first.get_or_insert(start.elapsed().as_millis() as u64);
-                let clean = secrets::redact(&String::from_utf8_lossy(&line), &redactions);
+                let (clean, hits) = redactions.redact(&String::from_utf8_lossy(&line));
+                leaks += hits;
                 file.write_all(clean.as_bytes()).map_err(at)?;
                 text.push_str(&clean);
                 line.clear();
             }
-            Ok((text, first))
+            Ok((text, first, leaks))
         })
     }
 
-    /// Reads every session record, removing login strings from the files too.
-    fn collect_sessions(dir: &Path, redactions: &[String]) -> Result<Vec<String>> {
+    /// Every session record below `dir`, in path order.
+    fn read_sessions(dir: &Path) -> Result<Vec<String>> {
         let at = |e: std::io::Error| format!("session records: {e}");
         let mut found = Vec::new();
         let mut entries: Vec<_> = std::fs::read_dir(dir)
@@ -665,15 +785,11 @@ mod linux {
         entries.sort_by_key(std::fs::DirEntry::file_name);
         for entry in entries {
             let kind = entry.file_type().map_err(at)?;
+            let path = entry.path();
             if kind.is_dir() {
-                found.extend(collect_sessions(&entry.path(), redactions)?);
-            } else if kind.is_file() {
-                let bytes = std::fs::read(entry.path()).map_err(at)?;
-                let clean = secrets::redact(&String::from_utf8_lossy(&bytes), redactions);
-                std::fs::write(entry.path(), &clean).map_err(at)?;
-                if entry.path().extension().is_some_and(|e| e == "jsonl") {
-                    found.push(clean);
-                }
+                found.extend(read_sessions(&path)?);
+            } else if kind.is_file() && path.extension().is_some_and(|e| e == "jsonl") {
+                found.push(String::from_utf8_lossy(&std::fs::read(path).map_err(at)?).into());
             }
         }
         Ok(found)
@@ -727,74 +843,189 @@ mod linux {
         }
     }
 
-    fn judge(config: &Config, record: &Record) -> Vec<String> {
-        let mut problems = Vec::new();
-        match &record.exit {
-            Exit::Exited { code: 0 } => {}
-            Exit::TimedOut { .. } => problems.push("timed out".into()),
-            other => problems.push(format!("the CLI failed: {other:?}")),
+    /// A dated release of the requested model is still that model.
+    fn is_model(served: &str, requested: &str) -> bool {
+        served.strip_prefix(requested).is_some_and(|rest| {
+            let date = rest.strip_prefix('-').unwrap_or("x");
+            rest.is_empty() || date.len() == 8 && date.bytes().all(|b| b.is_ascii_digit())
+        })
+    }
+
+    /// Errors that come from the provider, the login or this runner. Any
+    /// other error counts against the agent.
+    const NOT_THE_AGENT: [&str; 15] = [
+        // Claude Code
+        "authentication_failed",
+        "oauth_org_not_allowed",
+        "billing_error",
+        "model_not_found",
+        "rate_limit",
+        "overloaded",
+        "server_error",
+        // Codex
+        "unauthorized",
+        "usage_limit_exceeded",
+        "server_overloaded",
+        "internal_server_error",
+        "http_connection_failed",
+        "response_stream_connection_failed",
+        "response_stream_disconnected",
+        "response_too_many_failed_attempts",
+    ];
+
+    /// Classifies a run from what was recorded, never from its answer.
+    fn judge(config: &Config, record: &Record) -> (Class, Vec<String>) {
+        let mut found: Vec<(Class, String)> = Vec::new();
+        let mut add = |class, why: String| found.push((class, why));
+        let timed_out = matches!(record.exit, Exit::TimedOut { .. });
+
+        // Isolation.
+        let isolation = &record.isolation;
+        match &isolation.surroundings {
+            None => add(
+                Class::Contaminated,
+                "the sandbox did not report its state".into(),
+            ),
+            Some(seen) => {
+                if seen.ptrace_scope.is_none_or(|n| n == 0) {
+                    let why = "a shell could take over the CLI's process on this host";
+                    add(Class::Contaminated, why.into());
+                }
+                for name in ["ipc", "mnt", "net", "pid", "user"] {
+                    if !seen.namespaces.contains_key(name) {
+                        add(
+                            Class::Contaminated,
+                            format!("the {name} namespace is unknown"),
+                        );
+                    }
+                }
+            }
         }
-        if record.reported.is_error == Some(true) {
-            problems.push("the CLI reported an error".into());
+        for name in &isolation.shared_namespaces {
+            add(
+                Class::Contaminated,
+                format!("the {name} namespace is shared with the host"),
+            );
         }
-        for (name, hits) in record.forbidden_hits.iter().filter(|(_, hits)| **hits > 0) {
-            problems.push(format!("contaminated: {name} appears {hits} times"));
+        if record.credential_leaks > 0 {
+            let why = format!("a credential appeared {} times", record.credential_leaks);
+            add(Class::Contaminated, why);
+        }
+        if let Some(findings) = &record.findings {
+            if findings.canary.is_some_and(|n| n > 0) {
+                add(
+                    Class::Contaminated,
+                    "the answer key's canary appeared".into(),
+                );
+            }
+            for (tool, n) in &findings.other_tools_run {
+                add(
+                    Class::Contaminated,
+                    format!("another arm's tool {tool} ran {n} times"),
+                );
+            }
+            if findings.server_tools > 0 {
+                add(
+                    Class::Contaminated,
+                    "the provider ran a server-side tool".into(),
+                );
+            }
         }
         if !config.writable && record.tree_sha256 != record.tree_sha256_after {
-            problems.push("the read-only source changed".into());
-        }
-        if record.usage.model_fallbacks.is_some_and(|n| n > 0) {
-            problems.push("the CLI fell back to another model".into());
-        }
-        // A dated release of the requested model is still that model.
-        for model in record.usage.served_models.iter().flatten() {
-            let dated = model.strip_prefix(&config.model).is_some_and(|rest| {
-                rest.is_empty()
-                    || rest
-                        .strip_prefix('-')
-                        .is_some_and(|d| d.len() == 8 && d.bytes().all(|b| b.is_ascii_digit()))
-            });
-            if !dated {
-                problems.push(format!(
-                    "model {model} was used but {} was requested",
-                    config.model
-                ));
-            }
+            add(Class::Contaminated, "the read-only source changed".into());
         }
         let seen = &record.observed;
         if seen.skills.as_ref().is_some_and(|s| !s.is_empty()) {
-            problems.push("skills were loaded".into());
+            add(Class::Contaminated, "skills were loaded".into());
         }
         if seen.memory == Some(true) {
-            problems.push("memory was enabled".into());
+            add(Class::Contaminated, "memory was enabled".into());
         }
         if seen.api_key_source.as_deref().is_some_and(|s| s != "none") {
-            problems.push("an API key was used".into());
+            add(Class::Contaminated, "an API key was used".into());
         }
         if let Some(tools) = &seen.tools {
-            let builtin: std::collections::BTreeSet<_> =
-                tools.iter().filter(|t| !t.starts_with("mcp__")).collect();
-            if builtin != config.tools.iter().collect() {
-                problems.push("built-in tools differ from the request".into());
+            // Claude Code 2.1 accepts both names for the same tool.
+            let name = |t: &String| {
+                if t == "Task" {
+                    "Agent".into()
+                } else {
+                    t.clone()
+                }
+            };
+            let builtin = tools.iter().filter(|t| !t.starts_with("mcp__"));
+            let builtin: std::collections::BTreeSet<_> = builtin.map(name).collect();
+            if builtin != config.tools.iter().map(name).collect() {
+                add(
+                    Class::Contaminated,
+                    "built-in tools differ from the request".into(),
+                );
             }
         }
         if let Some(servers) = &seen.mcp_servers {
-            for (name, status) in servers {
-                if !config.mcp_servers.contains_key(name) {
-                    problems.push(format!("MCP server {name} was not requested"));
-                } else if status != "connected" {
-                    problems.push(format!("MCP server {name} is {status}"));
+            for name in servers
+                .keys()
+                .filter(|n| !config.mcp_servers.contains_key(*n))
+            {
+                add(
+                    Class::Contaminated,
+                    format!("MCP server {name} was not requested"),
+                );
+            }
+            for name in config.mcp_servers.keys() {
+                let status = servers.get(name).map_or("missing", String::as_str);
+                if status != "connected" {
+                    add(Class::Invalid, format!("MCP server {name} is {status}"));
                 }
             }
-            for name in config
-                .mcp_servers
-                .keys()
-                .filter(|n| !servers.contains_key(*n))
-            {
-                problems.push(format!("MCP server {name} is missing"));
-            }
         }
-        problems
+
+        // Not the agent's doing.
+        if record.usage.model_fallbacks.is_some_and(|n| n > 0) {
+            add(Class::Invalid, "the CLI fell back to another model".into());
+        }
+        let parents = record
+            .usage
+            .requests
+            .iter()
+            .filter(|r| r.scope == Scope::Parent);
+        let other = parents
+            .filter_map(|r| r.model.as_ref())
+            .find(|m| !is_model(m, &config.model));
+        if let Some(model) = other {
+            let why = format!("model {model} was used but {} was requested", config.model);
+            add(Class::Invalid, why);
+        }
+        let failed =
+            record.reported.is_error == Some(true) || record.exit != Exit::Exited { code: 0 };
+        if let Some(error) = record.reported.error.as_deref().filter(|_| failed) {
+            let class = match NOT_THE_AGENT.contains(&error) {
+                true => Class::Invalid,
+                false => Class::Failed,
+            };
+            add(class, format!("the CLI reported {error}"));
+        }
+
+        // The agent's doing.
+        if timed_out {
+            add(Class::TimedOut, "timed out".into());
+        } else if failed {
+            add(Class::Failed, format!("the CLI failed: {:?}", record.exit));
+        } else if record.answer_sha256.is_none() {
+            add(Class::Failed, "the agent gave no answer".into());
+        } else if record.usage.reconciles != Some(true) {
+            let why = match record.usage.reconciles {
+                Some(_) => "usage records do not add up",
+                None => "usage records cannot be checked against the CLI's totals",
+            };
+            add(Class::Invalid, why.into());
+        }
+        let class = found
+            .iter()
+            .map(|(c, _)| *c)
+            .max()
+            .unwrap_or(Class::Completed);
+        (class, found.into_iter().map(|(_, why)| why).collect())
     }
 }
 

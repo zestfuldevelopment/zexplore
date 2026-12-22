@@ -43,13 +43,15 @@ fn fake_agent() -> PathBuf {
         .join("fake_agent")
 }
 
-fn invoke(corpus: &Path, out: &Path, change: impl FnOnce(&mut Value)) -> std::process::Output {
-    let mut config = json!({
+fn base(corpus: &Path) -> Value {
+    json!({
         "label": "smoke", "run_id": "r1", "cli": "claude", "binary": fake_agent(), "model": "m",
         "effort": "low", "prompt": "", "tools": ["Read"], "subagents": false, "timeout_secs": 20, "writable": true,
         "manifest": corpus.join("manifest.json"), "login": "none"
-    });
-    change(&mut config);
+    })
+}
+
+fn launch(corpus: &Path, out: &Path, config: &Value, home: &Path) -> std::process::Output {
     let path = corpus.join("config.json");
     std::fs::write(&path, config.to_string()).unwrap();
     Command::new(env!("CARGO_BIN_EXE_zexplore-eval"))
@@ -57,9 +59,16 @@ fn invoke(corpus: &Path, out: &Path, change: impl FnOnce(&mut Value)) -> std::pr
         .arg(path)
         .arg("--out")
         .arg(out)
+        .env("HOME", home)
         .env("ANTHROPIC_API_KEY", "synthetic-key-that-must-not-pass")
         .output()
         .unwrap()
+}
+
+fn invoke(corpus: &Path, out: &Path, change: impl FnOnce(&mut Value)) -> std::process::Output {
+    let mut config = base(corpus);
+    change(&mut config);
+    launch(corpus, out, &config, Path::new("/home/operator"))
 }
 
 fn run(corpus: &TempDir, out: &TempDir, script: &str, timeout: u64) -> Run {
@@ -185,29 +194,168 @@ fn a_question_run_cannot_change_its_source() {
     let (corpus, out) = (corpus(), TempDir::new().unwrap());
     let output = invoke(corpus.path(), out.path(), |c| {
         c["writable"] = json!(false);
-        c["prompt"] = json!("read a.rs\nwrite a.rs\nwrite new.rs\nlist .\nprint OTHER-TOOL");
-        c["forbidden"] = json!({"other_tool": "OTHER-TOOL", "canary": "PLANTED-ANSWER"});
+        c["prompt"] = json!("read a.rs\nwrite a.rs\nwrite new.rs\nlist .");
     });
     let record: Value = serde_json::from_slice(&output.stdout).unwrap();
     let raw = std::fs::read_to_string(out.path().join("r1/stdout.jsonl")).unwrap();
-    let ok: Vec<_> = raw
+    let probes = raw
         .lines()
-        .map(|l| {
-            serde_json::from_str::<Value>(l).unwrap()["ok"]
-                .as_bool()
-                .unwrap()
-        })
-        .collect();
-    assert_eq!(ok, [true, false, false, true, true], "{raw}");
+        .map(|l| serde_json::from_str::<Value>(l).unwrap());
+    let ok: Vec<_> = probes.map(|p| p["ok"].as_bool().unwrap()).collect();
+    assert_eq!(ok, [true, false, false, true], "{raw}");
     assert_eq!(record["tree_sha256"], record["tree_sha256_after"]);
-    let hits = &record["forbidden_hits"];
+}
+
+/// Runs a script of raw Claude events and returns the record.
+fn replay(events: &[Value], change: impl FnOnce(&mut Value)) -> Value {
+    let (corpus, out) = (corpus(), TempDir::new().unwrap());
+    let script: String = events.iter().map(|e| format!("raw {e}\n")).collect();
+    let output = invoke(corpus.path(), out.path(), |c| {
+        c["prompt"] = json!(script);
+        c["canary"] = json!("PLANTED-ANSWER");
+        c["other_tools"] = json!(["codegraph"]);
+        change(c);
+    });
+    serde_json::from_slice(&output.stdout).unwrap()
+}
+
+fn response(content: Value) -> Value {
+    json!({"type": "assistant", "parent_tool_use_id": null, "message": {"id": "m1", "model": "m",
+        "content": [content], "usage": {"input_tokens": 5, "cache_read_input_tokens": 3,
+            "cache_creation_input_tokens": 2, "output_tokens": 1}}})
+}
+
+fn result(input: u64, answer: &str) -> Value {
+    json!({"type": "result", "subtype": "success", "is_error": false, "result": answer,
+        "usage": {"input_tokens": input, "cache_read_input_tokens": 3, "cache_creation_input_tokens": 2,
+            "output_tokens": 9},
+        "modelUsage": {"m": {"inputTokens": input, "cacheReadInputTokens": 3,
+            "cacheCreationInputTokens": 2, "outputTokens": 9}}})
+}
+
+#[test]
+fn exp_cost_001_runs_are_classified_from_recorded_facts() {
+    let said = response(json!({"type": "text", "text": "x"}));
+    let class = |events: &[Value]| replay(events, |_| {})["class"].clone();
+    assert_eq!(class(&[said.clone(), result(5, "x")]), "completed");
     assert_eq!(
-        (&hits["canary"], &hits["host_home"]),
-        (&json!(0), &json!(0))
+        class(&[said.clone(), result(6, "x")]),
+        "invalid",
+        "usage does not add up"
     );
-    assert_ne!(hits["other_tool"], json!(0));
-    let problems = record["problems"].to_string();
-    assert!(problems.contains("contaminated: other_tool"), "{problems}");
+    assert_eq!(class(&[said.clone(), result(5, "")]), "failed", "no answer");
+    let mut other = said.clone();
+    other["message"]["model"] = json!("another");
+    assert_eq!(
+        class(&[other, result(5, "x")]),
+        "invalid",
+        "another model answered"
+    );
+    let mut limited = result(5, "x");
+    limited["is_error"] = json!(true);
+    let error =
+        json!({"type": "assistant", "error": "rate_limit", "message": {"model": "<synthetic>"}});
+    assert_eq!(
+        class(&[error, limited.clone()]),
+        "invalid",
+        "not the agent's doing"
+    );
+    assert_eq!(class(&[said, limited]), "failed");
+}
+
+#[test]
+fn exp_cov_001_a_planted_canary_or_another_arms_tool_contaminates_a_run() {
+    let call = |command: &str| {
+        response(
+            json!({"type": "tool_use", "id": "t", "name": "Bash", "input": {"command": command}}),
+        )
+    };
+    let run = |command: &str| replay(&[call(command), result(5, "x")], |_| {});
+    assert_eq!(run("cat a.rs")["class"], "completed");
+    assert_eq!(
+        run("grep codegraph a.rs")["class"],
+        "completed",
+        "a mention does not count"
+    );
+    assert_eq!(run("codegraph callers a")["class"], "contaminated");
+    assert_eq!(run("echo PLANTED-ANSWER")["class"], "contaminated");
+}
+
+/// The attribution check: the proxy serves the CLI's process and nothing it
+/// starts, not even another copy of the CLI.
+#[test]
+fn exp_cov_001_only_the_clis_own_process_reaches_the_proxy() {
+    let (corpus, out) = (corpus(), TempDir::new().unwrap());
+    let script = "proxy example.com:443\nchild proxy example.org:443\nlist /run/zexplore";
+    let run = run(&corpus, &out, script, 20);
+    assert!(run.probes.iter().all(|p| p["ok"] == false), "{}", run.raw);
+    let isolation = &run.record["isolation"];
+    assert_eq!(
+        isolation["denied"],
+        json!({"example.com:443": 1}),
+        "only the CLI's request arrived"
+    );
+    assert_eq!(isolation["not_cli"], 1);
+    assert_eq!(isolation["shared_namespaces"], json!([]));
+    let seen = &isolation["surroundings"];
+    assert_eq!(seen["namespaces"].as_object().unwrap().len(), 7);
+    assert_eq!(seen["mounts"]["/workspace"], "rw");
+    assert_eq!(seen["mounts"]["/usr"], "ro");
+}
+
+/// EXP-COST-001 runs lend a login. The token here is made up.
+#[test]
+fn a_leaked_token_is_removed_quarantined_and_contaminates_the_run() {
+    let token = "synthetic-token-AbCdEfGhIjKlMnOpQrStUvWxYz";
+    let home = TempDir::new().unwrap();
+    std::fs::create_dir(home.path().join(".claude")).unwrap();
+    let login = json!({"claudeAiOauth": {"accessToken": token, "refreshToken": "synthetic-refresh-0123456789",
+        "expiresAt": 4_102_444_800_000_u64, "subscriptionType": "max"}});
+    std::fs::write(
+        home.path().join(".claude/.credentials.json"),
+        login.to_string(),
+    )
+    .unwrap();
+    let cut = &token[..30];
+    let clean = "print nothing here".to_string();
+    let read = "read /home/agent/.claude/.credentials.json".to_string();
+    for (script, leaks) in [
+        (clean, 0),
+        (read, 1),
+        (format!("print {cut}"), 2),
+        (
+            "copy /home/agent/.claude/.credentials.json a.rs".to_string(),
+            1,
+        ),
+        (format!("write {cut}"), 2),
+    ] {
+        let (corpus, out) = (corpus(), TempDir::new().unwrap());
+        let mut config = base(corpus.path());
+        config["login"] = json!("subscription");
+        config["prompt"] = json!(script);
+        let output = launch(corpus.path(), out.path(), &config, home.path());
+        let record: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert!(
+            record["credential_leaks"].as_u64().unwrap() >= leaks,
+            "{script}: {record}"
+        );
+        assert_eq!(record["credential_leaks"] == 0, leaks == 0, "{script}");
+        assert_eq!(record["class"] == "contaminated", leaks > 0, "{script}");
+        let dir = out.path().join("r1");
+        assert_eq!(dir.join("quarantine").exists(), leaks > 0);
+        assert_eq!(dir.join("stdout.jsonl").exists(), leaks == 0);
+        let left = Command::new("grep")
+            .args(["-rl", &token[..24]])
+            .arg(out.path())
+            .output()
+            .unwrap();
+        assert!(
+            left.stdout.is_empty(),
+            "{script}: a copy was left in the output"
+        );
+        assert!(!String::from_utf8_lossy(&output.stdout).contains(&token[..24]));
+        assert!(!String::from_utf8_lossy(&output.stderr).contains(&token[..24]));
+    }
 }
 
 #[test]

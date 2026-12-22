@@ -26,8 +26,17 @@ fn main() {
             "write" => std::fs::write(arg, "changed")
                 .map(|()| String::new())
                 .map_err(|e| e.to_string()),
+            // Its report does not show the contents.
+            "copy" => {
+                let (from, to) = arg.split_once(' ').unwrap();
+                std::fs::copy(from, to)
+                    .map(|_| String::new())
+                    .map_err(|e| e.to_string())
+            }
             "connect" => connect(arg).map(|_| String::new()),
             "proxy" => through_proxy(arg),
+            // A second copy of the CLI, started by the CLI.
+            "child" => child(arg),
             "env" => Ok(std::env::vars().map(|(k, _)| k + " ").collect()),
             "print" => Ok(arg.into()),
             "sleep" => {
@@ -35,8 +44,13 @@ fn main() {
                 Ok(String::new())
             }
             "exit" => std::process::exit(arg.parse().unwrap()),
+            "raw" => Ok(String::new()),
             _ => Err("unknown action".into()),
         };
+        if op == "raw" {
+            println!("{arg}");
+            continue;
+        }
         let (ok, detail) = match result {
             Ok(text) => (true, text),
             Err(text) => (false, text),
@@ -46,6 +60,27 @@ fn main() {
             serde_json::json!({ "type": "probe", "did": line, "ok": ok, "detail": detail })
         );
         std::io::stdout().flush().unwrap();
+    }
+}
+
+fn child(line: &str) -> Result<String, String> {
+    let program = std::env::current_exe().map_err(|e| e.to_string())?;
+    let mut child = std::process::Command::new(program)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .map_err(|e| e.to_string())?;
+    let mut stdin = child.stdin.take().unwrap();
+    stdin.write_all(line.as_bytes()).unwrap();
+    drop(stdin);
+    let out = child.wait_with_output().map_err(|e| e.to_string())?;
+    let report: serde_json::Value =
+        serde_json::from_slice(&out.stdout).map_err(|e| e.to_string())?;
+    let detail = report["detail"].as_str().unwrap_or("").to_string();
+    if report["ok"] == true {
+        Ok(detail)
+    } else {
+        Err(detail)
     }
 }
 

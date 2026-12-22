@@ -2,6 +2,7 @@ use std::path::Path;
 use std::process::ExitCode;
 
 use zexplore_eval::corpus::{self, Status};
+use zexplore_eval::session::Class;
 use zexplore_eval::usage::{self, Cli};
 use zexplore_eval::{Result, session};
 
@@ -14,6 +15,10 @@ zexplore-eval: evaluation runner
       Print normalised usage from a recorded event stream. Unknown is null.
   session <config.json> --out <dir>
       Run one isolated agent session. <dir> must be outside any git repository.
+
+control <claude|codex> --binary <path> --model <name> --run-id <id> --out <dir>
+      Run one labelled smoke session that tries to break its own isolation
+      from a shell, a subagent and an MCP server. Uses a subscription login.
 
 Exit status: 0 passed, 1 failed, 2 could not run, 3 blocked by this host.";
 
@@ -33,11 +38,7 @@ fn dispatch(args: &[String]) -> Result<u8> {
     match words.as_slice() {
         ["verify", rest @ ..] => verify(rest),
         ["usage", cli, file, sessions @ ..] => {
-            let cli = match *cli {
-                "claude" => Cli::Claude,
-                "codex" => Cli::Codex,
-                other => return Err(format!("unknown CLI {other:?}")),
-            };
+            let cli = parse_cli(cli)?;
             let read =
                 |file: &str| std::fs::read_to_string(file).map_err(|e| format!("{file}: {e}"));
             let sessions = sessions
@@ -52,12 +53,45 @@ fn dispatch(args: &[String]) -> Result<u8> {
             let config = session::read_config(Path::new(config))?;
             let record = session::run(&config, Path::new(out))?;
             print(&record)?;
-            Ok(u8::from(!record.problems.is_empty()))
+            Ok(u8::from(record.class != Class::Completed))
         }
         #[cfg(target_os = "linux")]
-        ["sandbox-init", limit, "--", ..] => {
+        [
+            "control",
+            cli,
+            "--binary",
+            binary,
+            "--model",
+            model,
+            "--run-id",
+            id,
+            "--out",
+            out,
+        ] => {
+            let (binary, out) = (Path::new(binary), Path::new(out));
+            let (record, failures) =
+                zexplore_eval::control::run(parse_cli(cli)?, binary, model, id, out)?;
+            print(&serde_json::json!({ "failures": failures, "record": record }))?;
+            Ok(u8::from(
+                !failures.is_empty() || record.class != Class::Completed,
+            ))
+        }
+        #[cfg(target_os = "linux")]
+        ["probe", "--mcp", script] => zexplore_eval::control::serve(script).map(|()| 0),
+        #[cfg(target_os = "linux")]
+        ["probe", origin, script] => {
+            let script = std::fs::read_to_string(script).map_err(|e| format!("{script}: {e}"))?;
+            print!("{}", zexplore_eval::control::probe(origin, &script));
+            Ok(0)
+        }
+        #[cfg(target_os = "linux")]
+        ["sandbox-init", limit, channel, "--", ..] => {
+            use std::os::fd::{FromRawFd, OwnedFd};
             let limit = limit.parse().map_err(|_| "bad time limit")?;
-            let code = zexplore_eval::sandbox::init(limit, &args[3..])?;
+            let channel = channel.parse().map_err(|_| "bad channel")?;
+            // SAFETY: the runner passed this descriptor on for this use alone.
+            let channel = unsafe { OwnedFd::from_raw_fd(channel) };
+            let code = zexplore_eval::sandbox::init(limit, channel, &args[4..])?;
             Ok(u8::try_from(code).unwrap_or(1))
         }
         [] | ["help" | "--help" | "-h"] => {
@@ -65,6 +99,14 @@ fn dispatch(args: &[String]) -> Result<u8> {
             Ok(0)
         }
         _ => Err(format!("unrecognised arguments\n\n{HELP}")),
+    }
+}
+
+fn parse_cli(name: &str) -> Result<Cli> {
+    match name {
+        "claude" => Ok(Cli::Claude),
+        "codex" => Ok(Cli::Codex),
+        other => Err(format!("unknown CLI {other:?}")),
     }
 }
 

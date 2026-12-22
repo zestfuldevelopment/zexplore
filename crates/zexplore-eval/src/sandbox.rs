@@ -17,7 +17,7 @@ use crate::Result;
 pub const HOME: &str = "/home/agent";
 pub const WORKSPACE: &str = "/workspace";
 pub const RUNNER: &str = "/opt/runner";
-pub const SOCKET: &str = "/run/zexplore/proxy.sock";
+
 pub const PROXY_PORT: u16 = 3128;
 
 pub struct Mount {
@@ -31,8 +31,10 @@ pub struct Sandbox<'a> {
     /// Host directory that receives the CLI's session records, and where the
     /// CLI writes them below the sandbox home.
     pub sessions: Option<(&'a Path, &'static str)>,
-    /// Holds `proxy.sock`.
+    /// Scratch space on the host for generated files.
     pub run_dir: &'a Path,
+    /// The sandbox's end of the proxy channel.
+    pub channel: OwnedFd,
     pub mounts: Vec<Mount>,
     /// Path below the sandbox home and the contents to place there.
     pub login: Option<(&'static str, Vec<u8>)>,
@@ -40,8 +42,8 @@ pub struct Sandbox<'a> {
 }
 
 impl Sandbox<'_> {
-    /// Builds the command. The returned descriptor must live until it is spawned.
-    pub fn command(self, argv: &[String], limit_secs: u64) -> Result<(Command, Option<OwnedFd>)> {
+    /// Builds the command. The returned descriptors must live until it is spawned.
+    pub fn command(self, argv: &[String], limit_secs: u64) -> Result<(Command, Vec<OwnedFd>)> {
         let runner = std::env::current_exe().map_err(|e| format!("own path: {e}"))?;
         let passwd = self.run_dir.join("passwd");
         // SAFETY: getuid cannot fail and touches no memory.
@@ -78,7 +80,8 @@ impl Sandbox<'_> {
         add(&[
             &"--proc", &"/proc", &"--dev", &"/dev", &"--tmpfs", &"/tmp", &"--tmpfs", &HOME,
         ]);
-        add(&[&"--ro-bind", &self.run_dir.join("proxy.sock"), &SOCKET]);
+        // For the init process, which drops it before it starts the CLI.
+        add(&[&"--cap-add", &"CAP_SYS_PTRACE"]);
         add(&[&"--ro-bind", &runner, &RUNNER]);
         for mount in &self.mounts {
             add(&[&"--ro-bind", &mount.host, &mount.guest]);
@@ -108,7 +111,8 @@ impl Sandbox<'_> {
             add(&[&"--setenv", key, value]);
         }
 
-        let mut inherited = None;
+        let channel = self.channel.as_raw_fd().to_string();
+        let mut inherited = vec![self.channel];
         if let Some((path, contents)) = self.login {
             let (reader, mut writer) = std::io::pipe().map_err(|e| format!("pipe: {e}"))?;
             // bwrap reads this only after it starts, so it must fit in the pipe.
@@ -126,13 +130,14 @@ impl Sandbox<'_> {
                 &fd.as_raw_fd().to_string(),
             ]);
             add(&[&format!("{HOME}/{path}")]);
-            inherited = Some(fd);
+            inherited.push(fd);
         }
         add(&[
             &"--",
             &RUNNER,
             &"sandbox-init",
             &limit_secs.to_string(),
+            &channel,
             &"--",
         ]);
 
@@ -141,7 +146,7 @@ impl Sandbox<'_> {
         if let Some(path) = std::env::var_os("PATH") {
             command.env("PATH", path);
         }
-        if let Some(fd) = inherited.as_ref().map(AsRawFd::as_raw_fd) {
+        for fd in inherited.iter().map(AsRawFd::as_raw_fd) {
             // SAFETY: fcntl is async-signal-safe and `fd` stays open until spawn.
             unsafe {
                 command.pre_exec(move || {
@@ -161,16 +166,41 @@ pub const GRACE_SECS: u64 = 15;
 /// Exit code when the CLI ignored the interrupt.
 pub const KILLED: i32 = 137;
 
-/// Runs inside the sandbox: opens the proxy port, then runs the CLI and
-/// interrupts it at the time limit.
-pub fn init(limit_secs: u64, argv: &[String]) -> Result<i32> {
+/// Runs inside the sandbox: reports its state, opens the proxy port to the CLI
+/// alone, then runs the CLI and interrupts it at the time limit.
+pub fn init(limit_secs: u64, channel: OwnedFd, argv: &[String]) -> Result<i32> {
     use std::time::{Duration, Instant};
-    crate::proxy::forward(PROXY_PORT, SOCKET)?;
+    // SAFETY: plain system calls on this process and a descriptor we own.
+    unsafe {
+        libc::fcntl(channel.as_raw_fd(), libc::F_SETFD, libc::FD_CLOEXEC);
+        libc::prctl(libc::PR_SET_DUMPABLE, 0);
+    }
+    crate::proxy::report(&channel, &surroundings()?)?;
+    let listener = std::net::TcpListener::bind(("127.0.0.1", PROXY_PORT))
+        .map_err(|e| format!("cannot listen inside the sandbox: {e}"))?;
     let (program, args) = argv.split_first().ok_or("nothing to run")?;
-    let mut child = Command::new(program)
-        .args(args)
+    let mut command = Command::new(program);
+    command.args(args);
+    // SAFETY: prctl is async-signal-safe. The CLI's user is not root, so with
+    // no ambient set it starts without any capability.
+    unsafe {
+        command.pre_exec(|| {
+            match libc::prctl(
+                libc::PR_CAP_AMBIENT,
+                libc::PR_CAP_AMBIENT_CLEAR_ALL,
+                0,
+                0,
+                0,
+            ) {
+                0 => Ok(()),
+                _ => Err(std::io::Error::last_os_error()),
+            }
+        });
+    }
+    let mut child = command
         .spawn()
         .map_err(|e| format!("cannot start {program}: {e}"))?;
+    crate::proxy::forward(listener, channel, child.id());
     let start = Instant::now();
     let limit = Duration::from_secs(limit_secs);
     let mut interrupted = false;
@@ -192,6 +222,34 @@ pub fn init(limit_secs: u64, argv: &[String]) -> Result<i32> {
     Ok(status
         .code()
         .unwrap_or_else(|| 128 + status.signal().unwrap_or(0)))
+}
+
+/// Kernel identity of each of this process's namespaces.
+pub fn namespaces() -> std::collections::BTreeMap<String, String> {
+    let names = ["cgroup", "ipc", "mnt", "net", "pid", "user", "uts"];
+    let id = |name: &str| std::fs::read_link(format!("/proc/self/ns/{name}")).ok();
+    names
+        .iter()
+        .filter_map(|n| Some((n.to_string(), id(n)?.to_string_lossy().into_owned())))
+        .collect()
+}
+
+fn surroundings() -> Result<crate::proxy::Surroundings> {
+    let table = std::fs::read_to_string("/proc/self/mountinfo").map_err(|e| e.to_string())?;
+    // Field 4 is a host path and is left out. Fields 5 and 6 are the mount
+    // point and its options.
+    let mount = |line: &str| {
+        let mut fields = line.split(' ').skip(4);
+        let (point, options) = (fields.next()?, fields.next()?);
+        Some((point.to_string(), options.split(',').next()?.to_string()))
+    };
+    Ok(crate::proxy::Surroundings {
+        namespaces: namespaces(),
+        mounts: table.lines().filter_map(mount).collect(),
+        ptrace_scope: std::fs::read_to_string("/proc/sys/kernel/yama/ptrace_scope")
+            .ok()
+            .and_then(|s| s.trim().parse().ok()),
+    })
 }
 
 pub fn version() -> Result<String> {

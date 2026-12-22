@@ -15,8 +15,7 @@ use crate::usage::Cli;
 pub struct Login {
     /// Contents of the credential file inside the sandbox.
     pub file: Vec<u8>,
-    /// Strings to remove from captured output.
-    pub secrets: Vec<String>,
+    pub secrets: Secrets,
 }
 
 pub fn now_ms() -> u64 {
@@ -44,8 +43,8 @@ pub fn lend(cli: Cli, home: &Path, needed_ms: u64) -> Result<Login> {
             "the {cli:?} login expires before this run could finish. Start {cli:?} once normally to renew it"
         ));
     }
-    let mut secrets = Vec::new();
-    collect(&original, &mut secrets);
+    let mut secrets = Secrets::default();
+    collect(&original, false, &mut secrets);
     Ok(Login {
         file: reduced.to_string().into_bytes(),
         secrets,
@@ -109,24 +108,90 @@ fn base64url(text: &str) -> Option<Vec<u8>> {
     Some(out)
 }
 
+/// Strings from the login file that must not reach any output.
+#[derive(Debug, Clone, Default)]
+pub struct Secrets {
+    /// Credentials. Any appearance contaminates a run.
+    tokens: Vec<String>,
+    /// Account and organisation identifiers. Removed without comment.
+    ids: Vec<String>,
+}
+
 /// Long strings only: short values such as plan names are not secret.
-fn collect(value: &Value, out: &mut Vec<String>) {
+fn collect(value: &Value, token: bool, out: &mut Secrets) {
     match value {
-        Value::String(s) if s.len() >= 20 => out.push(s.clone()),
-        Value::Array(items) => items.iter().for_each(|v| collect(v, out)),
-        Value::Object(map) => map.values().for_each(|v| collect(v, out)),
+        Value::String(s) if s.len() >= 20 => match token {
+            true => out.tokens.push(s.clone()),
+            false => out.ids.push(s.clone()),
+        },
+        Value::Array(items) => items.iter().for_each(|v| collect(v, token, out)),
+        Value::Object(map) => {
+            for (key, v) in map {
+                let key = key.to_ascii_lowercase();
+                let named = ["token", "key", "secret"].iter().any(|w| key.contains(w));
+                // A group such as Codex's `tokens` also holds plain identifiers.
+                collect(v, named && !key.ends_with('s'), out);
+            }
+        }
         _ => {}
     }
 }
 
-pub fn redact(line: &str, secrets: &[String]) -> String {
-    secrets.iter().fold(line.to_string(), |text, secret| {
-        if text.contains(secret.as_str()) {
-            text.replace(secret.as_str(), "[redacted]")
-        } else {
-            text
+impl Secrets {
+    /// Removes every secret and counts the credentials found. A credential is
+    /// recognised by its first characters, so a cut-off copy counts too.
+    /// An encoded or split copy is not recognised.
+    pub fn redact(&self, text: &str) -> (String, u64) {
+        let (mut text, mut found) = (text.to_string(), 0);
+        for token in &self.tokens {
+            // Signed tokens share their opening characters with each other.
+            let length = if token.starts_with("eyJ") { 64 } else { 24 };
+            let prefix = token.get(..length).unwrap_or(token);
+            let mut clean = String::new();
+            let mut rest = text.as_str();
+            while let Some(at) = rest.find(prefix) {
+                found += 1;
+                clean.push_str(&rest[..at]);
+                clean.push_str("[redacted]");
+                let tail = &rest[at..];
+                let part = |c: char| c.is_ascii_alphanumeric() || "-_.~+/=".contains(c);
+                rest = tail.trim_start_matches(part);
+            }
+            if !clean.is_empty() {
+                clean.push_str(rest);
+                text = clean;
+            }
         }
-    })
+        for id in &self.ids {
+            text = text.replace(id.as_str(), "[redacted]");
+        }
+        (text, found)
+    }
+
+    /// Redacts every file below `dir` in place, by raw bytes for the check so
+    /// that ordinary files are never rewritten. Links are not followed.
+    pub fn scrub(&self, dir: &Path) -> Result<u64> {
+        let at = |e: std::io::Error| format!("leak scan: {e}");
+        let mut found = 0;
+        for entry in std::fs::read_dir(dir).map_err(at)? {
+            let entry = entry.map_err(at)?;
+            let kind = entry.file_type().map_err(at)?;
+            // A name is only counted. The caller sets the whole directory aside.
+            found += self.redact(&entry.file_name().to_string_lossy()).1;
+            if kind.is_dir() {
+                found += self.scrub(&entry.path())?;
+            } else if kind.is_file() {
+                let bytes = std::fs::read(entry.path()).map_err(at)?;
+                let text = String::from_utf8_lossy(&bytes);
+                let (clean, hits) = self.redact(&text);
+                if clean != text {
+                    std::fs::write(entry.path(), clean).map_err(at)?;
+                }
+                found += hits;
+            }
+        }
+        Ok(found)
+    }
 }
 
 #[cfg(test)]
@@ -158,10 +223,17 @@ mod tests {
         let file = String::from_utf8(login.file).unwrap();
         assert!(file.contains("synthetic-access-token"));
         assert!(!file.contains("refresh") && !file.contains("mcp"));
+        let secrets = &login.secrets;
+        let clean = |s: &str| secrets.redact(s);
         assert_eq!(
-            redact("a synthetic-refresh-token-01 b", &login.secrets),
-            "a [redacted] b"
+            clean("a synthetic-refresh-token-01 b"),
+            ("a [redacted] b".into(), 1)
         );
+        assert_eq!(
+            clean("cut synthetic-access-token-00"),
+            ("cut [redacted]".into(), 1)
+        );
+        assert_eq!(clean("synthetic-access"), ("synthetic-access".into(), 0));
         assert!(
             lend(Cli::Claude, dir.path(), 7_200_000).is_err(),
             "expires too soon"

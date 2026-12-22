@@ -200,12 +200,17 @@ pub struct Usage {
     pub parent_input_at_least: Option<u64>,
     /// Input side of the parent's last response.
     pub final_context_input: Option<u64>,
+    /// Whether the responses add up to the CLI's own totals. None if the run
+    /// did not finish or a needed count is missing.
+    pub reconciles: Option<bool>,
     pub served_models: Option<BTreeSet<String>>,
     pub model_fallbacks: Option<u64>,
     /// The CLI's own estimate at list prices. Not a bill.
     pub cost_estimate_usd: Option<f64>,
     /// Names of the values above that are unknown.
     pub unknown: Vec<String>,
+    /// Token fields this CLI never reports. They are null too, but not unknown.
+    pub not_applicable: Vec<&'static str>,
     pub notes: Vec<String>,
 }
 
@@ -224,10 +229,15 @@ impl Usage {
             requests: Vec::new(),
             parent_input_at_least: None,
             final_context_input: None,
+            reconciles: None,
             served_models: None,
             model_fallbacks: None,
             cost_estimate_usd: None,
             unknown: Vec::new(),
+            not_applicable: match cli {
+                Cli::Claude => vec![],
+                Cli::Codex => vec!["cache_write_short", "cache_write_long"],
+            },
             notes: Vec::new(),
         }
     }
@@ -244,6 +254,21 @@ impl Usage {
             let last = self.parent_requests().next_back().map(|r| r.tokens);
             self.final_context_input = last.and_then(|t| t.input_total);
         }
+        if self.basis == Basis::Final {
+            let seen = Tokens::sum(self.parent_requests().map(|r| r.tokens)).input_total;
+            let whole =
+                |(tree, parent): (Option<u64>, Option<u64>)| tree.is_none() || tree >= parent;
+            let covers = self
+                .tree
+                .fields()
+                .map(|f| f.1)
+                .into_iter()
+                .zip(self.parent.fields().map(|f| f.1))
+                .all(whole);
+            self.reconciles = seen
+                .zip(self.parent.input_total)
+                .map(|(a, b)| a == b && covers);
+        }
         let mut unknown = Vec::new();
         for (scope, tokens) in [
             ("parent", &self.parent),
@@ -252,7 +277,7 @@ impl Usage {
             ("tree", &self.tree),
         ] {
             for (field, value) in tokens.fields() {
-                if value.is_none() {
+                if value.is_none() && !self.not_applicable.contains(&field) {
                     unknown.push(format!("{scope}.{field}"));
                 }
             }
@@ -280,6 +305,8 @@ pub struct Reported {
     /// Claude's result subtype, or the last Codex turn event.
     pub outcome: Option<String>,
     pub is_error: Option<bool>,
+    /// The CLI's own name for the last error.
+    pub error: Option<String>,
     pub tool_calls: BTreeMap<String, u64>,
 }
 
@@ -327,6 +354,7 @@ fn claude(events: &[Value]) -> (Usage, Reported) {
         .iter()
         .filter(|e| text(e, "type") == Some("assistant"))
     {
+        reported.error = text(event, "error").map(Into::into).or(reported.error);
         let message = &event["message"];
         let model = text(message, "model");
         if model == Some("<synthetic>") {
@@ -497,6 +525,17 @@ fn codex(events: &[Value], threads: &[Vec<Value>]) -> (Usage, Reported) {
                 .map(|e| &e["payload"])
         };
         let child = of_kind("session_meta").any(|m| text(m, "parent_thread_id").is_some());
+        if !child {
+            let errors = of_kind("event_msg").filter(|m| text(m, "type") == Some("error"));
+            // A plain name, or an object with the name as its only key.
+            reported.error = errors.into_iter().next_back().and_then(|m| {
+                let info = &m["codex_error_info"];
+                let name = info
+                    .as_str()
+                    .or_else(|| Some(info.as_object()?.keys().next()?.as_str()));
+                name.map(Into::into)
+            });
+        }
         let mut ids = BTreeSet::new();
         for record in of_kind("token_usage_record") {
             if ids.insert(text(record, "response_id").unwrap_or("")) {
