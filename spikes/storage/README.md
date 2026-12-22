@@ -36,10 +36,10 @@ The check scripts exit with an error on any outcome they do not expect. Known fa
 
 ## Removing an index that others may open
 
-`removal-race` is evidence for the cleanup proposal in ZEXP-42 (EXP-RES-006 and EXP-RES-007, both proposed). It first checks the lock file by itself. Then three processes keep opening an index while a fourth removes it and puts it back under the same name. It does this with and without the lock, in two deletion orders, and with the index rebuilt at once or after 60 ms.
+`removal-race` is evidence for the cleanup proposal in ZEXP-42 (EXP-RES-006 and EXP-RES-007, both proposed). It first checks the lock file by itself. Next it stops an opener at two chosen points, removes the index and continues, which shows the fault without relying on chance. Then three processes keep opening an index while a fourth removes it and puts it back under the same name. It does this with and without the lock, in two deletion orders, and with the index rebuilt at once or after 60 ms.
 
 - **Older:** the index holds generation 2 only in its `-wal` file, as after a killed writer. An answer of 1 comes from an older generation, with no error.
-- **It can fail.** It exits with an error if any fault appears with the lock, or if no fault appears without it on Linux. On other hosts the result without the lock is only recorded, because the system may protect open files by itself.
+- **It can fail.** It exits with an error if any fault appears with the lock, or if any case without it shows no fault on Linux. On other hosts the result without the lock is only recorded, because the system may protect open files by itself.
 - **The race is widened** by a pause of 0.5 ms after each deletion. The counts show that a fault can happen, not how often it would.
 
 `lock-probe.py` asks which users of an index are visible through SQLite's own locks.
