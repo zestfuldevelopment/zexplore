@@ -228,12 +228,17 @@ fn rebuilt(files: usize, g: u64) -> Rows {
     facts.extend(canaries(g));
     resolve_all(&facts)
 }
+/// Rebuilds until it is killed. The first rebuilds are prepared, so that most of the time goes into
+/// writing. A fast machine can use them up before the kill, so more are made as needed.
 fn child_rebuild(dir: &Path, kind: &str, files: usize) -> Res<()> {
     let mut s = open(kind, dir, Mode::ReadWrite)?;
-    let mut g = s.snapshot().and_then(|r| r.generation()).unwrap_or(0);
-    let next: Vec<Rows> = (1..=30).map(|i| rebuilt(files, g + i)).collect();
-    for rows in next {
-        g += 1;
+    let start = match s.snapshot().and_then(|r| r.generation()) {
+        Err(e) if e.is::<Unpublished>() => 0,
+        g => g?,
+    };
+    let prepared: Vec<Rows> = (1..=30).map(|i| rebuilt(files, start + i)).collect();
+    let more = (start + 31..start + 100_000).map(|g| rebuilt(files, g));
+    for (g, rows) in (start + 1..).zip(prepared.into_iter().chain(more)) {
         say(format!("B {g}"));
         s.replace_all(&rows, g)?;
         say(format!("P {g}"));
