@@ -2,7 +2,7 @@
 
 [Architecture](../architecture.md) · [Requirements](../requirements.md) · [Verification matrix](../verification-matrix.md) · [Milestones](../milestones.md)
 
-**Version 3 · No measured run has been made.** This protocol covers [EXP-COV-001](../requirements.md#exp-cov-001), [EXP-COST-001](../requirements.md#exp-cost-001), [EXP-COST-004](../requirements.md#exp-cost-004) and [EXP-PERF-003](../requirements.md#exp-perf-003). It is frozen when it merges to `main`. Every run records the protocol commit it was made under. Section 12 says how it can change.
+**Version 4 · No measured run has been made.** This protocol covers [EXP-COV-001](../requirements.md#exp-cov-001), [EXP-COST-001](../requirements.md#exp-cost-001), [EXP-COST-004](../requirements.md#exp-cost-004) and [EXP-PERF-003](../requirements.md#exp-perf-003). It is frozen when it merges to `main`. Every run records the protocol commit it was made under. Section 12 says how it can change.
 
 Claims about tools are marked **observed** (seen on the project host on 2026-12-22), **documented** (stated by the vendor, not checked here) or **unknown**.
 
@@ -436,11 +436,21 @@ The key and the hidden checks are never mounted in a run. No selection may chang
 ### 9.3 Blind grading
 
 1. A script removes the arm, tool names, usage and timing from each answer, gives it a random ID and shuffles the order. It records how many replacements it made.
-2. Two graders score every answer independently: `claude-opus-5-6` and `gpt-6.3-astra`, at medium effort with no tools. Each sees the question, label and answer. For support, each sees the claim and the cited lines.
+2. Two graders score every answer independently: `claude-opus-5-6` and `gpt-6.3-astra`, at medium effort with no tools. For quality, each sees the question, label and answer. For support, each sees the claim and the cited lines. Items are sent in batches, as described below.
 3. If they disagree, a third reviewer who has not seen the arm decides from the source. This can be a person or an agent that did not write the label.
-4. Before each stage, both graders score 20 planted answers, 10 right and 10 plausibly wrong. A grader below 18 of 20 is not used until its instructions are fixed under section 9.2, step 4.
+4. Before each stage, both graders score 20 planted answers to 20 different questions, 10 right and 10 plausibly wrong. They are batched like the real quality items of that stage. A grader below 18 of 20 is not used until its instructions are fixed under section 9.2, step 4.
 5. A person or an independent agent checks 10% of the answers the graders agreed on. For each arm, sort those answers by random ID and draw ⌈10%⌉ of them without replacement, with a new `default_rng(20261222)` and its `choice` method. Correct every error found. If more than 5% of the checked answers in the stage were wrong, fix the instructions and regrade the whole stage. Otherwise the unchecked grades stand, and the error rate is published.
 6. Publish raw agreement and Cohen's kappa. If the source shows a label is wrong, correct it for all arms, regrade that question everywhere and list the change.
+
+**Batches.** An *item* is one answer for quality, or one claim and citation pair for support. A batch is one grading request in a new session.
+
+- **Size.** At most 10 items. For quality and planted answers the limit is the number of different questions in the stage, if that is below 10. The pilot has 4 questions, so its limit is 4.
+- **Contents.** Quality, support and planted items are three separate sets and never share a batch. A batch never holds two different answers to the same question, or pairs from two such answers. It shows no arm, no model and no run.
+- **Order.** For each set in each stage, sort the items of all arms by random ID as text and create a new `default_rng(20261222)`. Draw one `permutation(n)` for each grader, in the order the graders are listed in step 2. Take the items in that order. Put each one in the earliest batch that has room and that the rule on contents allows, or open a new batch.
+- **Verdicts.** The grader returns one verdict for each item ID. A verdict that is missing, malformed or given twice is never guessed. Collect those items for that grader and batch them again by the same rules, with a new generator and one permutation, up to twice. After that, the third reviewer decides a real item, and a planted item counts against the grader. The other verdicts in the batch stand.
+- **Record.** Keep each batch's grader, item IDs, order and attempt number, so that it can be repeated.
+
+Steps 3 and 5 look at one answer at a time and are not batched.
 
 Grader usage is reported as evaluation overhead and never charged to an arm.
 
@@ -484,7 +494,7 @@ These are planning figures, not measurements. CodeGraph's published control runs
 | 4. Sessions | 72 million | $72 |
 | 5. Coding tasks | 48 million | $48 |
 
-These figures assume no savings from any tool and leave out grading, which adds two short requests per answer plus support checks. What share of a subscription they represent is **unknown**. The pilot replaces every number here before the project owner is asked about stage 2.
+These figures assume no savings from any tool and leave out grading. For the screen and pilot we estimate that at about 8 million tokens: 4 million for the two graders in batches (section 9.3), and 4 million if agents do the third reviews and the 10% check. Most of it is the fixed text each CLI sends with every request, about 22,000 tokens for Claude Code and 11,000 for Codex (observed in one smoke run each). What share of a subscription they represent is **unknown**. The pilot replaces every number here before the project owner is asked about stage 2.
 
 **Usage stops.** Nothing is paid for beyond the existing subscriptions. Claude Code's stream reports the account's limit state (observed). Pause when any reported limit passes 80%, so other work on the account is not blocked. Stop at once if a run reports overage. Resume by starting a new block.
 
@@ -519,6 +529,7 @@ After stage 2 starts, any change makes a new version. Runs made under different 
 | 1 | 2026-12-22 | First version |
 | 2 | 2026-12-22 | Made before any screen, pilot or measured run. Section 4.6: a definite correct answer to a decidable ambiguous question succeeds, where version 1 failed it. Section 8.2: the two kinds are reported. Section 9.1: a replacement keeps the language where it can, and the order is fixed. Section 12: rules other than the gates and margin can be corrected before stage 0b. |
 | 3 | 2026-12-22 | Made before any screen, pilot or measured run. Records the project owner's decisions. Section 2: `CC-S` is Blocked by decision and nothing of SpannerCG is run. Section 10: only the screen and pilot are approved, with limits, and later stages need a new answer. Section 10 also makes provider-request attribution a condition of the first run. |
+| 4 | 2026-12-22 | Made before any screen, pilot or measured run. Section 9.3: grading requests may hold several items, under a fixed batching rule, and planted answers are to 20 different questions. Section 10: adds a grading estimate. |
 
 ## Appendix: power simulation
 
