@@ -8,8 +8,8 @@
 # Usage: ./run-read-only-mount.sh <work directory> [jobs]
 bin=$(realpath "$(dirname "$0")/target/release/storage-spike")
 if [ "$1" = --one ]; then
-  work=$2 kind=$3 state=$4
-  dir=$work/$kind-$state; rm -rf "$dir"; mkdir -p "$dir"
+  work=$2 kind=$3 state=$4 trial=${5:-1}
+  dir=$work/$kind-$state-$trial; rm -rf "$dir"; mkdir -p "$dir"
   store=$kind; read_dir=$dir
   case $kind in sqlite-export|sqlite-immutable-on-live) store=sqlite-full ;; esac
   "$bin" seed "$dir" "$store" XS
@@ -37,7 +37,11 @@ if [ "$1" = --one ]; then
   if [ "$state" = held ]; then
     r=$( (sleep 3; echo) | $mount "$bin" child-hold /mnt "$kind" 2>&1 | tail -1 | cut -c1-160)
     wait
-    echo "$kind	held	snapshot_after_3s_of_commits=$r	writer: $(tail -1 "$dir.writer")"
+    writer=$(tail -1 "$dir.writer")
+    want=SAME; [ "$kind" = lmdb ] && want=UNREADABLE
+    verdict=UNEXPECTED
+    case $r in $want*) case $writer in DONE*) verdict=expected ;; esac ;; esac
+    echo "$kind	held	trial=$trial	$verdict	snapshot_after_3s_of_commits=$r	writer: $writer"
     exit 0
   fi
   [ "$state" = reopen ] && export SPIKE_REOPEN=1
@@ -52,11 +56,25 @@ if [ "$1" = --one ]; then
   after=$(ls "$read_dir" | sort | tr '\n' ' ')
   sum() { cat "$dir".r? | awk -v f="$1" 'NF == 6 && $1 ~ /^[0-9]+$/ { t += $f; if ($f > m) m = $f } END { print t + 0, m + 0 }'; }
   same=changed; [ "$before" = "$after" ] && same=unchanged
-  echo "$kind	$state	readers_failed_to_run=$crashed/4	queries=$(sum 1 | cut -d' ' -f1)	errors=$(sum 4 | cut -d' ' -f1)	mixed=$(sum 5 | cut -d' ' -f1)	generations_seen=$(sum 6 | cut -d' ' -f2)	files_$same: $after	writer: $(tail -1 "$dir.writer" 2>/dev/null)"
+  # What each store is known to do. Anything else, better or worse, is reported.
+  writer=$(tail -1 "$dir.writer" 2>/dev/null)
+  outcome=works
+  [ "$crashed" = 4 ] && outcome=refused
+  { [ "$(sum 4 | cut -d' ' -f1)" != 0 ] || [ "$(sum 5 | cut -d' ' -f1)" != 0 ]; } && outcome=damaged
+  [ "$outcome" = works ] && { [ "$crashed" != 0 ] || [ "$(sum 1 | cut -d' ' -f1)" = 0 ]; } && outcome=broken
+  want=works
+  case $kind-$state in redb-killed) want=refused ;; sqlite-immutable-on-live-reopen) want=damaged ;; esac
+  case $state in live|reopen) case $writer in DONE*) ;; *) outcome=writer_failed ;; esac ;; esac
+  # Following a live writer means seeing more than one generation. An immutable open cannot.
+  [ "$state" = live ] && [ "$kind" != sqlite-immutable-on-live ] && [ "$(sum 6 | cut -d' ' -f2)" -lt 2 ] && outcome=stale
+  verdict=UNEXPECTED; [ "$outcome" = "$want" ] && verdict=expected
+  echo "$kind	$state	$verdict	$outcome	readers_failed_to_run=$crashed/4	queries=$(sum 1 | cut -d' ' -f1)	errors=$(sum 4 | cut -d' ' -f1)	mixed=$(sum 5 | cut -d' ' -f1)	generations_seen=$(sum 6 | cut -d' ' -f2)	files_$same: $after	writer: $writer"
   grep -h -i "error\|reader:" "$dir".r? | sort | uniq -c | head -3
   exit 0
 fi
 mkdir -p "$1"
 for k in sqlite-full sqlite-immutable-on-live sqlite-export sqlite-copy redb lmdb flat; do
   for s in idle live reopen held killed; do echo "$k $s"; done
-done | xargs -P "${2:-4}" -L 1 "$0" --one "$(realpath "$1")"
+  [ "$k" = lmdb ] && for t in 2 3 4 5; do echo "lmdb held $t"; done
+done | xargs -P "${2:-4}" -L 1 "$0" --one "$(realpath "$1")" | tee "$1/all.txt"
+! grep -q UNEXPECTED "$1/all.txt"

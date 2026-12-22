@@ -45,9 +45,17 @@ fn ref_row(r: &Row) -> rusqlite::Result<Ref> {
 struct Txn<'c>(&'c Connection);
 impl Txn<'_> {
     fn run(&self, sql: &str, p: impl rusqlite::Params) {
-        self.0.prepare_cached(sql).and_then(|mut s| s.execute(p)).expect(sql);
+        self.0
+            .prepare_cached(sql)
+            .and_then(|mut s| s.execute(p))
+            .expect(sql);
     }
-    fn all<T>(&self, sql: &str, p: impl rusqlite::Params, f: fn(&Row) -> rusqlite::Result<T>) -> Vec<T> {
+    fn all<T>(
+        &self,
+        sql: &str,
+        p: impl rusqlite::Params,
+        f: fn(&Row) -> rusqlite::Result<T>,
+    ) -> Vec<T> {
         let mut s = self.0.prepare_cached(sql).expect(sql);
         let rows = s.query_map(p, f).expect(sql);
         rows.collect::<Result<_, _>>().expect(sql)
@@ -55,7 +63,8 @@ impl Txn<'_> {
 }
 impl Tx for Txn<'_> {
     fn file_id(&mut self, path: &str) -> Option<u32> {
-        self.all("SELECT fid FROM file WHERE path=?", [path], |r| r.get(0)).pop()
+        self.all("SELECT fid FROM file WHERE path=?", [path], |r| r.get(0))
+            .pop()
     }
     fn add_file(&mut self, path: &str) -> u32 {
         self.run("INSERT INTO file(path) VALUES(?)", [path]);
@@ -65,46 +74,95 @@ impl Tx for Txn<'_> {
         self.run("DELETE FROM file WHERE fid=?", [fid]);
     }
     fn put_text(&mut self, id: u64, text: &str) {
-        self.run("INSERT OR IGNORE INTO name VALUES(?,?)", params![id as i64, text]);
+        self.run(
+            "INSERT OR IGNORE INTO name VALUES(?,?)",
+            params![id as i64, text],
+        );
+    }
+    fn def(&mut self, sym: u64) -> Def {
+        self.all(
+            "SELECT sym,fid,qual,name,start,end FROM def WHERE sym=?",
+            [sym as i64],
+            def_row,
+        )
+        .remove(0)
     }
     fn defs_of(&mut self, fid: u32) -> Vec<Def> {
-        self.all("SELECT sym,fid,qual,name,start,end FROM def WHERE fid=?", [fid], def_row)
+        self.all(
+            "SELECT sym,fid,qual,name,start,end FROM def WHERE fid=?",
+            [fid],
+            def_row,
+        )
     }
     fn refs_of(&mut self, fid: u32) -> Vec<Ref> {
-        self.all("SELECT fid,ord,src,key,line,class,target FROM ref WHERE fid=?", [fid], ref_row)
+        self.all(
+            "SELECT fid,ord,src,key,line,class,target FROM ref WHERE fid=?",
+            [fid],
+            ref_row,
+        )
     }
     fn put_def(&mut self, d: &Def) {
         self.run(
             "INSERT INTO def VALUES(?,?,?,?,?,?)",
-            params![d.sym as i64, d.fid, d.qual as i64, d.name as i64, d.start, d.end],
+            params![
+                d.sym as i64,
+                d.fid,
+                d.qual as i64,
+                d.name as i64,
+                d.start,
+                d.end
+            ],
         );
         for k in [d.qual, d.name] {
-            self.run("INSERT OR IGNORE INTO defkey VALUES(?,?)", [k as i64, d.sym as i64]);
+            self.run(
+                "INSERT OR IGNORE INTO defkey VALUES(?,?)",
+                [k as i64, d.sym as i64],
+            );
         }
     }
     fn del_def(&mut self, d: &Def) {
         self.run("DELETE FROM def WHERE sym=?", [d.sym as i64]);
         for k in [d.qual, d.name] {
-            self.run("DELETE FROM defkey WHERE key=? AND sym=?", [k as i64, d.sym as i64]);
+            self.run(
+                "DELETE FROM defkey WHERE key=? AND sym=?",
+                [k as i64, d.sym as i64],
+            );
         }
     }
     fn put_ref(&mut self, r: &Ref) {
         self.run(
             "INSERT INTO ref VALUES(?,?,?,?,?,?,?)",
-            params![r.fid, r.ord, r.src as i64, r.key as i64, r.line, r.class, r.target as i64],
+            params![
+                r.fid,
+                r.ord,
+                r.src as i64,
+                r.key as i64,
+                r.line,
+                r.class,
+                r.target as i64
+            ],
         );
     }
     fn del_ref(&mut self, r: &Ref) {
         self.run("DELETE FROM ref WHERE fid=? AND ord=?", [r.fid, r.ord]);
     }
     fn syms_for_key(&mut self, key: u64) -> Vec<u64> {
-        self.all("SELECT sym FROM defkey WHERE key=?", [key as i64], |r| Ok(r.get::<_, i64>(0)? as u64))
+        self.all("SELECT sym FROM defkey WHERE key=?", [key as i64], |r| {
+            Ok(r.get::<_, i64>(0)? as u64)
+        })
     }
     fn refs_for_key(&mut self, key: u64) -> Vec<Ref> {
-        self.all("SELECT fid,ord,src,key,line,class,target FROM ref WHERE key=?", [key as i64], ref_row)
+        self.all(
+            "SELECT fid,ord,src,key,line,class,target FROM ref WHERE key=?",
+            [key as i64],
+            ref_row,
+        )
     }
     fn set_generation(&mut self, g: u64) {
-        self.run("INSERT OR REPLACE INTO meta VALUES('generation',?)", [g as i64]);
+        self.run(
+            "INSERT OR REPLACE INTO meta VALUES('generation',?)",
+            [g as i64],
+        );
     }
 }
 
@@ -131,7 +189,14 @@ fn insert_all(c: &Connection, rows: &Rows, generation: u64) -> Res<()> {
     for d in defs {
         t.run(
             "INSERT INTO def VALUES(?,?,?,?,?,?)",
-            params![d.sym as i64, d.fid, d.qual as i64, d.name as i64, d.start, d.end],
+            params![
+                d.sym as i64,
+                d.fid,
+                d.qual as i64,
+                d.name as i64,
+                d.start,
+                d.end
+            ],
         );
         keys.push((d.qual as i64, d.sym as i64));
         keys.push((d.name as i64, d.sym as i64));
@@ -162,6 +227,14 @@ impl<C: Deref<Target = Connection>> Drop for Snap<C> {
 }
 impl<C: Deref<Target = Connection>> Reader for Snap<C> {
     fn generation(&self) -> Res<u64> {
+        // The schema and the first generation commit together, so an empty schema means neither.
+        let tables: i64 = self
+            .c
+            .prepare_cached("SELECT count(*) FROM sqlite_schema")?
+            .query_row([], |r| r.get(0))?;
+        if tables == 0 {
+            return Err(Unpublished.into());
+        }
         let g: i64 = self
             .c
             .prepare_cached("SELECT v FROM meta WHERE k='generation'")?
@@ -169,31 +242,53 @@ impl<C: Deref<Target = Connection>> Reader for Snap<C> {
         Ok(g as u64)
     }
     fn syms_for_key(&self, key: u64) -> Res<Vec<u64>> {
-        let mut s = self.c.prepare_cached("SELECT sym FROM defkey WHERE key=?")?;
+        let mut s = self
+            .c
+            .prepare_cached("SELECT sym FROM defkey WHERE key=?")?;
         let v = s.query_map([key as i64], |r| Ok(r.get::<_, i64>(0)? as u64))?;
         Ok(v.collect::<Result<_, _>>()?)
     }
     fn def(&self, sym: u64) -> Res<Option<Def>> {
-        let mut s = self.c.prepare_cached("SELECT sym,fid,qual,name,start,end FROM def WHERE sym=?")?;
+        let mut s = self
+            .c
+            .prepare_cached("SELECT sym,fid,qual,name,start,end FROM def WHERE sym=?")?;
         Ok(s.query_row([sym as i64], def_row).optional()?)
     }
     fn path(&self, fid: u32) -> Res<String> {
-        Ok(self.c.prepare_cached("SELECT path FROM file WHERE fid=?")?.query_row([fid], |r| r.get(0))?)
+        Ok(self
+            .c
+            .prepare_cached("SELECT path FROM file WHERE fid=?")?
+            .query_row([fid], |r| r.get(0))?)
     }
     fn callers(&self, target: u64) -> Res<Vec<Caller>> {
-        let mut s = self.c.prepare_cached("SELECT src,fid,line,class FROM ref WHERE target=? AND target!=0")?;
+        let mut s = self
+            .c
+            .prepare_cached("SELECT src,fid,line,class FROM ref WHERE target=? AND target!=0")?;
         let v = s.query_map([target as i64], |r| {
-            Ok(Caller { src: r.get::<_, i64>(0)? as u64, fid: r.get(1)?, line: r.get(2)?, class: r.get(3)? })
+            Ok(Caller {
+                src: r.get::<_, i64>(0)? as u64,
+                fid: r.get(1)?,
+                line: r.get(2)?,
+                class: r.get(3)?,
+            })
         })?;
         Ok(v.collect::<Result<_, _>>()?)
     }
     fn export(&self) -> Res<Rows> {
         let t = Txn(&self.c);
         Ok(Rows {
-            files: t.all("SELECT fid,path FROM file ORDER BY fid", [], |r| Ok((r.get(0)?, r.get(1)?))),
-            texts: t.all("SELECT id,text FROM name", [], |r| Ok((r.get::<_, i64>(0)? as u64, r.get(1)?))),
+            files: t.all("SELECT fid,path FROM file ORDER BY fid", [], |r| {
+                Ok((r.get(0)?, r.get(1)?))
+            }),
+            texts: t.all("SELECT id,text FROM name", [], |r| {
+                Ok((r.get::<_, i64>(0)? as u64, r.get(1)?))
+            }),
             defs: t.all("SELECT sym,fid,qual,name,start,end FROM def", [], def_row),
-            refs: t.all("SELECT fid,ord,src,key,line,class,target FROM ref", [], ref_row),
+            refs: t.all(
+                "SELECT fid,ord,src,key,line,class,target FROM ref",
+                [],
+                ref_row,
+            ),
         })
     }
 }
@@ -219,7 +314,9 @@ fn connect_immutable(path: &Path) -> Res<Connection> {
     if !p.starts_with('/') && p.contains(':') {
         p.insert(0, '/'); // file:///C:/...
     }
-    let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_URI | OpenFlags::SQLITE_OPEN_NO_MUTEX;
+    let flags = OpenFlags::SQLITE_OPEN_READ_ONLY
+        | OpenFlags::SQLITE_OPEN_URI
+        | OpenFlags::SQLITE_OPEN_NO_MUTEX;
     let c = Connection::open_with_flags(format!("file:{p}?immutable=1"), flags)?;
     c.set_prepared_statement_cache_capacity(64);
     c.execute_batch("PRAGMA cache_size=-65536;")?;
@@ -239,12 +336,19 @@ fn persist_wal(c: &Connection) -> Res<()> {
             (&raw mut on).cast(),
         )
     };
-    if rc == rusqlite::ffi::SQLITE_OK { Ok(()) } else { Err(format!("persist WAL: {rc}").into()) }
+    if rc == rusqlite::ffi::SQLITE_OK {
+        Ok(())
+    } else {
+        Err(format!("persist WAL: {rc}").into())
+    }
 }
 
 pub struct Wal(Connection);
 impl Wal {
     pub fn open(dir: &Path, mode: Mode, sync: &str) -> Res<Wal> {
+        if mode == Mode::ReadOnly && !dir.join("index.db").try_exists()? {
+            return Err(Unpublished.into());
+        }
         let c = connect(&dir.join("index.db"), mode)?;
         if mode == Mode::ReadWrite {
             c.execute_batch(&format!(
@@ -267,8 +371,13 @@ impl Wal {
         let g = self.snapshot()?.generation()?;
         let tmp = to.join("next.tmp");
         let _ = std::fs::remove_file(&tmp);
-        self.0.execute("VACUUM INTO ?", [tmp.to_str().ok_or("path is not UTF-8")?])?;
-        let got = Snap { c: &connect_immutable(&tmp)?, in_txn: false }.generation()?;
+        self.0
+            .execute("VACUUM INTO ?", [tmp.to_str().ok_or("path is not UTF-8")?])?;
+        let got = Snap {
+            c: &connect_immutable(&tmp)?,
+            in_txn: false,
+        }
+        .generation()?;
         // The writer may have published between the two statements. The file's own answer wins.
         crate::flat::finish(to, &tmp, got.max(g), "db")?;
         Ok(got)
@@ -277,9 +386,13 @@ impl Wal {
 impl Store for Wal {
     fn snapshot<'a>(&'a self) -> Res<Box<dyn Reader + 'a>> {
         self.0.execute_batch("BEGIN")?;
-        let s = Snap { c: &self.0, in_txn: true };
+        let s = Snap {
+            c: &self.0,
+            in_txn: true,
+        };
         // The snapshot starts at the first read, not at BEGIN.
-        self.0.query_row("SELECT count(*) FROM sqlite_schema", [], |_| Ok(()))?;
+        self.0
+            .query_row("SELECT count(*) FROM sqlite_schema", [], |_| Ok(()))?;
         Ok(Box::new(s))
     }
     fn write(&mut self, f: &mut dyn FnMut(&mut dyn Tx)) -> Res<()> {
@@ -304,23 +417,36 @@ pub struct Copy {
 }
 impl Copy {
     pub fn open(dir: &Path, mode: Mode) -> Res<Copy> {
-        Ok(Copy { dir: dir.into(), current: RefCell::new(None), mode })
+        Ok(Copy {
+            dir: dir.into(),
+            current: RefCell::new(None),
+            mode,
+        })
     }
     fn latest(&self) -> Res<(u64, Rc<Connection>)> {
+        let mut last = None;
         for _ in 0..100 {
-            let (g, p) = crate::flat::newest(&self.dir, "db")?.ok_or("no generation published")?;
+            let (g, p) = crate::flat::newest(&self.dir, "db")?.ok_or(Unpublished)?;
             if let Some(c) = self.current.borrow().as_ref().filter(|c| c.0 == g) {
                 return Ok(c.clone());
             }
-            if let Ok(c) = connect_immutable(&p) {
-                let c = (g, Rc::new(c));
-                *self.current.borrow_mut() = Some(c.clone());
-                return Ok(c);
+            match connect_immutable(&p) {
+                Ok(c) => {
+                    let c = (g, Rc::new(c));
+                    *self.current.borrow_mut() = Some(c.clone());
+                    return Ok(c);
+                }
+                Err(e) => last = Some(e),
             }
         }
-        Err("no readable generation".into())
+        Err(format!("a published generation cannot be opened: {last:?}").into())
     }
-    fn publish(&self, g: u64, from: Option<PathBuf>, f: &mut dyn FnMut(&Connection) -> Res<()>) -> Res<()> {
+    fn publish(
+        &self,
+        g: u64,
+        from: Option<PathBuf>,
+        f: &mut dyn FnMut(&Connection) -> Res<()>,
+    ) -> Res<()> {
         assert!(self.mode == Mode::ReadWrite);
         let tmp = self.dir.join("next.tmp");
         let _ = std::fs::remove_file(&tmp);
@@ -341,7 +467,10 @@ impl Copy {
 }
 impl Store for Copy {
     fn snapshot<'a>(&'a self) -> Res<Box<dyn Reader + 'a>> {
-        Ok(Box::new(Snap { c: self.latest()?.1, in_txn: false }))
+        Ok(Box::new(Snap {
+            c: self.latest()?.1,
+            in_txn: false,
+        }))
     }
     fn write(&mut self, f: &mut dyn FnMut(&mut dyn Tx)) -> Res<()> {
         let _lock = crate::flat::write_lock(&self.dir)?;
