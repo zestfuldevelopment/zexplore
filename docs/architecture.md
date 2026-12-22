@@ -41,7 +41,7 @@ From ZE-M3 a request can carry a free-text question instead:
 - **Result.** Return the request ID, status, snapshot identity, answer, evidence, completeness with its reasons, and usage. Each citation has a repository-relative path and an inclusive line range that exists in the selected snapshot. Existence alone cannot establish that the cited code supports the answer.
 - **Status.** One of complete, partial, cancelled, denied or failed. An empty answer also says whether it is verified or unknown. An unsupported or invalid request gets an ordinary result with status failed and the reason, not a transport error.
 - **Exhaustion.** Return partial evidence with the reason. Record unknown usage as unknown. Never silently broaden access or switch to a paid provider.
-- **Equivalence.** The two transports may differ only in framing, request ID, correlation ID and timings. Everything else must match (EXP-EVD-002, EXP-PLAT-005).
+- **Equivalence.** The two transports may differ only in framing, request ID, JSON-RPC ID, correlation ID and timings. Everything else must match (EXP-EVD-002, EXP-PLAT-005).
 - **Events.** In integrated mode, publish versioned start, progress and terminal events. Use idempotent delivery and event-driven waits. Keep source, prompts and credentials out of routine telemetry. In standalone mode, emit structured results on stdout and diagnostics on stderr.
 
 ### Request IDs and cancellation
@@ -56,7 +56,11 @@ The [MCP specification](https://modelcontextprotocol.io/specification/2026-07-28
 | Cancel | Interrupt the process | The client sends `notifications/cancelled` with its own JSON-RPC ID, so it does not need the zexplore ID. |
 | Report a cancelled outcome | In the terminal event | The server should not reply. The outcome goes to the terminal record. |
 
-The MCP server keeps one terminal record per request while it runs, up to a fixed number (EXP-RES-004). For a cancelled call that record is the one terminal result EXP-RES-002 requires. A tool lists them with status, usage and both IDs. The caller finds its own entry, so a correlation ID is never a lookup key. Records hold no source or prompts. If the server is killed, the outcome is unknown.
+The MCP server keeps one terminal record per request while it runs, up to a fixed number (EXP-RES-004). For a cancelled call that record is the one terminal result EXP-RES-002 requires. A tool lists them, newest first. Each record has the status, the reason, usage, the zexplore ID, any correlation ID, and **the JSON-RPC ID of the client's own call**. That last ID lets a client match a cancelled call even when it never saw a zexplore ID. It means something only inside that connection, and a stdio server has one connection. The correlation ID is never a lookup key. Records hold no source or prompts.
+
+- **Retention.** Keep the last 1,000 finished requests. Running ones are never dropped. The list says how many records were dropped.
+- **No record.** If a call is not listed and records were dropped, or the server was killed, its outcome and usage are unknown. Never read a missing record as "nothing happened".
+- **Repeated JSON-RPC ID.** If a client reuses one, list every match and leave the choice to the client.
 
 MCP tasks would cover this too, but they are an optional extension. Do not depend on them.
 
@@ -73,11 +77,15 @@ MCP tasks would cover this too, but they are an optional extension. Do not depen
 
 The effective limit is the smaller of the launch limit and the request limit. Every limit is hard. Before each provider call, reserve the most it could use. If the remaining limit cannot cover that, or the provider gives no upper bound, do not make the call (EXP-COST-005).
 
-The first cause recorded ends the request. If several are pending at the same check, take them in this order: denied, failed, cancelled, `wall_ms`, `input_tokens`, `output_tokens`, `calls`, `reads`, `bytes_read`, `result_tokens`, `results`. Discard a provider reply that arrives after the end, but count its usage.
+The first cause recorded ends the request. If several are pending at the same check, take them in this order: denied, failed, cancelled, `wall_ms`, `input_tokens`, `output_tokens`, `calls`, `reads`, `bytes_read`, `result_tokens`, `results`.
+
+**Reservations.** Every attempt is its own provider call with its own reservation, and that includes a retry. zexplore makes any retries itself, so a client library must not add hidden ones. When usage arrives, the measured amount replaces the reservation. If a call ends without usage, its whole reservation stays spent.
+
+**Late replies.** The terminal result is written once and its status and reason never change. A call still in flight at that moment is listed with usage `missing` and its reservation as the upper bound, so the first reader sees an unknown total with a limit and not a low number. If the reply arrives later, discard its content. The MCP server fills in the usage on the existing record and marks when it did. That is not a second terminal result. A CLI process has already exited, so there the usage stays missing.
 
 ### Snapshot identity
 
-Every result from an index names the bytes that were indexed (EXP-FRESH-005): a snapshot digest with its rule name, a configuration digest, the base revision, and whether the authorized scope has uncommitted changes. The configuration digest covers the parser versions, language settings and ignore rules that apply to the scope. A local generation number never appears in a citation.
+Every result from an index names the bytes that were indexed (EXP-FRESH-005): a snapshot digest with its rule name, a configuration digest, whether the authorized scope has uncommitted changes and, if the caller may see it, the base revision. The configuration digest covers parser versions, launch settings, and the configuration and ignore files inside the grant. Files outside the grant are not read for this, so the launcher supplies any ignore rules that live there. A local generation number never appears in a citation.
 
 The merged [tree digest](design/graph-semantics.md#what-the-tree-digest-covers) covers pinned commits and fixtures. A working tree uses a second rule, `zexplore-worktree-1`. It is SHA-256 over the line `zexplore-worktree-1\n`, then one line per entry sorted by the UTF-8 bytes of the path:
 
@@ -90,8 +98,9 @@ The merged [tree digest](design/graph-semantics.md#what-the-tree-digest-covers) 
 
 - **Bytes on disk, not Git blobs.** Line ranges must match the bytes that were indexed (EXP-PLAT-003). LF and CRLF checkouts of one commit therefore have different digests.
 - **Only the authorized scope counts.** A digest of the whole tree would change when a withheld file changes, and so reveal it (EXP-ISO-001).
+- **The base revision is for callers granted the whole repository.** A commit that touches only withheld files still changes the revision, so it would reveal activity there. Under a path-limited grant the field is absent, and the scoped digest identifies the snapshot instead. This depends only on the grant, never on whether anything is actually hidden. A request that narrows its own scope under a full grant still gets the revision.
 - **Not covered:** file modes, empty directories and ignored files. Paths that are not UTF-8 or contain a newline are not supported and are reported as skipped.
-- **Comparing products.** Two digests can be compared only if their rule names and scopes match. Otherwise the answer is "cannot tell", never "different". A tool that runs code may need file modes and can keep its own rule. Both can still compare the base revision and the uncommitted-changes flag.
+- **Comparing products.** Two digests can be compared only if their rule names and scopes match. Otherwise the answer is "cannot tell", never "different". A tool that runs code may need file modes and can keep its own rule. Under a full grant, both can still compare the base revision and the uncommitted-changes flag.
 
 ## Local code graph and model routing
 
@@ -99,11 +108,11 @@ Build a reusable index of definitions, references, imports, calls and test relat
 
 - **Storage.** Evaluate a Rust indexer with Tree-sitter, imported SCIP data and embedded SQLite behind the Rust CLI and MCP interface. Keep storage replaceable. The local path must work without a cloud account or model key. A prepared index must also open from a read-only location (EXP-PLAT-006). **Provisional:** the storage choice is in review in [PR 3](https://github.com/zestfuldevelopment/zexplore/pull/3) and the parser choice in [PR 5](https://github.com/zestfuldevelopment/zexplore/pull/5).
 - **Compiler data.** Producing SCIP data can run project code, such as build scripts and macros. zexplore therefore only reads a file the user supplies and never runs a producer (EXP-PRIV-004). The user runs the producer, outside zexplore, and accepts what it executes. Data that does not state its inputs, or was made from another snapshot or configuration, cannot confirm an edge.
-- **Freshness.** From ZE-M1, index the current bytes of the one active worktree, including uncommitted changes (EXP-FRESH-004). Check for changes before each query. Update first if few files changed. Otherwise return a partial result that names the stale files.
+- **Freshness.** From ZE-M1, index the current bytes of the one active worktree, including uncommitted changes (EXP-FRESH-004). Check for changes before each query. Update first if few files changed. Otherwise return a partial result with a list of the stale files in scope and a flag that says whether the list is complete. It is incomplete when there is no index to compare with, or when the check stopped at a limit. A short or empty list then proves nothing about the other files.
 - **Sharing.** From ZE-M4, share immutable base indexes by repository, revision and indexer configuration. Apply a private overlay for changed, new and deleted files in each worktree. Include the overlay identity in citations and cache keys.
-- **Fallback.** When the index is missing, locked or stale, a bounded search of the current bytes may answer instead (EXP-FRESH-006). It is a separate result that gives the digest of each file it cites, because it does not read the whole scope. It reports text matches and claims no graph edges, and an empty one is always unknown.
+- **Fallback.** When the index is missing, locked or stale, a bounded search of the current bytes may answer instead (EXP-FRESH-006). If it does not, the partial result gives the reason and the same stale list and flag. It is a separate result that gives the digest of each file it cites, because it does not read the whole scope. It reports text matches and claims no graph edges, and an empty one is always unknown.
 - **Access.** Scope queries and cached results to the caller's authorized repositories and paths before traversal. Prevent cross-project disclosure through edge labels, counts and snippets. Never publish private overlays to the shared index.
-- **Comparison.** Measure [CodeGraph](https://github.com/colbymchenry/codegraph), which runs locally over MCP, as the external graph baseline. Compare [SpannerCG](https://github.com/cloudspannerecosystem/spannercg), which derives from CodeGraph, from its source and documentation only. The project owner decided on 2026-12-22 not to run it, because published terms for its local database may restrict publishing measurements. [Google's benchmark](https://cloud.google.com/blog/products/databases/cut-ai-coding-agent-token-costs-with-code-graphs-on-spanner) reports best-case savings. Our median target requires independent measurement. **Provisional:** the report on both tools is in review in [PR 6](https://github.com/zestfuldevelopment/zexplore/pull/6).
+- **Comparison.** Measure [CodeGraph](https://github.com/colbymchenry/codegraph), which runs locally over MCP, as the external graph baseline. Compare [SpannerCG](https://github.com/cloudspannerecosystem/spannercg), which derives from CodeGraph, from its source and documentation only. The project owner decided on 2026-12-22 not to run it. The [protocol](evaluation/protocol.md#2-arms) gives the reason. [Google's benchmark](https://cloud.google.com/blog/products/databases/cut-ai-coding-agent-token-costs-with-code-graphs-on-spanner) reports best-case savings. Our median target requires independent measurement. The [report on both tools](evaluation/spannercg-codegraph.md) recommends building on neither.
 
 ### Routing order
 
@@ -125,4 +134,4 @@ Additional targets are a warm deterministic query median below 100 ms on the [pe
 
 The initial hypothesis is a **50% reduction in median frontier input tokens on broad exploration tasks** with no material loss in task success. The protocol fixes the [quality margin](evaluation/protocol.md#8-quality-margin-and-sample-size) before the runs it judges and allows an inconclusive verdict. Report direct lookups separately and keep them local if delegation adds overhead. If deterministic search performs as well as the model-assisted path, ship the simpler path.
 
-Measured runs are staged, and each stage needs approval. So far the project owner has approved only the closed-book screen and the pilot, up to 200 runs. The 288-run baseline needs a new decision, based on the usage those runs report.
+Measured runs are staged. So far the project owner has approved only the closed-book screen and the pilot. The 288-run baseline and every later stage need a new decision, based on the pilot's measured usage. The [staged plan](evaluation/protocol.md#10-staged-plan) holds the limits.

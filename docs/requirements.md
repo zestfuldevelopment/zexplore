@@ -94,19 +94,19 @@ Include new, changed and deleted files in the active worktree view.
 
 ### EXP-FRESH-004
 
-Answer from the current bytes of the active worktree, including new, changed and deleted files, or return a partial result that names the stale files.
+Answer from the current bytes of the active worktree, including new, changed and deleted files, or return a partial result that names the known stale files and says whether that list is complete.
 
 [ZE-M1 · Index updater](verification-matrix.md#ze-m1)
 
 ### EXP-FRESH-005
 
-Give every result from an index a versioned digest of the exact bytes in its authorized scope, the base revision, and whether that scope has uncommitted changes.
+Give every result from an index a versioned digest of the exact bytes in its authorized scope, and whether that scope has uncommitted changes. Give the base revision only to a caller granted the whole repository.
 
 [ZE-M1 · Index reader](verification-matrix.md#ze-m1)
 
 ### EXP-FRESH-006
 
-When the index cannot serve the current snapshot, return either a bounded search of the current bytes as a separately identified result, or a partial result that names the limitation. Never mix the two.
+When the index cannot serve the current snapshot, return either a bounded search of the current bytes as a separately identified result, or a partial result that names the limitation and the known stale files as in EXP-FRESH-004. Never mix the two.
 
 [ZE-M2 · Query engine](verification-matrix.md#ze-m2)
 
@@ -212,7 +212,7 @@ Measure the 50% median [frontier-input](evaluation/protocol.md#42-frontier-input
 
 ### EXP-COST-005
 
-Reserve the largest possible use before each provider call. Refuse the call when a remaining limit cannot cover it.
+Reserve the largest possible use before each provider call. Refuse the call when a remaining limit cannot cover it. Treat each retry as a new call.
 
 [ZE-M3 · Investigation planner](verification-matrix.md#ze-m3)
 
@@ -284,7 +284,7 @@ Bound the explorer to one investigation level.
 
 ### EXP-RES-004
 
-Keep one terminal record for each request, so that the outcome and usage of a cancelled request stay readable when the transport allows no reply.
+Keep one terminal record for each request that the caller can match to its own call, so that the outcome and usage of a cancelled request stay readable when the transport allows no reply.
 
 [ZE-M2 · Request supervisor](verification-matrix.md#ze-m2)
 
