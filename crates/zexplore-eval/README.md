@@ -40,11 +40,26 @@ Each run writes `<out>/<run_id>/`:
 
 `grade` scores recorded answers as sections 4.6 and 9.3 of the protocol require. It never starts a session. The scheduler calls `grading::Folder::run` with its own `Sender`, which also counts the tokens.
 
-1. `grade prepare` freezes the answers into `<dir>/private/table.json`. It takes the arm, model, tool names, usage and timing out of each answer, gives every item a random ID, and pairs each claim with its cited lines.
+1. `grade prepare` freezes the answers into `<dir>/private/table.json`. It hides what shows the arm, gives every item a random ID, and pairs each claim with its cited lines.
 2. The scheduler sends the batches. Each reply is saved as it arrives, so a stopped stage goes on where it left off. Both graders score the 20 planted answers first, and one below 18 stops the stage before any real answer is sent.
 3. `grade status` writes one page for each item that needs a reviewer: `sheets/third/` where the graders disagreed or gave no usable verdict, `sheets/check/` for the 10% sample.
-4. `grade decide` records the reviewer's verdicts from `{"reviewer": "...", "verdicts": [...]}`.
-5. `grade report` writes `grades.json`, which holds numbers and IDs only. If more than 5% of the sample was wrong it gives no grades: fix the instructions and prepare a new folder.
+4. `grade decide` records a reviewer's reply, exactly as the page asks for it: `{"reviewer": "...", "verdicts": [...]}`. Give it one reply at a time, or join the `verdicts` of one reviewer.
+5. `grade report` writes `grades.json`, which holds numbers and IDs only. It refuses while any item lacks its reviewer.
+
+`--answers` is a JSON array with one entry for each counted run: `run_id`, `question_id`, `arm`, `model`, `class` and `answer`. Only a `completed` run is graded. A `failed` or `timed_out` run scores 0 whatever text it left, and its citations are not counted.
+
+**If a reviewer stops:**
+
+- *They learned the arm.* Record nothing, note it on the ticket, and give the page to someone else.
+- *The expected answer is wrong.* Record nothing. Correct the label in a pull request, record a new answer-key digest, and prepare a new folder with that question's answers from every arm (protocol sections 9.2 and 9.3). The old folder cannot produce a report without the missing verdict, which is intended.
+
+**Reporting conventions:**
+
+- Graders judge each fact and wrong claim. The code works out success from them.
+- Where the graders agree on success, fact coverage is the mean of their two shares. Where a reviewer decided or corrected the answer, it is the reviewer's share.
+- In the 10% check, an answer is wrong if its *success* differs from what the graders agreed. A difference in single facts does not count. Above 5% wrong, the report gives no grades: fix the instructions and prepare a new folder.
+
+**What is hidden:** arm names, the tools the protocol names, models, run IDs, usage and timing. `--hide` adds further tool names. In the screen nothing is hidden (section 9.1). A vendor's name stays where it is evidence, which means the question or label uses it, or it is part of a longer name that the pinned source contains, such as `CLAUDE.md`. It still goes where the answer says it is, or used, that product.
 
 Give reviewers `sheets/` only. **`private/` links items to arms and holds raw answers. Never commit it.** The instructions are in [`prompts/`](prompts/) and the answer-key digest covers them. A stage refuses to go on if they change.
 
@@ -52,8 +67,9 @@ Give reviewers `sheets/` only. **`private/` links items to arms and holds raw an
 
 Known limits:
 
-- Writing style can still hint at the arm. Built-in tools are hidden only where the answer calls them tools, because `Read` and `Task` are also ordinary code names. A name that the question or label uses stays. Each match is recorded, removed or not.
+- Writing style can still hint at the arm. The rules match known forms, so an unusual self-description can get through. Built-in tools are hidden only where the answer says it used them, because `Read` and `Task` are also ordinary code names. Each match is recorded in `private/`, removed or not.
 - A claim is one sentence, list item or table row. A list item that holds nothing but a citation is judged without the sentence that introduces the list.
+- A saved batch must match the frozen table in its items and prompt. An edited *reply* is not detected, so protect `private/`.
 - A citation of a very long range puts all of those lines in the request.
 
 ## Isolation

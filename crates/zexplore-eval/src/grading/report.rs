@@ -217,6 +217,8 @@ pub struct Agreement {
 #[derive(Debug, Serialize)]
 pub struct Check {
     pub checked: usize,
+    /// Checked answers whose success differs from what the graders agreed.
+    /// A difference in single facts does not count.
     pub wrong: usize,
     /// More than 5% were wrong: fix the instructions and regrade the stage.
     pub regrade: bool,
@@ -245,8 +247,9 @@ pub struct Run {
     pub arm: String,
     pub model: String,
     pub success: bool,
-    /// Share of the required facts stated. Where the graders agreed on
-    /// success, the mean of their two counts.
+    /// Share of the required facts stated. By convention this is the mean of
+    /// the two graders' shares where they agreed on success, and the
+    /// reviewer's share where one decided or corrected the answer.
     pub fact_coverage: f64,
 }
 

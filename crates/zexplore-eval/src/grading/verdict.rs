@@ -75,9 +75,30 @@ struct Document {
     verdicts: Vec<Box<RawValue>>,
 }
 
-#[derive(Deserialize)]
-struct Named {
-    id: String,
+/// Every `id` in an entry, even one that is repeated or badly formed
+/// otherwise, so that no sign of a second verdict is lost.
+struct Ids(Vec<String>);
+
+impl<'de> Deserialize<'de> for Ids {
+    fn deserialize<D: Deserializer<'de>>(from: D) -> Result<Self, D::Error> {
+        struct Read;
+        impl<'de> Visitor<'de> for Read {
+            type Value = Ids;
+            fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+                f.write_str("an object")
+            }
+            fn visit_map<M: MapAccess<'de>>(self, mut map: M) -> Result<Ids, M::Error> {
+                let mut ids = Vec::new();
+                while let Some((key, value)) = map.next_entry::<String, serde_json::Value>()? {
+                    if key == "id" {
+                        ids.extend(value.as_str().map(String::from));
+                    }
+                }
+                Ok(Ids(ids))
+            }
+        }
+        from.deserialize_map(Read)
+    }
 }
 
 #[derive(Deserialize)]
@@ -151,25 +172,34 @@ pub fn read(reply: Option<&str>, expected: &BTreeMap<String, Shape>) -> Reading 
     let object = reply.and_then(|r| r.get(r.find('{')?..=r.rfind('}')?));
     let document = object.and_then(|o| serde_json::from_str::<Document>(o).ok());
     let mut reading = Reading::default();
+    let mut found: BTreeMap<&String, Vec<Option<Verdict>>> = BTreeMap::new();
     for raw in document.map(|d| d.verdicts).unwrap_or_default() {
-        let named = serde_json::from_str::<Named>(raw.get()).ok();
-        let Some((id, shape)) = named.and_then(|n| expected.get_key_value(&n.id)) else {
-            reading.extra += 1;
-            continue;
-        };
-        if reading.verdicts.remove(id).is_some() || reading.failures.contains_key(id) {
-            reading.failures.insert(id.clone(), Failure::Twice);
-        } else if let Some(verdict) = entry(raw.get(), *shape) {
-            reading.verdicts.insert(id.clone(), verdict);
-        } else {
-            reading.failures.insert(id.clone(), Failure::Malformed);
+        let ids = serde_json::from_str(raw.get()).map_or(Vec::new(), |Ids(ids)| ids);
+        // An ID that only nearly matches still counts as a verdict on that
+        // item, but not as a usable one.
+        let named = ids.iter().filter_map(|id| {
+            let (id, shape) = expected.get_key_value(&id.trim().to_lowercase())?;
+            Some((id, shape))
+        });
+        let named: BTreeMap<_, _> = named.collect();
+        reading.extra += usize::from(named.is_empty());
+        for (id, shape) in named {
+            let sound = ids.len() == 1 && ids[0] == *id;
+            let verdict = sound.then(|| entry(raw.get(), *shape)).flatten();
+            found.entry(id).or_default().push(verdict);
         }
     }
     for id in expected.keys() {
-        if !reading.verdicts.contains_key(id) {
-            let failure = reading.failures.entry(id.clone());
-            failure.or_insert(Failure::Missing);
-        }
+        let failure = match found.get(id).map(Vec::as_slice) {
+            None => Failure::Missing,
+            Some([Some(verdict)]) => {
+                reading.verdicts.insert(id.clone(), verdict.clone());
+                continue;
+            }
+            Some([None]) => Failure::Malformed,
+            Some(_) => Failure::Twice,
+        };
+        reading.failures.insert(id.clone(), failure);
     }
     reading
 }
@@ -209,6 +239,41 @@ mod tests {
             assert_eq!(r.failures["a"], Failure::Twice);
             assert!(r.verdicts.is_empty());
         }
+    }
+
+    #[test]
+    fn exp_cov_001_a_malformed_second_verdict_still_voids_the_first() {
+        let good = r#"{"id":"a","verdict":"supports"}"#;
+        let other = r#"{"id":"b","verdict":"partly"}"#;
+        for second in [
+            // Found in the review of PR 16.
+            r#"{"id":"a","id":"a","verdict":"does not"}"#,
+            r#"{"id":"a","verdict":"maybe"}"#,
+            r#"{"id":"a"}"#,
+            r#"{"id":"a","id":7,"verdict":"supports"}"#,
+            r#"{"id":"z","id":"a","verdict":"supports"}"#,
+            r#"{"id":" A ","verdict":"supports"}"#,
+        ] {
+            for entries in [[good, second, other], [second, good, other]] {
+                let r = reading(&entries.join(","), Shape::Support);
+                assert_eq!(
+                    r.failures,
+                    BTreeMap::from([("a".into(), Failure::Twice)]),
+                    "{second}"
+                );
+                assert_eq!((r.verdicts.len(), r.extra), (1, 0));
+                assert_eq!(r.verdicts["b"].outcome(), "partly");
+            }
+        }
+        // One entry that names two items is a usable verdict on neither.
+        let r = reading(
+            r#"{"id":"a","id":"b","verdict":"supports"}"#,
+            Shape::Support,
+        );
+        assert_eq!(
+            (r.verdicts.len(), r.failures["a"], r.failures["b"]),
+            (0, Failure::Malformed, Failure::Malformed)
+        );
     }
 
     #[test]

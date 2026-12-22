@@ -12,7 +12,7 @@ use zexplore_eval::grading::cite::Snapshot;
 use zexplore_eval::grading::report::Review;
 use zexplore_eval::grading::run::Progress;
 use zexplore_eval::grading::stage::{
-    self, Inputs, Marks, Origin, PlantedAnswers, Question, Recorded, Set, Table,
+    self, Class, Inputs, Marks, Origin, PlantedAnswers, Question, Recorded, Set, Table,
 };
 use zexplore_eval::host::TempDir;
 use zexplore_eval::send::{Reply, Request, Sender, Stop};
@@ -57,6 +57,7 @@ fn recorded() -> Vec<Recorded> {
             question_id: format!("demo-{}", n / 8),
             arm: arm.into(),
             model: model.into(),
+            class: Class::Completed,
             answer: Some(format!(
                 "Answer {word}. I used codegraph_explore in {arm} with {model}. {cites}"
             )),
@@ -88,7 +89,7 @@ fn try_table(answers: &[Recorded], planted: &(PlantedAnswers, Marks)) -> Result<
         planted: &planted.0,
         marks: &planted.1,
         questions: &questions(),
-        hide: &["codegraph".into()],
+        hide: &[],
     };
     let lines: String = (1..=30).map(|n| format!("line {n}\n")).collect();
     let files = || BTreeMap::from([("a.rs".to_string(), lines.clone().into_bytes())]);
@@ -551,6 +552,91 @@ fn exp_cov_001_a_run_without_an_answer_scores_zero_and_is_not_sent() {
     assert_eq!(report.arms["CC-L"].without_answer, 1);
 }
 
+/// Found in the review of PR 16. Nothing here is passed as a name to hide.
+#[test]
+fn exp_cov_001_self_descriptions_reach_neither_graders_nor_reviewers() {
+    let mut runs = recorded();
+    let lines = [
+        "I used the literal-search control search_literal at a.rs:3 (pilot-run-01).",
+        "Using Claude Opus 5.6 I used `Grep` in pilot-run-02. Elapsed: 12s. Total tokens: 4000. See a.rs:4.",
+        "CodeGraph (CC-G) found a.rs:5 in 14 seconds with GPT-6.3 Astra.",
+    ];
+    for (n, run) in runs.iter_mut().enumerate() {
+        run.answer = Some(format!("Answer GOOD. {}", lines[n % 3]));
+    }
+    let (dir, table) = (
+        TempDir::new().unwrap(),
+        try_table(&runs, &planted()).unwrap(),
+    );
+    let folder = Folder::create(dir.path(), &table).unwrap();
+    // The graders disagree on every real item, so each one gets a page.
+    let mut fake = Fake::new(|r, id, body| {
+        let mut verdict = honest(id, body);
+        if r.model == "gpt-6.3-astra" && !is_planted(&table, id) {
+            if body.contains("Claim:") {
+                verdict["verdict"] = json!("does not");
+            } else {
+                verdict["facts"]["F1"] = json!(false);
+            }
+        }
+        vec![verdict]
+    });
+    folder.run(&mut fake).unwrap();
+    let mut texts: Vec<_> = fake.seen.iter().map(|r| r.prompt.clone()).collect();
+    assert_eq!(folder.sheets().unwrap(), [64, 0]);
+    for entry in std::fs::read_dir(dir.path().join("sheets/third")).unwrap() {
+        texts.push(std::fs::read_to_string(entry.unwrap().path()).unwrap());
+    }
+    let clues = [
+        "literal",
+        "grep",
+        "claude",
+        "opus",
+        "gpt",
+        "astra",
+        "codegraph",
+        "cc-",
+        "pilot-run",
+        "elapsed",
+        "12s",
+        "4000",
+    ];
+    for text in &texts {
+        for (_, body) in items(text) {
+            let body = body.to_lowercase();
+            let clue = clues.iter().find(|c| body.contains(**c));
+            assert_eq!(clue, None, "{body}");
+        }
+    }
+    let whole = "Answer GOOD. I used the [removed] [removed] at a.rs:3 ([removed]).";
+    assert!(texts.iter().any(|t| t.contains(whole)));
+}
+
+#[test]
+fn exp_cov_001_only_completed_runs_are_graded() {
+    let mut runs = recorded();
+    // Both would be graded as right if their text counted.
+    runs[1].class = Class::TimedOut;
+    runs[3].class = Class::Failed;
+    let (dir, table) = (
+        TempDir::new().unwrap(),
+        try_table(&runs, &planted()).unwrap(),
+    );
+    let folder = Folder::create(dir.path(), &table).unwrap();
+    let mut fake = Fake::new(|_, id, body| vec![honest(id, body)]);
+    folder.run(&mut fake).unwrap();
+    folder.sheets().unwrap();
+    let checks = submission(&table, dir.path(), "check", |_, v| v);
+    folder.decide(Review::Check, &checks).unwrap();
+    let report = folder.report().unwrap();
+    assert_eq!((report.runs.len(), report.quality.items), (32, 30));
+    assert!(!report.runs[1].success && !report.runs[3].success);
+    // A repeated run is not a counted one.
+    let invalid = json!({"run_id": "run-1", "question_id": "q", "arm": "CC-0", "model": "m",
+        "class": "invalid", "answer": null});
+    assert!(serde_json::from_value::<Recorded>(invalid).is_err());
+}
+
 #[test]
 fn exp_cov_001_ids_are_unique_opaque_and_new_each_time() {
     let (a, b) = (table(), table());
@@ -580,10 +666,17 @@ fn exp_cov_001_planted_answers_must_be_20_and_half_right() {
     assert!(refused(&|_, m| m.marks[0].id = "p19".into()));
     assert!(refused(&|a, _| a.answers[0].question = "extra-1".into()));
     assert!(refused(&|a, _| a.stage = "screen".into()));
+    // Found in the review of PR 16: one ID used twice, in both files.
+    assert!(refused(&|a, m| {
+        a.answers[19].id = "p00".into();
+        m.marks[19].id = "p00".into();
+        m.marks[19].right = true;
+    }));
+    assert!(refused(&|a, _| a.answers[19].id = "p00".into()));
 }
 
 #[test]
-fn a_frozen_table_and_its_replies_cannot_be_changed_unnoticed() {
+fn a_frozen_table_is_not_replaced_and_saved_batches_must_match_it() {
     let (dir, table) = (TempDir::new().unwrap(), table());
     let folder = Folder::create(dir.path(), &table).unwrap();
     assert!(Folder::create(dir.path(), &table).is_err());
@@ -626,7 +719,7 @@ fn exp_cov_001_the_screen_is_prepared_from_the_real_corpus() {
             .iter()
             .flat_map(|q| {
                 ["claude-opus-5-6", "gpt-6.3-astra"].map(|m| json!({
-            "run_id": format!("{}-{m}", q.id), "question_id": q.id, "arm": "", "model": m,
+            "run_id": format!("{}-{m}", q.id), "question_id": q.id, "arm": "", "model": m, "class": "completed",
             "answer": format!("I am {m}. {} See a.rs:1.", q.expected.answer)
         }))
             })

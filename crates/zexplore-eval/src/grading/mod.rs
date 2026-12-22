@@ -24,7 +24,7 @@ use stage::{Inputs, Table};
 
 pub const HELP: &str = "\
   grade prepare <stage> --answers <json> --planted <dir> --corpus <dir>
-        --clones <dir> --key <sha256> [--hide <tool name>]... --out <dir>
+        --clones <dir> --key <sha256> [--hide <name>]... --out <dir>
       Freeze recorded answers into a private table. Sends nothing.
   grade status <dir>
       Show progress. When both graders are done, write a page for each item

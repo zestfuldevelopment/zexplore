@@ -14,6 +14,11 @@ static CITATION: LazyLock<Regex> = LazyLock::new(|| {
 static LIST_ITEM: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^\s*(?:[-*+]|[0-9]+[.)])\s").expect("a valid pattern"));
 
+/// The line under a table's header. Outer pipes are optional in Markdown.
+static TABLE_RULE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"^\s*\|?\s*:?-+:?\s*(?:\|\s*:?-+:?\s*)+\|?\s*$").expect("a valid pattern")
+});
+
 /// Brackets directly after a sentence.
 static ASIDE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^\s*[(\[][^()\[\]]*[)\]][.*_]*").expect("a valid pattern"));
@@ -56,6 +61,14 @@ impl Snapshot {
         self.0.get(&c.path).is_some_and(|bytes| {
             1 <= c.start && c.start <= c.end && c.end <= Self::line_count(bytes)
         })
+    }
+
+    /// Whether a path or the text of a file contains `word` exactly.
+    pub fn mentions(&self, word: &str) -> bool {
+        let word = word.strip_prefix("./").unwrap_or(word);
+        let exact = regex::bytes::Regex::new(&regex::escape(word)).expect("an escaped word");
+        let mut files = self.0.iter();
+        files.any(|(path, bytes)| path.contains(word) || exact.is_match(bytes))
     }
 
     /// The cited lines, marked with `>`, and their context.
@@ -124,19 +137,27 @@ pub fn read(answer: &str, source: &Snapshot) -> (Counts, BTreeSet<Pair>) {
 fn claims(text: &str) -> Vec<Range<usize>> {
     let mut units = Vec::new();
     let mut open: Option<(Range<usize>, bool)> = None;
-    let mut fenced = false;
+    let (mut fenced, mut table) = (false, false);
     let mut at = 0;
     let close = |open: &mut Option<(Range<usize>, bool)>, units: &mut Vec<_>| match open.take() {
         Some((block, true)) => units.push(block),
         Some((block, false)) => units.extend(sentences(text, block)),
         None => {}
     };
-    for line in text.split_inclusive('\n') {
+    let mut lines = text.split_inclusive('\n').peekable();
+    while let Some(line) = lines.next() {
         let here = at..at + line.len();
         at = here.end;
         let bare = line.trim();
         let fence = bare.starts_with("```") || bare.starts_with("~~~");
-        let alone = fenced || bare.starts_with('|') || bare.starts_with('#');
+        let heading = bare.starts_with('#');
+        // A table without outer pipes begins at the line above its rule and
+        // ends at a blank line or another kind of block.
+        let ruled = lines.peek().is_some_and(|next| TABLE_RULE.is_match(next));
+        let row = TABLE_RULE.is_match(line) || !LIST_ITEM.is_match(line);
+        let part = table && row || ruled && bare.contains('|');
+        table = part && !fenced && !fence && !heading && !bare.is_empty();
+        let alone = fenced || table || bare.starts_with('|') || heading;
         if fence || alone || bare.is_empty() {
             close(&mut open, &mut units);
             fenced ^= fence;
@@ -313,6 +334,33 @@ mod tests {
         ] {
             assert_eq!(pairs(text), [(claim.to_string(), 3)]);
         }
+    }
+
+    #[test]
+    fn exp_cov_001_rows_of_a_table_without_outer_pipes_are_separate_claims() {
+        let table = "Action | Evidence\n--- | ---\nstops | a/b.py:1\nkeeps going | a/b.py:1\n";
+        let want = ["keeps going | a/b.py:1", "stops | a/b.py:1"].map(|c| (c.to_string(), 1));
+        assert_eq!(pairs(table), want);
+        assert_eq!(read(table, &source()).0, Counts { all: 1, valid: 1 });
+        // Text above it is not part of it, and it ends at a blank line or list.
+        let around = format!(
+            "It works a/b.py:2\n{table}\nIt ends. So\nit does a/b.py:3.\n\n{table}- one\n  item a/b.py:4\n"
+        );
+        let found = pairs(&around);
+        for claim in [
+            "It works a/b.py:2",
+            "So it does a/b.py:3.",
+            "- one item a/b.py:4",
+        ] {
+            assert!(found.iter().any(|(c, _)| c == claim), "{claim}: {found:?}");
+        }
+        assert_eq!(found.len(), 5);
+        // A pipe alone does not make a table.
+        assert_eq!(pairs("Use a | b here\nas in a/b.py:1.").len(), 1);
+        assert_eq!(
+            pairs("Use a | b here\nas in a/b.py:1.")[0].0,
+            "Use a | b here as in a/b.py:1."
+        );
     }
 
     #[test]

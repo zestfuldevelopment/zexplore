@@ -7,7 +7,7 @@ use std::path::Path;
 
 use super::batch::LIMIT;
 use super::cite::{self, Counts, Pair, Snapshot};
-use super::hide::{Hider, Match};
+use super::hide::{Hider, Match, Subject};
 use super::verdict::Shape;
 use crate::usage::Cli;
 use crate::{Result, corpus, digest, host};
@@ -25,6 +25,18 @@ pub const QUALITY: &str = include_str!("../../prompts/grade-quality.md");
 pub const SUPPORT: &str = include_str!("../../prompts/grade-support.md");
 pub const REVIEW: &str = include_str!("../../prompts/grade-review.md");
 
+/// Classes of counted runs (protocol section 6). Invalid and contaminated
+/// runs are repeated and never reach grading.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Class {
+    Completed,
+    /// Scores 0, whatever text it left behind.
+    Failed,
+    /// Scores 0, whatever text it left behind.
+    TimedOut,
+}
+
 /// A counted run, as the scheduler reports it.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -33,6 +45,7 @@ pub struct Recorded {
     pub question_id: String,
     pub arm: String,
     pub model: String,
+    pub class: Class,
     /// `null` when the run gave no final answer.
     #[serde(deserialize_with = "crate::labels::nullable")]
     pub answer: Option<String>,
@@ -189,7 +202,8 @@ pub struct Answer {
     pub id: String,
     pub origin: Origin,
     pub question: String,
-    /// As the graders see it. `None` when the run gave no answer.
+    /// As the graders see it. `None` when the run did not complete with an
+    /// answer.
     pub text: Option<String>,
     pub hidden: Vec<Match>,
     /// `None` in the screen.
@@ -237,7 +251,8 @@ pub struct Inputs<'a> {
     pub planted: &'a PlantedAnswers,
     pub marks: &'a Marks,
     pub questions: &'a BTreeMap<String, Question>,
-    /// Names of the tools that arms add, to hide from graders.
+    /// Further names to hide. Arms, models, run IDs and the tools that the
+    /// protocol names are always hidden.
     pub hide: &'a [String],
 }
 
@@ -275,6 +290,7 @@ pub fn freeze(inputs: &Inputs, mut source: impl FnMut(&str) -> Result<Snapshot>)
             model: a.model.clone(),
         };
         let text = a.answer.as_deref().filter(|t| !t.trim().is_empty());
+        let text = text.filter(|_| a.class == Class::Completed);
         pending.push((origin, &a.question_id, text));
     }
     let asked: BTreeSet<_> = pending.iter().map(|p| p.1).collect();
@@ -286,7 +302,7 @@ pub fn freeze(inputs: &Inputs, mut source: impl FnMut(&str) -> Result<Snapshot>)
         inputs
             .answers
             .iter()
-            .flat_map(|a| [a.arm.clone(), a.model.clone()]),
+            .flat_map(|a| [a.arm.clone(), a.model.clone(), a.run_id.clone()]),
     );
     names.retain(|n| !n.trim().is_empty());
     names.sort();
@@ -346,7 +362,11 @@ pub fn freeze(inputs: &Inputs, mut source: impl FnMut(&str) -> Result<Snapshot>)
             let cited = cite::find(text).into_iter();
             let keep: Vec<_> = cited.filter(|(_, c)| source.is_valid(c)).collect();
             let keep: Vec<_> = keep.into_iter().map(|(at, _)| at).collect();
-            hider.apply(text, &known, &keep)
+            let about = Subject {
+                known: &known,
+                source,
+            };
+            hider.apply(text, &about, &keep)
         };
         let (counts, pairs) = cite::read(text, source);
         if !is_planted {
@@ -391,7 +411,10 @@ fn planted<'a>(inputs: &Inputs<'a>) -> Result<Vec<Pending<'a>>> {
     let right: BTreeMap<_, _> = marks.marks.iter().map(|m| (&m.id, m.right)).collect();
     let questions: BTreeSet<_> = planted.answers.iter().map(|a| &a.question).collect();
     let ids: BTreeSet<_> = planted.answers.iter().map(|a| &a.id).collect();
+    // The maps would hide a repeated ID, so count them against both lists.
     let sound = planted.answers.len() == PLANTED
+        && ids.len() == PLANTED
+        && right.len() == PLANTED
         && marks.marks.len() == PLANTED
         && questions.len() == PLANTED
         && ids == right.keys().copied().collect()
