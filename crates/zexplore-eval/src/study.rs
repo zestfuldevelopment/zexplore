@@ -23,7 +23,7 @@ use crate::schedule::{self, Planned, Question, Stage};
 use crate::send::{Reply, Request, Sender, Stop};
 use crate::session::{self, Config, Label, LoginKind, McpServer, MountConfig};
 use crate::usage::{self, Cli};
-use crate::{Result, digest, git, host, secrets};
+use crate::{Result, digest, freeze, git, host, secrets};
 
 /// A run is made once and repeated at most twice (protocol section 6).
 const MAX_ATTEMPTS: u32 = 3;
@@ -31,6 +31,8 @@ const QUESTION_PROMPT: &str = include_str!("../prompts/question.txt");
 const SCREEN_PROMPT: &str = include_str!("../prompts/screen.txt");
 const CLOSED_BOOK_SECS: u64 = 600;
 const INDEX_SECS: u64 = 1800;
+/// Requests in a row over which an unmoving Codex window is taken for stale.
+const STILL_LIMIT: usize = 10;
 /// CodeGraph reports usage and starts a daemon unless told not to.
 const INDEX_ENV: [(&str, &str); 3] = [
     ("CODEGRAPH_TELEMETRY", "0"),
@@ -322,14 +324,7 @@ impl Runner {
 
     /// What has to be true before a real session, and what the stage needs.
     fn require(&mut self, stage: Stage, plan: &[Planned]) -> Result<()> {
-        if self.study.real() {
-            if self.study.corpus_sha256.is_none() {
-                return Err("real sessions need corpus_sha256, the frozen corpus digest".into());
-            }
-            if stage == Stage::Pilot && self.study.selection_sha256.is_none() {
-                return Err("the pilot needs selection_sha256, made after the screen".into());
-            }
-        }
+        self.require_digests(Some(stage))?;
         let mut clis = BTreeMap::new();
         for planned in plan {
             let arm = schedule::parent_arm(&planned.arm)?;
@@ -356,6 +351,52 @@ impl Runner {
             if let Some(tool) = &schedule::parent_arm(&planned.arm)?.tool {
                 self.package(tool)?;
             }
+        }
+        Ok(())
+    }
+
+    /// A digest the study names has to be the one on disk, and real sessions
+    /// have to name it (protocol section 9.2, EXP-EVAL-001).
+    fn require_digests(&self, stage: Option<Stage>) -> Result<()> {
+        match &self.study.corpus_sha256 {
+            Some(given) => {
+                let frozen = freeze::frozen(&self.study.corpus)?;
+                if *given == frozen.lock_sha256 {
+                    return Err("corpus_sha256 is the lock file's value, which leaves out \
+                                the instructions: `study freeze` prints the one to use"
+                        .into());
+                }
+                if *given != frozen.corpus_sha256 {
+                    return Err("corpus_sha256 is not the digest of this corpus and these \
+                                instructions: see `study freeze`"
+                        .into());
+                }
+            }
+            None if self.study.real() => {
+                return Err("real sessions need corpus_sha256, from `study freeze`".into());
+            }
+            None => {}
+        }
+        if stage != Some(Stage::Pilot) {
+            return Ok(());
+        }
+        match &self.study.selection_sha256 {
+            Some(given) => {
+                let path = self.dir.join("selection.json");
+                let at = |e: &dyn std::fmt::Display| format!("{}: {e}", path.display());
+                let bytes = std::fs::read(&path).map_err(|e| at(&e))?;
+                let report: Value = serde_json::from_slice(&bytes).map_err(|e| at(&e))?;
+                let selection = &report["selection"];
+                if report["selection_sha256"] != given.as_str()
+                    || selection["corpus_sha256"].as_str() != self.study.corpus_sha256.as_deref()
+                {
+                    return Err(at(&"it is not the selection the study names"));
+                }
+            }
+            None if self.study.real() => {
+                return Err("the pilot needs selection_sha256, made by `study select`".into());
+            }
+            None => {}
         }
         Ok(())
     }
@@ -543,6 +584,8 @@ impl Runner {
                 .replace("{question}", &question.prompt);
             let mut config = self.closed_book(&id, arm.cli, &arm.model, &arm.effort, prompt);
             config.canary = Some(question.canary.clone());
+            // There is no selection until the screen is over.
+            config.selection_sha256 = None;
             (config, None)
         } else {
             let prepared = match &arm.tool {
@@ -751,52 +794,127 @@ impl Runner {
     /// error refuses it. After one, a doubt pauses the study.
     fn codex_reading(&mut self, id: &str, after: bool) -> Result<std::result::Result<(), String>> {
         let read = account::rate_limits(&self.study.codex, self.study.login);
-        let (limits, refusal) = match read {
+        let (limits, mut refusal) = match read {
             Ok((reply, _)) => limits::account(&reply, now_s()),
             Err(why) => (
                 Limits::default(),
                 Some(format!("Codex's limits could not be read: {why}")),
             ),
         };
-        let fell = fallen(self.credits(), limits.credits);
-        let highest = limits.highest;
+        if !limits.denied && limits.permitted.is_none() && self.denied() {
+            refusal.get_or_insert_with(|| {
+                "Codex denied use earlier and has not said that it is allowed again".into()
+            });
+        }
+        let credit = self.balance(limits.credits)?;
+        let moved = after.then(|| self.moved(id, &limits)).flatten();
+        let (highest, denied) = (limits.highest, limits.denied);
+        let windows = limits.windows.clone();
         self.ledger.append(Entry::Reading {
             id: id.into(),
             after,
+            credit: credit.map(String::from),
+            moved,
             limits,
         })?;
-        if fell {
+        if credit == Some(FELL) {
             self.pause(CREDITS_FELL.into(), None)?;
             return Ok(Err(CREDITS_FELL.into()));
         }
         if !after {
             return Ok(refusal.map_or(Ok(()), Err));
         }
+        let why = refusal.unwrap_or_default();
         match highest {
+            _ if denied => self.pause(format!("Codex denies use after {id}: {why}"), None)?,
             None => {
-                let why = refusal.unwrap_or_default();
                 self.pause(
                     format!("no reading of Codex's limits after {id}: {why}"),
                     None,
                 )?;
             }
             Some(used) if used > CODEX_ALARM => self.pause(alarm(id), None)?,
+            Some(_) if self.still(&windows) >= STILL_LIMIT => self.pause(
+                format!(
+                    "the Codex windows have not moved over {STILL_LIMIT} requests: \
+                     the reading may be stale"
+                ),
+                None,
+            )?,
             Some(_) => {}
         }
         Ok(Ok(()))
     }
 
-    /// The last Codex credit balance reported.
-    fn credits(&self) -> Option<f64> {
-        self.ledger.entries().iter().rev().find_map(|e| match e {
-            Entry::End { limits, .. } | Entry::Reading { limits, .. } => limits.credits,
+    /// Whether Codex has denied use and not since said it is allowed.
+    fn denied(&self) -> bool {
+        self.ledger
+            .entries()
+            .iter()
+            .fold(false, |denied, e| match e {
+                Entry::Reading { limits, .. } | Entry::End { limits, .. } => {
+                    limits.denied || (denied && limits.permitted != Some(true))
+                }
+                _ => denied,
+            })
+    }
+
+    /// Compares a balance with the last one seen. The figure is kept in a file
+    /// of its own, apart from every record.
+    fn balance(&self, now: Option<f64>) -> Result<Option<&'static str>> {
+        use std::os::unix::fs::OpenOptionsExt;
+        let Some(now) = now else {
+            return Ok(None);
+        };
+        let path = self.dir.join("codex-balance.private");
+        let at = |e: std::io::Error| format!("{}: {e}", path.display());
+        let before = std::fs::read_to_string(&path)
+            .ok()
+            .and_then(|b| b.trim().parse::<f64>().ok());
+        let mut file = std::fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .mode(0o600)
+            .open(&path)
+            .map_err(at)?;
+        std::io::Write::write_all(&mut file, now.to_string().as_bytes()).map_err(at)?;
+        Ok(before.map(|before| if now < before { FELL } else { "unchanged" }))
+    }
+
+    /// How far any window moved since the reading before the session `id`.
+    fn moved(&self, id: &str, now: &Limits) -> Option<f64> {
+        let before = self.ledger.entries().iter().rev().find_map(|e| match e {
+            Entry::Reading {
+                id: of,
+                after: false,
+                limits,
+                ..
+            } if of == id => Some(&limits.windows),
             _ => None,
-        })
+        })?;
+        now.windows
+            .iter()
+            .filter_map(|(name, used)| Some((used - before.get(name)?).abs()))
+            .reduce(f64::max)
+    }
+
+    /// Requests in a row, since a person last looked, whose readings all say
+    /// the same as `windows`.
+    fn still(&self, windows: &BTreeMap<String, f64>) -> usize {
+        let since = self.ledger.entries().iter().rev();
+        since
+            .take_while(|e| match e {
+                Entry::Resume { .. } => false,
+                Entry::Reading { limits, .. } => limits.windows == *windows,
+                _ => true,
+            })
+            .filter(|e| matches!(e, Entry::Reading { after: true, .. }))
+            .count()
     }
 
     /// Records the end of a session, then pauses if it calls for that.
     fn end(&mut self, id: &str, cli: Cli, done: Done) -> Result<()> {
-        let credits_before = self.credits();
         let last_was_void = self.ledger.entries().iter().rev().find_map(|e| match e {
             Entry::End { class, .. } => Some(!counted_class(class)),
             _ => None,
@@ -814,7 +932,7 @@ impl Runner {
         })?;
         let codex = cli == Cli::Codex;
         let spent =
-            (codex && fallen(credits_before, limits.credits)).then(|| CREDITS_FELL.to_string());
+            (codex && self.balance(limits.credits)? == Some(FELL)).then(|| CREDITS_FELL.into());
         if let Some(why) = limits.overage.or(spent) {
             self.pause(why, None)
         } else if codex && limits.highest.is_some_and(|used| used > CODEX_ALARM) {
@@ -881,7 +999,13 @@ impl Runner {
                 continue;
             };
             let answer = std::fs::read_to_string(self.runs().join(id).join("answer.txt")).ok();
+            let class = self.ledger.entries().iter().find_map(|e| match e {
+                Entry::End { id: of, class, .. } if of == id => Some(class),
+                _ => None,
+            });
+            // The fields `grading::stage::Recorded` reads, and no others.
             answers.push(json!({
+                "class": class,
                 "run_id": id,
                 "question_id": planned.question,
                 "arm": planned.arm,
@@ -931,6 +1055,7 @@ impl Sender for Runner {
             Cli::Codex => arms::get("CX-0"),
         };
         self.require_cli(&arm.map_err(Stop::Refused)?)
+            .and_then(|()| self.require_digests(None))
             .map_err(Stop::Refused)?;
         self.ledger
             .may_start(Kind::Grading, now_s())
@@ -1003,12 +1128,9 @@ struct StoredReply {
 }
 
 const DIED: &str = "the runner stopped during the session";
-/// The balance is an account detail, so it stays out of messages.
-const CREDITS_FELL: &str = "the Codex credit balance fell: tell explore-lead";
-
-fn fallen(before: Option<f64>, now: Option<f64>) -> bool {
-    matches!((before, now), (Some(before), Some(now)) if now < before)
-}
+const FELL: &str = "fell";
+/// Other work uses the account too, so a fall may not be the study's.
+const CREDITS_FELL: &str = "the Codex credit balance fell, cause unknown: tell explore-lead";
 
 fn alarm(id: &str) -> String {
     format!("a Codex limit passed 90% during {id}: tell explore-lead")
@@ -1035,8 +1157,20 @@ fn done_from(cli: Cli, dir: &Path, record: &Value) -> Done {
     } else {
         total.filter(|_| usage["basis"] == "final")
     };
+    // A failed or timed-out run has no total. The responses that finished are
+    // a floor under what it used.
+    let finished: u64 = usage["requests"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .flat_map(|r| [&r["tokens"]["input_total"], &r["tokens"]["output"]])
+        .filter_map(Value::as_u64)
+        .sum();
     let at_least = total
-        .or_else(|| usage["parent_input_at_least"].as_u64())
+        .into_iter()
+        .chain(usage["parent_input_at_least"].as_u64())
+        .chain([finished])
+        .max()
         .unwrap_or(0);
     let aside = dir.join("quarantine");
     let from = if aside.is_dir() { &aside } else { dir };

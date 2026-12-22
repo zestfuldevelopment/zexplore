@@ -55,6 +55,42 @@ Each run writes `<out>/<run_id>/`:
 
 `class` is the protocol's class for the run (section 6) and `problems` says why. In `usage`, null means unknown. Fields named in `not_applicable` are ones the CLI never reports.
 
+## Blind grading
+
+`grade` scores recorded answers as sections 4.6 and 9.3 of the protocol require. It never starts a session. `study grade` sends its batches, through the scheduler's `Sender`, which also counts the tokens.
+
+1. `grade prepare` freezes the answers into `<dir>/private/table.json`. It hides what shows the arm, gives every item a random ID, and pairs each claim with its cited lines.
+2. `study grade` sends the batches. Each reply is saved as it arrives, so a stopped stage goes on where it left off. Both graders score the 20 planted answers first, and one below 18 stops the stage before any real answer is sent.
+3. `grade status` writes one page for each item that needs a reviewer: `sheets/third/` where the graders disagreed or gave no usable verdict, `sheets/check/` for the 10% sample.
+4. `grade decide` records a reviewer's reply, exactly as the page asks for it: `{"reviewer": "...", "verdicts": [...]}`. Give it one reply at a time, or join the `verdicts` of one reviewer.
+5. `grade report` writes `grades.json`, which holds numbers and IDs only. It refuses while any item lacks its reviewer.
+
+`--answers` is a JSON array with one entry for each counted run: `run_id`, `question_id`, `arm`, `model`, `class` and `answer`. Only a `completed` run is graded. A `failed` or `timed_out` run scores 0 whatever text it left, and its citations are not counted.
+
+**If a reviewer stops:**
+
+- *They learned the arm.* Record nothing, note it on the ticket, and give the page to someone else.
+- *The expected answer is wrong.* Record nothing. Correct the label in a pull request, record a new answer-key digest, and prepare a new folder with that question's answers from every arm (protocol sections 9.2 and 9.3). The old folder cannot produce a report without the missing verdict, which is intended.
+
+**Reporting conventions:**
+
+- Graders judge each fact and wrong claim. The code works out success from them.
+- Where the graders agree on success, fact coverage is the mean of their two shares. Where a reviewer decided or corrected the answer, it is the reviewer's share.
+- In the 10% check, an answer is wrong if its *success* differs from what the graders agreed. A difference in single facts does not count. Above 5% wrong, the report gives no grades: fix the instructions and prepare a new folder.
+
+**What is hidden:** arm names, the tools the protocol names, models, run IDs, usage and timing. `--hide` adds further tool names. In the screen nothing is hidden (section 9.1). A vendor's name stays where it is evidence, which means the question or label uses it, or it is part of a longer name that the pinned source contains, such as `CLAUDE.md`. It still goes where the answer says it is, or used, that product.
+
+Give reviewers `sheets/` only. **`private/` links items to arms and holds raw answers. Never commit it.** The instructions are in [`prompts/`](prompts/) and the answer-key digest covers them. A stage refuses to go on if they change.
+
+`grading::numpy` repeats NumPy 2.5.5's random order exactly. [`vectors.py`](tests/fixtures/numpy/vectors.py) prints the values it is tested against.
+
+Known limits:
+
+- Writing style can still hint at the arm. The rules match known forms, so an unusual self-description can get through. Built-in tools are hidden only where the answer says it used them, because `Read` and `Task` are also ordinary code names. Each match is recorded in `private/`, removed or not.
+- A claim is one sentence, list item or table row. A list item that holds nothing but a citation is judged without the sentence that introduces the list.
+- A saved batch must match the frozen table in its items and prompt. An edited *reply* is not detected, so protect `private/`.
+- A citation of a very long range puts all of those lines in the request.
+
 ## Isolation
 
 - The CLI runs in its own namespaces with an empty home. The host's home, checkouts and `/tmp` do not exist there.
@@ -86,7 +122,8 @@ Linux only. One study file says what runs on this host. Relative paths are from 
 zexplore-eval study plan study.json pilot              # the order, nothing starts
 zexplore-eval study run study.json <dir> screen        # until complete or stopped
 zexplore-eval study run study.json <dir> screen codex  # one CLI's screen runs
-zexplore-eval study select study.json <dir> grades.json
+zexplore-eval study grade study.json <dir> <grading dir>  # after `grade prepare`
+zexplore-eval study select study.json <dir> <grading dir>/grades.json
 zexplore-eval study run study.json <dir> pilot
 zexplore-eval study status study.json <dir> pilot      # no answers, no per-run use
 zexplore-eval study limits study.json                  # read Codex's limits
@@ -102,7 +139,7 @@ zexplore-eval study resume <dir> <why>
 - **Tools** are checked before every session by asking about a definition taken from that repository. A failed check starts no session and pauses the study.
 - **Limits**: 200 runs and 25 million tokens, grading included. A limit reported past 80% pauses until it resets. Overage, a failed isolation check or two invalid attempts in a row pause until `resume`.
 - **Codex** is read before and after every request with `account/rateLimits/read`, in the sandbox with a lent token and no model request. Nothing starts at 80%, or without a current reading that says ordinary usage is allowed. Past 90%, a missing reading afterwards or a fallen credit balance stops the stage. Credit use is "not reported".
-- **Grading** and the screen ask through the `Sender` trait in [`src/send.rs`](src/send.rs), or `study send`, so their tokens count.
+- **Grading** sends through `study grade`, so its tokens count against the same limits. `<dir>/<stage>-answers.json` is what `grade prepare --answers` reads.
 
 The tests use [`examples/fake_cli.rs`](examples/fake_cli.rs) in place of both CLIs and both tools, with no login and no network.
 

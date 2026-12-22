@@ -145,7 +145,7 @@ fn codex(args: &[String]) {
             "response_id": "r1", "model": model, "usage": usage}}),
         json!({"type": "event_msg", "payload": {"type": "token_count", "rate_limits": {
             "primary": {"used_percent": orders.number("used", 10), "resets_at": 4_000_000_000u64},
-            "credits": {"balance": orders.number("credits", 100).to_string()}}}}),
+            "credits": {"balance": orders.number("credits", 7).to_string()}}}}),
     ];
     let home = PathBuf::from(std::env::var_os("HOME").unwrap());
     let text: String = records.iter().map(|r| format!("{r}\n")).collect();
@@ -166,9 +166,12 @@ fn account() {
         .with_file_name("limits.json");
     let reply = std::fs::read_to_string(file).map_or_else(
         |_| {
+            // A live account moves, so the figure follows the clock.
+            let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
+            let used = 10 + now.unwrap().as_micros() % 41;
             json!({"ordinaryUsageAllowed": true, "rateLimits": {
-                "primary": {"usedPercent": 10, "resetsAt": 4_000_000_000u64},
-                "credits": {"hasCredits": true, "unlimited": false, "balance": "100"}}})
+                "primary": {"usedPercent": used as u64, "resetsAt": 4_000_000_000u64},
+                "credits": {"hasCredits": true, "unlimited": false, "balance": "7"}}})
         },
         |text| serde_json::from_str(&text).unwrap(),
     );

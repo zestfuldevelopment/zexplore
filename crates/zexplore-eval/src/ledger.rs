@@ -85,6 +85,12 @@ pub enum Entry {
     Reading {
         id: String,
         after: bool,
+        /// "unchanged" or "fell", against the balance seen before. The figure
+        /// itself is kept out of the ledger.
+        credit: Option<String>,
+        /// The largest change of any window since the reading before the
+        /// session, for a reading after one.
+        moved: Option<f64>,
         limits: Limits,
     },
     /// The added tool failed its check, so no session started.

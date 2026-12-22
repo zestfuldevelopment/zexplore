@@ -10,10 +10,12 @@
 //! reports near the start of a session, so its figure leaves that session out.
 //!
 //! Codex has no field that says it is spending credits. A balance that falls
-//! between two sessions is the only sign, and the caller has to compare.
+//! is the only sign, and the caller has to compare. The figure is an account
+//! detail, so it is never written out.
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use std::collections::BTreeMap;
 
 use crate::usage::Cli;
 
@@ -34,8 +36,18 @@ pub struct Limits {
     pub overage: Option<String>,
     /// When the latest window that caused the pause resets.
     pub resets_at_unix_s: Option<u64>,
+    /// Codex denied use: not allowed, a limit reached, or spend control.
+    #[serde(default)]
+    pub denied: bool,
+    /// What Codex said of ordinary included usage. None is unknown.
+    #[serde(default)]
+    pub permitted: Option<bool>,
+    /// How full each window of an account reading was, by its name.
+    #[serde(default)]
+    pub windows: BTreeMap<String, f64>,
     /// The lowest Codex credit balance seen. None is "not reported", which
     /// does not show that nothing was spent.
+    #[serde(skip)]
     pub credits: Option<f64>,
     #[serde(skip)]
     codex: bool,
@@ -151,9 +163,11 @@ impl Limits {
             self.credits = Some(self.credits.map_or(balance, |c| c.min(balance)));
         }
         if !snapshot["rate_limit_reached_type"].is_null() {
+            self.denied = true;
             self.pause("Codex reported that a limit was reached".into(), None);
         }
         if snapshot["spend_control_reached"] == true {
+            self.denied = true;
             self.overage = Some("Codex reported that spend control was reached".into());
         }
     }
@@ -161,14 +175,23 @@ impl Limits {
 
 /// The reply to codex-cli's `account/rateLimits/read`: what it says, and why
 /// nothing may start after it, if anything. A window that is missing or stale
-/// is left out of `highest`, so no reading at all leaves it empty.
+/// is left out of `highest`, so no usable window leaves it empty.
+///
+/// Whether an unknown permission follows an earlier denial is for the caller,
+/// which remembers.
 pub fn account(reply: &Value, now_unix_s: u64) -> (Limits, Option<String>) {
     let mut limits = Limits {
         codex: true,
+        permitted: reply["ordinaryUsageAllowed"].as_bool(),
         ..Limits::default()
     };
+    let mut denials = Vec::new();
     let mut doubts = Vec::new();
+    if limits.permitted == Some(false) {
+        denials.push("Codex says ordinary included usage is not allowed".to_string());
+    }
     for snapshot in snapshots(reply) {
+        let id = snapshot["limitId"].as_str().unwrap_or("codex");
         for name in ["primary", "secondary"] {
             let window = &snapshot[name];
             if window.is_null() {
@@ -184,15 +207,18 @@ pub fn account(reply: &Value, now_unix_s: u64) -> (Limits, Option<String>) {
                 )),
                 Some(percent) => {
                     limits.reports += 1;
+                    limits
+                        .windows
+                        .insert(format!("{id}/{name}"), percent / 100.0);
                     limits.window(name, percent / 100.0, resets_at);
                 }
             }
         }
         if !snapshot["rateLimitReachedType"].is_null() {
-            doubts.push("Codex reports that a limit is reached".into());
+            denials.push("Codex reports that a limit is reached".into());
         }
         if snapshot["spendControlReached"] == true {
-            doubts.push("Codex reports that spend control is reached".into());
+            denials.push("Codex reports that spend control is reached".into());
         }
         let individual = &snapshot["individualLimit"];
         let left = individual["remainingPercent"].as_f64();
@@ -208,16 +234,13 @@ pub fn account(reply: &Value, now_unix_s: u64) -> (Limits, Option<String>) {
             limits.credits = Some(limits.credits.map_or(balance, |c| c.min(balance)));
         }
     }
-    let refusal = doubts
+    limits.denied = !denials.is_empty();
+    let refusal = denials
         .into_iter()
+        .chain(doubts)
         .next()
         .or_else(|| (limits.reports == 0).then(|| "Codex reported no limit window".into()))
-        .or_else(|| limits.pause.clone())
-        // Null means the backend could not say, which is not permission.
-        .or_else(|| {
-            (reply["ordinaryUsageAllowed"] != true)
-                .then(|| "Codex did not say that ordinary included usage is allowed".into())
-        });
+        .or_else(|| limits.pause.clone());
     (limits, refusal)
 }
 
@@ -333,19 +356,46 @@ mod tests {
 
     #[test]
     fn exp_cost_001_a_codex_request_needs_a_fresh_reading_under_the_limit() {
+        // The rows of the table explore-eval gave for protocol section 10.
         let window = |used: u64| json!({"usedPercent": used, "resetsAt": 1000});
         let reply = |primary: Value, allowed: Value| {
             json!({"ordinaryUsageAllowed": allowed, "rateLimits": {"primary": primary,
                 "secondary": null, "credits": {"hasCredits": true, "unlimited": false,
-                "balance": "100.0"}}})
+                "balance": "7"}}})
         };
         let (read, refusal) = account(&reply(window(79), json!(true)), 999);
         assert_eq!(refusal, None);
-        assert_eq!((read.highest, read.credits), (Some(0.79), Some(100.0)));
+        assert_eq!((read.highest, read.credits), (Some(0.79), Some(7.0)));
+        let written = serde_json::to_string(&read).unwrap();
+        assert!(
+            !written.contains("credits"),
+            "the figure is never written out"
+        );
+        // Unknown permission: the windows decide.
+        for unknown in [reply(window(20), json!(null)), {
+            let mut absent = reply(window(20), json!(null));
+            absent
+                .as_object_mut()
+                .unwrap()
+                .remove("ordinaryUsageAllowed");
+            absent
+        }] {
+            let (read, refusal) = account(&unknown, 999);
+            assert_eq!((read.permitted, read.denied, refusal), (None, false, None));
+        }
+        // Denials, however low the percentages are.
+        let mut reached = reply(window(20), json!(true));
+        reached["rateLimitsByLimitId"] =
+            json!({"x": {"rateLimitReachedType": "rate_limit_reached"}});
+        let mut spent = reply(window(20), json!(true));
+        spent["rateLimits"]["spendControlReached"] = json!(true);
+        for denying in [reply(window(20), json!(false)), reached, spent] {
+            let (read, refusal) = account(&denying, 999);
+            assert!(read.denied && refusal.is_some(), "{denying}");
+        }
         for (bad, why) in [
             (reply(window(80), json!(true)), "at 80%"),
-            (reply(window(10), json!(null)), "did not say"),
-            (reply(window(10), json!(false)), "did not say"),
+            (reply(window(10), json!(false)), "not allowed"),
             (reply(json!(null), json!(true)), "no limit window"),
             (reply(json!({"resetsAt": 1000}), json!(true)), "how full"),
             (json!({}), "no limit window"),

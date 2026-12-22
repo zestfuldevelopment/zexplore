@@ -6,6 +6,9 @@ use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::path::Path;
 
+use crate::freeze;
+use crate::grading::Folder;
+use crate::grading::run::Progress;
 use crate::ledger::{Entry, Ledger};
 use crate::schedule::{self, Stage};
 use crate::select::{self, Grade, Repository};
@@ -22,12 +25,16 @@ pub const HELP: &str = "\
       Naming a CLI makes only its screen runs.
       <dir> holds the one ledger of the screen, the pilot and their grading.
   study status <study.json> <dir> <screen|pilot>
+  study freeze <study.json>
+      Print the digest of the corpus and instructions, for corpus_sha256.
   study limits <study.json>
       Read Codex's limits without a model request, and print no account detail.
   study send <study.json> <dir> <request.json>
       Send one request with no tools or files, as grading does.
+  study grade <study.json> <dir> <grading dir>
+      Send what `grade prepare` froze and has not been sent, within the limits.
   study select <study.json> <dir> <grades.json>
-      Apply the protocol's replacement rule to the graded screen.
+      Apply the protocol's replacement rule to the screen's grade report.
   study resolve <dir> <attempt> <tokens> <why>
       Record the use of a session whose use is unknown.
   study charge <dir> <id> <tokens> <why>
@@ -63,6 +70,12 @@ pub fn command(args: &[&str]) -> Result<u8> {
             let runner = Runner::open(Path::new(study), Path::new(dir))?;
             print(&runner.status(stage)?)
         }
+        ["freeze", study] => {
+            let study = Study::read(Path::new(study))?;
+            let frozen = freeze::frozen(&study.corpus)?;
+            let files = freeze::INSTRUCTIONS.map(|(path, _)| path);
+            print(&json!({ "corpus_sha256": frozen.corpus_sha256, "instructions": files }))
+        }
         ["limits", study] => limits_now(&Study::read(Path::new(study))?),
         ["send", study, dir, request] => {
             let at = |e: &dyn std::fmt::Display| format!("{request}: {e}");
@@ -76,6 +89,19 @@ pub fn command(args: &[&str]) -> Result<u8> {
                     Ok(1)
                 }
             }
+        }
+        ["grade", study, dir, folder] => {
+            let mut runner = Runner::open(Path::new(study), Path::new(dir))?;
+            let progress = Folder::open(Path::new(folder)).run(&mut runner)?;
+            let (code, said) = match progress {
+                Progress::Done(_) => (0, json!({ "graded": "done" })),
+                Progress::Stopped(why) => (1, json!({ "graded": "stopped", "why": why })),
+                Progress::Refused(scores) => {
+                    (1, json!({ "graded": "refused", "planted_right": scores }))
+                }
+            };
+            print(&said)?;
+            Ok(code)
         }
         ["select", study, dir, grades] => selection(Path::new(study), Path::new(dir), grades),
         ["resolve", dir, id, tokens, why] => {
@@ -164,7 +190,7 @@ fn selection(study: &Path, dir: &Path, grades: &str) -> Result<u8> {
         let bytes = std::fs::read(path).map_err(|e| at(&e))?;
         serde_json::from_slice(&bytes).map_err(|e| at(&e))
     };
-    let grades = Vec::<Grade>::deserialize(read(Path::new(grades))?)
+    let grades = Vec::<Grade>::deserialize(&read(Path::new(grades))?["runs"])
         .map_err(|e| format!("{grades}: {e}"))?;
     let listed = read(&study.corpus.join("repos/selection.json"))?;
     let mut repositories = BTreeMap::new();
