@@ -1,0 +1,63 @@
+# run 51160526875, commit 98f04b1d459a397d7fbe115f5142b9b486fa91a1, hosted runner
+rustc 1.100.1 (20ddd0171 2026-11-25)
+host: x86_64-unknown-linux-gnu
+/dev/mapper/cow-root on / type ext4 (rw,relatime,discard,journal_async_commit,nobarrier,errors=remount-ro,commit=30,data=writeback)
+case-sensitive
+nothing	rename_over	allowed	holder_still_sees_old_bytes=-
+nothing	delete	allowed	holder_still_sees_old_bytes=-
+std::fs::File	rename_over	allowed	holder_still_sees_old_bytes=true
+std::fs::File	delete	allowed	holder_still_sees_old_bytes=true
+mmap	rename_over	allowed	holder_still_sees_old_bytes=true
+mmap	delete	allowed	holder_still_sees_old_bytes=true
+sqlite	rename_over	allowed	holder_still_sees_old_bytes=-
+sqlite	delete	allowed	holder_still_sees_old_bytes=-
+redb	rename_over	allowed	holder_still_sees_old_bytes=-
+redb	delete	allowed	holder_still_sees_old_bytes=-
+lmdb	rename_over	allowed	holder_still_sees_old_bytes=-
+lmdb	delete	allowed	holder_still_sees_old_bytes=-
+test exp_res_001_no_generation_is_an_error_not_an_empty_answer ... ok
+test exp_plat_002_spellings_stay_distinct ... ok
+test exp_fresh_001_labelled_fixture_and_edits ... ok
+test exp_det_002_incremental_equals_clean ... ok
+flat	read_during_write=Ok(1) in 0.0ms	second_writer_after_ms=2001	result=error: index is locked by another writer: lock acquisition failed because the operation would block
+lmdb	read_during_write=Ok(1) in 0.0ms	second_writer_after_ms=6002	result=waited, then succeeded
+redb	read_during_write=Ok(1) in 0.0ms	second_writer_after_ms=2003	result=error: Another write transaction is in progress
+sqlite-copy	read_during_write=Ok(1) in 0.1ms	second_writer_after_ms=2001	result=error: index is locked by another writer: lock acquisition failed because the operation would block
+sqlite-full	read_during_write=Ok(1) in 0.1ms	second_writer_after_ms=2002	result=error: database is locked
+sqlite-normal	read_during_write=Ok(1) in 0.1ms	second_writer_after_ms=2002	result=error: database is locked
+flat	held_snapshot=SAME	failed_writes=0	KiB_start=9585	KiB_while_held=9588	KiB_after_release_and_close=9589
+lmdb	held_snapshot=SAME	failed_writes=0	KiB_start=15104	KiB_while_held=1967332	KiB_after_release_and_close=1967332
+redb	held_snapshot=SAME	failed_writes=0	KiB_start=17412	KiB_while_held=2228228	KiB_after_release_and_close=2227776
+sqlite-copy	held_snapshot=SAME	failed_writes=0	KiB_start=12408	KiB_while_held=13404	KiB_after_release_and_close=13404
+sqlite-full	held_snapshot=SAME	failed_writes=0	KiB_start=24920	KiB_while_held=1281731	KiB_after_release_and_close=15900
+sqlite-normal	held_snapshot=SAME	failed_writes=0	KiB_start=24920	KiB_while_held=1281731	KiB_after_release_and_close=15900
+flat	first	rounds=40	killed_inside_write=27	old_complete=24	new_complete=1	no_generation_reported=2	reader_refused_until_writer_opened=0	incomplete=0
+flat	rebuild	rounds=40	killed_inside_write=22	old_complete=22	new_complete=0	no_generation_reported=0	reader_refused_until_writer_opened=0	incomplete=0
+flat	update	rounds=120	killed_inside_write=114	old_complete=102	new_complete=12	no_generation_reported=0	reader_refused_until_writer_opened=0	incomplete=0
+lmdb	first	rounds=40	killed_inside_write=39	old_complete=28	new_complete=0	no_generation_reported=11	reader_refused_until_writer_opened=0	incomplete=0
+lmdb	rebuild	rounds=40	killed_inside_write=40	old_complete=40	new_complete=0	no_generation_reported=0	reader_refused_until_writer_opened=0	incomplete=0
+lmdb	update	rounds=120	killed_inside_write=118	old_complete=117	new_complete=1	no_generation_reported=0	reader_refused_until_writer_opened=0	incomplete=0
+redb	first	rounds=40	killed_inside_write=40	old_complete=14	new_complete=0	no_generation_reported=26	reader_refused_until_writer_opened=14	incomplete=0
+redb	rebuild	rounds=40	killed_inside_write=40	old_complete=40	new_complete=0	no_generation_reported=0	reader_refused_until_writer_opened=40	incomplete=0
+redb	update	rounds=120	killed_inside_write=119	old_complete=118	new_complete=1	no_generation_reported=0	reader_refused_until_writer_opened=120	incomplete=0
+sqlite-copy	first	rounds=40	killed_inside_write=39	old_complete=23	new_complete=0	no_generation_reported=16	reader_refused_until_writer_opened=0	incomplete=0
+sqlite-copy	rebuild	rounds=40	killed_inside_write=40	old_complete=39	new_complete=1	no_generation_reported=0	reader_refused_until_writer_opened=0	incomplete=0
+sqlite-copy	update	rounds=120	killed_inside_write=120	old_complete=117	new_complete=3	no_generation_reported=0	reader_refused_until_writer_opened=0	incomplete=0
+sqlite-full	first	rounds=40	killed_inside_write=40	old_complete=25	new_complete=0	no_generation_reported=15	reader_refused_until_writer_opened=0	incomplete=0
+sqlite-full	rebuild	rounds=40	killed_inside_write=40	old_complete=39	new_complete=1	no_generation_reported=0	reader_refused_until_writer_opened=0	incomplete=0
+sqlite-full	update	rounds=120	killed_inside_write=115	old_complete=99	new_complete=16	no_generation_reported=0	reader_refused_until_writer_opened=0	incomplete=0
+sqlite-normal	first	rounds=40	killed_inside_write=40	old_complete=22	new_complete=2	no_generation_reported=16	reader_refused_until_writer_opened=0	incomplete=0
+sqlite-normal	rebuild	rounds=40	killed_inside_write=40	old_complete=37	new_complete=3	no_generation_reported=0	reader_refused_until_writer_opened=0	incomplete=0
+sqlite-normal	update	rounds=120	killed_inside_write=118	old_complete=91	new_complete=27	no_generation_reported=0	reader_refused_until_writer_opened=0	incomplete=0
+flat	writer_running=false	read_only_directory_readable=true
+flat	writer_running=true	read_only_directory_readable=true
+lmdb	writer_running=false	read_only_directory_readable=false
+lmdb	writer_running=true	read_only_directory_readable=false
+redb	writer_running=false	read_only_directory_readable=true
+redb	writer_running=true	read_only_directory_readable=true
+sqlite-copy	writer_running=false	read_only_directory_readable=true
+sqlite-copy	writer_running=true	read_only_directory_readable=true
+sqlite-full	writer_running=false	read_only_directory_readable=true
+sqlite-full	writer_running=true	read_only_directory_readable=true
+sqlite-normal	writer_running=false	read_only_directory_readable=true
+sqlite-normal	writer_running=true	read_only_directory_readable=true
