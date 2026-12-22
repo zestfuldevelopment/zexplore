@@ -2,7 +2,7 @@
 
 [Architecture](architecture.md) · [Milestones](milestones.md) · [Verification matrix](verification-matrix.md)
 
-**Proposed obligations · 58 requirements**
+**Proposed obligations · 58 requirements, 1 retired**
 
 Each ID names a testable outcome. The milestone identifies the first planned acceptance point. All results start pending. Keep an ID when refining its wording. If its meaning changes, allocate a new ID and retain the retired one with a successor link.
 
@@ -290,21 +290,27 @@ Keep one terminal record for each request that the caller can match to its own c
 
 ### EXP-RES-005
 
-Give every index a format version and check it before any write. Never change or delete an index whose version is missing, unknown or different. Build a separate one, or report the index as unusable.
+**Retired.** Replaced by [EXP-RES-008](#exp-res-008), which lets the user remove such an index. The approved text was: Give every index a format version and check it before any write. Never change or delete an index whose version is missing, unknown or different. Build a separate one, or report the index as unusable.
 
-[ZE-M1 · Index store](verification-matrix.md#ze-m1)
+[Retired](verification-matrix.md#retired)
 
 ### EXP-RES-006
 
-Hold a shared lock on a separate lock file while using an index, and record there when the index was last used. Never change how that file is named or locked, so that every later version can tell when an index is in use.
+Before opening an index, take a shared lock on a separate lock file, and hold it until the index is closed. Record there when the index was last used. Never change how that file is named or locked, so that every later version can tell when an index is in use. In a read-only location, take the lock if the file exists, and create and record nothing. An exported copy has no lock file.
 
 [ZE-M1 · Index store](verification-matrix.md#ze-m1)
 
 ### EXP-RES-007
 
-Let the user list this repository's leftover indexes with their sizes and remove them. This is the only exception to EXP-RES-005. Keep an index that is in use. If its use cannot be determined, remove it only when the user names it. Never start a removal for a repository's settings or an MCP request.
+Let the user list this repository's leftover indexes with their sizes and, after confirming, remove them. Remove only an index that carries zexplore's marker and whose lock shows that nobody uses it. Keep every other one and give the reason. Never start a removal for a repository's settings or an MCP request.
 
 [ZE-M2 · Index store](verification-matrix.md#ze-m2)
+
+### EXP-RES-008
+
+Give every index a format version and check it before any write. Never change or delete an index whose version is missing, unknown or different, except when the user removes it through EXP-RES-007. Build a separate one, or report the index as unusable.
+
+[ZE-M1 · Index store](verification-matrix.md#ze-m1)
 
 ## Settings
 
