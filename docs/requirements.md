@@ -2,7 +2,7 @@
 
 [Architecture](architecture.md) · [Milestones](milestones.md) · [Verification matrix](verification-matrix.md)
 
-**Proposed obligations · 61 requirements, 1 retired**
+**Proposed obligations · 62 requirements, 1 retired**
 
 Each ID names a testable outcome. The milestone identifies the first planned acceptance point. All results start pending. Keep an ID when refining its wording. If its meaning changes, allocate a new ID and retain the retired one with a successor link.
 
@@ -109,6 +109,12 @@ Give every result from an index a versioned digest of the exact bytes in its aut
 When the index cannot serve the current snapshot, return either a bounded search of the current bytes as a separately identified result, or a partial result that names the limitation and the known stale files as in EXP-FRESH-004. Never mix the two.
 
 [ZE-M2 · Query engine](verification-matrix.md#ze-m2)
+
+### EXP-FRESH-007
+
+Let a caller ask, without running a query or updating the index, whether the current files in the requested scope and the current configuration match one generation of the index. Answer "match" only if the bytes of every file were compared and none was added or missing, "differ" if any difference was found, and "not checked" otherwise. With "differ", say whether files, configuration or both were found to differ. In the same answer, return that generation's snapshot digest for the same scope, with its rule name, and its configuration digest.
+
+[ZE-M2 · Index reader](verification-matrix.md#ze-m2)
 
 ## Evidence
 
