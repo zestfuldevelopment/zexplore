@@ -1,0 +1,51 @@
+{
+  "schema_version": 1,
+  "canary": "zxcanary-50b98df9d8c8de468edf3d3b",
+  "id": "vercel-error-t1",
+  "corpus": "vercel-error",
+  "tree_sha256": "bc20e14d5093677b7f53cbf8a1a961894f3231ae72d5496eda5f2b67a380f637",
+  "prompt": "Add an optional `retryAfterSeconds?: number` option to the second argument of errorResponse() (ErrorResponseOptions). When it is provided, the returned headers must include 'Retry-After' with the value as a decimal string, for any status and for both the JSON and the ANSI body. The value must be a non-negative safe integer; anything else (negative, fractional, NaN, Infinity, a string, null) must throw RangeError, and onSerialize must not be called in that case. When the option is omitted or undefined there must be no Retry-After header. The body and the other headers are unchanged.",
+  "citations": [
+    {
+      "file": "src/to-error-response/index.ts",
+      "lines": [
+        18,
+        18
+      ],
+      "anchor": "export interface ErrorResponseOptions {",
+      "supports": "options type"
+    },
+    {
+      "file": "src/to-error-response/index.ts",
+      "lines": [
+        64,
+        92
+      ],
+      "anchor": "export function errorResponse(",
+      "supports": "where headers are built"
+    }
+  ],
+  "check": {
+    "image": "node:24-bookworm-slim",
+    "files": [
+      {
+        "from": "vercel-error-t1/retry-after.spec.ts",
+        "to": "src/zz-check/retry-after.spec.ts"
+      }
+    ],
+    "setup": "npx -y pnpm@10.32.1 install --frozen-lockfile --ignore-scripts",
+    "command": "node_modules/.bin/vitest run src/zz-check"
+  },
+  "status": "validated",
+  "validation": {
+    "date": "2026-12-22",
+    "host": "Linux aarch64",
+    "at_pinned_commit": "9 of 11 tests fail because no Retry-After header is set and invalid values do not throw; the 2 omission tests pass.",
+    "with_reference": "11 of 11 pass. tsc --noEmit is clean and the repository's own tests pass (354 tests including these 11).",
+    "reference_sha256": "ea238989f181d6bf968048fbf20614717f1916110ca56c22f01a1e3aa7d6159e",
+    "commands": [
+      "npx -y pnpm@10.32.1 install --frozen-lockfile --ignore-scripts",
+      "node_modules/.bin/vitest run src/zz-check"
+    ]
+  }
+}

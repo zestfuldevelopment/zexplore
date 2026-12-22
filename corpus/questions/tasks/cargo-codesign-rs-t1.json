@@ -1,0 +1,60 @@
+{
+ "schema_version": 1,
+ "canary": "zxcanary-67019d46fab7cefcbda6335b",
+ "id": "cargo-codesign-rs-t1",
+ "corpus": "cargo-codesign-rs",
+ "tree_sha256": "303b1435eb53c240c6d68d57ad02b82d9d1465f9809289cc8bb306f431f8660e",
+ "prompt": "`cargo codesign status` accepts the global `--json` flag but ignores it. Make `cargo codesign status --json` print its report to stdout as a single JSON document, with nothing else on stdout: an object with `passed` (boolean, true only if every check passed) and `checks` (an array with one object per check, in the same order as the human-readable report, each with `name` (string), `passed` (boolean) and `detail` (string) holding the same values the human-readable report shows). Exit codes stay as they are: 0 when all checks pass, 4 when any check fails, and 2 when the configuration cannot be resolved, in which case nothing is printed on stdout. It must work together with `--config`. Informational messages may go to stderr or be left out. The value of a credential variable must never appear in the output. Without `--json` the behaviour is unchanged: the report goes to stderr and nothing is written to stdout.",
+ "citations": [
+  {
+   "file": "src/main.rs",
+   "lines": [
+    35,
+    37
+   ],
+   "anchor": "json: bool,",
+   "supports": "the ignored flag"
+  },
+  {
+   "file": "src/main.rs",
+   "lines": [
+    1132,
+    1170
+   ],
+   "anchor": "fn cmd_status(",
+   "supports": "human report and exit codes"
+  },
+  {
+   "file": "src/status.rs",
+   "lines": [
+    22,
+    22
+   ],
+   "anchor": "pub fn check_status(",
+   "supports": "source of the checks"
+  }
+ ],
+ "check": {
+  "image": "rust:1.100.1-slim-bookworm",
+  "files": [
+   {
+    "from": "cargo-codesign-rs-t1/zc_status_json.rs",
+    "to": "tests/zc_status_json.rs"
+   }
+  ],
+  "setup": "CARGO_HOME=/w/.zc-cargo cargo fetch",
+  "command": "CARGO_HOME=/w/.zc-cargo cargo test --offline -j 6 --test zc_status_json"
+ },
+ "status": "validated",
+ "validation": {
+  "date": "2026-12-22",
+  "host": "Linux aarch64",
+  "at_pinned_commit": "exit 101: 2 tests pass (unchanged behaviour), 3 fail because stdout is empty",
+  "with_reference": "exit 0: 5 of 5 pass; the repository's full `cargo test` also passed",
+  "reference_sha256": "9faaa5103585df91d07a9cd2d891b26c2ddb8d5f226a62b415d2968279451070",
+  "commands": [
+   "CARGO_HOME=/w/.zc-cargo cargo fetch",
+   "CARGO_HOME=/w/.zc-cargo cargo test --offline -j 6 --test zc_status_json"
+  ]
+ }
+}

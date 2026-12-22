@@ -1,0 +1,23 @@
+Reference solution for tokio-t1. zxcanary-301431d39dd20d95a6bee792
+diff --git a/tokio/src/sync/broadcast.rs b/tokio/src/sync/broadcast.rs
+index 8a64642..8707360 100644
+--- a/tokio/src/sync/broadcast.rs
++++ b/tokio/src/sync/broadcast.rs
+@@ -1231,0 +1232,17 @@
++    /// Discards every unread message except the most recent one and returns
++    /// how many were discarded, including messages lost to lagging.
++    pub fn skip_to_latest(&mut self) -> u64 {
++        let mut skipped = 0;
++        while self.len() > 1 {
++            match self.recv_ref(None) {
++                Ok(guard) => {
++                    drop(guard);
++                    skipped += 1;
++                }
++                Err(error::TryRecvError::Lagged(n)) => skipped += n,
++                Err(_) => break,
++            }
++        }
++        skipped
++    }
++

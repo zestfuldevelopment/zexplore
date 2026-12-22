@@ -1,0 +1,882 @@
+{
+  "schema_version": 1,
+  "canary": "zxcanary-9519179649711126ffe00eab",
+  "corpus": "tokio",
+  "tree_sha256": "735ab47b555f7f455d5f191291fe780f4861261ffc268ae71b2f6cbbee4373a2",
+  "questions": [
+    {
+      "id": "tokio-01",
+      "class": "cross_file",
+      "set": "study",
+      "prompt": "I build a tokio multi-thread runtime with `worker_threads(4)` and `max_blocking_threads(8)`. What is the actual upper limit on threads in the blocking pool, why, and what happens to a `spawn_blocking` call made while every one of them is busy?",
+      "expected": {
+        "decidable": true,
+        "answer": "The pool's cap is 12 (`max_blocking_threads + worker_threads`), because the runtime's own worker loops are launched on the blocking pool and occupy 4 of those threads, leaving 8 for other blocking work. When the cap is reached and no thread is idle, the task is simply pushed onto the pool's queue, which has no length limit, and the caller gets a JoinHandle; it runs when a thread frees up. `spawn_blocking` neither blocks nor fails.",
+        "required_facts": [
+          "The pool is created with a thread cap of max_blocking_threads + worker_threads (12)",
+          "Worker threads are themselves run as tasks on the blocking pool",
+          "At the cap the task is queued, without a limit on queue length",
+          "The spawn call returns normally with a JoinHandle"
+        ],
+        "wrong_claims": [
+          "At most 8 threads exist in the pool including the workers",
+          "spawn_blocking blocks the caller or returns an error when saturated",
+          "spawn_blocking panics when max_blocking_threads is reached"
+        ],
+        "citations": [
+          {
+            "file": "tokio/src/runtime/builder.rs",
+            "lines": [
+              2358,
+              2358
+            ],
+            "anchor": "create_blocking_pool(self, self.max_blocking_threads + worke",
+            "supports": "cap includes workers"
+          },
+          {
+            "file": "tokio/src/runtime/scheduler/multi_thread/worker.rs",
+            "lines": [
+              521,
+              522
+            ],
+            "anchor": "move || run(worker_to_run),",
+            "supports": "workers launched on the pool"
+          },
+          {
+            "file": "tokio/src/runtime/blocking/pool.rs",
+            "lines": [
+              483,
+              486
+            ],
+            "anchor": "if self.inner.metrics.num_threads() == self.inner.thread_cap",
+            "supports": "at cap: return Ok"
+          },
+          {
+            "file": "tokio/src/runtime/blocking/pool.rs",
+            "lines": [
+              653,
+              653
+            ],
+            "anchor": "locked.queue.push_back(task);",
+            "supports": "unbounded queue push"
+          }
+        ]
+      },
+      "note": "Read BlockingPool creation in builder.rs, Launch::launch and Spawner::spawn_task; the default single-mutex queue is a VecDeque with no capacity check.",
+      "rank": 37
+    },
+    {
+      "id": "tokio-02",
+      "class": "cross_file",
+      "set": "study",
+      "prompt": "When a tokio runtime shuts down while work is still queued on the blocking pool, some queued operations are run anyway and the rest are dropped. Which public APIs' operations are in the first group? Assume a build with the `rt`, `fs` and `io-std` features, without the unstable io-uring backend.",
+      "expected": {
+        "decidable": true,
+        "answer": "Only tasks spawned as mandatory run: writes on `tokio::fs::File` (`poll_write` and `poll_write_vectored`) and writes and flushes of `tokio::io::stdout()` and `tokio::io::stderr()`. Everything else queued but not started, including ordinary `spawn_blocking` closures and `asyncify`-based fs functions such as `tokio::fs::write`, is shut down without running. Work submitted after shutdown has begun is refused even if mandatory.",
+        "required_facts": [
+          "File writes (poll_write / poll_write_vectored) use spawn_mandatory_blocking",
+          "stdout and stderr writes and flushes are mandatory"
+        ],
+        "wrong_claims": [
+          "All queued blocking tasks run to completion on shutdown",
+          "tokio::fs::write is guaranteed to run",
+          "stdin reads are mandatory",
+          "Every tokio::fs operation is mandatory"
+        ],
+        "citations": [
+          {
+            "file": "tokio/src/runtime/blocking/pool.rs",
+            "lines": [
+              227,
+              232
+            ],
+            "anchor": "fn shutdown_or_run_if_mandatory(self)",
+            "supports": "mandatory tasks run on drain"
+          },
+          {
+            "file": "tokio/src/fs/file.rs",
+            "lines": [
+              836,
+              836
+            ],
+            "anchor": "let res = spawn_mandatory_blocking(move || {",
+            "supports": "File::poll_write"
+          },
+          {
+            "file": "tokio/src/fs/file.rs",
+            "lines": [
+              916,
+              916
+            ],
+            "anchor": "let res = spawn_mandatory_blocking(move || {",
+            "supports": "File::poll_write_vectored"
+          },
+          {
+            "file": "tokio/src/io/stdout.rs",
+            "lines": [
+              184,
+              184
+            ],
+            "anchor": "Blocking::new_mandatory(std)",
+            "supports": "stdout mandatory"
+          },
+          {
+            "file": "tokio/src/io/stderr.rs",
+            "lines": [
+              96,
+              96
+            ],
+            "anchor": "Blocking::new_mandatory(std)",
+            "supports": "stderr mandatory"
+          },
+          {
+            "file": "tokio/src/io/blocking.rs",
+            "lines": [
+              81,
+              88
+            ],
+            "anchor": "sys::spawn_mandatory_blocking(f)",
+            "supports": "mandatory dispatch"
+          },
+          {
+            "file": "tokio/src/fs/mod.rs",
+            "lines": [
+              323,
+              328
+            ],
+            "anchor": "match spawn_blocking(f).await {",
+            "supports": "asyncify is not mandatory"
+          }
+        ]
+      },
+      "note": "Grepped spawn_mandatory_blocking and new_mandatory across tokio/src; non-test, non-mock uses are fs/file.rs (two) and io/blocking.rs (used by stdout and stderr).",
+      "rank": 31
+    },
+    {
+      "id": "tokio-03",
+      "class": "cross_file",
+      "set": "study",
+      "prompt": "Two tasks on a tokio multi-thread runtime keep waking each other through channels. Which mechanisms in the worker loop stop this pair from monopolising its worker thread, and with what limits?",
+      "expected": {
+        "decidable": true,
+        "answer": "A woken task goes to the worker's LIFO slot and is run right after the current one inside the same `coop::budget` scope, so the whole chain shares one cooperative budget (128 units); when the budget is spent the next LIFO task is pushed to the back of the run queue. Independently, after 3 consecutive LIFO-slot polls (`MAX_LIFO_POLLS_PER_TICK`) the LIFO slot is disabled, so further wakeups go to the back of the run queue until the slot is re-enabled when the chain ends.",
+        "required_facts": [
+          "LIFO-slot tasks run within the same cooperative budget as the first task",
+          "When the budget is exhausted the pending LIFO task is moved to the back of the run queue",
+          "At most 3 LIFO-slot polls are prioritised before the slot is disabled",
+          "With the slot disabled, woken tasks are pushed to the back of the queue"
+        ],
+        "wrong_claims": [
+          "Each LIFO task gets a fresh budget",
+          "There is no limit on consecutive LIFO polls",
+          "The limit is enforced by preempting a running poll"
+        ],
+        "citations": [
+          {
+            "file": "tokio/src/runtime/scheduler/multi_thread/worker.rs",
+            "lines": [
+              272,
+              272
+            ],
+            "anchor": "const MAX_LIFO_POLLS_PER_TICK",
+            "supports": "limit 3"
+          },
+          {
+            "file": "tokio/src/runtime/scheduler/multi_thread/worker.rs",
+            "lines": [
+              718,
+              718
+            ],
+            "anchor": "coop::budget(|| {",
+            "supports": "shared budget scope"
+          },
+          {
+            "file": "tokio/src/runtime/scheduler/multi_thread/worker.rs",
+            "lines": [
+              758,
+              770
+            ],
+            "anchor": "if !coop::has_budget_remaining() {",
+            "supports": "budget exhausted path"
+          },
+          {
+            "file": "tokio/src/runtime/scheduler/multi_thread/worker.rs",
+            "lines": [
+              783,
+              786
+            ],
+            "anchor": "if lifo_polls >= MAX_LIFO_POLLS_PER_TICK {",
+            "supports": "disable slot"
+          },
+          {
+            "file": "tokio/src/runtime/scheduler/multi_thread/worker.rs",
+            "lines": [
+              1381,
+              1384
+            ],
+            "anchor": "let should_notify = if is_yield || !core.lifo_enabled {",
+            "supports": "disabled slot queues at back"
+          },
+          {
+            "file": "tokio/src/task/coop/mod.rs",
+            "lines": [
+              116,
+              116
+            ],
+            "anchor": "Budget(Some(128))",
+            "supports": "initial budget"
+          }
+        ]
+      },
+      "note": "Read Context::run_task and schedule_local; budget value from task/coop.",
+      "rank": 13
+    },
+    {
+      "id": "tokio-04",
+      "class": "cross_file",
+      "set": "study",
+      "prompt": "I call `tokio::task::block_in_place` from a task running on a multi-thread runtime worker. What happens to the other tasks queued on that worker, including a task it just woke, and to the calling task's cooperative budget?",
+      "expected": {
+        "decidable": true,
+        "answer": "Deferred wakers are woken, the task in the LIFO slot (which cannot be stolen) is moved into the run queue, and the worker's core (with its run queue) is handed to another thread from the blocking pool, spawned to run the worker loop, so the queued tasks keep running. The closure runs on the original thread with the cooperative budget removed (unconstrained); afterwards the thread tries to take the core back and the previous budget is restored.",
+        "required_facts": [
+          "The LIFO-slot task is moved to the run queue first",
+          "The worker core is handed to a new blocking-pool thread that continues running the queued tasks",
+          "The closure runs without a cooperative budget limit",
+          "On return the thread tries to reclaim the core and restores the budget"
+        ],
+        "wrong_claims": [
+          "The queued tasks wait until the closure returns",
+          "The calling task is moved to another thread",
+          "The LIFO task stays in the LIFO slot until the closure finishes"
+        ],
+        "citations": [
+          {
+            "file": "tokio/src/runtime/scheduler/multi_thread/worker.rs",
+            "lines": [
+              484,
+              487
+            ],
+            "anchor": "if let Some(task) = core.lifo_slot.take() {",
+            "supports": "LIFO task moved"
+          },
+          {
+            "file": "tokio/src/runtime/scheduler/multi_thread/worker.rs",
+            "lines": [
+              500,
+              508
+            ],
+            "anchor": "runtime::spawn_blocking(move || run(worker));",
+            "supports": "core handed off"
+          },
+          {
+            "file": "tokio/src/runtime/scheduler/multi_thread/worker.rs",
+            "lines": [
+              410,
+              417
+            ],
+            "anchor": "budget: coop::stop(),",
+            "supports": "budget removed"
+          },
+          {
+            "file": "tokio/src/runtime/scheduler/multi_thread/worker.rs",
+            "lines": [
+              380,
+              396
+            ],
+            "anchor": "coop::set(self.budget);",
+            "supports": "budget restored"
+          },
+          {
+            "file": "tokio/src/runtime/scheduler/multi_thread/worker.rs",
+            "lines": [
+              473,
+              473
+            ],
+            "anchor": "cx.defer.wake();",
+            "supports": "deferred wakers"
+          }
+        ]
+      },
+      "note": "Read block_in_place and maybe_move_runtime in full.",
+      "rank": 4
+    },
+    {
+      "id": "tokio-05",
+      "class": "cross_file",
+      "set": "study",
+      "prompt": "I create `tokio::sync::broadcast::channel(5)`, subscribe one receiver that does not read, and send 20 messages numbered 1 to 20. What does that receiver's next `recv` return, and which message does the one after it return?",
+      "expected": {
+        "decidable": true,
+        "answer": "The capacity is rounded up to 8. The first recv returns `Err(Lagged(12))` and moves the cursor to the oldest retained message, so the following recv returns message 13.",
+        "required_facts": [
+          "The first recv returns Lagged(12)",
+          "The next recv returns message 13"
+        ],
+        "wrong_claims": [
+          "Lagged(15)",
+          "The next message is 16",
+          "The receiver gets the latest message only",
+          "recv returns an error permanently after lagging"
+        ],
+        "citations": [
+          {
+            "file": "tokio/src/sync/broadcast.rs",
+            "lines": [
+              582,
+              582
+            ],
+            "anchor": "next_power_of_two()",
+            "supports": "capacity rounding"
+          },
+          {
+            "file": "tokio/src/sync/broadcast.rs",
+            "lines": [
+              1339,
+              1356
+            ],
+            "anchor": "let next = tail.pos.wrapping_sub(self.shared.buffer.len() as",
+            "supports": "lag computation"
+          }
+        ]
+      },
+      "note": "Read new_with_receiver_count and Receiver::recv_ref; 20 - 8 = 12 missed, oldest retained is number 13.",
+      "rank": 22
+    },
+    {
+      "id": "tokio-06",
+      "class": "ambiguous",
+      "set": "study",
+      "prompt": "Our service uses a default tokio multi-thread runtime. Every how many scheduler ticks does a worker look at the global injection queue before its own local queue?",
+      "expected": {
+        "decidable": false,
+        "undecidable_reason": "The value depends on measured task poll times at run time.",
+        "answer": "Source cannot give one number. When `global_queue_interval` is not set, each worker tunes it at run time: 200 microseconds divided by an exponentially weighted average of task poll time, clamped to between 2 and 127. It starts at 61 (the average is seeded that way) and is only changed when the new value differs by more than 2. If configured explicitly it is used unchanged.",
+        "required_facts": [
+          "The default is self-tuned at run time, not fixed",
+          "It is derived from the measured mean task poll time with a 200 microsecond target"
+        ],
+        "wrong_claims": [
+          "It is always 61",
+          "It is always 31",
+          "It is controlled by event_interval"
+        ],
+        "candidates": [
+          "61 (initial seed)",
+          "any value from 2 to 127 chosen by tuning",
+          "31 (current-thread default, not this runtime)"
+        ],
+        "unresolved": [
+          "observed task poll durations of the running service"
+        ],
+        "citations": [
+          {
+            "file": "tokio/src/runtime/scheduler/multi_thread/stats.rs",
+            "lines": [
+              56,
+              68
+            ],
+            "anchor": "pub(crate) fn tuned_global_queue_interval(",
+            "supports": "tuning formula"
+          },
+          {
+            "file": "tokio/src/runtime/scheduler/multi_thread/stats.rs",
+            "lines": [
+              34,
+              34
+            ],
+            "anchor": "const TARGET_GLOBAL_QUEUE_INTERVAL",
+            "supports": "200us target"
+          },
+          {
+            "file": "tokio/src/runtime/scheduler/multi_thread/worker.rs",
+            "lines": [
+              1328,
+              1330
+            ],
+            "anchor": "if u32::abs_diff(self.global_queue_interval, next) > 2 {",
+            "supports": "smoothing"
+          },
+          {
+            "file": "tokio/src/runtime/scheduler/multi_thread/worker.rs",
+            "lines": [
+              1079,
+              1079
+            ],
+            "anchor": "if self.tick % self.global_queue_interval == 0 {",
+            "supports": "use of interval"
+          }
+        ]
+      },
+      "note": "Read Stats and its callers; the current-thread scheduler differs (fixed default 31) but is not what is asked.",
+      "rank": 28
+    },
+    {
+      "id": "tokio-07",
+      "class": "ambiguous",
+      "set": "study",
+      "prompt": "Our service creates its runtime with `Builder::new_multi_thread().enable_all().build()`. Which blocking-pool queue implementation will it use, the single-mutex one or the sharded one?",
+      "expected": {
+        "decidable": false,
+        "undecidable_reason": "It depends on an environment variable of the running process.",
+        "answer": "The source cannot settle it: the builder's default is read from the environment variable `TOKIO_UNSTABLE_SHARDED_BLOCKING_QUEUE` when the builder is created. Unset, empty or `0` gives the single-mutex queue; any other value gives the sharded queue. (`enable_sharded_blocking_queue`, an unstable method, would force sharded but is not called here.)",
+        "required_facts": [
+          "The default depends on the environment variable TOKIO_UNSTABLE_SHARDED_BLOCKING_QUEUE at run time",
+          "Unset, empty or 0 selects the single-mutex queue; other values select the sharded queue",
+          "So the answer depends on the process environment"
+        ],
+        "wrong_claims": [
+          "It always uses the single-mutex queue",
+          "The sharded queue requires compiling with tokio_unstable and cannot be turned on otherwise",
+          "The choice depends on the number of worker threads"
+        ],
+        "candidates": [
+          "single-mutex queue (LockedImpl)",
+          "sharded queue (ShardedImpl)"
+        ],
+        "unresolved": [
+          "the value of TOKIO_UNSTABLE_SHARDED_BLOCKING_QUEUE in the service's environment"
+        ],
+        "citations": [
+          {
+            "file": "tokio/src/runtime/builder.rs",
+            "lines": [
+              257,
+              262
+            ],
+            "anchor": "fn sharded_blocking_queue_default() -> bool {",
+            "supports": "environment check"
+          },
+          {
+            "file": "tokio/src/runtime/builder.rs",
+            "lines": [
+              379,
+              379
+            ],
+            "anchor": "sharded_blocking_queue: sharded_blocking_queue_default(),",
+            "supports": "builder default"
+          },
+          {
+            "file": "tokio/src/runtime/blocking/pool.rs",
+            "lines": [
+              290,
+              294
+            ],
+            "anchor": "let inner_impl = if builder.sharded_blocking_queue {",
+            "supports": "selection"
+          }
+        ]
+      },
+      "note": "Searched for sharded_blocking_queue: field, default function, unstable setter and the selection in pool.rs; the default function has no cfg gate.",
+      "rank": 6
+    },
+    {
+      "id": "tokio-08",
+      "class": "ambiguous",
+      "set": "study",
+      "prompt": "In a program using a tokio `current_thread` runtime (all crate features enabled), in which of these places does `task::block_in_place` panic and in which does it just run the closure: directly inside the future given to `block_on`, inside a task started with `tokio::spawn`, inside a `spawn_blocking` closure, and on a plain `std::thread`?",
+      "expected": {
+        "decidable": true,
+        "answer": "It panics inside the `block_on` future and inside a spawned task (both are inside the entered current-thread runtime, where block_in_place is not allowed). In a `spawn_blocking` closure and on a plain std thread the thread has not entered a runtime, so the closure just runs.",
+        "required_facts": [
+          "Panics when called in the block_on future",
+          "Panics when called in a spawned task",
+          "Runs the closure in a spawn_blocking closure",
+          "Runs the closure on a plain std thread"
+        ],
+        "wrong_claims": [
+          "It panics everywhere in a current_thread program",
+          "It works inside block_on on current_thread",
+          "It panics inside spawn_blocking"
+        ],
+        "candidates": [
+          "block_on future: panic",
+          "spawned task: panic",
+          "spawn_blocking closure: runs",
+          "plain std thread: runs"
+        ],
+        "unresolved": [],
+        "citations": [
+          {
+            "file": "tokio/src/runtime/scheduler/multi_thread/worker.rs",
+            "lines": [
+              446,
+              456
+            ],
+            "anchor": "if allow_block_in_place {",
+            "supports": "panic path for current_thread"
+          },
+          {
+            "file": "tokio/src/runtime/scheduler/multi_thread/worker.rs",
+            "lines": [
+              462,
+              466
+            ],
+            "anchor": "(context::EnterRuntime::NotEntered, false) => {",
+            "supports": "outside runtime: just run"
+          },
+          {
+            "file": "tokio/src/runtime/scheduler/current_thread/mod.rs",
+            "lines": [
+              215,
+              215
+            ],
+            "anchor": "enter_runtime(handle, false,",
+            "supports": "current_thread disallows"
+          },
+          {
+            "file": "tokio/src/runtime/blocking/pool.rs",
+            "lines": [
+              536,
+              536
+            ],
+            "anchor": "let _enter = rt.enter();",
+            "supports": "blocking threads only set the handle"
+          }
+        ]
+      },
+      "note": "Read maybe_move_runtime, the enter_runtime calls of both schedulers and the blocking pool thread start.",
+      "rank": 24
+    },
+    {
+      "id": "tokio-09",
+      "class": "ambiguous",
+      "set": "study",
+      "prompt": "With a tokio `watch` channel whose receivers have all been dropped, how do `send` and `send_replace` differ, and what will a receiver created afterwards with `subscribe` see after each?",
+      "expected": {
+        "decidable": true,
+        "answer": "`send` returns `Err(SendError(value))` without storing the value, so a later subscriber sees the previous value. `send_replace` stores the new value regardless of receivers and returns the old one, so a later subscriber sees the new value.",
+        "required_facts": [
+          "send returns an error and leaves the stored value unchanged",
+          "send_replace stores the value even with no receivers and returns the old value",
+          "A new subscriber sees the old value after send and the new value after send_replace"
+        ],
+        "wrong_claims": [
+          "send stores the value before returning the error",
+          "send_replace fails when there are no receivers",
+          "The channel is permanently closed once all receivers are dropped"
+        ],
+        "candidates": [
+          "watch::Sender::send",
+          "watch::Sender::send_replace"
+        ],
+        "unresolved": [],
+        "citations": [
+          {
+            "file": "tokio/src/sync/watch.rs",
+            "lines": [
+              1087,
+              1092
+            ],
+            "anchor": "if 0 == self.receiver_count() {",
+            "supports": "send early return"
+          },
+          {
+            "file": "tokio/src/sync/watch.rs",
+            "lines": [
+              1250,
+              1252
+            ],
+            "anchor": "self.send_modify(|old| mem::swap(old, &mut value));",
+            "supports": "send_replace"
+          }
+        ]
+      },
+      "note": "Read send, send_replace and send_if_modified.",
+      "rank": 15
+    },
+    {
+      "id": "tokio-10",
+      "class": "direct_lookup",
+      "set": "study",
+      "prompt": "What is the most data a single `write` call on a `tokio::fs::File` will accept by default, and which method changes that?",
+      "expected": {
+        "decidable": true,
+        "answer": "2 MiB (`DEFAULT_MAX_BUF_SIZE`); `File::set_max_buf_size` changes it.",
+        "required_facts": [
+          "The default limit is 2 MiB",
+          "It is changed with File::set_max_buf_size"
+        ],
+        "wrong_claims": [
+          "8 KiB",
+          "There is no limit",
+          "64 KiB"
+        ],
+        "citations": [
+          {
+            "file": "tokio/src/io/blocking.rs",
+            "lines": [
+              29,
+              29
+            ],
+            "anchor": "pub(crate) const DEFAULT_MAX_BUF_SIZE",
+            "supports": "2 MiB"
+          },
+          {
+            "file": "tokio/src/fs/file.rs",
+            "lines": [
+              643,
+              646
+            ],
+            "anchor": "pub fn set_max_buf_size(&mut self, max_buf_size: usize)",
+            "supports": "setter"
+          },
+          {
+            "file": "tokio/src/fs/file.rs",
+            "lines": [
+              833,
+              833
+            ],
+            "anchor": "let n = buf.copy_from(src, me.max_buf_size);",
+            "supports": "write is capped"
+          }
+        ]
+      },
+      "note": "Followed File::poll_write to Buf::copy_from.",
+      "rank": 5
+    },
+    {
+      "id": "tokio-11",
+      "class": "direct_lookup",
+      "set": "study",
+      "prompt": "Tokio's mpsc channel stores messages in a linked list of blocks. How many message slots does one block have?",
+      "expected": {
+        "decidable": true,
+        "answer": "32 on 64-bit targets and 16 on other pointer widths (`BLOCK_CAP`); 2 only under loom testing.",
+        "required_facts": [
+          "A block has 32 slots on 64-bit targets",
+          "A block has 16 slots on other targets"
+        ],
+        "wrong_claims": [
+          "The block size equals the channel capacity",
+          "64 slots"
+        ],
+        "citations": [
+          {
+            "file": "tokio/src/sync/mpsc/mod.rs",
+            "lines": [
+              139,
+              140
+            ],
+            "anchor": "pub(crate) const BLOCK_CAP: usize = 32;",
+            "supports": "64-bit"
+          },
+          {
+            "file": "tokio/src/sync/mpsc/mod.rs",
+            "lines": [
+              142,
+              143
+            ],
+            "anchor": "pub(crate) const BLOCK_CAP: usize = 16;",
+            "supports": "other targets"
+          }
+        ]
+      },
+      "note": "Searched for BLOCK_CAP.",
+      "rank": 14
+    },
+    {
+      "id": "tokio-12",
+      "class": "absent",
+      "set": "study",
+      "prompt": "I want `spawn_blocking` to push back instead of piling up work. Which tokio runtime builder setting caps the number of queued blocking tasks?",
+      "expected": {
+        "decidable": true,
+        "answer": "There is none. The builder offers `max_blocking_threads` (and keep-alive and queue-implementation options), but nothing that bounds the blocking pool's queue; tasks queue without limit.",
+        "required_facts": [
+          "No builder setting bounds the blocking task queue"
+        ],
+        "wrong_claims": [
+          "max_blocking_threads rejects tasks beyond the limit",
+          "There is a max_blocking_queue_depth setting"
+        ],
+        "absent_names": [
+          "max_blocking_queue_depth",
+          "blocking_queue_capacity",
+          "blocking_queue_limit",
+          "max_queued_blocking"
+        ],
+        "citations": [
+          {
+            "file": "tokio/src/runtime/builder.rs",
+            "lines": [
+              644,
+              648
+            ],
+            "anchor": "pub fn max_blocking_threads(&mut self, val: usize)",
+            "supports": "limits threads only"
+          },
+          {
+            "file": "tokio/src/runtime/blocking/pool.rs",
+            "lines": [
+              653,
+              653
+            ],
+            "anchor": "locked.queue.push_back(task);",
+            "supports": "push without bound"
+          }
+        ]
+      },
+      "note": "Listed builder methods mentioning block or queue and searched the repository for queue depth/capacity/limit variants; only the metric blocking_queue_depth exists.",
+      "rank": 4
+    },
+    {
+      "id": "tokio-13",
+      "class": "cross_file",
+      "set": "session",
+      "scenario": {
+        "id": "tokio-s1",
+        "turn": 1
+      },
+      "prompt": "I use `tokio::time::interval` with no further configuration. What happens after my loop body overruns the period, and how late does a tick have to be before tokio treats it as missed?",
+      "expected": {
+        "decidable": true,
+        "answer": "The default behaviour is `Burst`: each next deadline is the previous scheduled one plus the period, so overdue ticks fire back to back until the schedule has caught up. A tick counts as missed only when it is observed more than 5 ms after its scheduled instant.",
+        "required_facts": [
+          "Overdue ticks fire immediately until caught up (Burst, the default)",
+          "A tick is treated as missed only if more than 5 ms late"
+        ],
+        "wrong_claims": [
+          "The default is Delay or Skip",
+          "Any lateness at all counts as missed",
+          "Missed ticks are dropped by default"
+        ],
+        "citations": [
+          {
+            "file": "tokio/src/time/interval.rs",
+            "lines": [
+              370,
+              372
+            ],
+            "anchor": "Self::Burst",
+            "supports": "default"
+          },
+          {
+            "file": "tokio/src/time/interval.rs",
+            "lines": [
+              338,
+              338
+            ],
+            "anchor": "Self::Burst => timeout + period,",
+            "supports": "next deadline"
+          },
+          {
+            "file": "tokio/src/time/interval.rs",
+            "lines": [
+              478,
+              483
+            ],
+            "anchor": "Duration::from_millis(5)",
+            "supports": "lateness threshold"
+          }
+        ]
+      },
+      "note": "Read poll_tick, next_timeout and the Default impl."
+    },
+    {
+      "id": "tokio-14",
+      "class": "cross_file",
+      "set": "session",
+      "scenario": {
+        "id": "tokio-s1",
+        "turn": 2
+      },
+      "prompt": "Suppose I switch to `MissedTickBehavior::Skip` with a 100 ms period, and `tick()` is finally polled 250 ms after the instant it was scheduled for. What instant does that `tick` return, and when is the next one due?",
+      "expected": {
+        "decidable": true,
+        "answer": "It returns the originally scheduled instant (not the current time). The next deadline is now + (100 - 250 mod 100) = 50 ms from now, which is the scheduled instant plus 300 ms, keeping the original phase.",
+        "required_facts": [
+          "tick returns the scheduled deadline, not now",
+          "The next tick is due 50 ms after the late poll, i.e. 300 ms after the missed schedule"
+        ],
+        "wrong_claims": [
+          "The next tick is 100 ms after the late poll",
+          "Two ticks fire immediately",
+          "tick returns the current time"
+        ],
+        "citations": [
+          {
+            "file": "tokio/src/time/interval.rs",
+            "lines": [
+              340,
+              355
+            ],
+            "anchor": "Self::Skip => {",
+            "supports": "Skip formula"
+          },
+          {
+            "file": "tokio/src/time/interval.rs",
+            "lines": [
+              489,
+              489
+            ],
+            "anchor": "Poll::Ready(scheduled_deadline)",
+            "supports": "return value"
+          }
+        ]
+      },
+      "note": "Evaluated next_timeout with the given numbers."
+    },
+    {
+      "id": "tokio-15",
+      "class": "cross_file",
+      "set": "session",
+      "scenario": {
+        "id": "tokio-s1",
+        "turn": 3
+      },
+      "prompt": "If I then call `reset()`, `reset_immediately()` or `reset_at(deadline)` on it, does the Skip setting influence the deadline they set?",
+      "expected": {
+        "decidable": true,
+        "answer": "No. They set the next deadline directly (now + period, now, and the given instant respectively) without consulting the missed-tick behaviour. The behaviour only applies afterwards, if that tick is observed more than 5 ms late, and then relative to the new deadline.",
+        "required_facts": [
+          "None of the three consults MissedTickBehavior"
+        ],
+        "wrong_claims": [
+          "reset keeps the old phase under Skip",
+          "reset_at rounds the deadline to a multiple of the period",
+          "Resetting changes the behaviour back to Burst"
+        ],
+        "citations": [
+          {
+            "file": "tokio/src/time/interval.rs",
+            "lines": [
+              520,
+              521
+            ],
+            "anchor": "self.reset_at(Instant::now() + self.period);",
+            "supports": "reset"
+          },
+          {
+            "file": "tokio/src/time/interval.rs",
+            "lines": [
+              552,
+              554
+            ],
+            "anchor": "pub fn reset_immediately(&mut self)",
+            "supports": "reset_immediately"
+          },
+          {
+            "file": "tokio/src/time/interval.rs",
+            "lines": [
+              621,
+              624
+            ],
+            "anchor": "pub fn reset_at(&mut self, deadline: Instant)",
+            "supports": "reset_at"
+          },
+          {
+            "file": "tokio/src/time/interval.rs",
+            "lines": [
+              478,
+              483
+            ],
+            "anchor": "Duration::from_millis(5)",
+            "supports": "behaviour applied at poll"
+          }
+        ]
+      },
+      "note": "Read the three reset methods and poll_tick."
+    }
+  ]
+}
