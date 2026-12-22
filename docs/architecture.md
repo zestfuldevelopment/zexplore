@@ -157,13 +157,30 @@ Values come from built-in defaults, the user's settings, the repository's settin
 
 ### Index format version
 
-Another version of zexplore may be using an index in the same directory, so a version that cannot read an index leaves it alone (EXP-RES-005). A first release without this rule could not be fixed later, because the older program is the one that has to refuse.
+Another version of zexplore may be using an index in the same directory, so a version that cannot read an index leaves it alone (EXP-RES-008). A first release without this rule could not be fixed later, because the older program is the one that has to refuse.
 
-- Check the version before any write. If it is missing, unknown or different, leave every byte unchanged and build a separate index beside it. Never overwrite, migrate or delete the other one. An empty file under zexplore's own name is not an index. It is a build that was interrupted, and it may be filled. A file that is not empty and has no version is left alone, even if an interrupted build made it.
+- Check the version before any write. If it is missing, unknown or different, leave every byte unchanged and build a separate index beside it. Never overwrite, migrate or delete the other one, unless the user removes it with the [cleanup command](#cleaning-up-old-indexes). An empty file under zexplore's own name is not an index. It is a build that was interrupted, and it may be filled. A file that is not empty and has no version is left alone, even if an interrupted build made it.
 - If nothing can be built, for example in a read-only sandbox, report the index as unusable and give the version found. The [fallback](#local-code-graph-and-model-routing) then applies, and the answer is never a verified empty one.
-- **These files stay until the user removes them, and they take disk space.** To a caller granted the whole repository, `status` lists each one that belongs to this repository with its format version, its size and all of its files, including any `-wal`, `-shm` and `-journal` companions, so that none is left behind. Other callers get no names, count or sizes, because those hint at how much is hidden. zexplore never removes them itself. Before deleting one, the user should check that no other version is in use.
+- **These files stay until the user removes them, and they take disk space.** To a caller granted the whole repository, `status` lists each one that belongs to this repository with its format version, its size and all of its files, including any `-wal`, `-shm` and `-journal` companions, so that none is left behind. Other callers get no names, count or sizes, because those hint at how much is hidden. The cleanup command removes them when the user asks.
 
 **Accepted by the project owner on 2026-12-22:** the [storage record](decisions/0001-index-storage.md#format-version) says where the version is stored and how files are named.
+
+### Cleaning up old indexes
+
+**zexplore cannot always know whether another version still uses an index.** A lock shows a process that has it open now. Nothing shows a version that will open it again tomorrow, or a reader of an exported copy. Whether a lock is visible from a sandbox with its own kernel is unknown.
+
+- **Lock file, from ZE-M1 (EXP-RES-006).** Each index has an empty lock file beside it, created before the index. Every version takes a shared lock on it before opening the index and holds it until the index is closed. It checks that the index exists only after it has the lock, because cleanup may have removed it in the meantime. The first release must do this, because a later version cannot detect one that does not.
+- **Without a lock.** An exported copy has no lock file. An index in a read-only location may lack one, and zexplore then opens it anyway and creates nothing. Nobody can see that such a file is in use.
+- **Last use.** The lock file's modification time says when the index was last used, updated at most once a day. It is only a hint. A read-only consumer cannot update it and clocks change, so an old time never proves that an index is unused.
+- **Cleanup command, from ZE-M2 (EXP-RES-007).** It lists this repository's leftover indexes with path, version, size, last use and companion files. It removes them only after the user confirms. It needs a grant for the whole repository, because the list hints at hidden content.
+- **What it removes.** Only an index that carries zexplore's marker and has a lock file, and only while the command holds the exclusive lock. With both, a missing or unknown version does not prevent it, because the user has confirmed. It does not wait for that lock: if it cannot have it, the index is in use and stays. It never creates a missing lock file, because a reader that opened the index without one would then look absent.
+- **What it refuses.** Everything else stays, with the reason: no lock file, no marker or an exported copy. The user can delete such a file outside zexplore, and has to know that nobody uses it.
+- **Order.** With the exclusive lock held, rename the main file from `X` to `X.removing`. Sync the directory where the system allows it. Remove `X-wal`, `X-shm` and `X-journal`, then `X.removing`, and keep the empty lock file. The rename is one step, so a removal that is killed leaves a whole index or none. Removing `X-wal` first could leave a main file that opens and shows an older generation. **This order does not protect readers. Only the lock does.**
+- **After an interruption.** The next run lists the unfinished removal and continues only after the user confirms again. It takes the exclusive lock, checks zexplore's marker in `X.removing` and goes on from the directory sync. If `X` exists too, it changes neither and reports both. Companions without a `.removing` file stay and are listed.
+- **What ZE-M1 needs.** A version without the command finds no index at `X`, so it needs to know only one rule: a build uses no name that has companions or a `.removing` file.
+- **Unknown.** Power loss is not tested, and neither is whether Windows can sync a directory this way.
+- **Who can start it.** Never a repository's settings or an MCP request. An agent that can run shell commands can run this one too, and zexplore cannot tell it from the user.
+- **No automatic cleanup of other versions' files.** A wrong removal costs a rebuild, and compiler data must be imported again. A read-only consumer cannot rebuild at all. The lock and the time of last use keep this possible later, as a setting that is off by default. zexplore's removal of old files in its own format takes the same exclusive lock.
 
 ## Local code graph and model routing
 
