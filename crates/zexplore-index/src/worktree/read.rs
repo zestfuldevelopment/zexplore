@@ -6,7 +6,7 @@ use std::time::SystemTime;
 
 use sha2::{Digest, Sha256 as Hasher};
 
-use super::stamp::Stamp;
+use super::stamp::{self, Stamp};
 use crate::snapshot::Sha256;
 
 pub(crate) fn hex(bytes: &[u8]) -> String {
@@ -96,6 +96,7 @@ pub(crate) fn open(path: &Path) -> io::Result<File> {
 fn read_once(path: &Path, format: Option<&str>) -> io::Result<Option<Contents>> {
     let now = SystemTime::now();
     let mut file = open(path)?;
+    let flushed = stamp::flush_mapped_writes(&file);
     let (stamp, expected) = (Stamp::of_file(&file)?, file.metadata()?.len());
     let mut object = format.and_then(|format| ObjectHasher::new(format, expected));
     let (mut hasher, mut length) = (Hasher::new(), 0);
@@ -117,7 +118,7 @@ fn read_once(path: &Path, format: Option<&str>) -> io::Result<Option<Contents>> 
     Ok(steady.then(|| Contents {
         sha256: Sha256::try_from(hex(&hasher.finalize())).expect("a digest is hexadecimal"),
         object: object.map(ObjectHasher::finish),
-        settled: stamp.is_settled(now),
+        settled: flushed && stamp.is_settled(now),
         stamp,
     }))
 }

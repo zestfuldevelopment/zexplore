@@ -86,6 +86,24 @@ impl Stamp {
     }
 }
 
+/// Makes the next write through a memory mapping set a new time. The kernel sets one only when a
+/// clean page becomes dirty, so a program that keeps a dirty page could change it again unseen.
+/// Writing the dirty pages out makes them clean. Returns whether that worked.
+#[cfg(target_os = "linux")]
+pub(crate) fn flush_mapped_writes(file: &File) -> bool {
+    use std::os::fd::AsRawFd;
+    let flags = libc::SYNC_FILE_RANGE_WAIT_BEFORE
+        | libc::SYNC_FILE_RANGE_WRITE
+        | libc::SYNC_FILE_RANGE_WAIT_AFTER;
+    // SAFETY: the file is open. A length of 0 means up to its end.
+    unsafe { libc::sync_file_range(file.as_raw_fd(), 0, 0, flags) == 0 }
+}
+
+#[cfg(not(target_os = "linux"))]
+pub(crate) fn flush_mapped_writes(_: &File) -> bool {
+    true
+}
+
 /// The device of `root`, if its filesystem is one on which a stamp was tested to show every edit
 /// that the tests make. On any other, such as tmpfs, a write through a memory mapping can leave
 /// the whole stamp as it was, so nothing there is taken from an earlier reading.

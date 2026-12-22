@@ -577,39 +577,48 @@ impl Mapped {
 }
 
 /// EXP-FRESH-004: an edit that keeps size, time and file ID must not pass as current. `check`
-/// compares each one with a reading of every byte.
-#[test]
-fn exp_fresh_004_an_edit_that_hides_its_time_is_found() {
-    let dir = Dir::repository();
-    let path = dir.0.join("src/a.rs");
+/// compares each answer with a reading of every byte.
+fn require_found(dir: &Dir, edit: impl FnOnce(&Path)) {
     let mut known = Known::default();
-    let mut warm = |edit: &dyn Fn()| {
-        settle();
-        let before = check(&dir, &mut known);
-        edit();
-        let after = check(&dir, &mut known);
-        assert_ne!(after.digest, before.digest);
-    };
-    let put_back = |text: &str| {
-        let written = fs::metadata(&path).unwrap().modified().unwrap();
-        let file = fs::OpenOptions::new().write(true).open(&path).unwrap();
-        std::io::Write::write_all(&mut &file, text.as_bytes()).unwrap();
-        file.set_modified(written).unwrap();
-    };
-    warm(&|| put_back("fn b() {}\n"));
-    warm(&|| {
-        // Another file with the same size and time takes its place.
-        let written = fs::metadata(&path).unwrap().modified().unwrap();
-        let other = dir.0.join("other.log");
-        fs::write(&other, "fn c() {}\n").unwrap();
-        let file = fs::OpenOptions::new().write(true).open(&other).unwrap();
-        file.set_modified(written).unwrap();
-        drop(file);
-        fs::rename(&other, &path).unwrap();
+    settle();
+    let before = check(dir, &mut known);
+    edit(&dir.0.join("src/a.rs"));
+    assert_ne!(check(dir, &mut known).digest, before.digest);
+}
+
+/// Writes text of the same length and puts the time of the last write back to `time`.
+fn write_as_of(path: &Path, text: &str, time: std::time::SystemTime) {
+    use std::io::Write;
+    let mut options = fs::OpenOptions::new();
+    let mut file = options.write(true).create(true).open(path).unwrap();
+    file.write_all(text.as_bytes()).unwrap();
+    file.set_modified(time).unwrap();
+}
+
+#[test]
+fn exp_fresh_004_an_edit_that_puts_the_time_back_is_found() {
+    require_found(&Dir::repository(), |path| {
+        let time = fs::metadata(path).unwrap().modified().unwrap();
+        write_as_of(path, "fn b() {}\n", time);
     });
-    let mapped = Mapped::new(&path);
+}
+
+#[test]
+fn exp_fresh_004_another_file_in_the_same_place_is_found() {
+    require_found(&Dir::repository(), |path| {
+        let time = fs::metadata(path).unwrap().modified().unwrap();
+        let other = path.with_extension("log");
+        write_as_of(&other, "fn c() {}\n", time);
+        fs::rename(&other, path).unwrap();
+    });
+}
+
+#[test]
+fn exp_fresh_004_a_second_write_through_a_mapping_is_found() {
+    let dir = Dir::repository();
+    let mapped = Mapped::new(&dir.0.join("src/a.rs"));
     mapped.write(0, b'F');
-    warm(&|| mapped.write(1, b'N'));
+    require_found(&dir, |_| mapped.write(1, b'N'));
 }
 
 /// Where a mapped write leaves no trace, every file is read each time.

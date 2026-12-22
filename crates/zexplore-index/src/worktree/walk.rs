@@ -164,11 +164,14 @@ impl Walker<'_> {
         }
     }
 
+    fn is_submodule(&self, path: &str) -> bool {
+        let recorded = self.tracked.get(path);
+        recorded.is_some_and(|recorded| recorded.mode == SUBMODULE)
+    }
+
+    /// Whether a directory below the root has a `.git` of its own.
     fn is_repository(&self, path: &str) -> bool {
-        self.tracked
-            .get(path)
-            .is_some_and(|recorded| recorded.mode == SUBMODULE)
-            || fs::symlink_metadata(self.on_disk(path).join(".git")).is_ok()
+        self.is_submodule(path) || fs::symlink_metadata(self.on_disk(path).join(".git")).is_ok()
     }
 
     fn tracks_below(&self, path: &str) -> bool {
@@ -178,17 +181,24 @@ impl Walker<'_> {
     }
 
     fn directory(&mut self, directory: &str, ignored: bool) {
-        let Ok(entries) = fs::read_dir(self.on_disk(directory)) else {
+        let listed = fs::read_dir(self.on_disk(directory)).and_then(Iterator::collect);
+        let Ok(entries): Result<Vec<_>, _> = listed else {
             self.walk.found.push((directory.into(), Kind::Unlisted));
             return;
         };
+        let holds = |wanted: &str| {
+            let is = |entry: &fs::DirEntry| entry.file_name().eq_ignore_ascii_case(wanted);
+            entries.iter().any(is)
+        };
+        if !directory.is_empty() && holds(".git") {
+            self.skip(directory.into(), Why::NestedRepository);
+            return;
+        }
         let depth = self.rules.len();
-        self.add_rules(directory);
+        if holds(".gitignore") {
+            self.add_rules(directory);
+        }
         for entry in entries {
-            let Ok(entry) = entry else {
-                self.walk.found.push((directory.into(), Kind::Unlisted));
-                break;
-            };
             match entry.file_name().to_str() {
                 Some(name) if name.eq_ignore_ascii_case(".git") => {}
                 Some(name) if !name.contains('\n') => {
@@ -212,13 +222,10 @@ impl Walker<'_> {
         let ignored = ignored || self.is_ignored(&path, kind.is_dir());
         // On Windows a junction counts as a link here, so it is not entered either.
         if kind.is_dir() {
-            let recorded = self.tracked.get(&path);
-            if recorded.is_some_and(|recorded| recorded.mode == SUBMODULE) {
+            if self.is_submodule(&path) {
                 self.walk.found.push((path, Kind::Submodule));
             } else if ignored && !self.tracks_below(&path) {
                 self.walk.ignored |= self.walk.ignored || holds_a_file(&self.on_disk(&path));
-            } else if self.is_repository(&path) {
-                self.skip(path, Why::NestedRepository);
             } else {
                 self.directory(&path, ignored);
             }
