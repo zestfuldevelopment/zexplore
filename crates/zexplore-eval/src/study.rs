@@ -99,7 +99,9 @@ impl Study {
         let commit = &study.protocol_commit;
         let hex = |b: u8| matches!(b, b'0'..=b'9' | b'a'..=b'f');
         if ![40, 64].contains(&commit.len()) || !commit.bytes().all(hex) {
-            return Err(at(&"protocol_commit is not a whole commit in lowercase hex"));
+            return Err(at(
+                &"protocol_commit is not a whole commit in lowercase hex",
+            ));
         }
         Ok(study)
     }
@@ -577,7 +579,10 @@ impl Runner {
     }
 
     /// One attempt at a planned run. The inner error stops the stage.
-    fn attempt(&mut self, planned: &Planned) -> Result<std::result::Result<(String, String), String>> {
+    fn attempt(
+        &mut self,
+        planned: &Planned,
+    ) -> Result<std::result::Result<(String, String), String>> {
         let arm = schedule::parent_arm(&planned.arm)?;
         let question = self.question(&planned.question)?.clone();
         let id = format!("{}.a{}", planned.run, self.attempts(&planned.run) + 1);
@@ -662,6 +667,7 @@ impl Runner {
     /// A session with no tools and no files.
     fn closed_book(&self, id: &str, cli: Cli, model: &str, effort: &str, prompt: String) -> Config {
         Config {
+            grading: false,
             label: self.label(),
             protocol_commit: Some(self.study.protocol_commit.clone()),
             run_id: id.into(),
@@ -941,8 +947,7 @@ impl Runner {
         let limits = &done.limits;
         let codex = cli == Cli::Codex;
         let balance = limits.credits.filter(|_| codex);
-        let spent =
-            (self.compare_balance(balance) == Some(FELL)).then(|| CREDITS_FELL.to_string());
+        let spent = (self.compare_balance(balance) == Some(FELL)).then(|| CREDITS_FELL.to_string());
         let halt = if let Some(why) = limits.overage.clone().or(spent) {
             Some(needs_person(why))
         } else if codex && limits.highest.is_some_and(|used| used > CODEX_ALARM) {
@@ -1011,7 +1016,9 @@ impl Runner {
         for entry in self.ledger.entries() {
             match entry {
                 Entry::Start {
-                    id, cli: Cli::Codex, ..
+                    id,
+                    cli: Cli::Codex,
+                    ..
                 } => unread.push(id.clone()),
                 Entry::Reading {
                     id, after: true, ..
@@ -1120,13 +1127,15 @@ impl Sender for Runner {
                 .map_err(Stop::Refused)?
                 .map_err(Stop::Limit)?;
         }
-        let config = self.closed_book(
+        let mut config = self.closed_book(
             &id,
             request.cli,
             &request.model,
             &request.effort,
             request.prompt.clone(),
         );
+        // A complete reply is kept though Codex reconnected (protocol 10).
+        config.grading = true;
         self.ledger
             .append(Entry::Start {
                 id: id.clone(),

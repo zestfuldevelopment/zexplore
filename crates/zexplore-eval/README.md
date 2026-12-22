@@ -106,7 +106,7 @@ Linux only. One study file says what runs on this host. Relative paths are from 
 
 ```json
 {
-  "protocol_commit": "<commit of the merged protocol>",
+  "protocol_commit": "<whole commit of the merged protocol, 40 hex digits>",
   "seed": 1,
   "corpus": "corpus",
   "corpus_sha256": "<from study freeze>",
@@ -124,7 +124,6 @@ Linux only. One study file says what runs on this host. Relative paths are from 
 zexplore-eval study freeze study.json                  # the digest to record
 zexplore-eval study plan study.json pilot              # the order, nothing starts
 zexplore-eval study run study.json <dir> screen        # until complete or stopped
-zexplore-eval study run study.json <dir> screen codex  # one CLI's screen runs
 zexplore-eval study grade study.json <dir> <grading dir>  # after `grade prepare`
 zexplore-eval study select study.json <dir> <grading dir>/grades.json
 zexplore-eval study run study.json <dir> pilot
@@ -135,19 +134,20 @@ zexplore-eval study charge <dir> <id> <tokens> <why>   # use outside the runner
 zexplore-eval study resume <dir> <why>
 ```
 
-`run` exits 1 when it stopped and says why. Running it again goes on where it was, without repeating a counted run. `<dir>` is outside any repository and holds the ledger of the screen, the pilot and their grading. **Use one directory for all of them.** A second one counts from zero.
+`run` exits 1 when it stopped and says why. Running it again goes on where it was. A finished block is never made again. A block that was cut off is abandoned and made again from its first run, and the abandoned runs still count towards the limits but are not graded. `<dir>` is outside any repository and holds the ledger of the screen, the pilot and their grading. **Use one directory for all of them.** A second one counts from zero.
 
 - **Arms** are in [`arms/`](arms): `CC-0`, `CC-L`, `CC-G` and `CX-0`. `CC-S` is refused. So is every stage after the pilot.
 - **Order** follows from the seed: blocks are shuffled, and the arms within each block. A plan is fixed by its first run, and a changed seed, arm, binary, prompt or digest is refused afterwards.
 - **Tools** are checked before every session by asking about a definition taken from that repository. A failed check starts no session and pauses the study.
-- **Limits**: 200 runs and 25 million tokens, grading included. A limit reported past 80% pauses until it resets. Overage, a failed isolation check or two invalid attempts in a row pause until `resume`.
+- **Limits**: 200 runs and 25 million tokens, grading included. A block that no longer fits under the run limit is not begun. A limit reported past 80% pauses until it resets. Overage, a failed isolation check or two invalid attempts in a row pause until `resume`. A stop is saved in the same ledger line as what called for it.
+- **Lost Codex responses**: for each reconnect Codex reports, the largest input of any one request in that session is counted again, apart from measured use. With no request on record the use is unknown.
 - **Codex** is read before and after every request with `account/rateLimits/read`, in the sandbox with a lent token and no model request.
   - Nothing starts at 80%, or without a current reading that has a usable window.
-  - A denial (`ordinaryUsageAllowed` false, a limit reached or spend control) is kept in the ledger. Only a later reading that says ordinary usage is allowed lifts it. An unknown permission with no earlier denial leaves it to the windows.
-  - After a request, past 90%, a denial, a missing reading, a fallen credit balance or windows unmoved over 10 requests stop the stage. Each reading after a request records how far the windows moved.
+  - A denial (`ordinaryUsageAllowed` false, a limit reached or spend control) is kept in the ledger. Only a later whole and fresh reading that says ordinary usage is allowed lifts it. An unknown permission with no earlier denial leaves it to the windows.
+  - After a request, past 90%, a denial, a missing reading, a fallen credit balance or windows unmoved over 10 requests stop the stage. After that last one, nobody resumes without explore-lead's word. Each reading after a request records how far the windows moved.
   - Credit use is "not reported". The ledger says only "unchanged" or "fell". The last figure is in `<dir>/codex-balance.private`: **never publish it.**
-- **Digests**: `corpus_sha256` is what `study freeze` prints, which is `zexplore-corpus freeze` over the five files in [`prompts/`](prompts/). The lock file's digest of the same name is refused. A real stage does not start without it, or a pilot without the selection `study select` wrote.
-- **Grading** sends through `study grade`, so its tokens count against the same limits. `<dir>/<stage>-answers.json` is what `grade prepare --answers` reads.
+- **Digests**: `corpus_sha256` is what `study freeze` prints, which is `zexplore-corpus freeze` over the five files in [`prompts/`](prompts/). The lock file's digest of the same name is refused. A real stage does not start without it, or a pilot without the selection `study select` wrote, whose digest is worked out again. `select` takes only a report of this study's own screen that passed its check.
+- **Grading** sends through `study grade`, so its tokens count against the same limits. `<dir>/<stage>-answers.json` is what `grade prepare --answers` reads, and it names each run's record.
 
 The tests use [`examples/fake_cli.rs`](examples/fake_cli.rs) in place of both CLIs and both tools, with no login and no network.
 
@@ -156,7 +156,7 @@ What the study cannot promise:
 - A session's use is known only when it ends. Before each one the runner sets aside a planning figure, or the largest use seen for that kind, so a much larger session can pass 25 million.
 - Claude reports its limits only during a run, so one run can start after other work has passed 80%.
 - Codex gives whole percentages, so a quiet account can look stale after 10 small requests. `resume` starts the count again.
-- One CLI's screen runs made alone are out of block order.
+- The screen and the pilot plan exactly 200 runs, so any repeated run or abandoned block means the last blocks do not fit. explore-lead decides then.
 - A credit balance topped up between two readings would hide spending, and a fall may be other work's.
 
 ## Limits

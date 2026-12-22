@@ -51,9 +51,7 @@ impl Kind {
 #[serde(tag = "event", rename_all = "snake_case")]
 pub enum Entry {
     /// The first line. A ledger of test sessions never takes real ones.
-    Open {
-        real: bool,
-    },
+    Open { real: bool },
     /// A stage's schedule, fixed when its first session starts.
     Plan {
         stage: String,
@@ -63,9 +61,7 @@ pub enum Entry {
     /// A block is begun, or begun again. What an earlier attempt at these
     /// runs gave is no longer counted: it stays here and in the totals, and is
     /// not analysed (protocol section 10).
-    Block {
-        runs: Vec<String>,
-    },
+    Block { runs: Vec<String> },
     Start {
         /// The attempt, and the name of its output directory.
         id: String,
@@ -127,9 +123,7 @@ pub enum Entry {
         why: String,
     },
     /// A person has looked, and every stop before this is lifted.
-    Resume {
-        why: String,
-    },
+    Resume { why: String },
 }
 
 /// Why nothing more may start.
