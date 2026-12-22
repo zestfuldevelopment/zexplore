@@ -560,7 +560,8 @@
       "requires": "runtime",
       "reason": "untyped_receiver",
       "candidates": ["app/source.py#FileSource.read", "app/source.py#MemorySource.read"],
-      "candidates_complete": true
+      "candidates_complete": true,
+      "note": "Nothing in the snapshot calls read_any. By the closed-world rule, source is an instance of one of the two classes here with this method."
     },
     {
       "id": "e23",

@@ -137,7 +137,7 @@
       "reason": "untyped_receiver",
       "candidates": ["plugins.py#parse_config", "plugins.py#parse_yaml"],
       "candidates_complete": true,
-      "note": "Neither candidate is named run."
+      "note": "Neither candidate is named run. Nothing in the snapshot calls call. By the closed-world rule, plugin is the object made by build, the only one here with this member."
     }
   ],
   "text_matches": [],

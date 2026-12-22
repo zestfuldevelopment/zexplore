@@ -840,11 +840,7 @@
       "id": "references-line-parser",
       "operation": "references",
       "subject": "src/config.rs#parse_config_line",
-      "expected": {
-        "completeness": "partial",
-        "results": [{"edge": "e2"}, {"edge": "e19"}, {"edge": "e23"}],
-        "blockers": ["e19"]
-      }
+      "expected": {"completeness": "partial", "results": [{"edge": "e2"}, {"edge": "e23"}], "blockers": ["e19"]}
     }
   ]
 }

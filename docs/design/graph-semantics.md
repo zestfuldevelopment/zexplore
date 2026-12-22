@@ -20,13 +20,30 @@ A **label** says what is true of the source. A **tool's edge** says what the too
 
 A snapshot is a set of files with fixed bytes. Everything below is relative to one snapshot. Code outside it is not considered, so "no callers" means no callers in the snapshot.
 
+**Closed world.** The same limit applies to values. It decides which candidates a label lists for a parameter:
+
+1. If calls in the snapshot supply the parameter, its values are the ones they pass.
+2. If no call in the snapshot supplies it, its values are the snapshot's own modules and the objects its code creates, as far as they have the member being used.
+
+Objects that outside code could assemble are not considered. For example, a caller elsewhere could pass `{ parseConfig: load }` to `runPlugin`, and the label does not list `load`.
+
 - **Path.** Relative, separated by `/`, spelled exactly as stored.
 - **Line.** One plus the number of `0x0A` bytes before the position. A carriage return belongs to the line it ends.
 - **Column.** One plus the number of bytes since the start of the line. Columns count UTF-8 bytes, not characters or UTF-16 units. Convert SCIP and language-server positions before comparing.
 - **Extent.** The inclusive first and last line of a definition. It includes decorators, attributes and overload signatures and excludes comments above them.
-- **Tree digest.** SHA-256 over one line per file, `<file sha256>  <path>\n`, sorted by the UTF-8 bytes of the path. For a Git source, hash blob bytes. A checkout may have converted line endings.
+- **Tree digest.** SHA-256 over one line per file, `<file sha256>  <path>\n`, sorted by the UTF-8 bytes of the path. [What it covers](#what-the-tree-digest-covers) is below.
 
-File modes are left out of the digest because Windows does not keep the executable bit.
+### What the tree digest covers
+
+| Case | Rule |
+| --- | --- |
+| Git source | Every regular file in the pinned commit, hashed from blob bytes. A checkout may have converted line endings. Uncommitted, untracked and ignored files do not count. |
+| Embedded fixture | Every regular file under the source root, whether or not Git tracks it. A symlink there is an error. |
+| Symlinks and submodules in a Git source | Not hashed. The manifest lists each path in `excluded`, without the link target or submodule commit. **Two trees that differ only in those have the same digest.** |
+| File modes and empty directories | Not covered. Windows does not keep the executable bit. |
+| Paths | UTF-8 without newlines. Others are not supported. |
+
+**Undecided: working trees.** ZE-M0 pins commits and fixtures only, so this rule does not say how to digest a tree with uncommitted, untracked or ignored files, or whether to hash its checked-out bytes or the bytes Git would store. The first choice makes the same commit differ between LF and CRLF checkouts. A digest shared between tools has to settle this. It also has to cover link targets and submodule commits, and carry a version.
 
 ## Symbols
 
@@ -76,7 +93,7 @@ A name in a comment, a string or a hidden local is a **text match**, never an ed
 | `external` | The target is outside the snapshot. This is resolved, not unknown. |
 | `unresolvable` | No single target follows from the source. `candidates` lists what the source shows it may reach. |
 
-`candidates_complete` is true when the source shows that nothing else labelled can be reached. It is false for evaluated code and for modules imported by a computed name.
+A `dispatch` label may also have an incomplete list, for example when an implementation is generated and absent. `candidates_complete` is true when the source shows that nothing else labelled can be reached. It is always false for evaluated code and for modules imported by a computed name.
 
 ### Least evidence
 
@@ -108,7 +125,12 @@ The evidence class of a path is its weakest edge, in the order of the table.
 
 **Definitions** takes a simple name and returns every symbol with that name. Resolving a qualified identity returns one symbol or none.
 
-**References** returns every site that names the subject, including calls, imports and re-exports, each with its kind. It leaves out the definition itself and `overrides` edges.
+**References** returns every site that names the subject: the edges whose `to` is the subject, including calls, imports and re-exports, each with its kind. It leaves out the definition itself and `overrides` edges. It has no `possible` results. A site that only has the subject as a candidate names something else:
+
+- `parser(text)` names a parameter. It is a blocker for the functions it may run and a result for none of them.
+- `source.read()` names the declared `Source.read`. It is a reference to that method and not to its implementations.
+
+`callers` returns both kinds as `possible`.
 
 **Callers** and **callees** return distinct symbols, not call sites. Two calls from one function give one caller. The sites are evidence for that caller.
 
@@ -149,11 +171,11 @@ Point 5 needs care, because comparing names is not enough. A function can reach 
 
 Otherwise the answer is `partial`. Type or data-flow analysis may rule out a site that fails this test, if it proves that the site cannot reach the symbol. The labels are decided that way, by reading.
 
-An unresolvable site stays a blocker even when all its candidates are known, because the source does not say which one runs. A `dispatch` site with complete candidates is not a blocker. Its implementations are returned as `possible`.
+An unresolvable site stays a blocker even when all its candidates are known, because the source does not say which one runs. A `dispatch` site with complete candidates is not a blocker, and `callers` returns it as `possible` for each implementation. Any site with incomplete candidates blocks every caller and reference query, and every `callees` query that expands the function holding it.
 
 A partial answer lists its reasons. Every answer says that it covers the authorized scope, in the same words whether or not anything was left out. It never reveals that something was withheld, or any name, count or edge from outside the scope (EXP-ISO-001).
 
-In a label, `completeness` is the strongest claim the source supports and `blockers` names the edges that prevent more.
+In a label, `completeness` is the strongest claim the source supports and `blockers` names the edges that prevent more. The same blockers apply to references, which is cautious: the site may not name the subject even if it reaches it.
 
 ## Grading
 
@@ -171,6 +193,8 @@ In a label, `completeness` is the strongest claim the source supports and `block
 | Text match | Any edge | Wrong |
 
 For whole answers, claiming `complete` when the label is `partial`, or while results are missing, is **false completeness**. Count it on its own, because it is the error that makes an agent act on a wrong "no callers". Claiming `partial` when the label is `complete` is a coverage limit.
+
+Grade `references` against the exact set of sites. Reporting a candidate site there is a false positive, and leaving it out is correct if the answer is `partial`. Grade `callers` and `callees` by certainty: a `possible` label returned as `certain` is wrong, and one left out of a `partial` answer is missed but disclosed.
 
 Compute precision and recall per language and edge kind, with counts. Leave out edges to external symbols, locals, parameters and modules. SCIP has no call role, so score its occurrences as references, where a labelled call also counts as a reference.
 
@@ -215,7 +239,7 @@ Each of the first three also holds a comment, a string and a hidden local that c
 uv run corpus/schema/check.py --self-test
 ```
 
-The checker validates both files against their schemas, compares every digest and position with the bytes on disk, and finds any use of a labelled name that has no label. It recomputes each expected answer from the labelled edges. The self-test breaks a copy of each fixture in nine ways and requires a rejection for the right reason. The checker reads files only. It never runs fixture code.
+The checker validates both files against their schemas, compares every digest and position with the bytes on disk, and finds any use of a labelled name that has no label. It recomputes each expected answer from the labelled edges. The self-test breaks a copy of each fixture in nine ways, or ten if it has a `dispatch` edge, and requires a rejection for the right reason. The checker reads files only. It never runs fixture code.
 
 The checker is an authoring aid. Evidence for EXP-PLAT-001 comes from the Rust reader (ZEXP-10), and both must agree on every fixture.
 

@@ -89,7 +89,7 @@
   "$defs": {
     "slug": { "type": "string", "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$" },
     "sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
-    "path": { "type": "string", "pattern": "^[^/\\\\][^\\\\]*$", "description": "Relative, '/' separated, no '.' or '..' segments, spelled exactly as stored." },
+    "path": { "type": "string", "pattern": "^[^/\\\\\n][^\\\\\n]*$", "description": "Relative, '/' separated, no newline, no '.' or '..' segments, spelled exactly as stored." },
     "language": { "type": "string", "pattern": "^[a-z][a-z0-9+#-]*$" }
   }
 }

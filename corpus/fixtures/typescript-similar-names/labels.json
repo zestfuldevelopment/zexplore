@@ -541,7 +541,7 @@
       "reason": "untyped_receiver",
       "candidates": ["src/config.ts#parseConfig", "src/legacy.ts#parseConfig"],
       "candidates_complete": true,
-      "note": "plugin is any. The candidates are the symbols a module object can expose under this name."
+      "note": "plugin is any, and nothing in the snapshot calls runPlugin. By the closed-world rule, plugin is one of the module objects of config, index or legacy, the only objects here with this member."
     },
     {
       "id": "e21",

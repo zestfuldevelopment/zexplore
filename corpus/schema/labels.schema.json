@@ -131,7 +131,7 @@
                   ]
                 }
               },
-              "blockers": { "type": "array", "uniqueItems": true, "items": { "type": "string", "pattern": "^e[0-9]+$" }, "description": "Unresolvable edges that may reach what was asked. Any blocker makes the answer partial." }
+              "blockers": { "type": "array", "uniqueItems": true, "items": { "type": "string", "pattern": "^e[0-9]+$" }, "description": "Unresolvable edges that may reach what was asked, and any edge whose candidates are incomplete. Any blocker makes the answer partial." }
             }
           },
           "note": { "type": "string" }

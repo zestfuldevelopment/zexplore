@@ -78,7 +78,7 @@ def check_manifest(directory, manifest):
         errors.append(f"not in manifest: {path}")
     for f in manifest["files"]:
         path = f["path"]
-        if any(part in ("", ".", "..") for part in path.split("/")):
+        if "\n" in path or any(part in ("", ".", "..") for part in path.split("/")):
             errors.append(f"path is not normalized: {path}")
         elif path not in on_disk:
             errors.append(f"missing on disk: {path}")
@@ -148,10 +148,12 @@ def expected_answer(labels, query):
     """Recompute a query's answer from the labelled symbols and edges."""
     symbols = {s["id"]: s for s in labels["symbols"]}
     edges = labels["edges"]
-    unresolvable = [e for e in edges if e["resolution"] == "unresolvable"]
+    # A dispatch edge with an incomplete candidate list hides targets just as an unresolvable edge does.
+    uncertain = [e for e in edges if e["resolution"] == "unresolvable" or not e.get("candidates_complete", True)]
 
     def may_reach(targets):
-        return [e for e in unresolvable if not e["candidates_complete"] or targets & set(e["candidates"])]
+        return [e for e in uncertain if not e["candidates_complete"]
+                or e["resolution"] == "unresolvable" and targets & set(e["candidates"])]
 
     def position(symbol_id):
         s = symbols[symbol_id]
@@ -161,9 +163,9 @@ def expected_answer(labels, query):
     if operation == "definitions":
         ids = [s["id"] for s in labels["symbols"] if s["name"] == query["name"] and s["kind"] != "module"]
         results = [{"symbol": i} for i in sorted(ids, key=position)]
-        blockers = [e for e in unresolvable if e["reason"] == "evaluated_code"]
+        blockers = [e for e in uncertain if e.get("reason") == "evaluated_code"]
     elif operation == "references":
-        hits = [e for e in edges if e["kind"] != "overrides" and reaches(e, query["subject"])]
+        hits = [e for e in edges if e["kind"] != "overrides" and e["to"] == query["subject"]]
         hits.sort(key=lambda e: (path_key(e["site"]["file"]), e["site"]["line"], e["site"]["column"], int(e["id"][1:])))
         results = [{"edge": e["id"]} for e in hits]
         blockers = may_reach({query["subject"]})
@@ -172,7 +174,7 @@ def expected_answer(labels, query):
         order = sorted(found, key=lambda s: (found[s][0], position(s)))
         results = [{"symbol": s, "depth": found[s][0], "certainty": found[s][1]} for s in order]
         expanded = {query["subject"]} | {s for s in found if found[s][0] < query["depth"]}
-        blockers = may_reach(expanded) if operation == "callers" else [e for e in unresolvable if e["from"] in expanded]
+        blockers = may_reach(expanded) if operation == "callers" else [e for e in uncertain if e["from"] in expanded]
     return {"completeness": "partial" if blockers else "complete", "results": results,
             "blockers": sorted((e["id"] for e in blockers), key=lambda i: int(i[1:]))}
 
@@ -314,6 +316,18 @@ def self_test(directory):
             completeness="partial" if d["labels"]["queries"][empty]["expected"]["completeness"] == "complete" else "complete")), "edges give"),
         ("unknown field", edit(lambda d: d["manifest"].update(extra=1)), "manifest.schema.json"),
     ]
+    dispatch = next((i for i, e in enumerate(labels["edges"]) if e["resolution"] == "dispatch"), None)
+    if dispatch is not None:
+        def hide_implementation(documents):
+            """Drop one implementation from an incomplete list, then claim that it has no callers."""
+            edge = documents["labels"]["edges"][dispatch]
+            hidden = edge["candidates"].pop(0)
+            edge["candidates_complete"] = False
+            documents["labels"]["queries"] = [{
+                "id": "false-empty", "operation": "callers", "subject": hidden, "depth": 1,
+                "expected": {"completeness": "complete", "results": [], "blockers": []}}]
+        cases.append(("incomplete dispatch claimed as verified empty", edit(hide_implementation),
+                      f'query false-empty: edges give {{"completeness": "partial", "results": [], "blockers": ["{labels["edges"][dispatch]["id"]}"]}}'))
     failed = 0
     for name, breaker, reason in cases:
         with tempfile.TemporaryDirectory() as scratch:
