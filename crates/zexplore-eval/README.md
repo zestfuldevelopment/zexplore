@@ -1,6 +1,6 @@
 # zexplore-eval
 
-Checks the evaluation fixtures offline and runs isolated agent sessions for the [evaluation protocol](../../docs/evaluation/protocol.md).
+Checks the evaluation fixtures offline, runs isolated agent sessions and schedules the screen and pilot of the [evaluation protocol](../../docs/evaluation/protocol.md).
 
 ```sh
 # Check bytes, digests, labels and expected answers. No network, no login. Any host.
@@ -57,10 +57,10 @@ Each run writes `<out>/<run_id>/`:
 
 ## Blind grading
 
-`grade` scores recorded answers as sections 4.6 and 9.3 of the protocol require. It never starts a session. The scheduler calls `grading::Folder::run` with its own `Sender`, which also counts the tokens.
+`grade` scores recorded answers as sections 4.6 and 9.3 of the protocol require. It never starts a session. `study grade` sends its batches, through the scheduler's `Sender`, which also counts the tokens.
 
 1. `grade prepare` freezes the answers into `<dir>/private/table.json`. It hides what shows the arm, gives every item a random ID, and pairs each claim with its cited lines.
-2. The scheduler sends the batches. Each reply is saved as it arrives, so a stopped stage goes on where it left off. Both graders score the 20 planted answers first, and one below 18 stops the stage before any real answer is sent.
+2. `study grade` sends the batches. Each reply is saved as it arrives, so a stopped stage goes on where it left off. Both graders score the 20 planted answers first, and one below 18 stops the stage before any real answer is sent.
 3. `grade status` writes one page for each item that needs a reviewer: `sheets/third/` where the graders disagreed or gave no usable verdict, `sheets/check/` for the 10% sample.
 4. `grade decide` records a reviewer's reply, exactly as the page asks for it: `{"reviewer": "...", "verdicts": [...]}`. Give it one reply at a time, or join the `verdicts` of one reviewer.
 5. `grade report` writes `grades.json`, which holds numbers and IDs only. It refuses while any item lacks its reviewer.
@@ -99,6 +99,64 @@ Known limits:
 - It gets a short-lived access token from the existing subscription login. The refresh token and API keys stay behind, and nothing is written to disk.
 - The only way out is a proxy that allows the CLI's inference host. For each connection the runner looks up the owning process and refuses all but the CLI itself, so shells, MCP servers and further copies of the CLI cannot reach the provider. `isolation.not_cli` counts refusals by program.
 - `record.json` lists the namespaces and mounts that were in force, as seen from inside.
+
+## Screen and pilot
+
+Linux only. One study file says what runs on this host. Relative paths are from the file's own directory.
+
+```json
+{
+  "protocol_commit": "<whole commit of the merged protocol, 40 hex digits>",
+  "seed": 1,
+  "corpus": "corpus",
+  "corpus_sha256": "<from study freeze>",
+  "selection_sha256": "<after the screen>",
+  "login": "subscription",
+  "claude": "<native claude binary>",
+  "codex": "<package>/bin/codex",
+  "tools": {"search-control": "<package dir>", "codegraph": "<package dir>"},
+  "repositories": {"<corpus id>": {"git_dir": "<clone with the pinned commit>"}},
+  "controls": {"claude": "<control report>", "codex": "<control report>"}
+}
+```
+
+```sh
+zexplore-eval study freeze study.json                  # the digest to record
+zexplore-eval study plan study.json pilot              # the order, nothing starts
+zexplore-eval study run study.json <dir> screen        # until complete or stopped
+zexplore-eval study grade study.json <dir> <grading dir>  # after `grade prepare`
+zexplore-eval study select study.json <dir> <grading dir>/grades.json
+zexplore-eval study run study.json <dir> pilot
+zexplore-eval study status study.json <dir> pilot      # no answers, no per-run use
+zexplore-eval study limits study.json                  # read Codex's limits
+zexplore-eval study resolve <dir> <attempt> <tokens> <why>
+zexplore-eval study charge <dir> <id> <tokens> <why>   # use outside the runner
+zexplore-eval study resume <dir> <why>
+```
+
+`run` exits 1 when it stopped and says why. Running it again goes on where it was. A finished block is never made again. A block that was cut off is abandoned and made again from its first run, and the abandoned runs still count towards the limits but are not graded. `<dir>` is outside any repository and holds the ledger of the screen, the pilot and their grading. **Use one directory for all of them.** A second one counts from zero.
+
+- **Arms** are in [`arms/`](arms): `CC-0`, `CC-L`, `CC-G` and `CX-0`. `CC-S` is refused. So is every stage after the pilot.
+- **Order** follows from the seed: blocks are shuffled, and the arms within each block. A plan is fixed by its first run, and a changed seed, arm, binary, prompt or digest is refused afterwards.
+- **Tools** are checked before every session by asking about a definition taken from that repository. A failed check starts no session and pauses the study.
+- **Limits**: 230 starts and 25 million tokens, grading included. 200 starts are the planned runs' first ones. 30 are for repeats and for blocks made again, counted apart. A block that no longer fits is not begun. A run that needs a 31st extra start stops everything. A limit reported past 80% pauses until it resets. Overage, a failed isolation check or two invalid attempts in a row pause until `resume`. A stop is saved in the same ledger line as what called for it.
+- **Lost Codex responses**: for each reconnect Codex reports, the largest input of any one request in that session is counted again, apart from measured use. With no request on record the use is unknown.
+- **Codex** is read before and after every request with `account/rateLimits/read`, in the sandbox with a lent token and no model request.
+  - Nothing starts at 80%, or without a current reading that has a usable window.
+  - A denial (`ordinaryUsageAllowed` false, a limit reached or spend control) is kept in the ledger. Only a later whole and fresh reading that says ordinary usage is allowed lifts it. An unknown permission with no earlier denial leaves it to the windows.
+  - After a request, past 90%, a denial, a missing reading, a fallen credit balance or windows unmoved over 10 requests stop the stage. After that last one, nobody resumes without explore-lead's word. Each reading after a request records how far the windows moved.
+  - Credit use is "not reported". The ledger says only "unchanged", "fell" or "lost". The last figure is in `<dir>/codex-balance.private`: **never publish it.** If a balance was seen and that file is missing or unreadable, the study stops.
+- **Digests**: `corpus_sha256` is what `study freeze` prints, which is `zexplore-corpus freeze` over the five files in [`prompts/`](prompts/). The lock file's digest of the same name is refused. A real stage does not start without it, or a pilot without the selection `study select` wrote, whose digest is worked out again. `select` takes only a report of this study's own screen that passed its check.
+- **Grading** sends through `study grade`, so its tokens count against the same limits. `<dir>/<stage>-answers.json` is what `grade prepare --answers` reads, and it names each run's record.
+
+The tests use [`examples/fake_cli.rs`](examples/fake_cli.rs) in place of both CLIs and both tools, with no login and no network.
+
+What the study cannot promise:
+
+- A session's use is known only when it ends. Before each one the runner sets aside a planning figure, or the largest use seen for that kind, so a much larger session can pass 25 million.
+- Claude reports its limits only during a run, so one run can start after other work has passed 80%.
+- Codex gives whole percentages, so a quiet account can look stale after 10 small requests. `resume` starts the count again.
+- A credit balance topped up between two readings would hide spending, and a fall may be other work's.
 
 ## Limits
 

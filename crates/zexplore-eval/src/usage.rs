@@ -24,6 +24,15 @@ pub enum Cli {
     Codex,
 }
 
+impl Cli {
+    pub fn name(self) -> &'static str {
+        match self {
+            Cli::Claude => "claude",
+            Cli::Codex => "codex",
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
 pub struct Tokens {
     pub uncached: Option<u64>,
