@@ -24,6 +24,6 @@ zexplore mcp
 
 Start with a labelled fixture containing two similarly named symbols. Document the expected callers and the cases where the parser cannot resolve an edge.
 
-[Contribute](CONTRIBUTING.md) · [Report a security concern](SECURITY.md) · [Apache-2.0](LICENSE)
+[Contribute](CONTRIBUTING.md) · [Develop](CONTRIBUTING.md#development) · [Report a security concern](SECURITY.md) · [Apache-2.0](LICENSE)
 
 Part of **Zestful Agents**. The other standalone tools are [zcage](https://github.com/zestfuldevelopment/zcage) and [zrig](https://github.com/zestfuldevelopment/zrig).
