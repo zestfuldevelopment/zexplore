@@ -216,22 +216,28 @@ pub fn read(index_path: &Path, root: &Path, syntax_defs: &HashSet<Site>) -> Resu
     Ok(Read { info, analysis })
 }
 
+/// Producers differ on where a token ends (scip-python spans `a as b`), so sites
+/// are joined on where it starts.
+fn start(site: &Site) -> (&str, u32, u32) {
+    (&site.file, site.line, site.column)
+}
+
 /// SCIP has no call role. Take the kind of each site, and its enclosing
 /// definition, from the syntax analysis of the same snapshot.
 pub fn with_call_sites(scip: &Analysis, syntax: &Analysis) -> Analysis {
-    let mut at: HashMap<&Site, (EdgeKind, &Option<Site>)> = HashMap::new();
+    let mut at: HashMap<(&str, u32, u32), (EdgeKind, &Option<Site>)> = HashMap::new();
     for e in &syntax.edges {
-        at.insert(&e.site, (e.kind, &e.from));
+        at.insert(start(&e.site), (e.kind, &e.from));
     }
     for u in &syntax.unresolved {
-        at.entry(&u.site).or_insert((u.kind, &u.from));
+        at.entry(start(&u.site)).or_insert((u.kind, &u.from));
     }
     let edges = scip
         .edges
         .iter()
         .map(|e| {
             let mut e = e.clone();
-            if let Some((kind, from)) = at.get(&e.site) {
+            if let Some((kind, from)) = at.get(&start(&e.site)) {
                 (e.kind, e.from) = (*kind, (*from).clone());
             }
             e

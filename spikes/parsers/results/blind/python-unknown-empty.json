@@ -1,0 +1,180 @@
+{
+  "scip_alone": {
+    "corpus": "python-unknown-empty",
+    "edges": {
+      "references": {
+        "candidate_targets": 0,
+        "disclosed_misses": 0,
+        "expected": 1,
+        "false_negative": 0,
+        "false_positive": 0,
+        "misses": [],
+        "overclaimed_evidence": 0,
+        "precision": 1.0,
+        "recall": 1.0,
+        "true_positive": 1,
+        "wrong": [],
+        "wrong_enclosing_symbol": 0
+      }
+    },
+    "label_kinds_not_emitted": {},
+    "labelling": "exhaustive",
+    "no_target_sites": {
+      "abstained": 1,
+      "claimed_a_wrong_target": 0,
+      "inferred_candidate_edges": 0
+    },
+    "symbols": {
+      "candidate_targets": 0,
+      "disclosed_misses": 0,
+      "expected": 4,
+      "false_negative": 0,
+      "false_positive": 0,
+      "misses": [],
+      "overclaimed_evidence": 0,
+      "precision": 1.0,
+      "recall": 1.0,
+      "true_positive": 4,
+      "wrong": [],
+      "wrong_enclosing_symbol": 0
+    }
+  },
+  "scip_info": {
+    "definitions": 4,
+    "documents": 1,
+    "documents_with_embedded_text": 0,
+    "enclosing_ranges": 4,
+    "implementation_relationships": 0,
+    "import_roles": 0,
+    "index_bytes": 1687,
+    "missing_files": 0,
+    "occurrences": 13,
+    "out_of_range": 0,
+    "position_encodings": [
+      "UnspecifiedPositionEncoding"
+    ],
+    "rejected_paths": 0,
+    "tool": "scip-python",
+    "tool_version": "0.6.8"
+  },
+  "scip_with_syntax_call_sites": {
+    "corpus": "python-unknown-empty",
+    "edges": {
+      "calls": {
+        "candidate_targets": 0,
+        "disclosed_misses": 0,
+        "expected": 1,
+        "false_negative": 0,
+        "false_positive": 0,
+        "misses": [],
+        "overclaimed_evidence": 0,
+        "precision": 1.0,
+        "recall": 1.0,
+        "true_positive": 1,
+        "wrong": [],
+        "wrong_enclosing_symbol": 0
+      }
+    },
+    "label_kinds_not_emitted": {},
+    "labelling": "exhaustive",
+    "no_target_sites": {
+      "abstained": 1,
+      "claimed_a_wrong_target": 0,
+      "inferred_candidate_edges": 0
+    },
+    "symbols": {
+      "candidate_targets": 0,
+      "disclosed_misses": 0,
+      "expected": 4,
+      "false_negative": 0,
+      "false_positive": 0,
+      "misses": [],
+      "overclaimed_evidence": 0,
+      "precision": 1.0,
+      "recall": 1.0,
+      "true_positive": 4,
+      "wrong": [],
+      "wrong_enclosing_symbol": 0
+    }
+  },
+  "tree_sitter_name": {
+    "corpus": "python-unknown-empty",
+    "edges": {
+      "calls": {
+        "candidate_targets": 0,
+        "disclosed_misses": 0,
+        "expected": 1,
+        "false_negative": 0,
+        "false_positive": 0,
+        "misses": [],
+        "overclaimed_evidence": 0,
+        "precision": 1.0,
+        "recall": 1.0,
+        "true_positive": 1,
+        "wrong": [],
+        "wrong_enclosing_symbol": 0
+      }
+    },
+    "label_kinds_not_emitted": {},
+    "labelling": "exhaustive",
+    "no_target_sites": {
+      "abstained": 1,
+      "claimed_a_wrong_target": 0,
+      "inferred_candidate_edges": 0
+    },
+    "symbols": {
+      "candidate_targets": 0,
+      "disclosed_misses": 0,
+      "expected": 4,
+      "false_negative": 0,
+      "false_positive": 0,
+      "misses": [],
+      "overclaimed_evidence": 0,
+      "precision": 1.0,
+      "recall": 1.0,
+      "true_positive": 4,
+      "wrong": [],
+      "wrong_enclosing_symbol": 0
+    }
+  },
+  "tree_sitter_scoped": {
+    "corpus": "python-unknown-empty",
+    "edges": {
+      "calls": {
+        "candidate_targets": 0,
+        "disclosed_misses": 0,
+        "expected": 1,
+        "false_negative": 0,
+        "false_positive": 0,
+        "misses": [],
+        "overclaimed_evidence": 0,
+        "precision": 1.0,
+        "recall": 1.0,
+        "true_positive": 1,
+        "wrong": [],
+        "wrong_enclosing_symbol": 0
+      }
+    },
+    "label_kinds_not_emitted": {},
+    "labelling": "exhaustive",
+    "no_target_sites": {
+      "abstained": 1,
+      "claimed_a_wrong_target": 0,
+      "inferred_candidate_edges": 0
+    },
+    "symbols": {
+      "candidate_targets": 0,
+      "disclosed_misses": 0,
+      "expected": 4,
+      "false_negative": 0,
+      "false_positive": 0,
+      "misses": [],
+      "overclaimed_evidence": 0,
+      "precision": 1.0,
+      "recall": 1.0,
+      "true_positive": 4,
+      "wrong": [],
+      "wrong_enclosing_symbol": 0
+    }
+  }
+}

@@ -1,0 +1,434 @@
+{
+  "scip_alone": {
+    "corpus": "python-similar-names",
+    "edges": {
+      "references": {
+        "candidate_targets": 0,
+        "disclosed_misses": 0,
+        "expected": 21,
+        "false_negative": 0,
+        "false_positive": 0,
+        "misses": [],
+        "overclaimed_evidence": 0,
+        "precision": 1.0,
+        "recall": 1.0,
+        "true_positive": 21,
+        "wrong": [],
+        "wrong_enclosing_symbol": 0
+      }
+    },
+    "label_kinds_not_emitted": {},
+    "labelling": "exhaustive",
+    "no_target_sites": {
+      "abstained": 3,
+      "claimed_a_wrong_target": 0,
+      "inferred_candidate_edges": 0
+    },
+    "symbols": {
+      "candidate_targets": 0,
+      "disclosed_misses": 0,
+      "expected": 22,
+      "false_negative": 0,
+      "false_positive": 0,
+      "misses": [],
+      "overclaimed_evidence": 0,
+      "precision": 1.0,
+      "recall": 1.0,
+      "true_positive": 22,
+      "wrong": [],
+      "wrong_enclosing_symbol": 0
+    }
+  },
+  "scip_info": {
+    "definitions": 24,
+    "documents": 6,
+    "documents_with_embedded_text": 0,
+    "enclosing_ranges": 22,
+    "implementation_relationships": 0,
+    "import_roles": 0,
+    "index_bytes": 12341,
+    "missing_files": 0,
+    "occurrences": 112,
+    "out_of_range": 0,
+    "position_encodings": [
+      "UnspecifiedPositionEncoding"
+    ],
+    "rejected_paths": 0,
+    "tool": "scip-python",
+    "tool_version": "0.6.8"
+  },
+  "scip_with_syntax_call_sites": {
+    "corpus": "python-similar-names",
+    "edges": {
+      "calls": {
+        "candidate_targets": 0,
+        "disclosed_misses": 0,
+        "expected": 13,
+        "false_negative": 0,
+        "false_positive": 0,
+        "misses": [],
+        "overclaimed_evidence": 0,
+        "precision": 1.0,
+        "recall": 1.0,
+        "true_positive": 13,
+        "wrong": [],
+        "wrong_enclosing_symbol": 0
+      },
+      "imports": {
+        "candidate_targets": 0,
+        "disclosed_misses": 0,
+        "expected": 4,
+        "false_negative": 0,
+        "false_positive": 2,
+        "misses": [],
+        "overclaimed_evidence": 0,
+        "precision": 0.667,
+        "recall": 1.0,
+        "true_positive": 4,
+        "wrong": [
+          {
+            "decoy": false,
+            "site": "app/__init__.py:1:21",
+            "to": "app/config.py:5:5"
+          },
+          {
+            "decoy": false,
+            "site": "app/__init__.py:2:21",
+            "to": "app/legacy.py:4:5"
+          }
+        ],
+        "wrong_enclosing_symbol": 0
+      },
+      "re_exports": {
+        "candidate_targets": 0,
+        "disclosed_misses": 0,
+        "expected": 2,
+        "false_negative": 2,
+        "false_positive": 0,
+        "misses": [
+          {
+            "edge": "e1",
+            "requires": "syntax",
+            "resolution": "exact",
+            "site": "app/__init__.py:1:21"
+          },
+          {
+            "edge": "e2",
+            "requires": "syntax",
+            "resolution": "exact",
+            "site": "app/__init__.py:2:21"
+          }
+        ],
+        "overclaimed_evidence": 0,
+        "precision": null,
+        "recall": 0.0,
+        "true_positive": 0,
+        "wrong": [],
+        "wrong_enclosing_symbol": 0
+      },
+      "references": {
+        "candidate_targets": 0,
+        "disclosed_misses": 0,
+        "expected": 2,
+        "false_negative": 0,
+        "false_positive": 0,
+        "misses": [],
+        "overclaimed_evidence": 0,
+        "precision": 1.0,
+        "recall": 1.0,
+        "true_positive": 2,
+        "wrong": [],
+        "wrong_enclosing_symbol": 0
+      }
+    },
+    "label_kinds_not_emitted": {},
+    "labelling": "exhaustive",
+    "no_target_sites": {
+      "abstained": 3,
+      "claimed_a_wrong_target": 0,
+      "inferred_candidate_edges": 0
+    },
+    "symbols": {
+      "candidate_targets": 0,
+      "disclosed_misses": 0,
+      "expected": 22,
+      "false_negative": 0,
+      "false_positive": 0,
+      "misses": [],
+      "overclaimed_evidence": 0,
+      "precision": 1.0,
+      "recall": 1.0,
+      "true_positive": 22,
+      "wrong": [],
+      "wrong_enclosing_symbol": 0
+    }
+  },
+  "tree_sitter_name": {
+    "corpus": "python-similar-names",
+    "edges": {
+      "calls": {
+        "candidate_targets": 0,
+        "disclosed_misses": 1,
+        "expected": 13,
+        "false_negative": 1,
+        "false_positive": 7,
+        "misses": [
+          {
+            "edge": "e17",
+            "requires": "syntax",
+            "resolution": "exact",
+            "site": "app/loader.py:17:12"
+          }
+        ],
+        "overclaimed_evidence": 0,
+        "precision": 0.632,
+        "recall": 0.923,
+        "true_positive": 12,
+        "wrong": [
+          {
+            "edge": "e7",
+            "site": "app/config.py:12:12",
+            "to": "app/legacy.py:4:5"
+          },
+          {
+            "edge": "e10",
+            "site": "app/legacy.py:16:34",
+            "to": "app/config.py:5:5"
+          },
+          {
+            "edge": "e13",
+            "site": "app/loader.py:5:12",
+            "to": "app/legacy.py:4:5"
+          },
+          {
+            "edge": "e14",
+            "site": "app/loader.py:9:19",
+            "to": "app/legacy.py:4:5"
+          },
+          {
+            "edge": "e24",
+            "site": "app/source.py:16:27",
+            "to": "app/source.py:2:9"
+          },
+          {
+            "decoy": true,
+            "site": "app/loader.py:22:12",
+            "to": "app/config.py:5:5"
+          },
+          {
+            "decoy": true,
+            "site": "app/loader.py:22:12",
+            "to": "app/legacy.py:4:5"
+          }
+        ],
+        "wrong_enclosing_symbol": 0
+      },
+      "imports": {
+        "candidate_targets": 0,
+        "disclosed_misses": 0,
+        "expected": 4,
+        "false_negative": 0,
+        "false_positive": 2,
+        "misses": [],
+        "overclaimed_evidence": 0,
+        "precision": 0.667,
+        "recall": 1.0,
+        "true_positive": 4,
+        "wrong": [
+          {
+            "decoy": false,
+            "site": "app/__init__.py:1:21",
+            "to": "app/config.py:5:5"
+          },
+          {
+            "decoy": false,
+            "site": "app/__init__.py:2:21",
+            "to": "app/legacy.py:4:5"
+          }
+        ],
+        "wrong_enclosing_symbol": 0
+      },
+      "re_exports": {
+        "candidate_targets": 0,
+        "disclosed_misses": 0,
+        "expected": 2,
+        "false_negative": 2,
+        "false_positive": 0,
+        "misses": [
+          {
+            "edge": "e1",
+            "requires": "syntax",
+            "resolution": "exact",
+            "site": "app/__init__.py:1:21"
+          },
+          {
+            "edge": "e2",
+            "requires": "syntax",
+            "resolution": "exact",
+            "site": "app/__init__.py:2:21"
+          }
+        ],
+        "overclaimed_evidence": 0,
+        "precision": null,
+        "recall": 0.0,
+        "true_positive": 0,
+        "wrong": [],
+        "wrong_enclosing_symbol": 0
+      },
+      "references": {
+        "candidate_targets": 0,
+        "disclosed_misses": 0,
+        "expected": 2,
+        "false_negative": 0,
+        "false_positive": 1,
+        "misses": [],
+        "overclaimed_evidence": 0,
+        "precision": 0.667,
+        "recall": 1.0,
+        "true_positive": 2,
+        "wrong": [
+          {
+            "edge": "e18",
+            "site": "app/loader.py:26:21",
+            "to": "app/legacy.py:4:5"
+          }
+        ],
+        "wrong_enclosing_symbol": 0
+      }
+    },
+    "label_kinds_not_emitted": {},
+    "labelling": "exhaustive",
+    "no_target_sites": {
+      "abstained": 2,
+      "claimed_a_wrong_target": 0,
+      "inferred_candidate_edges": 2
+    },
+    "symbols": {
+      "candidate_targets": 0,
+      "disclosed_misses": 0,
+      "expected": 22,
+      "false_negative": 0,
+      "false_positive": 0,
+      "misses": [],
+      "overclaimed_evidence": 0,
+      "precision": 1.0,
+      "recall": 1.0,
+      "true_positive": 22,
+      "wrong": [],
+      "wrong_enclosing_symbol": 0
+    }
+  },
+  "tree_sitter_scoped": {
+    "corpus": "python-similar-names",
+    "edges": {
+      "calls": {
+        "candidate_targets": 0,
+        "disclosed_misses": 1,
+        "expected": 13,
+        "false_negative": 1,
+        "false_positive": 0,
+        "misses": [
+          {
+            "edge": "e24",
+            "requires": "types",
+            "resolution": "exact",
+            "site": "app/source.py:16:27"
+          }
+        ],
+        "overclaimed_evidence": 0,
+        "precision": 1.0,
+        "recall": 0.923,
+        "true_positive": 12,
+        "wrong": [],
+        "wrong_enclosing_symbol": 0
+      },
+      "imports": {
+        "candidate_targets": 0,
+        "disclosed_misses": 0,
+        "expected": 4,
+        "false_negative": 0,
+        "false_positive": 2,
+        "misses": [],
+        "overclaimed_evidence": 0,
+        "precision": 0.667,
+        "recall": 1.0,
+        "true_positive": 4,
+        "wrong": [
+          {
+            "decoy": false,
+            "site": "app/__init__.py:1:21",
+            "to": "app/config.py:5:5"
+          },
+          {
+            "decoy": false,
+            "site": "app/__init__.py:2:21",
+            "to": "app/legacy.py:4:5"
+          }
+        ],
+        "wrong_enclosing_symbol": 0
+      },
+      "re_exports": {
+        "candidate_targets": 0,
+        "disclosed_misses": 0,
+        "expected": 2,
+        "false_negative": 2,
+        "false_positive": 0,
+        "misses": [
+          {
+            "edge": "e1",
+            "requires": "syntax",
+            "resolution": "exact",
+            "site": "app/__init__.py:1:21"
+          },
+          {
+            "edge": "e2",
+            "requires": "syntax",
+            "resolution": "exact",
+            "site": "app/__init__.py:2:21"
+          }
+        ],
+        "overclaimed_evidence": 0,
+        "precision": null,
+        "recall": 0.0,
+        "true_positive": 0,
+        "wrong": [],
+        "wrong_enclosing_symbol": 0
+      },
+      "references": {
+        "candidate_targets": 0,
+        "disclosed_misses": 0,
+        "expected": 2,
+        "false_negative": 0,
+        "false_positive": 0,
+        "misses": [],
+        "overclaimed_evidence": 0,
+        "precision": 1.0,
+        "recall": 1.0,
+        "true_positive": 2,
+        "wrong": [],
+        "wrong_enclosing_symbol": 0
+      }
+    },
+    "label_kinds_not_emitted": {},
+    "labelling": "exhaustive",
+    "no_target_sites": {
+      "abstained": 3,
+      "claimed_a_wrong_target": 0,
+      "inferred_candidate_edges": 0
+    },
+    "symbols": {
+      "candidate_targets": 0,
+      "disclosed_misses": 0,
+      "expected": 22,
+      "false_negative": 0,
+      "false_positive": 0,
+      "misses": [],
+      "overclaimed_evidence": 0,
+      "precision": 1.0,
+      "recall": 1.0,
+      "true_positive": 22,
+      "wrong": [],
+      "wrong_enclosing_symbol": 0
+    }
+  }
+}
