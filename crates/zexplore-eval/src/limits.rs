@@ -53,6 +53,9 @@ pub struct Limits {
     /// does not show that nothing was spent.
     #[serde(skip)]
     pub credits: Option<f64>,
+    /// A balance was reported, without saying what it was.
+    #[serde(default)]
+    pub balance_reported: bool,
     #[serde(skip)]
     codex: bool,
 }
@@ -161,6 +164,7 @@ impl Limits {
         }
         if let Some(balance) = number(&snapshot["credits"]["balance"]) {
             self.credits = Some(self.credits.map_or(balance, |c| c.min(balance)));
+            self.balance_reported = true;
         }
         if !snapshot["rate_limit_reached_type"].is_null() {
             self.denied = true;
@@ -232,6 +236,7 @@ pub fn account(reply: &Value, now_unix_s: u64) -> (Limits, Option<String>) {
         match number(balance) {
             Some(balance) => {
                 limits.credits = Some(limits.credits.map_or(balance, |c| c.min(balance)));
+                limits.balance_reported = true;
             }
             None if balance.is_null() => {}
             None => doubts.push("the Codex credit balance could not be read".into()),
@@ -251,10 +256,11 @@ pub fn account(reply: &Value, now_unix_s: u64) -> (Limits, Option<String>) {
     (limits, refusal)
 }
 
-/// A figure given as a number or as a string.
-fn number(value: &Value) -> Option<f64> {
+/// A figure given as a number or as a string. "NaN" and infinities are not
+/// figures: nothing compares with them.
+pub(crate) fn number(value: &Value) -> Option<f64> {
     let parsed = || value.as_str().and_then(|s| s.parse().ok());
-    value.as_f64().or_else(parsed)
+    value.as_f64().or_else(parsed).filter(|n| n.is_finite())
 }
 
 /// The single-bucket view of the reply and every bucket by its id.
@@ -441,8 +447,12 @@ mod tests {
         let mut numeric = reply(window(20), json!(true));
         numeric["rateLimits"]["credits"]["balance"] = json!(7);
         assert_eq!(account(&numeric, 999).0.credits, Some(7.0));
-        numeric["rateLimits"]["credits"]["balance"] = json!({});
-        assert!(account(&numeric, 999).1.unwrap().contains("balance"));
+        for unreadable in [json!({}), json!("NaN"), json!("inf"), json!("1e999")] {
+            numeric["rateLimits"]["credits"]["balance"] = unreadable;
+            let (read, refusal) = account(&numeric, 999);
+            assert!(refusal.unwrap().contains("balance"), "{numeric}");
+            assert_eq!((read.credits, read.clears), (None, false));
+        }
         let mut other = reply(window(10), json!(true));
         other["rateLimitsByLimitId"] = json!({"x": {"primary": window(95)}});
         assert!(account(&other, 999).1.is_some(), "every window counts");

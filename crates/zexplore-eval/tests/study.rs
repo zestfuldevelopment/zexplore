@@ -569,6 +569,10 @@ fn exp_cost_001_codex_does_not_start_without_a_reading_of_its_limits() {
             "individual limit",
         ),
         ("not a reply".into(), "could not be read"),
+        (
+            window(10, 7).to_string().replace("\"7\"", "\"NaN\""),
+            "balance could not be read",
+        ),
     ] {
         let world = World::new();
         world.small(&[""], &[""]);
@@ -674,6 +678,30 @@ fn exp_cost_001_a_fallen_balance_stays_stopped_if_the_runner_dies() {
     std::fs::write(world.dir.path().join("codex-balance.private"), "7").unwrap();
     let (sent, why) = ask(&world, "c");
     assert!(!sent && why.contains("balance fell"), "{why}");
+
+    // A kept balance that is cut short, gone or not a number stops the study
+    // rather than passing for no balance at all.
+    for damaged in [Some(""), Some("NaN"), None] {
+        let world = World::new();
+        world.small(&[""], &[]);
+        let say = |reply: Value| world.write("codex/bin/limits.json", &reply.to_string());
+        say(window(10, 7));
+        assert!(ask(&world, "a").0);
+        let kept = world.dir.path().join("codex-balance.private");
+        match damaged {
+            Some(text) => std::fs::write(&kept, text).unwrap(),
+            None => std::fs::remove_file(&kept).unwrap(),
+        }
+        say(window(10, 6));
+        let (sent, why) = ask(&world, "b");
+        assert!(
+            !sent && why.contains("cannot be read back"),
+            "{damaged:?}: {why}"
+        );
+        // A person looked. The balance now seen is the one kept.
+        world.resume();
+        assert!(ask(&world, "c").0, "{damaged:?}");
+    }
 
     // A balance given as a number is compared just the same.
     let world = World::new();

@@ -849,8 +849,9 @@ impl Runner {
         let balance = limits.credits;
         let credit = self.compare_balance(balance);
         let moved = after.then(|| self.moved(id, &limits)).flatten();
-        let why = if credit == Some(FELL) {
-            Some(CREDITS_FELL.into())
+        let stop = credit.and_then(balance_stop);
+        let why = if let Some(stop) = stop {
+            Some(stop.into())
         } else if after {
             self.doubt(id, &limits, refusal.as_deref())
         } else {
@@ -866,8 +867,8 @@ impl Runner {
         })?;
         // The new balance is kept only once the stop it may call for is saved.
         self.keep_balance(balance)?;
-        if credit == Some(FELL) {
-            return Ok(Err(CREDITS_FELL.into()));
+        if let Some(stop) = stop {
+            return Ok(Err(stop.into()));
         }
         Ok(refusal.filter(|_| !after).map_or(Ok(()), Err))
     }
@@ -906,27 +907,52 @@ impl Runner {
         self.dir.join("codex-balance.private")
     }
 
+    /// How `now` stands against the last balance seen: "unchanged", "fell",
+    /// or "lost" when one was seen and cannot be read back. None when there is
+    /// nothing to compare.
     fn compare_balance(&self, now: Option<f64>) -> Option<&'static str> {
-        let before = std::fs::read_to_string(self.balance_file()).ok()?;
-        let before = before.trim().parse::<f64>().ok()?;
-        now.map(|now| if now < before { FELL } else { "unchanged" })
+        let now = now?;
+        let kept = match std::fs::read_to_string(self.balance_file()) {
+            Ok(text) => text.trim().parse::<f64>().ok().filter(|b| b.is_finite()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                let seen = self.ledger.entries().iter().any(|e| {
+                    matches!(e, Entry::Reading { limits, .. } | Entry::End { limits, .. }
+                        if limits.balance_reported)
+                });
+                if !seen {
+                    return None;
+                }
+                None
+            }
+            Err(_) => None,
+        };
+        Some(match kept {
+            None => LOST,
+            Some(before) if now < before => FELL,
+            Some(_) => "unchanged",
+        })
     }
 
+    /// Replaces the kept balance in one step, so that the old one stays whole
+    /// until the new one is.
     fn keep_balance(&self, now: Option<f64>) -> Result<()> {
         use std::os::unix::fs::OpenOptionsExt;
         let Some(now) = now else {
             return Ok(());
         };
         let path = self.balance_file();
+        let next = path.with_extension("new");
         let at = |e: std::io::Error| format!("{}: {e}", path.display());
         let mut file = std::fs::OpenOptions::new()
             .write(true)
             .create(true)
             .truncate(true)
             .mode(0o600)
-            .open(&path)
+            .open(&next)
             .map_err(at)?;
-        std::io::Write::write_all(&mut file, now.to_string().as_bytes()).map_err(at)
+        std::io::Write::write_all(&mut file, now.to_string().as_bytes()).map_err(at)?;
+        file.sync_all().map_err(at)?;
+        std::fs::rename(&next, &path).map_err(at)
     }
 
     /// How far any window moved since the reading before the session `id`.
@@ -970,7 +996,10 @@ impl Runner {
         let limits = &done.limits;
         let codex = cli == Cli::Codex;
         let balance = limits.credits.filter(|_| codex);
-        let spent = (self.compare_balance(balance) == Some(FELL)).then(|| CREDITS_FELL.to_string());
+        let spent = self
+            .compare_balance(balance)
+            .and_then(balance_stop)
+            .map(String::from);
         let halt = if let Some(why) = limits.overage.clone().or(spent) {
             Some(needs_person(why))
         } else if codex && limits.highest.is_some_and(|used| used > CODEX_ALARM) {
@@ -1207,8 +1236,21 @@ struct StoredReply {
 
 const DIED: &str = "the runner stopped during the session";
 const FELL: &str = "fell";
+const LOST: &str = "lost";
 /// Other work uses the account too, so a fall may not be the study's.
 const CREDITS_FELL: &str = "the Codex credit balance fell, cause unknown: tell explore-lead";
+
+/// The stop a comparison of balances calls for, if any.
+fn balance_stop(credit: &str) -> Option<&'static str> {
+    match credit {
+        FELL => Some(CREDITS_FELL),
+        LOST => Some(
+            "the last Codex credit balance seen cannot be read back, so a fall would not \
+             show: tell explore-lead",
+        ),
+        _ => None,
+    }
+}
 
 fn alarm(id: &str) -> String {
     format!("a Codex limit passed 90% during {id}: tell explore-lead")

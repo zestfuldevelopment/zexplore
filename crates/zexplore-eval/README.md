@@ -145,7 +145,7 @@ zexplore-eval study resume <dir> <why>
   - Nothing starts at 80%, or without a current reading that has a usable window.
   - A denial (`ordinaryUsageAllowed` false, a limit reached or spend control) is kept in the ledger. Only a later whole and fresh reading that says ordinary usage is allowed lifts it. An unknown permission with no earlier denial leaves it to the windows.
   - After a request, past 90%, a denial, a missing reading, a fallen credit balance or windows unmoved over 10 requests stop the stage. After that last one, nobody resumes without explore-lead's word. Each reading after a request records how far the windows moved.
-  - Credit use is "not reported". The ledger says only "unchanged" or "fell". The last figure is in `<dir>/codex-balance.private`: **never publish it.**
+  - Credit use is "not reported". The ledger says only "unchanged", "fell" or "lost". The last figure is in `<dir>/codex-balance.private`: **never publish it.** If a balance was seen and that file is missing or unreadable, the study stops.
 - **Digests**: `corpus_sha256` is what `study freeze` prints, which is `zexplore-corpus freeze` over the five files in [`prompts/`](prompts/). The lock file's digest of the same name is refused. A real stage does not start without it, or a pilot without the selection `study select` wrote, whose digest is worked out again. `select` takes only a report of this study's own screen that passed its check.
 - **Grading** sends through `study grade`, so its tokens count against the same limits. `<dir>/<stage>-answers.json` is what `grade prepare --answers` reads, and it names each run's record.
 
