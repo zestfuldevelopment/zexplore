@@ -1,0 +1,6 @@
+{"type":"thread.started","thread_id":"synthetic"}
+{"type":"turn.started"}
+{"type":"item.started","item":{"id":"item_0","type":"collab_tool_call","tool":"spawn_agent","status":"in_progress"}}
+{"type":"item.completed","item":{"id":"item_0","type":"collab_tool_call","tool":"spawn_agent","status":"completed"}}
+{"type":"item.completed","item":{"id":"item_1","type":"sub_agent_activity","kind":"completed"}}
+{"type":"turn.completed","usage":{"input_tokens":3500,"cached_input_tokens":2700,"cache_write_input_tokens":75,"output_tokens":120,"reasoning_output_tokens":30}}

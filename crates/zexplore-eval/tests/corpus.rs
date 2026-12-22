@@ -1,0 +1,240 @@
+//! EXP-COV-001 and EXP-PLAT-001: rebuild a fixture and notice every change.
+
+use serde_json::{Value, json};
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+use zexplore_eval::corpus::{Report, Status, export, read_manifest, verify};
+use zexplore_eval::digest;
+use zexplore_eval::host::TempDir;
+
+const LIB: &str = "// caf\u{e9}\r\nfn parse() {}\r\nfn parse_all() { parse() }\r\n";
+
+/// Two similarly named symbols. `parse_all` calls `parse`.
+fn fixture() -> TempDir {
+    let dir = TempDir::new().unwrap();
+    let files = dir.path().join("files/src");
+    std::fs::create_dir_all(&files).unwrap();
+    std::fs::write(files.join("lib.rs"), LIB).unwrap();
+    std::fs::write(files.join("sp ace.txt"), "x\n").unwrap();
+    write(
+        dir.path(),
+        "manifest.json",
+        &manifest(json!({"type": "embedded", "root": "files"})),
+    );
+    let site = |line: u32, column: u32, text: &str| json!({"file": "src/lib.rs", "line": line, "column": column, "text": text});
+    let symbol = |id: &str, name: &str, line: u32| {
+        json!({"id": id, "name": name, "kind": "function", "language": "rust", "file": "src/lib.rs",
+            "line": line, "column": 4, "extent": [line, line], "container": null, "requires": "syntax"})
+    };
+    let labels = json!({
+        "schema_version": 1, "corpus": "tiny", "tree_sha256": tree(), "labelling": "exhaustive",
+        "derivation": {"method": "source_reading", "author": "test", "date": "2026-12-22"},
+        "symbols": [symbol("src/lib.rs#parse", "parse", 2), symbol("src/lib.rs#parse_all", "parse_all", 3)],
+        "edges": [{"id": "e1", "kind": "calls", "from": "src/lib.rs#parse_all", "site": site(3, 18, "parse"),
+            "resolution": "exact", "to": "src/lib.rs#parse", "requires": "syntax"}],
+        "text_matches": [],
+        "queries": [{"id": "q1", "operation": "callers", "subject": "src/lib.rs#parse", "depth": 1,
+            "expected": {"completeness": "complete", "blockers": [],
+                "results": [{"symbol": "src/lib.rs#parse_all", "depth": 1, "certainty": "certain"}]}}]
+    });
+    write(dir.path(), "labels.json", &labels);
+    dir
+}
+
+fn tree() -> String {
+    let (a, b) = (digest::sha256(LIB.as_bytes()), digest::sha256(b"x\n"));
+    digest::sha256(format!("{a}  src/lib.rs\n{b}  src/sp ace.txt\n").as_bytes())
+}
+
+fn manifest(source: Value) -> Value {
+    json!({
+        "schema_version": 1, "id": "tiny", "description": "d", "requirements": ["EXP-COV-001"],
+        "languages": ["rust"], "source": source, "file_count": 2, "tree_sha256": tree(),
+        "files": [
+            {"path": "src/lib.rs", "bytes": LIB.len(), "sha256": digest::sha256(LIB.as_bytes()),
+                "line_endings": "crlf", "language": "rust", "role": "source"},
+            {"path": "src/sp ace.txt", "bytes": 2, "sha256": digest::sha256(b"x\n"),
+                "line_endings": "lf", "language": null, "role": "other"}
+        ],
+        "excluded": [],
+        "filesystem": {"requires_case_sensitive": false, "requires_unicode_preserving": false,
+            "requires_symlinks": false, "longest_path_bytes": 14}
+    })
+}
+
+fn write(dir: &Path, name: &str, value: &Value) -> PathBuf {
+    let path = dir.join(name);
+    std::fs::write(&path, value.to_string()).unwrap();
+    path
+}
+
+fn check(dir: &TempDir) -> Report {
+    verify(&dir.path().join("manifest.json"), None).unwrap()
+}
+
+fn failed(dir: &TempDir, needle: &str) {
+    let report = check(dir);
+    assert_eq!(report.status, Status::Fail);
+    assert!(
+        report.problems.iter().any(|p| p.contains(needle)),
+        "{:?}",
+        report.problems
+    );
+}
+
+fn edit(dir: &TempDir, file: &str, from: &str, to: &str) {
+    let path = dir.path().join(file);
+    let text = std::fs::read_to_string(&path).unwrap();
+    assert!(text.contains(from));
+    std::fs::write(path, text.replacen(from, to, 1)).unwrap();
+}
+
+#[test]
+fn exp_cov_001_rebuilds_the_expected_symbol_set() {
+    let report = check(&fixture());
+    assert_eq!(report.problems, Vec::<String>::new());
+    assert_eq!(report.status, Status::Pass);
+    assert_eq!(
+        report.symbol_ids,
+        ["src/lib.rs#parse", "src/lib.rs#parse_all"]
+    );
+}
+
+#[test]
+fn exp_plat_001_digests_do_not_depend_on_the_host() {
+    let report = check(&fixture());
+    // Literals, so that a host computing anything else fails.
+    assert_eq!(
+        report.tree_sha256,
+        "cac967d61d9f58a4c2cc83b9477e4d89e7765098a0d54875c6e3b8444f356f1e"
+    );
+    assert_eq!(
+        report.labels_sha256.as_deref(),
+        Some("69353ddde45c75054743c6d54753534409b2024e392a0f70e07db9719aec4eab")
+    );
+}
+
+#[test]
+fn exp_cov_001_one_changed_byte_is_detected() {
+    let dir = fixture();
+    edit(&dir, "files/src/lib.rs", "{}", "{ ");
+    failed(&dir, "src/lib.rs: sha256 is");
+}
+
+#[test]
+fn exp_plat_001_converted_line_endings_are_detected() {
+    let dir = fixture();
+    edit(&dir, "files/src/lib.rs", "\r\n", "\n");
+    failed(&dir, "line endings are mixed");
+}
+
+#[test]
+fn exp_cov_001_missing_and_extra_files_are_detected() {
+    let dir = fixture();
+    std::fs::rename(
+        dir.path().join("files/src/sp ace.txt"),
+        dir.path().join("files/extra"),
+    )
+    .unwrap();
+    failed(&dir, "src/sp ace.txt: missing");
+    failed(&dir, "extra: not listed");
+}
+
+#[test]
+fn exp_cov_001_wrong_labels_are_detected() {
+    for (from, to, needle) in [
+        (
+            r#""name":"parse_all""#,
+            r#""name":"parse_any""#,
+            "is not at",
+        ),
+        (
+            r#""to":"src/lib.rs#parse""#,
+            r#""to":"src/lib.rs#parser""#,
+            "is not labelled",
+        ),
+        (r#""tree_sha256":""#, r#""tree_sha256":"0"#, "stale"),
+    ] {
+        let dir = fixture();
+        edit(&dir, "labels.json", from, to);
+        failed(&dir, needle);
+    }
+}
+
+#[test]
+fn unknown_manifest_fields_and_versions_are_refused() {
+    let dir = fixture();
+    edit(
+        &dir,
+        "manifest.json",
+        r#""schema_version":1"#,
+        r#""schema_version":2"#,
+    );
+    assert!(verify(&dir.path().join("manifest.json"), None).is_err());
+    let dir = fixture();
+    edit(&dir, "manifest.json", r#""id":"#, r#""surprise":1,"id":"#);
+    assert!(verify(&dir.path().join("manifest.json"), None).is_err());
+}
+
+/// A git source uses committed bytes even when attributes would rewrite them.
+#[test]
+fn exp_plat_001_git_source_uses_blob_bytes() {
+    let repo = TempDir::new().unwrap();
+    let git = |args: &[&str]| {
+        let out = Command::new("git")
+            .arg("-C")
+            .arg(repo.path())
+            .args([
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@example.invalid",
+                "-c",
+                "commit.gpgsign=false",
+            ])
+            .args(["-c", "core.autocrlf=false", "-c", "core.hooksPath=none"])
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8(out.stdout).unwrap().trim().to_string()
+    };
+    std::fs::create_dir_all(repo.path().join("sub/src")).unwrap();
+    std::fs::write(repo.path().join("sub/src/lib.rs"), LIB).unwrap();
+    std::fs::write(repo.path().join("sub/src/sp ace.txt"), "x\n").unwrap();
+    git(&["init", "-q"]);
+    git(&["add", "."]);
+    std::fs::write(
+        repo.path().join(".gitattributes"),
+        "* text eol=lf export-ignore\n",
+    )
+    .unwrap();
+    git(&["add", ".gitattributes"]);
+    git(&["commit", "-qm", "one"]);
+    let commit = git(&["rev-parse", "HEAD"]);
+
+    let dir = TempDir::new().unwrap();
+    let source = json!({"type": "git", "url": "https://example.invalid/r", "commit": commit,
+        "licence": "Apache-2.0", "subdir": "sub"});
+    let path = write(dir.path(), "manifest.json", &manifest(source));
+    let report = verify(&path, Some(repo.path())).unwrap();
+    assert_eq!(report.problems, Vec::<String>::new());
+
+    let into = dir.path().join("export");
+    std::fs::create_dir(&into).unwrap();
+    let manifest = read_manifest(&path).unwrap();
+    assert_eq!(
+        export(&manifest, dir.path(), Some(repo.path()), &into).unwrap(),
+        tree()
+    );
+    assert_eq!(
+        std::fs::read(into.join("src/lib.rs")).unwrap(),
+        LIB.as_bytes()
+    );
+    assert!(!into.join(".git").exists());
+}
