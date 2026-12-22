@@ -22,7 +22,8 @@ check() { if command -v sha256sum >/dev/null; then sha256sum -c -; else shasum -
 echo "$sum  $work/$asset" | check >&2 || exit 1
 case $asset in
   *.gz) gunzip -c "$work/$asset" > "$work/bin/rust-analyzer" && chmod 755 "$work/bin/rust-analyzer" ;;
-  *.zip) unzip -o -q "$work/$asset" -d "$work/bin" ;;
+  # Git Bash has no unzip; the tar that ships with Windows reads zip files.
+  *.zip) "$SYSTEMROOT/System32/tar.exe" -xf "$(cygpath -w "$work/$asset")" -C "$(cygpath -w "$work/bin")" ;;
 esac
 cp "$here/producers/node/package.json" "$here/producers/node/package-lock.json" "$work/node/"
 (cd "$work/node" && npm ci --ignore-scripts --no-audit --no-fund >&2) || echo "npm ci failed" >&2
@@ -50,7 +51,11 @@ import json, os, sys
 i = json.load(sys.stdin)
 print(i["index_bytes"], i["documents"], i["definitions"], i["rejected_paths"], i["missing_files"])')
   fi
-  [ $status = 0 ] || tail -5 "$work/$lang.log" >&2
+  [ $status = 0 ] || { echo "--- $lang failed:"; grep -v '^ *at ' "$work/$lang.log" | tail -20; } >&2
+  case $row in
+    *' 0 0') ;;
+    *) [ -f "$src/index.scip" ] && { echo "--- $lang document paths as written:"; grep -a -oE '[A-Za-z0-9_. \\/:-]*[A-Za-z0-9_]\.(ts|py|rs)' "$src/index.scip" | sort -u | head; } >&2 ;;
+  esac
   # shellcheck disable=SC2086
   printf '%s\t%s\t%s' "$(uname -sm)" $lang $status; printf '\t%s' $row; printf '\n'
 done
