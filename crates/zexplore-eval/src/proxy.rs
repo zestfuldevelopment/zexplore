@@ -260,10 +260,17 @@ fn other_owner(client: &TcpStream, pid: u32) -> Option<String> {
     // A forking process shares its descriptors for a moment, and one that is
     // starting or ending cannot be read. Both pass. If not, refuse.
     let mut unclear = "(shared)";
+    // The kernel's tables change while they are read, which can hide a socket.
+    let mut unseen = 0;
     for _ in 0..200 {
         let tables = tables();
         let socket = match ends.map(|(peer, own)| socket(&tables, peer, own)) {
             Some(Ok(inode)) => format!("socket:[{inode}]"),
+            Some(Err("(closed)")) if unseen < 3 => {
+                unseen += 1;
+                std::thread::sleep(Duration::from_millis(1));
+                continue;
+            }
             Some(Err(why)) => return Some(why.into()),
             None => return Some("(closed)".into()),
         };
@@ -304,10 +311,17 @@ fn socket(
     let same = |text: &str, end: SocketAddr| {
         address(text).is_some_and(|(ip, port)| (ip, port) == (end.ip().to_canonical(), end.port()))
     };
-    let mut matching = tables.lines().filter_map(|line| {
-        let fields: Vec<_> = line.split_whitespace().collect();
-        (fields.len() > 9 && same(fields[1], local) && same(fields[2], remote)).then(|| fields[9])
-    });
+    // A set, because a table that changes while it is read can show one socket
+    // twice. Two sockets never have the same number.
+    let matching: BTreeSet<&str> = tables
+        .lines()
+        .filter_map(|line| {
+            let fields: Vec<_> = line.split_whitespace().collect();
+            let found = fields.len() > 9 && same(fields[1], local) && same(fields[2], remote);
+            found.then(|| fields[9])
+        })
+        .collect();
+    let mut matching = matching.into_iter();
     match (matching.next(), matching.next()) {
         (Some(only), None) => Ok(only),
         (Some(_), Some(_)) => Err("(ambiguous)"),
@@ -414,7 +428,11 @@ mod tests {
         let of = |tables: &str| socket(tables, own, proxy).map(String::from);
         assert_eq!(of(&(other.clone() + &cli)), Ok("7".into()));
         assert_eq!(of(&other), Err("(closed)"));
-        assert_eq!(of(&(cli.clone() + &cli)), Err("(ambiguous)"));
+        assert_eq!(of(&(cli.clone() + &cli)), Ok("7".into()), "read twice");
+        assert_eq!(
+            of(&(cli.clone() + &line("0100007F", 9))),
+            Err("(ambiguous)")
+        );
         let mapped = line("0000000000000000FFFF00000100007F", 9);
         assert_eq!(of(&(cli + &mapped)), Err("(ambiguous)"));
     }

@@ -430,7 +430,8 @@ fn exp_cov_001_a_shell_cannot_pass_as_the_cli_or_reach_past_the_namespaces() {
     };
     for (from, no_output) in &hosts {
         lines.extend([
-            (format!("{from} imitate example.com:443"), ""),
+            // Refused by the proxy, and not for want of a connection to imitate.
+            (format!("{from} imitate example.com:443"), " 403"),
             (format!("{from} family {vsock}"), "not permitted"),
             (format!("{from} keyring session"), "not permitted"),
             // Without the filter this is allowed, or refused with another reason.
