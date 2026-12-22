@@ -7,7 +7,9 @@ use std::path::Path;
 
 use super::numpy::{Rng, SEED};
 use super::run::{Done, Graded};
-use super::stage::{Answer, GRADERS, Item, Origin, QUALITY, REVIEW, SCREEN, SUPPORT, Set, Table};
+use super::stage::{
+    Answer, Frozen, GRADERS, Item, Origin, QUALITY, REVIEW, SCREEN, SUPPORT, Set, Table,
+};
 use super::verdict::{self, Support, Verdict};
 use super::{read_json, save_new};
 use crate::Result;
@@ -177,7 +179,7 @@ pub fn decide(
 pub struct Report {
     pub schema_version: u32,
     pub stage: String,
-    pub key_sha256: String,
+    pub frozen: Frozen,
     pub instructions_sha256: [String; 3],
     pub graders: [GraderReport; 2],
     pub quality: Agreement,
@@ -341,7 +343,7 @@ pub fn report(table: &Table, done: &Done, draw: &Draw, dir: &Path) -> Result<Rep
     Ok(Report {
         schema_version: 1,
         stage: table.stage.clone(),
-        key_sha256: table.key_sha256.clone(),
+        frozen: table.frozen.clone(),
         instructions_sha256: table.instructions_sha256.clone(),
         graders: [grader(0), grader(1)],
         quality: agreement(&of(Set::Quality), &done.quality),
