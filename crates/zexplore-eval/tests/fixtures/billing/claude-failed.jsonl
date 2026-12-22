@@ -1,0 +1,6 @@
+{"type":"assistant","parent_tool_use_id":null,"message":{"id":"msg_1","model":"model-a","content":[{"type":"tool_use","id":"tool_1","name":"Read","input":{}}],"usage":{"input_tokens":10,"cache_read_input_tokens":200,"cache_creation_input_tokens":30,"output_tokens":1}}}
+{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"tool_1","content":"synthetic"}]}}
+{"type":"system","subtype":"api_retry","attempt":1,"max_retries":2,"retry_delay_ms":500,"error_status":500,"error":"server_error"}
+{"type":"system","subtype":"api_retry","attempt":2,"max_retries":2,"retry_delay_ms":500,"error_status":500,"error":"server_error"}
+{"type":"assistant","parent_tool_use_id":null,"error":"server_error","message":{"id":"synthetic","model":"<synthetic>","content":[{"type":"text","text":"synthetic"}],"usage":{"input_tokens":0,"cache_read_input_tokens":0,"cache_creation_input_tokens":0,"output_tokens":0}}}
+{"type":"result","subtype":"success","is_error":true,"result":"synthetic","total_cost_usd":0.001,"usage":{"input_tokens":10,"cache_read_input_tokens":200,"cache_creation_input_tokens":30,"output_tokens":1},"modelUsage":{"model-a":{"inputTokens":10,"cacheReadInputTokens":200,"cacheCreationInputTokens":30,"outputTokens":1}},"subagent_stats":{"spawned":0},"terminal_reason":"api_error","api_error_status":500}
