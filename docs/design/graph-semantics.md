@@ -57,7 +57,7 @@ Objects that outside code could assemble are not considered. For example, a call
 | File modes and empty directories | Not covered. Windows does not keep the executable bit. |
 | Paths | UTF-8 without newlines. Others are not supported. |
 
-**Undecided: working trees.** ZE-M0 pins commits and fixtures only, so this rule does not say how to digest a tree with uncommitted, untracked or ignored files, or whether to hash its checked-out bytes or the bytes Git would store. The first choice makes the same commit differ between LF and CRLF checkouts. A digest shared between tools has to settle this. It also has to cover link targets and submodule commits, and carry a version.
+**Working trees use another rule.** This one covers pinned commits and fixtures only. [Snapshot identity](../architecture.md#snapshot-identity) defines the rule for a tree with uncommitted or untracked files. It hashes the bytes on disk, covers link targets and submodule commits, and carries a version. The two digests are never compared with each other.
 
 ## Symbols
 
