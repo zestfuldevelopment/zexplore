@@ -181,10 +181,13 @@ pub fn init(limit_secs: u64, channel: OwnedFd, argv: &[String]) -> Result<i32> {
     let (program, args) = argv.split_first().ok_or("nothing to run")?;
     let mut command = Command::new(program);
     command.args(args);
-    // SAFETY: prctl is async-signal-safe. The CLI's user is not root, so with
+    // SAFETY: signal and prctl are async-signal-safe. The CLI's user is not root, so with
     // no ambient set it starts without any capability.
     unsafe {
         command.pre_exec(|| {
+            // A runner started as a shell's background job ignores interrupts,
+            // and the CLI would inherit that and miss the time limit.
+            libc::signal(libc::SIGINT, libc::SIG_DFL);
             match libc::prctl(
                 libc::PR_CAP_AMBIENT,
                 libc::PR_CAP_AMBIENT_CLEAR_ALL,

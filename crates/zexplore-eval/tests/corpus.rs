@@ -182,6 +182,23 @@ fn exp_cov_001_wrong_labels_are_detected() {
     }
 }
 
+/// The project's own fixtures, checked from this checkout alone.
+#[test]
+fn exp_plat_001_every_project_fixture_passes() {
+    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../corpus/fixtures");
+    let mut checked = 0;
+    for entry in std::fs::read_dir(fixtures).unwrap() {
+        let manifest = entry.unwrap().path().join("manifest.json");
+        if manifest.exists() {
+            let report = verify(&manifest, None).unwrap();
+            // A host that cannot hold a fixture's paths reports Blocked.
+            assert_ne!(report.status, Status::Fail, "{:?}", report.problems);
+            checked += 1;
+        }
+    }
+    assert!(checked >= 5, "only {checked} fixtures were found");
+}
+
 /// Removing the only call would turn "one caller" into a false "no callers".
 #[test]
 fn exp_cov_001_a_missing_edge_is_detected() {

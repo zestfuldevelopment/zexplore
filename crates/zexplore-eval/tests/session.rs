@@ -54,7 +54,11 @@ fn base(corpus: &Path) -> Value {
 fn launch(corpus: &Path, out: &Path, config: &Value, home: &Path) -> std::process::Output {
     let path = corpus.join("config.json");
     std::fs::write(&path, config.to_string()).unwrap();
-    Command::new(env!("CARGO_BIN_EXE_zexplore-eval"))
+    // As a shell does for a background job.
+    let ignore_interrupts = ["-c", "trap '' INT; exec \"$@\"", "sh"];
+    Command::new("sh")
+        .args(ignore_interrupts)
+        .arg(env!("CARGO_BIN_EXE_zexplore-eval"))
         .arg("session")
         .arg(path)
         .arg("--out")
