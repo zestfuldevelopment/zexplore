@@ -44,7 +44,8 @@ pub fn open(kind: &str, dir: &Path, mode: Mode) -> Res<Box<dyn Store>> {
     Ok(match kind {
         "sqlite-full" => Box::new(crate::sqlite::Wal::open(dir, mode, "FULL")?),
         "sqlite-normal" => Box::new(crate::sqlite::Wal::open(dir, mode, "NORMAL")?),
-        "sqlite-copy" => Box::new(crate::sqlite::Copy::open(dir, mode)?),
+        "sqlite-immutable-on-live" => Box::new(crate::sqlite::Wal::open_immutable(dir)?),
+        "sqlite-copy" | "sqlite-export" => Box::new(crate::sqlite::Copy::open(dir, mode)?),
         "redb" => Box::new(crate::kv::Redb::open(dir, mode)?),
         "lmdb" => Box::new(crate::kv::Lmdb::open(dir, mode)?),
         "flat" => Box::new(crate::flat::Flat::open(dir, mode)?),

@@ -210,6 +210,22 @@ fn connect(path: &Path, mode: Mode) -> Res<Connection> {
     Ok(c)
 }
 
+/// Opens a file that nobody will ever write again: no locks, no journal, no shared memory.
+fn connect_immutable(path: &Path) -> Res<Connection> {
+    let mut p = path.to_str().ok_or("path is not UTF-8")?.replace('\\', "/");
+    for (c, e) in [("%", "%25"), ("?", "%3f"), ("#", "%23")] {
+        p = p.replace(c, e);
+    }
+    if !p.starts_with('/') && p.contains(':') {
+        p.insert(0, '/'); // file:///C:/...
+    }
+    let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_URI | OpenFlags::SQLITE_OPEN_NO_MUTEX;
+    let c = Connection::open_with_flags(format!("file:{p}?immutable=1"), flags)?;
+    c.set_prepared_statement_cache_capacity(64);
+    c.execute_batch("PRAGMA cache_size=-65536;")?;
+    Ok(c)
+}
+
 /// Leaves the -wal and -shm files in place on close. Without them, a process that may not write
 /// to the directory cannot open the database at all.
 fn persist_wal(c: &Connection) -> Res<()> {
@@ -239,6 +255,23 @@ impl Wal {
             }
         }
         Ok(Wal(c))
+    }
+}
+impl Wal {
+    /// Deliberately wrong when a writer is active: `immutable` on a database that changes.
+    pub fn open_immutable(dir: &Path) -> Res<Wal> {
+        Ok(Wal(connect_immutable(&dir.join("index.db"))?))
+    }
+    /// Writes the current generation to `to` as one finished file, for a read-only mount.
+    pub fn export(&self, to: &Path) -> Res<u64> {
+        let g = self.snapshot()?.generation()?;
+        let tmp = to.join("next.tmp");
+        let _ = std::fs::remove_file(&tmp);
+        self.0.execute("VACUUM INTO ?", [tmp.to_str().ok_or("path is not UTF-8")?])?;
+        let got = Snap { c: &connect_immutable(&tmp)?, in_txn: false }.generation()?;
+        // The writer may have published between the two statements. The file's own answer wins.
+        crate::flat::finish(to, &tmp, got.max(g), "db")?;
+        Ok(got)
     }
 }
 impl Store for Wal {
@@ -279,7 +312,7 @@ impl Copy {
             if let Some(c) = self.current.borrow().as_ref().filter(|c| c.0 == g) {
                 return Ok(c.clone());
             }
-            if let Ok(c) = connect(&p, Mode::ReadOnly) {
+            if let Ok(c) = connect_immutable(&p) {
                 let c = (g, Rc::new(c));
                 *self.current.borrow_mut() = Some(c.clone());
                 return Ok(c);

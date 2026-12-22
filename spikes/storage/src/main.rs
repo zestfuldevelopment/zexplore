@@ -289,7 +289,9 @@ fn kill(root: &Path, kind: &str, mode: &str, rounds: usize) -> Res<()> {
 
 fn child_read(dir: &Path, kind: &str, files: usize, secs: f64) -> Res<()> {
     let keys = query_keys(files, 500);
-    let s = open(kind, dir, Mode::ReadOnly)?;
+    let mut s = Some(open(kind, dir, Mode::ReadOnly)?);
+    // A CLI opens the index afresh for every query. An MCP server keeps it open.
+    let reopen = std::env::var_os("SPIKE_REOPEN").is_some();
     let mut times = Samples(Vec::new());
     let (mut errors, mut mixed) = (0, 0);
     let mut gens = std::collections::BTreeSet::new();
@@ -298,12 +300,27 @@ fn child_read(dir: &Path, kind: &str, files: usize, secs: f64) -> Res<()> {
     while Instant::now() < end {
         i += 1;
         let t = Instant::now();
+        if reopen {
+            drop(s.take()); // LMDB allows one handle per process
+            match open(kind, dir, Mode::ReadOnly) {
+                Ok(new) => s = Some(new),
+                Err(e) => {
+                    errors += 1;
+                    if errors == 1 {
+                        eprintln!("{kind} reader: {e}");
+                    }
+                    continue;
+                }
+            }
+        }
         let one = || -> Res<(u64, u64)> {
-            let r = s.snapshot()?;
+            let r = s.as_ref().unwrap().snapshot()?;
             let g = r.generation()?;
             let hit = r.syms_for_key(key_id(&keys[i % 500].0))?;
             if let Some(sym) = hit.first() {
-                callers(&*r, *sym, 2, 100)?;
+                for h in callers(&*r, *sym, 2, 100)?.0 {
+                    r.def(h.symbol)?.ok_or("caller has no definition")?;
+                }
             }
             Ok((g, check_canaries(&*r).unwrap_or(0)))
         };
@@ -361,14 +378,52 @@ fn concurrent(root: &Path, kind: &str, scale: &str, readers: usize) -> Res<()> {
     Ok(())
 }
 
+/// Publishes a finished copy of the live SQLite index and reports what that costs.
+fn export(root: &Path, scale: &str) -> Res<()> {
+    let from = root.join(format!("sqlite-full-{scale}"));
+    let to = fresh_dir(root, "export", scale);
+    let s = storage_spike::sqlite::Wal::open(&from, Mode::ReadWrite, "FULL")?;
+    Samples::take(10, Duration::from_secs(20), |_| {
+        fresh_dir(root, "export", scale);
+        timed(|| s.export(&to).unwrap()).1
+    })
+    .row("sqlite-export", scale, "export_generation");
+    value("sqlite-export", scale, "export_size", dir_size(&to) / 1024, "KiB");
+    Ok(())
+}
+/// Exports again after every change, as a host would for sandboxes that mount `to` read-only.
+fn child_export_loop(from: &Path, to: &Path, files: usize, secs: f64) -> Res<()> {
+    let mut s = storage_spike::sqlite::Wal::open(from, Mode::ReadWrite, "FULL")?;
+    let end = Instant::now() + Duration::from_secs_f64(secs);
+    let mut n = 0;
+    while Instant::now() < end {
+        let g = s.snapshot()?.generation()? + 1;
+        let delta = make_delta(files, SEED, g, 10, false);
+        s.write(&mut |tx| { apply(tx, &delta, g); })?;
+        s.export(to)?;
+        storage_spike::flat::collect(to, g, "db");
+        n += 1;
+    }
+    say(format!("DONE {n} - -"));
+    Ok(())
+}
+fn seed(dir: &Path, kind: &str, scale: &str) -> Res<()> {
+    std::fs::create_dir_all(dir)?;
+    open(kind, dir, Mode::ReadWrite)?.replace_all(&resolve_all(&make_repo(files_in(scale), SEED)), 1)
+}
+
 fn child_hold(dir: &Path, kind: &str) -> Res<()> {
     let s = open(kind, dir, Mode::ReadOnly)?;
     let r = s.snapshot()?;
     let before = (check_canaries(&*r)?, digest(&r.export()?));
     say("HELD");
     std::io::stdin().read_line(&mut String::new())?;
-    let after = (check_canaries(&*r)?, digest(&r.export()?));
-    say(if before == after { "SAME" } else { "CHANGED" });
+    let after = check_canaries(&*r).and_then(|g| Ok((g, digest(&r.export()?))));
+    say(match after {
+        Ok(a) if a == before => "SAME".into(),
+        Ok(_) => "CHANGED".into(),
+        Err(e) => format!("UNREADABLE: {e}"),
+    });
     Ok(())
 }
 /// A reader process keeps one snapshot while the writer publishes 200 generations.
@@ -560,6 +615,9 @@ fn main() -> Res<()> {
         ["readonly", root, k] => each(k, &|k| readonly(Path::new(root), k)),
         ["replace", root] => replace(Path::new(root)),
         ["scan", root, scale] => scan(Path::new(root), scale),
+        ["export", root, scale] => export(Path::new(root), scale),
+        ["seed", dir, k, scale] => seed(Path::new(dir), k, scale),
+        ["child-export-loop", from, to, f, s] => child_export_loop(Path::new(from), Path::new(to), f.parse()?, s.parse()?),
         ["child-write", d, k, f, e, s] => child_write(Path::new(d), k, f.parse()?, e.parse()?, s.parse()?),
         ["child-rebuild", d, k, f] => child_rebuild(Path::new(d), k, f.parse()?),
         ["child-read", d, k, f, s] => child_read(Path::new(d), k, f.parse()?, s.parse()?),
