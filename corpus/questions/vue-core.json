@@ -604,7 +604,7 @@
       "prompt": "The DOM template compiler can turn a run of static nodes into a single stringified vnode. What thresholds must a run reach for that to happen?",
       "expected": {
         "decidable": true,
-        "answer": "At least 20 nodes (NODE_COUNT) or at least 5 elements with attribute bindings (ELEMENT_WITH_BINDING_COUNT) among consecutive eligible static nodes; either is enough.",
+        "answer": "At least 20 nodes (NODE_COUNT) or at least 5 elements that have any attribute or binding, static ones included, (ELEMENT_WITH_BINDING_COUNT) among consecutive eligible static nodes; either is enough.",
         "required_facts": [
           "Node count threshold is 20",
           "Element-with-binding threshold is 5",

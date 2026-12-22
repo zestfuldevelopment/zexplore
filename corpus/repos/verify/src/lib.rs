@@ -12,6 +12,8 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
+mod planted;
+
 pub type Result<T> = std::result::Result<T, String>;
 
 const CANARY_PREFIX: &str = "zxcanary-";
@@ -624,6 +626,7 @@ pub fn run(root: &Path, cache: &Path, write: bool) -> Result<Vec<String>> {
         }
     }
     let mut seen_questions = BTreeSet::new();
+    let mut trees = BTreeMap::new();
     let ids = ids(root)?;
     if list(&selection["repositories"]).len() != ids.len() {
         errors.push("selection.json and the manifests list different repositories".into());
@@ -747,7 +750,9 @@ pub fn run(root: &Path, cache: &Path, write: bool) -> Result<Vec<String>> {
                     .map(|e| format!("{name}: {e}")),
             );
         }
+        trees.insert(id.clone(), tree);
     }
+    errors.extend(planted::check(root, &documents, &trees));
     let lock_path = repos.join("corpus.lock.json");
     if write {
         write_json(&selection_path, &selection)?;
