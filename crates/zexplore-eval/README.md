@@ -107,7 +107,7 @@ Linux only. One study file says what runs on this host. Relative paths are from 
   "protocol_commit": "<commit of the merged protocol>",
   "seed": 1,
   "corpus": "corpus",
-  "corpus_sha256": "<frozen digest>",
+  "corpus_sha256": "<from study freeze>",
   "selection_sha256": "<after the screen>",
   "login": "subscription",
   "claude": "<native claude binary>",
@@ -119,6 +119,7 @@ Linux only. One study file says what runs on this host. Relative paths are from 
 ```
 
 ```sh
+zexplore-eval study freeze study.json                  # the digest to record
 zexplore-eval study plan study.json pilot              # the order, nothing starts
 zexplore-eval study run study.json <dir> screen        # until complete or stopped
 zexplore-eval study run study.json <dir> screen codex  # one CLI's screen runs
@@ -138,7 +139,12 @@ zexplore-eval study resume <dir> <why>
 - **Order** follows from the seed: blocks are shuffled, and the arms within each block. A plan is fixed by its first run, and a changed seed, arm, binary, prompt or digest is refused afterwards.
 - **Tools** are checked before every session by asking about a definition taken from that repository. A failed check starts no session and pauses the study.
 - **Limits**: 200 runs and 25 million tokens, grading included. A limit reported past 80% pauses until it resets. Overage, a failed isolation check or two invalid attempts in a row pause until `resume`.
-- **Codex** is read before and after every request with `account/rateLimits/read`, in the sandbox with a lent token and no model request. Nothing starts at 80%, or without a current reading that says ordinary usage is allowed. Past 90%, a missing reading afterwards or a fallen credit balance stops the stage. Credit use is "not reported".
+- **Codex** is read before and after every request with `account/rateLimits/read`, in the sandbox with a lent token and no model request.
+  - Nothing starts at 80%, or without a current reading that has a usable window.
+  - A denial (`ordinaryUsageAllowed` false, a limit reached or spend control) is kept in the ledger. Only a later reading that says ordinary usage is allowed lifts it. An unknown permission with no earlier denial leaves it to the windows.
+  - After a request, past 90%, a denial, a missing reading, a fallen credit balance or windows unmoved over 10 requests stop the stage. Each reading after a request records how far the windows moved.
+  - Credit use is "not reported". The ledger says only "unchanged" or "fell". The last figure is in `<dir>/codex-balance.private`: **never publish it.**
+- **Digests**: `corpus_sha256` is what `study freeze` prints, which is `zexplore-corpus freeze` over the five files in [`prompts/`](prompts/). The lock file's digest of the same name is refused. A real stage does not start without it, or a pilot without the selection `study select` wrote.
 - **Grading** sends through `study grade`, so its tokens count against the same limits. `<dir>/<stage>-answers.json` is what `grade prepare --answers` reads.
 
 The tests use [`examples/fake_cli.rs`](examples/fake_cli.rs) in place of both CLIs and both tools, with no login and no network.
@@ -147,9 +153,9 @@ What the study cannot promise:
 
 - A session's use is known only when it ends. Before each one the runner sets aside a planning figure, or the largest use seen for that kind, so a much larger session can pass 25 million.
 - Claude reports its limits only during a run, so one run can start after other work has passed 80%.
-- The corpus and selection digests are recorded as given and not recomputed.
+- Codex gives whole percentages, so a quiet account can look stale after 10 small requests. `resume` starts the count again.
 - One CLI's screen runs made alone are out of block order.
-- A credit balance topped up between two readings would hide spending.
+- A credit balance topped up between two readings would hide spending, and a fall may be other work's.
 
 ## Limits
 
