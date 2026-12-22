@@ -1,0 +1,53 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/zestfuldevelopment/zexplore/corpus/schema/questions.schema.json",
+  "title": "zexplore corpus questions, version 1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "corpus", "tree_sha256", "questions"],
+  "properties": {
+    "schema_version": { "const": 1 },
+    "corpus": { "type": "string", "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$" },
+    "tree_sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+    "questions": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "class", "prompt", "expected"],
+        "properties": {
+          "id": { "type": "string", "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$" },
+          "class": { "enum": ["direct_lookup", "cross_file", "ambiguous", "absent"] },
+          "prompt": { "type": "string", "minLength": 1 },
+          "expected": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["decidable", "answer", "citations"],
+            "properties": {
+              "decidable": { "type": "boolean" },
+              "undecidable_reason": { "type": "string", "minLength": 1 },
+              "answer": { "type": "string", "minLength": 1 },
+              "citations": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": ["file", "lines"],
+                  "properties": {
+                    "file": { "type": "string", "minLength": 1 },
+                    "lines": { "type": "array", "prefixItems": [{ "type": "integer", "minimum": 1 }, { "type": "integer", "minimum": 1 }], "minItems": 2, "maxItems": 2 },
+                    "supports": { "type": "string", "description": "The part of the answer this range supports." }
+                  }
+                }
+              }
+            },
+            "allOf": [
+              { "if": { "properties": { "decidable": { "const": false } } }, "then": { "required": ["undecidable_reason"] }, "else": { "properties": { "undecidable_reason": false } } }
+            ]
+          },
+          "note": { "type": "string" }
+        }
+      }
+    }
+  }
+}
