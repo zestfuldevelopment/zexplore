@@ -153,9 +153,9 @@ The vendors differ in a way that is easy to get wrong. Claude's `input_tokens` *
 
 **Served model.** Claude Code reports the model that answered. Codex records only the model that was *requested* (observed by explore-harness), so the model that served a Codex run cannot be verified. Results say so.
 
-**Retries** the CLI makes internally count when it reports their usage. Otherwise they are listed as unreported. An HTTP error before any response loses nothing.
+**Retries** the CLI makes internally count when it reports their usage. Otherwise they are listed as unreported. When the stand-in described below returned an HTTP error before any response, both CLIs still reported the usage of every response it sent. What a real provider charges for such an error is unknown.
 
-A response that is **cut off partway** and then retried is different (observed by explore-harness with both CLIs against a local stand-in, Claude Code 2.1.356 and codex-cli 0.179.0). Claude Code adds the lost response to its final total and shows its tokens nowhere else, so the run does not reconcile. Codex reports those tokens nowhere, so the run reconciles although its total may be too low. The only sign is an `error` event that starts with "Reconnecting...", which can also follow an HTTP error that lost nothing. Neither total can be checked, so section 6 treats both alike.
+A response that is **cut off partway** and then retried is different (observed by explore-harness with both CLIs against a local stand-in, Claude Code 2.1.356 and codex-cli 0.179.0). Claude Code adds the lost response to its final total and shows its tokens nowhere else, so the run does not reconcile. Codex reports those tokens nowhere, so the run reconciles although its total may be too low. The only sign is an `error` event that starts with "Reconnecting...", which can also follow an HTTP error with no response to lose. Neither total can be checked, so section 6 treats both alike.
 
 ### 4.2 Frontier input tokens
 
@@ -474,7 +474,16 @@ No measured run starts until this protocol is merged. The screen and the pilot a
 
 **What the project owner has approved.** On 2026-12-22 the project owner approved the screen and the pilot only, on the existing subscriptions: up to 200 runs (168 + 32) and 25 million tokens, grading included. This replaces an earlier figure of 17 million, which left grading out.
 
-Count every run started, repeats included, and every token the two stages use, including third reviews and the 10% check when agents do them. Codex reports no tokens for a response that was cut off (section 4.1). Each time it reports reconnecting, in a run or a grading request, count the largest `input_total` in that session once more, as an estimate. A grading request is not a run, so its reply is kept if it is complete. Before a run or a grading request that would go past either figure, stop and ask explore-lead, who asks the project owner.
+Count every run started, repeats included, and every token the two stages use, including third reviews and the 10% check when agents do them. Before a run or a grading request that would go past either figure, stop and ask explore-lead, who asks the project owner.
+
+**Lost Codex responses.** Codex reports no tokens for a response that was cut off (section 4.1), so each reconnect it reports, in a run or a grading session, adds an estimate to the token count:
+
+- The estimate is the largest `input_total` of any single request recorded in that session, parent or delegate. It is never a turn or session total. With requests of 240 and 300 tokens, a turn total of 540 and one reconnect, it is 300.
+- If no request in the session recorded an `input_total`, the estimate is unknown, never zero. Start nothing more, for either vendor, until explore-lead records a figure or the project owner decides.
+- Record estimates apart from measured tokens. They count only towards the limit and never enter FIT or cost.
+- An estimate is not an upper bound. It leaves out the lost response's output, and it counts too much if nothing was lost.
+
+A grading request is not a run, so a complete reply is kept, but its reconnects are counted in the same way.
 
 **Stage 2 and every later stage need a new answer from the project owner**, based on the pilot's measured usage. explore-lead's go-ahead alone is not enough.
 
@@ -556,7 +565,7 @@ After stage 2 starts, any change makes a new version. Runs made under different 
 | 3 | 2026-12-22 | Made before any screen, pilot or measured run. Records the project owner's decisions. Section 2: `CC-S` is Blocked by decision and nothing of SpannerCG is run. Section 10: only the screen and pilot are approved, with limits, and later stages need a new answer. Section 10 also makes provider-request attribution a condition of the first run. |
 | 4 | 2026-12-22 | Made before any screen, pilot or measured run. Section 9.3: grading requests may hold several items, under a fixed batching rule, and planted answers are to 20 different questions. Section 10: records the owner's limit of 25 million tokens, grading included, and adds a grading estimate. Section 3: the proxy must refuse every process except the CLI, where version 3 only detected direct requests, and the evidence is per connection. |
 | 5 | 2026-12-22 | Made before any screen, pilot or measured run. Section 10: Codex gets its own usage stop, because it does not report overage and can spend purchased credits. It covers low percentages with an explicit denial, and readings that are missing or stale. The Claude rule and the owner's limits are unchanged. |
-| 6 | 2026-12-22 | Made before any screen, pilot or measured run. Sections 4.1 and 6: a completed run in which a response may have been cut off is invalid for Codex too, where version 5 counted it with a total that may be too low. Timed-out and failed runs keep their class. Section 10: such a response counts towards the token limit by an estimate. The gates, the margin and the owner's limits are unchanged. |
+| 6 | 2026-12-22 | Made before any screen, pilot or measured run. Sections 4.1 and 6: a completed run in which a response may have been cut off is invalid for Codex too, where version 5 counted it with a total that may be too low. Timed-out and failed runs keep their class. Section 10: such a response counts towards the token limit by an estimate, kept apart from measured use, and an unknown estimate stops further starts. The gates, the margin and the owner's limits are unchanged. |
 
 ## Appendix: power simulation
 
