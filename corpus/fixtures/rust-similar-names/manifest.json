@@ -1,0 +1,75 @@
+{
+  "schema_version": 1,
+  "id": "rust-similar-names",
+  "description": "Two Rust functions named parse_config, with a re-export, an alias, a macro, trait dispatch and a function pointer.",
+  "requirements": ["EXP-COV-001", "EXP-PLAT-001", "EXP-ACC-001", "EXP-ACC-002", "EXP-ACC-003", "EXP-COV-003"],
+  "languages": ["rust"],
+  "source": {"type": "embedded", "root": "files"},
+  "file_count": 7,
+  "tree_sha256": "40d43dcaa5cc6568a9027efdd2a720f5e404560d22ec141bbb2c68a6ee11d069",
+  "files": [
+    {
+      "path": "Cargo.toml",
+      "bytes": 176,
+      "sha256": "eb743e43d6b790d2737cdd17affc05803fc0bd7bacabf9ee51a98cd071979c53",
+      "line_endings": "lf",
+      "language": null,
+      "role": "config"
+    },
+    {
+      "path": "src/config.rs",
+      "bytes": 376,
+      "sha256": "1da2bcf6a5c692986568987c0ccfe82042e41ee0b54437c1d9031f625d93352b",
+      "line_endings": "lf",
+      "language": "rust",
+      "role": "source"
+    },
+    {
+      "path": "src/generated.rs",
+      "bytes": 368,
+      "sha256": "d61ab71d0ba8f118c9be2e9acffa176fa01b499bbbd24713c25178ae3fe0e2d8",
+      "line_endings": "lf",
+      "language": "rust",
+      "role": "source"
+    },
+    {
+      "path": "src/legacy.rs",
+      "bytes": 245,
+      "sha256": "edd8f74b0d02f9fbea9a3ea75311d31a1409db06fe21b0ba6fc42936a01a4b9f",
+      "line_endings": "lf",
+      "language": "rust",
+      "role": "source"
+    },
+    {
+      "path": "src/lib.rs",
+      "bytes": 235,
+      "sha256": "cb15797e1b18752ee7bfc568113282762d96a17542c3a8df6d86ecb6fbcb903c",
+      "line_endings": "lf",
+      "language": "rust",
+      "role": "source"
+    },
+    {
+      "path": "src/loader.rs",
+      "bytes": 819,
+      "sha256": "85d04a8c17cf337b89899f0b60d773af405f247827cb2bed59ad2d35101244df",
+      "line_endings": "lf",
+      "language": "rust",
+      "role": "source"
+    },
+    {
+      "path": "src/source.rs",
+      "bytes": 430,
+      "sha256": "2acac18340bca236f4469a22f5d0238a907037bb6e6af017f9be119709de381d",
+      "line_endings": "lf",
+      "language": "rust",
+      "role": "source"
+    }
+  ],
+  "excluded": [],
+  "filesystem": {
+    "requires_case_sensitive": false,
+    "requires_unicode_preserving": false,
+    "requires_symlinks": false,
+    "longest_path_bytes": 16
+  }
+}

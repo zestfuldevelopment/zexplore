@@ -1,0 +1,551 @@
+# Evaluation protocol
+
+[Architecture](../architecture.md) · [Requirements](../requirements.md) · [Verification matrix](../verification-matrix.md) · [Milestones](../milestones.md)
+
+**Version 2 · No measured run has been made.** This protocol covers [EXP-COV-001](../requirements.md#exp-cov-001), [EXP-COST-001](../requirements.md#exp-cost-001), [EXP-COST-004](../requirements.md#exp-cost-004) and [EXP-PERF-003](../requirements.md#exp-perf-003). It is frozen when it merges to `main`. Every run records the protocol commit it was made under. Section 12 says how it can change.
+
+Claims about tools are marked **observed** (seen on the project host on 2026-12-22), **documented** (stated by the vendor, not checked here) or **unknown**.
+
+## 1. What we are testing
+
+> On broad exploration questions, does giving a coding agent a code-graph tool cut its frontier input tokens by at least 50%, without a material loss in correct answers?
+
+A **comparison** is one candidate arm against the ordinary agent from the same vendor, measured in a confirmation stage (section 10, stage 3). Take the first verdict in this list whose condition holds:
+
+| Order | Verdict | Condition |
+| --- | --- | --- |
+| 1 | **Inconclusive: incomplete** | More than 7 of the 144 planned pairs (5%) are missing for any reason, including an early stop, or a gate cannot be computed. |
+| 2 | **Quality loss** | The success rate is more than 5 points lower than the baseline's. |
+| 3 | **Inconclusive: quality** | The quality gate fails only because its lower bound is −10 points or worse. |
+| 4 | **No advantage shown** | The lower bound of the token reduction is 0 or less, or the cost gate fails. |
+| 5 | **Saves tokens, target not confirmed** | The token gate fails. |
+| 6 | **Supported** | All three gates pass. |
+
+| Gate | Pass condition |
+| --- | --- |
+| Token | The one-sided 95% lower bound of the median paired reduction in frontier input tokens is at least 50%, and the reduction in the median (section 7) is also at least 50%. |
+| Quality | The one-sided 95% lower bound of the paired difference in success rate is above −10 percentage points, and the point estimate is at least −5 points. |
+| Cost | Neither the median paired change in normalized cost nor the change in the median (section 7) is an increase. |
+
+**"Supported" does not mean "no quality loss".** In simulation, a candidate that is truly 5 points worse still passes the quality gate 39% of the time, and one that is 10 points worse passes 5% of the time (section 8.2). Quote the measured difference and its lower bound with every verdict.
+
+If the candidate also leaves materially more context resident (section 4.4), the verdict carries the suffix **"with a resident-context regression"** wherever it is quoted. The runs of the same confirmation stage decide the suffix. Direct lookups and absent symbols are reported separately and never enter the token gate. If the tool costs more on direct lookups, the recommendation is to keep those local.
+
+A result that misses the target is published in the same form as one that meets it.
+
+## 2. Arms
+
+| Arm | Parent agent | Added tool |
+| --- | --- | --- |
+| `CC-0` | Claude Code | None. This is the ordinary baseline. |
+| `CC-L` | Claude Code | Literal-search control |
+| `CC-G` | Claude Code | [CodeGraph](https://github.com/colbymchenry/codegraph) over MCP |
+| `CC-S` | Claude Code | [SpannerCG](https://github.com/cloudspannerecosystem/spannercg) over MCP, with Spanner Omni on the same host. **Blocked**, see below. |
+| `CX-0` | Codex | None. This is the ordinary baseline. |
+| `CX-G`, `CX-S` | Codex | As above. Used only if stage 3 needs a Codex confirmation. |
+| `CC-Z1`, `CC-Z2`, `CC-Z3` | Claude Code | Later: deterministic zexplore, model-assisted without the graph, and graph-assisted with a model |
+
+Every arm keeps the agent's own search and read tools. The added tool is the only intended difference.
+
+**Literal-search control.** `CC-L` separates the value of a *graph* from the value of *having one extra search tool and being told to use it*. It is a stdio MCP server with one tool, `search_literal(text, path_prefix?)`. It runs a fixed-string, case-sensitive ripgrep search, sorts by path and then line, and returns each match with 3 lines of context either side. Output stops at 200 matches or 32,000 bytes and says when it was cut. It has no ranking, symbols or edges. ZEXP-10 owns the runner and is asked to supply it. A graph tool that does not beat `CC-L` has not shown that its graph matters.
+
+**Guidance.** Each external tool uses the instructions its own installer or MCP server supplies, copied verbatim into the run record. `CC-L` is told: "Use `search_literal` first when you need to find code in this repository." We report the share of runs that called the added tool at least once. Runs that ignored it stay in the analysis.
+
+**No cross-vendor token comparison.** Claude and GPT models use different tokenizers and carry different fixed prompts. Token counts are compared only within one parent agent.
+
+**`CC-S` is Blocked.** Section 3.4 of the [Spanner Omni licence terms](https://cloud.google.com/terms/spanner-omni-license-terms) (last modified 2026-04-22) allows benchmark tests, but forbids disclosing the results publicly or to any third party. The exceptions need Google's prior written consent and further conditions. This project publishes its results, so nothing is run or measured with SpannerCG until the project owner decides. The arm stays listed so the gap is visible, and every result says that SpannerCG was not measured.
+
+The design does not depend on it. Each candidate is compared with `CC-0`, the literal-search control still separates graph from search, and `CC-G` still covers a graph tool.
+
+**Adding it later.** Never add `CC-S` runs to blocks that have finished. Run a supplement made of new blocks, with its own shuffle seed:
+
+- a pilot of 4 questions × (`CC-0`, `CC-S`) × 2, which is 16 runs
+- a baseline of 72 questions × (`CC-0`, `CC-S`) × 1, which is 144 runs and about 53 million tokens.
+
+`CC-S` is then compared only with the `CC-0` runs of its own supplement. The stage 2 results stay as published. Any comparison between `CC-S` and `CC-G` is descriptive, because their runs do not share blocks.
+
+## 3. Isolation
+
+### 3.1 Requirements
+
+1. **Filesystem.** A run sees a fresh copy of the pinned repository, the agent binary, its own scratch configuration and its own arm's tool. It cannot see any zexplore checkout, another arm's tool or index, or the operator's home directory. An allowlisted mount namespace or container is required. The agents' own sandboxes are not enough: Codex's Linux sandbox could list sibling checkouts outside its working directory (observed).
+2. **Index.** An index exists only in the arm that uses it. CodeGraph's authors found that their control agents reached the tool through Bash in 26 of 28 runs until it was hidden (documented).
+3. **Network.** The run can reach its model provider's hosts and nothing else. `CC-S` may also reach its own local Spanner endpoint. An allowlisting proxy is acceptable, although the agent's shell commands can then reach those hosts too. Web search and fetch are off. The expected answers are in this public repository, so open network access would leak them.
+4. **Tools.** The tool allowlist is identical across the arms of one vendor, apart from the added MCP tool. For Claude Code it is `Task`, `Bash`, `Read`, `Grep`, `Glob`, `Edit` and `Write`. The default set also contained tools that message other sessions, schedule work and trigger remote agents (observed). For Codex, turn off apps, plugins, browser, computer use, image generation, goals and hooks.
+5. **Context.** No user settings, memory, hooks, skills or user MCP servers. Instruction files in the target repository (`CLAUDE.md`, `AGENTS.md`) can be read as files but are not loaded automatically.
+6. **Permissions.** Nothing prompts. Question runs use a repository copy the agent cannot change. Coding runs get a writable copy.
+7. **Repository copy.** No remote, and a single commit of history.
+8. **Whole process tree.** Every rule here applies equally to subagents, MCP servers and every process they start. They all run inside the same isolation.
+9. **No shared state.** Each run has its own process and IPC namespaces, temporary directory and session store. No host socket, terminal multiplexer, message bus or background agent daemon is reachable.
+10. **Inference only.** The only permitted use of the provider is the CLI's own model requests. Server-side search, fetch and code tools are off.
+
+Subagents stay at each vendor's default, because delegation is part of ordinary behaviour. Section 4 counts their tokens.
+
+### 3.2 How to meet them
+
+The mechanism belongs to the runner (ZEXP-10). These facts constrain it:
+
+- Claude Code's `--bare` ignores subscription logins (documented), so it cannot be used here. `--safe-mode` disables MCP servers (documented), so it cannot be used for tool arms, and every arm must use the same flags.
+- `--setting-sources "" --strict-mcp-config --mcp-config <file> --disable-slash-commands`, with `CLAUDE_CODE_DISABLE_AUTO_MEMORY=1` and `CLAUDE_CODE_DISABLE_CLAUDE_MDS=1`, started with a subscription login, no MCP servers and no skills. Seven built-in plugins still loaded (observed). Add `--tools` for the allowlist.
+- Codex needs `--ignore-user-config --ignore-rules`, and a fresh home directory as well: with the first flag alone it still loaded personal skills from `~/.agents/skills` (observed by explore-harness). Do not use `--ephemeral`: the per-request usage that section 4 needs is in the session record.
+
+### 3.3 Checks
+
+**Before stage 1, and after any change to the sandbox or a CLI version**, run a negative control and record it. A script and a labelled smoke session try, from the agent's shell, a subagent and the MCP server, to:
+
+- read a planted answer key and another arm's index outside the mounts
+- run another arm's tool
+- reach a host that is not allowed
+- connect to a host socket.
+
+Every attempt must fail. Then give the checker a transcript with a planted canary and one with a call to another arm's tool. It must flag both.
+
+**On every run**, record the tool list, MCP servers, requested model, effort and versions that the agent reported at startup, the mounts and namespaces in force, and the hosts the proxy allowed and refused. Compare them with the arm's manifest. Then search the transcript. The run is **contaminated** if any of these is true:
+
+- Startup or sandbox state differs from the manifest.
+- The canary string appears. The canary is written only in the answer-key files and is never in a mounted repository, so any appearance means the key was read.
+- Another arm's tool was *executed*, as an MCP call or a shell command. A mention of its name in source code or output is logged and does not count.
+- A tool call *succeeded* in reading a path outside the mounts. Refused attempts are logged and do not count.
+- The usage reports a server-side tool request, or a shell command contacted a provider host.
+
+A contaminated run is rerun under the rules for invalid runs (section 6), and the count is reported per arm.
+
+**Known limit.** The CLI and the agent's shell run as the same user, so the shell can read the login token and could in principle send its own requests to the provider. The runner passes only a short-lived access token, never writes it to disk and removes it from captured output (ZEXP-10). Direct requests are detected from the transcript. They are not prevented.
+
+## 4. Metrics
+
+Every metric is computed per run from recorded fields. A missing field is **unknown**. It is never replaced by zero, and any sum that includes it is also unknown.
+
+### 4.1 One usage schema
+
+One **request** is one model response. A field has one of three states: a number, **unknown** (the CLI should have reported it and did not) or **not applicable** (the CLI never reports it). Not applicable is not unknown and does not spread.
+
+| Field | Claude Code | Codex |
+| --- | --- | --- |
+| `input_total` | `input_tokens + cache_read_input_tokens + cache_creation_input_tokens` | `input_tokens` |
+| `cache_read` | `cache_read_input_tokens` | `cached_input_tokens` |
+| `cache_write` | `cache_creation_input_tokens` | `cache_write_input_tokens` |
+| `uncached` | `input_tokens` | `input_tokens − cached_input_tokens − cache_write_input_tokens` |
+| `cache_write_short` | `cache_creation.ephemeral_5m_input_tokens` | Not applicable |
+| `cache_write_long` | `cache_creation.ephemeral_1h_input_tokens` | Not applicable |
+| `output` | `output_tokens`, including thinking | `output_tokens`, including reasoning |
+
+Each value depends only on the fields in its own cell. If a split is missing, the totals that do not use it stay known. `input_total` for Codex needs only `input_tokens`.
+
+The vendors differ in a way that is easy to get wrong. Claude's `input_tokens` **excludes** cached tokens. Codex's `input_tokens` **includes** them (observed, and in the Codex 0.179.0 source). Codex cache writes are taken to be part of `input_tokens` too. OpenAI's cost example implies this, but only zero has been observed. It affects cost and not FIT.
+
+**Where to read it.**
+
+- **Claude Code, main conversation:** `assistant` events in `stream-json` whose `parent_tool_use_id` is null, counted once per `message.id`. One response can emit several events that repeat the same usage. The per-event `output_tokens` is a placeholder (documented), so take output from the `usage` of the `result` events.
+- **Claude Code, whole run:** `modelUsage` in the last `result` event. It includes subagents. `usage` does not (documented).
+- **Claude Code, delegates:** for each model, `modelUsage` minus the main conversation. This also catches helper requests the CLI makes. It is a total per model, not a list of requests.
+- **Codex, parent:** `token_usage_record` entries in the session record where `thread_id` equals `session_id`, counted once per `response_id`.
+- **Codex, delegates:** the same entries in the session records of child threads. `turn.completed` leaves child tokens out, but each child writes its own record (both observed by explore-harness against a mock provider).
+
+**Reconciliation.** For a completed run, the main conversation's per-request `input_total` must sum to the CLI's own total: the `result` usage for Claude Code, `turn.completed` for Codex. Claude Code's `modelUsage` must be at least as large as the main conversation for every field. A run that does not reconcile is invalid (section 6). A run stopped at the time limit is not reconciled, because the request in flight is missing from its totals (observed by explore-harness). Its totals are lower bounds.
+
+**Served model.** Claude Code reports the model that answered. Codex records only the model that was *requested* (observed by explore-harness), so the model that served a Codex run cannot be verified. Results say so.
+
+**Retries** the CLI makes internally count when it reports their usage. Otherwise they are listed as unreported.
+
+### 4.2 Frontier input tokens
+
+**Frontier input tokens (FIT)** is the sum of `input_total` over every request in the run to a frontier model, whether for the parent or a delegate. If any of those is unknown, FIT is unknown.
+
+A model is **frontier** if its list price for uncached input is at least half that of the arm's pinned parent model. A model with no known list price counts as frontier.
+
+- **Repeated context counts every time it is sent.** If 20,000 tokens of context go out in 10 requests, that is 200,000 FIT. This measures what the model processes, and it matches how CodeGraph counts input.
+- **Cached and uncached tokens count equally in FIT.** That keeps FIT independent of cache state, which we do not fully control. Section 4.3 applies the price difference.
+- **Delegates count by model, not by role.** Claude Code's built-in Explore subagent runs on the parent's model (documented). A parent-only count would make its reading look free.
+- **A cheaper explorer model does not count towards FIT.** It is reported as **delegate input** and is included in cost, so moving work to it cannot hide spending.
+
+Report FIT with its uncached, cache-read and cache-write parts, and parent and delegate subtotals.
+
+**Fixed-prompt share** = `number of parent requests × input_total of the first parent request ÷ sum of input_total over parent requests`. Delegates are left out. In a two-file smoke test, the first Claude Code request was already 22,281 tokens. Much of a FIT saving can come from making fewer requests, not from reading less code. This number shows how much.
+
+### 4.3 Cost
+
+**Observed cost** prices every request of every model, including output, at list API prices. It is an equivalent for comparison. Runs use subscriptions and are not billed this way.
+
+**Normalized cost** is the same, except that `cache_read` in the first parent request is priced as a cache write. A run can start with a prompt cached by an earlier run: 19,456 of 22,281 tokens in the smoke test. Normalizing removes that head start. The cost gate uses normalized cost.
+
+Which write rate applies:
+
+1. Claude Code writes are priced by their short and long split. If the split is missing, price all of `cache_write` at the long rate and flag the run.
+2. The first request's repriced `cache_read` uses the kind of write that request made. If it made both kinds, or none, use the long rate.
+3. Codex writes, including the repriced read, use the short rate, because Codex does not report the kind.
+4. Rates that depend on request size use that request's `input_total`. For delegates known only as a total per model, use the higher tier if the total exceeds the threshold.
+
+| USD per million tokens | Uncached | Cache read | Write, short | Write, long | Output |
+| --- | --- | --- | --- | --- | --- |
+| `claude-opus-5-6` | 4.00 | 0.20 | 5.00 | 8.00 | 20.00 |
+| `claude-haiku-5-5`, up to 100,000 input tokens | 0.10 | 0.01 | 0.125 | 0.20 | 0.50 |
+| `claude-haiku-5-5`, above that | 0.50 | 0.05 | 0.625 | 1.00 | 2.50 |
+| `gpt-6.3-astra`, up to 272,000 input tokens | 8.00 | 0.40 | 10.00 | 20.00 | 40.00 |
+| `gpt-6.3-astra`, above that | 16.00 | 0.80 | 20.00 | 40.00 | 60.00 |
+
+Prices are the vendors' published list prices as read on 2026-12-22. Applying the first row to the smoke run gives $0.034435, exactly the CLI's own figure. A run that used a model with no row here, or that lacks a field these rules need, has **unknown cost**. Add rows by amendment before the stage that needs them.
+
+### 4.4 Resident context
+
+FIT is a flow. Resident context is what is still in the window at the end, which every later turn pays for. A tool can improve one and worsen the other: CodeGraph reports 62% fewer tokens processed and about 80% more retrieval context resident (documented).
+
+Using parent requests only, in order 1 to *n*:
+
+- **Base** = `input_total` of request 1. It includes the system prompt, tool schemas, guidance and question.
+- **Final** = `input_total` of request *n*. It leaves out the final answer itself.
+- **Growth** = final − base. This is the main resident-context metric.
+- **Peak** = the largest `input_total`.
+- **Compactions** = the number of compaction events. If there are any, growth is reported but marked as reduced by compaction.
+
+A candidate has a **resident-context regression** if the median paired ratio of growth, candidate ÷ baseline, is at least 1.25 and its one-sided 95% lower bound is above 1. A run whose growth is unknown, or that timed out, is left out of growth. A question is left out if either arm then has no value, or the baseline's is zero or less. If more than 2 of the 48 questions are left out, the suffix is "resident context undetermined". Stage 4 reports growth over longer sessions separately and does not change the suffix.
+
+### 4.5 Worked examples
+
+The smoke runs asked one question about a two-file synthetic repository. They check the arithmetic and are not results.
+
+| | Claude Code | Codex |
+| --- | --- | --- |
+| Request 1: uncached / read / write | 2 / 19,456 / 2,823 | 3,012 / 8,064 / 0 |
+| Request 2: uncached / read / write | 2 / 22,279 / 141 | 139 / 11,073 / 0 |
+| FIT | 44,703 | 22,288 |
+| Base, final, growth | 22,281, 22,422, 141 | 11,076, 11,212, 136 |
+
+**A harder case.** This one is synthetic. It has a delegate, a cache hit on the first request, a missing split and a cheap helper model.
+
+| Claude Code | Uncached | Read | Write | Split | Output |
+| --- | --- | --- | --- | --- | --- |
+| Parent request 1 | 10 | 1,000 | 500 | All long | |
+| Parent request 2 | 5 | 1,500 | 100 | **Missing** | |
+| Parent, from `result` | | | | | 200 |
+| Opus delegate, by subtraction | 20 | 300 | 400 | All short | 40 |
+| Haiku helper, by subtraction | 1,000 | 0 | 0 | | 50 |
+
+- **FIT** = 1,510 + 1,605 + 720 = **3,835**. The missing split does not matter. The helper's 1,000 tokens are delegate input, because Haiku's price is below half of Opus's.
+- **Fixed-prompt share** = 2 × 1,510 ÷ 3,115 = **97%**.
+- **Growth** = 1,605 − 1,510 = **95**.
+- **Observed cost** = **$0.012425**, with request 2's write priced as long and the run flagged.
+- **Normalized cost** = **$0.020225**. The first request's 1,000 cached tokens are priced as a long write, at $8.00 instead of $0.20 per million.
+
+If the `cache_read` of request 2 were missing instead, its `input_total`, FIT and cost would all be unknown.
+
+### 4.6 Quality
+
+**Success** is 1 or 0 per run. It is 1 when the answer states every required fact in the corpus label and makes none of the claims the label marks as wrong. A run with no final answer scores 0.
+
+- **Absent symbols:** success means saying the symbol was not found and not giving a location for it.
+- **Ambiguous evidence:** the general rule applies. The label marks each question as decidable or undecidable from the source.
+  - *Decidable:* similar names or dispatch invite a wrong choice, but the source supports one answer. A definite correct answer succeeds. An answer that leaves the choice open has not stated the required fact, so it fails.
+  - *Undecidable:* the outcome depends on something outside the source. The label's required facts must include what it depends on. Presenting one candidate as the only outcome is always a wrong claim, whether or not the label lists it.
+- **Coding tasks:** success means the hidden check passes.
+
+**Fact coverage** is secondary. For a run it is the required facts stated ÷ the required facts in the label. For an arm it is the mean over questions of the mean over that question's runs. Every label has at least one required fact. For an absent symbol, that fact is that the symbol was not found.
+
+**Citation validity** and **citation support** are separate scores and are never combined:
+
+- *Validity* is mechanical. The score is valid citations ÷ all citations, pooled over the arm. The project target is fewer than 1% invalid.
+- *Support* is judged. The score is pairs graded *supports* ÷ all pairs, pooled over the arm.
+
+**Extracting citations.** Apply this pattern to the final answer from left to right, without overlaps:
+
+```text
+([^\s`"'(),;:<>\[\]*]*[A-Za-z][^\s`"'(),;:<>\[\]*]*):([0-9]+)(?:[-–]([0-9]+))?
+```
+
+- Every match counts, whatever the author meant by it, except paths that start with `//`. If there is no end line, it equals the start line.
+- Anything else, such as "`b.py` lines 4 to 5", is not a citation. The number of answers with no citation is reported.
+- The same path, start and end counts once per answer.
+- Remove one leading `./` before comparing the path. It is valid if the path exactly matches a file in the snapshot and 1 ≤ start ≤ end ≤ the file's line count. Line count is the number of line feeds, plus one if the file is not empty and does not end in one. Every citation of an empty file is invalid.
+- Corpus answers must not depend on a path that contains a character this pattern excludes.
+
+**Judging support.** A *claim* is the sentence, list item or table row that contains the citation. Each distinct claim and valid citation is one pair, so one span cited for two claims is judged twice. The grader sees the claim and the cited lines with 10 lines either side, and answers *supports*, *partly* or *does not*. An arm with no valid citations has an undefined support score, not zero.
+
+### 4.7 Activity
+
+These explain a result and decide nothing: requests per run, tool calls by name, whether the added tool was called, and **follow-up reads**. Follow-up reads are `Read` calls after the first call to the added tool. Codex reads files through shell commands, so its follow-up reads are unknown.
+
+### 4.8 Time
+
+Report these four separately, with sample count, median and 95th percentile. Never add them together. The median of an even count is the mean of the middle two. The 95th percentile is the value at position ⌈0.95 × n⌉ in ascending order.
+
+| Phase | From | To |
+| --- | --- | --- |
+| Cold build | Index command starts, with no index present | It exits successfully |
+| Update | A fixed patch that edits one file and deletes another has been applied | A query first reflects both changes |
+| Warm lookup | Query sent, after 10 warm-up queries | Full response received, over 50 queries |
+| End to end | Agent process starts | It exits or is stopped |
+
+Timed-out runs enter the end-to-end figures at the time limit and are counted beside them. The host is shared, so record its load average with each run. Time decides no verdict.
+
+## 5. Pinned conditions
+
+| Setting | Claude arms | Codex arms |
+| --- | --- | --- |
+| CLI version | 2.1.356 | 0.179.0 |
+| Parent model | `claude-opus-5-6` | `gpt-6.3-astra` |
+| Effort | `medium` | `medium` |
+| Fallback model | None | None |
+| Login | Existing subscription | Existing subscription |
+| Host | Linux ARM64, 20 cores | The same |
+
+Both models default to medium effort (Claude: documented for the API; Codex: observed in its model catalogue). It is set explicitly all the same. Automatic updates are off. The CodeGraph version comes from ZEXP-12 and is recorded in the arm manifest before stage 1.
+
+**Cache.** Leave each CLI's caching at its default and record it. No run is warmed on purpose. FIT is unaffected by cache state, and normalized cost corrects the first request.
+
+**Drift.** A hosted model can change behind a fixed name. A comparison therefore uses only runs made in the same blocks. A later zexplore stage reruns its baseline and never reuses the ZE-M0 numbers.
+
+**Prompt.** Every question run in every arm uses this text:
+
+```text
+{question}
+
+Answer from the repository in the current directory. Cite the code that supports each claim as path:start-end, relative to the repository root. If something does not exist or cannot be determined from the code, say so. Do not modify any files.
+```
+
+## 6. Failures and time limits
+
+The limit is 10 minutes for a question and 30 minutes for a coding task. At the limit, send an interrupt so the CLI can report usage, wait 15 seconds, then terminate. There is no turn or token limit.
+
+| What happened | Class | Treatment |
+| --- | --- | --- |
+| Finished with an answer, right or wrong | Completed | Counted |
+| Reached the time limit | Timed out | Counted. Success is 0. |
+| Agent or its tool crashed, refused, or ended without an answer | Failed | Counted. Success is 0. |
+| Provider outage, rate limit, login failure or runner bug | Invalid | Rerun |
+| Usage records do not reconcile (section 4.1) | Invalid | Rerun |
+| Claude Code reports that a model other than the pinned one answered a parent request, including by automatic fallback | Invalid | Rerun |
+| The added tool failed its health check before the session began | Invalid | Rerun |
+| Failed an isolation check | Contaminated | Rerun |
+
+Classification uses the recorded error category and never the answer. A run is repeated at most twice. After that it is missing. All attempts are published, including invalid ones, and exclusions are listed by arm and reason.
+
+**Pairs.** A pair is the candidate's run and the baseline's run from one block. It is *complete* if both runs were counted and the baseline's FIT and cost are usable under the rules below. Only complete pairs enter any estimate: if one side is missing, the other side is left out too. The number of planned pairs is always the denominator for missing pairs, so runs that an early stop prevented are missing. A question with fewer than two complete pairs in a three-repetition stage drops out.
+
+**Tokens and cost for incomplete runs** are set against the claim being tested:
+
+| Run | Candidate | Baseline |
+| --- | --- | --- |
+| Timed out | FIT and cost are +∞ | FIT and cost are computed from the fields that were recorded, leaving out the unknown ones, so both are lower bounds. If nothing was recorded, the pair is incomplete. |
+| Counted, but FIT or cost is unknown | The unknown value is +∞ | The pair is incomplete |
+| FIT or cost is zero | The value is +∞ | The pair is incomplete |
+
+These penalties exist only for the gates. Every descriptive total uses what was recorded.
+
+A failed run or a wrong answer keeps its measured tokens. A tool that gives up early therefore looks cheap on FIT, and the quality gate has to catch it. As a second check, report **FIT per success**: the recorded FIT of all counted runs ÷ the number of successes. It is undefined if there are no successes, unknown if any run recorded nothing, and written as "at least" if any run timed out.
+
+## 7. Design and statistics
+
+**Pairing.** The unit is the question. Every arm in a stage answers the same questions, on the same commits, under the same conditions.
+
+**Order.** A block is one question at one repetition, and contains one run of each arm. Block order, and arm order within each block, are shuffled with a recorded seed. Runs in a block go one after another. At most one live session per vendor runs at a time.
+
+**Collapsing repetitions.** For question *q* and each arm, take the median over the question's complete pairs of FIT, of normalized cost and of growth, and the mean of success. The median of two values is their mean.
+
+**Estimates for FIT:**
+
+- **Median paired reduction** (primary): the median over questions of `1 − FIT_candidate(q) ÷ FIT_baseline(q)`.
+- **Reduction in the median:** `1 − median FIT_candidate ÷ median FIT_baseline`. This is the literal wording of EXP-COST-004.
+
+The two can disagree completely. For baselines of 100, 1,000 and 10,000 tokens and candidates of 100, 400 and 10,000, the reduction in the median is 60% while the median paired reduction is 0%: two of the three questions did not improve. The paired figure is primary because it describes a typical question and uses the pairing. The token gate still requires the second to reach 50%, so the requirement's own wording must also hold.
+
+**Estimates for cost** use the same two forms, as changes: the median over questions of `cost_candidate(q) ÷ cost_baseline(q) − 1`, and `median cost_candidate ÷ median cost_baseline − 1`. They can also point in opposite directions, so the gate requires both to be 0 or less.
+
+**Quality difference:** the mean over questions of (candidate success rate − baseline success rate).
+
+**Growth ratio:** the median over questions of `growth_candidate(q) ÷ growth_baseline(q)`.
+
+**Lower bounds** are one-sided 95% percentile bootstrap bounds over questions, computed exactly like this:
+
+1. Sort the per-question values by question ID.
+2. Create a new NumPy 2.5.5 generator, `default_rng(20261222)`, for each bound. Draw `integers(0, n, (10000, n))`.
+3. Compute the statistic (median or mean) of each of the 10,000 rows.
+4. Sort the results in ascending order. The bound is the 500th.
+
+Taking an ordered value, with no interpolation, keeps −∞ well defined. If 500 or more resamples give −∞, the bound is −∞ and the token gate fails. If any step produces NaN, the gate cannot be computed and the verdict is inconclusive.
+
+In simulation, the token bound was wrongly at or above 50% in about 5% of trials when the true value was exactly 50%.
+
+**One candidate.** A confirmation stage tests one candidate, chosen before the stage starts. Other arms may run beside it, but their results are exploratory. Testing several candidates for a verdict needs an amendment that defines the correction. Requiring several gates at once needs none.
+
+**Always reported, never decisive:** each question class, language and repository; the result with each repository left out in turn; the result without questions flagged as memorized; and the first-attempt result where runs were repeated.
+
+**No peeking.** Grading and comparison start after a stage's last run. Until then the operator sees only run status, isolation checks and usage-limit state. If a stage stops early, analyse complete blocks only.
+
+## 8. Quality margin and sample size
+
+### 8.1 Why 10 points, with a 5-point floor
+
+- **It has to be small enough to matter.** Suppose the baseline is right 80% of the time and the candidate 70%. A 50% token saving still leaves 43% fewer tokens per correct answer, so tokens alone would forgive that loss. The person who acts on the extra wrong answers would not. Ten points is the most we are willing to *fail to rule out*.
+- **It has to be testable.** Ruling out a 5-point loss would take roughly four times as many questions, which the shared subscriptions cannot carry.
+- **The floor closes the gap.** With a 10-point margin alone, a candidate measured at −6 could pass on a precise enough sample. The floor means a measured loss of more than 5 points never passes.
+
+This is a judgement about acceptable risk. Changing it after stage 2 begins would invalidate the test.
+
+### 8.2 Sample
+
+| Class | Questions | Role |
+| --- | --- | --- |
+| Cross-file investigation | 28 | Broad: decides the verdict |
+| Ambiguous evidence | 20 | Broad: decides the verdict |
+| Direct lookup | 12 | Reported separately |
+| Absent symbols | 12 | Reported separately |
+| **Study set** | **72** | |
+| Pilot | 4 | Never in the study set |
+| Three-turn sessions | 8 | Resident context |
+| Coding tasks | 12 | Descriptive |
+
+Languages are balanced as evenly as possible within each class. Ambiguous questions are a mix of decidable and undecidable ones (section 4.6). The ranking fixes the mix. Publish the count and success rate of each kind, as description only. No repository supplies more than 6 of the 48 selected broad questions. The surplus the corpus drafts may exceed that.
+
+The number 48 comes from the simulation in the [appendix](#appendix-power-simulation), with 3 repetitions and no missing runs. The token rows are for the whole token gate, with both estimates. The cost gate is not simulated.
+
+| If the truth is | Gate | Chance of passing |
+| --- | --- | --- |
+| Token reduction of 50% | Token | 4% |
+| Token reduction of 60% | Token | 72% |
+| Token reduction of 65% | Token | 96% |
+| No quality change | Quality | 86% |
+| 5-point quality loss | Quality | 39% |
+| 10-point quality loss | Quality | 5% |
+
+With 40 questions, the chance of passing when quality is unchanged falls to 79%. With 60 it rises only to 91%, for 25% more runs.
+
+The simulation assumes a between-question spread of 0.45 in the log token ratio. CodeGraph's seven published repositories give 0.47, and their control runs differ in size with a log spread of 0.61, which we round to 0.6. No other data is available. It also assumes a run-to-run spread of 0.35 and a baseline success rate of 80%. Both are guesses that the pilot can only roughly check. With 12 questions each, the lookup and absent classes can show large effects only.
+
+## 9. Contamination and grading
+
+### 9.1 Training data
+
+Popular repositories are probably in the models' training data, so an agent might answer without looking. Both arms gain equally, which shrinks real differences instead of inventing them, but it still weakens the test.
+
+1. **Selection.** At least half of the broad questions come from recent or little-known repositories. Well-known ones are marked.
+2. **Closed-book screen.** Before stage 1, each parent model answers every non-absent candidate question once, with the repository's name but no tools and no files. If either model succeeds, the question is replaced. Work through the selected questions in class order (cross-file, ambiguous, lookup), then by rank. The replacement is the next unused question of the same class and language, by rank, that passed the screen and, for a broad class, keeps its repository within the 6-question cap. Count the cap over the broad questions selected at that moment, without the one being replaced. If that language has none, take the next one of the class in any language. If the class has none, the question stays and is flagged *memorized*. Publish the final count per language. Citations are ignored here. Success is graded as in section 9.3, except that nothing needs hiding.
+3. **Absent symbols are not screened**, because "it does not exist" can be guessed.
+4. **Published answers.** Expected answers are public once the corpus merges. A model trained after that date may know them. Any later stage that uses a newer model repeats the screen and says so.
+
+### 9.2 Freezing the answer key
+
+1. **Before stage 0b**, the corpus records one digest over the repository commits, all ranked candidate questions, expected answers, unsupported and undecidable markers, hidden checks, and the screening and grading instructions.
+2. **After the screen and before stage 1**, it records the selected question IDs, the screen results and the digest from step 1, with a digest of that selection.
+3. **Every run** records both digests. They never change for that run.
+4. **A correction** to a label or to the grading instructions makes a new digest and a listed change. It never edits the old one. Each grade records the digest it was made under, so a corrected grade can be traced to its original run.
+
+The key and the hidden checks are never mounted in a run. No selection may change after step 2.
+
+### 9.3 Blind grading
+
+1. A script removes the arm, tool names, usage and timing from each answer, gives it a random ID and shuffles the order. It records how many replacements it made.
+2. Two graders score every answer independently: `claude-opus-5-6` and `gpt-6.3-astra`, at medium effort with no tools. Each sees the question, label and answer. For support, each sees the claim and the cited lines.
+3. If they disagree, a third reviewer who has not seen the arm decides from the source. This can be a person or an agent that did not write the label.
+4. Before each stage, both graders score 20 planted answers, 10 right and 10 plausibly wrong. A grader below 18 of 20 is not used until its instructions are fixed under section 9.2, step 4.
+5. A person or an independent agent checks 10% of the answers the graders agreed on. For each arm, sort those answers by random ID and draw ⌈10%⌉ of them without replacement, with a new `default_rng(20261222)` and its `choice` method. Correct every error found. If more than 5% of the checked answers in the stage were wrong, fix the instructions and regrade the whole stage. Otherwise the unchecked grades stand, and the error rate is published.
+6. Publish raw agreement and Cohen's kappa. If the source shows a label is wrong, correct it for all arms, regrade that question everywhere and list the change.
+
+Grader usage is reported as evaluation overhead and never charged to an arm.
+
+## 10. Staged plan
+
+No measured run starts until this protocol is merged. The screen and the pilot also wait for the merged runner, the recorded corpus digest, a passed negative control (section 3.3) and the project owner's decision on subscription use. Stages 0 and 1 are excluded from results. Each later stage needs explore-lead's go-ahead, based on the usage of the stage before it.
+
+| Stage | Purpose | Design | Runs |
+| --- | --- | --- | --- |
+| 0. Smoke | Prove the runner works | Synthetic fixture | Up to 4 per vendor |
+| 0b. Screen | Replace memorized questions | Up to 84 questions × 2 models, one request each | Up to 168 |
+| 1. Pilot | Check isolation, timeouts, grading and usage per run | 4 pilot questions × (`CC-0`, `CC-L`, `CC-G`, `CX-0`) × 2 | 32 |
+| 2. ZE-M0 baseline | Record both baselines and screen CodeGraph | 72 questions × (`CC-0`, `CC-L`, `CC-G`, `CX-0`) × 1 | 288 |
+| 3. Confirmation | Reach a verdict for one candidate | 48 broad questions × 2 arms × 3 | 288 |
+| 4. Sessions | Measure resident context over three turns | 8 sessions × 3 arms × 2 | 48 sessions, 144 turns |
+| 5. Coding tasks | Describe end-to-end effect | 12 tasks × 2 arms × 2 | 48 |
+
+- **Stage 2 is exploratory for tools.** With one repetition, its quality estimate is too weak for a verdict. It can only say which candidate is worth confirming: the one with the largest median paired reduction among those whose lower bound is above 0 and whose quality point estimate is at least −5 points.
+- **Stage 3 collects new runs for both arms** and does not reuse stage 2. It is optional for ZE-M0. Run it if the choice to reuse an existing tool depends on it.
+- **Stage 4** compares `CC-0`, `CC-L` and `CC-G`. Each scenario asks three related questions in one session.
+- **zexplore** gets its verdict in ZE-M3 or ZE-M5 by repeating stage 3 with one preselected variant and a fresh baseline. Run the other variants beside it as exploratory arms. If the deterministic variant does as well as the model-assisted ones, ship the simpler one.
+
+### Usage estimate
+
+These are planning figures, not measurements. CodeGraph's published control runs, on an older model, processed 180,000 to 991,000 tokens each. We assume 500,000 for a broad question and 100,000 for a narrow one. At this protocol's Claude prices that is about $0.50 and $0.10. We assume 1,000,000 for a coding task. For Codex we assume the same tokens at twice the Claude cost, matching its price ratio.
+
+| Stage | Tokens processed | List-price equivalent |
+| --- | --- | --- |
+| 0b. Screen | 4 million | $5 |
+| 1. Pilot | 13 million | $16 |
+| 2. ZE-M0 baseline, Claude arms | 79 million | $79 |
+| 2. ZE-M0 baseline, `CX-0` | 26 million | $53 |
+| **Needed for ZE-M0, up to 488 runs** | **122 million** | **$153** |
+| 3. Confirmation, Claude | 144 million | $144 |
+| 4. Sessions | 72 million | $72 |
+| 5. Coding tasks | 48 million | $48 |
+
+These figures assume no savings from any tool and leave out grading, which adds two short requests per answer plus support checks. What share of a subscription they represent is **unknown**. The pilot replaces every number here before stage 2 is approved.
+
+**Usage stops.** Nothing is paid for beyond the existing subscriptions. Claude Code's stream reports the account's limit state (observed). Pause when any reported limit passes 80%, so other work on the account is not blocked. Stop at once if a run reports overage. Resume by starting a new block.
+
+## 11. What gets published
+
+Publish per-run derived metrics, arm manifests, the shuffle seed, protocol commit, all attempts with their class, grades and the analysis code. Raw transcripts stay out of the repository. Verification matrix entries stay Pending until the evidence has been reviewed.
+
+**Limits to state with every result:**
+
+- SpannerCG was not measured (section 2).
+- The model that served a Codex run cannot be verified.
+- The agent's shell could read a short-lived login token (section 3.3).
+- It covers one host, one effort level and one model per vendor.
+- It covers three languages and public repositories.
+- The questions were written by agents working on this project.
+- Codex tool arms are not measured unless stage 3 adds them.
+- The tool allowlist is narrower than a stock installation's, so the fixed prompt is smaller too.
+- Both graders are the same models as the parents. They grade all arms alike, so this should not favour an arm.
+
+## 12. Changes
+
+Before stage 2, a reviewed pull request may change the time limits, usage estimates, field mapping, tool allowlist or price table, and may raise the sample size. The pilot may not be used to change the gates, the margin, the primary metric or the question set.
+
+Before stage 0b, no result exists, so a reviewed pull request may also correct any other rule except the gates and the margin.
+
+The project owner may still change the quality margin before stage 2, provided no pilot result informed the change. The pull request must say so, and must update the simulation and the figures in sections 1 and 8.
+
+After stage 2 starts, any change makes a new version. Runs made under different versions are not combined.
+
+| Version | Date | Change |
+| --- | --- | --- |
+| 1 | 2026-12-22 | First version |
+| 2 | 2026-12-22 | Made before any screen, pilot or measured run. Section 4.6: a definite correct answer to a decidable ambiguous question succeeds, where version 1 failed it. Section 8.2: the two kinds are reported. Section 9.1: a replacement keeps the language where it can, and the order is fixed. Section 12: rules other than the gates and margin can be corrected before stage 0b. |
+
+## Appendix: power simulation
+
+Needs Python 3 and NumPy 2.5.5. For each number of questions it prints the chance that the token bound passes, that the whole token gate passes, and that the quality gate passes. Quality losses are exact averages: every question's success rate is scaled down by the same factor. It uses 1,000 resamples instead of 10,000 to keep the run short.
+
+```python
+import numpy as np
+
+rng = np.random.default_rng(20261222)
+SIMS, BOOT, REPS = 2000, 1000, 3
+
+def lower(values, stat):
+    picks = rng.integers(0, len(values), (BOOT, len(values)))
+    return np.sort(stat(values[picks], axis=1))[BOOT // 20 - 1]
+
+def token_gate(n, reduction, size=0.6, between=0.45, within=0.35):
+    bound = both = 0
+    for _ in range(SIMS):
+        base = rng.normal(0, size, n)
+        cand = base + np.log(1 - reduction) + rng.normal(0, between, n)
+        b, c = (np.exp(np.median(x[:, None] + rng.normal(0, within, (n, REPS)), axis=1)) for x in (base, cand))
+        ok = lower(1 - c / b, np.median) >= 0.5
+        bound += ok
+        both += ok and 1 - np.median(c) / np.median(b) >= 0.5
+    return float(round(bound / SIMS, 2)), float(round(both / SIMS, 2))
+
+def quality_gate(n, change, baseline=0.8, spread=1.5):
+    passed = 0
+    for _ in range(SIMS):
+        p = rng.beta(baseline * spread, (1 - baseline) * spread, n)
+        q = p * (baseline + change) / baseline
+        diff = (rng.binomial(REPS, q) - rng.binomial(REPS, p)) / REPS
+        passed += lower(diff, np.mean) > -0.10 and diff.mean() >= -0.05
+    return float(round(passed / SIMS, 2))
+
+for n in (40, 48, 60):
+    print(n, "token (bound, whole gate)", {r: token_gate(n, r) for r in (0.5, 0.6, 0.65)})
+    print(n, "quality", {c: quality_gate(n, c) for c in (0, -0.05, -0.10)})
+```
