@@ -356,7 +356,18 @@ fn kill_with_reader(root: &Path, kind: &str) -> Res<()> {
         Ok(args.map(String::from).to_vec())
     })?;
     let mut rng = Rng(21);
-    let reader = spawn(&["child-read", d, kind, "200", "20"]);
+    // The reader must be open before the first kill. redb refuses readers that arrive after one.
+    let mut reader = Command::new(std::env::current_exe()?)
+        .args(["child-read", d, kind, "200", "20"])
+        .env("SPIKE_SAY_READY", "1")
+        .stdout(Stdio::piped())
+        .spawn()?;
+    let mut reader_out = BufReader::new(reader.stdout.take().unwrap());
+    let mut text = String::new();
+    reader_out.read_line(&mut text)?;
+    if text != "READY\n" {
+        return Err(format!("{kind}: the reader could not open the index: {text:?}").into());
+    }
     let start = Instant::now();
     let (mut kills, mut inside, mut last) = (
         0,
@@ -390,8 +401,9 @@ fn kill_with_reader(root: &Path, kind: &str) -> Res<()> {
         inside += last.in_flight.is_some() as u32;
         kills += 1;
     }
-    let out = reader.wait_with_output()?;
-    let text = String::from_utf8(out.stdout)?;
+    text.clear();
+    reader_out.read_to_string(&mut text)?;
+    let reader_status = reader.wait()?;
     let v: Vec<&str> = text.split_whitespace().collect();
     let [n, _, _, errors, mixed, gens] = v[..] else {
         return Err(format!("{kind}: reader died: {text}").into());
@@ -410,7 +422,7 @@ fn kill_with_reader(root: &Path, kind: &str) -> Res<()> {
         || gens.parse::<u32>()? < 10
         || inside == 0
         || !complete
-        || !out.status.success()
+        || !reader_status.success()
     {
         return Err(format!("{kind}: unexpected outcome beside a live reader").into());
     }
@@ -516,6 +528,10 @@ fn kill(root: &Path, kind: &str, mode: &str, rounds: usize) -> Res<()> {
 fn child_read(dir: &Path, kind: &str, files: usize, secs: f64) -> Res<()> {
     let keys = query_keys(files, 500);
     let mut s = Some(open(kind, dir, Mode::ReadOnly)?);
+    if std::env::var_os("SPIKE_SAY_READY").is_some() {
+        s.as_ref().unwrap().snapshot()?;
+        say("READY".into());
+    }
     // A CLI opens the index afresh for every query. An MCP server keeps it open.
     let reopen = std::env::var_os("SPIKE_REOPEN").is_some();
     let mut times = Samples(Vec::new());
