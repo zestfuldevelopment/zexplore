@@ -35,6 +35,14 @@ git -C "$SCRATCH/ripgrep" rev-parse HEAD   # 4649aa9700619f94cf9c66876e9549d8342
 MODE=atomicity ./codegraph/run-measure.sh "$SCRATCH/prefix" "$SCRATCH/ripgrep" "$SCRATCH/atomicity.txt"
 ```
 
+## Score against the shared fixtures
+
+```sh
+./codegraph/run-shared.sh "$SCRATCH/prefix" ../../corpus/fixtures "$SCRATCH/shared.txt"
+```
+
+[`score.mjs`](codegraph/score.mjs) indexes a copy of each fixture, matches definitions to labels by position, and compares call edges, depth-1 `callers` answers and depth-3 `impact` answers. It supports EXP-ACC-001 to EXP-ACC-004 and EXP-COV-003 and verifies none of them.
+
 ## Reproducing the rebuild defect
 
 The `atomicity` run does this under several conditions. By hand, on an indexed checkout of the pinned ripgrep, with GNU `timeout`:
