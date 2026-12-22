@@ -97,6 +97,16 @@ fn exp_api_001_tells_unsupported_from_invalid() {
             json!({"version": 1, "operation": "search", "target": {"text": "a"}, "depth": 2}),
             Part::Depth,
         ),
+        // A hard limit that cannot be applied must not be ignored.
+        (
+            json!({"version": 1, "operation": "search", "target": {"text": "a"},
+                "limits": {"results": 5, "input_tokens": 1}}),
+            Part::Limits,
+        ),
+        (
+            json!({"version": 1, "operation": "references", "target": named, "limits": {"bytes_read": 0}}),
+            Part::Limits,
+        ),
     ] {
         assert_eq!(
             refused(request.clone()),
@@ -123,6 +133,9 @@ fn exp_api_001_tells_unsupported_from_invalid() {
         json!({"version": 1, "operation": "definitions", "target": named, "depth": "1"}),
         json!({"version": 1, "operation": "definitions", "target": named, "depth": null}),
         json!({"version": 1, "operation": "definitions", "target": named, "limits": {"results": null}}),
+        json!({"version": 1, "operation": "definitions", "target": ["a"]}),
+        json!({"version": 1, "operation": "definitions", "target": named, "limits": []}),
+        json!({"version": 1, "operation": "definitions", "target": named, "limits": [12]}),
         json!({"version": 1, "operation": "definitions", "target": named, "limit": {}}),
         json!({"version": 1, "operation": "definitions", "target": named, "limits": {"result": 1}}),
     ] {
@@ -130,6 +143,57 @@ fn exp_api_001_tells_unsupported_from_invalid() {
             matches!(refused(request.clone()), Refused::Invalid(_)),
             "{request}"
         );
+    }
+}
+
+/// Serde would keep the last one, so the first request would have run without its limit.
+#[test]
+fn exp_api_001_a_repeated_field_is_refused() {
+    let id = format!(r#""correlation_id":"{ID}""#);
+    let start = r#""version":1,"operation":"definitions""#;
+    for (request, refused, echoed) in [
+        (
+            format!(
+                r#"{{{start},{id},"target":{{"name":"f"}},"limits":{{"results":1}},"limits":{{}}}}"#
+            ),
+            Refused::Invalid("limits is repeated".into()),
+            Some(ID),
+        ),
+        (
+            format!(
+                r#"{{{start},"target":{{"name":"f"}},"limits":{{"results":1,"results":9}},{id}}}"#
+            ),
+            Refused::Invalid("limits.results is repeated".into()),
+            Some(ID),
+        ),
+        (
+            format!(r#"{{{start},"target":{{"name":"f","na\u006de":"g"}}}}"#),
+            Refused::Invalid("target.name is repeated".into()),
+            None,
+        ),
+        (
+            format!(
+                r#"{{"version":2,"version":1,"operation":"definitions","target":{{"name":"f"}},{id}}}"#
+            ),
+            Refused::Invalid("version is repeated".into()),
+            Some(ID),
+        ),
+        // Neither ID is known to be the right one, and a malformed one must not be repeated.
+        (
+            format!(r#"{{{start},"target":{{"name":"f"}},"correlation_id":"SECRET-VALUE",{id}}}"#),
+            Refused::Invalid("correlation_id is repeated".into()),
+            None,
+        ),
+        // A later version may read this differently, so only its version counts here.
+        (
+            format!(r#"{{"version":2,"new":{{"a":1,"a":2}},{id}}}"#),
+            Refused::Unsupported(Part::Version),
+            Some(ID),
+        ),
+    ] {
+        let refusal = Request::parse(&request).expect_err(&request);
+        assert_eq!(refusal.refused, refused, "{request}");
+        assert_eq!(refusal.correlation_id.as_deref(), echoed, "{request}");
     }
 }
 
@@ -236,6 +300,54 @@ fn exp_acc_001_two_symbols_with_one_name_stay_apart() {
     }
     assert!(json["usage"]["bytes_read"].is_null(), "unknown is not zero");
     assert_eq!(serde_json::from_value::<QueryResult>(json).unwrap(), result);
+}
+
+/// A misspelled name must not read as "nobody uses this".
+#[test]
+fn exp_cov_003_references_are_complete_only_for_one_subject() {
+    let subject = |line| Symbol {
+        qualified_name: "parse_config".into(),
+        kind: SymbolKind::Function,
+        language: Language::Rust,
+        name_at: Position { line, column: 8 },
+        citation: Citation {
+            path: "src/config.rs".into(),
+            lines: Lines {
+                first: line,
+                last: line,
+            },
+        },
+        evidence: Evidence {
+            class: EvidenceClass::Syntactic,
+            producer: Producer {
+                name: "test".into(),
+                version: "1".into(),
+            },
+        },
+    };
+    for (subjects, given, reasons, empty) in [
+        (vec![], vec![], vec![Gap::SubjectNotFound], Empty::Unknown),
+        (vec![subject(1)], vec![], vec![], Empty::Verified),
+        (
+            vec![subject(1), subject(9)],
+            vec![],
+            vec![Gap::SeveralSymbols],
+            Empty::Unknown,
+        ),
+        (
+            vec![subject(1), subject(9)],
+            vec![Gap::SeveralSymbols],
+            vec![Gap::SeveralSymbols],
+            Empty::Unknown,
+        ),
+    ] {
+        let sites = vec![];
+        let result = answered(Answer::References { subjects, sites }, given);
+        let completeness = result.completeness.unwrap();
+        assert_eq!(completeness.complete, reasons.is_empty());
+        assert_eq!(completeness.reasons, reasons);
+        assert_eq!(completeness.empty, Some(empty));
+    }
 }
 
 #[test]

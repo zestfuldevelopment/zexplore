@@ -104,7 +104,9 @@ pub struct Scope {
     pub type_name: Option<String>,
     /// Supertypes as written.
     pub bases: Vec<String>,
-    pub names: BTreeMap<String, Binding>,
+    /// Every declaration of a name, in source order. `if` and `else`, or two `#[cfg]` items, can
+    /// declare one name twice, and the resolver then gives no edge.
+    pub names: BTreeMap<String, Vec<Binding>>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -141,6 +143,8 @@ pub struct Site {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Import {
+    /// Where the imported path starts. A glob has no other position.
+    pub at: Position,
     /// The module as written: `crate::a`, `./a` or `.a`.
     pub module: String,
     /// The member taken from it, or `None` for the module itself or a glob.

@@ -97,21 +97,26 @@ impl Answer {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "code", rename_all = "snake_case")]
 pub enum Gap {
-    /// The name means several symbols, and all of them are in the answer.
+    /// No symbol has the name, so nothing was searched for. It may be misspelled.
+    SubjectNotFound,
+    /// The name means several symbols, and all of them are in the answer. A definitions answer
+    /// does not have this gap: listing them is its purpose.
     SeveralSymbols,
     /// These files changed since they were indexed. `list_complete` is false if there may be more.
     StaleFiles {
         paths: Vec<String>,
         list_complete: bool,
     },
-    /// These files were not read, for example because of their size or language.
+    /// These files were not read, for example because of their size or language. A submodule is
+    /// one path here, because none of its files are indexed.
     SkippedFiles {
         paths: Vec<String>,
     },
     ParseErrors {
         paths: Vec<String>,
     },
-    /// These sites have no known target and may name the subject.
+    /// These sites may reach the subject or define the name: no target was found, or the list of
+    /// candidates is incomplete. Evaluated code, computed imports and unexpanded macros count too.
     UnresolvedSites {
         sites: Vec<TextMatch>,
     },
@@ -181,15 +186,24 @@ pub struct QueryResult {
 }
 
 impl QueryResult {
-    /// An answer from one snapshot. It is complete only if nothing may be missing.
+    /// An answer from one snapshot. It is complete only if nothing may be missing. References are
+    /// complete only for exactly one subject, and this adds that gap itself.
     pub fn answered(
         request_id: String,
         correlation_id: Option<String>,
         snapshot: Snapshot,
         answer: Answer,
-        reasons: Vec<Gap>,
+        mut reasons: Vec<Gap>,
         usage: Usage,
     ) -> QueryResult {
+        if let Answer::References { subjects, .. } = &answer {
+            let gap = match subjects.len() {
+                0 => Some(Gap::SubjectNotFound),
+                1 => None,
+                _ => Some(Gap::SeveralSymbols),
+            };
+            reasons.extend(gap.filter(|gap| !reasons.contains(gap)));
+        }
         let complete = reasons.is_empty();
         let (status, empty) = if complete {
             (Status::Complete, Empty::Verified)

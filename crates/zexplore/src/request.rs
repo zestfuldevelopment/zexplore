@@ -1,98 +1,183 @@
 //! Reading a request, and refusing one before any work starts (EXP-API-001, EXP-API-002).
 //!
-//! [`Request`] holds every documented field, so that a request for a later milestone is refused as
-//! `unsupported` and not as `invalid`. [`Request::accept`] gives the engine a [`Query`].
-use serde::{Deserialize, Serialize};
-use serde_json::Value;
+//! [`Request::parse`] knows every documented field, so that a request for a later milestone is
+//! refused as `unsupported` and not as `invalid`. [`Request::accept`] gives the engine a [`Query`].
+use serde::de::{DeserializeOwned, Error as _, MapAccess, SeqAccess, Visitor};
+use serde::{Deserialize, Deserializer, Serialize};
+use serde_json::{Map, Value};
 
 pub const VERSION: u64 = 1;
 
 /// Reads an optional field that may be absent but not `null`. Otherwise a `null` limit or depth
 /// would be ignored without a word.
-fn present<'de, T: Deserialize<'de>, D: serde::Deserializer<'de>>(
+fn present<'de, T: Deserialize<'de>, D: Deserializer<'de>>(
     deserializer: D,
 ) -> Result<Option<T>, D::Error> {
     T::deserialize(deserializer).map(Some)
 }
 
-/// A request as sent. An unknown field is refused, because it may be a limit that the caller
-/// relies on.
+/// Like [`present`], for a struct. Serde would also fill one from an array, by position.
+fn object<'de, T: DeserializeOwned, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<T>, D::Error> {
+    let map = Map::deserialize(deserializer)?;
+    T::deserialize(Value::Object(map))
+        .map(Some)
+        .map_err(D::Error::custom)
+}
+
+/// JSON with the path of every field that is repeated in its object. Serde keeps the last one,
+/// which could drop a limit without a word.
+struct Json {
+    value: Value,
+    repeated: Vec<String>,
+}
+
+impl<'de> Deserialize<'de> for Json {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Json, D::Error> {
+        struct Reader;
+        fn leaf<E>(value: impl Into<Value>) -> Result<Json, E> {
+            Ok(Json {
+                value: value.into(),
+                repeated: vec![],
+            })
+        }
+        impl<'de> Visitor<'de> for Reader {
+            type Value = Json;
+            fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+                f.write_str("JSON")
+            }
+            fn visit_unit<E>(self) -> Result<Json, E> {
+                leaf(())
+            }
+            fn visit_bool<E>(self, v: bool) -> Result<Json, E> {
+                leaf(v)
+            }
+            fn visit_u64<E>(self, v: u64) -> Result<Json, E> {
+                leaf(v)
+            }
+            fn visit_i64<E>(self, v: i64) -> Result<Json, E> {
+                leaf(v)
+            }
+            fn visit_f64<E>(self, v: f64) -> Result<Json, E> {
+                leaf(v)
+            }
+            fn visit_str<E>(self, v: &str) -> Result<Json, E> {
+                leaf(v)
+            }
+            fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Json, A::Error> {
+                let (mut values, mut repeated) = (vec![], vec![]);
+                while let Some(item) = seq.next_element::<Json>()? {
+                    repeated.extend(item.repeated.iter().map(|path| format!("[].{path}")));
+                    values.push(item.value);
+                }
+                Ok(Json {
+                    value: values.into(),
+                    repeated,
+                })
+            }
+            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Json, A::Error> {
+                let (mut fields, mut repeated) = (Map::new(), vec![]);
+                while let Some((key, item)) = map.next_entry::<String, Json>()? {
+                    repeated.extend(item.repeated.iter().map(|path| format!("{key}.{path}")));
+                    if fields.insert(key.clone(), item.value).is_some() {
+                        repeated.push(key);
+                    }
+                }
+                Ok(Json {
+                    value: fields.into(),
+                    repeated,
+                })
+            }
+        }
+        deserializer.deserialize_any(Reader)
+    }
+}
+
+/// A request as sent, with its version and correlation ID checked. [`Request::parse`] is the only
+/// way to make one, and nothing can change it afterwards. Pass it the text that the caller sent:
+/// JSON that was already read into a [`Value`] has lost its repeated fields.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(transparent)]
+pub struct Request(Fields);
+
+/// An unknown field is refused, because it may be a limit that the caller relies on.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct Request {
-    pub version: u64,
+struct Fields {
+    version: u64,
     #[serde(
         default,
         deserialize_with = "present",
         skip_serializing_if = "Option::is_none"
     )]
-    pub operation: Option<String>,
+    operation: Option<String>,
     #[serde(
         default,
-        deserialize_with = "present",
+        deserialize_with = "object",
         skip_serializing_if = "Option::is_none"
     )]
-    pub target: Option<Target>,
+    target: Option<Target>,
     /// A free-text question, from ZE-M3.
     #[serde(
         default,
         deserialize_with = "present",
         skip_serializing_if = "Option::is_none"
     )]
-    pub question: Option<String>,
+    question: Option<String>,
     #[serde(
         default,
         deserialize_with = "present",
         skip_serializing_if = "Option::is_none"
     )]
-    pub depth: Option<u64>,
+    depth: Option<u64>,
     /// Paths that narrow the launch grant. Absent means the whole grant.
     #[serde(
         default,
         deserialize_with = "present",
         skip_serializing_if = "Option::is_none"
     )]
-    pub scope: Option<Vec<String>>,
+    scope: Option<Vec<String>>,
+    #[serde(
+        default,
+        deserialize_with = "object",
+        skip_serializing_if = "Option::is_none"
+    )]
+    limits: Option<Limits>,
     #[serde(
         default,
         deserialize_with = "present",
         skip_serializing_if = "Option::is_none"
     )]
-    pub limits: Option<Limits>,
-    #[serde(
-        default,
-        deserialize_with = "present",
-        skip_serializing_if = "Option::is_none"
-    )]
-    pub correlation_id: Option<String>,
+    correlation_id: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct Target {
+struct Target {
     #[serde(
         default,
         deserialize_with = "present",
         skip_serializing_if = "Option::is_none"
     )]
-    pub name: Option<String>,
+    name: Option<String>,
     #[serde(
         default,
         deserialize_with = "present",
         skip_serializing_if = "Option::is_none"
     )]
-    pub path: Option<String>,
+    path: Option<String>,
     #[serde(
         default,
         deserialize_with = "present",
         skip_serializing_if = "Option::is_none"
     )]
-    pub text: Option<String>,
+    text: Option<String>,
 }
 
 macro_rules! limits {
     ($($name:ident),*) => {
-        /// Every limit is hard. The engine must refuse one that it cannot apply.
+        /// Every limit is hard, so [`Request::accept`] refuses one that this version cannot apply.
         #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
         #[serde(deny_unknown_fields)]
         pub struct Limits {
@@ -125,6 +210,7 @@ pub enum Query {
 pub struct Accepted {
     pub query: Query,
     pub scope: Option<Vec<String>>,
+    /// Only `results` and `wall_ms` can be set.
     pub limits: Limits,
     pub correlation_id: Option<String>,
 }
@@ -136,6 +222,7 @@ pub enum Part {
     Operation,
     Target,
     Depth,
+    Limits,
     Version,
 }
 
@@ -171,10 +258,14 @@ impl Request {
             refused,
             correlation_id,
         };
-        let value: Value = serde_json::from_str(json)
+        let Json { value, repeated } = serde_json::from_str(json)
             .map_err(|e| refuse(Refused::Invalid(format!("not JSON: {e}")), None))?;
+        let twice = |field: &str| repeated.iter().any(|path| path == field);
         // Look at the correlation ID first: every later refusal echoes it, and a malformed one
-        // must not reach an error text.
+        // must not reach an error text. Of two IDs, neither is known to be the right one.
+        if twice("correlation_id") {
+            return Err(refuse(invalid("correlation_id is repeated"), None));
+        }
         let correlation_id = match value.get("correlation_id") {
             None => None,
             Some(Value::String(id)) if is_lowercase_uuid(id) => Some(id.clone()),
@@ -185,9 +276,11 @@ impl Request {
         };
         // Then the version, because a later one may have fields that this one does not know.
         let refused = match value.get("version").map(Value::as_u64) {
-            Some(Some(VERSION)) => match serde_json::from_value(value) {
-                Ok(request) => return Ok(request),
-                Err(e) => Refused::Invalid(e.to_string()),
+            _ if twice("version") => invalid("version is repeated"),
+            Some(Some(VERSION)) => match (repeated.first(), serde_json::from_value(value)) {
+                (Some(path), _) => Refused::Invalid(format!("{path} is repeated")),
+                (None, Ok(fields)) => return Ok(Request(fields)),
+                (None, Err(e)) => Refused::Invalid(e.to_string()),
             },
             Some(Some(n)) if n > 0 => Refused::Unsupported(Part::Version),
             _ => invalid("version is missing or not a positive whole number"),
@@ -197,20 +290,23 @@ impl Request {
 
     /// Turns the request into work, or says why this version cannot.
     pub fn accept(self) -> Result<Accepted, Refusal> {
-        match self.query() {
+        let fields = self.0;
+        match fields.query() {
             Ok(query) => Ok(Accepted {
                 query,
-                scope: self.scope,
-                limits: self.limits.unwrap_or_default(),
-                correlation_id: self.correlation_id,
+                scope: fields.scope,
+                limits: fields.limits.unwrap_or_default(),
+                correlation_id: fields.correlation_id,
             }),
             Err(refused) => Err(Refusal {
                 refused,
-                correlation_id: self.correlation_id,
+                correlation_id: fields.correlation_id,
             }),
         }
     }
+}
 
+impl Fields {
     fn query(&self) -> Result<Query, Refused> {
         if self.depth == Some(0) {
             return Err(invalid("depth 0 is not a depth"));
@@ -265,6 +361,15 @@ impl Request {
         };
         if self.depth.is_some() {
             return Err(Refused::Unsupported(Part::Depth));
+        }
+        let limits = self.limits.clone().unwrap_or_default();
+        let applied = Limits {
+            results: limits.results,
+            wall_ms: limits.wall_ms,
+            ..Limits::default()
+        };
+        if limits != applied {
+            return Err(Refused::Unsupported(Part::Limits));
         }
         Ok(query)
     }
