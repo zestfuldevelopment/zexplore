@@ -13,6 +13,7 @@ The matrix entries stay Pending until this evidence is reviewed.
 | `corpus/repos/corpus.lock.json` | Hash of every manifest, question and task file |
 | `corpus/repos/verify/` | Rust tool that rebuilds and checks all of the above |
 | `corpus/questions/` | Questions with expected answers, and coding tasks |
+| `corpus/planted/` | [Answers with known grades](../../corpus/planted/README.md) that test the graders |
 
 No third-party source is stored here.
 
