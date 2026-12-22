@@ -1,0 +1,95 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/zestfuldevelopment/zexplore/corpus/schema/manifest.schema.json",
+  "title": "zexplore corpus manifest, version 1",
+  "description": "Fixes the source bytes of one corpus entry. Rules that JSON Schema cannot express are in docs/design/graph-semantics.md and checked by corpus/schema/check.py.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "id", "description", "requirements", "languages", "source", "file_count", "tree_sha256", "files", "excluded", "filesystem"],
+  "properties": {
+    "schema_version": { "const": 1 },
+    "id": { "$ref": "#/$defs/slug" },
+    "description": { "type": "string", "minLength": 1 },
+    "requirements": { "type": "array", "uniqueItems": true, "items": { "type": "string", "pattern": "^EXP-[A-Z]+-[0-9]{3}$" } },
+    "languages": { "type": "array", "minItems": 1, "uniqueItems": true, "items": { "$ref": "#/$defs/language" } },
+    "source": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["type", "root"],
+          "properties": {
+            "type": { "const": "embedded" },
+            "root": { "$ref": "#/$defs/path", "description": "Directory holding the source, relative to this manifest." }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["type", "url", "commit", "licence"],
+          "properties": {
+            "type": { "const": "git" },
+            "url": { "type": "string", "pattern": "^https://" },
+            "commit": { "type": "string", "pattern": "^[0-9a-f]{40}([0-9a-f]{24})?$" },
+            "licence": { "type": "string", "minLength": 1, "description": "SPDX expression." },
+            "subdir": { "$ref": "#/$defs/path", "description": "When present, all paths are relative to this directory and only files below it count." }
+          }
+        }
+      ]
+    },
+    "file_count": { "type": "integer", "minimum": 1, "description": "Number of files covered by tree_sha256." },
+    "tree_sha256": {
+      "$ref": "#/$defs/sha256",
+      "description": "SHA-256 of the concatenation of '<sha256 of file>  <path>\\n' for every included file, sorted by the UTF-8 bytes of the path. Git sources use blob bytes, never checked-out bytes."
+    },
+    "files": {
+      "type": "array",
+      "minItems": 1,
+      "description": "Sorted by path bytes. Lists every file for an embedded source. For a git source it lists at least every file named by a label or a citation.",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["path", "bytes", "sha256", "line_endings", "language", "role"],
+        "properties": {
+          "path": { "$ref": "#/$defs/path" },
+          "bytes": { "type": "integer", "minimum": 0 },
+          "sha256": { "$ref": "#/$defs/sha256" },
+          "line_endings": { "enum": ["none", "lf", "crlf", "mixed"] },
+          "language": { "oneOf": [{ "$ref": "#/$defs/language" }, { "type": "null" }] },
+          "role": { "enum": ["source", "generated", "config", "other"] }
+        }
+      }
+    },
+    "excluded": {
+      "type": "array",
+      "description": "Tracked entries left out of tree_sha256. Every exclusion is listed.",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["path", "reason"],
+        "properties": {
+          "path": { "$ref": "#/$defs/path" },
+          "reason": { "enum": ["symlink", "submodule"] }
+        }
+      }
+    },
+    "filesystem": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["requires_case_sensitive", "requires_unicode_preserving", "requires_symlinks", "longest_path_bytes"],
+      "description": "What a host filesystem must support to hold these files. A host that lacks a required capability reports Blocked and does not skip silently.",
+      "properties": {
+        "requires_case_sensitive": { "type": "boolean", "description": "True when two paths differ only by case." },
+        "requires_unicode_preserving": { "type": "boolean", "description": "True when a path contains a non-ASCII character." },
+        "requires_symlinks": { "type": "boolean" },
+        "longest_path_bytes": { "type": "integer", "minimum": 1 }
+      }
+    }
+  },
+  "$defs": {
+    "slug": { "type": "string", "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$" },
+    "sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+    "path": { "type": "string", "pattern": "^[^/\\\\\n][^\\\\\n]*$", "not": { "pattern": "\\n" }, "description": "Relative, '/' separated, no newline, no '.' or '..' segments, spelled exactly as stored." },
+    "language": { "type": "string", "pattern": "^[a-z][a-z0-9+#-]*$" }
+  }
+}
