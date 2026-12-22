@@ -1,0 +1,9 @@
+# The store tests with no network: bwrap --unshare-net, only a loopback interface. Linux ARM64, code 94685b2.
+lo               UNKNOWN        00:00:00:00:00:00 <LOOPBACK,UP,LOWER_UP>
+test exp_res_001_no_generation_is_an_error_not_an_empty_answer ... ok
+test exp_plat_002_spellings_stay_distinct ... ok
+test exp_fresh_001_labelled_fixture_and_edits ... ok
+test exp_fresh_001_retargeted_re_export_rebinds_an_unchanged_importer ... ok
+test exp_plat_004_blocked_writer_does_not_claim_to_publish ... ok
+test exp_det_002_incremental_equals_clean ... ok
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 5.78s

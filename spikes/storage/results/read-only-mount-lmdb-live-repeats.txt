@@ -1,0 +1,33 @@
+Six more LMDB 'live' trials behind a read-only mount, run in parallel after the main log, at 477b95f.
+Command: ./run-read-only-mount.sh --one DIR lmdb live N, for N in 11 to 16. Raw reader and writer output.
+Reader columns: queries, p50 ms, p95 ms, errors, mixed generations, generations seen.
+trial=11 reader=1 69982 0.012 0.045 0 0 48
+trial=11 reader=2 41091 0.021 0.080 0 0 48
+trial=11 reader=3 35226 0.015 0.073 0 0 48
+trial=11 reader=4 46891 0.021 0.082 0 0 48
+trial=11 writer DONE 104 34.945 67.217
+trial=12 reader=1 36424 0.021 0.085 0 0 54
+trial=12 reader=2 28749 0.020 0.080 0 0 54
+trial=12 reader=3 59366 0.012 0.044 0 0 54
+trial=12 reader=4 87568 0.011 0.042 0 0 54
+trial=12 writer DONE 111 34.559 60.707
+trial=13 reader=1 35153 0.021 0.088 0 0 56
+trial=13 reader=2 28445 0.019 0.077 0 0 57
+trial=13 reader=3 64392 0.012 0.047 0 0 58
+trial=13 reader=4 74558 0.011 0.042 0 0 58
+trial=13 writer DONE 113 31.752 55.496
+trial=14 reader=1 34482 0.016 0.076 0 0 55
+trial=14 reader=2 81837 0.011 0.043 0 0 54
+trial=14 reader=3 47516 0.014 0.070 0 0 55
+trial=14 reader=4 24900 0.021 0.078 0 0 54
+trial=14 writer DONE 112 33.181 57.073
+trial=15 reader=1 50611 0.014 0.068 0 0 54
+trial=15 reader=2 54311 0.021 0.079 0 0 54
+trial=15 reader=3 55784 0.012 0.043 0 0 55
+trial=15 reader=4 50185 0.011 0.042 0 0 54
+trial=15 writer DONE 110 34.153 61.397
+trial=16 reader=1 40321 0.016 0.076 0 0 46
+trial=16 reader=2 32246 0.017 0.081 0 0 46
+trial=16 reader=3 54725 0.018 0.079 0 0 46
+trial=16 reader=4 65310 0.015 0.072 0 0 46
+trial=16 writer DONE 102 35.705 60.933
