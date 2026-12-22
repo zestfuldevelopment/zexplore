@@ -168,28 +168,31 @@ An answer is `complete` or `partial`. Completeness is relative to the authorized
 | None | `complete` | **Verified empty.** |
 | None | `partial` | **Unknown.** Never report this as "none". |
 
-A tool may claim `complete` only when all of these hold:
+A tool may claim `complete` only when every rule for the operation holds:
 
-1. The subject resolved to one symbol. For a definitions query, no unexpanded macro or evaluated code could define the name.
-2. Every source file in scope was read, is in a supported language and parsed without errors. [Data files](#data-files) follow their own rule. For `search`, every text file in scope was read, whatever its format.
-3. The index matches the bytes of the snapshot.
-4. No limit, timeout or cancellation cut the search short.
-5. No unresolved site in scope may reach the subject or any symbol the search expanded.
+| Rule | Operations that start from one symbol | `definitions` | `search` |
+| --- | --- | --- | --- |
+| 1. Subject | The name resolved to exactly one symbol | None, one or several symbols may match. No unexpanded macro or evaluated code in scope could define the name. | Needs no symbol |
+| 2. Files | Every source file in scope was read, is in a supported language and parsed without errors. [Data files](#data-files) follow their own rule. | The same | Every text file in scope was read, whatever its format or language. It does not have to parse. |
+| 3. Freshness | The index matches the bytes of the snapshot | The same | The same |
+| 4. Limits | No limit, timeout or cancellation cut the work short | The same | The same |
+| 5. Unresolved sites | None in scope may reach the subject or any symbol the search expanded | Does not apply | Does not apply |
 
 ### Data files
 
 A data file holds no code, such as `Cargo.toml` or a README. It does not have to be in a supported language, but it can still name a symbol: `tool = "pkg.cli:main"` in `pyproject.toml` runs `main`.
 
-- **Rule.** Look for the subject's name, its aliases and its exported names in the text of every data file in scope, as whole identifiers. If one is there, the answer is partial, and the reason `name_in_data_file` names the file. A mention is never an edge. This applies to every operation that asks who uses a symbol, such as references and callers, and to each symbol that such a search expands.
+- **Rule.** Look for the subject's name, its aliases and its exported names in every data file in scope, as whole identifiers. If one is there, the answer is partial, and the reason `name_in_data_file` names the file. A mention is never an edge. This applies to every operation that asks who uses a symbol, such as references and callers, and to each symbol that such a search expands.
+- **Escapes.** In TOML, JSON and YAML, look in the text as written and in the decoded strings and keys, because `"pkg.cli:ma\u0069n"` also names `main`. If such a file cannot be decoded, the answer is partial with `parse_errors`. A format with escapes that zexplore does not decode is not on the list. Prose, such as Markdown, is compared as written.
 - **Modules are left out.** A module's name is often an ordinary word, such as `lib`, and a data file that names one only starts or includes that file.
 - **Definitions and callees** need no such search, because a data file defines and calls nothing.
-- **Which files.** zexplore publishes the list. It goes by file name as well as format, because a notebook is JSON and holds code. Formats that can embed code are never on it, such as notebooks, HTML, Vue, Svelte and MDX. A file that is not on the list and not in a supported language makes the answer partial. Images and other binary formats on the list are not searched.
+- **Which files.** zexplore publishes the list. It goes by file name as well as format, because a notebook is JSON and holds code. Formats that can embed code are never on it, such as notebooks, HTML, Vue, Svelte and MDX. A file that is not on the list and not in a supported language makes the answer partial. Images and other binary formats on the list are not searched. Configuration and ignore files still count for the [configuration digest](../architecture.md#snapshot-identity), whether or not they are on it.
 - **Files that only name another file.** `package.json` or `Cargo.toml` can name a file to start or build. That runs the file's top-level code, whose calls are in the source. A function that the language starts by itself, such as Rust's `main`, has no site that names it. The answer can be a verified empty one, and it says that this is [not proof that the symbol is unused](../architecture.md#why-an-answer-is-partial).
 - **Cost.** This adds work to every such query and counts against the 100 ms target. It is not measured. The text can be indexed in advance.
 
 ### Unresolved sites
 
-Point 5 needs care, because comparing names is not enough. A function can reach an unknown receiver under another name: stored in a property, passed as an argument, or set with `setattr`. A tool may rule out the unresolved sites in scope for a symbol only when it can show all of these:
+Rule 5 needs care, because comparing names is not enough. A function can reach an unknown receiver under another name: stored in a property, passed as an argument, or set with `setattr`. A tool may rule out the unresolved sites in scope for a symbol only when it can show all of these:
 
 - **It never escapes as a value.** Every use of its names and aliases is a direct call, an import or a re-export. Passing, storing, returning or decorating it is an escape. So is reading a method without calling it.
 - **No unresolved site uses one of its names.** This covers its own name, its aliases and exported names, both for calls and for member reads on an unknown receiver.
