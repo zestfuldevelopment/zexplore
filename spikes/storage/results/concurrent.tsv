@@ -1,0 +1,6 @@
+sqlite-full	M	readers=8	queries=494864	median_of_reader_p50_ms=0.031	worst_reader_p95_ms=0.153	errors=0	mixed=0	generations_seen=57	writer[n p50 p95]=66 82.062 159.231
+sqlite-normal	M	readers=8	queries=773959	median_of_reader_p50_ms=0.029	worst_reader_p95_ms=0.105	errors=0	mixed=0	generations_seen=79	writer[n p50 p95]=97 55.825 106.747
+sqlite-copy	M	readers=8	queries=42122	median_of_reader_p50_ms=0.591	worst_reader_p95_ms=2.124	errors=0	mixed=0	generations_seen=68	writer[n p50 p95]=82 70.627 93.653
+redb	M	readers=8	queries=1034714	median_of_reader_p50_ms=0.028	worst_reader_p95_ms=0.088	errors=0	mixed=0	generations_seen=99	writer[n p50 p95]=121 45.171 68.487
+lmdb	M	readers=8	queries=2154049	median_of_reader_p50_ms=0.012	worst_reader_p95_ms=0.040	errors=0	mixed=0	generations_seen=129	writer[n p50 p95]=165 34.677 56.416
+flat	M	readers=8	queries=2021003	median_of_reader_p50_ms=0.012	worst_reader_p95_ms=0.042	errors=0	mixed=0	generations_seen=5	writer[n p50 p95]=5 1190.017 1523.033

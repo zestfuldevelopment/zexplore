@@ -38,7 +38,11 @@ pub fn newest(dir: &Path, ext: &str) -> Res<Option<(u64, PathBuf)>> {
 
 /// One writer at a time. The operating system drops the lock if the writer dies.
 pub fn write_lock(dir: &Path) -> Res<File> {
-    let f = OpenOptions::new().create(true).truncate(false).write(true).open(dir.join("write.lock"))?;
+    let f = OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(dir.join("write.lock"))?;
     let until = Instant::now() + Duration::from_millis(2000);
     loop {
         match f.try_lock() {
@@ -53,7 +57,11 @@ pub fn write_lock(dir: &Path) -> Res<File> {
 
 /// Sync, then give the file its final, unused name.
 pub fn finish(dir: &Path, tmp: &Path, g: u64, ext: &str) -> Res<()> {
-    OpenOptions::new().read(true).write(true).open(tmp)?.sync_all()?;
+    OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(tmp)?
+        .sync_all()?;
     let to = dir.join(file_name(g, ext));
     if to.exists() {
         return Err(format!("generation {g} already exists").into());
@@ -91,17 +99,38 @@ fn write_segment(path: &Path, rows: &Rows, generation: u64) -> Res<()> {
         at
     };
     let mut w = BufWriter::with_capacity(1 << 20, File::create(path)?);
-    let mut keys: Vec<(u64, u64)> = rows.defs.iter().flat_map(|d| [(d.qual, d.sym), (d.name, d.sym)]).collect();
+    let mut keys: Vec<(u64, u64)> = rows
+        .defs
+        .iter()
+        .flat_map(|d| [(d.qual, d.sym), (d.name, d.sym)])
+        .collect();
     keys.sort_unstable();
     keys.dedup();
     let mut callers: Vec<&Ref> = rows.refs.iter().filter(|r| r.target != 0).collect();
     callers.sort_unstable_by_key(|r| (r.target, r.src, r.fid, r.ord));
-    let counts = [rows.files.len(), rows.texts.len(), rows.defs.len(), keys.len(), rows.refs.len(), callers.len()];
-    let body: usize = counts.iter().zip([FILE, TEXT, DEF, KEY, REF, CALLER]).map(|(n, s)| n * s).sum();
-    for v in [MAGIC, generation].into_iter().chain(counts.map(|c| c as u64)).chain([(HEADER + body) as u64]) {
+    let counts = [
+        rows.files.len(),
+        rows.texts.len(),
+        rows.defs.len(),
+        keys.len(),
+        rows.refs.len(),
+        callers.len(),
+    ];
+    let body: usize = counts
+        .iter()
+        .zip([FILE, TEXT, DEF, KEY, REF, CALLER])
+        .map(|(n, s)| n * s)
+        .sum();
+    for v in [MAGIC, generation]
+        .into_iter()
+        .chain(counts.map(|c| c as u64))
+        .chain([(HEADER + body) as u64])
+    {
         w.write_all(&v.to_le_bytes())?;
     }
-    let four = |w: &mut BufWriter<File>, vs: &[u32]| vs.iter().try_for_each(|v| w.write_all(&v.to_le_bytes()));
+    let four = |w: &mut BufWriter<File>, vs: &[u32]| {
+        vs.iter().try_for_each(|v| w.write_all(&v.to_le_bytes()))
+    };
     for (fid, p) in &rows.files {
         let (o, l) = put(p);
         four(&mut w, &[*fid, o, l, 0])?;
@@ -170,7 +199,13 @@ impl Segment {
         if strings != at || map.len() < strings {
             return Err("truncated segment".into());
         }
-        Ok(Segment { generation: u64_at(&map, 8), counts, starts, strings, map })
+        Ok(Segment {
+            generation: u64_at(&map, 8),
+            counts,
+            starts,
+            strings,
+            map,
+        })
     }
     fn rec(&self, table: usize, i: usize) -> &[u8] {
         let o = self.starts[table] + i * SIZES[table];
@@ -181,7 +216,11 @@ impl Segment {
         let (mut lo, mut hi) = (0, self.counts[table]);
         while lo < hi {
             let mid = (lo + hi) / 2;
-            if u64_at(self.rec(table, mid), 0) < key { lo = mid + 1 } else { hi = mid }
+            if u64_at(self.rec(table, mid), 0) < key {
+                lo = mid + 1
+            } else {
+                hi = mid
+            }
         }
         lo
     }
@@ -195,7 +234,14 @@ impl Segment {
         String::from_utf8_lossy(&self.map[o..o + len as usize]).into_owned()
     }
     fn def_at(&self, r: &[u8]) -> Def {
-        Def { sym: u64_at(r, 0), qual: u64_at(r, 8), name: u64_at(r, 16), fid: u32_at(r, 24), start: u32_at(r, 28), end: u32_at(r, 32) }
+        Def {
+            sym: u64_at(r, 0),
+            qual: u64_at(r, 8),
+            name: u64_at(r, 16),
+            fid: u32_at(r, 24),
+            start: u32_at(r, 28),
+            end: u32_at(r, 32),
+        }
     }
 }
 impl Reader for Rc<Segment> {
@@ -212,7 +258,11 @@ impl Reader for Rc<Segment> {
         let (mut lo, mut hi) = (0, self.counts[0]);
         while lo < hi {
             let mid = (lo + hi) / 2;
-            if u32_at(self.rec(0, mid), 0) < fid { lo = mid + 1 } else { hi = mid }
+            if u32_at(self.rec(0, mid), 0) < fid {
+                lo = mid + 1
+            } else {
+                hi = mid
+            }
         }
         let r = self.rec(0, lo);
         Ok(self.text(u32_at(r, 4), u32_at(r, 8)))
@@ -220,14 +270,23 @@ impl Reader for Rc<Segment> {
     fn callers(&self, target: u64) -> Res<Vec<Caller>> {
         Ok(self
             .matching(5, target)
-            .map(|r| Caller { src: u64_at(r, 8), fid: u32_at(r, 16), line: u32_at(r, 20), class: u32_at(r, 24) as u8 })
+            .map(|r| Caller {
+                src: u64_at(r, 8),
+                fid: u32_at(r, 16),
+                line: u32_at(r, 20),
+                class: u32_at(r, 24) as u8,
+            })
             .collect())
     }
     fn export(&self) -> Res<Rows> {
         let all = |t: usize| (0..self.counts[t]).map(move |i| self.rec(t, i));
         Ok(Rows {
-            files: all(0).map(|r| (u32_at(r, 0), self.text(u32_at(r, 4), u32_at(r, 8)))).collect(),
-            texts: all(1).map(|r| (u64_at(r, 0), self.text(u32_at(r, 8), u32_at(r, 12)))).collect(),
+            files: all(0)
+                .map(|r| (u32_at(r, 0), self.text(u32_at(r, 4), u32_at(r, 8))))
+                .collect(),
+            texts: all(1)
+                .map(|r| (u64_at(r, 0), self.text(u32_at(r, 8), u32_at(r, 12))))
+                .collect(),
             defs: all(2).map(|r| self.def_at(r)).collect(),
             refs: all(4)
                 .map(|r| Ref {
@@ -251,22 +310,30 @@ pub struct Flat {
 }
 impl Flat {
     pub fn open(dir: &Path, mode: Mode) -> Res<Flat> {
-        Ok(Flat { dir: dir.into(), mode, current: RefCell::new(None) })
+        Ok(Flat {
+            dir: dir.into(),
+            mode,
+            current: RefCell::new(None),
+        })
     }
     fn latest(&self) -> Res<Rc<Segment>> {
+        let mut last = None;
         for _ in 0..100 {
-            let (g, p) = newest(&self.dir, "seg")?.ok_or("no generation published")?;
+            let (g, p) = newest(&self.dir, "seg")?.ok_or(Unpublished)?;
             if let Some(s) = self.current.borrow().as_ref().filter(|s| s.generation == g) {
                 return Ok(s.clone());
             }
             // A writer may collect this file between the listing and the open. List again.
-            if let Ok(s) = Segment::open(&p) {
-                let s = Rc::new(s);
-                *self.current.borrow_mut() = Some(s.clone());
-                return Ok(s);
+            match Segment::open(&p) {
+                Ok(s) => {
+                    let s = Rc::new(s);
+                    *self.current.borrow_mut() = Some(s.clone());
+                    return Ok(s);
+                }
+                Err(e) => last = Some(e),
             }
         }
-        Err("no readable generation".into())
+        Err(format!("a published generation cannot be opened: {last:?}").into())
     }
     fn publish(&self, rows: &Rows, g: u64) -> Res<()> {
         assert!(self.mode == Mode::ReadWrite);

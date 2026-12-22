@@ -38,7 +38,10 @@ impl Samples {
     }
     fn row(&mut self, store: &str, scale: &str, metric: &str) {
         let (p50, p95, max) = (self.at(0.5), self.at(0.95), self.at(1.0));
-        println!("{store}\t{scale}\t{metric}\t{}\t{p50:.3}\t{p95:.3}\t{max:.3}\tms", self.0.len());
+        println!(
+            "{store}\t{scale}\t{metric}\t{}\t{p50:.3}\t{p95:.3}\t{max:.3}\tms",
+            self.0.len()
+        );
     }
 }
 fn value(store: &str, scale: &str, metric: &str, v: impl std::fmt::Display, unit: &str) {
@@ -77,10 +80,20 @@ fn bench(root: &Path, kind: &str, scale: &str) -> Res<()> {
     let budget = Duration::from_secs(6);
     let rows = resolve_all(&make_repo(files, SEED));
     let mut dir = PathBuf::new();
-    Samples::take(3, Duration::from_secs(if scale == "L" { 0 } else { 20 }), |_| {
-        dir = fresh_dir(root, kind, scale);
-        timed(|| open(kind, &dir, Mode::ReadWrite).unwrap().replace_all(&rows, 1).unwrap()).1
-    })
+    Samples::take(
+        3,
+        Duration::from_secs(if scale == "L" { 0 } else { 20 }),
+        |_| {
+            dir = fresh_dir(root, kind, scale);
+            timed(|| {
+                open(kind, &dir, Mode::ReadWrite)
+                    .unwrap()
+                    .replace_all(&rows, 1)
+                    .unwrap()
+            })
+            .1
+        },
+    )
     .row(kind, scale, "bulk_load");
     value(kind, scale, "size_after_load", dir_size(&dir) / 1024, "KiB");
 
@@ -123,19 +136,34 @@ fn bench(root: &Path, kind: &str, scale: &str) -> Res<()> {
 
     let mut g = 1;
     let mut deltas = Vec::new();
-    for (edited, rename, metric) in
-        [(1, false, "update_1_file"), (10, false, "update_10_files"), (100, false, "update_100_files"), (1, true, "rename_1_symbol")]
-    {
+    for (edited, rename, metric) in [
+        (1, false, "update_1_file"),
+        (10, false, "update_10_files"),
+        (100, false, "update_100_files"),
+        (1, true, "rename_1_symbol"),
+    ] {
         Samples::take(30, budget, |_| {
             g += 1;
             let delta = make_delta(files, SEED, g, edited, rename);
-            let t = timed(|| s.write(&mut |tx| { apply(tx, &delta, g); }).unwrap()).1;
+            let t = timed(|| {
+                s.write(&mut |tx| {
+                    apply(tx, &delta, g);
+                })
+                .unwrap()
+            })
+            .1;
             deltas.push(delta);
             t
         })
         .row(kind, scale, metric);
     }
-    value(kind, scale, "size_after_updates", dir_size(&dir) / 1024, "KiB");
+    value(
+        kind,
+        scale,
+        "size_after_updates",
+        dir_size(&dir) / 1024,
+        "KiB",
+    );
     // The measured path must also be the correct one.
     let mut oracle = Mem::load(rows, 1);
     for (i, delta) in deltas.iter().enumerate() {
@@ -172,22 +200,38 @@ fn child_write(dir: &Path, kind: &str, files: usize, edited: usize, secs: f64) -
         let g = s.snapshot()?.generation()? + 1;
         let delta = make_delta(files, SEED, g, edited, g % 3 == 0);
         say(format!("B {g}"));
-        times.0.push(timed(|| s.write(&mut |tx| { apply(tx, &delta, g); })).1);
+        let (result, t) = timed(|| {
+            s.write(&mut |tx| {
+                apply(tx, &delta, g);
+            })
+        });
+        result?;
+        if s.snapshot()?.generation()? < g {
+            return Err(format!("generation {g} was committed and is not visible").into());
+        }
+        times.0.push(t);
         say(format!("P {g}"));
     }
-    say(format!("DONE {} {:.3} {:.3}", times.0.len(), times.at(0.5), times.at(0.95)));
+    say(format!(
+        "DONE {} {:.3} {:.3}",
+        times.0.len(),
+        times.at(0.5),
+        times.at(0.95)
+    ));
     Ok(())
 }
 
 fn rebuilt(files: usize, g: u64) -> Rows {
-    let mut facts: Vec<_> = (0..files).map(|i| make_file(i, files, SEED + g, 0)).collect();
+    let mut facts: Vec<_> = (0..files)
+        .map(|i| make_file(i, files, SEED + g, 0))
+        .collect();
     facts.extend(canaries(g));
     resolve_all(&facts)
 }
 fn child_rebuild(dir: &Path, kind: &str, files: usize) -> Res<()> {
     let mut s = open(kind, dir, Mode::ReadWrite)?;
     let mut g = s.snapshot().and_then(|r| r.generation()).unwrap_or(0);
-    let next: Vec<Rows> = (1..=20).map(|i| rebuilt(files, g + i)).collect();
+    let next: Vec<Rows> = (1..=30).map(|i| rebuilt(files, g + i)).collect();
     for rows in next {
         g += 1;
         say(format!("B {g}"));
@@ -197,99 +241,227 @@ fn child_rebuild(dir: &Path, kind: &str, files: usize) -> Res<()> {
     Ok(())
 }
 
-/// Kill the writer at a random moment, then require the last published generation or the one
-/// being written, complete to the last fact.
+/// What a killed writer said: the last generation it announced as published, and the one it had
+/// begun and not finished. `committed` is the generation the store held when it started.
+struct Said {
+    published: u64,
+    in_flight: Option<u64>,
+}
+fn said(lines: &str, committed: u64) -> Res<Said> {
+    let mut s = Said {
+        published: committed,
+        in_flight: None,
+    };
+    // A kill can cut the last line short, so only complete lines count.
+    for l in lines
+        .split_inclusive('\n')
+        .filter_map(|l| l.strip_suffix('\n'))
+    {
+        let (what, g) = l.split_once(' ').ok_or("unexpected writer output")?;
+        let g: u64 = g.parse()?;
+        match what {
+            "B" if g == s.published + 1 && s.in_flight.is_none() => s.in_flight = Some(g),
+            "P" if s.in_flight == Some(g) => {
+                s = Said {
+                    published: g,
+                    in_flight: None,
+                }
+            }
+            _ => return Err(format!("writer said {l:?} after generation {}", s.published).into()),
+        }
+    }
+    Ok(s)
+}
+/// Starts a writer, waits until it has begun a write, kills it after `delay` and returns its output.
+fn kill_after(args: &[&str], delay: Duration) -> Res<String> {
+    let mut c = spawn(args);
+    let mut out = BufReader::new(c.stdout.take().unwrap());
+    let mut lines = String::new();
+    if out.read_line(&mut lines)? == 0 || !lines.starts_with("B ") {
+        return Err(format!("the writer never began: {lines:?}, {:?}", c.wait()?).into());
+    }
+    std::thread::sleep(delay);
+    if let Some(status) = c.try_wait()? {
+        return Err(format!("the writer ended by itself: {status}").into());
+    }
+    c.kill()?;
+    c.wait()?;
+    out.read_to_string(&mut lines)?;
+    Ok(lines)
+}
+/// Moves the oracle to generation `g` by the same edits that `child-write` makes.
+fn advance(oracle: &mut Mem, files: usize, g: u64) {
+    while oracle.generation < g {
+        let next = oracle.generation + 1;
+        apply(
+            oracle,
+            &make_delta(files, SEED, next, 10, next % 3 == 0),
+            next,
+        );
+    }
+}
+fn read_all(kind: &str, dir: &Path, mode: Mode) -> Res<(u64, String)> {
+    let s = open(kind, dir, mode)?;
+    let r = s.snapshot()?;
+    let g = check_canaries(&*r)?;
+    Ok((g, digest(&r.export()?)))
+}
+
+/// Kill the writer again and again while another process keeps reading. The reader checks two
+/// canaries and one sampled caller query per snapshot, not every row. After the last kill every
+/// row is compared with the oracle.
+fn kill_with_reader(root: &Path, kind: &str) -> Res<()> {
+    let files = files_in("XS");
+    let dir = fresh_dir(root, kind, "kill-reader");
+    seed(&dir, kind, "XS")?;
+    let d = dir.to_str().unwrap();
+    let mut rng = Rng(21);
+    let reader = spawn(&["child-read", d, kind, "200", "20"]);
+    let start = Instant::now();
+    let (mut kills, mut inside, mut last) = (
+        0,
+        0,
+        Said {
+            published: 1,
+            in_flight: None,
+        },
+    );
+    while start.elapsed() < Duration::from_secs(18) {
+        let lines = kill_after(
+            &["child-write", d, kind, "200", "10", "600"],
+            Duration::from_micros(rng.below(60_000) as u64),
+        )?;
+        // The writer names its first generation from what it found, which must be one we expect.
+        let first: u64 = lines
+            .lines()
+            .next()
+            .and_then(|l| l.strip_prefix("B "))
+            .ok_or("no first write")?
+            .parse()?;
+        let found = first - 1;
+        if found != last.published && Some(found) != last.in_flight {
+            return Err(format!(
+                "{kind}: writer found generation {found}, expected {} or {:?}",
+                last.published, last.in_flight
+            )
+            .into());
+        }
+        last = said(&lines, found)?;
+        inside += last.in_flight.is_some() as u32;
+        kills += 1;
+    }
+    let out = reader.wait_with_output()?;
+    let text = String::from_utf8(out.stdout)?;
+    let v: Vec<&str> = text.split_whitespace().collect();
+    let [n, _, _, errors, mixed, gens] = v[..] else {
+        return Err(format!("{kind}: reader died: {text}").into());
+    };
+    let (g, seen) = read_all(kind, &dir, Mode::ReadWrite)?;
+    let mut oracle = Mem::load(resolve_all(&make_repo(files, SEED)), 1);
+    advance(&mut oracle, files, g);
+    let complete =
+        seen == digest(&oracle.rows()) && (g == last.published || Some(g) == last.in_flight);
+    println!(
+        "{kind}\tkills_beside_a_reader={kills}\tinside_write={inside}\treader_queries={n}\terrors={errors}\tmixed={mixed}\tgenerations_seen={gens}\tfinal_generation={g}\tfinal_rows_match_oracle={complete}"
+    );
+    if errors != "0"
+        || mixed != "0"
+        || gens.parse::<u32>()? < 10
+        || inside == 0
+        || !complete
+        || !out.status.success()
+    {
+        return Err(format!("{kind}: unexpected outcome beside a live reader").into());
+    }
+    Ok(())
+}
+
+/// Kill the writer at a random moment. Afterwards the store must hold the last published
+/// generation or the one in flight, equal to the oracle in every row. On a first build it may
+/// also hold nothing, if the store positively says so.
 fn kill(root: &Path, kind: &str, mode: &str, rounds: usize) -> Res<()> {
     let files = files_in("XS");
     let dir = fresh_dir(root, kind, &format!("kill-{mode}"));
     let mut oracle = Mem::load(resolve_all(&make_repo(files, SEED)), 1);
-    if mode != "first" {
+    let first = mode == "first";
+    if !first {
         open(kind, &dir, Mode::ReadWrite)?.replace_all(&oracle.rows(), 1)?;
     }
+    let mut committed = if first { 0 } else { 1 };
     let mut rng = Rng(7);
-    let (mut inside, mut kept_old, mut got_new, mut refused, mut none) = (0, 0, 0, 0, 0);
+    let (mut inside, mut kept_old, mut got_new, mut repaired, mut none) = (0, 0, 0, 0, 0);
     for round in 0..rounds {
-        if mode == "first" {
+        let fail =
+            |why: String| -> Res<()> { Err(format!("{kind} {mode} round {round}: {why}").into()) };
+        if first {
             fresh_dir(root, kind, "kill-first");
+            committed = 0;
         }
-        let d = dir.to_str().unwrap();
-        let f = files.to_string();
-        let mut c = match mode {
-            "update" => spawn(&["child-write", d, kind, &f, "10", "600"]),
-            _ => spawn(&["child-rebuild", d, kind, &f]),
+        let (d, f) = (dir.to_str().unwrap(), files.to_string());
+        let (args, span) = match mode {
+            "update" => (vec!["child-write", d, kind, &f, "10", "600"], 40_000),
+            _ => (vec!["child-rebuild", d, kind, &f], 120_000),
         };
-        let mut out = BufReader::new(c.stdout.take().unwrap());
-        let mut seen = String::new();
-        out.read_line(&mut seen)?; // the first write has begun
-        let span = if mode == "update" { 40_000 } else { 120_000 };
-        std::thread::sleep(Duration::from_micros(rng.below(span) as u64));
-        c.kill()?;
-        c.wait()?;
-        out.read_to_string(&mut seen)?;
-        let (mut begun, mut published) = (0u64, 0u64);
-        for l in seen.lines() {
-            match l.split_once(' ') {
-                Some(("B", g)) => begun = g.parse().unwrap_or(begun),
-                Some(("P", g)) => published = g.parse().unwrap_or(published),
-                _ => {}
+        let lines = kill_after(&args, Duration::from_micros(rng.below(span) as u64))?;
+        let said = said(&lines, committed)?;
+        // A reader arrives first. Only a store that asks for a repair gets a writer. Any other
+        // refusal, and any damage, fails the check.
+        let got = read_all(kind, &dir, Mode::ReadOnly).or_else(|e| {
+            if !e.is::<NeedsWriter>() {
+                return Err(e);
             }
-        }
-        // A reader arrives first. Some stores need a writer to repair the file.
-        let read = |m: Mode| -> Res<(u64, String)> {
-            let s = open(kind, &dir, m)?;
-            let r = s.snapshot()?;
-            let g = check_canaries(&*r)?;
-            Ok((g, digest(&r.export()?)))
-        };
-        let got = read(Mode::ReadOnly).or_else(|e| {
-            if mode != "first" || published > 0 {
-                refused += 1;
-                if refused == 1 {
-                    eprintln!("{kind} {mode} round {round}: reader refused after the kill: {e}");
-                }
-            }
-            read(Mode::ReadWrite)
+            repaired += 1;
+            read_all(kind, &dir, Mode::ReadWrite)
         });
-        let (g, seen_digest) = match got {
+        inside += said.in_flight.is_some() as u32;
+        let (g, seen) = match got {
             Ok(x) => x,
-            Err(_) if mode == "first" && published == 0 => {
+            Err(e) if e.is::<Unpublished>() && said.published == 0 => {
                 none += 1;
-                inside += 1;
                 continue;
             }
-            Err(e) => return Err(format!("{kind} {mode} round {round}: unreadable: {e}").into()),
+            Err(e) => return fail(format!("unreadable: {e}")),
         };
-        if begun > published {
-            inside += 1;
-            if g == begun { got_new += 1 } else { kept_old += 1 }
-        }
-        if g != begun && published != 0 && g != published {
-            return Err(format!("{kind} {mode} round {round}: generation {g}, begun {begun}, published {published}").into());
+        if said.in_flight == Some(g) {
+            got_new += 1;
+        } else if g == said.published {
+            kept_old += said.in_flight.is_some() as u32;
+        } else {
+            return fail(format!(
+                "generation {g}, published {}, in flight {:?}",
+                said.published, said.in_flight
+            ));
         }
         let want = if mode == "update" {
-            while oracle.generation < g {
-                let next = oracle.generation + 1;
-                apply(&mut oracle, &make_delta(files, SEED, next, 10, next % 3 == 0), next);
-            }
+            advance(&mut oracle, files, g);
             digest(&oracle.rows())
-        } else if g == 1 && mode == "rebuild" {
+        } else if g == 1 && !first {
             digest(&oracle.rows())
         } else {
             digest(&rebuilt(files, g))
         };
-        if want != seen_digest {
-            return Err(format!("{kind} {mode} round {round}: generation {g} is not complete").into());
+        if want != seen {
+            return fail(format!("generation {g} is not complete"));
         }
+        committed = g;
     }
     println!(
-        "{kind}\t{mode}\trounds={rounds}\tkilled_inside_write={inside}\told_complete={kept_old}\tnew_complete={got_new}\tno_generation_reported={none}\treader_refused_until_writer_opened={refused}\tincomplete=0"
+        "{kind}\t{mode}\trounds={rounds}\tkilled_inside_write={inside}\told_complete={kept_old}\tnew_complete={got_new}\tunpublished_confirmed={none}\tneeded_a_writer_to_repair={repaired}"
     );
+    if inside == 0 || inside != kept_old + got_new + none {
+        return Err(format!(
+            "{kind} {mode}: no kill landed inside a write, or the counts disagree"
+        )
+        .into());
+    }
     Ok(())
 }
 
 fn child_read(dir: &Path, kind: &str, files: usize, secs: f64) -> Res<()> {
     let keys = query_keys(files, 500);
-    let s = open(kind, dir, Mode::ReadOnly)?;
+    let mut s = Some(open(kind, dir, Mode::ReadOnly)?);
+    // A CLI opens the index afresh for every query. An MCP server keeps it open.
+    let reopen = std::env::var_os("SPIKE_REOPEN").is_some();
     let mut times = Samples(Vec::new());
     let (mut errors, mut mixed) = (0, 0);
     let mut gens = std::collections::BTreeSet::new();
@@ -298,20 +470,36 @@ fn child_read(dir: &Path, kind: &str, files: usize, secs: f64) -> Res<()> {
     while Instant::now() < end {
         i += 1;
         let t = Instant::now();
+        if reopen {
+            drop(s.take()); // LMDB allows one handle per process
+            match open(kind, dir, Mode::ReadOnly) {
+                Ok(new) => s = Some(new),
+                Err(e) => {
+                    errors += 1;
+                    if errors == 1 {
+                        eprintln!("{kind} reader: {e}");
+                    }
+                    continue;
+                }
+            }
+        }
         let one = || -> Res<(u64, u64)> {
-            let r = s.snapshot()?;
+            let r = s.as_ref().unwrap().snapshot()?;
             let g = r.generation()?;
             let hit = r.syms_for_key(key_id(&keys[i % 500].0))?;
             if let Some(sym) = hit.first() {
-                callers(&*r, *sym, 2, 100)?;
+                for h in callers(&*r, *sym, 2, 100)?.0 {
+                    r.def(h.symbol)?.ok_or("caller has no definition")?;
+                }
             }
-            Ok((g, check_canaries(&*r).unwrap_or(0)))
+            Ok((g, check_canaries(&*r)?))
         };
         match one() {
             Ok((a, b)) if a == b => {
                 gens.insert(a);
             }
             Ok(_) => mixed += 1,
+            Err(e) if e.is::<Mixed>() => mixed += 1,
             Err(e) => {
                 errors += 1;
                 if errors == 1 {
@@ -321,7 +509,13 @@ fn child_read(dir: &Path, kind: &str, files: usize, secs: f64) -> Res<()> {
         }
         times.0.push(t.elapsed());
     }
-    say(format!("{} {:.3} {:.3} {errors} {mixed} {}", times.0.len(), times.at(0.5), times.at(0.95), gens.len()));
+    say(format!(
+        "{} {:.3} {:.3} {errors} {mixed} {}",
+        times.0.len(),
+        times.at(0.5),
+        times.at(0.95),
+        gens.len()
+    ));
     Ok(())
 }
 
@@ -331,7 +525,9 @@ fn concurrent(root: &Path, kind: &str, scale: &str, readers: usize) -> Res<()> {
     let (d, f) = (dir.to_str().unwrap(), files_in(scale).to_string());
     let writer = spawn(&["child-write", d, kind, &f, "10", "6"]);
     std::thread::sleep(Duration::from_millis(500));
-    let kids: Vec<_> = (0..readers).map(|_| spawn(&["child-read", d, kind, &f, "5"])).collect();
+    let kids: Vec<_> = (0..readers)
+        .map(|_| spawn(&["child-read", d, kind, &f, "5"]))
+        .collect();
     let (mut n, mut errors, mut mixed, mut gens) = (0, 0, 0, 0);
     let (mut p50, mut p95) = (Vec::new(), Vec::new());
     for k in kids {
@@ -348,7 +544,9 @@ fn concurrent(root: &Path, kind: &str, scale: &str, readers: usize) -> Res<()> {
         mixed += v[4] as usize;
         gens = gens.max(v[5] as usize);
     }
-    let w = String::from_utf8(writer.wait_with_output()?.stdout)?;
+    let out = writer.wait_with_output()?;
+    let writer_ok = out.status.success();
+    let w = String::from_utf8(out.stdout)?;
     let w = w.lines().last().unwrap_or("").to_string();
     p50.sort_by(f64::total_cmp);
     p95.sort_by(f64::total_cmp);
@@ -358,7 +556,58 @@ fn concurrent(root: &Path, kind: &str, scale: &str, readers: usize) -> Res<()> {
         p95.last().unwrap_or(&f64::NAN),
         w.trim_start_matches("DONE ")
     );
+    if errors + mixed > 0
+        || gens < 2
+        || p50.len() != readers
+        || !writer_ok
+        || !w.starts_with("DONE ")
+    {
+        return Err(format!("{kind}: unexpected outcome with {readers} readers").into());
+    }
     Ok(())
+}
+
+/// Publishes a finished copy of the live SQLite index and reports what that costs.
+fn export(root: &Path, scale: &str) -> Res<()> {
+    let from = root.join(format!("sqlite-full-{scale}"));
+    let to = fresh_dir(root, "export", scale);
+    let s = storage_spike::sqlite::Wal::open(&from, Mode::ReadWrite, "FULL")?;
+    Samples::take(10, Duration::from_secs(20), |_| {
+        fresh_dir(root, "export", scale);
+        timed(|| s.export(&to).unwrap()).1
+    })
+    .row("sqlite-export", scale, "export_generation");
+    value(
+        "sqlite-export",
+        scale,
+        "export_size",
+        dir_size(&to) / 1024,
+        "KiB",
+    );
+    Ok(())
+}
+/// Exports again after every change, as a host would for sandboxes that mount `to` read-only.
+fn child_export_loop(from: &Path, to: &Path, files: usize, secs: f64) -> Res<()> {
+    let mut s = storage_spike::sqlite::Wal::open(from, Mode::ReadWrite, "FULL")?;
+    let end = Instant::now() + Duration::from_secs_f64(secs);
+    let mut n = 0;
+    while Instant::now() < end {
+        let g = s.snapshot()?.generation()? + 1;
+        let delta = make_delta(files, SEED, g, 10, false);
+        s.write(&mut |tx| {
+            apply(tx, &delta, g);
+        })?;
+        s.export(to)?;
+        storage_spike::flat::collect(to, g, "db");
+        n += 1;
+    }
+    say(format!("DONE {n} - -"));
+    Ok(())
+}
+fn seed(dir: &Path, kind: &str, scale: &str) -> Res<()> {
+    std::fs::create_dir_all(dir)?;
+    open(kind, dir, Mode::ReadWrite)?
+        .replace_all(&resolve_all(&make_repo(files_in(scale), SEED)), 1)
 }
 
 fn child_hold(dir: &Path, kind: &str) -> Res<()> {
@@ -367,8 +616,12 @@ fn child_hold(dir: &Path, kind: &str) -> Res<()> {
     let before = (check_canaries(&*r)?, digest(&r.export()?));
     say("HELD");
     std::io::stdin().read_line(&mut String::new())?;
-    let after = (check_canaries(&*r)?, digest(&r.export()?));
-    say(if before == after { "SAME" } else { "CHANGED" });
+    let after = check_canaries(&*r).and_then(|g| Ok((g, digest(&r.export()?))));
+    say(match after {
+        Ok(a) if a == before => "SAME".into(),
+        Ok(_) => "CHANGED".into(),
+        Err(e) => format!("UNREADABLE: {e}"),
+    });
     Ok(())
 }
 /// A reader process keeps one snapshot while the writer publishes 200 generations.
@@ -383,9 +636,14 @@ fn held(root: &Path, kind: &str) -> Res<()> {
     let mut line = String::new();
     out.read_line(&mut line)?;
     let mut failed = 0;
+    assert_eq!(line, "HELD\n");
     for g in 2..=201 {
         let delta = make_delta(files, SEED, g, 10, false);
-        failed += s.write(&mut |tx| { apply(tx, &delta, g); }).is_err() as u32;
+        failed += s
+            .write(&mut |tx| {
+                apply(tx, &delta, g);
+            })
+            .is_err() as u32;
     }
     let during = dir_size(&dir);
     line.clear();
@@ -394,7 +652,9 @@ fn held(root: &Path, kind: &str) -> Res<()> {
     c.wait()?;
     for g in 202..=203 {
         let delta = make_delta(files, SEED, g, 10, false);
-        s.write(&mut |tx| { apply(tx, &delta, g); })?;
+        s.write(&mut |tx| {
+            apply(tx, &delta, g);
+        })?;
     }
     drop(s);
     println!(
@@ -404,6 +664,9 @@ fn held(root: &Path, kind: &str) -> Res<()> {
         during / 1024,
         dir_size(&dir) / 1024
     );
+    if line.trim() != "SAME" || failed > 0 {
+        return Err(format!("{kind}: the held snapshot changed or writes failed").into());
+    }
     Ok(())
 }
 
@@ -415,7 +678,8 @@ fn child_hold_write(dir: &Path, kind: &str) -> Res<()> {
         std::thread::sleep(Duration::from_secs(6));
     })
 }
-/// A second writer should report contention within a bound (EXP-PLAT-004 "explicit retry").
+/// A second writer that already has the index open should report contention within a bound
+/// (EXP-PLAT-004 "explicit retry"). LMDB does not, and that is the recorded expectation.
 fn contend(root: &Path, kind: &str) -> Res<()> {
     let dir = fresh_dir(root, kind, "contend");
     let mut s = open(kind, &dir, Mode::ReadWrite)?;
@@ -425,13 +689,20 @@ fn contend(root: &Path, kind: &str) -> Res<()> {
     BufReader::new(c.stdout.take().unwrap()).read_line(&mut line)?;
     let (read, rt) = timed(|| s.snapshot().and_then(|r| check_canaries(&*r)));
     let (r, t) = timed(|| s.write(&mut |tx| tx.set_generation(99)));
+    let bounded = r.is_err() && t < Duration::from_secs(4);
+    let read_ok = matches!(read, Ok(1));
     println!(
         "{kind}\tread_during_write={read:?} in {:.1}ms\tsecond_writer_after_ms={:.0}\tresult={}",
         rt.as_secs_f64() * 1e3,
         t.as_secs_f64() * 1e3,
-        r.map_or_else(|e| format!("error: {e}"), |_| "waited, then succeeded".into())
+        r.map_or_else(
+            |e| format!("error: {e}"),
+            |_| "waited, then succeeded".into()
+        )
     );
-    c.wait()?;
+    if !read_ok || bounded == (kind == "lmdb") || !c.wait()?.success() {
+        return Err(format!("{kind}: unexpected outcome under contention").into());
+    }
     Ok(())
 }
 
@@ -444,20 +715,34 @@ fn readonly(root: &Path, kind: &str) -> Res<()> {
         let mut s = open(kind, &dir, Mode::ReadWrite)?;
         s.replace_all(&resolve_all(&make_repo(files_in("XS"), SEED)), 1)?;
         // Either the writer closed cleanly, or it is still running.
-        let writer = if leftovers { Some(s) } else { drop(s); None };
+        let writer = if leftovers {
+            Some(s)
+        } else {
+            drop(s);
+            None
+        };
         let set = |dir_mode: u32, file_mode: u32| -> Res<()> {
             for e in std::fs::read_dir(&dir)? {
                 std::fs::set_permissions(e?.path(), PermissionsExt::from_mode(file_mode))?;
             }
-            Ok(std::fs::set_permissions(&dir, PermissionsExt::from_mode(dir_mode))?)
+            Ok(std::fs::set_permissions(
+                &dir,
+                PermissionsExt::from_mode(dir_mode),
+            )?)
         };
         set(0o555, 0o444)?;
-        let out = spawn(&["child-read", dir.to_str().unwrap(), kind, "200", "0.2"]).wait_with_output()?;
+        let out =
+            spawn(&["child-read", dir.to_str().unwrap(), kind, "200", "0.2"]).wait_with_output()?;
         let v = String::from_utf8(out.stdout)?;
-        let ok = out.status.success() && v.split_whitespace().nth(3) == Some("0");
+        let v: Vec<&str> = v.split_whitespace().collect();
+        let ok = out.status.success() && v.len() == 6 && v[0] != "0" && v[3] == "0" && v[4] == "0";
         println!("{kind}\twriter_running={leftovers}\tread_only_directory_readable={ok}");
         set(0o755, 0o644)?;
         drop(writer);
+        // LMDB must write to its lock file. The others are expected to work.
+        if ok == (kind == "lmdb") {
+            return Err(format!("{kind}: unexpected outcome in a read-only directory").into());
+        }
     }
     Ok(())
 }
@@ -475,18 +760,32 @@ fn scan(root: &Path, scale: &str) -> Res<()> {
     let paths: Vec<PathBuf> = (0..files).map(|i| dir.join(path_of(i))).collect();
     for p in &paths {
         std::fs::create_dir_all(p.parent().unwrap())?;
-        let body: String = (0..rng.below(400) + 50).map(|n| format!("let value_{n} = {};\n", rng.below(1000))).collect();
+        let body: String = (0..rng.below(400) + 50)
+            .map(|n| format!("let value_{n} = {};\n", rng.below(1000)))
+            .collect();
         std::fs::write(p, body)?;
     }
     let budget = Duration::from_secs(8);
     Samples::take(30, budget, |_| {
-        timed(|| paths.iter().map(|p| p.symlink_metadata().unwrap().len()).sum::<u64>()).1
+        timed(|| {
+            paths
+                .iter()
+                .map(|p| p.symlink_metadata().unwrap().len())
+                .sum::<u64>()
+        })
+        .1
     })
     .row("worktree", scale, "stat_every_file");
     fn walk(d: &Path) -> usize {
         let entries = std::fs::read_dir(d).unwrap().map(|e| e.unwrap());
         entries
-            .map(|e| if e.file_type().unwrap().is_dir() { walk(&e.path()) } else { e.metadata().unwrap().len().min(1) as usize })
+            .map(|e| {
+                if e.file_type().unwrap().is_dir() {
+                    walk(&e.path())
+                } else {
+                    e.metadata().unwrap().len().min(1) as usize
+                }
+            })
             .sum()
     }
     Samples::take(30, budget, |_| {
@@ -496,7 +795,15 @@ fn scan(root: &Path, scale: &str) -> Res<()> {
     })
     .row("worktree", scale, "walk_and_stat");
     Samples::take(30, budget, |_| {
-        timed(|| paths.iter().for_each(|p| assert_ne!(blake3::hash(&std::fs::read(p).unwrap()).as_bytes(), &[0; 32]))).1
+        timed(|| {
+            paths.iter().for_each(|p| {
+                assert_ne!(
+                    blake3::hash(&std::fs::read(p).unwrap()).as_bytes(),
+                    &[0; 32]
+                )
+            })
+        })
+        .1
     })
     .row("worktree", scale, "read_and_hash_every_file");
     Ok(())
@@ -505,7 +812,8 @@ fn scan(root: &Path, scale: &str) -> Res<()> {
 /// Can a file be renamed over, or deleted, while something holds it? (EXP-PLAT-004)
 fn replace(root: &Path) -> Res<()> {
     use storage_spike::store::open as open_store;
-    let show = |r: std::io::Result<()>| r.map_or_else(|e| format!("refused ({e})"), |_| "allowed".into());
+    let show =
+        |r: std::io::Result<()>| r.map_or_else(|e| format!("refused ({e})"), |_| "allowed".into());
     for holder in ["nothing", "std::fs::File", "mmap", "sqlite", "redb", "lmdb"] {
         for op in ["rename_over", "delete"] {
             let dir = fresh_dir(root, "replace", "probe");
@@ -518,16 +826,30 @@ fn replace(root: &Path) -> Res<()> {
             match holder {
                 "nothing" => {}
                 "std::fs::File" => file = Some(std::fs::File::open(&target)?),
-                "mmap" => map = Some(unsafe { memmap2::Mmap::map(&std::fs::File::open(&target)?)? }),
+                "mmap" => {
+                    map = Some(unsafe { memmap2::Mmap::map(&std::fs::File::open(&target)?)? })
+                }
                 kind => {
-                    let kind = if kind == "sqlite" { "sqlite-full" } else { kind };
+                    let kind = if kind == "sqlite" {
+                        "sqlite-full"
+                    } else {
+                        kind
+                    };
                     let mut s = open_store(kind, &dir, Mode::ReadWrite)?;
                     s.replace_all(&resolve_all(&make_repo(5, SEED)), 1)?;
                     store = Some(s);
-                    target = dir.join(match holder { "sqlite" => "index.db", "redb" => "index.redb", _ => "data.mdb" });
+                    target = dir.join(match holder {
+                        "sqlite" => "index.db",
+                        "redb" => "index.redb",
+                        _ => "data.mdb",
+                    });
                 }
             }
-            let r = if op == "delete" { std::fs::remove_file(&target) } else { std::fs::rename(&new, &target) };
+            let r = if op == "delete" {
+                std::fs::remove_file(&target)
+            } else {
+                std::fs::rename(&new, &target)
+            };
             let mut still_old = String::from("-");
             if let Some(f) = &mut file {
                 let mut b = [0];
@@ -537,7 +859,10 @@ fn replace(root: &Path) -> Res<()> {
             if let Some(m) = &map {
                 still_old = (m[0] == b'o').to_string();
             }
-            println!("{holder}\t{op}\t{}\tholder_still_sees_old_bytes={still_old}", show(r));
+            println!(
+                "{holder}\t{op}\t{}\tholder_still_sees_old_bytes={still_old}",
+                show(r)
+            );
             drop(store);
         }
     }
@@ -548,23 +873,54 @@ fn main() -> Res<()> {
     let a: Vec<String> = std::env::args().skip(1).collect();
     let a: Vec<&str> = a.iter().map(String::as_str).collect();
     let kinds = |k: &str| -> Vec<String> {
-        KINDS.iter().filter(|x| k == "all" || k == **x).map(|x| x.to_string()).collect()
+        KINDS
+            .iter()
+            .filter(|x| k == "all" || k == **x)
+            .map(|x| x.to_string())
+            .collect()
     };
     let each = |k: &str, f: &dyn Fn(&str) -> Res<()>| kinds(k).iter().try_for_each(|k| f(k));
     match a[..] {
         ["bench", root, k, scale] => each(k, &|k| bench(Path::new(root), k, scale)),
         ["kill", root, k, mode, n] => each(k, &|k| kill(Path::new(root), k, mode, n.parse()?)),
+        ["kill-with-reader", root, k] => each(k, &|k| kill_with_reader(Path::new(root), k)),
         ["concurrent", root, k, scale, n] => each(k, &|k| concurrent(Path::new(root), k, scale, n.parse()?)),
         ["held", root, k] => each(k, &|k| held(Path::new(root), k)),
         ["contend", root, k] => each(k, &|k| contend(Path::new(root), k)),
         ["readonly", root, k] => each(k, &|k| readonly(Path::new(root), k)),
         ["replace", root] => replace(Path::new(root)),
         ["scan", root, scale] => scan(Path::new(root), scale),
+        ["export", root, scale] => export(Path::new(root), scale),
+        ["seed", dir, k, scale] => seed(Path::new(dir), k, scale),
+        ["child-export-loop", from, to, f, s] => child_export_loop(Path::new(from), Path::new(to), f.parse()?, s.parse()?),
         ["child-write", d, k, f, e, s] => child_write(Path::new(d), k, f.parse()?, e.parse()?, s.parse()?),
         ["child-rebuild", d, k, f] => child_rebuild(Path::new(d), k, f.parse()?),
         ["child-read", d, k, f, s] => child_read(Path::new(d), k, f.parse()?, s.parse()?),
         ["child-hold", d, k] => child_hold(Path::new(d), k),
         ["child-hold-write", d, k] => child_hold_write(Path::new(d), k),
-        _ => Err("usage: bench|kill|concurrent|held|contend|readonly|replace|scan, see README.md".into()),
+        _ => Err("usage: bench|kill|kill-with-reader|concurrent|held|contend|readonly|replace|scan, see README.md".into()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::said;
+
+    #[test]
+    fn writer_output_is_not_taken_on_trust() {
+        let ok = |lines, committed| {
+            said(lines, committed)
+                .map(|s| (s.published, s.in_flight))
+                .ok()
+        };
+        assert_eq!(ok("B 2\nP 2\nB 3\n", 1), Some((2, Some(3))));
+        assert_eq!(
+            ok("B 2\nP", 1),
+            Some((1, Some(2))),
+            "a line cut short by the kill"
+        );
+        assert_eq!(ok("P 2\n", 1), None, "published without beginning");
+        assert_eq!(ok("B 3\n", 1), None, "skipped a generation");
+        assert_eq!(ok("B 2\nB 3\n", 1), None, "began twice");
     }
 }

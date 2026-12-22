@@ -1,0 +1,67 @@
+{
+  "schema_version": 1,
+  "id": "python-similar-names",
+  "description": "Two Python functions named parse_config, with a package re-export, an alias, a decorator, a computed attribute and an untyped receiver. legacy.py uses CRLF and holds a multibyte character.",
+  "requirements": ["EXP-COV-001", "EXP-PLAT-001", "EXP-ACC-001", "EXP-ACC-002", "EXP-ACC-003", "EXP-COV-003"],
+  "languages": ["python"],
+  "source": {"type": "embedded", "root": "files"},
+  "file_count": 6,
+  "tree_sha256": "89bdb804432e1f2e3464e2eb7b690c295773552f75937005b9c3a0b593ec3ca7",
+  "files": [
+    {
+      "path": "app/__init__.py",
+      "bytes": 89,
+      "sha256": "7c78a442c1cfbef75d0e5d9aae437b5f50cd20efb73e44f41412653a7cae4d85",
+      "line_endings": "lf",
+      "language": "python",
+      "role": "source"
+    },
+    {
+      "path": "app/config.py",
+      "bytes": 318,
+      "sha256": "1d46fa95a21bcd667593231d0b892d8c52cc8389471a708e599e209317a6b7b8",
+      "line_endings": "lf",
+      "language": "python",
+      "role": "source"
+    },
+    {
+      "path": "app/legacy.py",
+      "bytes": 307,
+      "sha256": "e4fd1d1f6bc7093080cc8b52fed5d2f5fe403f4e97244a5ea4589da299e62d05",
+      "line_endings": "crlf",
+      "language": "python",
+      "role": "source"
+    },
+    {
+      "path": "app/loader.py",
+      "bytes": 505,
+      "sha256": "970c3b5a1fe928191d8e933051a2fdfab0a2e1e79d93d81c49e5be3f0da76fcf",
+      "line_endings": "lf",
+      "language": "python",
+      "role": "source"
+    },
+    {
+      "path": "app/registry.py",
+      "bytes": 147,
+      "sha256": "8ce0398264c26a750f2c505bb0ebc92375c9e6ceb84a521f72dede997276b551",
+      "line_endings": "lf",
+      "language": "python",
+      "role": "source"
+    },
+    {
+      "path": "app/source.py",
+      "bytes": 229,
+      "sha256": "4043f604566f824df629dccd881ec8c432a720d4a6ed899c20cbf8d133d8ed00",
+      "line_endings": "lf",
+      "language": "python",
+      "role": "source"
+    }
+  ],
+  "excluded": [],
+  "filesystem": {
+    "requires_case_sensitive": false,
+    "requires_unicode_preserving": false,
+    "requires_symlinks": false,
+    "longest_path_bytes": 15
+  }
+}

@@ -6,7 +6,11 @@ use unicode_normalization::UnicodeNormalization;
 
 /// Approximates case folding with lowercase, so it is a diagnostic and not a file system rule.
 pub fn collision_key(path: &str) -> String {
-    path.nfd().collect::<String>().to_lowercase().nfc().collect()
+    path.nfd()
+        .collect::<String>()
+        .to_lowercase()
+        .nfc()
+        .collect()
 }
 
 /// Groups of distinct paths that a case-insensitive or normalizing file system could merge.

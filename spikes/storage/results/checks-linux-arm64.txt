@@ -1,0 +1,65 @@
+flat	read_during_write=Ok(1) in 0.0ms	second_writer_after_ms=2001	result=error: index is locked by another writer: lock acquisition failed because the operation would block
+lmdb	read_during_write=Ok(1) in 0.0ms	second_writer_after_ms=6031	result=waited, then succeeded
+redb	read_during_write=Ok(1) in 0.1ms	second_writer_after_ms=2003	result=error: Another write transaction is in progress
+sqlite-copy	read_during_write=Ok(1) in 0.1ms	second_writer_after_ms=2000	result=error: index is locked by another writer: lock acquisition failed because the operation would block
+sqlite-full	read_during_write=Ok(1) in 0.1ms	second_writer_after_ms=2005	result=error: database is locked
+sqlite-normal	read_during_write=Ok(1) in 0.1ms	second_writer_after_ms=2008	result=error: database is locked
+flat	held_snapshot=SAME	failed_writes=0	KiB_start=9585	KiB_while_held=9588	KiB_after_release_and_close=9589
+lmdb	held_snapshot=SAME	failed_writes=0	KiB_start=15104	KiB_while_held=1967332	KiB_after_release_and_close=1967332
+redb	held_snapshot=SAME	failed_writes=0	KiB_start=17412	KiB_while_held=2228228	KiB_after_release_and_close=2227776
+sqlite-copy	held_snapshot=SAME	failed_writes=0	KiB_start=12408	KiB_while_held=13404	KiB_after_release_and_close=13404
+sqlite-full	held_snapshot=SAME	failed_writes=0	KiB_start=24920	KiB_while_held=1281731	KiB_after_release_and_close=15900
+sqlite-normal	held_snapshot=SAME	failed_writes=0	KiB_start=24920	KiB_while_held=1281731	KiB_after_release_and_close=15900
+flat	first	rounds=40	killed_inside_write=39	old_complete=21	new_complete=12	no_generation_reported=6	reader_refused_until_writer_opened=0	incomplete=0
+flat	rebuild	rounds=40	killed_inside_write=38	old_complete=21	new_complete=17	no_generation_reported=0	reader_refused_until_writer_opened=0	incomplete=0
+flat	update	rounds=120	killed_inside_write=119	old_complete=98	new_complete=21	no_generation_reported=0	reader_refused_until_writer_opened=0	incomplete=0
+lmdb	first	rounds=40	killed_inside_write=40	old_complete=23	new_complete=6	no_generation_reported=11	reader_refused_until_writer_opened=0	incomplete=0
+lmdb	rebuild	rounds=40	killed_inside_write=40	old_complete=35	new_complete=5	no_generation_reported=0	reader_refused_until_writer_opened=0	incomplete=0
+lmdb	update	rounds=120	killed_inside_write=120	old_complete=104	new_complete=16	no_generation_reported=0	reader_refused_until_writer_opened=0	incomplete=0
+redb first round 27: reader refused after the kill: Database repair aborted.
+redb	first	rounds=40	killed_inside_write=40	old_complete=1	new_complete=1	no_generation_reported=38	reader_refused_until_writer_opened=1	incomplete=0
+redb rebuild round 0: reader refused after the kill: Database repair aborted.
+redb	rebuild	rounds=40	killed_inside_write=40	old_complete=38	new_complete=2	no_generation_reported=0	reader_refused_until_writer_opened=40	incomplete=0
+redb update round 0: reader refused after the kill: Database repair aborted.
+redb	update	rounds=120	killed_inside_write=120	old_complete=112	new_complete=8	no_generation_reported=0	reader_refused_until_writer_opened=120	incomplete=0
+sqlite-copy	first	rounds=40	killed_inside_write=38	old_complete=17	new_complete=6	no_generation_reported=15	reader_refused_until_writer_opened=0	incomplete=0
+sqlite-copy	rebuild	rounds=40	killed_inside_write=39	old_complete=33	new_complete=6	no_generation_reported=0	reader_refused_until_writer_opened=0	incomplete=0
+sqlite-copy	update	rounds=120	killed_inside_write=117	old_complete=102	new_complete=15	no_generation_reported=0	reader_refused_until_writer_opened=0	incomplete=0
+sqlite-full	first	rounds=40	killed_inside_write=40	old_complete=22	new_complete=6	no_generation_reported=12	reader_refused_until_writer_opened=0	incomplete=0
+sqlite-full	rebuild	rounds=40	killed_inside_write=39	old_complete=30	new_complete=9	no_generation_reported=0	reader_refused_until_writer_opened=0	incomplete=0
+sqlite-full	update	rounds=120	killed_inside_write=117	old_complete=71	new_complete=46	no_generation_reported=0	reader_refused_until_writer_opened=0	incomplete=0
+sqlite-normal	first	rounds=40	killed_inside_write=39	old_complete=22	new_complete=5	no_generation_reported=12	reader_refused_until_writer_opened=0	incomplete=0
+sqlite-normal	rebuild	rounds=40	killed_inside_write=39	old_complete=27	new_complete=12	no_generation_reported=0	reader_refused_until_writer_opened=0	incomplete=0
+sqlite-normal	update	rounds=120	killed_inside_write=117	old_complete=77	new_complete=40	no_generation_reported=0	reader_refused_until_writer_opened=0	incomplete=0
+flat	kills_beside_a_reader=485	writer_could_not_start=0	reader_queries=1825826	errors=0	mixed=0	generations_seen=281
+lmdb	kills_beside_a_reader=491	writer_could_not_start=0	reader_queries=1234953	errors=0	mixed=0	generations_seen=751
+redb	kills_beside_a_reader=390	writer_could_not_start=0	reader_queries=600983	errors=0	mixed=0	generations_seen=302
+sqlite-copy	kills_beside_a_reader=456	writer_could_not_start=0	reader_queries=413714	errors=0	mixed=0	generations_seen=387
+sqlite-full	kills_beside_a_reader=513	writer_could_not_start=0	reader_queries=459018	errors=0	mixed=0	generations_seen=505
+sqlite-normal	kills_beside_a_reader=513	writer_could_not_start=0	reader_queries=472533	errors=0	mixed=0	generations_seen=743
+flat	writer_running=false	read_only_directory_readable=true
+flat	writer_running=true	read_only_directory_readable=true
+Error: Io(Os { code: 13, kind: PermissionDenied, message: "Permission denied" })
+lmdb	writer_running=false	read_only_directory_readable=false
+Error: Io(Os { code: 13, kind: PermissionDenied, message: "Permission denied" })
+lmdb	writer_running=true	read_only_directory_readable=false
+redb	writer_running=false	read_only_directory_readable=true
+redb	writer_running=true	read_only_directory_readable=true
+sqlite-copy	writer_running=false	read_only_directory_readable=true
+sqlite-copy	writer_running=true	read_only_directory_readable=true
+sqlite-full	writer_running=false	read_only_directory_readable=true
+sqlite-full	writer_running=true	read_only_directory_readable=true
+sqlite-normal	writer_running=false	read_only_directory_readable=true
+sqlite-normal	writer_running=true	read_only_directory_readable=true
+nothing	rename_over	allowed	holder_still_sees_old_bytes=-
+nothing	delete	allowed	holder_still_sees_old_bytes=-
+std::fs::File	rename_over	allowed	holder_still_sees_old_bytes=true
+std::fs::File	delete	allowed	holder_still_sees_old_bytes=true
+mmap	rename_over	allowed	holder_still_sees_old_bytes=true
+mmap	delete	allowed	holder_still_sees_old_bytes=true
+sqlite	rename_over	allowed	holder_still_sees_old_bytes=-
+sqlite	delete	allowed	holder_still_sees_old_bytes=-
+redb	rename_over	allowed	holder_still_sees_old_bytes=-
+redb	delete	allowed	holder_still_sees_old_bytes=-
+lmdb	rename_over	allowed	holder_still_sees_old_bytes=-
+lmdb	delete	allowed	holder_still_sees_old_bytes=-

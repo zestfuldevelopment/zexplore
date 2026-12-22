@@ -7,8 +7,18 @@ use redb::{ReadableDatabase, ReadableTable, TableDefinition};
 use std::collections::BTreeSet;
 use std::path::Path;
 
-const NAMES: [&str; 10] =
-    ["meta", "files", "paths", "texts", "defs", "file_defs", "keys", "refs", "ref_keys", "callers"];
+const NAMES: [&str; 10] = [
+    "meta",
+    "files",
+    "paths",
+    "texts",
+    "defs",
+    "file_defs",
+    "keys",
+    "refs",
+    "ref_keys",
+    "callers",
+];
 const META: usize = 0;
 const FILES: usize = 1;
 const PATHS: usize = 2;
@@ -54,13 +64,31 @@ fn d(v: &[u8], o: usize) -> u32 {
     u32::from_be_bytes(v[o..o + 4].try_into().unwrap())
 }
 fn def_of(sym: u64, v: &[u8]) -> Def {
-    Def { sym, qual: q(v, 0), name: q(v, 8), fid: d(v, 16), start: d(v, 20), end: d(v, 24) }
+    Def {
+        sym,
+        qual: q(v, 0),
+        name: q(v, 8),
+        fid: d(v, 16),
+        start: d(v, 20),
+        end: d(v, 24),
+    }
 }
 fn ref_of(k: &[u8], v: &[u8]) -> Ref {
-    Ref { fid: d(k, 0), ord: d(k, 4), src: q(v, 0), key: q(v, 8), target: q(v, 16), line: d(v, 24), class: v[28] }
+    Ref {
+        fid: d(k, 0),
+        ord: d(k, 4),
+        src: q(v, 0),
+        key: q(v, 8),
+        target: q(v, 16),
+        line: d(v, 24),
+        class: v[28],
+    }
 }
 fn def_kv(x: &Def) -> (Vec<u8>, Vec<u8>) {
-    (b().q(x.sym).0, b().q(x.qual).q(x.name).d(x.fid).d(x.start).d(x.end).0)
+    (
+        b().q(x.sym).0,
+        b().q(x.qual).q(x.name).d(x.fid).d(x.start).d(x.end).0,
+    )
 }
 fn ref_kv(r: &Ref) -> (Vec<u8>, Vec<u8>) {
     let mut v = b().q(r.src).q(r.key).q(r.target).d(r.line).0;
@@ -127,12 +155,17 @@ fn keys_of<R: KvRead>(r: &R, t: usize, prefix: &[u8]) -> Vec<Vec<u8>> {
 }
 impl<W: KvWrite> Tx for KvTx<W> {
     fn file_id(&mut self, path: &str) -> Option<u32> {
-        self.0.get(PATHS, path.as_bytes()).unwrap().map(|v| d(&v, 0))
+        self.0
+            .get(PATHS, path.as_bytes())
+            .unwrap()
+            .map(|v| d(&v, 0))
     }
     fn add_file(&mut self, path: &str) -> u32 {
         let next = self.0.get(META, b"next_file").unwrap().map(|v| d(&v, 0));
         let fid = next.unwrap_or_else(|| {
-            keys_of(&self.0, FILES, b"").last().map_or(1, |k| d(k, 0) + 1)
+            keys_of(&self.0, FILES, b"")
+                .last()
+                .map_or(1, |k| d(k, 0) + 1)
         });
         self.0.put(META, b"next_file", &b().d(fid + 1).0).unwrap();
         self.0.put(FILES, &b().d(fid).0, path.as_bytes()).unwrap();
@@ -150,6 +183,9 @@ impl<W: KvWrite> Tx for KvTx<W> {
             None => self.0.put(TEXTS, &k, text.as_bytes()).unwrap(),
         }
     }
+    fn def(&mut self, sym: u64) -> Def {
+        def_of(sym, &self.0.get(DEFS, &b().q(sym).0).unwrap().unwrap())
+    }
     fn defs_of(&mut self, fid: u32) -> Vec<Def> {
         let keys = keys_of(&self.0, FILE_DEFS, &b().d(fid).0);
         keys.iter()
@@ -161,13 +197,17 @@ impl<W: KvWrite> Tx for KvTx<W> {
     }
     fn refs_of(&mut self, fid: u32) -> Vec<Ref> {
         let mut out = Vec::new();
-        self.0.scan(REFS, &b().d(fid).0, &mut |k, v| out.push(ref_of(k, v))).unwrap();
+        self.0
+            .scan(REFS, &b().d(fid).0, &mut |k, v| out.push(ref_of(k, v)))
+            .unwrap();
         out
     }
     fn put_def(&mut self, x: &Def) {
         let (k, v) = def_kv(x);
         self.0.put(DEFS, &k, &v).unwrap();
-        self.0.put(FILE_DEFS, &b().d(x.fid).q(x.sym).0, b"").unwrap();
+        self.0
+            .put(FILE_DEFS, &b().d(x.fid).q(x.sym).0, b"")
+            .unwrap();
         for key in BTreeSet::from([x.qual, x.name]) {
             self.0.put(KEYS, &b().q(key).q(x.sym).0, b"").unwrap();
         }
@@ -182,7 +222,9 @@ impl<W: KvWrite> Tx for KvTx<W> {
     fn put_ref(&mut self, r: &Ref) {
         let (k, v) = ref_kv(r);
         self.0.put(REFS, &k, &v).unwrap();
-        self.0.put(REF_KEYS, &b().q(r.key).d(r.fid).d(r.ord).0, b"").unwrap();
+        self.0
+            .put(REF_KEYS, &b().q(r.key).d(r.fid).d(r.ord).0, b"")
+            .unwrap();
         if r.target != 0 {
             let (k, v) = caller_kv(r);
             self.0.put(CALLERS, &k, &v).unwrap();
@@ -190,13 +232,18 @@ impl<W: KvWrite> Tx for KvTx<W> {
     }
     fn del_ref(&mut self, r: &Ref) {
         self.0.del(REFS, &b().d(r.fid).d(r.ord).0).unwrap();
-        self.0.del(REF_KEYS, &b().q(r.key).d(r.fid).d(r.ord).0).unwrap();
+        self.0
+            .del(REF_KEYS, &b().q(r.key).d(r.fid).d(r.ord).0)
+            .unwrap();
         if r.target != 0 {
             self.0.del(CALLERS, &caller_kv(r).0).unwrap();
         }
     }
     fn syms_for_key(&mut self, key: u64) -> Vec<u64> {
-        keys_of(&self.0, KEYS, &b().q(key).0).iter().map(|k| q(k, 8)).collect()
+        keys_of(&self.0, KEYS, &b().q(key).0)
+            .iter()
+            .map(|k| q(k, 8))
+            .collect()
     }
     fn refs_for_key(&mut self, key: u64) -> Vec<Ref> {
         keys_of(&self.0, REF_KEYS, &b().q(key).0)
@@ -215,32 +262,57 @@ fn utf8(v: Vec<u8>) -> String {
 }
 impl<R: KvRead> Reader for KvSnap<R> {
     fn generation(&self) -> Res<u64> {
-        Ok(q(&self.0.get(META, b"generation")?.ok_or("no generation published")?, 0))
+        if let Some(g) = self.0.get(META, b"generation")? {
+            return Ok(q(&g, 0));
+        }
+        // LMDB creates its tables before the first generation. They must all still be empty.
+        for t in 0..NAMES.len() {
+            let mut rows = 0;
+            self.0.scan(t, b"", &mut |_, _| rows += 1)?;
+            if rows > 0 {
+                return Err(format!("{} has rows and no generation", NAMES[t]).into());
+            }
+        }
+        Err(Unpublished.into())
     }
     fn syms_for_key(&self, key: u64) -> Res<Vec<u64>> {
         let mut out = Vec::new();
-        self.0.scan(KEYS, &b().q(key).0, &mut |k, _| out.push(q(k, 8)))?;
+        self.0
+            .scan(KEYS, &b().q(key).0, &mut |k, _| out.push(q(k, 8)))?;
         Ok(out)
     }
     fn def(&self, sym: u64) -> Res<Option<Def>> {
         Ok(self.0.get(DEFS, &b().q(sym).0)?.map(|v| def_of(sym, &v)))
     }
     fn path(&self, fid: u32) -> Res<String> {
-        Ok(utf8(self.0.get(FILES, &b().d(fid).0)?.ok_or("dangling file")?))
+        Ok(utf8(
+            self.0.get(FILES, &b().d(fid).0)?.ok_or("dangling file")?,
+        ))
     }
     fn callers(&self, target: u64) -> Res<Vec<Caller>> {
         let mut out = Vec::new();
         self.0.scan(CALLERS, &b().q(target).0, &mut |k, v| {
-            out.push(Caller { src: q(k, 8), fid: d(k, 16), line: d(v, 0), class: v[4] })
+            out.push(Caller {
+                src: q(k, 8),
+                fid: d(k, 16),
+                line: d(v, 0),
+                class: v[4],
+            })
         })?;
         Ok(out)
     }
     fn export(&self) -> Res<Rows> {
         let mut r = Rows::default();
-        self.0.scan(FILES, b"", &mut |k, v| r.files.push((d(k, 0), utf8(v.into()))))?;
-        self.0.scan(TEXTS, b"", &mut |k, v| r.texts.push((q(k, 0), utf8(v.into()))))?;
-        self.0.scan(DEFS, b"", &mut |k, v| r.defs.push(def_of(q(k, 0), v)))?;
-        self.0.scan(REFS, b"", &mut |k, v| r.refs.push(ref_of(k, v)))?;
+        self.0.scan(FILES, b"", &mut |k, v| {
+            r.files.push((d(k, 0), utf8(v.into())))
+        })?;
+        self.0.scan(TEXTS, b"", &mut |k, v| {
+            r.texts.push((q(k, 0), utf8(v.into())))
+        })?;
+        self.0
+            .scan(DEFS, b"", &mut |k, v| r.defs.push(def_of(q(k, 0), v)))?;
+        self.0
+            .scan(REFS, b"", &mut |k, v| r.refs.push(ref_of(k, v)))?;
         Ok(r)
     }
 }
@@ -308,11 +380,17 @@ impl Redb {
         builder.set_concurrency_mode(redb::ConcurrencyMode::MultiWriter);
         Ok(match mode {
             Mode::ReadWrite => Redb::Writer(builder.create(p)?),
-            Mode::ReadOnly => Redb::Reader(builder.open_read_only(p)?),
+            Mode::ReadOnly if !p.try_exists()? => return Err(Unpublished.into()),
+            Mode::ReadOnly => match builder.open_read_only(p) {
+                Err(redb::DatabaseError::RepairAborted) => return Err(NeedsWriter.into()),
+                r => Redb::Reader(r?),
+            },
         })
     }
     fn txn(&self, f: &mut dyn FnMut(&mut KvTx<RedbW>) -> Res<()>) -> Res<()> {
-        let Redb::Writer(db) = self else { return Err("opened read-only".into()) };
+        let Redb::Writer(db) = self else {
+            return Err("opened read-only".into());
+        };
         let until = std::time::Instant::now() + std::time::Duration::from_millis(2000);
         let txn = loop {
             match db.try_begin_write() {
@@ -324,7 +402,9 @@ impl Redb {
             }
         };
         {
-            let tables = (0..NAMES.len()).map(|i| txn.open_table(table(i))).collect::<Result<_, _>>()?;
+            let tables = (0..NAMES.len())
+                .map(|i| txn.open_table(table(i)))
+                .collect::<Result<_, _>>()?;
             f(&mut KvTx(RedbW(tables)))?;
         }
         txn.commit()?;
@@ -337,7 +417,13 @@ impl Store for Redb {
             Redb::Writer(db) => db.begin_read()?,
             Redb::Reader(db) => db.begin_read()?,
         };
-        let tables = (0..NAMES.len()).map(|i| txn.open_table(table(i))).collect::<Result<_, _>>()?;
+        // The tables and the first generation commit together, so either all exist or none.
+        if txn.list_tables()?.next().is_none() {
+            return Err(Unpublished.into());
+        }
+        let tables = (0..NAMES.len())
+            .map(|i| txn.open_table(table(i)))
+            .collect::<Result<_, _>>()?;
         Ok(Box::new(KvSnap(RedbR(tables))))
     }
     fn write(&mut self, f: &mut dyn FnMut(&mut dyn Tx)) -> Res<()> {
@@ -413,8 +499,13 @@ pub struct Lmdb {
 }
 impl Lmdb {
     pub fn open(dir: &Path, mode: Mode) -> Res<Lmdb> {
+        if mode == Mode::ReadOnly && !dir.join("data.mdb").try_exists()? {
+            return Err(Unpublished.into());
+        }
         let mut o = heed::EnvOpenOptions::new().read_txn_without_tls();
-        o.map_size(8 << 30).max_dbs(NAMES.len() as u32).max_readers(256);
+        o.map_size(8 << 30)
+            .max_dbs(NAMES.len() as u32)
+            .max_readers(256);
         if mode == Mode::ReadOnly {
             unsafe { o.flags(heed::EnvFlags::READ_ONLY) };
         }
@@ -437,22 +528,38 @@ impl Lmdb {
             })?
         }
         .unwrap_commit();
-        let dbs = dbs.into_iter().collect::<Option<Vec<HeedDb>>>().ok_or("no generation published")?;
+        if dbs.iter().all(Option::is_none) {
+            return Err(Unpublished.into());
+        }
+        let dbs = dbs
+            .into_iter()
+            .collect::<Option<Vec<HeedDb>>>()
+            .ok_or("some tables are missing")?;
         Ok(Lmdb { env, dbs })
     }
 }
 impl Store for Lmdb {
     fn snapshot<'a>(&'a self) -> Res<Box<dyn Reader + 'a>> {
-        Ok(Box::new(KvSnap(LmdbR { txn: self.env.read_txn()?, dbs: self.dbs.clone() })))
+        Ok(Box::new(KvSnap(LmdbR {
+            txn: self.env.read_txn()?,
+            dbs: self.dbs.clone(),
+        })))
     }
     fn write(&mut self, f: &mut dyn FnMut(&mut dyn Tx)) -> Res<()> {
         let mut txn = self.env.write_txn()?;
-        f(&mut KvTx(LmdbW { txn: &mut txn, dbs: self.dbs.clone() }));
+        f(&mut KvTx(LmdbW {
+            txn: &mut txn,
+            dbs: self.dbs.clone(),
+        }));
         Ok(txn.commit()?)
     }
     fn replace_all(&mut self, rows: &Rows, generation: u64) -> Res<()> {
         let mut txn = self.env.write_txn()?;
-        KvTx(LmdbW { txn: &mut txn, dbs: self.dbs.clone() }).load(rows, generation)?;
+        KvTx(LmdbW {
+            txn: &mut txn,
+            dbs: self.dbs.clone(),
+        })
+        .load(rows, generation)?;
         Ok(txn.commit()?)
     }
 }
