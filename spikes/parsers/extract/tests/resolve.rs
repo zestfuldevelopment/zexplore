@@ -1,0 +1,202 @@
+//! Developer probes for the spike, not the comparison ground truth (that is ZEXP-9's corpus).
+//! Each language: two `parse_config` definitions, their expected callers, and calls that
+//! syntax alone cannot resolve.
+
+use zx_parser_spike::lang::Lang;
+use zx_parser_spike::project::{SourceFile, Tree};
+use zx_parser_spike::resolve::{Analysis, EdgeKind, Tier};
+use zx_parser_spike::{analyze, scip_read};
+
+fn tree(files: &[(&str, &str)]) -> Tree {
+    let files = files
+        .iter()
+        .map(|(p, s)| SourceFile {
+            path: p.to_string(),
+            lang: Lang::from_path(p).unwrap(),
+            bytes: s.as_bytes().to_vec(),
+        })
+        .collect();
+    Tree {
+        files,
+        ..Default::default()
+    }
+}
+
+/// `caller -> target file:line` for every call edge to a `parse_config`.
+fn calls(a: &Analysis) -> Vec<String> {
+    let mut v: Vec<String> = a
+        .edges
+        .iter()
+        .filter(|e| e.kind == EdgeKind::Calls && e.to.text == "parse_config")
+        .map(|e| {
+            format!(
+                "{} -> {}:{}",
+                e.from.as_ref().map_or("<file>", |f| &f.text),
+                e.to.file,
+                e.to.line
+            )
+        })
+        .collect();
+    v.sort();
+    v
+}
+
+fn unresolved_calls(a: &Analysis) -> Vec<&str> {
+    a.unresolved
+        .iter()
+        .filter(|u| u.kind == EdgeKind::Calls)
+        .map(|u| u.site.text.as_str())
+        .collect()
+}
+
+#[test]
+fn exp_acc_001_rust_two_parse_configs() {
+    let t = tree(&[
+        ("src/lib.rs", "mod a;\nmod b;\nmod c;\n"),
+        ("src/a.rs", "pub fn parse_config() {}\n"),
+        ("src/b.rs", "pub fn parse_config() {}\n"),
+        (
+            "src/c.rs",
+            "use crate::a::parse_config;\npub fn first() { parse_config() }\npub fn second() { crate::b::parse_config() }\npub fn shadowed(parse_config: fn()) { parse_config() }\npub fn dynamic(x: &dyn Fn()) { make().parse_config() }\n",
+        ),
+    ]);
+    let scoped = analyze(&t, Tier::Scoped);
+    assert_eq!(
+        calls(&scoped),
+        ["first -> src/a.rs:1", "second -> src/b.rs:1"]
+    );
+    assert!(
+        unresolved_calls(&scoped).contains(&"parse_config"),
+        "shadowing and unknown receivers stay unresolved"
+    );
+    // The name policy claims both targets at all four sites.
+    assert_eq!(calls(&analyze(&t, Tier::Name)).len(), 8);
+}
+
+#[test]
+fn exp_acc_001_typescript_two_parse_configs() {
+    let t = tree(&[
+        ("src/a.ts", "export function parse_config() {}\n"),
+        ("src/b.ts", "export function parse_config() {}\n"),
+        (
+            "src/index.ts",
+            "export { parse_config as loadB } from './b';\n",
+        ),
+        (
+            "src/c.ts",
+            "import { parse_config } from './a';\nimport * as b from './b.js';\nimport { loadB } from './index';\nexport function first() { parse_config() }\nexport function second() { b.parse_config() }\nexport const third = () => loadB();\nexport function dynamic(o: any) { o.parse_config() }\n",
+        ),
+    ]);
+    let scoped = analyze(&t, Tier::Scoped);
+    let all: Vec<_> = scoped
+        .edges
+        .iter()
+        .filter(|e| e.kind == EdgeKind::Calls)
+        .map(|e| (e.from.as_ref().unwrap().text.as_str(), e.to.file.as_str()))
+        .collect();
+    assert_eq!(
+        all,
+        [
+            ("first", "src/a.ts"),
+            ("second", "src/b.ts"),
+            ("third", "src/b.ts")
+        ]
+    );
+    assert_eq!(unresolved_calls(&scoped), ["parse_config"]);
+}
+
+#[test]
+fn exp_acc_001_python_two_parse_configs() {
+    let t = tree(&[
+        ("pkg/__init__.py", ""),
+        ("pkg/a.py", "def parse_config():\n    pass\n"),
+        ("pkg/b.py", "def parse_config():\n    pass\n"),
+        (
+            "pkg/c.py",
+            "from .a import parse_config\nfrom pkg import b\n\ndef first():\n    parse_config()\n\ndef second():\n    b.parse_config()\n\ndef dynamic(o):\n    o.parse_config()\n    getattr(o, 'parse_config')()\n",
+        ),
+    ]);
+    let scoped = analyze(&t, Tier::Scoped);
+    assert_eq!(
+        calls(&scoped),
+        ["first -> pkg/a.py:1", "second -> pkg/b.py:1"]
+    );
+    assert!(unresolved_calls(&scoped).contains(&"parse_config"));
+}
+
+#[test]
+fn exp_acc_002_comments_and_strings_are_not_references() {
+    let t = tree(&[(
+        "a.py",
+        "def parse_config():\n    pass\n\n# parse_config()\nx = 'parse_config()'\n",
+    )]);
+    assert!(analyze(&t, Tier::Name).edges.is_empty());
+}
+
+#[test]
+fn exp_acc_001_same_method_name_on_two_types() {
+    let t = tree(&[(
+        "src/lib.rs",
+        "mod a { pub struct C; impl C { pub fn run(&self) {} pub fn go(&self) { self.run() } } }\nmod b { pub struct C; impl C { pub fn run(&self) {} } }\npub fn f(c: b::C) { c.run() }\n",
+    )]);
+    let a = analyze(&t, Tier::Scoped);
+    let got: Vec<_> = a
+        .edges
+        .iter()
+        .filter(|e| e.kind == EdgeKind::Calls)
+        .map(|e| (e.from.as_ref().unwrap().text.as_str(), e.to.line))
+        .collect();
+    assert_eq!(got, [("go", 1), ("f", 2)]);
+}
+
+#[test]
+fn exp_cov_002_broken_file_is_flagged_and_still_yields_definitions() {
+    let t = tree(&[("a.rs", "fn ok() {}\nfn broken( {\n")]);
+    let facts = zx_parser_spike::project::parse_one(&t.files[0]);
+    assert!(facts.parse_errors > 0);
+    assert!(facts.defs.iter().any(|d| d.site.text == "ok"));
+}
+
+#[test]
+fn exp_cov_002_calls_inside_rust_macros_are_counted_not_resolved() {
+    let t = tree(&[(
+        "src/lib.rs",
+        "fn g() -> u8 { 1 }\nfn f() { assert_eq!(g(), 1); }\n",
+    )]);
+    let facts = zx_parser_spike::project::parse_one(&t.files[0]);
+    assert_eq!(facts.opaque_macro_calls, 1);
+    assert!(analyze(&t, Tier::Scoped).edges.is_empty());
+}
+
+#[test]
+fn exp_det_001_input_order_does_not_change_output() {
+    let files = [
+        ("a.py", "def f():\n    pass\n"),
+        ("b.py", "from a import f\nf()\n"),
+    ];
+    let forward = tree(&files);
+    let mut backward = tree(&files);
+    backward.files.reverse();
+    let json = |t: &Tree| serde_json::to_string(&analyze(t, Tier::Scoped)).unwrap();
+    assert_eq!(json(&forward), json(&backward));
+}
+
+#[test]
+fn scip_paths_cannot_leave_the_snapshot() {
+    for bad in ["../x.rs", "/etc/passwd", "a/../../b", "c:\\x", "a//b", ""] {
+        assert!(!scip_read::safe_path(bad), "{bad}");
+    }
+    assert!(scip_read::safe_path("src/lib.rs"));
+}
+
+#[test]
+fn exp_plat_001_walked_paths_use_forward_slashes_on_every_host() {
+    let t =
+        zx_parser_spike::project::load(std::path::Path::new(env!("CARGO_MANIFEST_DIR"))).unwrap();
+    let paths: Vec<_> = t.files.iter().map(|f| f.path.as_str()).collect();
+    assert!(paths.contains(&"src/lang/mod.rs"), "{paths:?}");
+    assert!(
+        paths.windows(2).all(|w| w[0] < w[1]),
+        "sorted regardless of directory order"
+    );
+}
