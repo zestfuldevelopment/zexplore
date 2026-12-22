@@ -280,7 +280,7 @@ For Tree-sitter, a broken file still yields its definitions and is flagged with 
 
 ## Native platform support
 
-From CI run 51172364730 on pull request 5, standard hosted runners. Producers indexed the two-file synthetic projects.
+From CI run 51175413387 at dc6ffdd on pull request 5, standard hosted runners. Producers indexed the two-file synthetic projects.
 
 | Target | Spike build and 14 tests | rust-analyzer | scip-typescript | scip-python |
 | --- | --- | --- | --- | --- |
