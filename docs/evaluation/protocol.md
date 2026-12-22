@@ -331,7 +331,7 @@ The two rows about usage apply only to runs that would otherwise be completed. A
 
 Longer runs send more requests, so they are more exposed to lost responses. The exclusions by arm show whether one arm was hit more often.
 
-Classification uses the recorded error category and never the answer. A run is repeated at most twice. After that it is missing. All attempts are published, including invalid ones, and exclusions are listed by arm and reason.
+Classification uses the recorded error category and never the answer. A run is repeated at most twice. After that it is missing. Starting an interrupted block again (section 10) is not a repeat, but it does not wipe the count either: invalid and contaminated attempts from the abandoned block still count, and after three in all the run is missing. All attempts are published, including invalid ones, and exclusions are listed by arm and reason.
 
 **Pairs.** A pair is the candidate's run and the baseline's run from one block. It is *complete* if both runs were counted and the baseline's FIT and cost are usable under the rules below. Only complete pairs enter any estimate: if one side is missing, the other side is left out too. The number of planned pairs is always the denominator for missing pairs, so runs that an early stop prevented are missing. A question with fewer than two complete pairs in a three-repetition stage drops out.
 
@@ -474,7 +474,11 @@ No measured run starts until this protocol is merged. The screen and the pilot a
 
 **What the project owner has approved.** On 2026-12-22 the project owner approved the screen and the pilot only, on the existing subscriptions: 200 runs (168 + 32) and 25 million tokens, grading included. This replaces an earlier figure of 17 million, which left grading out. On [DATE OF ANSWER] the project owner added up to 30 starts for repeats and left the token limit as it was. The limit is therefore **230 starts**.
 
-**The 30 extra starts** are only for repeating an invalid or contaminated run (section 6) and for starting an interrupted block again (see the usage stops below). They are never used for another question, arm or repetition. When they run out, stop and ask, even if tokens are left.
+**The 30 extra starts** are only for repeating an invalid or contaminated run (section 6) and for starting an interrupted block again (see the usage stops below). They are never used for another question, arm or repetition.
+
+- **What counts as extra.** Each of the 200 planned runs has one first start. Every later start of that run is an extra start. If a block stops after two of its four runs, starting it again uses two extra starts, because the other two runs had not started.
+- **Counted separately.** At most 200 first starts and 30 extra starts. A first start that is never used does not become an extra start.
+- **When they run out,** planned runs may go on until one needs an extra start. Then start nothing more and ask, even if planned runs and tokens are left.
 
 Count every run started, repeats included, and every token the two stages use, including third reviews and the 10% check when agents do them. Before a run or a grading request that would go past either figure, stop and ask explore-lead, who asks the project owner.
 
@@ -521,7 +525,7 @@ These are planning figures, not measurements. CodeGraph's published control runs
 
 These figures assume no savings from any tool and leave out grading and repeats. The screen's cost assumes that nothing is cached and that an answer takes 500 output tokens.
 
-**The screen and the pilot, with everything that counts towards the limit:**
+**The screen and the pilot, without lost Codex responses:**
 
 | Part | Tokens | Basis |
 | --- | --- | --- |
@@ -533,7 +537,7 @@ These figures assume no savings from any tool and leave out grading and repeats.
 | Up to two interrupted blocks | 0 to 2.4 million | **Assumed**, 3 lost runs each |
 | **Total** | **about 19 to 23 million** | |
 
-Lost Codex responses are left out, because their size is unknown. The pilot decides whether the limit holds. At the top of CodeGraph's published range it would use about 25 million tokens by itself.
+Estimates for lost Codex responses count towards the limit too, but are left out here because their size is unknown. The pilot decides whether the limit holds. At the top of CodeGraph's published range it would use about 25 million tokens by itself.
 
 What share of a subscription they represent is **unknown**. The pilot replaces every number here before the project owner is asked about stage 2.
 
@@ -584,7 +588,7 @@ After stage 2 starts, any change makes a new version. Runs made under different 
 | 4 | 2026-12-22 | Made before any screen, pilot or measured run. Section 9.3: grading requests may hold several items, under a fixed batching rule, and planted answers are to 20 different questions. Section 10: records the owner's limit of 25 million tokens, grading included, and adds a grading estimate. Section 3: the proxy must refuse every process except the CLI, where version 3 only detected direct requests, and the evidence is per connection. |
 | 5 | 2026-12-22 | Made before any screen, pilot or measured run. Section 10: Codex gets its own usage stop, because it does not report overage and can spend purchased credits. It covers low percentages with an explicit denial, and readings that are missing or stale. The Claude rule and the owner's limits are unchanged. |
 | 6 | 2026-12-22 | Made before any screen, pilot or measured run. Sections 4.1 and 6: a completed run in which a response may have been cut off is invalid for Codex too, where version 5 counted it with a total that may be too low. Timed-out and failed runs keep their class. Section 10: such a response counts towards the token limit by an estimate, kept apart from measured use, and an unknown estimate stops further starts. The gates, the margin and the owner's limits are unchanged. |
-| 7 | 2026-12-22 | Made before any screen, pilot or measured run. Section 10: the screen is exactly 168 runs, the usage estimate is updated and marks what is assumed, and an interrupted block is started again in full. The project owner added up to 30 starts for repeats. The token limit, the gates and the margin are unchanged. |
+| 7 | 2026-12-22 | Made before any screen, pilot or measured run. Section 10: the screen is exactly 168 runs, the usage estimate is updated and marks what is assumed, and an interrupted block is started again in full. Section 6: invalid attempts in an abandoned block still count. The project owner added up to 30 starts for repeats. The token limit, the gates and the margin are unchanged. |
 
 ## Appendix: power simulation
 
