@@ -26,6 +26,8 @@ pub struct Info {
     pub rejected_paths: usize,
     pub missing_files: usize,
     pub out_of_range: usize,
+    /// Occurrences whose range ends on a later line. They are not read.
+    pub multiline_ranges: usize,
 }
 
 pub struct Read {
@@ -135,7 +137,11 @@ pub fn read(index_path: &Path, root: &Path, syntax_defs: &HashSet<Site>) -> Resu
             info.enclosing_ranges += usize::from(!occ.enclosing_range.is_empty());
             let (line, start, end) = match occ.range.as_slice() {
                 [l, s, e] => (*l, *s, *e),
-                [l, s, _, e] => (*l, *s, *e),
+                [l, s, end_line, e] if end_line == l => (*l, *s, *e),
+                [_, _, _, _] => {
+                    info.multiline_ranges += 1;
+                    continue;
+                }
                 _ => {
                     info.out_of_range += 1;
                     continue;
@@ -254,7 +260,7 @@ pub fn with_call_sites(scip: &Analysis, syntax: &Analysis) -> Analysis {
 
 /// Agreement at every call site the parser found. Real repositories have no
 /// labels, so this is agreement between two tools, not precision or recall.
-pub fn compare_calls(scip: &Analysis, syntax: &Analysis) -> serde_json::Value {
+pub fn compare_calls(scip: &Analysis, syntax: &Analysis, sites: bool) -> serde_json::Value {
     let mut compiler: HashMap<Start, Vec<Start>> = HashMap::new();
     for e in &scip.edges {
         compiler
@@ -262,17 +268,18 @@ pub fn compare_calls(scip: &Analysis, syntax: &Analysis) -> serde_json::Value {
             .or_default()
             .push(start(&e.to));
     }
-    let mut resolved: HashMap<Start, Start> = HashMap::new();
+    let mut resolved: BTreeMap<Start, Start> = BTreeMap::new();
     for e in syntax.edges.iter().filter(|e| e.kind == EdgeKind::Calls) {
         resolved.insert(start(&e.site), start(&e.to));
     }
-    let (mut same, mut different, mut syntax_only, mut neither) = (0, 0, 0, 0);
+    let (mut same, mut neither) = (0, 0);
+    let (mut different, mut syntax_only) = (Vec::new(), Vec::new());
     let mut scip_only: BTreeMap<&str, usize> = BTreeMap::new();
     for (site, to) in &resolved {
         match compiler.get(site) {
             Some(targets) if targets.contains(to) => same += 1,
-            Some(_) => different += 1,
-            None => syntax_only += 1,
+            Some(targets) => different.push((site, to, &targets[0])),
+            None => syntax_only.push(site),
         }
     }
     for u in syntax
@@ -287,12 +294,18 @@ pub fn compare_calls(scip: &Analysis, syntax: &Analysis) -> serde_json::Value {
         }
     }
     let unresolved_by_syntax: usize = scip_only.values().sum();
-    serde_json::json!({
+    let mut out = serde_json::json!({
         "total": resolved.len() + unresolved_by_syntax + neither,
         "both_same_target": same,
-        "both_different_target": different,
-        "syntax_only": syntax_only,
+        "both_different_target": different.len(),
+        "syntax_only": syntax_only.len(),
         "scip_only_by_syntax_reason": scip_only,
         "neither_has_a_project_target": neither,
-    })
+    });
+    if sites {
+        // Positions only: (file, line, byte column).
+        out["different_sites"] = serde_json::json!(different);
+        out["syntax_only_sites"] = serde_json::json!(syntax_only);
+    }
+    out
 }

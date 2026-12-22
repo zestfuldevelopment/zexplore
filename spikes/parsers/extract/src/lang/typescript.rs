@@ -22,7 +22,18 @@ pub(super) fn walk(b: &mut Builder, node: Node, scope: usize, depth: u32) {
             } else {
                 DefKind::Function
             };
+            // A method of an object literal is reached through the object, so it
+            // must not bind its name, or hide one, in the enclosing scope.
+            let in_object = node.parent().is_some_and(|p| p.kind() == "object");
+            let text = b.text(name);
+            let hidden = b.facts.scopes[scope].names.get(&text).cloned();
             let def = b.def(kind, name, node, scope);
+            if in_object {
+                match hidden {
+                    Some(binding) => b.facts.scopes[scope].names.insert(text, binding),
+                    None => b.facts.scopes[scope].names.remove(&text),
+                };
+            }
             let inner = b.body(def, ScopeKind::Function);
             for child in children(node) {
                 if child != name {

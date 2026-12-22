@@ -332,3 +332,68 @@ fn alias_tokens_are_ignored_only_for_the_aliased_target() {
     );
     assert_eq!(grade(vec![edge(20, 2)])["references"]["false_positive"], 1);
 }
+
+/// A SCIP range with four elements may end on a later line. The reader cannot
+/// place such a span, so it must count it rather than read its end column on
+/// the start line.
+#[test]
+fn exp_cov_002_multiline_scip_ranges_are_rejected() {
+    use protobuf::Message;
+    use scip::types::{Document, Index, Occurrence, SymbolRole};
+
+    let root = std::env::temp_dir().join(format!("zx-scip-multiline-{}", std::process::id()));
+    std::fs::create_dir_all(&root).unwrap();
+    std::fs::write(root.join("a.rs"), "fn alpha() {}\nfn beta() {}\n").unwrap();
+    let occurrence = |range: Vec<i32>, name: &str| Occurrence {
+        range,
+        symbol: format!("rust-analyzer cargo p 0 {name}()."),
+        symbol_roles: SymbolRole::Definition.value(),
+        ..Default::default()
+    };
+    use protobuf::Enum;
+    let index = Index {
+        documents: vec![Document {
+            relative_path: "a.rs".into(),
+            occurrences: vec![
+                // Ends on line 2: columns 3..7 would read `alph` on line 1.
+                occurrence(vec![0, 3, 1, 7], "spanning"),
+                occurrence(vec![1, 3, 1, 7], "beta"),
+            ],
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    let file = root.join("index.scip");
+    std::fs::write(&file, index.write_to_bytes().unwrap()).unwrap();
+    let read = scip_read::read(&file, &root, &Default::default()).unwrap();
+    std::fs::remove_dir_all(&root).unwrap();
+    assert_eq!(read.info.multiline_ranges, 1);
+    let found: Vec<_> = read
+        .analysis
+        .symbols
+        .iter()
+        .map(|s| s.1.text.as_str())
+        .collect();
+    assert_eq!(found, ["beta"]);
+}
+
+/// Found by comparing with scip-typescript on vue-core: a method written in an
+/// object literal is not a name in the enclosing scope, and must not hide one.
+#[test]
+fn exp_acc_001_typescript_object_literal_methods_are_not_in_scope() {
+    let t = tree(&[
+        ("src/a.ts", "export function parse_config() {}\n"),
+        (
+            "src/imported.ts",
+            "import { parse_config } from './a';\nexport const options = { parse_config() {} };\nexport function uses_import() { parse_config() }\n",
+        ),
+        (
+            "src/unbound.ts",
+            "export const options = { parse_config() {} };\nexport function uses_nothing() { parse_config() }\n",
+        ),
+    ]);
+    assert_eq!(
+        calls(&analyze(&t, Tier::Scoped)),
+        ["uses_import -> src/a.ts:1"]
+    );
+}

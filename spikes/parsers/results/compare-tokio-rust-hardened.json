@@ -22,6 +22,7 @@
     "import_roles": 0,
     "index_bytes": 22813247,
     "missing_files": 0,
+    "multiline_ranges": 710,
     "occurrences": 204455,
     "out_of_range": 0,
     "position_encodings": [

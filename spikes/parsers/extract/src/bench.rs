@@ -8,11 +8,17 @@ use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use std::hint::black_box;
 use std::time::Instant;
-use tree_sitter::{InputEdit, Point};
+use tree_sitter::{InputEdit, Node, Point, Tree};
 
+// Both follow protocol §4.8.
 fn median(mut v: Vec<f64>) -> f64 {
     v.sort_by(f64::total_cmp);
-    if v.is_empty() { 0.0 } else { v[v.len() / 2] }
+    let n = v.len();
+    if n == 0 {
+        0.0
+    } else {
+        (v[(n - 1) / 2] + v[n / 2]) / 2.0
+    }
 }
 
 fn p95(mut v: Vec<f64>) -> f64 {
@@ -20,7 +26,7 @@ fn p95(mut v: Vec<f64>) -> f64 {
     if v.is_empty() {
         0.0
     } else {
-        v[(v.len() - 1) * 95 / 100]
+        v[(v.len() * 95).div_ceil(100) - 1]
     }
 }
 
@@ -80,6 +86,35 @@ fn edited(file: &SourceFile) -> (Vec<u8>, InputEdit) {
     (bytes, edit)
 }
 
+/// Every node, in order: kind, byte range, positions, and error flags.
+fn same_tree(a: &Tree, b: &Tree) -> bool {
+    let (mut x, mut y) = (a.walk(), b.walk());
+    let shape = |n: Node| {
+        let flags = (n.is_named(), n.is_missing(), n.is_error(), n.child_count());
+        (n.kind_id(), n.range(), flags)
+    };
+    // A cursor walk, not recursion: trees of hostile input can be very deep.
+    loop {
+        if shape(x.node()) != shape(y.node()) {
+            return false;
+        }
+        if x.goto_first_child() {
+            y.goto_first_child();
+            continue;
+        }
+        loop {
+            if x.goto_next_sibling() {
+                y.goto_next_sibling();
+                break;
+            }
+            if !x.goto_parent() {
+                return true;
+            }
+            y.goto_parent();
+        }
+    }
+}
+
 fn incremental(files: &[&SourceFile]) -> Value {
     let step = (files.len() / 200).max(1);
     let (mut full, mut again, mut sampled, mut differ, mut differ_on_clean) =
@@ -98,7 +133,7 @@ fn incremental(files: &[&SourceFile]) -> Value {
         let fresh = f.lang.parser().parse(&bytes, None).expect("full parse");
         full.push(ms(t));
         sampled += 1;
-        if new.root_node().to_sexp() != fresh.root_node().to_sexp() {
+        if !same_tree(&new, &fresh) {
             differ += 1;
             differ_on_clean += u32::from(!fresh.root_node().has_error());
         }
@@ -210,4 +245,29 @@ pub fn errors_in(file: &SourceFile) -> u32 {
         .parse(&file.bytes, None)
         .map(|t| lang::count_errors(&t))
         .unwrap_or(1)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Lang, median, p95, same_tree};
+
+    #[test]
+    fn exp_perf_002_tree_comparison_sees_ranges() {
+        let parse = |s: &str| Lang::Rust.parser().parse(s, None).unwrap();
+        let (a, b) = (parse("fn a() {}"), parse("fn abc() {}"));
+        assert_eq!(a.root_node().to_sexp(), b.root_node().to_sexp());
+        assert!(!same_tree(&a, &b));
+        assert!(same_tree(&a, &parse("fn a() {}")));
+    }
+
+    /// Protocol §4.8: the median of an even count is the mean of the middle two,
+    /// the 95th percentile the value at position ceil(0.95 n) in ascending order.
+    #[test]
+    fn exp_perf_002_quantiles_follow_the_protocol() {
+        let upto = |n: u32| (1..=n).rev().map(f64::from).collect::<Vec<_>>();
+        assert_eq!((median(upto(2)), p95(upto(2))), (1.5, 2.0));
+        assert_eq!((median(upto(5)), p95(upto(5))), (3.0, 5.0));
+        assert_eq!((median(upto(40)), p95(upto(40))), (20.5, 38.0));
+        assert_eq!((median(upto(100)), p95(upto(100))), (50.5, 95.0));
+    }
 }

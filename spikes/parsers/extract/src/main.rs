@@ -9,7 +9,7 @@ const USAGE: &str = "usage:
   zx-parser-spike coverage <root>
   zx-parser-spike bench <root> [reps] [threads]
   zx-parser-spike scip-info <index.scip> <root>
-  zx-parser-spike compare <index.scip> <root>
+  zx-parser-spike compare <index.scip> <root> [sites]
   zx-parser-spike score <labels.json> <source-root> [index.scip]";
 
 fn syntax(tree: &project::Tree, tier: Tier) -> Analysis {
@@ -60,13 +60,18 @@ fn run(args: &[String]) -> Result<serde_json::Value, String> {
             let read = scip_read::read(Path::new(index), Path::new(root), &defs)?;
             serde_json::to_value(read.info).map_err(|e| e.to_string())
         }
-        [cmd, index, root] if cmd == "compare" => {
+        [cmd, index, root, rest @ ..] if cmd == "compare" && rest.len() <= 1 => {
+            let sites = match rest.first().map(String::as_str) {
+                None => false,
+                Some("sites") => true,
+                Some(_) => return Err(USAGE.into()),
+            };
             let scoped = syntax(&load(root)?, Tier::Scoped);
             let defs: HashSet<_> = scoped.symbols.iter().map(|s| s.1.clone()).collect();
             let read = scip_read::read(Path::new(index), Path::new(root), &defs)?;
             Ok(serde_json::json!({
                 "scip_info": read.info,
-                "call_sites": scip_read::compare_calls(&read.analysis, &scoped),
+                "call_sites": scip_read::compare_calls(&read.analysis, &scoped, sites),
             }))
         }
         [cmd, labels, root, rest @ ..] if cmd == "score" && rest.len() <= 1 => {

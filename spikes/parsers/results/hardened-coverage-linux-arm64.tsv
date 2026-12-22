@@ -1,2 +1,2 @@
-rust	tree_sitter_scoped resolved 1 of 3 missed from_proc,from_rules; scip_with_syntax_call_sites resolved 3 of 3 missed -; 
-rust-hardened	tree_sitter_scoped resolved 1 of 3 missed from_proc,from_rules; scip_with_syntax_call_sites resolved 1 of 3 missed from_proc,from_cfg; 
+rust	tree_sitter_scoped resolved 1 of 3 missed from_proc,from_rules; scip_with_syntax_call_sites resolved 3 of 3 missed -
+rust-hardened	tree_sitter_scoped resolved 1 of 3 missed from_proc,from_rules; scip_with_syntax_call_sites resolved 1 of 3 missed from_proc,from_cfg

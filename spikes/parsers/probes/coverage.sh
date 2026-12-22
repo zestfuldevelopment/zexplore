@@ -71,9 +71,9 @@ for mode in rust rust-hardened; do
   printf '%s\t' $mode
   python3 -I -c 'import json,sys
 r=json.load(open(sys.argv[1]))
-for tool in ("tree_sitter_scoped","scip_with_syntax_call_sites"):
+def result(tool):
     c=r[tool]["edges"]["calls"]
     missed=[{"e1":"from_proc","e2":"from_cfg","e3":"from_rules"}[m["edge"]] for m in c["misses"]]
-    print(tool, "resolved", c["true_positive"], "of", c["expected"], "missed", ",".join(missed) or "-", end="; ")
-print()' "$work/$mode.json"
+    return " ".join([tool, "resolved", str(c["true_positive"]), "of", str(c["expected"]), "missed", ",".join(missed) or "-"])
+print("; ".join(map(result,("tree_sitter_scoped","scip_with_syntax_call_sites"))))' "$work/$mode.json"
 done

@@ -2,12 +2,12 @@
   "call_sites": {
     "both_different_target": 737,
     "both_same_target": 4686,
-    "neither_has_a_project_target": 12091,
+    "neither_has_a_project_target": 12095,
     "scip_only_by_syntax_reason": {
       "not_found": 21,
       "untyped_receiver": 358
     },
-    "syntax_only": 4,
+    "syntax_only": 0,
     "total": 17897
   },
   "scip_info": {
@@ -19,6 +19,7 @@
     "import_roles": 0,
     "index_bytes": 9170596,
     "missing_files": 0,
+    "multiline_ranges": 0,
     "occurrences": 102628,
     "out_of_range": 0,
     "position_encodings": [
