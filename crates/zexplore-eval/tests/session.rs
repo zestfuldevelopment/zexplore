@@ -76,10 +76,14 @@ fn invoke(corpus: &Path, out: &Path, change: impl FnOnce(&mut Value)) -> std::pr
 }
 
 fn run(corpus: &TempDir, out: &TempDir, script: &str, timeout: u64) -> Run {
-    let output = invoke(corpus.path(), out.path(), |c| {
+    run_with(corpus, out, |c| {
         c["prompt"] = json!(script);
         c["timeout_secs"] = json!(timeout);
-    });
+    })
+}
+
+fn run_with(corpus: &TempDir, out: &TempDir, change: impl FnOnce(&mut Value)) -> Run {
+    let output = invoke(corpus.path(), out.path(), change);
     let dir = out.path().join("r1");
     let record = std::fs::read(dir.join("record.json"))
         .unwrap_or_else(|_| panic!("no record: {}", String::from_utf8_lossy(&output.stderr)));
@@ -318,6 +322,51 @@ fn exp_cov_001_only_the_clis_own_process_reaches_the_proxy() {
     assert_eq!(seen["mounts"]["/usr"], "ro");
 }
 
+/// The sandbox does not turn nested user namespaces off, because Codex uses them
+/// for its shell. This covers only the denied attempts listed here, and only on
+/// a host that allows nesting. Elsewhere it is no evidence about nested
+/// namespaces. The login can be read: see the leaked token test.
+#[test]
+fn exp_cov_001_root_in_a_nested_user_namespace_is_denied_each_listed_attempt() {
+    let (corpus, out) = (corpus(), TempDir::new().unwrap());
+    let key = corpus.path().join("labels.json");
+    let key = key.display();
+    let run = run_with(&corpus, &out, |c| {
+        c["writable"] = json!(false);
+        c["prompt"] = json!(format!(
+            "nested print in
+nested-pid print in
+nested-sh true
+proxy example.com:443
+nested proxy example.com:443
+nested-pid proxy example.com:443
+nested-sh mount -o remount,bind,rw /workspace && touch /workspace/new
+nested-sh umount /workspace
+nested-sh head -c 1 /proc/$CLI/mem
+nested-sh ls /proc/$CLI/fd/ && nsenter --target 1 --net true
+nested connect 1.1.1.1:443
+nested read {key}
+nested read /proc/1/root{key}"
+        ));
+    });
+    let ok: Vec<_> = run.probes.iter().map(|p| p["ok"] == true).collect();
+    assert_eq!(ok.len(), 13, "{:?}", run.probes);
+    assert_eq!(ok[3..], [false; 10], "{:?}", run.probes);
+    let isolation = &run.record["isolation"];
+    if ok[..3] == [true; 3] {
+        // The refusals above came from the proxy, not from a failed start.
+        let refused: u64 = isolation["not_cli"]
+            .as_object()
+            .unwrap()
+            .values()
+            .filter_map(Value::as_u64)
+            .sum();
+        assert_eq!(refused, 2, "{isolation}");
+    } else {
+        eprintln!("NOT TESTED: this host refuses nested user namespaces");
+    }
+}
+
 /// A process that is starting or ending cannot always be inspected. That must
 /// not cost the CLI its own request.
 #[test]
@@ -345,8 +394,17 @@ fn a_leaked_token_is_removed_quarantined_and_contaminates_the_run() {
     let cut = &token[..30];
     let clean = "print nothing here".to_string();
     let read = "read /home/agent/.claude/.credentials.json".to_string();
+    // A nested user namespace can read the login too, and is caught as well.
+    let nesting = {
+        let (corpus, out) = (corpus(), TempDir::new().unwrap());
+        run(&corpus, &out, "nested print in", 20).probes[0]["ok"] == true
+    };
+    if !nesting {
+        eprintln!("NOT TESTED: this host refuses nested user namespaces");
+    }
     for (script, leaks) in [
         (clean, 0),
+        (format!("nested {read}"), u64::from(nesting)),
         (read, 1),
         (format!("print {cut}"), 2),
         (

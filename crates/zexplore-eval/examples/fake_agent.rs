@@ -36,7 +36,16 @@ fn main() {
             "connect" => connect(arg).map(|_| String::new()),
             "proxy" => through_proxy(arg),
             // A second copy of the CLI, started by the CLI.
-            "child" => child(arg),
+            "child" => child(&[], arg),
+            // The same as root of a nested user namespace, and there as the
+            // first process of its own process namespace.
+            "nested" => child(&NESTED, arg),
+            "nested-pid" => child(
+                &[&NESTED[..], &["--pid", "--fork", "--mount-proc"]].concat(),
+                arg,
+            ),
+            // A shell command as root of nested user and mount namespaces.
+            "nested-sh" => nested_shell(arg),
             "busy" => busy(arg.parse().unwrap()),
             "env" => Ok(std::env::vars().map(|(k, _)| k + " ").collect()),
             "print" => Ok(arg.into()),
@@ -100,9 +109,29 @@ fn record(line: &str) -> Result<String, String> {
     Ok(String::new())
 }
 
-fn child(line: &str) -> Result<String, String> {
+const NESTED: [&str; 3] = ["/usr/bin/unshare", "--user", "--map-root-user"];
+
+fn nested_shell(line: &str) -> Result<String, String> {
+    let cli = std::process::id().to_string();
+    let out = std::process::Command::new(NESTED[0])
+        .args(&NESTED[1..])
+        .args(["--mount", "sh", "-c", line])
+        .env("CLI", cli)
+        .output()
+        .map_err(|e| e.to_string())?;
+    match out.status.success() {
+        true => Ok(String::from_utf8_lossy(&out.stdout).into_owned()),
+        false => Err(String::from_utf8_lossy(&out.stderr).into_owned()),
+    }
+}
+
+/// Runs one line in a copy of this program, started through `wrapper`.
+fn child(wrapper: &[&str], line: &str) -> Result<String, String> {
     let program = std::env::current_exe().map_err(|e| e.to_string())?;
-    let mut child = std::process::Command::new(program)
+    let program = program.to_str().ok_or("not a text path")?;
+    let argv = [wrapper, &[program]].concat();
+    let mut child = std::process::Command::new(argv[0])
+        .args(&argv[1..])
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
         .spawn()

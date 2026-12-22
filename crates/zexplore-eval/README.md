@@ -98,6 +98,12 @@ Known limits:
 - The CLI runs in its own namespaces with an empty home. The host's home, checkouts and `/tmp` do not exist there.
 - It gets a short-lived access token from the existing subscription login. The refresh token and API keys stay behind, and nothing is written to disk.
 - The only way out is a proxy that allows the CLI's inference host. For each connection the runner looks up the owning process and refuses all but the CLI itself, so shells, MCP servers and further copies of the CLI cannot reach the provider. `isolation.not_cli` counts refusals by program.
+- A process inside can start nested user namespaces where the host allows it. The sandbox does not pass `--disable-userns`, because Codex starts its own bubblewrap for its shell.
+  - Observed on Linux ARM64 with bubblewrap 0.9.0 and codex-cli 0.179.0, against a local stand-in provider in a sandbox close to the runner's: with the flag, Codex's shell command failed with "Creating new namespace failed". Without it, the command worked. Other versions and hosts are unknown.
+  - Observed on the same host, with a stand-in agent and synthetic data in `tests/session.rs`, root in a nested namespace had two kinds of result:
+    - Denied: a direct connection, the proxy, a planted host file, changing or unmounting the read-only source, the CLI's memory and the init process's network namespace.
+    - Allowed: reading the lent access token, as any shell in the sandbox can. The output scan caught a plain copy and marked the run contaminated.
+  - Anything the test does not try is unknown, including kernel faults that a nested namespace makes reachable. Where a host refuses nesting, the test prints "NOT TESTED" and gives no evidence about nested namespaces.
 - `record.json` lists the namespaces and mounts that were in force, as seen from inside.
 
 ## Limits
