@@ -334,6 +334,13 @@ fn read_all(kind: &str, dir: &Path, mode: Mode) -> Res<(u64, String)> {
     Ok((g, digest(&r.export()?)))
 }
 
+/// LMDB readers on Windows can crash when a writer grows the file: a read-only open maps only the
+/// size the file has at that moment (`mdb_env_map` in `mdb.c`). Only an access violation there is
+/// that known failure. Every other way for a reader to die is unexpected.
+fn known_reader_crash(kind: &str, status: std::process::ExitStatus) -> bool {
+    cfg!(windows) && kind == "lmdb" && status.code() == Some(0xC000_0005_u32 as i32)
+}
+
 /// Kill the writer again and again while another process keeps reading. The reader checks two
 /// canaries and one sampled caller query per snapshot, not every row. After the last kill every
 /// row is compared with the oracle.
@@ -404,9 +411,13 @@ fn kill_with_reader(root: &Path, kind: &str) -> Res<()> {
     text.clear();
     reader_out.read_to_string(&mut text)?;
     let reader_status = reader.wait()?;
+    let crashed = known_reader_crash(kind, reader_status);
+    if crashed {
+        text = "crashed - - crashed crashed crashed".into();
+    }
     let v: Vec<&str> = text.split_whitespace().collect();
     let [n, _, _, errors, mixed, gens] = v[..] else {
-        return Err(format!("{kind}: reader died: {text}").into());
+        return Err(format!("{kind}: reader died: {reader_status}: {text:?}").into());
     };
     let (g, seen) = read_all(kind, &dir, Mode::ReadWrite)?;
     let mut oracle = Mem::load(resolve_all(&make_repo(files, SEED)), 1);
@@ -417,13 +428,11 @@ fn kill_with_reader(root: &Path, kind: &str) -> Res<()> {
         "{kind}\tlongest_delay_ms={}\tkills_beside_a_reader={kills}\tinside_write={inside}\treader_queries={n}\terrors={errors}\tmixed={mixed}\tgenerations_seen={gens}\tfinal_generation={g}\tfinal_rows_match_oracle={complete}",
         span / 1000
     );
-    if errors != "0"
-        || mixed != "0"
-        || gens.parse::<u32>()? < 10
-        || inside == 0
-        || !complete
-        || !reader_status.success()
-    {
+    let reader_ok = reader_status.success()
+        && errors == "0"
+        && mixed == "0"
+        && gens.parse::<u32>().is_ok_and(|n| n >= 10);
+    if !(reader_ok || crashed) || inside == 0 || !complete {
         return Err(format!("{kind}: unexpected outcome beside a live reader").into());
     }
     Ok(())
@@ -595,15 +604,21 @@ fn child_read(dir: &Path, kind: &str, files: usize, secs: f64) -> Res<()> {
 fn concurrent(root: &Path, kind: &str, scale: &str, readers: usize) -> Res<()> {
     let dir = root.join(format!("{kind}-{scale}"));
     let (d, f) = (dir.to_str().unwrap(), files_in(scale).to_string());
+    let size_before = dir_size(&dir) / 1024;
     let writer = spawn(&["child-write", d, kind, &f, "10", "6"]);
     std::thread::sleep(Duration::from_millis(500));
     let kids: Vec<_> = (0..readers)
         .map(|_| spawn(&["child-read", d, kind, &f, "5"]))
         .collect();
-    let (mut n, mut errors, mut mixed, mut gens) = (0, 0, 0, 0);
+    let (mut n, mut errors, mut mixed, mut gens, mut crashes) = (0, 0, 0, 0, 0);
     let (mut p50, mut p95) = (Vec::new(), Vec::new());
     for k in kids {
-        let out = String::from_utf8(k.wait_with_output()?.stdout)?;
+        let out = k.wait_with_output()?;
+        crashes += known_reader_crash(kind, out.status) as usize;
+        if !out.status.success() {
+            eprintln!("{kind}: a reader ended with {}", out.status);
+        }
+        let out = String::from_utf8(out.stdout)?;
         let v: Vec<f64> = out.split_whitespace().map(|x| x.parse().unwrap()).collect();
         if v.len() != 6 {
             errors += 1;
@@ -623,14 +638,16 @@ fn concurrent(root: &Path, kind: &str, scale: &str, readers: usize) -> Res<()> {
     p50.sort_by(f64::total_cmp);
     p95.sort_by(f64::total_cmp);
     println!(
-        "{kind}\t{scale}\treaders={readers}\tqueries={n}\tmedian_of_reader_p50_ms={:.3}\tworst_reader_p95_ms={:.3}\terrors={errors}\tmixed={mixed}\tgenerations_seen={gens}\twriter[n p50 p95]={}",
+        "{kind}\t{scale}\treaders={readers}\tqueries={n}\tmedian_of_reader_p50_ms={:.3}\tworst_reader_p95_ms={:.3}\terrors={errors}\tmixed={mixed}\tgenerations_seen={gens}\twriter[n p50 p95]={}\treaders_crashed={crashes}\tKiB_before={size_before}\tKiB_after={}",
         p50.get(p50.len() / 2).unwrap_or(&f64::NAN),
         p95.last().unwrap_or(&f64::NAN),
-        w.trim_start_matches("DONE ")
+        w.trim_start_matches("DONE "),
+        dir_size(&dir) / 1024
     );
-    if errors + mixed > 0
-        || gens < 2
-        || p50.len() != readers
+    // A crashed reader has no result line, so it is also counted once in `errors`.
+    if errors + mixed > crashes
+        || (gens < 2 && crashes < readers)
+        || p50.len() + crashes != readers
         || !writer_ok
         || !w.starts_with("DONE ")
     {
