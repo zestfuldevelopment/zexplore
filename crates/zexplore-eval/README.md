@@ -42,7 +42,7 @@ The last command prints `"status": "pass"` for each of the five fixtures and exi
 
 `session` reads a JSON file. Its fields are documented on `Config` in [`src/session.rs`](src/session.rs). A measured run must name the protocol commit, the canary and both frozen corpus digests.
 
-Leave out `manifest` for a session without tools or files, as the closed-book screen and the graders need. The workspace is then empty, `corpus` in the record is an empty string, and any setting that would add a tool or a file is refused. The run is contaminated if the agent calls a tool, even one that is refused, if the CLI offered a tool it should not have, or if the list of tools is missing or cannot be read. `findings.tool_attempts` counts the calls. Codex 0.179 cannot switch off four tools. `exec` and `wait` are refused when called. `request_user_input_async` and `send_message_to_user_async` only write to Codex's own output.
+Leave out `manifest` for a session without tools or files, as the closed-book screen and the graders need. Set `grading` for a grading request: its complete reply is kept even if Codex reconnected, where a run would be invalid. The workspace is then empty, `corpus` in the record is an empty string, and any setting that would add a tool or a file is refused. The run is contaminated if the agent calls a tool, even one that is refused, if the CLI offered a tool it should not have, or if the list of tools is missing or cannot be read. `findings.tool_attempts` shows whether there were any calls. It can undercount when different calls were recorded in different places. Codex 0.179 cannot switch off four tools. `exec` and `wait` are refused when called. `request_user_input_async` and `send_message_to_user_async` only write to Codex's own output.
 
 Each run writes `<out>/<run_id>/`:
 
@@ -53,7 +53,7 @@ Each run writes `<out>/<run_id>/`:
 | `workspace/` | The agent's copy of the source |
 | `quarantine/` | All of the raw output, if a credential was found in it |
 
-`class` is the protocol's class for the run (section 6) and `problems` says why. In `usage`, null means unknown. Fields named in `not_applicable` are ones the CLI never reports.
+`class` is the protocol's class for the run (section 6) and `problems` says why. In `usage`, null means unknown. Fields named in `not_applicable` are ones the CLI never reports. `notes` says when a total may be wrong, for example after a response was cut off and retried. Claude Code counts the lost attempt in its total without showing it, so such a run does not reconcile. Codex does not count it anywhere.
 
 ## Blind grading
 
@@ -65,7 +65,9 @@ Each run writes `<out>/<run_id>/`:
 4. `grade decide` records a reviewer's reply, exactly as the page asks for it: `{"reviewer": "...", "verdicts": [...]}`. Give it one reply at a time, or join the `verdicts` of one reviewer.
 5. `grade report` writes `grades.json`, which holds numbers and IDs only. It refuses while any item lacks its reviewer.
 
-`--answers` is a JSON array with one entry for each counted run: `run_id`, `question_id`, `arm`, `model`, `class` and `answer`. Only a `completed` run is graded. A `failed` or `timed_out` run scores 0 whatever text it left, and its citations are not counted.
+`--answers` is a JSON array with one entry for each counted run: `run_id`, `question_id`, `arm`, `model`, `class`, `answer` and `record`, the path to its `record.json`. A relative path starts at the answers file. Only a `completed` run is graded. A `failed` or `timed_out` run scores 0 whatever text it left, and its citations are not counted.
+
+**A run from another stage is refused (EXP-EVAL-001).** `--label` is the label its runs carry: `pilot` for the screen and the pilot, `measured` for later stages, `smoke` only for a rehearsal with test doubles. `--protocol` is the commit of the frozen protocol, `--key` the answer-key digest that `zexplore-corpus freeze` prints, and `--selection` the digest of the question selection, which every stage except the screen needs. Each run's `record.json` must hold the same four values. It must also agree with the entry on run ID, model, class and the answer's digest. `grades.json` repeats the four values under `frozen`, so a rehearsal cannot pass for a result. The record holds neither arm nor question ID, so grading takes those from the scheduler unchecked.
 
 **If a reviewer stops:**
 

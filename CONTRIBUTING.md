@@ -7,3 +7,32 @@ For a behaviour change, describe the use case, identify the milestone and releva
 Keep IDs stable. When changing an obligation materially, allocate a new ID, retain the old entry with a successor link and update both documents in the same pull request. Report unknown or unsupported results explicitly.
 
 Contributions are accepted under the [Apache License 2.0](LICENSE).
+
+## Development
+
+You need Rust through [rustup](https://rustup.rs), which reads the compiler version from [rust-toolchain.toml](rust-toolchain.toml), plus Git and a C toolchain. There are two Cargo workspaces, each with its own lock file: the one at the root and `corpus/repos/verify`.
+
+| Crate | Purpose | Owner |
+| --- | --- | --- |
+| [zexplore-eval](crates/zexplore-eval/README.md) | Evaluation tool, not the product: checks fixtures, counts usage, runs isolated agent sessions and grades answers | explore-harness; grading, explore-eval |
+| [zexplore-search-control](crates/zexplore-search-control/README.md) | Evaluation tool, not the product: the literal-search control arm | explore-harness |
+| [zexplore-corpus](docs/evaluation/corpus.md) | Rebuilds and checks the pinned evaluation corpus | explore-corpus |
+
+Owners are roles in the project's squad. The product has no crate yet.
+
+**Build and test.** Follow [Check it alone](crates/zexplore-eval/README.md#check-it-alone), which works from a fresh clone with no account. It passes `--no-default-features` to leave out the session tests in `crates/zexplore-eval/tests/session.rs`, because they start real sandboxes and need bubblewrap. On Linux with bubblewrap installed, `cargo test --workspace --locked` runs them too.
+
+**Lint and format.**
+
+```sh
+cargo clippy --workspace --all-targets --locked -- -D warnings
+cargo clippy --all-targets --locked --manifest-path corpus/repos/verify/Cargo.toml -- -D warnings
+cargo fmt --all --check
+cargo fmt --check --manifest-path corpus/repos/verify/Cargo.toml
+```
+
+**Other checks.** See how to [verify the pinned corpus](docs/evaluation/corpus.md), which needs a network, and how to [check the labelled fixtures](docs/design/graph-semantics.md#checking-them).
+
+Decisions are recorded in [docs/decisions](docs/decisions).
+
+Code under [spikes](spikes), including the crates `zx-parser-spike` (explore-parsers) and `storage-spike` (explore-index), is experimental and not maintained.

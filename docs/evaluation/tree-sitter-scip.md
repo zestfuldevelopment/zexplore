@@ -1,6 +1,8 @@
 # Tree-sitter and SCIP as index inputs (ZEXP-13)
 
-Evidence for EXP-ACC-001 to 004 and 006, EXP-COV-002, EXP-PERF-002, EXP-PRIV-001 and 004, EXP-PLAT-001 and EXP-EVAL-003. It is up for review, and every matrix row stays Pending.
+Evidence for EXP-ACC-001 to 004 and 006, EXP-COV-002, EXP-PERF-002, EXP-PRIV-001 and 004, EXP-PLAT-001 and EXP-EVAL-003. explore-review approved the spike, and every matrix row stays Pending.
+
+**Status:** Recommended. Waiting for the project owner's acceptance.
 
 Claims are **observed** (run for this report) unless marked **documented** (a vendor or specification says so) or **unknown**. Recommendations are marked as such.
 
@@ -160,7 +162,7 @@ The nine repositories are the ZEXP-11 pins in `repos.tsv`. They have no labels, 
 
 ### Tree-sitter cost
 
-Medians of 5 runs, in milliseconds. "Parse" and "extract" are single-threaded. "Resolve" is the `scoped` tier over the whole project. Peak RSS covers a benchmark process that also ran the `name` tier, which holds far more edges.
+Times are in milliseconds. "Parse", "parse + extract", "×6 threads" and "SHA-256" are medians of 5 runs; "parse" and "extract" are single-threaded. "Resolve" is one pass, not a median, of the `scoped` tier over the whole project. Peak RSS covers a benchmark process that also ran the `name` tier, which holds far more edges.
 
 This run was made at a load average of 27 to 33 on 20 CPUs. Parse and extract times were 1.0 to 2.9 times those of the run committed at 8ceaac2, made at a load of 17 to 19, so read them as orders of magnitude.
 
@@ -201,7 +203,7 @@ One run each, in containers. Rust and TypeScript dependencies were fetched first
 
 ### Agreement at call sites
 
-Every call site Tree-sitter found, joined to SCIP by file and start position. "Neither" is mostly calls into dependencies and the standard library. Calls written inside Rust macro invocations are not sites at all: tokio has 14,641 such calls, tellus 7,918 and cargo-codesign-rs 348.
+Every call site Tree-sitter found, joined to SCIP by file and start position. "Neither" is mostly calls into dependencies and the standard library. Code inside a Rust macro invocation is not parsed into call sites. The spike counts possible calls there, a name followed by a parenthesised group: tokio has 14,641, tellus 7,918 and cargo-codesign-rs 348. Not all are calls; `stringify!(f())` counts one and calls nothing.
 
 | Repository | Call sites | Same target | Different | Tree-sitter only | SCIP only | Neither | Same, as a share of SCIP-resolved |
 | --- | --: | --: | --: | --: | --: | --: | --: |
@@ -322,7 +324,7 @@ EXP-PLAT-001 asks for the offline fixture reader, which ZEXP-10 owns. This run s
 | EXP-ACC-003 | Edges carry their caller, which the SCIP join keeps. | No traversal was built. |
 | EXP-ACC-004 | Every edge carries an evidence class. `scoped` marked one edge `syntactic` whose label requires types (Rust e33). | Fix that overclaim; the snapshot binding above. |
 | EXP-ACC-006 | Every edge carries one evidence class. | The spike names the producer and version once per index, not on each edge. |
-| EXP-COV-002 | Unresolved sites, parse errors and skipped files are all available. | Opaque macro calls are counted but not located. |
+| EXP-COV-002 | Unresolved sites, parse errors and skipped files are all available. | Possible calls inside macro arguments are counted but not located. |
 | EXP-PERF-002 | Hashing is cheap; incremental parsing matched fresh parsing. | No cache; resolution is whole-project. |
 | EXP-PRIV-001 | Which producer modes run repository code. | Other platforms; the fetch step. |
 | EXP-PRIV-004 | Reading a SCIP file runs nothing, and the build script and macro traps show why zexplore must not run a producer. | The spike records neither the snapshot nor the configuration of an import, so none of its imports may confirm an edge. |
@@ -336,10 +338,10 @@ The decision is which inputs to index. Each option is scored against the [compar
 | Criterion | `name` | `scoped` | SCIP alone | SCIP + call sites |
 | --- | --- | --- | --- | --- |
 | Correctness, fixture calls ([other kinds](#fixtures-precision-and-recall)) | 38 of 44 found, 32 wrong (O) | 38 of 44, 0 wrong; 1 overclaim (O) | No call edges. References 74 of 75, 1 wrong (O) | 42 of 44, 0 wrong (O) |
-| Disclosure | Lists unresolved sites; every edge `inferred` (O) | Lists unresolved sites with a reason; `syntactic` or `inferred` (O). Calls in macros are counted, not located | Lists nothing it missed; one class on every edge (R) | Same as SCIP alone: the join drops the unresolved list (R) |
+| Disclosure | Lists unresolved sites; every edge `inferred` (O) | Lists unresolved sites with a reason; `syntactic` or `inferred` (O). Possible calls in macro arguments are counted, not located | Lists nothing it missed; one class on every edge (R) | Same as SCIP alone: the join drops the unresolved list (R) |
 | Offline use | Yes (O) | Yes (O) | Reading: yes (O). Producing: yes, with no key, once Rust and TypeScript dependencies are fetched (O) | As SCIP alone |
 | Execution of repository code | No (R) | No (R) | Reading: no (R). Producing: rust-analyzer does by default; the other two default modes ran none of the traps (O) | As SCIP alone |
-| Updates: a one-file edit | Reparse is 0.02 to 0.09 ms median per file and equals a fresh parse (O). Resolution reruns over the project, 2 to 3,178 ms (O). Equality of an updated index: U | Reparse as `name`; resolution 2 to 821 ms (O). Equality: U | Only full runs were measured, 0.8 to 62 s (O). Reuse and equality: U | As SCIP alone, plus the Tree-sitter costs |
+| Updates: a one-file edit | Reparse is 0.02 to 0.09 ms median per file and equals a fresh parse (O). Resolution reruns over the project, 2 to 3,178 ms, one pass per repository (O). Equality of an updated index: U | Reparse as `name`; resolution 2 to 821 ms, one pass per repository (O). Equality: U | Only full runs were measured, 0.8 to 62 s (O). Reuse and equality: U | As SCIP alone, plus the Tree-sitter costs |
 | Failure: interrupted write or a concurrent writer | U: no index is stored. A broken source file is flagged and keeps its definitions (O) | As `name` | A file cut between two documents reads as a smaller index without error (O, synthetic). What a killed producer leaves: U | As SCIP alone |
 | Platforms | Built and tested on all four targets (O) | As `name` | Reader on all four (O). Producers: three targets indexed; on Windows two wrote rejected paths and scip-python crashed (O) | As SCIP alone |
 | Terms | MIT (D). The licence text does not restrict publishing results (R) | As `name` | Apache-2.0 reader and scip-typescript, MIT scip-python, MIT or Apache-2.0 rust-analyzer (D). Producers' own dependencies: U | As SCIP alone |

@@ -2,7 +2,7 @@
 
 [Architecture](architecture.md) · [Milestones](milestones.md) · [Verification matrix](verification-matrix.md)
 
-**Proposed obligations · 58 requirements, 1 retired**
+**Proposed obligations · 61 requirements, 1 retired**
 
 Each ID names a testable outcome. The milestone identifies the first planned acceptance point. All results start pending. Keep an ID when refining its wording. If its meaning changes, allocate a new ID and retain the retired one with a successor link.
 
@@ -248,6 +248,12 @@ Import compiler data only from a file the user supplies, and never run the tool 
 
 [ZE-M2 · Compiler data importer](verification-matrix.md#ze-m2)
 
+### EXP-PRIV-005
+
+Let a request name the destinations it permits, or none. Never send data to any other. If no permitted destination can serve the request, refuse before sending anything. Name each destination used in the result. If the request gives no list, say that it set no limit on destinations.
+
+[ZE-M3 · Provider gateway](verification-matrix.md#ze-m3)
+
 ## Determinism
 
 ### EXP-DET-001
@@ -331,6 +337,20 @@ Combine limits on access, destinations and budget to the strictest of the source
 Name the kind of source that set each value in effect. For a settings file outside the caller's grant, never give its path, or anything in it except values in effect and its format version. Never reveal that a repository settings file exists outside the grant.
 
 [ZE-M2 · Settings loader](verification-matrix.md#ze-m2)
+
+### EXP-CFG-004
+
+Document the order in which ordinary settings apply and how limits combine, and keep the behaviour the same as the document.
+
+[ZE-M2 · Settings loader](verification-matrix.md#ze-m2)
+
+## Releases
+
+### EXP-REL-001
+
+Every released artifact names its public source commit, toolchain, locked dependencies and target, and can be rebuilt from them. List every difference between the released and the rebuilt artifact.
+
+[ZE-M2 · Release process](verification-matrix.md#ze-m2)
 
 ## Evaluation
 

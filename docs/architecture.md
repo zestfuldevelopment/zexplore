@@ -37,7 +37,8 @@ From ZE-M3 a request can carry a free-text question instead:
 }
 ```
 
-- **Operations.** Definitions, references and literal search work from ZE-M1. Callers, callees, dependencies, impact, tests, a path between two symbols and `status` arrive in ZE-M2. `target.path` is optional. If a name matches several symbols, return them all as candidates and mark the answer partial. A path answer uses the fewest edges, prefers a certain path to a possible one, and breaks ties by the [result order](design/graph-semantics.md#queries).
+- **Operations.** Definitions, references and literal search work from ZE-M1. Callers, callees, dependencies, impact, tests, a path between two symbols and `status` arrive in ZE-M2. `target.path` is optional and names the file that defines the symbol. If a name matches several symbols, return them all as candidates and mark the answer partial. A path answer uses the fewest edges, prefers a certain path to a possible one, and breaks ties by the [result order](design/graph-semantics.md#queries).
+- **The three ZE-M1 operations** are called `definitions`, `references` and `search`. The first two take `target.name` and an optional `target.path`. `search` takes `target.text` instead, for example `{"version": 1, "operation": "search", "target": {"text": "TODO"}}`. It finds that exact text within one line, with case, and is not a pattern. Text that is empty or contains a line break is `invalid`. None of the three has a depth. A request that gives a depth of 1 or more is `unsupported`, and one that gives 0 or anything else that is not a depth is `invalid`, as for every operation. The CLI and MCP accept these requests from ZE-M2. Before that, a test can pass them straight to the query engine.
 - **Result.** Return the request ID, status, snapshot identity, answer, evidence, completeness with its reasons, and usage. Each citation has a repository-relative path and an inclusive line range that exists in the selected snapshot. Existence alone cannot establish that the cited code supports the answer.
 - **Status.** One of complete, partial, cancelled, denied or failed. An empty answer also says whether it is verified or unknown. An unsupported or invalid request gets an ordinary result with status failed and a [reason code](#reason-codes), not a transport error.
 - **Exhaustion.** Return partial evidence with the reason. Record unknown usage as unknown. Never silently broaden access or switch to a paid provider.
@@ -59,6 +60,17 @@ When no work started, no repository file was read, no provider was called and us
 ### Request IDs and cancellation
 
 zexplore creates its own request ID in every mode (EXP-API-002). It identifies one request, including its terminal record. A caller may add a correlation ID, written as a lowercase UUID. zexplore echoes it on every event and result and does nothing else with it: two requests with the same correlation ID are two requests. A malformed one is refused before any work starts, and the error does not repeat the value.
+
+Over MCP both IDs also travel in `_meta`, under names that other products can rely on:
+
+| Key | Where | Value |
+| --- | --- | --- |
+| `dev.zestful.zexplore/correlation-id` | `_meta` of the `tools/call` request | The caller's correlation ID |
+| `dev.zestful.zexplore/request-id` | `_meta` of the result | zexplore's request ID, the same as in the result body |
+
+The `correlation_id` field stays, and the CLI uses only that. An MCP caller can use the key, the field or both. If both are present and differ, the request is `invalid`. It is refused before any work starts, and the error repeats neither value.
+
+zexplore returns the correlation ID in one place, the `correlation_id` field of the result body, whichever way the caller sent it. It is not in the result's `_meta`. A refused request still gets a request ID in both places, but if its correlation ID was malformed or conflicting, the result has no correlation ID.
 
 The [MCP specification](https://modelcontextprotocol.io/specification/2026-07-28/basic/utilities/cancellation) (revision 2026-07-28, documented) limits what a stdio server can send:
 
@@ -87,6 +99,8 @@ MCP tasks would cover this too, but they are an optional extension. Do not depen
 | `result_tokens` | Tokens in the answer returned to the caller, counted with a named tokenizer | ZE-M3 |
 | `reads`, `calls` | Follow-up reads and provider calls | ZE-M3 |
 
+"From" is when the CLI and MCP accept the limit. The query engine applies `results` and `wall_ms` from ZE-M1, so a test can pass them to it before then.
+
 The effective limit is the smaller of the launch limit and the request limit. Every limit is hard. Before each provider call, reserve the most it could use. If the remaining limit cannot cover that, or the provider gives no upper bound, do not make the call (EXP-COST-005).
 
 The first cause recorded ends the request. If several are pending at the same check, take them in this order: denied, failed, cancelled, `wall_ms`, `input_tokens`, `output_tokens`, `calls`, `reads`, `bytes_read`, `result_tokens`, `results`.
@@ -94,6 +108,21 @@ The first cause recorded ends the request. If several are pending at the same ch
 **Reservations.** Every attempt is its own provider call with its own reservation, and that includes a retry. zexplore makes any retries itself, so a client library must not add hidden ones. When usage arrives, the measured amount replaces the reservation. If a call ends without usage, its whole reservation stays spent.
 
 **Late replies.** The terminal result is written once and its status and reason never change. A call still in flight at that moment is listed with usage `missing` and its reservation as the upper bound, so the first reader sees an unknown total with a limit and not a low number. If the reply arrives later, discard its content. The MCP server fills in the usage on the existing record and marks when it did. That is not a second terminal result. A CLI process has already exited, so there the usage stays missing.
+
+### Destinations
+
+A destination is a provider that receives data from the request. From ZE-M3 a request can name the ones it permits, in a field called `destinations` (EXP-PRIV-005).
+
+| `destinations` | Meaning |
+| --- | --- |
+| A list | Only these, and only if the launcher approved them too. A request can narrow the approval and never widen it. |
+| An empty list | None. A structured request still works, because it needs no provider. |
+| Missing | Only the launcher's approval applied. The result says that the request set no limit. |
+
+- **Missing does not mean checked.** zexplore sees one request, not the caller's whole session. Without a list, nobody has checked whether the caller's content may go to that provider. An integrating product treats this as "not enforced".
+- **Refusal.** If no permitted destination can serve the request, its status is `denied` and nothing was sent.
+- **Failure halfway.** If a permitted provider fails after a call, data has already gone to it. zexplore does not move to one that is not permitted. It returns a partial or failed result.
+- **In the result.** Name every destination that received data, also when the call failed.
 
 ### Snapshot identity
 
@@ -131,7 +160,7 @@ A `status` request returns the identity of the index without running a query. It
 
 ### Settings
 
-Values come from built-in defaults, the user's settings, the repository's settings, launch flags and the request.
+Values come from built-in defaults, the user's settings, the repository's settings, launch flags and the request. The first two rules below are the documented behaviour (EXP-CFG-004). A pull request that changes the behaviour changes them too.
 
 - **Ordinary defaults.** The last source in that list that sets a value wins. A default depth is an example.
 - **Limits.** Access, approved destinations and budget combine to the strictest of the sources that were read (EXP-CFG-002). For paths and destinations that is what all of them allow, which can be nothing. A built-in value applies when neither the user nor the launch sets one. They can raise it, and a repository cannot. A launch flag that exceeds a limit in the user's settings is refused. A request that asks for more than the launch limit gets the launch limit, and the result says so. A path outside the grant is denied.
@@ -149,7 +178,7 @@ Another version of zexplore may be using an index in the same directory, so a ve
 - If nothing can be built, for example in a read-only sandbox, report the index as unusable and give the version found. The [fallback](#local-code-graph-and-model-routing) then applies, and the answer is never a verified empty one.
 - **These files stay until the user removes them, and they take disk space.** To a caller granted the whole repository, `status` lists each one that belongs to this repository with its format version, its size and all of its files, including any `-wal`, `-shm` and `-journal` companions, so that none is left behind. Other callers get no names, count or sizes, because those hint at how much is hidden. The cleanup command removes them when the user asks.
 
-**Provisional:** where the version is stored and how files are named are in review in [PR 3](https://github.com/zestfuldevelopment/zexplore/pull/3).
+**Recommended, waiting for the project owner's acceptance:** the [storage record](decisions/0001-index-storage.md#format-version) says where the version is stored and how files are named.
 
 ### Cleaning up old indexes
 
@@ -174,7 +203,7 @@ Another version of zexplore may be using an index in the same directory, so a ve
 
 Build a reusable index of definitions, references, imports, calls and test relationships. For a question about callers, return matching edges and cited source ranges directly. For a question about behaviour, use the graph to select bounded source excerpts before asking a model. Give every edge an [evidence class](design/graph-semantics.md#evidence-classes-for-tools) and disclose incomplete coverage, so a missing edge cannot silently become a claim that there are no callers.
 
-- **Storage.** Evaluate a Rust indexer with Tree-sitter, imported SCIP data and embedded SQLite behind the Rust CLI and MCP interface. Keep storage replaceable. The local path must work without a cloud account or model key. A prepared index must also open from a read-only location (EXP-PLAT-006). **Provisional:** the storage choice is in review in [PR 3](https://github.com/zestfuldevelopment/zexplore/pull/3) and the parser choice in [PR 5](https://github.com/zestfuldevelopment/zexplore/pull/5).
+- **Storage.** Evaluate a Rust indexer with Tree-sitter, imported SCIP data and embedded SQLite behind the Rust CLI and MCP interface. Keep storage replaceable. The local path must work without a cloud account or model key. A prepared index must also open from a read-only location (EXP-PLAT-006). **Recommended, waiting for the project owner's acceptance:** SQLite, in the [storage record](decisions/0001-index-storage.md), and Tree-sitter with imported SCIP data, in the [parser report](evaluation/tree-sitter-scip.md).
 - **Compiler data.** Producing SCIP data can run project code, such as build scripts and macros. zexplore therefore only reads a file the user supplies and never runs a producer (EXP-PRIV-004). The user runs the producer, outside zexplore, and accepts what it executes. Data that does not state its inputs, or was made from another snapshot or configuration, cannot confirm an edge.
 - **Freshness.** From ZE-M1, index the current bytes of the one active worktree, including uncommitted changes (EXP-FRESH-004). Check for changes before each query. Update first if few files changed. Otherwise return a partial result with a list of the stale files in scope and a flag that says whether the list is complete. It is incomplete when there is no index to compare with, or when the check stopped at a limit. A short or empty list then proves nothing about the other files.
 - **Sharing.** From ZE-M4, share immutable base indexes by repository, revision and indexer configuration. Apply a private overlay for changed, new and deleted files in each worktree. Include the overlay identity in citations and cache keys.
