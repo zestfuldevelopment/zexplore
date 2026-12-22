@@ -9,6 +9,7 @@ pub mod labels;
 pub mod proxy;
 pub mod sandbox;
 pub mod secrets;
+pub mod send;
 pub mod session;
 pub mod transcript;
 pub mod usage;
