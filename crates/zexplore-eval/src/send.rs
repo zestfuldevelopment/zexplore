@@ -6,7 +6,8 @@
 
 use crate::usage::Cli;
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Request {
     /// Unique for each attempt. Letters, digits, '-', '_' and '.'.
     ///

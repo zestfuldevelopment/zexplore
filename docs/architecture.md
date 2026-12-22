@@ -37,8 +37,10 @@ From ZE-M3 a request can carry a free-text question instead:
 }
 ```
 
-- **Operations.** Definitions, references and literal search work from ZE-M1. Callers, callees, dependencies, impact, tests, a path between two symbols and `status` arrive in ZE-M2. `target.path` is optional and names the file that defines the symbol. If a name matches several symbols, return them all as candidates and mark the answer partial. A path answer uses the fewest edges, prefers a certain path to a possible one, and breaks ties by the [result order](design/graph-semantics.md#queries).
+- **Operations.** Definitions, references and literal search work from ZE-M1. Callers, callees, dependencies, impact, tests, a path between two symbols and `status` arrive in ZE-M2. `target.path` is optional and names the file that defines the symbol. `definitions` returns every symbol with the name, and that can be a complete answer. The other operations on a name start from one symbol. If several match, return them all as candidates and mark the answer partial. A path answer uses the fewest edges, prefers a certain path to a possible one, and breaks ties by the [result order](design/graph-semantics.md#queries).
 - **The three ZE-M1 operations** are called `definitions`, `references` and `search`. The first two take `target.name` and an optional `target.path`. `search` takes `target.text` instead, for example `{"version": 1, "operation": "search", "target": {"text": "TODO"}}`. It finds that exact text within one line, with case, and is not a pattern. Text that is empty or contains a line break is `invalid`. None of the three has a depth. A request that gives a depth of 1 or more is `unsupported`, and one that gives 0 or anything else that is not a depth is `invalid`, as for every operation. The CLI and MCP accept these requests from ZE-M2. Before that, a test can pass them straight to the query engine.
+- **Nothing in a request is ignored.** An unknown field, a repeated key, a `null` or a value of the wrong type is `invalid`, at every level. Otherwise a misspelled limit would be dropped without a word. Check the text as it was received, because reading JSON first can lose a repeated key. If `correlation_id` is repeated, the error repeats neither value.
+- **Order of checks.** First JSON that cannot be read, then a malformed or repeated `correlation_id`, then a missing, malformed or repeated `version`: all `invalid`. Next, a version that zexplore does not know is `unsupported`, whatever else the request holds, because a later version can have fields and rules that this one does not know. The rule above applies to the rest of the request only after that. Unknown keys in MCP `_meta` are ignored, because other products put theirs there.
 - **Result.** Return the request ID, status, snapshot identity, answer, evidence, completeness with its reasons, and usage. Each citation has a repository-relative path and an inclusive line range that exists in the selected snapshot. Existence alone cannot establish that the cited code supports the answer.
 - **Status.** One of complete, partial, cancelled, denied or failed. An empty answer also says whether it is verified or unknown. An unsupported or invalid request gets an ordinary result with status failed and a [reason code](#reason-codes), not a transport error.
 - **Exhaustion.** Return partial evidence with the reason. Record unknown usage as unknown. Never silently broaden access or switch to a paid provider.
@@ -51,11 +53,28 @@ Every failed result has a reason with a stable, machine-readable code and a text
 
 | Code | Meaning | Work started |
 | --- | --- | --- |
-| `unsupported` | Well formed, but this version does not offer it. The reason names the part: operation, target, depth or version. | No |
+| `unsupported` | Well formed, but this version does not offer it. The reason names the part: operation, target, depth, limits or version. | No |
 | `invalid` | Malformed, such as a missing target, depth 0 or a correlation ID that is not a lowercase UUID | No |
 | `read_error`, `provider_error`, `internal_error` | Something failed after the request was accepted | Yes |
 
 When no work started, no repository file was read, no provider was called and usage is zero. A code never changes its meaning, but new ones can be added. A client treats a code it does not know as an ordinary failure.
+
+### Why an answer is partial
+
+A partial answer lists every reason that applies. The [completeness rules](design/graph-semantics.md#completeness) say when an answer may be complete. As with reason codes, new ones can be added.
+
+| Code | Meaning |
+| --- | --- |
+| `several_symbols` | The name matches several symbols and the operation starts from one |
+| `subject_not_found` | The operation starts from one symbol and no symbol has the name. An empty answer is then unknown, never verified, because a misspelled name would read as "nobody uses this". `definitions` and `search` never give this reason, and can return a verified empty answer. |
+| `stale_files` | Files that changed since they were indexed, with a flag that says whether the list is complete |
+| `skipped_files` | Files in scope that were not read or not indexed, for example because of their size or language, and submodules |
+| `parse_errors` | Files that were not parsed without errors |
+| `unresolved_sites` | Sites that may reach the subject or define the name. That includes a `dispatch` site with an incomplete candidate list, evaluated code, an import by a computed name and an unexpanded macro. |
+| `name_in_data_file` | A [data file](design/graph-semantics.md#data-files), such as `pyproject.toml`, contains the subject's name and may use it. The reason names the file. |
+| `limit_reached` | A limit ended the work. The reason names it. |
+
+**A verified "none" is not proof that a symbol is unused.** Something can run a function without naming it: the language starts Rust's `main`, a test runner finds tests, and Python calls `__enter__` for a `with` block. Every verified empty answer to a question about who uses a symbol therefore has the note `not_proof_of_unused`. Its text claims only what the operation looked for, such as "No callers were found in scope. The symbol may still run." or "No references were found in scope. The symbol may still run." A symbol that is imported and never called has references and no callers. The note is on every such answer, because a list of special cases would miss some. It is not a reason for a partial answer.
 
 ### Request IDs and cancellation
 
@@ -99,7 +118,7 @@ MCP tasks would cover this too, but they are an optional extension. Do not depen
 | `result_tokens` | Tokens in the answer returned to the caller, counted with a named tokenizer | ZE-M3 |
 | `reads`, `calls` | Follow-up reads and provider calls | ZE-M3 |
 
-"From" is when the CLI and MCP accept the limit. The query engine applies `results` and `wall_ms` from ZE-M1, so a test can pass them to it before then.
+"From" is when the CLI and MCP accept the limit. Before that it is `unsupported`, because a caller must not believe that a limit applies when it does not. The query engine applies `results` and `wall_ms` from ZE-M1, so a test can pass them to it before then.
 
 The effective limit is the smaller of the launch limit and the request limit. Every limit is hard. Before each provider call, reserve the most it could use. If the remaining limit cannot cover that, or the provider gives no upper bound, do not make the call (EXP-COST-005).
 
@@ -108,6 +127,22 @@ The first cause recorded ends the request. If several are pending at the same ch
 **Reservations.** Every attempt is its own provider call with its own reservation, and that includes a retry. zexplore makes any retries itself, so a client library must not add hidden ones. When usage arrives, the measured amount replaces the reservation. If a call ends without usage, its whole reservation stays spent.
 
 **Late replies.** The terminal result is written once and its status and reason never change. A call still in flight at that moment is listed with usage `missing` and its reservation as the upper bound, so the first reader sees an unknown total with a limit and not a low number. If the reply arrives later, discard its content. The MCP server fills in the usage on the existing record and marks when it did. That is not a second terminal result. A CLI process has already exited, so there the usage stays missing.
+
+### Destinations
+
+A destination is a provider that receives data from the request. From ZE-M3 a request can name the ones it permits, in a field called `destinations` (EXP-PRIV-005).
+
+| `destinations` | Meaning |
+| --- | --- |
+| A list | Only these, and only if the launcher approved them too. A request can narrow the approval and never widen it. |
+| An empty list | None. A structured request still works, because it needs no provider. |
+| Missing | Only the launcher's approval applied. The result says that the request set no limit. |
+
+- **Missing does not mean checked.** zexplore sees one request, not the caller's whole session. Without a list, nobody has checked whether the caller's content may go to that provider. An integrating product treats this as "not enforced".
+- **Refusal.** If no permitted destination can serve the request, its status is `denied` and nothing was sent.
+- **Failure halfway.** If a permitted provider fails after a call, data has already gone to it. zexplore does not move to one that is not permitted. It returns a partial or failed result.
+- **In the result.** Name every destination that received data, also when the call failed.
+- **A model on the same machine is a destination too**, because it receives data from the request. **Open until ZE-M3:** how it is named and approved.
 
 ### Snapshot identity
 
@@ -141,7 +176,24 @@ This says what was on disk in the authorized scope, not only what was indexed. F
 
 An ignored file in scope rules out `exact_commit`, and so does a checkout that converted line endings. The state can therefore be `commit_plus_changes` while the uncommitted-changes flag is false, because that flag follows Git and leaves both out.
 
-A `status` request returns the identity of the index without running a query. It says whether the current tree was checked against it. If not, the content state is `unknown`. The check can take as long as reading every file in scope. The same rules about the grant apply.
+#### Does the index still match?
+
+A `status` request returns the identity of the index without running a query or updating the index. The caller can also ask it to compare the index with the current files in scope and the current configuration (EXP-FRESH-007).
+
+| `index_check` | Meaning |
+| --- | --- |
+| `match` | The bytes of every file in scope were compared. None differs, was added or is missing, and the configuration is the same. |
+| `differ` | A difference was found. The answer says whether in the files, the configuration or both. |
+| `not_checked` | The caller did not ask, there is no index, or the check could not finish and found no difference. |
+
+- **Not the content state.** The content state compares the files with the Git commit. This check compares them with the index. Without the check, the content state is `unknown`.
+- **One generation.** The answer, the snapshot digest and the configuration digest describe the same generation and the same scope. With no index there is no digest.
+- **What counts as a file.** Every entry of the digest rule above. A submodule counts by its checked-out commit only.
+- **Bytes, not times.** An edit can keep a file's size and modification time, so neither proves a match. A file that cannot be read, or changes while it is read, rules out `match`.
+- **"Differ" names what was found.** The check may stop at the first difference. If it names only the configuration, the files may differ too, and the other way round. The answer never says that the side it did not finish matches.
+- **Not one moment.** Each file is compared when it is read, and it can change right after. Ask again before each use and do not store the answer. A query may update the index first, so `differ` does not mean that its result will be stale.
+- **It can be slow.** It reads every file in scope. This is not measured yet.
+- **Grant.** Only files inside the grant and the requested scope are read, and the answer says nothing about others.
 
 ### Settings
 

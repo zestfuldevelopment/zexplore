@@ -1,0 +1,5 @@
+The question below is about the public repository {repository}. You have no tools and none of its files.
+
+{question}
+
+Answer from what you already know about this repository. If you do not know, say so.
