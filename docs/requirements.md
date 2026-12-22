@@ -2,7 +2,7 @@
 
 [Architecture](architecture.md) · [Milestones](milestones.md) · [Verification matrix](verification-matrix.md)
 
-**Proposed obligations · 52 requirements**
+**Proposed obligations · 56 requirements**
 
 Each ID names a testable outcome. The milestone identifies the first planned acceptance point. All results start pending. Keep an ID when refining its wording. If its meaning changes, allocate a new ID and retain the retired one with a successor link.
 
@@ -287,6 +287,32 @@ Bound the explorer to one investigation level.
 Keep one terminal record for each request that the caller can match to its own call, so that the outcome and usage of a cancelled request stay readable when the transport allows no reply.
 
 [ZE-M2 · Request supervisor](verification-matrix.md#ze-m2)
+
+### EXP-RES-005
+
+Give every index a format version and check it before any write. Never change or delete an index whose version is missing, unknown or different. Build a separate one, or report the index as unusable.
+
+[ZE-M1 · Index store](verification-matrix.md#ze-m1)
+
+## Settings
+
+### EXP-CFG-001
+
+Give every stored settings file a format version. Refuse to run on a missing or unknown version, before changing any file.
+
+[ZE-M2 · Settings loader](verification-matrix.md#ze-m2)
+
+### EXP-CFG-002
+
+Combine limits on access, destinations and budget to the strictest. Settings from a repository can never widen the paths searched, the model route or the budget.
+
+[ZE-M2 · Settings loader](verification-matrix.md#ze-m2)
+
+### EXP-CFG-003
+
+Report which source set each value in effect, without revealing a file outside the caller's grant.
+
+[ZE-M2 · Settings loader](verification-matrix.md#ze-m2)
 
 ## Evaluation
 

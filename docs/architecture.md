@@ -129,6 +129,26 @@ An ignored file in scope rules out `exact_commit`, and so does a checkout that c
 
 A `status` request returns the identity of the index without running a query. It says whether the current tree was checked against it. If not, the content state is `unknown`. The check can take as long as reading every file in scope. The same rules about the grant apply.
 
+### Settings
+
+Values come from built-in defaults, the user's settings, the repository's settings, launch flags and the request.
+
+- **Ordinary defaults.** The last source in that list that sets a value wins. A default depth is an example.
+- **Limits.** Access, approved destinations and budget combine to the strictest of all sources that set them (EXP-CFG-002). A built-in default is not a limit, so a user can raise it. A launch flag that exceeds a limit in the user's settings is refused. A request that asks for more than the launch limit gets the launch limit, and the result says so. A path outside the grant is denied.
+- **Repository settings are untrusted.** They can only narrow. They are read only if they lie inside the grant.
+- **Source of a value.** zexplore can report which source set each value in effect (EXP-CFG-003). It says nothing about settings files outside the grant.
+- **Version.** Every stored settings file carries a format version. If it is missing or unknown, zexplore refuses to run and changes nothing (EXP-CFG-001). It does not fall back to defaults, because that could drop a limit the user had set.
+
+### Index format version
+
+Another version of zexplore may be using an index in the same directory, so a version that cannot read an index leaves it alone (EXP-RES-005). A first release without this rule could not be fixed later, because the older program is the one that has to refuse.
+
+- Check the version before any write. If it is missing, unknown or different, leave every byte unchanged and build a separate index beside it. Never overwrite, migrate or delete the other one. An empty file under zexplore's own name is not an index. It is a build that was interrupted, and it may be filled.
+- If nothing can be built, for example in a read-only sandbox, report the index as unusable and give the version found. The [fallback](#local-code-graph-and-model-routing) then applies, and the answer is never a verified empty one.
+- **These files stay until the user removes them, and they take disk space.** To a caller granted the whole repository, `status` lists each one with its format version, its size and all of its files, companions included, so that none is left behind. Other callers do not get the list, because the sizes hint at how much is hidden. zexplore never removes them itself. Before deleting one, the user should check that no other version is in use.
+
+**Provisional:** where the version is stored and how files are named are in review in [PR 3](https://github.com/zestfuldevelopment/zexplore/pull/3).
+
 ## Local code graph and model routing
 
 Build a reusable index of definitions, references, imports, calls and test relationships. For a question about callers, return matching edges and cited source ranges directly. For a question about behaviour, use the graph to select bounded source excerpts before asking a model. Give every edge an [evidence class](design/graph-semantics.md#evidence-classes-for-tools) and disclose incomplete coverage, so a missing edge cannot silently become a claim that there are no callers.
