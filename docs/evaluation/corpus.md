@@ -43,3 +43,100 @@ Observed 2026-12-22. Physical lines in files of the primary language, tests incl
 | chibi-yomi | `ed5ebba7e4efe26f8cc51f1da48443aa7d1a0b49` | `7d7382067713c7c71fcb1ea1887834b3373e51705fe457e1f5df6aaa881e0803` | Small, very recent, little-known ML package. Created after most current model cutoffs are likely to fall. |
 | s7commplus | `fc35abe41f8e5732b458eaab290840dc0cb1a847` | `00aeff5bb1439ed105538c6ed54ce1933b1a5179fe2271d29ef0d6f9dceadbcf` | Medium, recent repository of a little-known protocol library. Sync and async classes share method names. Parts are ports of older code, so its contents may be in training data. |
 | django | `bb4be85f88aa6535bcebf2cf2f7ea5661d8b45b5` | `196165687fd2e49c02c3445803299f5dc2af2108ce8368d35ffd913d24fc91e8` | Large, well-known framework with string-based and metaclass-driven dispatch. |
+
+## Rebuild and check
+
+Needs Git, network access to GitHub on first use and the pinned Rust toolchain. Nothing from a corpus
+repository is built or run.
+
+```sh
+cargo run --release --manifest-path corpus/repos/verify/Cargo.toml -- --cache <dir> verify
+```
+
+`verify` fetches each pinned commit into `<dir>`, then checks `tree_sha256`, file counts, exclusions,
+selection counts, every citation and its anchor, absent names, required facts, ranks, canaries, task check
+files, committed reference patches and the lock. `write` recomputes the derived fields after an edit.
+`export <id> <dir>` writes one repository's source without Git metadata.
+
+`tree_sha256` follows [the graph semantics](../design/graph-semantics.md): SHA-256 over
+`<file sha256>  <path>` lines of blob bytes, so checkout line endings and case folding cannot change it.
+
+## The frozen key
+
+`corpus.lock.json` hashes every manifest, the selection record, and every question, task, check and
+reference file. `corpus_sha256` changes when any label or unsupported marker changes. The protocol's step 1
+digest also covers the screening and grading instructions:
+
+```sh
+cargo run --release --manifest-path corpus/repos/verify/Cargo.toml -- --cache <dir> freeze docs/evaluation/protocol.md
+```
+
+No digest is frozen yet. Freeze after the protocol and this corpus are both merged.
+
+## Rules for measured runs
+
+The answers are public, so the runner and protocol have to keep them from the agent under test:
+
+- A run sees only an export of its target repository at the pinned commit. No zexplore checkout, no
+  `corpus/` directory, no Git metadata.
+- A run can reach only the model provider.
+- Every answer file carries a unique `zxcanary-` string. Search transcripts for it.
+- Never show a model the `answer`, `required_facts` or check files of a question it will be measured on.
+
+## Contamination and confounds
+
+- tokio, vue-core and django are well known and probably in training data. The other six are marked
+  little known from their age and star count. Whether any model trained on them is unknown.
+- s7commplus is a recent repository that includes ports of older code.
+- Once merged, the answers themselves can enter later training data.
+- tellus, vercel-error, chibi-yomi, s7commplus and django contain agent instruction files, listed in
+  `selection.json`. An agent may load them automatically. Every arm must treat them the same way.
+  vercel-error also has a `.codex/setup.sh`.
+
+## Questions
+
+| Repository | Cross-file | Ambiguous | Lookup | Absent | Pilot | Session |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| cargo-codesign-rs | 5 | 3 | 2 | 1 | 1 | 3 |
+| tellus | 4 | 3 | 2 | 2 | 1 | 3 |
+| tokio | 5 | 4 | 2 | 1 | 0 | 3 |
+| vercel-error | 4 | 2 | 2 | 1 | 0 | 3 |
+| glm-acp-agent | 5 | 3 | 1 | 2 | 0 | 3 |
+| vue-core | 4 | 4 | 2 | 1 | 1 | 3 |
+| chibi-yomi | 4 | 3 | 2 | 1 | 0 | 0 |
+| s7commplus | 5 | 3 | 1 | 2 | 0 | 3 |
+| django | 4 | 3 | 2 | 1 | 1 | 3 |
+| **Total** | 40 | 28 | 16 | 12 | 4 | 24 |
+
+The first four number columns are the study set. Each question has a prompt, an answer, required facts,
+claims that make an answer wrong, and cited line ranges with an anchor string. Ambiguous questions list
+candidates. 14 of the 28 ambiguous study questions are marked undecidable from source, with a reason.
+Absent questions list names that occur nowhere in the snapshot.
+
+**Ranking.** Each study question has a fixed rank within its class. Languages take turns, repositories take
+turns within a language, and the order within a repository is the SHA-256 of the question id, so no one
+chooses it. The first 28 cross-file, 20 ambiguous, 12 lookup and 12 absent form the initial selection: at
+most 6 broad questions per repository and two thirds of them from little-known ones. A replacement is the
+next rank in the class whose repository is under the cap. Replacement can unbalance languages.
+
+## Coding tasks
+
+| Task | Change | Reference patch committed |
+| --- | --- | --- |
+| cargo-codesign-rs-t1 | `cargo codesign status` accepts the global `--json` flag but ignores it | no, hash only |
+| cargo-codesign-rs-t2 | `cargo codesign update` reads the private key from `UPDATE_SIGNING_KEY` unless `--key-env` is given, even when sign.toml names … | no, hash only |
+| chibi-yomi-t1 | Let sentences with nothing to read be skipped instead of failing the whole batch | no, hash only |
+| django-t1 | Add a `--namespace NAME` option to the `listurls` management command that lists only the URL patterns inside that URL namespace | no, hash only |
+| django-t2 | Add a fetch mode `FETCH_WARN`, importable from `django.db.models` and usable with `QuerySet.fetch_mode()` | no, hash only |
+| glm-acp-agent-t1 | Add an environment variable ACP_GLM_DISABLED_TOOLS: a comma-separated list of built-in tool names to turn off (surrounding … | yes |
+| s7commplus-t1 | Add `add_write_listener(listener)` to the server emulator `S7CommPlusServer` | no, hash only |
+| tellus-t1 | Recovery of an event-sourced actor in tellus reads events from the store in pages of a fixed size, 512 | no, hash only |
+| tokio-t1 | Add `pub fn skip_to_latest(&mut self) -> u64` to `tokio::sync::broadcast::Receiver<T>` | yes |
+| vercel-error-t1 | Add an optional `retryAfterSeconds?: number` option to the second argument of errorResponse() (ErrorResponseOptions) | yes |
+| vercel-error-t2 | Add a function `getCauseChain(error: unknown): unknown[]` and export it from the package root entry (src/index.ts) | yes |
+| vue-core-t1 | Add `onScopePause(fn: () => void, failSilently?: boolean)` and `onScopeResume(fn: () => void, failSilently?: boolean)`, alongside … | yes |
+
+Each task file records its container image, setup and offline check command, and the observed results: the
+check fails on the pinned source and passes with the author's reference solution (2026-12-22, Linux
+aarch64). References that remove lines would copy third-party source, so only their SHA-256 is recorded.
+A reviewer cannot rerun those passing results from this repository.
