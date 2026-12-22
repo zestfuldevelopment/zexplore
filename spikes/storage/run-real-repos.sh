@@ -7,8 +7,8 @@ here=$(cd "$(dirname "$0")" && pwd)
 parsers=$here/../parsers
 work=$(mkdir -p "$1" && cd "$1" && pwd)
 out=${2:-$work/real-repos.tsv}
-(cd "$here" && cargo build -q --release --locked -j 6)
-(cd "$parsers" && cargo build -q --release --locked -j 6)
+(cd "$here" && cargo build -q --release --locked -j 4)
+(cd "$parsers" && cargo build -q --release --locked -j 4)
 sh "$parsers/fetch-repos.sh" "$work/repos" >&2
 echo "# $(date -u +%FT%TZ) $(uname -sm), $(nproc) CPUs, $(git --version)" > "$out"
 grep -v '^#' "$parsers/repos.tsv" | cut -f1 | while read -r id; do
