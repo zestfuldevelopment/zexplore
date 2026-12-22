@@ -79,9 +79,10 @@ corpus or the rule shows up there. Do not rewrite the list after any timing has 
 ## Limitations
 
 - The `path` of a `references` request is a file in which the lexical scan saw the name defined. Some
-  may be wrong, and some may define it more than once, which gets only candidates back. The report
-  shows both, in its `several_symbols` answers and its count of paths that found nothing. The engine then answers with an ordinary empty result, which is usually fast, so many
+  may be wrong. The engine then answers with an ordinary empty result, which is usually fast, so many
   wrong paths would make the list look easier than it is. That is why the run reports their number.
+- Some paths may still define the name more than once, where every defining file does or the scan
+  missed a definition. Such a request gets only candidates back and counts as `several_symbols`.
 - The scan is not a parser. It misses methods and fields declared without a keyword, such as
   TypeScript class methods, and it can take a word for a definition in code it reads wrongly, such as
   a TypeScript regular expression that holds a quote.
