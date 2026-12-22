@@ -16,6 +16,7 @@ use zexplore_eval::grading::stage::{
 };
 use zexplore_eval::host::TempDir;
 use zexplore_eval::send::{Reply, Request, Sender, Stop};
+use zexplore_eval::session::Label;
 
 const ARMS: [(&str, &str); 4] = [
     ("CC-0", "claude-opus-5-6"),
@@ -84,6 +85,7 @@ fn planted() -> (PlantedAnswers, Marks) {
 
 fn frozen() -> Frozen {
     Frozen {
+        label: Label::Pilot,
         protocol_commit: "c0".into(),
         corpus_sha256: "00".into(),
         selection_sha256: Some("5e".into()),
@@ -93,7 +95,7 @@ fn frozen() -> Frozen {
 /// The parts of the runner's record that grading reads, and one it does not.
 fn record(run: &Recorded, frozen: &Frozen) -> Value {
     json!({
-        "schema_version": 1, "label": "pilot", "run_id": run.run_id,
+        "schema_version": 1, "label": frozen.label, "run_id": run.run_id,
         "requested": {"model": run.model, "effort": "high"},
         "class": format!("{:?}", run.class).to_lowercase().replace("timedout", "timed_out"),
         "answer_sha256": run.answer.as_ref().map(|a| sha256(a.as_bytes())),
@@ -672,6 +674,7 @@ fn exp_eval_001_a_record_from_another_stage_or_changed_later_is_refused() {
         ("answer_sha256", json!(sha256(b"another answer"))),
         ("answer_sha256", Value::Null),
         ("label", json!("smoke")),
+        ("label", json!("measured")),
     ] {
         let why = refused(&|r| r[key] = other.clone());
         assert!(why.ends_with(&format!(": {key}")), "{why}");
@@ -815,7 +818,9 @@ fn exp_cov_001_the_screen_is_prepared_from_the_real_corpus() {
             })
             .collect();
     save("answers.json", json!(runs));
+    // A rehearsal with test doubles, as the scheduler labels it.
     let stage = Frozen {
+        label: Label::Smoke,
         protocol_commit: "c".repeat(40),
         corpus_sha256: "0".repeat(64),
         selection_sha256: None,
@@ -851,7 +856,7 @@ fn exp_cov_001_the_screen_is_prepared_from_the_real_corpus() {
         out.to_str().unwrap().to_string(),
     );
     let (corpus, key) = (corpus.to_str().unwrap().to_string(), "0".repeat(64));
-    let prepare = |out: &str, more: &[&str]| {
+    let prepare_as = |label: &str, out: &str, more: &[&str]| {
         let args = [
             "prepare",
             "screen",
@@ -863,6 +868,8 @@ fn exp_cov_001_the_screen_is_prepared_from_the_real_corpus() {
             &corpus,
             "--clones",
             here,
+            "--label",
+            label,
             "--protocol",
             &stage.protocol_commit,
             "--key",
@@ -872,6 +879,11 @@ fn exp_cov_001_the_screen_is_prepared_from_the_real_corpus() {
         ];
         grade(&[&args[..], more].concat())
     };
+    let prepare = |out: &str, more: &[&str]| prepare_as("smoke", out, more);
+    // Smoke runs never pass as a real stage.
+    let (code, text) = prepare_as("pilot", &format!("{here}/other"), &[]);
+    assert!(code == Some(2) && text.contains(": label"), "{text}");
+    assert_eq!(prepare_as("real", &format!("{here}/other"), &[]).0, Some(2));
     // The screen has no selection, neither in the command nor in a record.
     let other = format!("{here}/other");
     let (code, text) = prepare(&other, &["--selection", &key]);
@@ -889,6 +901,7 @@ fn exp_cov_001_the_screen_is_prepared_from_the_real_corpus() {
     assert_eq!(code, Some(0), "{text}");
     let table = std::fs::read(Path::new(&out).join("private/table.json")).unwrap();
     let table: Table = serde_json::from_slice(&table).unwrap();
+    assert_eq!(table.frozen, stage);
     assert_eq!(
         (table.limit, table.items(Set::Quality).count()),
         (10, runs.len())

@@ -24,7 +24,8 @@ use stage::{Frozen, Inputs, Table};
 
 pub const HELP: &str = "\
   grade prepare <stage> --answers <json> --planted <dir> --corpus <dir>
-        --clones <dir> --protocol <commit> --key <sha256>
+        --clones <dir> --label <pilot|measured|smoke>
+        --protocol <commit> --key <sha256>
         [--selection <sha256>] [--hide <name>]... --out <dir>
       Freeze recorded answers into a private table. Sends nothing. Every
       stage except the screen needs --selection.
@@ -207,8 +208,8 @@ fn prepare(stage: &str, options: &[&str]) -> Result<u8> {
         match option {
             ["--hide", name] => hide.push((*name).to_string()),
             [
-                name @ ("--answers" | "--planted" | "--corpus" | "--clones" | "--protocol"
-                | "--key" | "--selection" | "--out"),
+                name @ ("--answers" | "--planted" | "--corpus" | "--clones" | "--label"
+                | "--protocol" | "--key" | "--selection" | "--out"),
                 value,
             ] if single.insert(*name, *value).is_none() => {}
             _ => return Err(format!("unrecognised option {option:?}\n\n{HELP}")),
@@ -230,7 +231,9 @@ fn prepare(stage: &str, options: &[&str]) -> Result<u8> {
         }
         Err(format!("{name} must be a whole digest in lowercase hex"))
     };
+    let label = get("--label")?;
     let frozen = Frozen {
+        label: serde_json::from_value(label.into()).map_err(|e| format!("--label: {e}"))?,
         protocol_commit: hex("--protocol", &[40, 64])?,
         corpus_sha256: hex("--key", &[64])?,
         selection_sha256: match single.get("--selection") {

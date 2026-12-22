@@ -58,6 +58,8 @@ pub struct Recorded {
 /// been made under the same.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Frozen {
+    /// Smoke only for a rehearsal with test doubles, never for results.
+    pub label: Label,
     pub protocol_commit: String,
     /// The answer key's digest from step 1, which covers the instructions.
     pub corpus_sha256: String,
@@ -116,7 +118,7 @@ impl Recorded {
                 "selection_sha256",
                 record.selection_sha256 == frozen.selection_sha256,
             ),
-            ("label", record.label != Label::Smoke),
+            ("label", record.label == frozen.label),
         ];
         let wrong: Vec<_> = same.iter().filter(|(_, ok)| !ok).map(|(n, _)| *n).collect();
         if wrong.is_empty() {
