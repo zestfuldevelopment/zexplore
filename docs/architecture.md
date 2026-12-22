@@ -73,6 +73,8 @@ A partial answer lists every reason that applies. The [completeness rules](desig
 | `name_in_data_file` | A [data file](design/graph-semantics.md#data-files), such as `pyproject.toml`, contains the subject's name and may use it. The reason names the file. |
 | `limit_reached` | A limit ended the work. The reason names it. |
 
+**A verified "none" is not proof that a symbol is unused.** Something can run a function without naming it: the language starts Rust's `main`, a test runner finds tests, and Python calls `__enter__` for a `with` block. Every verified empty answer to a question about who uses a symbol therefore has the note `not_proof_of_unused`, with a text that says: no code in scope names this symbol, and it may still run. The note is on every such answer, because a list of special cases would miss some. It is not a reason for a partial answer.
+
 ### Request IDs and cancellation
 
 zexplore creates its own request ID in every mode (EXP-API-002). It identifies one request, including its terminal record. A caller may add a correlation ID, written as a lowercase UUID. zexplore echoes it on every event and result and does nothing else with it: two requests with the same correlation ID are two requests. A malformed one is refused before any work starts, and the error does not repeat the value.

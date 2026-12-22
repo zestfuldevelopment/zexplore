@@ -184,7 +184,7 @@ A data file holds no code, such as `Cargo.toml` or a README. It does not have to
 - **Modules are left out.** A module's name is often an ordinary word, such as `lib`, and a data file that names one only starts or includes that file.
 - **Definitions and callees** need no such search, because a data file defines and calls nothing.
 - **Which files.** zexplore publishes the list. It goes by file name as well as format, because a notebook is JSON and holds code. Formats that can embed code are never on it, such as notebooks, HTML, Vue, Svelte and MDX. A file that is not on the list and not in a supported language makes the answer partial. Images and other binary formats on the list are not searched.
-- **Files that only name another file.** `package.json` or `Cargo.toml` can name a file to start or build. That runs the file's top-level code, whose calls are in the source. A function that the language starts by itself, such as Rust's `main`, has no site that names it, and an empty answer does not mean that it never runs.
+- **Files that only name another file.** `package.json` or `Cargo.toml` can name a file to start or build. That runs the file's top-level code, whose calls are in the source. A function that the language starts by itself, such as Rust's `main`, has no site that names it. The answer can be a verified empty one, and it says that this is [not proof that the symbol is unused](../architecture.md#why-an-answer-is-partial).
 - **Cost.** This adds work to every such query and counts against the 100 ms target. It is not measured. The text can be indexed in advance.
 
 ### Unresolved sites
