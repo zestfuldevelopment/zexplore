@@ -1,0 +1,20 @@
+[workspace]
+
+[package]
+name = "storage-spike"
+version = "0.0.0"
+edition = "2024"
+publish = false
+license = "Apache-2.0"
+description = "Throwaway comparison of embedded stores for the zexplore index (ZEXP-14)"
+
+[dependencies]
+rusqlite = { version = "0.44", features = ["bundled"] }
+redb = "5"
+heed = { version = "0.23", default-features = false }
+memmap2 = "0.9"
+blake3 = "1"
+unicode-normalization = "0.1"
+
+[profile.release]
+debug = 1
