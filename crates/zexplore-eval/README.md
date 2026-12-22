@@ -44,6 +44,21 @@ The last command prints `"status": "pass"` for each of the five fixtures and exi
 
 Leave out `manifest` for a session without tools or files, as the closed-book screen and the graders need. Set `grading` for a grading request: its complete reply is kept even if Codex reconnected, where a run would be invalid. The workspace is then empty, `corpus` in the record is an empty string, and any setting that would add a tool or a file is refused. The run is contaminated if the agent calls a tool, even one that is refused, if the CLI offered a tool it should not have, or if the list of tools is missing or cannot be read. `findings.tool_attempts` shows whether there were any calls. It can undercount when different calls were recorded in different places. Codex 0.179 cannot switch off four tools. `exec` and `wait` are refused when called. `request_user_input_async` and `send_message_to_user_async` only write to Codex's own output.
 
+**A session with a login needs a go-ahead.** `session` and `control` refuse to start one without `--go-ahead <json>`. A study does not use it, because its ledger holds its limits. The file says who allowed what:
+
+```json
+{
+  "given": "the board message with the go-ahead",
+  "commit": "the full commit that the runner was built from",
+  "claude": { "version": "2.1.356", "sessions": 1 },
+  "codex": { "version": "0.179.0", "sessions": 1 }
+}
+```
+
+- It is refused for another commit, for a runner built with uncommitted changes in its own folder, for another CLI version, and for a CLI it does not name.
+- Each start is written to `<json>.starts` before the CLI runs, so a session that fails still counts. When the starts are used up, a new go-ahead is needed.
+- It guards against oversight, not against intent: a person can still write or copy the file.
+
 Each run writes `<out>/<run_id>/`:
 
 | File | Contents |
@@ -100,7 +115,7 @@ Known limits:
 - The only way out is a proxy that allows the CLI's inference host. For each connection the runner looks up the owner by the full address and port at both ends. It refuses all but the CLI itself, and any connection with an unclear owner. `isolation.not_cli` counts refusals by program.
 - A system call filter covers what namespaces do not. It refuses kernel keyrings, `io_uring`, other architectures' calls and every socket family but Unix, IPv4, IPv6 and netlink. Without it, a vsock connection reached the host. The CLI does not start if the filter is not in force.
 - The sandbox starts with a new session keyring and without the launcher's open files.
-- Codex's usage comes from its session records. Its MCP servers start with them read-only, and each token count that Codex reports for the main conversation has to match them.
+- Codex's usage comes from its session records. Its MCP servers start with them read-only, and a server that does not start fails the run. Each token count that Codex reports for the main conversation has to match them. `shell_snapshot` is off, because it runs the shell's profile files outside Codex's own sandbox (observed by explore-parsers).
 - The CLI's input and output are sockets. Another process cannot open them through `/proc`, so a shell cannot write a false answer into the CLI's output.
 - After a run, everything it wrote is scanned for the login: file contents and names, link targets and extended attributes, also in folders the run had locked. If the scan cannot finish, a file is over 256 MiB or the output is over 1 GiB, the run is quarantined and contaminated. `unscanned` gives the reason.
 - A process inside can start nested user namespaces where the host allows it. The sandbox does not pass `--disable-userns`, because Codex starts its own bubblewrap for its shell. Observed with bubblewrap 0.9.0 and codex-cli 0.179.0: with the flag, Codex's shell failed with "Creating new namespace failed".

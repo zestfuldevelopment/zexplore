@@ -51,6 +51,17 @@ fn base(corpus: &Path) -> Value {
     })
 }
 
+/// Where a test puts the go-ahead that a session with a login needs.
+fn go_ahead(corpus: &Path) -> PathBuf {
+    corpus.join("go-ahead.json")
+}
+
+fn allow(corpus: &Path, version: &str, sessions: u64) {
+    let given = json!({"given": "a test", "commit": zexplore_eval::go_ahead::COMMIT,
+        "claude": {"version": version, "sessions": sessions}});
+    std::fs::write(go_ahead(corpus), given.to_string()).unwrap();
+}
+
 fn launch(corpus: &Path, out: &Path, config: &Value, home: &Path) -> std::process::Output {
     launch_after(":", corpus, out, config, home)
 }
@@ -74,6 +85,11 @@ fn launch_after(
         .arg(path)
         .arg("--out")
         .arg(out)
+        .args(if go_ahead(corpus).exists() {
+            vec!["--go-ahead".into(), go_ahead(corpus)]
+        } else {
+            vec![]
+        })
         .env("HOME", home)
         .env("ANTHROPIC_API_KEY", "synthetic-key-that-must-not-pass")
         .output()
@@ -544,6 +560,40 @@ fn exp_cov_001_the_clis_requests_are_recognised_while_it_starts_processes() {
     assert_eq!(isolation["denied"], json!({"example.com:443": 300}));
 }
 
+#[test]
+fn exp_cov_001_a_session_with_a_login_needs_a_go_ahead_that_covers_it() {
+    let (corpus, home) = (corpus(), TempDir::new().unwrap());
+    let mut config = base(corpus.path());
+    config["login"] = json!("subscription");
+    // There is no login to lend here, so an allowed start fails after it counts.
+    let start = || {
+        let out = TempDir::new().unwrap();
+        let output = launch(corpus.path(), out.path(), &config, home.path());
+        let started = std::fs::read_dir(out.path()).unwrap().count() > 0;
+        let said = [output.stdout, output.stderr].concat();
+        (
+            String::from_utf8(said).unwrap(),
+            started,
+            output.status.code(),
+        )
+    };
+    let expect = |why: &str| {
+        let (said, started, code) = start();
+        assert!(said.contains(why) && !started, "{said}");
+        assert_eq!(code, Some(2));
+    };
+    expect("needs --go-ahead");
+    allow(corpus.path(), "1.1", 1);
+    expect("it is for claude 1.1");
+    allow(corpus.path(), "1.0", 1);
+    let (said, started, _) = start();
+    assert!(
+        started && said.contains("cannot read the Claude login"),
+        "{said}"
+    );
+    expect("1 of the 1 allowed claude sessions were started");
+}
+
 /// EXP-COST-001 runs lend a login. The token here is made up.
 #[test]
 fn a_leaked_token_is_removed_quarantined_and_contaminates_the_run() {
@@ -590,6 +640,7 @@ fn a_leaked_token_is_removed_quarantined_and_contaminates_the_run() {
         let mut config = base(corpus.path());
         config["login"] = json!("subscription");
         config["prompt"] = json!(script);
+        allow(corpus.path(), "1.0", 1);
         let output = launch(corpus.path(), out.path(), &config, home.path());
         let record: Value = serde_json::from_slice(&output.stdout).unwrap();
         assert!(
@@ -825,7 +876,12 @@ fn exp_cov_001_codex_without_files_is_checked_against_the_tools_it_recorded() {
     assert_eq!(clean["reported"]["tool_calls"], json!({}));
     assert_eq!(clean["findings"]["tool_attempts"], 0);
     let argv = clean["requested"]["argv"].to_string();
-    for feature in ["shell_tool", "unified_exec", "code_mode_host"] {
+    for feature in [
+        "shell_tool",
+        "unified_exec",
+        "code_mode_host",
+        "shell_snapshot",
+    ] {
         assert!(argv.contains(&format!(r#""--disable","{feature}""#)));
     }
     let none = run(json!([]));
