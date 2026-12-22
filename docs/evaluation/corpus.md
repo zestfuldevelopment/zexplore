@@ -66,13 +66,25 @@ files, committed reference patches and the lock. `write` recomputes the derived 
 
 `corpus.lock.json` hashes every manifest, the selection record, and every question, task, check and
 reference file. `corpus_sha256` changes when any label or unsupported marker changes. The protocol's step 1
-digest also covers the screening and grading instructions:
+digest also covers the screening and grading instructions, five files in this order:
 
 ```sh
-cargo run --release --manifest-path corpus/repos/verify/Cargo.toml -- --cache <dir> freeze docs/evaluation/protocol.md
+P=crates/zexplore-eval/prompts
+cargo run --release --manifest-path corpus/repos/verify/Cargo.toml -- --cache <dir> freeze \
+  $P/grade-quality.md $P/grade-review.md $P/grade-support.md $P/question.txt $P/screen.txt
 ```
 
-No digest is frozen yet. Freeze after this corpus merges, before the closed-book screen.
+`zexplore-eval study freeze` prints the same value. The protocol is not part of it: each run records
+`protocol_commit`.
+
+### Recorded digests
+
+| Recorded | From `main` | Covers | SHA-256 |
+| --- | --- | --- | --- |
+| 2026-12-22 | `fc498b7` | Step 1 answer key, as above | `012085864c84f4bc2f8fb839d590fe2d90f95b8b7d5d2b8b18528f793f29085b` |
+| 2026-12-22 | `fc498b7` | [Planted answers](../../corpus/planted/README.md), `freeze` over their four files | `0374023ebe8cc475b8b39e72b2a0026a0f65f775518d7f1ff60ac05d46aafed3` |
+
+A correction to a label or an instruction gets a new row. An old row is never edited.
 
 ## Rules for measured runs
 
