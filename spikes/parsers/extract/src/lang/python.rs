@@ -166,6 +166,13 @@ pub(super) fn walk(b: &mut Builder, node: Node, scope: usize, depth: u32) {
             }
         }
         "attribute" => {
+            let object = node
+                .child_by_field_name("object")
+                .filter(|o| o.kind() == "identifier");
+            if let (Some(o), Some(attr)) = (object, node.child_by_field_name("attribute")) {
+                let qualifier = Qualifier::Ident(b.text(o));
+                b.occurrence(OccKind::Reference, attr, qualifier, scope);
+            }
             if let Some(o) = node.child_by_field_name("object") {
                 walk(b, o, scope, d);
             }

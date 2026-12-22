@@ -622,9 +622,11 @@ impl<'a> Project<'a> {
     pub fn analyze(&self, tier: Tier) -> Analysis {
         let mut out = Analysis::default();
         let mut by_name: HashMap<&str, Vec<(usize, usize)>> = HashMap::new();
-        for (f, (_, facts)) in self.files.iter().enumerate() {
+        for (f, (lang, facts)) in self.files.iter().enumerate() {
             for (d, def) in facts.defs.iter().enumerate() {
-                out.symbols.push((def.kind, def.site.clone()));
+                if !(*lang == Lang::Rust && def.kind == DefKind::Module && def.body.is_none()) {
+                    out.symbols.push((def.kind, def.site.clone()));
+                }
                 by_name
                     .entry(def.site.text.as_str())
                     .or_default()
@@ -660,7 +662,9 @@ impl<'a> Project<'a> {
                         if found.len() > 1 {
                             (Vec::new(), "ambiguous", "syntactic")
                         } else {
-                            (found, reason, "syntactic")
+                            let typed = matches!(&occ.qualifier, Qualifier::Ident(r)
+                                if matches!(self.binding(f, occ.scope, r), Ok((_, Binding::Local { .. }))));
+                            (found, reason, if typed { "inferred" } else { "syntactic" })
                         }
                     }
                 };
@@ -689,7 +693,13 @@ impl<'a> Project<'a> {
                 if imp.local.is_none() {
                     continue;
                 }
-                let kind = if imp.reexport && *lang != Lang::Python {
+                let package = facts
+                    .path
+                    .rsplit('/')
+                    .next()
+                    .is_some_and(|n| n.starts_with("__init__."));
+                let reexport = imp.reexport && (*lang != Lang::Python || package);
+                let kind = if reexport {
                     EdgeKind::ReExports
                 } else {
                     EdgeKind::Imports
