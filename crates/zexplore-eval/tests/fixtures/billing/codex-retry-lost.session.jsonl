@@ -1,0 +1,4 @@
+{"type":"session_meta","payload":{"id":"p"}}
+{"type":"token_usage_record","payload":{"thread_id":"p","session_id":"p","response_id":"r1","model":"model-x","usage":{"input_tokens":240,"cached_input_tokens":200,"cache_write_input_tokens":30,"output_tokens":1,"reasoning_output_tokens":0}}}
+{"type":"token_usage_record","payload":{"thread_id":"p","session_id":"p","response_id":"r3","model":"model-x","usage":{"input_tokens":300,"cached_input_tokens":230,"cache_write_input_tokens":20,"output_tokens":8,"reasoning_output_tokens":0}}}
+{"type":"event_msg","payload":{"type":"task_complete","error":null}}

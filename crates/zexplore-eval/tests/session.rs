@@ -418,7 +418,13 @@ fn records_hold_no_prompt_and_no_host_path() {
 #[test]
 fn output_inside_a_repository_and_answer_mounts_are_refused() {
     let (corpus, out) = (corpus(), TempDir::new().unwrap());
-    let inside = Path::new(env!("CARGO_TARGET_TMPDIR")).join("runs");
+    let repository = TempDir::new().unwrap();
+    let init = Command::new("git")
+        .args(["init", "-q"])
+        .arg(repository.path())
+        .status();
+    assert!(init.unwrap().success());
+    let inside = repository.path().join("runs");
     let refused = invoke(corpus.path(), &inside, |_| {});
     assert_eq!(refused.status.code(), Some(2));
     assert!(String::from_utf8_lossy(&refused.stderr).contains("inside a git repository"));
@@ -498,10 +504,6 @@ fn a_session_without_files_starts_in_an_empty_directory() {
 /// Runs Codex events and session records without a manifest. The answer and
 /// the usage are always in order, so only `stream` and `records` can matter.
 fn codex_closed_book(stream: &[Value], records: &[Value]) -> Value {
-    let package = TempDir::new().unwrap();
-    std::fs::create_dir(package.path().join("bin")).unwrap();
-    let binary = package.path().join("bin/codex");
-    std::fs::copy(fake_agent(), &binary).unwrap();
     let usage = json!({"input_tokens": 10, "cached_input_tokens": 4, "cache_write_input_tokens": 1,
         "output_tokens": 2, "reasoning_output_tokens": 0});
     let mut lines = vec![
@@ -520,8 +522,18 @@ fn codex_closed_book(stream: &[Value], records: &[Value]) -> Value {
             "item": {"id": "i9", "type": "AgentMessage"}}}),
     ];
     saved.extend_from_slice(records);
+    codex_replay(&lines, &saved, 0)
+}
+
+/// Runs Codex without a manifest and returns the record.
+fn codex_replay(lines: &[Value], saved: &[Value], exit: i32) -> Value {
+    let package = TempDir::new().unwrap();
+    std::fs::create_dir(package.path().join("bin")).unwrap();
+    let binary = package.path().join("bin/codex");
+    std::fs::copy(fake_agent(), &binary).unwrap();
     let script: String = (lines.iter().map(|l| format!("raw {l}\n")))
         .chain(saved.iter().map(|r| format!("record {r}\n")))
+        .chain([format!("exit {exit}\n")])
         .collect();
     let (corpus, out) = (corpus(), TempDir::new().unwrap());
     let output = invoke(corpus.path(), out.path(), |c| {
@@ -627,4 +639,22 @@ fn exp_cov_001_a_codex_tool_call_counts_wherever_it_was_recorded() {
             "{stream:?} {records:?}"
         );
     }
+}
+
+/// The protocol repeats a run that the provider broke, and counts one that the
+/// agent broke.
+#[test]
+fn exp_cost_001_a_codex_provider_failure_is_not_the_agents() {
+    let class = |cause: Value| {
+        let failed = json!({"type": "turn.failed", "error": {"message": "synthetic"}});
+        let ended = json!({"type": "event_msg", "payload": {"type": "task_complete",
+            "error": {"message": "synthetic", "codex_error_info": cause}}});
+        let meta = json!({"type": "session_meta", "payload": {"id": "p"}});
+        let run = codex_replay(&[failed], &[meta, offer(json!([fixed_tools()])), ended], 1);
+        assert_eq!(run["exit"], json!({"kind": "exited", "code": 1}));
+        run["class"].clone()
+    };
+    assert_eq!(class(json!("internal_server_error")), "invalid");
+    assert_eq!(class(json!("usage_limit_exceeded")), "invalid");
+    assert_eq!(class(json!("other")), "failed");
 }
