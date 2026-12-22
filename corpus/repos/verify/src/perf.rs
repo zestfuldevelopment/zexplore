@@ -511,6 +511,44 @@ mod tests {
         fs::remove_dir_all(root).unwrap();
     }
 
+    /// The ZE-M1 forms in the request contract of `docs/architecture.md`.
+    #[test]
+    fn exp_perf_001_every_committed_request_has_a_documented_form() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
+        let list: Value = serde_json::from_slice(&fs::read(root.join(LIST)).unwrap()).unwrap();
+        let keys = |v: &Value| {
+            let mut keys: Vec<String> = v.as_object().unwrap().keys().cloned().collect();
+            keys.sort();
+            keys.join(" ")
+        };
+        let mut checked = 0;
+        for repository in list["repositories"].as_array().unwrap() {
+            let queries = ["warmup", "timed"]
+                .iter()
+                .flat_map(|k| repository[k].as_array().unwrap());
+            for query in queries {
+                let request = &query["request"];
+                assert_eq!(keys(request), "limits operation target version", "{query}");
+                assert_eq!(request["version"], 1);
+                assert_eq!(keys(&request["limits"]), "results wall_ms");
+                let target = &request["target"];
+                let (field, forms) = match request["operation"].as_str().unwrap() {
+                    "definitions" | "references" => ("name", ["name", "name path"]),
+                    "search" => ("text", ["text", "text"]),
+                    other => panic!("{other}"),
+                };
+                assert!(forms.contains(&keys(target).as_str()), "{query}");
+                let value = target[field].as_str().unwrap();
+                assert!(
+                    !value.is_empty() && !value.contains(['\n', '\r']),
+                    "{query}"
+                );
+                checked += 1;
+            }
+        }
+        assert_eq!(checked, 9 * 70);
+    }
+
     #[test]
     fn exp_perf_001_the_committed_list_matches_its_digest() {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");

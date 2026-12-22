@@ -57,7 +57,8 @@ average.
 Many answers here are correctly `partial`: a name matches several symbols, a result limit is reached,
 or references stay unresolved. The performance reference says a partial answer is never treated as a
 fast one, which would leave much of the list out of the median. A change to that wording is proposed
-and needs a decision before the list is frozen.
+(ZEXP-42) and waits for the project owner. The list is not frozen before that. The list itself works
+under either wording, since every request fixes both limits in advance.
 
 ## Commands
 
