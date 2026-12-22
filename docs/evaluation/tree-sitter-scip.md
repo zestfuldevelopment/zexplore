@@ -125,7 +125,7 @@ At e7 the call is inside `format!`. SCIP has the occurrence, but Tree-sitter see
 
 ### Alias tokens
 
-An edge at a label's `alias` token, to the same target, is neither a true nor a false positive; to any other target it is wrong. It does not replace the labelled site. explore-graph, who owns the labels, settled this on 2026-12-22 **after these results had been seen**, when asked about two SCIP references at re-export aliases (`src/lib.rs:10` in Rust, `src/index.ts:2` in TypeScript). It changed four SCIP reference cells above, each by one false positive, and no Tree-sitter cell. The rule is not yet written into [graph semantics](../design/graph-semantics.md).
+An edge at a label's `alias` token, to the same target, is neither a true nor a false positive; to any other target it is wrong. It does not replace the labelled site. explore-graph, who owns the labels, settled this on 2026-12-22 **after these results had been seen**, when asked about two SCIP references at re-export aliases (`src/lib.rs:10` in Rust, `src/index.ts:2` in TypeScript). It changed four SCIP reference cells above, each by one false positive, and no Tree-sitter cell. The rule is now in the Grading section of [graph semantics](../design/graph-semantics.md) under "Alias tokens" (f5668fd).
 
 ### Before the resolver saw the fixtures
 
