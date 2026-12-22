@@ -2,7 +2,7 @@
 
 [Architecture](../architecture.md) · [Requirements](../requirements.md) · [Verification matrix](../verification-matrix.md) · [Milestones](../milestones.md)
 
-**Version 6 · No measured run has been made.** This protocol covers [EXP-COV-001](../requirements.md#exp-cov-001), [EXP-COST-001](../requirements.md#exp-cost-001), [EXP-COST-004](../requirements.md#exp-cost-004) and [EXP-PERF-003](../requirements.md#exp-perf-003). It is frozen when it merges to `main`. Every run records the protocol commit it was made under. Section 12 says how it can change.
+**Version 7 · No measured run has been made.** This protocol covers [EXP-COV-001](../requirements.md#exp-cov-001), [EXP-COST-001](../requirements.md#exp-cost-001), [EXP-COST-004](../requirements.md#exp-cost-004) and [EXP-PERF-003](../requirements.md#exp-perf-003). It is frozen when it merges to `main`. Every run records the protocol commit it was made under. Section 12 says how it can change.
 
 Claims about tools are marked **observed** (seen on the project host on 2026-12-22), **documented** (stated by the vendor, not checked here) or **unknown**.
 
@@ -331,7 +331,7 @@ The two rows about usage apply only to runs that would otherwise be completed. A
 
 Longer runs send more requests, so they are more exposed to lost responses. The exclusions by arm show whether one arm was hit more often.
 
-Classification uses the recorded error category and never the answer. A run is repeated at most twice. After that it is missing. All attempts are published, including invalid ones, and exclusions are listed by arm and reason.
+Classification uses the recorded error category and never the answer. A run is repeated at most twice. After that it is missing. Starting an interrupted block again (section 10) is not a repeat, but it does not wipe the count either: invalid and contaminated attempts from the abandoned block still count, and after three in all the run is missing. All attempts are published, including invalid ones, and exclusions are listed by arm and reason.
 
 **Pairs.** A pair is the candidate's run and the baseline's run from one block. It is *complete* if both runs were counted and the baseline's FIT and cost are usable under the rules below. Only complete pairs enter any estimate: if one side is missing, the other side is left out too. The number of planned pairs is always the denominator for missing pairs, so runs that an early stop prevented are missing. A question with fewer than two complete pairs in a three-repetition stage drops out.
 
@@ -472,7 +472,13 @@ Grader usage is reported as evaluation overhead and never charged to an arm.
 
 No measured run starts until this protocol is merged. The screen and the pilot also wait for the merged runner, the recorded corpus digest, a passed negative control (section 3.3) and runner evidence that every provider connection it served belonged to the CLI's own process, so that no other process could send a request (section 3.3). If that cannot be verified, the runs do not start. Stages 0 and 1 are excluded from results.
 
-**What the project owner has approved.** On 2026-12-22 the project owner approved the screen and the pilot only, on the existing subscriptions: up to 200 runs (168 + 32) and 25 million tokens, grading included. This replaces an earlier figure of 17 million, which left grading out.
+**What the project owner has approved.** On 2026-12-22 the project owner approved the screen and the pilot only, on the existing subscriptions: 200 runs (168 + 32) and 25 million tokens, grading included. This replaces an earlier figure of 17 million, which left grading out. Later on 2026-12-22 the project owner added up to 30 starts for repeats and left the token limit as it was. The limit is therefore **230 starts**.
+
+**The 30 extra starts** are only for repeating an invalid or contaminated run (section 6) and for starting an interrupted block again (see the usage stops below). They are never used for another question, arm or repetition.
+
+- **What counts as extra.** Each of the 200 planned runs has one first start. Every later start of that run is an extra start. If a block stops after two of its four runs, starting it again uses two extra starts, because the other two runs had not started.
+- **Counted separately.** At most 200 first starts and 30 extra starts. A first start that is never used does not become an extra start.
+- **When they run out,** planned runs may go on until one needs an extra start. Then start nothing more and ask, even if planned runs and tokens are left.
 
 Count every run started, repeats included, and every token the two stages use, including third reviews and the 10% check when agents do them. Before a run or a grading request that would go past either figure, stop and ask explore-lead, who asks the project owner.
 
@@ -490,7 +496,7 @@ A grading request is not a run, so a complete reply is kept, but its reconnects 
 | Stage | Purpose | Design | Runs |
 | --- | --- | --- | --- |
 | 0. Smoke | Prove the runner works | Synthetic fixture | Up to 4 per vendor |
-| 0b. Screen | Replace memorized questions | Up to 84 questions × 2 models, one request each | Up to 168 |
+| 0b. Screen | Replace memorized questions | All 84 candidates that are not absent symbols × 2 models, one request each | 168 |
 | 1. Pilot | Check isolation, timeouts, grading and usage per run | 4 pilot questions × (`CC-0`, `CC-L`, `CC-G`, `CX-0`) × 2 | 32 |
 | 2. ZE-M0 baseline | Record both baselines and screen CodeGraph | 72 questions × (`CC-0`, `CC-L`, `CC-G`, `CX-0`) × 1 | 288 |
 | 3. Confirmation | Reach a verdict for one candidate | 48 broad questions × 2 arms × 3 | 288 |
@@ -508,29 +514,45 @@ These are planning figures, not measurements. CodeGraph's published control runs
 
 | Stage | Tokens processed | List-price equivalent |
 | --- | --- | --- |
-| 0b. Screen | 4 million | $5 |
+| 0b. Screen | 0.8 million | $7 |
 | 1. Pilot | 13 million | $16 |
 | 2. ZE-M0 baseline, Claude arms | 79 million | $79 |
 | 2. ZE-M0 baseline, `CX-0` | 26 million | $53 |
-| **Needed for ZE-M0, up to 488 runs** | **122 million** | **$153** |
+| **Needed for ZE-M0, 488 planned runs** | **119 million** | **$155** |
 | 3. Confirmation, Claude | 144 million | $144 |
 | 4. Sessions | 72 million | $72 |
 | 5. Coding tasks | 48 million | $48 |
 
-These figures assume no savings from any tool and leave out grading. For the screen and pilot we estimate that at about 8 million tokens: 4 million for the two graders in batches (section 9.3), and 4 million if agents do the third reviews and the 10% check. That brings the two stages to about 25 million, so the approved limit leaves almost no room for repeats. Most of the grading cost is the fixed text each CLI sends with every request, about 22,000 tokens for Claude Code and 11,000 for Codex (observed in one smoke run each). What share of a subscription they represent is **unknown**. The pilot replaces every number here before the project owner is asked about stage 2.
+These figures assume no savings from any tool and leave out grading and repeats. The screen's cost assumes that nothing is cached and that an answer takes 500 output tokens.
+
+**The screen and the pilot, without lost Codex responses:**
+
+| Part | Tokens | Basis |
+| --- | --- | --- |
+| Screen, 168 runs | 0.8 million | Estimated from one session per CLI without tools: 2,158 input tokens for Claude Code and 6,303 for Codex (observed by explore-harness) |
+| Two graders, about 96 requests (section 9.3) | 1 million | Estimated from the same sessions, with the size of made-up answers |
+| Pilot, 32 runs | 13 million | **Assumed**, from the figures per question above |
+| Third reviews and the 10% check, if agents do them | 4 million | **Assumed** |
+| Repeats, if 5% to 10% of runs are invalid | 0.7 to 1.5 million | **Assumed**. No failure rate has been measured. All 12 smoke sessions completed |
+| Up to two interrupted blocks | 0 to 2.4 million | **Assumed**, 3 lost runs each |
+| **Total** | **about 19 to 23 million** | |
+
+Estimates for lost Codex responses count towards the limit too, but are left out here because their size is unknown. The pilot decides whether the limit holds. At the top of CodeGraph's published range it would use about 25 million tokens by itself.
+
+What share of a subscription they represent is **unknown**. The pilot replaces every number here before the project owner is asked about stage 2.
 
 **Usage stops.** Nothing is paid for beyond the existing subscriptions. These rules cover runs and grading requests alike.
 
 - **Claude Code.** Its stream reports the account's limit state (observed). Pause when any reported limit passes 80%, so other work on the account is not blocked. Stop at once if a run reports overage.
 - **Codex.** It reports no overage (observed), and OpenAI documents that it can use purchased credits by itself once an included limit is reached. A stop on overage would therefore never fire, so stop well before the limit:
-  1. Before each request, take a fresh reading of the account's limits. Codex offers one without a model request, as `account/rateLimits/read` in its app server (documented in the schema of codex-cli 0.179.0, not yet tried by us). Use every window in it: those in `rateLimits` and those of every entry in `rateLimitsByLimitId`.
+  1. Before each request, take a fresh reading of the account's limits. Codex offers one without a model request, as `account/rateLimits/read` in its app server (documented in the schema of codex-cli 0.179.0, and one reading by explore-research worked). Use every window in it: those in `rateLimits` and those of every entry in `rateLimitsByLimitId`.
      - *Missing or stale:* start nothing. A reading without any usable window counts as missing. It is stale if it was taken before the previous Codex request ended, or more than 5 minutes before the new one starts.
      - *Windows:* start nothing if any window is at 80% or more.
      - *Denied:* start nothing if `ordinaryUsageAllowed` is false, or if any entry has `rateLimitReachedType` set or `spendControlReached` true, however low the percentages are. After a denial, only a later fresh reading in which `ordinaryUsageAllowed` is true, and nothing else denies, allows a start. Low percentages, a reset time that has passed, or a missing value do not.
      - *Permission unknown:* if `ordinaryUsageAllowed` is null or absent and the study has seen no denial since the last explicit true, record it as unknown and decide by the other rules.
   2. Send one Codex request at a time. Take a new reading after each one. Stop the stage if any window has passed 90%, if the reading denies use as above, or if it is missing.
   3. Report credit use as "not reported", never as zero. If Codex reports a credit balance, record it with each reading and stop the stage if it has fallen, whatever the cause.
-- **Both.** Start a block only when both vendors' rules allow it, because every block holds a run of each arm. Resume by starting a new block.
+- **Both.** Start a block only when both vendors' rules allow it, because every block holds a run of each arm. A pause inside a block abandons it, because a model can change before the block could be finished. List its runs and count them towards the limits, but do not grade or analyse them. Resume by starting the same question and repetition again, with a run of every arm.
 
 ## 11. What gets published
 
@@ -566,6 +588,7 @@ After stage 2 starts, any change makes a new version. Runs made under different 
 | 4 | 2026-12-22 | Made before any screen, pilot or measured run. Section 9.3: grading requests may hold several items, under a fixed batching rule, and planted answers are to 20 different questions. Section 10: records the owner's limit of 25 million tokens, grading included, and adds a grading estimate. Section 3: the proxy must refuse every process except the CLI, where version 3 only detected direct requests, and the evidence is per connection. |
 | 5 | 2026-12-22 | Made before any screen, pilot or measured run. Section 10: Codex gets its own usage stop, because it does not report overage and can spend purchased credits. It covers low percentages with an explicit denial, and readings that are missing or stale. The Claude rule and the owner's limits are unchanged. |
 | 6 | 2026-12-22 | Made before any screen, pilot or measured run. Sections 4.1 and 6: a completed run in which a response may have been cut off is invalid for Codex too, where version 5 counted it with a total that may be too low. Timed-out and failed runs keep their class. Section 10: such a response counts towards the token limit by an estimate, kept apart from measured use, and an unknown estimate stops further starts. The gates, the margin and the owner's limits are unchanged. |
+| 7 | 2026-12-22 | Made before any screen, pilot or measured run. Section 10: the screen is exactly 168 runs, the usage estimate is updated and marks what is assumed, and an interrupted block is started again in full. Section 6: invalid attempts in an abandoned block still count. The project owner added up to 30 starts for repeats. The token limit, the gates and the margin are unchanged. |
 
 ## Appendix: power simulation
 
