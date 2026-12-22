@@ -397,3 +397,41 @@ fn exp_acc_001_typescript_object_literal_methods_are_not_in_scope() {
         ["uses_import -> src/a.ts:1"]
     );
 }
+
+/// A SCIP index is a sequence of fields with no overall length or count, so a
+/// file cut between two documents reads as a smaller index. Only a cut inside a
+/// document is an error.
+#[test]
+fn exp_cov_002_truncated_scip_index_can_read_as_complete() {
+    use protobuf::Message;
+    use scip::types::{Document, Index};
+
+    let root = std::env::temp_dir().join(format!("zx-scip-truncated-{}", std::process::id()));
+    std::fs::create_dir_all(&root).unwrap();
+    let document = |name: &str| {
+        std::fs::write(root.join(name), "fn alpha() {}\n").unwrap();
+        Document {
+            relative_path: name.into(),
+            ..Default::default()
+        }
+    };
+    let mut index = Index {
+        documents: vec![document("a.rs"), document("b.rs")],
+        ..Default::default()
+    };
+    let whole = index.write_to_bytes().unwrap();
+    index.documents.pop();
+    let first = index.write_to_bytes().unwrap().len();
+    let read = |len: usize| {
+        let file = root.join("index.scip");
+        std::fs::write(&file, &whole[..len]).unwrap();
+        scip_read::read(&file, &root, &Default::default()).map(|r| r.info.documents)
+    };
+    let results = (
+        read(whole.len()).ok(),
+        read(first).ok(),
+        read(first + 3).ok(),
+    );
+    std::fs::remove_dir_all(&root).unwrap();
+    assert_eq!(results, (Some(2), Some(1), None));
+}
