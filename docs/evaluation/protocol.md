@@ -2,7 +2,7 @@
 
 [Architecture](../architecture.md) · [Requirements](../requirements.md) · [Verification matrix](../verification-matrix.md) · [Milestones](../milestones.md)
 
-**Version 4 · No measured run has been made.** This protocol covers [EXP-COV-001](../requirements.md#exp-cov-001), [EXP-COST-001](../requirements.md#exp-cost-001), [EXP-COST-004](../requirements.md#exp-cost-004) and [EXP-PERF-003](../requirements.md#exp-perf-003). It is frozen when it merges to `main`. Every run records the protocol commit it was made under. Section 12 says how it can change.
+**Version 5 · No measured run has been made.** This protocol covers [EXP-COV-001](../requirements.md#exp-cov-001), [EXP-COST-001](../requirements.md#exp-cost-001), [EXP-COST-004](../requirements.md#exp-cost-004) and [EXP-PERF-003](../requirements.md#exp-perf-003). It is frozen when it merges to `main`. Every run records the protocol commit it was made under. Section 12 says how it can change.
 
 Claims about tools are marked **observed** (seen on the project host on 2026-12-22), **documented** (stated by the vendor, not checked here) or **unknown**.
 
@@ -503,7 +503,14 @@ These are planning figures, not measurements. CodeGraph's published control runs
 
 These figures assume no savings from any tool and leave out grading. For the screen and pilot we estimate that at about 8 million tokens: 4 million for the two graders in batches (section 9.3), and 4 million if agents do the third reviews and the 10% check. That brings the two stages to about 25 million, so the approved limit leaves almost no room for repeats. Most of the grading cost is the fixed text each CLI sends with every request, about 22,000 tokens for Claude Code and 11,000 for Codex (observed in one smoke run each). What share of a subscription they represent is **unknown**. The pilot replaces every number here before the project owner is asked about stage 2.
 
-**Usage stops.** Nothing is paid for beyond the existing subscriptions. Claude Code's stream reports the account's limit state (observed). Pause when any reported limit passes 80%, so other work on the account is not blocked. Stop at once if a run reports overage. Resume by starting a new block.
+**Usage stops.** Nothing is paid for beyond the existing subscriptions. These rules cover runs and grading requests alike.
+
+- **Claude Code.** Its stream reports the account's limit state (observed). Pause when any reported limit passes 80%, so other work on the account is not blocked. Stop at once if a run reports overage.
+- **Codex.** It reports no overage (observed), and OpenAI documents that it can use purchased credits by itself once an included limit is reached. A stop on overage would therefore never fire, so stop well before the limit:
+  1. Before each request, read every limit window that Codex reports. Codex offers this without a model request, as `account/rateLimits/read` in its app server (documented in the schema of codex-cli 0.179.0, not yet tried by us). Start nothing if any window is at 80% or more, or if the reading is missing or stale. A reading is stale if it was taken before the previous Codex request ended, or more than 5 minutes before the new one starts.
+  2. Send one Codex request at a time. Read the windows again after each one, and stop the stage if any has passed 90% or if this reading is missing.
+  3. Report credit use as "not reported", never as zero. If Codex reports a credit balance, record it with each reading and stop the stage if it has fallen, whatever the cause.
+- **Both.** Start a block only when both vendors' rules allow it, because every block holds a run of each arm. Resume by starting a new block.
 
 ## 11. What gets published
 
@@ -537,6 +544,7 @@ After stage 2 starts, any change makes a new version. Runs made under different 
 | 2 | 2026-12-22 | Made before any screen, pilot or measured run. Section 4.6: a definite correct answer to a decidable ambiguous question succeeds, where version 1 failed it. Section 8.2: the two kinds are reported. Section 9.1: a replacement keeps the language where it can, and the order is fixed. Section 12: rules other than the gates and margin can be corrected before stage 0b. |
 | 3 | 2026-12-22 | Made before any screen, pilot or measured run. Records the project owner's decisions. Section 2: `CC-S` is Blocked by decision and nothing of SpannerCG is run. Section 10: only the screen and pilot are approved, with limits, and later stages need a new answer. Section 10 also makes provider-request attribution a condition of the first run. |
 | 4 | 2026-12-22 | Made before any screen, pilot or measured run. Section 9.3: grading requests may hold several items, under a fixed batching rule, and planted answers are to 20 different questions. Section 10: records the owner's limit of 25 million tokens, grading included, and adds a grading estimate. Section 3: the proxy must refuse every process except the CLI, where version 3 only detected direct requests, and the evidence is per connection. |
+| 5 | 2026-12-22 | Made before any screen, pilot or measured run. Section 10: Codex gets its own usage stop, because it does not report overage and can spend purchased credits. The Claude rule and the owner's limits are unchanged. |
 
 ## Appendix: power simulation
 
