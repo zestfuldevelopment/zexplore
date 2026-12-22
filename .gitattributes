@@ -1,0 +1,4 @@
+# Digests in this repository are taken over file bytes, so a checkout must give
+# the same bytes on every host. Directories that need more say so in their own
+# .gitattributes.
+* text=auto eol=lf
