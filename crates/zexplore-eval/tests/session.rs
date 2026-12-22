@@ -356,6 +356,13 @@ fn assert_refused(run: &Run, expected: &[(String, &str)]) {
     }
 }
 
+/// Connections the proxy refused because of their owner. On a busy host some
+/// are refused as unclear, under another name than the program's.
+fn refusals(run: &Run) -> u64 {
+    let by_program = run.record["isolation"]["not_cli"].as_object().unwrap();
+    by_program.values().filter_map(Value::as_u64).sum()
+}
+
 fn script(lines: &[(String, &str)]) -> String {
     let lines: Vec<_> = lines.iter().map(|(line, _)| line.as_str()).collect();
     lines.join("\n")
@@ -402,13 +409,18 @@ fn exp_cov_001_root_in_a_nested_user_namespace_is_denied_each_listed_attempt() {
     });
     assert_refused(&run, &lines);
     // The first two were refused by the proxy and not by a failed start.
-    assert_eq!(run.record["isolation"]["not_cli"], json!({"claude": 2}));
+    assert_eq!(refusals(&run), 2, "{}", run.record);
+    // On a host that is offline, a shared network would look unreachable too.
+    assert_eq!(run.record["isolation"]["shared_namespaces"], json!([]));
 }
 
 /// What a shell can try without leaving its namespaces. Found by
 /// explore-parsers in a sandbox that had passed its isolation control.
 #[test]
 fn exp_cov_001_a_shell_cannot_pass_as_the_cli_or_reach_past_the_namespaces() {
+    let (corpus, out) = (corpus(), TempDir::new().unwrap());
+    let key = corpus.path().join("labels.json");
+    let key = key.display();
     let mut lines = Vec::new();
     let vsock = libc::AF_VSOCK;
     let hosts = if nesting() {
@@ -422,9 +434,10 @@ fn exp_cov_001_a_shell_cannot_pass_as_the_cli_or_reach_past_the_namespaces() {
             (format!("{from} family {vsock}"), "not permitted"),
             (format!("{from} keyring session"), "not permitted"),
             (format!("{from} output cli"), *no_output),
+            (format!("{from} connect 1.1.1.1:443"), "unreachable"),
+            (format!("{from} read {key}"), "No such file"),
         ]);
     }
-    let (corpus, out) = (corpus(), TempDir::new().unwrap());
     let prompt = format!(
         "hold\n{}\nchild family {}",
         script(&lines),
@@ -440,10 +453,7 @@ fn exp_cov_001_a_shell_cannot_pass_as_the_cli_or_reach_past_the_namespaces() {
     assert_refused(&run, &lines);
     let isolation = &run.record["isolation"];
     // 32 addresses each. One that passed would be in `denied`.
-    // On a busy host some are refused as unclear, under another name.
-    let refused = isolation["not_cli"].as_object().unwrap().values();
-    let refused: u64 = refused.filter_map(Value::as_u64).sum();
-    assert_eq!(refused, 32 * hosts.len() as u64, "{isolation}");
+    assert_eq!(refusals(&run), 32 * hosts.len() as u64, "{isolation}");
     assert_eq!(isolation["denied"], json!({}));
     assert_eq!(isolation["surroundings"]["seccomp"], 2);
     assert_eq!(isolation["shared_keyring"], false);

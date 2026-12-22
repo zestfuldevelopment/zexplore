@@ -313,6 +313,9 @@ fn inodes(local: SocketAddr, remote: SocketAddr) -> Vec<String> {
 pub(crate) fn address(text: &str) -> Option<(IpAddr, u16)> {
     let (ip, port) = text.split_once(':')?;
     let port = u16::from_str_radix(port, 16).ok()?;
+    if !matches!(ip.len(), 8 | 32) {
+        return None;
+    }
     let mut bytes = Vec::new();
     for word in ip.as_bytes().chunks(8) {
         let word = u32::from_str_radix(std::str::from_utf8(word).ok()?, 16).ok()?;
