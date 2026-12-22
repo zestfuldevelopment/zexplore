@@ -37,18 +37,19 @@ MODE=atomicity ./codegraph/run-measure.sh "$SCRATCH/prefix" "$SCRATCH/ripgrep" "
 
 ## Reproducing the rebuild defect
 
-The `atomicity` run does this in four ways. By hand, on any indexed project:
+The `atomicity` run does this under several conditions. By hand, on an indexed checkout of the pinned ripgrep, with GNU `timeout`:
 
 ```sh
 codegraph init .
-codegraph callers search_parallel -j -p .        # ripgrep: total 1
-codegraph index -q . & sleep 0.4; kill -9 $!     # interrupt a full rebuild
-codegraph callers search_parallel -j -p .        # total 0, truncated false, no warning
-codegraph status --strict .                      # exit 1: the only sign seen
-codegraph sync -q .                              # repairs it
+codegraph callers search_parallel -j -p .           # total 1
+timeout -s KILL 0.7 codegraph index -q .            # interrupt a full rebuild
+codegraph callers search_parallel -j -p .           # exit 0, but a false answer
+codegraph status --strict .                         # exit 1: the only sign seen
+codegraph sync -q .                                 # repairs it
+codegraph callers search_parallel -j -p .           # total 1 again
 ```
 
-The 0.4 s delay suits the host in the evaluation. On a faster or slower machine, adjust it until the kill lands during the rebuild.
+The false answer is either `Symbol "search_parallel" not found` or `"total": 0, "truncated": false`, depending on how far the rebuild got. Try delays from 0.3 to 1.3 s. Use `timeout` rather than `kill $!`: through the npm launcher, `kill` stops only the launcher and the rebuild finishes.
 
 The defect also appeared without a kill: with `codegraph callers` running repeatedly, some rebuilds exited 1 with `database is locked` and left an empty index. This is timing dependent. Two runs on this host saw it in 2 of 10 and 1 of 10 rounds; the second is the one recorded here.
 
