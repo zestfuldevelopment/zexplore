@@ -38,7 +38,7 @@ From ZE-M3 a request can carry a free-text question instead:
 ```
 
 - **Operations.** Definitions, references and literal search work from ZE-M1. Callers, callees, dependencies, impact, tests, a path between two symbols and `status` arrive in ZE-M2. `target.path` is optional and names the file that defines the symbol. If a name matches several symbols, return them all as candidates and mark the answer partial. A path answer uses the fewest edges, prefers a certain path to a possible one, and breaks ties by the [result order](design/graph-semantics.md#queries).
-- **The three ZE-M1 operations** are called `definitions`, `references` and `search`. The first two take `target.name` and an optional `target.path`. `search` takes `target.text` instead, for example `{"version": 1, "operation": "search", "target": {"text": "TODO"}}`. It finds that exact text within one line, with case, and is not a pattern. Text that is empty or contains a line break is `invalid`. None of the three has a depth, so a request that gives one is `unsupported`. The CLI and MCP accept these requests from ZE-M2. Before that, a test can pass them straight to the query engine.
+- **The three ZE-M1 operations** are called `definitions`, `references` and `search`. The first two take `target.name` and an optional `target.path`. `search` takes `target.text` instead, for example `{"version": 1, "operation": "search", "target": {"text": "TODO"}}`. It finds that exact text within one line, with case, and is not a pattern. Text that is empty or contains a line break is `invalid`. None of the three has a depth. A request that gives a depth of 1 or more is `unsupported`, and one that gives 0 or anything else that is not a depth is `invalid`, as for every operation. The CLI and MCP accept these requests from ZE-M2. Before that, a test can pass them straight to the query engine.
 - **Result.** Return the request ID, status, snapshot identity, answer, evidence, completeness with its reasons, and usage. Each citation has a repository-relative path and an inclusive line range that exists in the selected snapshot. Existence alone cannot establish that the cited code supports the answer.
 - **Status.** One of complete, partial, cancelled, denied or failed. An empty answer also says whether it is verified or unknown. An unsupported or invalid request gets an ordinary result with status failed and a [reason code](#reason-codes), not a transport error.
 - **Exhaustion.** Return partial evidence with the reason. Record unknown usage as unknown. Never silently broaden access or switch to a paid provider.
@@ -69,6 +69,8 @@ Over MCP both IDs also travel in `_meta`, under names that other products can re
 | `dev.zestful.zexplore/request-id` | `_meta` of the result | zexplore's request ID, the same as in the result body |
 
 The `correlation_id` field stays, and the CLI uses only that. An MCP caller can use the key, the field or both. If both are present and differ, the request is `invalid`. It is refused before any work starts, and the error repeats neither value.
+
+zexplore returns the correlation ID in one place, the `correlation_id` field of the result body, whichever way the caller sent it. It is not in the result's `_meta`. A refused request still gets a request ID in both places, but if its correlation ID was malformed or conflicting, the result has no correlation ID.
 
 The [MCP specification](https://modelcontextprotocol.io/specification/2026-07-28/basic/utilities/cancellation) (revision 2026-07-28, documented) limits what a stdio server can send:
 
