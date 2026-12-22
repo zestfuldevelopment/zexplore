@@ -1,0 +1,6 @@
+{"type":"thread.started","thread_id":"p"}
+{"type":"turn.started"}
+{"type":"item.completed","item":{"id":"i1","type":"tool_call","tool":"exec"}}
+{"type":"error","message":"Reconnecting... 1/1 (synthetic)"}
+{"type":"error","message":"synthetic"}
+{"type":"turn.failed","error":{"message":"synthetic"}}

@@ -64,8 +64,12 @@ pub struct Config {
     /// Programs and MCP servers that belong to other arms.
     #[serde(default)]
     pub other_tools: Vec<String>,
-    /// Digests of the frozen corpus and of the question selection made from
-    /// it. Required for a measured run.
+    /// The digest frozen before the screen, which covers the repositories,
+    /// questions, answer keys and instructions (protocol section 9.2). It is
+    /// what `zexplore-corpus freeze` prints. The field of the same name in
+    /// `corpus.lock.json` leaves out the instructions and must not be used.
+    /// `selection_sha256` is the digest of the questions selected later. A
+    /// measured run needs both.
     pub corpus_sha256: Option<String>,
     pub selection_sha256: Option<String>,
     pub login: LoginKind,

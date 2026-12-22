@@ -214,6 +214,9 @@ pub struct Usage {
     pub reconciles: Option<bool>,
     pub served_models: Option<BTreeSet<String>>,
     pub model_fallbacks: Option<u64>,
+    /// Retries the CLI mentioned. Codex does not mention one after an HTTP
+    /// error, so its true number can be higher.
+    pub retries_seen: u64,
     /// The CLI's own estimate at list prices. Not a bill.
     pub cost_estimate_usd: Option<f64>,
     /// The session records contradict each other or do not say whose they are.
@@ -244,6 +247,7 @@ impl Usage {
             reconciles: None,
             served_models: None,
             model_fallbacks: None,
+            retries_seen: 0,
             cost_estimate_usd: None,
             ambiguous: false,
             unknown: Vec::new(),
@@ -411,6 +415,11 @@ fn claude(events: &[Value]) -> (Usage, Reported) {
         }
     }
 
+    usage.retries_seen = events
+        .iter()
+        .filter(|e| text(e, "subtype") == Some("api_retry"))
+        .count() as u64;
+
     let results: Vec<_> = events
         .iter()
         .filter(|e| text(e, "type") == Some("result"))
@@ -465,6 +474,11 @@ fn claude(events: &[Value]) -> (Usage, Reported) {
             usage
                 .notes
                 .push("the result's input differs from the sum over responses".into());
+            if usage.retries_seen > 0 {
+                // The CLI counts what a response reported before it broke off.
+                let why = "a response that was cut off and retried may be in the result only";
+                usage.notes.push(why.into());
+            }
         }
     } else if sum.input() == seen {
         usage.parent = sum;
@@ -526,6 +540,9 @@ fn codex(events: &[Value], threads: &[Vec<Value>]) -> (Usage, Reported) {
                 reported.is_error = Some(end == "turn.failed");
                 turns.push(event.get("usage"));
             }
+            "error" if text(event, "message").is_some_and(|m| m.starts_with("Reconnecting...")) => {
+                usage.retries_seen += 1;
+            }
             "error" if reported.is_error.is_none() => reported.is_error = Some(true),
             "item.completed"
                 if !matches!(
@@ -566,15 +583,21 @@ fn codex(events: &[Value], threads: &[Vec<Value>]) -> (Usage, Reported) {
             let ended = of_kind("event_msg").any(|m| text(m, "type") == Some("task_complete"));
             *children.entry(text(meta, "id").unwrap_or("")).or_default() |= ended;
         } else {
-            let errors = of_kind("event_msg").filter(|m| text(m, "type") == Some("error"));
-            // A plain name, or an object with the name as its only key.
-            reported.error = errors.into_iter().next_back().and_then(|m| {
-                let info = &m["codex_error_info"];
+            // An error can have its own event. Codex 0.179 puts the one that
+            // ended the turn on `task_complete`.
+            let mut causes = of_kind("event_msg").filter_map(|m| {
+                let info = match text(m, "type")? {
+                    "error" => &m["codex_error_info"],
+                    "task_complete" => &m["error"]["codex_error_info"],
+                    _ => return None,
+                };
+                // A plain name, or an object with the name as its only key.
                 let name = info
                     .as_str()
                     .or_else(|| Some(info.as_object()?.keys().next()?.as_str()));
-                name.map(Into::into)
+                name.map(String::from)
             });
+            reported.error = causes.next_back();
         }
         for record in of_kind("token_usage_record") {
             let id = |key: &str| text(record, key).filter(|id| !id.is_empty());
@@ -620,6 +643,10 @@ fn codex(events: &[Value], threads: &[Vec<Value>]) -> (Usage, Reported) {
     };
     let (parent, delegate) = (total(Scope::Parent), total(Scope::Delegate));
 
+    if usage.retries_seen > 0 {
+        let why = "a response was retried: Codex does not report the tokens of a lost attempt, so totals may be too low";
+        usage.notes.push(why.into());
+    }
     match turns.as_slice() {
         [] => usage
             .notes
@@ -669,6 +696,36 @@ fn codex(events: &[Value], threads: &[Vec<Value>]) -> (Usage, Reported) {
     (usage, reported)
 }
 
+/// Tokens or cost of all counted runs for each success (protocol section 6).
+#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+#[serde(tag = "kind", content = "value", rename_all = "snake_case")]
+pub enum PerSuccess {
+    Is(f64),
+    /// A run stopped early, so its use is a lower bound.
+    AtLeast(f64),
+    /// A run recorded nothing.
+    Unknown,
+    /// Nothing succeeded. This is neither zero nor infinity.
+    Undefined,
+}
+
+/// `used` has one entry for each counted run, failures included: what it used,
+/// and whether that is only a lower bound.
+pub fn per_success(used: &[(Option<f64>, bool)], successes: u64) -> PerSuccess {
+    if successes == 0 {
+        return PerSuccess::Undefined;
+    }
+    let Some(total) = used.iter().map(|(value, _)| *value).sum::<Option<f64>>() else {
+        return PerSuccess::Unknown;
+    };
+    let each = total / successes as f64;
+    if used.iter().any(|(_, at_least)| *at_least) {
+        PerSuccess::AtLeast(each)
+    } else {
+        PerSuccess::Is(each)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -682,6 +739,21 @@ mod tests {
         assert_eq!(Tokens::ZERO.plus(partial).cache_read, None);
         assert_eq!(Tokens::ZERO.plus(partial).output, Some(0));
         assert_eq!(Tokens::disjoint(Some(1), None, Some(2)).input_total, None);
+    }
+
+    #[test]
+    fn exp_cost_001_cost_per_success_is_undefined_without_a_success() {
+        let known = [(Some(3.0), false), (Some(1.0), false)];
+        assert_eq!(per_success(&known, 0), PerSuccess::Undefined);
+        assert_eq!(per_success(&[], 0), PerSuccess::Undefined);
+        // The failed run's use counts towards the one success.
+        assert_eq!(per_success(&known, 1), PerSuccess::Is(4.0));
+        assert_eq!(per_success(&known, 2), PerSuccess::Is(2.0));
+        let timed_out = [(Some(3.0), false), (Some(1.0), true)];
+        assert_eq!(per_success(&timed_out, 1), PerSuccess::AtLeast(4.0));
+        let missing = [(Some(3.0), false), (None, true)];
+        assert_eq!(per_success(&missing, 1), PerSuccess::Unknown);
+        assert_eq!(per_success(&missing, 0), PerSuccess::Undefined);
     }
 
     #[test]
