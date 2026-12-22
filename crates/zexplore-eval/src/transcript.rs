@@ -11,6 +11,9 @@ use crate::usage::Cli;
 pub struct Findings {
     /// Times the corpus canary appeared. None when no canary was given.
     pub canary: Option<u64>,
+    /// Calls to any tool, including refused and unfinished ones. Codex's notices
+    /// of subagent activity count too.
+    pub tool_attempts: u64,
     /// Calls to another arm's tool that did not fail.
     pub other_tools_run: BTreeMap<String, u64>,
     /// Calls that failed, usually because the tool is absent.
@@ -61,6 +64,7 @@ pub fn check(cli: Cli, stream: &str, sessions: &[String], expect: &Expect) -> Fi
     };
     let mut found = Findings {
         canary: expect.canary.map(count),
+        tool_attempts: attempts(cli, stream, sessions),
         server_tools: match cli {
             Cli::Claude => claude_server_tools(stream),
             Cli::Codex => texts()
@@ -233,6 +237,86 @@ fn codex_call(item: &Value, shell: &str, mcp: &str) -> Option<Call> {
     } else {
         None
     }
+}
+
+/// Every tool that Codex offered to any agent in the run, as its session
+/// records list them. None when a record has no list or one that cannot be
+/// read in full, because a partial list would look like a shorter offer.
+pub fn codex_tools(sessions: &[String]) -> Option<Vec<String>> {
+    fn add(tools: &Value, space: &str, found: &mut BTreeSet<String>) -> Option<()> {
+        for tool in tools.as_array()? {
+            let name = tool["name"].as_str();
+            if tool["type"] == "namespace" {
+                add(&tool["tools"], &format!("{space}{}.", name?), found)?;
+            } else {
+                // Tools run by the provider have only a type.
+                let name = name.or(tool["type"].as_str())?;
+                found.insert(format!("{space}{name}"));
+            }
+        }
+        Some(())
+    }
+    let mut found = BTreeSet::new();
+    for session in sessions {
+        let mut listed = false;
+        for event in events(session) {
+            if event["payload"]["type"] == "additional_tools" {
+                listed = true;
+                add(&event["payload"]["tools"], "", &mut found)?;
+            }
+        }
+        if !listed {
+            return None;
+        }
+    }
+    (!sessions.is_empty()).then(|| found.into_iter().collect())
+}
+
+/// Tool calls the agent attempted, whether or not they were refused or ended.
+/// Codex writes a call to up to three places. Each is counted by call ID, and
+/// the largest count is used, so that a call missing from one still counts.
+fn attempts(cli: Cli, stream: &str, sessions: &[String]) -> u64 {
+    let id = |v: &Value, keys: &[&str], kind: &str| {
+        let id = keys.iter().find_map(|k| v[*k].as_str());
+        id.unwrap_or(kind).to_string()
+    };
+    let (mut streamed, mut called, mut recorded) =
+        (BTreeSet::new(), BTreeSet::new(), BTreeSet::new());
+    if cli == Cli::Claude {
+        for event in events(stream) {
+            for block in event["message"]["content"].as_array().into_iter().flatten() {
+                let kind = word(block, "type");
+                if kind.ends_with("tool_use") {
+                    streamed.insert(id(block, &["id"], &kind));
+                } else if kind.ends_with("tool_result") {
+                    called.insert(id(block, &["tool_use_id"], &kind));
+                }
+            }
+            let denied = event["permission_denials"].as_array().into_iter().flatten();
+            recorded.extend(denied.map(|d| id(d, &["tool_use_id"], "denied")));
+        }
+    } else {
+        for event in events(stream) {
+            let kind = word(&event["item"], "type");
+            if !matches!(kind.as_str(), "" | "agent_message" | "reasoning" | "error") {
+                streamed.insert(id(&event["item"], &["id"], &kind));
+            }
+        }
+        for event in sessions.iter().flat_map(|s| events(s)) {
+            let payload = &event["payload"];
+            let (kind, item) = (word(payload, "type"), word(&payload["item"], "type"));
+            if event["type"] == "response_item" && kind.contains("_call") {
+                called.insert(id(payload, &["call_id", "id"], &kind));
+            }
+            if !matches!(
+                item.as_str(),
+                "" | "AgentMessage" | "UserMessage" | "Reasoning" | "ContextCompaction"
+            ) {
+                recorded.insert(id(&payload["item"], &["id"], &item));
+            }
+        }
+    }
+    streamed.len().max(called.len()).max(recorded.len()) as u64
 }
 
 /// The agent's final message.

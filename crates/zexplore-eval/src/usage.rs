@@ -519,7 +519,10 @@ fn codex(events: &[Value], threads: &[Vec<Value>]) -> (Usage, Reported) {
             }
             "error" if reported.is_error.is_none() => reported.is_error = Some(true),
             "item.completed"
-                if !matches!(kind, "agent_message" | "reasoning" | "sub_agent_activity") =>
+                if !matches!(
+                    kind,
+                    "agent_message" | "reasoning" | "sub_agent_activity" | "error"
+                ) =>
             {
                 let name = match (kind, text(item, "tool")) {
                     ("mcp_tool_call", Some(tool)) => {

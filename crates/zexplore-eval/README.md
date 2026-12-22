@@ -23,6 +23,8 @@ Exit status: 0 passed, 1 failed, 2 could not run, 3 blocked by this host.
 
 `session` reads a JSON file. Its fields are documented on `Config` in [`src/session.rs`](src/session.rs). A measured run must name the protocol commit, the canary and both frozen corpus digests.
 
+Leave out `manifest` for a session without tools or files, as the closed-book screen and the graders need. The workspace is then empty, `corpus` in the record is an empty string, and any setting that would add a tool or a file is refused. The run is contaminated if the agent calls a tool, even one that is refused, if the CLI offered a tool it should not have, or if the list of tools is missing or cannot be read. `findings.tool_attempts` counts the calls. Codex 0.179 cannot switch off four tools. `exec` and `wait` are refused when called. `request_user_input_async` and `send_message_to_user_async` only write to Codex's own output.
+
 Each run writes `<out>/<run_id>/`:
 
 | File | Contents |
@@ -46,5 +48,5 @@ Each run writes `<out>/<run_id>/`:
 - The agent's shell can read the access token. It cannot send it anywhere itself, but it could print it. Every output is scanned for each token and its opening characters. An encoded, split or compressed copy is not recognised.
 - Attribution covers the process, not its intent. Repository text could still persuade the agent to spend its own model requests badly.
 - It relies on Yama's `ptrace_scope` being 1 or higher, which stops a shell from taking over the CLI's process. A run on a host without it is marked contaminated.
-- Codex does not report its tool list, MCP status or served model. The first two are recorded as requested only.
+- Codex does not report MCP status or the served model. Its tool list comes from its session records and does not break down what `exec` can reach.
 - Which program a shell command runs is read from its text. The mounts are what keep other arms' tools out.
