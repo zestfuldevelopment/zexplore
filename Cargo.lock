@@ -475,6 +475,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1ebf944e87a7c253233ad6766e082e3cd714b5d03812acc24c318f549614536e"
 
 [[package]]
+name = "zexplore"
+version = "0.0.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "zexplore-index",
+ "zexplore-syntax",
+]
+
+[[package]]
 name = "zexplore-eval"
 version = "0.0.0"
 dependencies = [
@@ -488,12 +498,28 @@ dependencies = [
 ]
 
 [[package]]
+name = "zexplore-index"
+version = "0.0.0"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "zexplore-search-control"
 version = "0.0.0"
 dependencies = [
  "grep-regex",
  "grep-searcher",
  "ignore",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "zexplore-syntax"
+version = "0.0.0"
+dependencies = [
  "serde",
  "serde_json",
 ]

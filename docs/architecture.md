@@ -109,6 +109,22 @@ The first cause recorded ends the request. If several are pending at the same ch
 
 **Late replies.** The terminal result is written once and its status and reason never change. A call still in flight at that moment is listed with usage `missing` and its reservation as the upper bound, so the first reader sees an unknown total with a limit and not a low number. If the reply arrives later, discard its content. The MCP server fills in the usage on the existing record and marks when it did. That is not a second terminal result. A CLI process has already exited, so there the usage stays missing.
 
+### Destinations
+
+A destination is a provider that receives data from the request. From ZE-M3 a request can name the ones it permits, in a field called `destinations` (EXP-PRIV-005).
+
+| `destinations` | Meaning |
+| --- | --- |
+| A list | Only these, and only if the launcher approved them too. A request can narrow the approval and never widen it. |
+| An empty list | None. A structured request still works, because it needs no provider. |
+| Missing | Only the launcher's approval applied. The result says that the request set no limit. |
+
+- **Missing does not mean checked.** zexplore sees one request, not the caller's whole session. Without a list, nobody has checked whether the caller's content may go to that provider. An integrating product treats this as "not enforced".
+- **Refusal.** If no permitted destination can serve the request, its status is `denied` and nothing was sent.
+- **Failure halfway.** If a permitted provider fails after a call, data has already gone to it. zexplore does not move to one that is not permitted. It returns a partial or failed result.
+- **In the result.** Name every destination that received data, also when the call failed.
+- **A model on the same machine is a destination too**, because it receives data from the request. **Open until ZE-M3:** how it is named and approved.
+
 ### Snapshot identity
 
 Every result from an index names the bytes that were indexed (EXP-FRESH-005): a snapshot digest with its rule name, a configuration digest, whether the authorized scope has uncommitted changes, and its [content state](#content-state). A caller granted the whole repository also gets the base revision, its Git tree ID and the Git object format. The configuration digest covers parser versions, launch settings, and the configuration and ignore files inside the grant. Files outside the grant are not read for this, so the launcher supplies any ignore rules that live there. A local generation number never appears in a citation.
@@ -141,11 +157,28 @@ This says what was on disk in the authorized scope, not only what was indexed. F
 
 An ignored file in scope rules out `exact_commit`, and so does a checkout that converted line endings. The state can therefore be `commit_plus_changes` while the uncommitted-changes flag is false, because that flag follows Git and leaves both out.
 
-A `status` request returns the identity of the index without running a query. It says whether the current tree was checked against it. If not, the content state is `unknown`. The check can take as long as reading every file in scope. The same rules about the grant apply.
+#### Does the index still match?
+
+A `status` request returns the identity of the index without running a query or updating the index. The caller can also ask it to compare the index with the current files in scope and the current configuration (EXP-FRESH-007).
+
+| `index_check` | Meaning |
+| --- | --- |
+| `match` | The bytes of every file in scope were compared. None differs, was added or is missing, and the configuration is the same. |
+| `differ` | A difference was found. The answer says whether in the files, the configuration or both. |
+| `not_checked` | The caller did not ask, there is no index, or the check could not finish and found no difference. |
+
+- **Not the content state.** The content state compares the files with the Git commit. This check compares them with the index. Without the check, the content state is `unknown`.
+- **One generation.** The answer, the snapshot digest and the configuration digest describe the same generation and the same scope. With no index there is no digest.
+- **What counts as a file.** Every entry of the digest rule above. A submodule counts by its checked-out commit only.
+- **Bytes, not times.** An edit can keep a file's size and modification time, so neither proves a match. A file that cannot be read, or changes while it is read, rules out `match`.
+- **"Differ" names what was found.** The check may stop at the first difference. If it names only the configuration, the files may differ too, and the other way round. The answer never says that the side it did not finish matches.
+- **Not one moment.** Each file is compared when it is read, and it can change right after. Ask again before each use and do not store the answer. A query may update the index first, so `differ` does not mean that its result will be stale.
+- **It can be slow.** It reads every file in scope. This is not measured yet.
+- **Grant.** Only files inside the grant and the requested scope are read, and the answer says nothing about others.
 
 ### Settings
 
-Values come from built-in defaults, the user's settings, the repository's settings, launch flags and the request.
+Values come from built-in defaults, the user's settings, the repository's settings, launch flags and the request. The first two rules below are the documented behaviour (EXP-CFG-004). A pull request that changes the behaviour changes them too.
 
 - **Ordinary defaults.** The last source in that list that sets a value wins. A default depth is an example.
 - **Limits.** Access, approved destinations and budget combine to the strictest of the sources that were read (EXP-CFG-002). For paths and destinations that is what all of them allow, which can be nothing. A built-in value applies when neither the user nor the launch sets one. They can raise it, and a repository cannot. A launch flag that exceeds a limit in the user's settings is refused. A request that asks for more than the launch limit gets the launch limit, and the result says so. A path outside the grant is denied.
@@ -157,13 +190,30 @@ Values come from built-in defaults, the user's settings, the repository's settin
 
 ### Index format version
 
-Another version of zexplore may be using an index in the same directory, so a version that cannot read an index leaves it alone (EXP-RES-005). A first release without this rule could not be fixed later, because the older program is the one that has to refuse.
+Another version of zexplore may be using an index in the same directory, so a version that cannot read an index leaves it alone (EXP-RES-008). A first release without this rule could not be fixed later, because the older program is the one that has to refuse.
 
-- Check the version before any write. If it is missing, unknown or different, leave every byte unchanged and build a separate index beside it. Never overwrite, migrate or delete the other one. An empty file under zexplore's own name is not an index. It is a build that was interrupted, and it may be filled. A file that is not empty and has no version is left alone, even if an interrupted build made it.
+- Check the version before any write. If it is missing, unknown or different, leave every byte unchanged and build a separate index beside it. Never overwrite, migrate or delete the other one, unless the user removes it with the [cleanup command](#cleaning-up-old-indexes). An empty file under zexplore's own name is not an index. It is a build that was interrupted, and it may be filled. A file that is not empty and has no version is left alone, even if an interrupted build made it.
 - If nothing can be built, for example in a read-only sandbox, report the index as unusable and give the version found. The [fallback](#local-code-graph-and-model-routing) then applies, and the answer is never a verified empty one.
-- **These files stay until the user removes them, and they take disk space.** To a caller granted the whole repository, `status` lists each one that belongs to this repository with its format version, its size and all of its files, including any `-wal`, `-shm` and `-journal` companions, so that none is left behind. Other callers get no names, count or sizes, because those hint at how much is hidden. zexplore never removes them itself. Before deleting one, the user should check that no other version is in use.
+- **These files stay until the user removes them, and they take disk space.** To a caller granted the whole repository, `status` lists each one that belongs to this repository with its format version, its size and all of its files, including any `-wal`, `-shm` and `-journal` companions, so that none is left behind. Other callers get no names, count or sizes, because those hint at how much is hidden. The cleanup command removes them when the user asks.
 
 **Accepted by the project owner on 2026-12-22:** the [storage record](decisions/0001-index-storage.md#format-version) says where the version is stored and how files are named.
+
+### Cleaning up old indexes
+
+**zexplore cannot always know whether another version still uses an index.** A lock shows a process that has it open now. Nothing shows a version that will open it again tomorrow, or a reader of an exported copy. Whether a lock is visible from a sandbox with its own kernel is unknown.
+
+- **Lock file, from ZE-M1 (EXP-RES-006).** Each index has an empty lock file beside it, created before the index. Every version takes a shared lock on it before opening the index and holds it until the index is closed. It checks that the index exists only after it has the lock, because cleanup may have removed it in the meantime. The first release must do this, because a later version cannot detect one that does not.
+- **Without a lock.** An exported copy has no lock file. An index in a read-only location may lack one, and zexplore then opens it anyway and creates nothing. Nobody can see that such a file is in use.
+- **Last use.** The lock file's modification time says when the index was last used, updated at most once a day. It is only a hint. A read-only consumer cannot update it and clocks change, so an old time never proves that an index is unused.
+- **Cleanup command, from ZE-M2 (EXP-RES-007).** It lists this repository's leftover indexes with path, version, size, last use and companion files. It removes them only after the user confirms. It needs a grant for the whole repository, because the list hints at hidden content.
+- **What it removes.** Only an index that carries zexplore's marker and has a lock file, and only while the command holds the exclusive lock. With both, a missing or unknown version does not prevent it, because the user has confirmed. It does not wait for that lock: if it cannot have it, the index is in use and stays. It never creates a missing lock file, because a reader that opened the index without one would then look absent.
+- **What it refuses.** Everything else stays, with the reason: no lock file, no marker or an exported copy. The user can delete such a file outside zexplore, and has to know that nobody uses it.
+- **Order.** With the exclusive lock held, rename the main file from `X` to `X.removing`. Sync the directory where the system allows it. Remove `X-wal`, `X-shm` and `X-journal`, then `X.removing`, and keep the empty lock file. The rename is one step, so a removal that is killed leaves a whole index or none. Removing `X-wal` first could leave a main file that opens and shows an older generation. **This order does not protect readers. Only the lock does.**
+- **After an interruption.** The next run lists the unfinished removal and continues only after the user confirms again. It takes the exclusive lock, checks zexplore's marker in `X.removing` and goes on from the directory sync. If `X` exists too, it changes neither and reports both. Companions without a `.removing` file stay and are listed.
+- **What ZE-M1 needs.** A version without the command finds no index at `X`, so it needs to know only one rule: a build uses no name that has companions or a `.removing` file.
+- **Unknown.** Power loss is not tested, and neither is whether Windows can sync a directory this way.
+- **Who can start it.** Never a repository's settings or an MCP request. An agent that can run shell commands can run this one too, and zexplore cannot tell it from the user.
+- **No automatic cleanup of other versions' files.** A wrong removal costs a rebuild, and compiler data must be imported again. A read-only consumer cannot rebuild at all. The lock and the time of last use keep this possible later, as a setting that is off by default. zexplore's removal of old files in its own format takes the same exclusive lock.
 
 ## Local code graph and model routing
 
