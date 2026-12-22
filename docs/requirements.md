@@ -2,9 +2,11 @@
 
 [Architecture](architecture.md) · [Milestones](milestones.md) · [Verification matrix](verification-matrix.md)
 
-**Proposed obligations · 36 requirements**
+**Proposed obligations · 52 requirements**
 
 Each ID names a testable outcome. The milestone identifies the first planned acceptance point. All results start pending. Keep an ID when refining its wording. If its meaning changes, allocate a new ID and retain the retired one with a successor link.
+
+Two documents define the terms used here. [Graph semantics](design/graph-semantics.md) covers definitions, references, calls, evidence classes and completeness. The [evaluation protocol](evaluation/protocol.md) covers frontier input tokens, usage fields, the quality margin and the rules for a verdict.
 
 ## Accuracy
 
@@ -31,6 +33,24 @@ Return call direction and distinct reachable symbols within a requested depth.
 Label inferred dependencies and suggested tests separately from compiler-confirmed edges.
 
 [ZE-M2 · Impact analysis](verification-matrix.md#ze-m2)
+
+### EXP-ACC-005
+
+Measure precision and recall for definitions and references on the labelled corpus, by language and evidence class, against floors declared before the run. Include calls from ZE-M2.
+
+[ZE-M1 · Corpus scorer](verification-matrix.md#ze-m1)
+
+### EXP-ACC-006
+
+Give every returned definition, reference and edge one [evidence class](design/graph-semantics.md#evidence-classes-for-tools) and name its producer and version.
+
+[ZE-M1 · Reference engine](verification-matrix.md#ze-m1)
+
+### EXP-ACC-007
+
+Return a shortest path between two symbols with evidence for each edge. When there is none, say whether that is verified or unknown.
+
+[ZE-M2 · Graph traversal](verification-matrix.md#ze-m2)
 
 ## Coverage
 
@@ -72,6 +92,24 @@ Include new, changed and deleted files in the active worktree view.
 
 [ZE-M4 · Overlay manager](verification-matrix.md#ze-m4)
 
+### EXP-FRESH-004
+
+Answer from the current bytes of the active worktree, including new, changed and deleted files, or return a partial result that names the stale files.
+
+[ZE-M1 · Index updater](verification-matrix.md#ze-m1)
+
+### EXP-FRESH-005
+
+Give every result from an index a versioned digest of the exact bytes in its authorized scope, the base revision, and whether that scope has uncommitted changes.
+
+[ZE-M1 · Index reader](verification-matrix.md#ze-m1)
+
+### EXP-FRESH-006
+
+When the index cannot serve the current snapshot, return either a bounded search of the current bytes as a separately identified result, or a partial result that names the limitation. Never mix the two.
+
+[ZE-M2 · Query engine](verification-matrix.md#ze-m2)
+
 ## Evidence
 
 ### EXP-EVD-001
@@ -91,6 +129,20 @@ Preserve references, completeness and snapshot identity across CLI and MCP.
 Link substantive claims to evidence and mark unresolved questions explicitly.
 
 [ZE-M3 · Answer composer](verification-matrix.md#ze-m3)
+
+## Requests
+
+### EXP-API-001
+
+Accept a versioned structured request that names the operation, target and depth through both CLI and MCP. Return an unsupported or invalid request as an ordinary result without starting work.
+
+[ZE-M2 · Request parser](verification-matrix.md#ze-m2)
+
+### EXP-API-002
+
+Create a request ID for every request and return it as early as the transport allows. Echo an optional caller correlation ID, and never use it for identity, access, lookup or cancellation.
+
+[ZE-M2 · Request supervisor](verification-matrix.md#ze-m2)
 
 ## Isolation
 
@@ -116,7 +168,7 @@ Require authorization for each repository in a cross-project query.
 
 ### EXP-PERF-001
 
-Target a median warm deterministic query below 100 ms on a declared reference corpus and host.
+Target a median warm deterministic query below 100 ms on a declared [reference corpus and host](verification-matrix.md#performance-reference).
 
 [ZE-M1 · Query engine](verification-matrix.md#ze-m1)
 
@@ -154,9 +206,21 @@ Use only configured inference routes and never silently escalate to paid inferen
 
 ### EXP-COST-004
 
-Measure the 50% median frontier-input reduction hypothesis against a predeclared task-quality margin.
+Measure the 50% median [frontier-input](evaluation/protocol.md#42-frontier-input-tokens) reduction hypothesis against a predeclared [task-quality margin](evaluation/protocol.md#81-why-10-points-with-a-5-point-floor).
 
 [ZE-M5 · Evaluation runner](verification-matrix.md#ze-m5)
+
+### EXP-COST-005
+
+Reserve the largest possible use before each provider call. Refuse the call when a remaining limit cannot cover it.
+
+[ZE-M3 · Investigation planner](verification-matrix.md#ze-m3)
+
+### EXP-COST-006
+
+Record the provider's request ID for each provider call and mark each usage value measured, estimated or missing.
+
+[ZE-M3 · Provider gateway](verification-matrix.md#ze-m3)
 
 ## Privacy
 
@@ -177,6 +241,12 @@ Send only authorized, scoped evidence to an approved destination.
 Omit prompts, raw source and credentials from ordinary logs.
 
 [ZE-M2 · Diagnostics](verification-matrix.md#ze-m2)
+
+### EXP-PRIV-004
+
+Import compiler data only from a file the user supplies, and never run the tool that produces it. Data that does not match the current snapshot and configuration cannot confirm an edge.
+
+[ZE-M2 · Compiler data importer](verification-matrix.md#ze-m2)
 
 ## Determinism
 
@@ -212,6 +282,32 @@ Bound the explorer to one investigation level.
 
 [ZE-M3 · Investigation supervisor](verification-matrix.md#ze-m3)
 
+### EXP-RES-004
+
+Keep one terminal record for each request, so that the outcome and usage of a cancelled request stay readable when the transport allows no reply.
+
+[ZE-M2 · Request supervisor](verification-matrix.md#ze-m2)
+
+## Evaluation
+
+### EXP-EVAL-001
+
+Freeze the metrics, gates, quality margin, questions and answer key before any run they judge, and detect every later change.
+
+[ZE-M0 · Evaluation runner](verification-matrix.md#ze-m0)
+
+### EXP-EVAL-002
+
+Capture Claude Code and Codex baselines under the evaluation protocol, including failures, exclusions and unavailable arms.
+
+[ZE-M0 · Evaluation runner](verification-matrix.md#ze-m0)
+
+### EXP-EVAL-003
+
+Compare index inputs, existing graph tools and storage options against a written rubric. Record each choice with its reason and state what was measured and what was only read.
+
+[ZE-M0 · Decision records](verification-matrix.md#ze-m0)
+
 ## Cross-platform requirements
 
 See the [native targets and evidence rules](verification-matrix.md#native-targets).
@@ -245,3 +341,9 @@ Preserve a complete readable index across interrupted replacement and concurrent
 Produce equivalent ordered evidence and completion state across native hosts and transports for the same snapshot and query.
 
 [ZE-M2 · CLI and MCP adapters](verification-matrix.md#ze-m2)
+
+### EXP-PLAT-006
+
+Answer from a prepared index in a read-only location without creating files beside it.
+
+[ZE-M2 · Index store](verification-matrix.md#ze-m2)
