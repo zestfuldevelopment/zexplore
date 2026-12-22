@@ -182,3 +182,102 @@ fn exp_cost_001_codex_delegate_needs_its_session_record() {
     let u = parse(Cli::Codex, &stream, &[unfinished, main]).0;
     assert_eq!(u.delegate, UNKNOWN);
 }
+
+/// Repeated input must not change any count.
+#[test]
+fn exp_cost_001_codex_a_repeated_session_record_counts_once() {
+    let stream = read("codex-delegate");
+    let main = read("codex-delegate.parent.session");
+    let child = read("codex-delegate.child.session");
+    let once = parse(Cli::Codex, &stream, &[main.clone(), child.clone()]).0;
+    assert_eq!(
+        (once.tree.input_total, once.reconciles),
+        (Some(73_500), Some(true))
+    );
+    // Real child files repeat the parent's metadata, and can repeat its history.
+    let forked = format!("{child}{main}");
+    for files in [
+        vec![main.clone(), child.clone(), child.clone()],
+        vec![child.clone(), main.clone(), main.clone()],
+        vec![main.clone(), forked],
+    ] {
+        let again = parse(Cli::Codex, &stream, &files).0;
+        assert_eq!(
+            (again.parent, again.delegate, again.tree),
+            (once.parent, once.delegate, once.tree)
+        );
+        assert_eq!(again.requests.len(), once.requests.len());
+        assert_eq!(again.subagents_started, once.subagents_started);
+        assert_eq!(again.reconciles, Some(true));
+    }
+}
+
+#[test]
+fn exp_cost_001_codex_contradictory_identities_do_not_reconcile() {
+    let stream = read("codex-delegate");
+    let main = read("codex-delegate.parent.session");
+    let child = read("codex-delegate.child.session");
+    let changed = |from: &str, to: &str| {
+        assert!(child.contains(from));
+        child.replace(from, to)
+    };
+    for bad in [
+        format!("{child}{}", changed("70000", "70001")), // One response, two counts.
+        changed(
+            r#""session_id":"p","response_id""#,
+            r#""session_id":"q","response_id""#,
+        ),
+        changed(r#""response_id":"r3","#, ""),
+        changed(
+            r#""thread_id":"c","session_id":"p","response_id""#,
+            r#""session_id":"p","response_id""#,
+        ),
+    ] {
+        let usage = parse(Cli::Codex, &stream, &[main.clone(), bad]).0;
+        assert_eq!(usage.reconciles, Some(false));
+        assert_eq!((usage.delegate, usage.tree), (UNKNOWN, UNKNOWN));
+    }
+}
+
+/// Without the whole run's usage there is nothing to check the parent against.
+#[test]
+fn exp_cost_001_claude_reconciles_only_with_a_whole_run_total() {
+    let stream = read("claude-delegate");
+    let without = |keys: &[&str]| {
+        let lines = stream.lines().map(|line| {
+            let mut event: serde_json::Value = serde_json::from_str(line).unwrap();
+            if let Some(models) = event.get_mut("modelUsage").and_then(|m| m.as_object_mut()) {
+                for model in models.values_mut() {
+                    keys.iter()
+                        .for_each(|k| drop(model.as_object_mut().unwrap().remove(*k)));
+                }
+            }
+            if keys.contains(&"modelUsage") {
+                event.as_object_mut().unwrap().remove("modelUsage");
+            }
+            event.to_string() + "\n"
+        });
+        parse(Cli::Claude, &lines.collect::<String>(), &[]).0
+    };
+    let whole = without(&[]);
+    assert_eq!(whole.reconciles, Some(true));
+    for needed in [
+        "modelUsage",
+        "inputTokens",
+        "cacheReadInputTokens",
+        "outputTokens",
+    ] {
+        let usage = without(&[needed]);
+        assert_eq!(usage.reconciles, None, "{needed}");
+        assert_eq!(usage.parent, whole.parent, "what is known stays known");
+    }
+    let splits = [
+        "cacheCreationEphemeral5mInputTokens",
+        "cacheCreationEphemeral1hInputTokens",
+        "thinkingTokens",
+    ];
+    let usage = without(&splits);
+    assert_eq!(usage.reconciles, Some(true));
+    assert_eq!(usage.tree.input_total, whole.tree.input_total);
+    assert_eq!(usage.tree.cache_write_short, None);
+}

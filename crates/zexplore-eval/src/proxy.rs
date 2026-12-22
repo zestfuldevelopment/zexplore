@@ -42,14 +42,17 @@ pub struct Log {
 /// Distinct denied targets kept. The rest are counted under `other`.
 const MAX_DENIED: usize = 50;
 
-pub struct Proxy(Arc<Mutex<Log>>);
+pub struct Proxy {
+    log: Arc<Mutex<Log>>,
+    listener: std::thread::JoinHandle<()>,
+}
 
 impl Proxy {
     /// Serves until the sandbox closes its end. `allowed` holds exact `host:port` values.
     pub fn start(channel: OwnedFd, allowed: &[String]) -> Self {
         let log = Arc::new(Mutex::new(Log::default()));
         let (shared, allowed) = (Arc::clone(&log), Arc::new(allowed.to_vec()));
-        std::thread::spawn(move || {
+        let listener = std::thread::spawn(move || {
             while let Some((data, client)) = receive(channel.as_raw_fd()) {
                 match client {
                     Some(client) => {
@@ -68,11 +71,13 @@ impl Proxy {
                 }
             }
         });
-        Self(log)
+        Self { log, listener }
     }
 
-    pub fn log(&self) -> Log {
-        self.0.lock().expect("no panics while held").clone()
+    /// Waits until the sandbox has closed its end, so nothing it sent is missed.
+    pub fn finish(self) -> Log {
+        let _ = self.listener.join();
+        self.log.lock().expect("no panics while held").clone()
     }
 }
 
@@ -368,7 +373,8 @@ mod tests {
         assert_eq!(refused, "403");
         let plain = format!("GET http://{target}/ HTTP/1.1\r\n\r\n");
         assert_eq!(ask(&theirs, &plain).0, "400");
-        let log = proxy.log();
+        drop(theirs);
+        let log = proxy.finish();
         assert_eq!(log.allowed.get(&target), Some(&1));
         assert_eq!(log.denied.get("example.com:443"), Some(&1));
     }
