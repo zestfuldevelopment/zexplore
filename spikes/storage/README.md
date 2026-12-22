@@ -22,6 +22,7 @@ cargo test --release --locked            # labelled fixture, incremental against
 ./run-timings.sh <work dir> <S|M|L>      # one store at a time, prints TSV
 target/release/storage-spike concurrent <work dir> all M 8   # after run-timings at M
 target/release/storage-spike export <work dir> M             # after run-timings at M
+python3 format-version.py <empty work dir>                   # where SQLite keeps a format version
 target/release/storage-spike scan <work dir> M
 ```
 
@@ -29,10 +30,14 @@ Timing rows are `store, scale, metric, samples, median, p95, max, unit`. Scales 
 
 [`results/`](results) holds the output behind the decision record.
 
+The check scripts exit with an error on any outcome they do not expect. Known failures of a store, such as redb refusing readers after a kill, are the expected outcome for that store. LMDB behind a live read-only mount is damaged only now and then, so those rows can say `UNEXPECTED damaged`. That is a finding about LMDB and not a broken script.
+
 ## What the tests cover
 
 - `exp_fresh_001_labelled_fixture_and_edits` has two similarly named symbols in different modules. Its comment lists the expected callers, one ambiguous edge and one that cannot be resolved.
-- `exp_det_002_incremental_equals_clean` applies 39 generations of edits, renames, deletions and additions. After each, every store must hold the same facts as a clean build that saw the files in reverse order.
+- `exp_fresh_001_retargeted_re_export_rebinds_an_unchanged_importer` points a re-export at another function and expects a file nobody edited to follow it.
+- `exp_plat_004_blocked_writer_does_not_claim_to_publish` holds the write lock and starts a second writer in another process.
+- `exp_det_002_incremental_equals_clean` applies 39 generations of edits, renames, deletions, additions and retargeted re-exports. After each, every store must hold the same facts as a clean build that saw the files in reverse order.
 - `exp_plat_002_spellings_stay_distinct` stores two Unicode spellings, a case pair and a path with a space.
 - `exp_res_001_no_generation_is_an_error_not_an_empty_answer` opens an index that never published.
 
