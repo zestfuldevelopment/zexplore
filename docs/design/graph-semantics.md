@@ -140,11 +140,18 @@ A tool may claim `complete` only when all of these hold:
 4. No limit, timeout or cancellation cut the search short.
 5. No unresolved site in scope may reach the subject or any symbol the search expanded.
 
-Point 5 needs care. A site can be ruled out only if its candidates are known in full and exclude the subject. For example, `plugin.parse_config()` with an unknown receiver cannot reach a function that is never exposed under that name. A tool that cannot show this must answer `partial`. `eval` rules out nothing, so it makes every caller and reference query over its scope partial.
+Point 5 needs care, because comparing names is not enough. A function can reach an unknown receiver under another name: stored in a property, passed as an argument, or set with `setattr`. A tool may rule out the unresolved sites in scope for a symbol only when it can show all of these:
+
+- **It never escapes as a value.** Every use of its names and aliases is a direct call, an import or a re-export. Passing, storing, returning or decorating it is an escape. So is reading a method without calling it.
+- **No unresolved site uses one of its names.** This covers its own name, its aliases and exported names, both for calls and for member reads on an unknown receiver.
+- **Nothing in scope reads or writes its module, its class or an object that holds it by a computed name.** Examples are `getattr`, `setattr`, `globals()` and `object[key]`. If the object being accessed is unknown, it counts.
+- **No evaluated code or import by a computed name is in scope.** These rule out nothing, so they make every caller and reference query over their scope partial.
+
+Otherwise the answer is `partial`. Type or data-flow analysis may rule out a site that fails this test, if it proves that the site cannot reach the symbol. The labels are decided that way, by reading.
 
 An unresolvable site stays a blocker even when all its candidates are known, because the source does not say which one runs. A `dispatch` site with complete candidates is not a blocker. Its implementations are returned as `possible`.
 
-A partial answer lists its reasons. If files were left out by permission, say that the answer covers the authorized scope and do not reveal names, counts or edges from outside it (EXP-ISO-001).
+A partial answer lists its reasons. Every answer says that it covers the authorized scope, in the same words whether or not anything was left out. It never reveals that something was withheld, or any name, count or edge from outside the scope (EXP-ISO-001).
 
 In a label, `completeness` is the strongest claim the source supports and `blockers` names the edges that prevent more.
 
@@ -178,6 +185,7 @@ All source is synthetic. The labels come from reading it, and no indexer or lang
 | `rust-similar-names` | `config.rs#parse_config`, `legacy.rs#parse_config`, plus `parse_config_line` | `include`, `describe`, `load`, `reload` |
 | `typescript-similar-names` | `config.ts#parseConfig`, `legacy.ts#parseConfig`, plus `parseConfigLine` | `include`, `load`, `reload`; possibly `runNamed`, `runPlugin` |
 | `python-similar-names` | `config.py#parse_config`, `legacy.py#parse_config`, plus `parse_config_line` | `include`, `load`, `reload`; possibly `traced.wrapper` |
+| `python-renamed-value` | None. `parse_config` and `parse_yaml` are stored in an object under other names. | Possibly `call`. A check that compares names reports a false verified empty. |
 | `python-unknown-empty` | None. It pairs with the verified-empty queries above. | `unused` has no known caller and the answer is unknown |
 
 Each of the first three also holds a comment, a string and a hidden local that contain the name, an alias, a function passed as a value, a diamond, a cycle, an unused function whose empty answer is verified, and an absent name.
@@ -198,6 +206,7 @@ Each of the first three also holds a comment, a string and a hidden local that c
 | Python | `getattr(legacy, f"parse_{kind}")(text)` in `load_by_kind` | The name is computed. | `runtime` |
 | Python | `source.read()` in `read_any` | The receiver has no type. | `runtime` |
 | Python | `MemorySource().read()` in `read_memory` | The method depends on the receiver's type. | `types` |
+| Python | `plugin.run(text)` in `call` | The receiver has no type, and neither function it may reach is named `run`. | `runtime` |
 | Python | `eval(expression)` in `evaluate` | The string can call anything. | `runtime` |
 
 ### Checking them
@@ -207,6 +216,8 @@ uv run corpus/schema/check.py --self-test
 ```
 
 The checker validates both files against their schemas, compares every digest and position with the bytes on disk, and finds any use of a labelled name that has no label. It recomputes each expected answer from the labelled edges. The self-test breaks a copy of each fixture in nine ways and requires a rejection for the right reason. The checker reads files only. It never runs fixture code.
+
+The checker is an authoring aid. Evidence for EXP-PLAT-001 comes from the Rust reader (ZEXP-10), and both must agree on every fixture.
 
 It cannot tell whether a label is true, and it does not notice a definition that nobody labelled. Those need review.
 

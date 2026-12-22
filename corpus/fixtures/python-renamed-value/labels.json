@@ -1,0 +1,178 @@
+{
+  "schema_version": 1,
+  "corpus": "python-renamed-value",
+  "tree_sha256": "1d9c9f4549d1dbd5225bf7bf3aff06598c701daa4ce9d4d1232e8fbea7ec4644",
+  "labelling": "exhaustive",
+  "derivation": {
+    "method": "source_reading",
+    "author": "explore-graph",
+    "date": "2026-12-22",
+    "notes": "Facts were decided by reading the source. A script turned each chosen token into its line and column. No indexer or language server output was used."
+  },
+  "symbols": [
+    {
+      "id": "plugins.py#",
+      "name": "plugins",
+      "kind": "module",
+      "language": "python",
+      "file": "plugins.py",
+      "line": 1,
+      "column": 1,
+      "extent": [1, 25],
+      "container": null,
+      "requires": "syntax"
+    },
+    {
+      "id": "plugins.py#Plugin",
+      "name": "Plugin",
+      "kind": "class",
+      "language": "python",
+      "file": "plugins.py",
+      "line": 1,
+      "column": 7,
+      "extent": [1, 2],
+      "container": "plugins.py#",
+      "requires": "syntax"
+    },
+    {
+      "id": "plugins.py#parse_config",
+      "name": "parse_config",
+      "kind": "function",
+      "language": "python",
+      "file": "plugins.py",
+      "line": 5,
+      "column": 5,
+      "extent": [5, 6],
+      "container": "plugins.py#",
+      "requires": "syntax"
+    },
+    {
+      "id": "plugins.py#parse_yaml",
+      "name": "parse_yaml",
+      "kind": "function",
+      "language": "python",
+      "file": "plugins.py",
+      "line": 9,
+      "column": 5,
+      "extent": [9, 10],
+      "container": "plugins.py#",
+      "requires": "syntax"
+    },
+    {
+      "id": "plugins.py#unused",
+      "name": "unused",
+      "kind": "function",
+      "language": "python",
+      "file": "plugins.py",
+      "line": 13,
+      "column": 5,
+      "extent": [13, 14],
+      "container": "plugins.py#",
+      "requires": "syntax"
+    },
+    {
+      "id": "plugins.py#build",
+      "name": "build",
+      "kind": "function",
+      "language": "python",
+      "file": "plugins.py",
+      "line": 17,
+      "column": 5,
+      "extent": [17, 21],
+      "container": "plugins.py#",
+      "requires": "syntax"
+    },
+    {
+      "id": "plugins.py#call",
+      "name": "call",
+      "kind": "function",
+      "language": "python",
+      "file": "plugins.py",
+      "line": 24,
+      "column": 5,
+      "extent": [24, 25],
+      "container": "plugins.py#",
+      "requires": "syntax"
+    }
+  ],
+  "edges": [
+    {
+      "id": "e1",
+      "kind": "calls",
+      "from": "plugins.py#build",
+      "site": {"file": "plugins.py", "line": 18, "column": 14, "text": "Plugin"},
+      "resolution": "exact",
+      "to": "plugins.py#Plugin",
+      "requires": "syntax",
+      "note": "Construction is a call to the class."
+    },
+    {
+      "id": "e2",
+      "kind": "references",
+      "from": "plugins.py#build",
+      "site": {"file": "plugins.py", "line": 19, "column": 18, "text": "parse_config"},
+      "resolution": "exact",
+      "to": "plugins.py#parse_config",
+      "requires": "syntax",
+      "note": "Stored under the name run."
+    },
+    {
+      "id": "e3",
+      "kind": "references",
+      "from": "plugins.py#build",
+      "site": {"file": "plugins.py", "line": 20, "column": 27, "text": "parse_yaml"},
+      "resolution": "exact",
+      "to": "plugins.py#parse_yaml",
+      "requires": "syntax",
+      "note": "Stored under a name known only at run time, which may be run."
+    },
+    {
+      "id": "e4",
+      "kind": "calls",
+      "from": "plugins.py#call",
+      "site": {"file": "plugins.py", "line": 25, "column": 19, "text": "run"},
+      "resolution": "unresolvable",
+      "to": null,
+      "requires": "runtime",
+      "reason": "untyped_receiver",
+      "candidates": ["plugins.py#parse_config", "plugins.py#parse_yaml"],
+      "candidates_complete": true,
+      "note": "Neither candidate is named run."
+    }
+  ],
+  "text_matches": [],
+  "queries": [
+    {
+      "id": "callers-property",
+      "operation": "callers",
+      "subject": "plugins.py#parse_config",
+      "depth": 1,
+      "expected": {
+        "completeness": "partial",
+        "results": [{"symbol": "plugins.py#call", "depth": 1, "certainty": "possible"}],
+        "blockers": ["e4"]
+      },
+      "note": "A name-only check finds nothing here and wrongly reports verified empty."
+    },
+    {
+      "id": "callers-setattr",
+      "operation": "callers",
+      "subject": "plugins.py#parse_yaml",
+      "depth": 1,
+      "expected": {
+        "completeness": "partial",
+        "results": [{"symbol": "plugins.py#call", "depth": 1, "certainty": "possible"}],
+        "blockers": ["e4"]
+      },
+      "note": "A name-only check finds nothing here and wrongly reports verified empty."
+    },
+    {
+      "id": "callers-unused",
+      "operation": "callers",
+      "subject": "plugins.py#unused",
+      "depth": 1,
+      "expected": {"completeness": "complete", "results": [], "blockers": []},
+      "note": "Verified empty. The function never escapes, and nothing reads or writes its module by a computed name."
+    }
+  ]
+}
