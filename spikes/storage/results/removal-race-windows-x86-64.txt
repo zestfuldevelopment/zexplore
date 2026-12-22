@@ -1,0 +1,25 @@
+# GitHub-hosted runner, run 51188061994, branch zexp-14-native-spike at 6f77cb3a51ffd1f74b1935d78368a0fbc717a79f
+# The spike's code is the same as at 242b84111cd3864a262ee595c4c422d7fedee12b.
+windows x86_64, SQLite 3.55.0, 3 openers, 7 s per case, 500 us pause after each deletion
+lock	ok	free before anyone uses the index
+lock	ok	two processes share it, exclusive refused
+lock	ok	time of last use can be set while it is shared
+lock	note	deleting an index that another process has open: refused (The process cannot access the file because it is being used by another process. (os error 32))
+lock	ok	one closed, one left, exclusive refused
+lock	ok	the last one was killed, exclusive granted
+paused	found, not opened	removal allowed	error: unable to open database file: <work dir>/removal-race/found-not-opened/index.db
+paused	opened, not read	removal refused	right
+case	removals	right	errors	older	removed while open	kept, in use	deletion refused	companions left
+none main-first, rebuilt after 0 ms	525	788	64	0	0	0	736	0
+  64 x error: unable to open database file: <work dir>/removal-race/none-main-first-0/index.db
+none main-first, rebuilt after 60 ms	95	155	19	0	0	0	132	0
+  19 x error: unable to open database file: <work dir>/removal-race/none-main-first-60/index.db
+none wal-first, rebuilt after 0 ms	467	940	55	136	0	0	803	4
+  55 x error: unable to open database file: <work dir>/removal-race/none-wal-first-0/index.db
+none wal-first, rebuilt after 60 ms	95	182	13	28	0	0	85	0
+  13 x error: unable to open database file: <work dir>/removal-race/none-wal-first-60/index.db
+lock main-first, rebuilt after 0 ms	675	1079	0	0	0	1022	0	0
+lock main-first, rebuilt after 60 ms	99	168	0	0	0	197	0	0
+lock wal-first, rebuilt after 0 ms	665	1068	0	0	0	1178	0	0
+lock wal-first, rebuilt after 60 ms	99	169	0	0	0	189	0	0
+ok
