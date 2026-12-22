@@ -37,7 +37,7 @@ From ZE-M3 a request can carry a free-text question instead:
 }
 ```
 
-- **Operations.** Definitions, references and literal search work from ZE-M1. Callers, callees, dependencies, impact, tests and a path between two symbols arrive in ZE-M2. `target.path` is optional. If a name matches several symbols, return them all as candidates and mark the answer partial. A path answer uses the fewest edges, prefers a certain path to a possible one, and breaks ties by the [result order](design/graph-semantics.md#queries).
+- **Operations.** Definitions, references and literal search work from ZE-M1. Callers, callees, dependencies, impact, tests, a path between two symbols and `status` arrive in ZE-M2. `target.path` is optional. If a name matches several symbols, return them all as candidates and mark the answer partial. A path answer uses the fewest edges, prefers a certain path to a possible one, and breaks ties by the [result order](design/graph-semantics.md#queries).
 - **Result.** Return the request ID, status, snapshot identity, answer, evidence, completeness with its reasons, and usage. Each citation has a repository-relative path and an inclusive line range that exists in the selected snapshot. Existence alone cannot establish that the cited code supports the answer.
 - **Status.** One of complete, partial, cancelled, denied or failed. An empty answer also says whether it is verified or unknown. An unsupported or invalid request gets an ordinary result with status failed and a [reason code](#reason-codes), not a transport error.
 - **Exhaustion.** Return partial evidence with the reason. Record unknown usage as unknown. Never silently broaden access or switch to a paid provider.
@@ -97,7 +97,7 @@ The first cause recorded ends the request. If several are pending at the same ch
 
 ### Snapshot identity
 
-Every result from an index names the bytes that were indexed (EXP-FRESH-005): a snapshot digest with its rule name, a configuration digest, whether the authorized scope has uncommitted changes and, if the caller may see it, the base revision. The configuration digest covers parser versions, launch settings, and the configuration and ignore files inside the grant. Files outside the grant are not read for this, so the launcher supplies any ignore rules that live there. A local generation number never appears in a citation.
+Every result from an index names the bytes that were indexed (EXP-FRESH-005): a snapshot digest with its rule name, a configuration digest, whether the authorized scope has uncommitted changes, and its [content state](#content-state). A caller granted the whole repository also gets the base revision, its Git tree ID and the Git object format. The configuration digest covers parser versions, launch settings, and the configuration and ignore files inside the grant. Files outside the grant are not read for this, so the launcher supplies any ignore rules that live there. A local generation number never appears in a citation.
 
 The merged [tree digest](design/graph-semantics.md#what-the-tree-digest-covers) covers pinned commits and fixtures. A working tree uses a second rule, `zexplore-worktree-1`. It is SHA-256 over the line `zexplore-worktree-1\n`, then one line per entry sorted by the UTF-8 bytes of the path:
 
@@ -110,9 +110,24 @@ The merged [tree digest](design/graph-semantics.md#what-the-tree-digest-covers) 
 
 - **Bytes on disk, not Git blobs.** Line ranges must match the bytes that were indexed (EXP-PLAT-003). LF and CRLF checkouts of one commit therefore have different digests.
 - **Only the authorized scope counts.** A digest of the whole tree would change when a withheld file changes, and so reveal it (EXP-ISO-001).
-- **The base revision is for callers granted the whole repository.** A commit that touches only withheld files still changes the revision, so it would reveal activity there. Under a path-limited grant the field is absent, and the scoped digest identifies the snapshot instead. This depends only on the grant, never on whether anything is actually hidden. A request that narrows its own scope under a full grant still gets the revision.
+- **The base revision, tree ID and object format are for callers granted the whole repository.** A commit that touches only withheld files still changes the first two, so they would reveal activity there. Under a path-limited grant all three are absent, and the scoped digest identifies the snapshot instead. This depends only on the grant, never on whether anything is actually hidden. A request that narrows its own scope under a full grant still gets all three.
 - **Not covered:** file modes, empty directories and ignored files. Paths that are not UTF-8 or contain a newline are not supported and are reported as skipped.
-- **Comparing products.** Two digests can be compared only if their rule names and scopes match. Otherwise the answer is "cannot tell", never "different". A tool that runs code may need file modes and can keep its own rule. Under a full grant, both can still compare the base revision and the uncommitted-changes flag.
+- **Comparing products.** Two digests can be compared only if their rule names and scopes match. Otherwise the answer is "cannot tell", never "different". A tool that runs code may need file modes and can keep its own rule. Under a full grant, two products can compare Git tree IDs instead, if the object formats match and both report `exact_commit` **for the whole repository**. The tree ID always describes the whole commit, so a request with a narrower scope can be `exact_commit` while files outside that scope differ.
+
+#### Content state
+
+This says what was on disk in the authorized scope, not only what was indexed. File modes are not compared.
+
+| State | Meaning |
+| --- | --- |
+| `exact_commit` | Every file in scope was checked against the base commit. The bytes match, and nothing is missing or added. |
+| `commit_plus_changes` | Something differs from the base commit |
+| `not_git` | The files do not come from a Git repository |
+| `unknown` | The check was not made, did not finish, or met a submodule or a file it could not read |
+
+An ignored file in scope rules out `exact_commit`, and so does a checkout that converted line endings. The state can therefore be `commit_plus_changes` while the uncommitted-changes flag is false, because that flag follows Git and leaves both out.
+
+A `status` request returns the identity of the index without running a query. It says whether the current tree was checked against it. If not, the content state is `unknown`. The check can take as long as reading every file in scope. The same rules about the grant apply.
 
 ## Local code graph and model routing
 

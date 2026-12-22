@@ -100,7 +100,7 @@ Answer from the current bytes of the active worktree, including new, changed and
 
 ### EXP-FRESH-005
 
-Give every result from an index a versioned digest of the exact bytes in its authorized scope, and whether that scope has uncommitted changes. Give the base revision only to a caller granted the whole repository.
+Give every result from an index a versioned digest of the exact bytes in its authorized scope, whether that scope has uncommitted changes, and whether it holds exactly one commit. Give the base revision and Git tree ID only to a caller granted the whole repository.
 
 [ZE-M1 · Index reader](verification-matrix.md#ze-m1)
 
