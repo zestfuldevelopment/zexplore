@@ -502,6 +502,48 @@ fn scan(root: &Path, scale: &str) -> Res<()> {
     Ok(())
 }
 
+/// Can a file be renamed over, or deleted, while something holds it? (EXP-PLAT-004)
+fn replace(root: &Path) -> Res<()> {
+    use storage_spike::store::open as open_store;
+    let show = |r: std::io::Result<()>| r.map_or_else(|e| format!("refused ({e})"), |_| "allowed".into());
+    for holder in ["nothing", "std::fs::File", "mmap", "sqlite", "redb", "lmdb"] {
+        for op in ["rename_over", "delete"] {
+            let dir = fresh_dir(root, "replace", "probe");
+            let (new, mut target) = (dir.join("new"), dir.join("target"));
+            std::fs::write(&new, vec![b'n'; 8192])?;
+            std::fs::write(&target, vec![b'o'; 8192])?;
+            let mut file = None;
+            let mut map = None;
+            let mut store = None;
+            match holder {
+                "nothing" => {}
+                "std::fs::File" => file = Some(std::fs::File::open(&target)?),
+                "mmap" => map = Some(unsafe { memmap2::Mmap::map(&std::fs::File::open(&target)?)? }),
+                kind => {
+                    let kind = if kind == "sqlite" { "sqlite-full" } else { kind };
+                    let mut s = open_store(kind, &dir, Mode::ReadWrite)?;
+                    s.replace_all(&resolve_all(&make_repo(5, SEED)), 1)?;
+                    store = Some(s);
+                    target = dir.join(match holder { "sqlite" => "index.db", "redb" => "index.redb", _ => "data.mdb" });
+                }
+            }
+            let r = if op == "delete" { std::fs::remove_file(&target) } else { std::fs::rename(&new, &target) };
+            let mut still_old = String::from("-");
+            if let Some(f) = &mut file {
+                let mut b = [0];
+                f.read_exact(&mut b)?;
+                still_old = (b[0] == b'o').to_string();
+            }
+            if let Some(m) = &map {
+                still_old = (m[0] == b'o').to_string();
+            }
+            println!("{holder}\t{op}\t{}\tholder_still_sees_old_bytes={still_old}", show(r));
+            drop(store);
+        }
+    }
+    Ok(())
+}
+
 fn main() -> Res<()> {
     let a: Vec<String> = std::env::args().skip(1).collect();
     let a: Vec<&str> = a.iter().map(String::as_str).collect();
@@ -516,12 +558,13 @@ fn main() -> Res<()> {
         ["held", root, k] => each(k, &|k| held(Path::new(root), k)),
         ["contend", root, k] => each(k, &|k| contend(Path::new(root), k)),
         ["readonly", root, k] => each(k, &|k| readonly(Path::new(root), k)),
+        ["replace", root] => replace(Path::new(root)),
         ["scan", root, scale] => scan(Path::new(root), scale),
         ["child-write", d, k, f, e, s] => child_write(Path::new(d), k, f.parse()?, e.parse()?, s.parse()?),
         ["child-rebuild", d, k, f] => child_rebuild(Path::new(d), k, f.parse()?),
         ["child-read", d, k, f, s] => child_read(Path::new(d), k, f.parse()?, s.parse()?),
         ["child-hold", d, k] => child_hold(Path::new(d), k),
         ["child-hold-write", d, k] => child_hold_write(Path::new(d), k),
-        _ => Err("usage: bench|kill|concurrent|held|contend|readonly|scan, see README.md".into()),
+        _ => Err("usage: bench|kill|concurrent|held|contend|readonly|replace|scan, see README.md".into()),
     }
 }

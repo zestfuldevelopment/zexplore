@@ -18,5 +18,6 @@ for k in sqlite-full sqlite-normal sqlite-copy redb lmdb flat; do
   echo "held $k"
   echo "readonly $k"
 done | xargs -P "${2:-6}" -L 1 "$0" --one "$work"
+"$bin" replace "$work" > "$work/out/replace.txt" 2>&1 || echo "FAILED: replace" >> "$work/out/replace.txt"
 cat "$work"/out/*.txt
 ! grep -q FAILED "$work"/out/*.txt
