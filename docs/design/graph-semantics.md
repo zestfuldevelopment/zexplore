@@ -171,7 +171,7 @@ An answer is `complete` or `partial`. Completeness is relative to the authorized
 A tool may claim `complete` only when all of these hold:
 
 1. The subject resolved to one symbol. For a definitions query, no unexpanded macro or evaluated code could define the name.
-2. Every file in scope was read, is in a supported language and parsed without errors.
+2. Every source file in scope was read, is in a supported language and parsed without errors. A file whose format is on a published list of formats that hold no code, such as TOML, JSON, Markdown and images, does not count here. Any other file does, so an unknown format makes the answer partial. For `search`, every text file in scope was read, whatever its format.
 3. The index matches the bytes of the snapshot.
 4. No limit, timeout or cancellation cut the search short.
 5. No unresolved site in scope may reach the subject or any symbol the search expanded.
