@@ -1,7 +1,8 @@
 # Query list for the speed target
 
-The fixed list of structured requests for EXP-PERF-001 at ZE-M1. It was chosen before anyone timed
-anything, by the rule below. EXP-PERF-001 stays Pending.
+The fixed list of structured requests for EXP-PERF-001 at ZE-M1. It was chosen by the rule below,
+before anyone timed an engine. The storage spike alone has been timed on these repositories, with
+names of its own (ZEXP-55). EXP-PERF-001 stays Pending.
 
 | File | Holds |
 | --- | --- |
@@ -63,8 +64,10 @@ The run also reports, beyond what the reference asks:
 **The requests go to the query engine.** The [request contract](../../docs/architecture.md#limits) has
 the CLI and MCP answer `unsupported` to `limits.results` and `limits.wall_ms` until ZE-M2, while the
 engine applies both from ZE-M1. A ZE-M1 run through the CLI or MCP would therefore fail every query.
-A time taken at the engine leaves out starting a process and reading JSON, so the report says where
-it was taken.
+The run uses one process with the index open, and a time goes from the raw request text to the
+complete result written as JSON. That leaves out starting a process and the transport, so the report
+says so beside the figures. It also gives one figure for opening the index and answering a first
+query, which a CLI call pays every time.
 
 ## Commands
 
@@ -79,7 +82,7 @@ corpus or the rule shows up there. Do not rewrite the list after any timing has 
 ## Limitations
 
 - The `path` of a `references` request is a file in which the lexical scan saw the name defined. Some
-  may be wrong. The engine then answers with an ordinary empty result, which is usually fast, so many
+  may be wrong. The answer is then partial with `subject_not_found`, which is usually fast, so many
   wrong paths would make the list look easier than it is. That is why the run reports their number.
 - Some paths may still define the name more than once, where every defining file does or the scan
   missed a definition. Such a request gets only candidates back and counts as `several_symbols`.
