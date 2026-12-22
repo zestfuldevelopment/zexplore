@@ -294,6 +294,28 @@ fn kill_after(args: &[&str], delay: Duration) -> Res<String> {
     out.read_to_string(&mut lines)?;
     Ok(lines)
 }
+/// The longest delay before a kill, in microseconds: `least`, or twice the slowest of three first
+/// writes. Some stores take over 60 ms to commit on a slow disk. A shorter delay would then kill
+/// every writer before its commit and test nothing after it.
+fn kill_span(least: usize, args: impl Fn() -> Res<Vec<String>>) -> Res<usize> {
+    let mut span = least;
+    for _ in 0..3 {
+        let args = args()?;
+        let mut c = spawn(&args.iter().map(String::as_str).collect::<Vec<_>>());
+        let mut out = BufReader::new(c.stdout.take().unwrap()).lines();
+        let begun = out.next().ok_or("the writer never began")??;
+        let start = Instant::now();
+        let done = out.next().ok_or("the first write never finished")??;
+        let took = start.elapsed().as_micros() as usize;
+        c.kill()?;
+        c.wait()?;
+        if !begun.starts_with("B ") || !done.starts_with("P ") {
+            return Err(format!("unexpected writer output: {begun:?}, {done:?}").into());
+        }
+        span = span.max(2 * took);
+    }
+    Ok(span)
+}
 /// Moves the oracle to generation `g` by the same edits that `child-write` makes.
 fn advance(oracle: &mut Mem, files: usize, g: u64) {
     while oracle.generation < g {
@@ -320,6 +342,19 @@ fn kill_with_reader(root: &Path, kind: &str) -> Res<()> {
     let dir = fresh_dir(root, kind, "kill-reader");
     seed(&dir, kind, "XS")?;
     let d = dir.to_str().unwrap();
+    let span = kill_span(60_000, || {
+        let dir = fresh_dir(root, kind, "kill-reader-timing");
+        seed(&dir, kind, "XS")?;
+        let args = [
+            "child-write",
+            dir.to_str().unwrap(),
+            kind,
+            "200",
+            "10",
+            "600",
+        ];
+        Ok(args.map(String::from).to_vec())
+    })?;
     let mut rng = Rng(21);
     let reader = spawn(&["child-read", d, kind, "200", "20"]);
     let start = Instant::now();
@@ -334,7 +369,7 @@ fn kill_with_reader(root: &Path, kind: &str) -> Res<()> {
     while start.elapsed() < Duration::from_secs(18) {
         let lines = kill_after(
             &["child-write", d, kind, "200", "10", "600"],
-            Duration::from_micros(rng.below(60_000) as u64),
+            Duration::from_micros(rng.below(span) as u64),
         )?;
         // The writer names its first generation from what it found, which must be one we expect.
         let first: u64 = lines
@@ -367,7 +402,8 @@ fn kill_with_reader(root: &Path, kind: &str) -> Res<()> {
     let complete =
         seen == digest(&oracle.rows()) && (g == last.published || Some(g) == last.in_flight);
     println!(
-        "{kind}\tkills_beside_a_reader={kills}\tinside_write={inside}\treader_queries={n}\terrors={errors}\tmixed={mixed}\tgenerations_seen={gens}\tfinal_generation={g}\tfinal_rows_match_oracle={complete}"
+        "{kind}\tlongest_delay_ms={}\tkills_beside_a_reader={kills}\tinside_write={inside}\treader_queries={n}\terrors={errors}\tmixed={mixed}\tgenerations_seen={gens}\tfinal_generation={g}\tfinal_rows_match_oracle={complete}",
+        span / 1000
     );
     if errors != "0"
         || mixed != "0"
@@ -393,6 +429,22 @@ fn kill(root: &Path, kind: &str, mode: &str, rounds: usize) -> Res<()> {
         open(kind, &dir, Mode::ReadWrite)?.replace_all(&oracle.rows(), 1)?;
     }
     let mut committed = if first { 0 } else { 1 };
+    let writer = |dir: &Path| {
+        let (d, f) = (dir.to_str().unwrap(), files.to_string());
+        let args = match mode {
+            "update" => vec!["child-write", d, kind, &f, "10", "600"],
+            _ => vec!["child-rebuild", d, kind, &f],
+        };
+        args.into_iter().map(String::from).collect::<Vec<_>>()
+    };
+    let span = kill_span(if mode == "update" { 40_000 } else { 120_000 }, || {
+        let dir = fresh_dir(root, kind, &format!("kill-{mode}-timing"));
+        if !first {
+            seed(&dir, kind, "XS")?;
+        }
+        Ok(writer(&dir))
+    })?;
+    let mut after_commit = 0;
     let mut rng = Rng(7);
     let (mut inside, mut kept_old, mut got_new, mut repaired, mut none) = (0, 0, 0, 0, 0);
     for round in 0..rounds {
@@ -402,13 +454,11 @@ fn kill(root: &Path, kind: &str, mode: &str, rounds: usize) -> Res<()> {
             fresh_dir(root, kind, "kill-first");
             committed = 0;
         }
-        let (d, f) = (dir.to_str().unwrap(), files.to_string());
-        let (args, span) = match mode {
-            "update" => (vec!["child-write", d, kind, &f, "10", "600"], 40_000),
-            _ => (vec!["child-rebuild", d, kind, &f], 120_000),
-        };
+        let args = writer(&dir);
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
         let lines = kill_after(&args, Duration::from_micros(rng.below(span) as u64))?;
         let said = said(&lines, committed)?;
+        after_commit += (said.published > committed) as u32;
         // A reader arrives first. Only a store that asks for a repair gets a writer. Any other
         // refusal, and any damage, fails the check.
         let got = read_all(kind, &dir, Mode::ReadOnly).or_else(|e| {
@@ -451,11 +501,12 @@ fn kill(root: &Path, kind: &str, mode: &str, rounds: usize) -> Res<()> {
         committed = g;
     }
     println!(
-        "{kind}\t{mode}\trounds={rounds}\tkilled_inside_write={inside}\told_complete={kept_old}\tnew_complete={got_new}\tunpublished_confirmed={none}\tneeded_a_writer_to_repair={repaired}"
+        "{kind}\t{mode}\trounds={rounds}\tkilled_inside_write={inside}\told_complete={kept_old}\tnew_complete={got_new}\tunpublished_confirmed={none}\tneeded_a_writer_to_repair={repaired}\tkilled_after_a_commit={after_commit}\tlongest_delay_ms={}",
+        span / 1000
     );
-    if inside == 0 || inside != kept_old + got_new + none {
+    if inside == 0 || after_commit == 0 || inside != kept_old + got_new + none {
         return Err(format!(
-            "{kind} {mode}: no kill landed inside a write, or the counts disagree"
+            "{kind} {mode}: no kill landed inside a write or after a commit, or the counts disagree"
         )
         .into());
     }
