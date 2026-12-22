@@ -304,7 +304,7 @@ Give every stored settings file a format version. Refuse to run on a missing or 
 
 ### EXP-CFG-002
 
-Combine limits on access, destinations and budget to the strictest. Settings from a repository can never widen the paths searched, the model route or the budget.
+Combine limits on access, destinations and budget to the strictest of the sources that were read. Settings from a repository can never widen the paths searched, the model route or the budget.
 
 [ZE-M2 · Settings loader](verification-matrix.md#ze-m2)
 
