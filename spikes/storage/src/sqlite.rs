@@ -210,12 +210,33 @@ fn connect(path: &Path, mode: Mode) -> Res<Connection> {
     Ok(c)
 }
 
+/// Leaves the -wal and -shm files in place on close. Without them, a process that may not write
+/// to the directory cannot open the database at all.
+fn persist_wal(c: &Connection) -> Res<()> {
+    let mut on: std::ffi::c_int = 1;
+    // The handle is live for the call, and this opcode reads and writes one int.
+    let rc = unsafe {
+        rusqlite::ffi::sqlite3_file_control(
+            c.handle(),
+            std::ptr::null(),
+            rusqlite::ffi::SQLITE_FCNTL_PERSIST_WAL,
+            (&raw mut on).cast(),
+        )
+    };
+    if rc == rusqlite::ffi::SQLITE_OK { Ok(()) } else { Err(format!("persist WAL: {rc}").into()) }
+}
+
 pub struct Wal(Connection);
 impl Wal {
     pub fn open(dir: &Path, mode: Mode, sync: &str) -> Res<Wal> {
         let c = connect(&dir.join("index.db"), mode)?;
         if mode == Mode::ReadWrite {
-            c.execute_batch(&format!("PRAGMA journal_mode=WAL; PRAGMA synchronous={sync};"))?;
+            c.execute_batch(&format!(
+                "PRAGMA journal_mode=WAL; PRAGMA synchronous={sync}; PRAGMA journal_size_limit=4194304;"
+            ))?;
+            if std::env::var_os("SPIKE_NO_PERSIST_WAL").is_none() {
+                persist_wal(&c)?;
+            }
         }
         Ok(Wal(c))
     }
