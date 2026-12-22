@@ -481,6 +481,14 @@ fn exp_cost_001_the_thirty_first_extra_start_is_refused_and_nothing_follows() {
     assert!(!sent && why.contains("start nothing more"), "{why}");
     assert_eq!(world.events("start").len(), started);
     assert_eq!(world.events("exhausted").len(), 1);
+    // Lifting the stop does not raise the limit. Grading and first starts go
+    // on, and the extra start is still refused.
+    world.resume();
+    assert!(ask(&world, "b").0);
+    world.complete("pilot");
+    let printed = world.stops("screen", "of the 30 approved are used");
+    assert!(printed["status"]["extra_starts_used"].as_u64().unwrap() <= 30);
+    assert_eq!(world.events("exhausted").len(), 2);
 }
 
 #[test]
