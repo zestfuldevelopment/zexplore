@@ -55,6 +55,21 @@ Each run writes `<out>/<run_id>/`:
 
 `class` is the protocol's class for the run (section 6) and `problems` says why. In `usage`, null means unknown. Fields named in `not_applicable` are ones the CLI never reports. `notes` says when a total may be wrong, for example after a response was cut off and retried. Claude Code counts the lost attempt in its total without showing it, so such a run does not reconcile. Codex does not count it anywhere.
 
+## Usage report
+
+Linux only. When a stage is over, `report` turns the study directory into metrics that are safe to commit, and those into the report on what the runs used.
+
+```sh
+zexplore-eval report collect <dir> metrics.json screen=<grades.json> pilot=<grades.json>
+zexplore-eval report render metrics.json > report.md
+```
+
+- **Refused:** a record whose protocol commit, digests, program, model, effort, tools or label differ from its stage's plan, or whose repository is not in it. `render` checks again, so a changed metrics file is refused too. So are grades that were made for another stage or leave out a completed run.
+- **Not before the end:** a stage with runs still to make is refused, as the protocol allows no early look. `--stopped-early` is for a stage that will not go on, and uses only blocks in which every run was made.
+- **Not kept:** prompts, answers, arguments, session identifiers and local paths. Limits other than an account's named windows are left out.
+- **Figures** follow sections 4.2, 4.3 and 6 of the protocol, and [`src/cost.rs`](src/cost.rs) is tested against its worked examples. A figure that lacks a field is unknown. One from a stopped run is "at least".
+- **The estimate for stage 2** goes from the cheapest pilot question of each kind to the dearest. With so few questions it is a range and not a confidence interval.
+
 ## Blind grading
 
 `grade` scores recorded answers as sections 4.6 and 9.3 of the protocol require. It never starts a session. `study grade` sends its batches, through the scheduler's `Sender`, which also counts the tokens.

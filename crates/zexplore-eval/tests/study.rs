@@ -310,6 +310,28 @@ fn exp_cov_001_a_dry_run_makes_the_whole_screen_and_pilot_in_the_seeded_order() 
     let guidance = guidance.join(guided.unwrap()["id"].as_str().unwrap());
     let guidance = std::fs::read_to_string(guidance.join("guidance.json")).unwrap();
     assert!(guidance.contains("Use codegraph_explore first."));
+
+    // The usage report reads what the scheduler wrote (EXP-COST-001).
+    let metrics = world.at("metrics.json").display().to_string();
+    let report = |args: &[&str]| {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_zexplore-eval"));
+        let out = command.arg("report").args(args).output().unwrap();
+        let said = String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.success(), "{said}");
+        String::from_utf8(out.stdout).unwrap()
+    };
+    report(&["collect", &world.dir(), &metrics]);
+    let text = report(&["render", &metrics]);
+    assert!(text.contains("**Test doubles stood in for both CLIs."));
+    assert!(text.contains("| Runs started, repeats included | 200 | 200 |"));
+    for arm in [
+        "closed-claude | 84",
+        "closed-codex | 84",
+        "CC-0 | 8",
+        "CX-0 | 8",
+    ] {
+        assert!(text.contains(&format!("| {arm} |")), "{arm}");
+    }
 }
 
 #[test]

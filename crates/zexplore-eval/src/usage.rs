@@ -33,7 +33,7 @@ impl Cli {
     }
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Tokens {
     pub uncached: Option<u64>,
     pub cache_read: Option<u64>,
@@ -160,7 +160,7 @@ impl Tokens {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Scope {
     Parent,
@@ -168,7 +168,7 @@ pub enum Scope {
 }
 
 /// One model response.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Request {
     pub scope: Scope,
     /// Served model for Claude, requested model for Codex.

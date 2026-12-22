@@ -39,6 +39,8 @@ fn dispatch(args: &[String]) -> Result<u8> {
         ["verify", rest @ ..] => verify(rest),
         #[cfg(target_os = "linux")]
         ["study", rest @ ..] => zexplore_eval::study_cli::command(rest),
+        #[cfg(target_os = "linux")]
+        ["report", rest @ ..] => zexplore_eval::report::command(rest),
         ["usage", cli, file, sessions @ ..] => {
             let cli = parse_cli(cli)?;
             let read =
@@ -104,6 +106,8 @@ fn dispatch(args: &[String]) -> Result<u8> {
             );
             #[cfg(target_os = "linux")]
             println!("\n{}", zexplore_eval::study_cli::HELP);
+            #[cfg(target_os = "linux")]
+            println!("\n{}", zexplore_eval::report::HELP);
             Ok(0)
         }
         _ => Err(format!("unrecognised arguments\n\n{HELP}")),
