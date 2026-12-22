@@ -1,0 +1,7 @@
+//! What one source file states, taken from its bytes alone, and how those facts resolve.
+//!
+//! This crate opens no files and knows no database. Callers pass bytes in, and the resolver will
+//! ask for other files' definitions through a trait. `tests/dependencies.rs` keeps SQLite out.
+
+pub mod evidence;
+pub mod facts;

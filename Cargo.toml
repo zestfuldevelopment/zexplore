@@ -1,6 +1,12 @@
 [workspace]
 resolver = "3"
-members = ["crates/zexplore-eval", "crates/zexplore-search-control"]
+members = [
+  "crates/zexplore",
+  "crates/zexplore-eval",
+  "crates/zexplore-index",
+  "crates/zexplore-search-control",
+  "crates/zexplore-syntax",
+]
 
 [workspace.package]
 version = "0.0.0"
