@@ -147,6 +147,35 @@ fn exp_cost_004_output_stops_at_32000_bytes_and_says_so() {
     }
 }
 
+/// Every reply keeps the limit, not just those that list matches.
+#[test]
+fn exp_cost_004_the_byte_limit_holds_for_every_reply() {
+    let repo = Repo::new("replies", &[("a.rs", "hit\n")]);
+    let long = "é".repeat(20_000);
+    let (text, failed) = repo.call(json!({"text": "A.b", "path_prefix": "a".repeat(32_000)}));
+    assert_eq!(
+        text,
+        "No searchable file has a path starting with path_prefix.\n"
+    );
+    assert!(!failed);
+    let mut unknown = json!({"text": "hit"});
+    unknown[&long] = json!(1);
+    for arguments in [
+        json!({"text": long}),
+        json!({"text": "hit", "path_prefix": long}),
+        json!({"text": "hit", "path_prefix": format!("../{long}")}),
+        json!({"text": {"a": long}}),
+        json!(long),
+        unknown.clone(),
+    ] {
+        let (text, _) = repo.call(arguments);
+        assert!(text.len() <= 32_000, "{}", text.len());
+        assert!(!text.contains('\u{fffd}'));
+    }
+    let (text, failed) = repo.call(unknown);
+    assert!(failed && text.ends_with("[Output cut at 32000 bytes. There is more.]\n"));
+}
+
 #[test]
 fn exp_cost_004_a_prefix_selects_paths_and_stays_inside() {
     let repo = Repo::new(

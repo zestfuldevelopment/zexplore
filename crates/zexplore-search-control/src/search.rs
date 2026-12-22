@@ -32,9 +32,7 @@ pub fn search(root: &Path, text: &str, prefix: Option<&str>) -> Result<String, S
         .map_err(|e| format!("text cannot be searched for: {e}"))?;
     let (files, mut unread) = files(root, &prefix);
     if files.is_empty() && unread == 0 {
-        return Ok(format!(
-            "No searchable file has a path starting with {prefix:?}.\n"
-        ));
+        return Ok("No searchable file has a path starting with path_prefix.\n".into());
     }
 
     let mut searcher = SearcherBuilder::new()
@@ -74,16 +72,40 @@ pub fn search(root: &Path, text: &str, prefix: Option<&str>) -> Result<String, S
             ));
         }
         Some(Cut::Bytes) => {
-            if !text.ends_with('\n') {
-                text.push('\n');
-            }
-            text.push_str(&format!(
-                "[Output cut at {MAX_BYTES} bytes. There is more.]\n"
-            ));
+            close(&mut text);
         }
         None => {}
     }
     Ok(text)
+}
+
+/// At most `room` bytes from the start of `text`, never splitting a character.
+fn start(text: &str, room: usize) -> &str {
+    let mut end = room.min(text.len());
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    &text[..end]
+}
+
+fn close(text: &mut String) {
+    if !text.ends_with('\n') {
+        text.push('\n');
+    }
+    text.push_str(&format!(
+        "[Output cut at {MAX_BYTES} bytes. There is more.]\n"
+    ));
+}
+
+/// Applies the byte limit to text that did not come from [`search`], such as
+/// an error that repeats part of the request.
+pub fn bounded(text: String) -> String {
+    if text.len() <= MAX_BYTES {
+        return text;
+    }
+    let mut text = start(&text, MAX_BYTES - RESERVED).to_string();
+    close(&mut text);
+    text
 }
 
 /// The prefix relative to the root. It is compared with paths found below the
@@ -181,8 +203,7 @@ impl Output {
             self.text.push_str(&line);
             return true;
         }
-        let end = (0..=room).rev().find(|i| line.is_char_boundary(*i));
-        self.text.push_str(&line[..end.unwrap_or(0)]);
+        self.text.push_str(start(&line, room));
         self.cut = Some(Cut::Bytes);
         false
     }

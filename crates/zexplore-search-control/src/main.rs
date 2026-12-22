@@ -135,5 +135,5 @@ fn call(root: &Path, arguments: &Value) -> Value {
         Ok(text) => (text, false),
         Err(why) => (format!("Error: {why}"), true),
     };
-    json!({"content": [{"type": "text", "text": text}], "isError": failed})
+    json!({"content": [{"type": "text", "text": search::bounded(text)}], "isError": failed})
 }
