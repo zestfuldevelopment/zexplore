@@ -2,7 +2,7 @@
 
 [Architecture](../architecture.md) · [Requirements](../requirements.md) · [Verification matrix](../verification-matrix.md) · [Milestones](../milestones.md)
 
-**Version 1 · No measured run has been made.** This protocol covers [EXP-COV-001](../requirements.md#exp-cov-001), [EXP-COST-001](../requirements.md#exp-cost-001), [EXP-COST-004](../requirements.md#exp-cost-004) and [EXP-PERF-003](../requirements.md#exp-perf-003). It is frozen when it merges to `main`. Every run records the protocol commit it was made under. Section 12 says how it can change.
+**Version 2 · No measured run has been made.** This protocol covers [EXP-COV-001](../requirements.md#exp-cov-001), [EXP-COST-001](../requirements.md#exp-cost-001), [EXP-COST-004](../requirements.md#exp-cost-004) and [EXP-PERF-003](../requirements.md#exp-perf-003). It is frozen when it merges to `main`. Every run records the protocol commit it was made under. Section 12 says how it can change.
 
 Claims about tools are marked **observed** (seen on the project host on 2026-12-22), **documented** (stated by the vendor, not checked here) or **unknown**.
 
@@ -234,7 +234,9 @@ If the `cache_read` of request 2 were missing instead, its `input_total`, FIT an
 **Success** is 1 or 0 per run. It is 1 when the answer states every required fact in the corpus label and makes none of the claims the label marks as wrong. A run with no final answer scores 0.
 
 - **Absent symbols:** success means saying the symbol was not found and not giving a location for it.
-- **Ambiguous evidence:** success means naming the labelled candidates and saying what stays unresolved. Confidently picking one is a failure.
+- **Ambiguous evidence:** the general rule applies. The label marks each question as decidable or undecidable from the source.
+  - *Decidable:* similar names or dispatch invite a wrong choice, but the source supports one answer. A definite correct answer succeeds. An answer that leaves the choice open has not stated the required fact, so it fails.
+  - *Undecidable:* the outcome depends on something outside the source. The label's required facts must include what it depends on. Presenting one candidate as the only outcome is always a wrong claim, whether or not the label lists it.
 - **Coding tasks:** success means the hidden check passes.
 
 **Fact coverage** is secondary. For a run it is the required facts stated ÷ the required facts in the label. For an arm it is the mean over questions of the mean over that question's runs. Every label has at least one required fact. For an absent symbol, that fact is that the symbol was not found.
@@ -392,7 +394,7 @@ This is a judgement about acceptable risk. Changing it after stage 2 begins woul
 | Three-turn sessions | 8 | Resident context |
 | Coding tasks | 12 | Descriptive |
 
-Languages are balanced as evenly as possible within each class. No repository supplies more than 6 of the 48 selected broad questions. The surplus the corpus drafts may exceed that.
+Languages are balanced as evenly as possible within each class. Ambiguous questions are a mix of decidable and undecidable ones (section 4.6). The ranking fixes the mix. Publish the count and success rate of each kind, as description only. No repository supplies more than 6 of the 48 selected broad questions. The surplus the corpus drafts may exceed that.
 
 The number 48 comes from the simulation in the [appendix](#appendix-power-simulation), with 3 repetitions and no missing runs. The token rows are for the whole token gate, with both estimates. The cost gate is not simulated.
 
@@ -416,7 +418,7 @@ The simulation assumes a between-question spread of 0.45 in the log token ratio.
 Popular repositories are probably in the models' training data, so an agent might answer without looking. Both arms gain equally, which shrinks real differences instead of inventing them, but it still weakens the test.
 
 1. **Selection.** At least half of the broad questions come from recent or little-known repositories. Well-known ones are marked.
-2. **Closed-book screen.** Before stage 1, each parent model answers every non-absent candidate question once, with the repository's name but no tools and no files. If either model succeeds, the question is replaced by the next one of its class in the corpus's fixed ranking whose repository is still under the 6-question cap. If the ranking runs out, the question stays and is flagged *memorized*. Citations are ignored here. Success is graded as in section 9.3, except that nothing needs hiding.
+2. **Closed-book screen.** Before stage 1, each parent model answers every non-absent candidate question once, with the repository's name but no tools and no files. If either model succeeds, the question is replaced. Work through the selected questions in class order (cross-file, ambiguous, lookup), then by rank. The replacement is the next unused question of the same class and language, by rank, that passed the screen and, for a broad class, keeps its repository within the 6-question cap. Count the cap over the broad questions selected at that moment, without the one being replaced. If that language has none, take the next one of the class in any language. If the class has none, the question stays and is flagged *memorized*. Publish the final count per language. Citations are ignored here. Success is graded as in section 9.3, except that nothing needs hiding.
 3. **Absent symbols are not screened**, because "it does not exist" can be guessed.
 4. **Published answers.** Expected answers are public once the corpus merges. A model trained after that date may know them. Any later stage that uses a newer model repeats the screen and says so.
 
@@ -498,6 +500,8 @@ Publish per-run derived metrics, arm manifests, the shuffle seed, protocol commi
 
 Before stage 2, a reviewed pull request may change the time limits, usage estimates, field mapping, tool allowlist or price table, and may raise the sample size. The pilot may not be used to change the gates, the margin, the primary metric or the question set.
 
+Before stage 0b, no result exists, so a reviewed pull request may also correct any other rule except the gates and the margin.
+
 The project owner may still change the quality margin before stage 2, provided no pilot result informed the change. The pull request must say so, and must update the simulation and the figures in sections 1 and 8.
 
 After stage 2 starts, any change makes a new version. Runs made under different versions are not combined.
@@ -505,6 +509,7 @@ After stage 2 starts, any change makes a new version. Runs made under different 
 | Version | Date | Change |
 | --- | --- | --- |
 | 1 | 2026-12-22 | First version |
+| 2 | 2026-12-22 | Made before any screen, pilot or measured run. Section 4.6: a definite correct answer to a decidable ambiguous question succeeds, where version 1 failed it. Section 8.2: the two kinds are reported. Section 9.1: a replacement keeps the language where it can, and the order is fixed. Section 12: rules other than the gates and margin can be corrected before stage 0b. |
 
 ## Appendix: power simulation
 
