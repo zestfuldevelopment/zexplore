@@ -1,0 +1,167 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/zestfuldevelopment/zexplore/corpus/schema/labels.schema.json",
+  "title": "zexplore ground-truth labels, version 1",
+  "description": "What is true of the source, independent of any tool. Meanings are defined in docs/design/graph-semantics.md.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "corpus", "tree_sha256", "labelling", "derivation", "symbols", "edges", "text_matches", "queries"],
+  "properties": {
+    "schema_version": { "const": 1 },
+    "corpus": { "type": "string", "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$", "description": "The manifest id." },
+    "tree_sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$", "description": "Copied from the manifest. A mismatch makes every label stale." },
+    "labelling": {
+      "enum": ["exhaustive", "selected"],
+      "description": "exhaustive: every definition, and every occurrence of a labelled name, is present, so an extra edge between labelled symbols is a false positive. selected: only the listed facts may be graded."
+    },
+    "derivation": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["method", "author", "date"],
+      "properties": {
+        "method": { "const": "source_reading" },
+        "author": { "type": "string", "minLength": 1 },
+        "date": { "type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$" },
+        "notes": { "type": "string" }
+      }
+    },
+    "symbols": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "name", "kind", "language", "file", "line", "column", "extent", "container", "requires"],
+        "properties": {
+          "id": { "$ref": "#/$defs/symbol_id" },
+          "name": { "type": "string", "minLength": 1 },
+          "kind": { "enum": ["module", "function", "method", "class", "struct", "enum", "interface", "type_alias", "constant", "variable", "field", "macro"] },
+          "language": { "type": "string" },
+          "file": { "type": "string" },
+          "line": { "$ref": "#/$defs/line" },
+          "column": { "$ref": "#/$defs/column" },
+          "extent": { "$ref": "#/$defs/lines" },
+          "container": { "oneOf": [{ "$ref": "#/$defs/symbol_id" }, { "type": "null" }] },
+          "requires": { "$ref": "#/$defs/requires" },
+          "declarations": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/site" }, "description": "Other declarations of the same symbol, such as overload signatures." },
+          "note": { "type": "string" }
+        }
+      }
+    },
+    "edges": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "kind", "from", "site", "resolution", "to", "requires"],
+        "properties": {
+          "id": { "type": "string", "pattern": "^e[0-9]+$" },
+          "kind": { "enum": ["calls", "references", "imports", "re_exports", "implements", "overrides"] },
+          "from": { "$ref": "#/$defs/symbol_id" },
+          "site": { "$ref": "#/$defs/site" },
+          "resolution": { "enum": ["exact", "dispatch", "external", "unresolvable"] },
+          "to": { "oneOf": [{ "$ref": "#/$defs/symbol_id" }, { "type": "null" }] },
+          "requires": { "$ref": "#/$defs/requires" },
+          "candidates": { "type": "array", "items": { "$ref": "#/$defs/symbol_id" }, "description": "Labelled symbols this occurrence may reach at run time." },
+          "candidates_complete": { "type": "boolean", "description": "True when the source shows that no other labelled symbol can be reached. When false the edge blocks every caller and reference query." },
+          "external": { "type": "string", "minLength": 1 },
+          "alias": { "type": "string", "minLength": 1, "description": "The new name an import or re-export introduces." },
+          "reason": { "enum": ["function_value", "computed_name", "untyped_receiver", "runtime_import", "evaluated_code"] },
+          "note": { "type": "string" }
+        },
+        "allOf": [
+          { "if": { "properties": { "resolution": { "const": "exact" } } }, "then": { "properties": { "to": { "type": "string" }, "candidates": false, "candidates_complete": false, "external": false, "reason": false } } },
+          { "if": { "properties": { "resolution": { "const": "dispatch" } } }, "then": { "required": ["candidates", "candidates_complete"], "properties": { "to": { "type": "string" }, "external": false, "reason": false } } },
+          { "if": { "properties": { "resolution": { "const": "external" } } }, "then": { "required": ["external"], "properties": { "to": { "type": "null" }, "candidates": false, "candidates_complete": false, "reason": false } } },
+          { "if": { "properties": { "resolution": { "const": "unresolvable" } } }, "then": { "required": ["reason", "candidates", "candidates_complete"], "properties": { "to": { "type": "null" }, "requires": { "const": "runtime" }, "external": false } }, "else": { "properties": { "requires": { "enum": ["syntax", "types", "expansion"] } } } }
+        ]
+      }
+    },
+    "text_matches": {
+      "type": "array",
+      "description": "Places where a labelled name or alias appears without referring to a labelled symbol.",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["site", "reason"],
+        "properties": {
+          "site": { "$ref": "#/$defs/site" },
+          "reason": { "enum": ["comment", "string", "local_binding", "unlabelled_symbol", "macro_parameter"] },
+          "note": { "type": "string" }
+        }
+      }
+    },
+    "queries": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "operation", "expected"],
+        "properties": {
+          "id": { "type": "string", "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$" },
+          "operation": { "enum": ["definitions", "references", "callers", "callees"] },
+          "name": { "type": "string", "minLength": 1, "description": "For definitions: a simple name." },
+          "subject": { "$ref": "#/$defs/symbol_id" },
+          "depth": { "type": "integer", "minimum": 1 },
+          "expected": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["completeness", "results", "blockers"],
+            "properties": {
+              "completeness": { "enum": ["complete", "partial"], "description": "The strongest claim the source supports. Empty results with 'complete' are verified empty. Empty results with 'partial' are unknown." },
+              "results": {
+                "type": "array",
+                "items": {
+                  "oneOf": [
+                    {
+                      "type": "object", "additionalProperties": false, "required": ["symbol"],
+                      "properties": { "symbol": { "$ref": "#/$defs/symbol_id" } }
+                    },
+                    {
+                      "type": "object", "additionalProperties": false, "required": ["edge"],
+                      "properties": { "edge": { "type": "string", "pattern": "^e[0-9]+$" } }
+                    },
+                    {
+                      "type": "object", "additionalProperties": false, "required": ["symbol", "depth", "certainty"],
+                      "properties": {
+                        "symbol": { "$ref": "#/$defs/symbol_id" },
+                        "depth": { "type": "integer", "minimum": 1 },
+                        "certainty": { "enum": ["certain", "possible"] }
+                      }
+                    }
+                  ]
+                }
+              },
+              "blockers": { "type": "array", "uniqueItems": true, "items": { "type": "string", "pattern": "^e[0-9]+$" }, "description": "Unresolvable edges that may reach what was asked, and any edge whose candidates are incomplete. Any blocker makes the answer partial." }
+            }
+          },
+          "note": { "type": "string" }
+        },
+        "allOf": [
+          { "if": { "properties": { "operation": { "const": "definitions" } } }, "then": { "required": ["name"], "properties": { "subject": false, "depth": false } }, "else": { "required": ["subject"], "properties": { "name": false } } },
+          { "if": { "properties": { "operation": { "enum": ["callers", "callees"] } } }, "then": { "required": ["depth"] }, "else": { "properties": { "depth": false } } }
+        ]
+      }
+    }
+  },
+  "$defs": {
+    "line": { "type": "integer", "minimum": 1, "description": "One plus the number of 0x0A bytes before the position." },
+    "column": { "type": "integer", "minimum": 1, "description": "One plus the number of bytes since the start of the line. UTF-8 bytes, not characters or UTF-16 units." },
+    "lines": { "type": "array", "prefixItems": [{ "type": "integer", "minimum": 1 }, { "type": "integer", "minimum": 1 }], "minItems": 2, "maxItems": 2, "description": "Inclusive first and last line." },
+    "symbol_id": { "type": "string", "pattern": "^[^#]+#[^#]*$" },
+    "site": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["file", "line", "column", "text"],
+      "properties": {
+        "file": { "type": "string" },
+        "line": { "$ref": "#/$defs/line" },
+        "column": { "$ref": "#/$defs/column" },
+        "text": { "type": "string", "minLength": 1, "description": "The exact token at this position." }
+      }
+    },
+    "requires": {
+      "enum": ["syntax", "types", "expansion", "runtime"],
+      "description": "The least evidence that establishes this fact. syntax: parse trees, lexical scope and the language's module rules. types: type checking. expansion: macro expansion or generated source. runtime: not decidable from source."
+    }
+  }
+}

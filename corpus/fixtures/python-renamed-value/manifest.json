@@ -1,0 +1,27 @@
+{
+  "schema_version": 1,
+  "id": "python-renamed-value",
+  "description": "Two Python functions that an unknown receiver reaches under another name, one through a property and one through setattr. A check that compares names misses both.",
+  "requirements": ["EXP-COV-001", "EXP-PLAT-001", "EXP-COV-003"],
+  "languages": ["python"],
+  "source": {"type": "embedded", "root": "files"},
+  "file_count": 1,
+  "tree_sha256": "1d9c9f4549d1dbd5225bf7bf3aff06598c701daa4ce9d4d1232e8fbea7ec4644",
+  "files": [
+    {
+      "path": "plugins.py",
+      "bytes": 333,
+      "sha256": "d1b7146ee88f179c29512df029c32aa109dcab57c625801d5ca8e0c5b986bfd5",
+      "line_endings": "lf",
+      "language": "python",
+      "role": "source"
+    }
+  ],
+  "excluded": [],
+  "filesystem": {
+    "requires_case_sensitive": false,
+    "requires_unicode_preserving": false,
+    "requires_symlinks": false,
+    "longest_path_bytes": 10
+  }
+}

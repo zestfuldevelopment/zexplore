@@ -1,0 +1,75 @@
+{
+  "schema_version": 1,
+  "id": "typescript-similar-names",
+  "description": "Two TypeScript functions named parseConfig, with overloads, a barrel file, an alias, interface dispatch, a computed member and an any receiver.",
+  "requirements": ["EXP-COV-001", "EXP-PLAT-001", "EXP-ACC-001", "EXP-ACC-002", "EXP-ACC-003", "EXP-COV-003"],
+  "languages": ["typescript"],
+  "source": {"type": "embedded", "root": "files"},
+  "file_count": 7,
+  "tree_sha256": "750189f6b491fdcc01c8b576aad62f41c8a9c51d3e4d4063151883920533ce32",
+  "files": [
+    {
+      "path": "package.json",
+      "bytes": 91,
+      "sha256": "d81492c0aed8ee7ab9323ca8a00d2d8ed1d96c0bfd3b2f942f6e7b06708f5d32",
+      "line_endings": "lf",
+      "language": null,
+      "role": "config"
+    },
+    {
+      "path": "src/config.ts",
+      "bytes": 538,
+      "sha256": "3d036417162d95c1d820374fd0888e453c2172c157ad5f7d7c60bd9adc0f41a0",
+      "line_endings": "lf",
+      "language": "typescript",
+      "role": "source"
+    },
+    {
+      "path": "src/index.ts",
+      "bytes": 118,
+      "sha256": "f3dfd95e92a63d321f66060e935cd64009dceb29dbd4cf4dd83ccfdbe2e4fa79",
+      "line_endings": "lf",
+      "language": "typescript",
+      "role": "source"
+    },
+    {
+      "path": "src/legacy.ts",
+      "bytes": 254,
+      "sha256": "ae6b0fa442beae58416c52c24ad7dc78908f4eee0c4039efd28e63967d1ce515",
+      "line_endings": "lf",
+      "language": "typescript",
+      "role": "source"
+    },
+    {
+      "path": "src/loader.ts",
+      "bytes": 1014,
+      "sha256": "ed22ea5f657414d52652a11ac3274b0456cf1767c96258acef188e31eacfbfb5",
+      "line_endings": "lf",
+      "language": "typescript",
+      "role": "source"
+    },
+    {
+      "path": "src/source.ts",
+      "bytes": 383,
+      "sha256": "2db58d63ffd697b8e61e0368658f7eec45871754994f66ed774030c3ffede823",
+      "line_endings": "lf",
+      "language": "typescript",
+      "role": "source"
+    },
+    {
+      "path": "tsconfig.json",
+      "bytes": 192,
+      "sha256": "cb1a4d1aa6ef78fd55b5edd6293052ff488fe37d0afae66c99e19a09a089f965",
+      "line_endings": "lf",
+      "language": null,
+      "role": "config"
+    }
+  ],
+  "excluded": [],
+  "filesystem": {
+    "requires_case_sensitive": false,
+    "requires_unicode_preserving": false,
+    "requires_symlinks": false,
+    "longest_path_bytes": 13
+  }
+}
