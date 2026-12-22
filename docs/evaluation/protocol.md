@@ -449,11 +449,13 @@ The key and the hidden checks are never mounted in a run. No selection may chang
 
 **Batches.** An *item* is one answer for quality, or one claim and citation pair for support. A batch is one grading request in a new session.
 
+- **IDs.** Before any shuffling, give every item in every set its own random ID: 16 lowercase hexadecimal characters, never used twice. An answer with several pairs gets one ID per pair. This is separate from the answer's ID in step 1. Save a private table that links each item ID to its set, answer and question, and for support to its claim and citation. The table is then frozen, and retries use the same IDs. The grader sees item IDs only, and is not told which items come from one answer.
 - **Size.** At most 10 items. For quality and planted answers the limit is the number of different questions in the stage, if that is below 10. The pilot has 4 questions, so its limit is 4.
 - **Contents.** Quality, support and planted items are three separate sets and never share a batch. A batch never holds two different answers to the same question, or pairs from two such answers. It shows no arm, no model and no run.
-- **Order.** For each set in each stage, sort the items of all arms by random ID as text and create a new `default_rng(20261222)`. Draw one `permutation(n)` for each grader, in the order the graders are listed in step 2. Take the items in that order. Put each one in the earliest batch that has room and that the rule on contents allows, or open a new batch.
-- **Verdicts.** The grader returns one verdict for each item ID. A verdict that is missing, malformed or given twice is never guessed. Collect those items for that grader and batch them again by the same rules, with a new generator and one permutation, up to twice. After that, the third reviewer decides a real item, and a planted item counts against the grader. The other verdicts in the batch stand.
-- **Record.** Keep each batch's grader, item IDs, order and attempt number, so that it can be repeated.
+- **Order.** For each set in each stage, sort the items of all arms by item ID as text and create a new `default_rng(20261222)`. Draw one `permutation(n)` for each grader, in the order the graders are listed in step 2. Take the items in that order. Put each one in the earliest batch that has room and that the rule on contents allows, or open a new batch. The private table supplies the answer and question that this rule needs.
+- **Verdicts.** The grader returns one verdict for each item ID. A verdict that is missing, malformed or given twice is never guessed, and the other verdicts in the batch stand.
+- **Retries.** Wait until all of a grader's batches for the set have returned. Then pool that grader's failed items over the whole set, not batch by batch. Sort the pool by item ID, create a new `default_rng(20261222)`, draw one `permutation(n)` for the pool's size and fill batches by the same rules. If items fail again, pool those once more. After two retries, the third reviewer decides a real item, and a planted item counts against the grader.
+- **Record.** Keep the table, and each batch's grader, item IDs, order and attempt number, so that it can be repeated.
 
 Steps 3 and 5 look at one answer at a time and are not batched.
 
