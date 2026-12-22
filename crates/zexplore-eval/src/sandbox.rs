@@ -152,17 +152,10 @@ impl Sandbox<'_> {
         if let Some(path) = std::env::var_os("PATH") {
             command.env("PATH", path);
         }
-        for fd in inherited.iter().map(AsRawFd::as_raw_fd) {
-            // SAFETY: fcntl is async-signal-safe and `fd` stays open until spawn.
-            unsafe {
-                command.pre_exec(move || {
-                    if libc::fcntl(fd, libc::F_SETFD, 0) == -1 {
-                        return Err(std::io::Error::last_os_error());
-                    }
-                    Ok(())
-                });
-            }
-        }
+        let keep: Vec<_> = inherited.iter().map(AsRawFd::as_raw_fd).collect();
+        // SAFETY: `before_exec` is async-signal-safe. The descriptors stay open
+        // until spawn.
+        unsafe { command.pre_exec(move || crate::seal::before_exec(&keep)) };
         Ok((command, inherited))
     }
 }
@@ -181,7 +174,10 @@ pub fn init(limit_secs: u64, channel: OwnedFd, argv: &[String]) -> Result<i32> {
         libc::fcntl(channel.as_raw_fd(), libc::F_SETFD, libc::FD_CLOEXEC);
         libc::prctl(libc::PR_SET_DUMPABLE, 0);
     }
-    let seen = surroundings()?;
+    let keyring = crate::seal::session_keyring();
+    crate::seal::filter()?;
+    let mut seen = surroundings()?;
+    seen.session_keyring = keyring;
     let listener = std::net::TcpListener::bind(("127.0.0.1", PROXY_PORT))
         .map_err(|e| format!("cannot listen inside the sandbox: {e}"))?;
     let (program, args) = argv.split_first().ok_or("nothing to run")?;
@@ -260,6 +256,8 @@ fn surroundings() -> Result<crate::proxy::Surroundings> {
         ptrace_scope: std::fs::read_to_string("/proc/sys/kernel/yama/ptrace_scope")
             .ok()
             .and_then(|s| s.trim().parse().ok()),
+        seccomp: crate::seal::filtered(),
+        session_keyring: None,
     })
 }
 

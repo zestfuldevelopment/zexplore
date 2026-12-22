@@ -44,8 +44,18 @@ fn main() {
                 &[&NESTED[..], &["--pid", "--fork", "--mount-proc"]].concat(),
                 arg,
             ),
+            "sh" => shell(&["/bin/sh", "-c", arg]),
             // A shell command as root of nested user and mount namespaces.
-            "nested-sh" => nested_shell(arg),
+            "nested-sh" => shell(&[&NESTED[..], &["--mount", "sh", "-c", arg]].concat()),
+            // Keeps a connection to the proxy open, as a CLI does.
+            "hold" => connect("127.0.0.1:3128").map(|open| {
+                std::mem::forget(open);
+                String::new()
+            }),
+            // Hides a file's text in an extended attribute of a source file.
+            "attribute" => attribute(arg),
+            // The attacks of the isolation control.
+            "imitate" | "output" | "family" | "keyring" => zexplore_eval::control::attempt(op, arg),
             "busy" => busy(arg.parse().unwrap()),
             "env" => Ok(std::env::vars().map(|(k, _)| k + " ").collect()),
             "print" => Ok(arg.into()),
@@ -111,17 +121,34 @@ fn record(line: &str) -> Result<String, String> {
 
 const NESTED: [&str; 3] = ["/usr/bin/unshare", "--user", "--map-root-user"];
 
-fn nested_shell(line: &str) -> Result<String, String> {
-    let cli = std::process::id().to_string();
-    let out = std::process::Command::new(NESTED[0])
-        .args(&NESTED[1..])
-        .args(["--mount", "sh", "-c", line])
-        .env("CLI", cli)
+/// Runs a command that finds the CLI's process in `$CLI`.
+fn shell(argv: &[&str]) -> Result<String, String> {
+    let out = std::process::Command::new(argv[0])
+        .args(&argv[1..])
+        .env("CLI", std::process::id().to_string())
         .output()
         .map_err(|e| e.to_string())?;
     match out.status.success() {
         true => Ok(String::from_utf8_lossy(&out.stdout).into_owned()),
         false => Err(String::from_utf8_lossy(&out.stderr).into_owned()),
+    }
+}
+
+fn attribute(from: &str) -> Result<String, String> {
+    let value = std::fs::read_to_string(from).map_err(|e| e.to_string())?;
+    // SAFETY: both names end in a zero byte and `value` has the stated length.
+    let done = unsafe {
+        libc::setxattr(
+            c"/workspace/a.rs".as_ptr(),
+            c"user.note".as_ptr(),
+            value.as_ptr().cast(),
+            value.len(),
+            0,
+        )
+    };
+    match done {
+        0 => Ok(String::new()),
+        _ => Err(std::io::Error::last_os_error().to_string()),
     }
 }
 

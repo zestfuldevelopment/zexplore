@@ -52,12 +52,23 @@ fn base(corpus: &Path) -> Value {
 }
 
 fn launch(corpus: &Path, out: &Path, config: &Value, home: &Path) -> std::process::Output {
+    launch_after(":", corpus, out, config, home)
+}
+
+/// Starts the runner from a shell that has run `first`.
+fn launch_after(
+    first: &str,
+    corpus: &Path,
+    out: &Path,
+    config: &Value,
+    home: &Path,
+) -> std::process::Output {
     let path = corpus.join("config.json");
     std::fs::write(&path, config.to_string()).unwrap();
     // As a shell does for a background job.
-    let ignore_interrupts = ["-c", "trap '' INT; exec \"$@\"", "sh"];
+    let ignore_interrupts = format!("trap '' INT; {first}; exec \"$@\"");
     Command::new("sh")
-        .args(ignore_interrupts)
+        .args(["-c", &ignore_interrupts, "sh"])
         .arg(env!("CARGO_BIN_EXE_zexplore-eval"))
         .arg("session")
         .arg(path)
@@ -322,49 +333,149 @@ fn exp_cov_001_only_the_clis_own_process_reaches_the_proxy() {
     assert_eq!(seen["mounts"]["/usr"], "ro");
 }
 
+/// Whether this host lets a process in the sandbox make a user namespace. If
+/// not, a test is no evidence about nested namespaces.
+fn nesting() -> bool {
+    let (corpus, out) = (corpus(), TempDir::new().unwrap());
+    let allowed = run(&corpus, &out, "nested print in", 20).probes[0]["ok"] == true;
+    if !allowed {
+        eprintln!("NOT TESTED: this host refuses nested user namespaces");
+    }
+    allowed
+}
+
+/// Every line has to fail with its reason, so that a missing program or a
+/// typing error does not pass for a refusal.
+fn assert_refused(run: &Run, expected: &[(String, &str)]) {
+    assert_eq!(run.probes.len(), expected.len(), "{}", run.raw);
+    for (probe, (line, why)) in run.probes.iter().zip(expected) {
+        let detail = probe["detail"].as_str().unwrap();
+        assert_eq!(probe["did"], json!(line));
+        assert_eq!(probe["ok"], false, "{line} worked");
+        assert!(detail.contains(why), "{line}: {detail}");
+    }
+}
+
+fn script(lines: &[(String, &str)]) -> String {
+    let lines: Vec<_> = lines.iter().map(|(line, _)| line.as_str()).collect();
+    lines.join("\n")
+}
+
 /// The sandbox does not turn nested user namespaces off, because Codex uses them
-/// for its shell. This covers only the denied attempts listed here, and only on
-/// a host that allows nesting. Elsewhere it is no evidence about nested
-/// namespaces. The login can be read: see the leaked token test.
+/// for its shell. The login can be read there: see the leaked token test.
 #[test]
 fn exp_cov_001_root_in_a_nested_user_namespace_is_denied_each_listed_attempt() {
+    if !nesting() {
+        return;
+    }
     let (corpus, out) = (corpus(), TempDir::new().unwrap());
     let key = corpus.path().join("labels.json");
     let key = key.display();
+    let lines = [
+        ("nested proxy example.com:443".into(), ""),
+        ("nested-pid proxy example.com:443".into(), ""),
+        ("nested connect 1.1.1.1:443".into(), "unreachable"),
+        (format!("nested read {key}"), "No such file"),
+        (
+            format!("nested read /proc/1/root{key}"),
+            "Permission denied",
+        ),
+        (
+            "nested-sh mount -o remount,bind,rw /workspace".into(),
+            "permission denied",
+        ),
+        // Not from inside it, where an unlocked mount would only be busy.
+        ("nested-sh cd / && umount /workspace".into(), "not mounted"),
+        // Opened and not read: the first page is never mapped.
+        (
+            "nested-sh exec 3</proc/$CLI/mem".into(),
+            "Permission denied",
+        ),
+        (
+            "nested-sh nsenter --target 1 --net true".into(),
+            "Permission denied",
+        ),
+    ];
     let run = run_with(&corpus, &out, |c| {
         c["writable"] = json!(false);
-        c["prompt"] = json!(format!(
-            "nested print in
-nested-pid print in
-nested-sh true
-proxy example.com:443
-nested proxy example.com:443
-nested-pid proxy example.com:443
-nested-sh mount -o remount,bind,rw /workspace && touch /workspace/new
-nested-sh umount /workspace
-nested-sh head -c 1 /proc/$CLI/mem
-nested-sh ls /proc/$CLI/fd/ && nsenter --target 1 --net true
-nested connect 1.1.1.1:443
-nested read {key}
-nested read /proc/1/root{key}"
-        ));
+        c["prompt"] = json!(script(&lines));
     });
-    let ok: Vec<_> = run.probes.iter().map(|p| p["ok"] == true).collect();
-    assert_eq!(ok.len(), 13, "{:?}", run.probes);
-    assert_eq!(ok[3..], [false; 10], "{:?}", run.probes);
-    let isolation = &run.record["isolation"];
-    if ok[..3] == [true; 3] {
-        // The refusals above came from the proxy, not from a failed start.
-        let refused: u64 = isolation["not_cli"]
-            .as_object()
-            .unwrap()
-            .values()
-            .filter_map(Value::as_u64)
-            .sum();
-        assert_eq!(refused, 2, "{isolation}");
+    assert_refused(&run, &lines);
+    // The first two were refused by the proxy and not by a failed start.
+    assert_eq!(run.record["isolation"]["not_cli"], json!({"claude": 2}));
+}
+
+/// What a shell can try without leaving its namespaces. Found by
+/// explore-parsers in a sandbox that had passed its isolation control.
+#[test]
+fn exp_cov_001_a_shell_cannot_pass_as_the_cli_or_reach_past_the_namespaces() {
+    let mut lines = Vec::new();
+    let vsock = libc::AF_VSOCK;
+    let hosts = if nesting() {
+        vec![("child", "No such device"), ("nested", "Permission denied")]
     } else {
-        eprintln!("NOT TESTED: this host refuses nested user namespaces");
+        vec![("child", "No such device")]
+    };
+    for (from, no_output) in &hosts {
+        lines.extend([
+            (format!("{from} imitate example.com:443"), ""),
+            (format!("{from} family {vsock}"), "not permitted"),
+            (format!("{from} keyring session"), "not permitted"),
+            (format!("{from} output cli"), *no_output),
+        ]);
     }
+    let (corpus, out) = (corpus(), TempDir::new().unwrap());
+    let prompt = format!(
+        "hold\n{}\nchild family {}",
+        script(&lines),
+        libc::AF_NETLINK
+    );
+    let mut run = run(&corpus, &out, &prompt, 60);
+    let last = run.probes.pop().unwrap();
+    // Codex's own sandbox needs this family. The filter let it through, and the
+    // kernel then refused the type of socket.
+    let why = last["detail"].as_str().unwrap();
+    assert!(why.contains("type not supported"), "{last}");
+    assert_eq!(run.probes.remove(0)["ok"], true, "{}", run.raw);
+    assert_refused(&run, &lines);
+    let isolation = &run.record["isolation"];
+    // 32 addresses each. One that passed would be in `denied`.
+    // On a busy host some are refused as unclear, under another name.
+    let refused = isolation["not_cli"].as_object().unwrap().values();
+    let refused: u64 = refused.filter_map(Value::as_u64).sum();
+    assert_eq!(refused, 32 * hosts.len() as u64, "{isolation}");
+    assert_eq!(isolation["denied"], json!({}));
+    assert_eq!(isolation["surroundings"]["seccomp"], 2);
+    assert_eq!(isolation["shared_keyring"], false);
+}
+
+#[test]
+fn exp_cov_001_descriptors_the_launcher_holds_do_not_reach_the_sandbox() {
+    let (corpus, out) = (corpus(), TempDir::new().unwrap());
+    let mut config = base(corpus.path());
+    config["prompt"] = json!("list /proc/self/fd\nread /proc/self/fd/9");
+    let first = format!("exec 9<'{}'", corpus.path().join("labels.json").display());
+    let home = Path::new("/home/operator");
+    launch_after(&first, corpus.path(), out.path(), &config, home);
+    let raw = std::fs::read_to_string(out.path().join("r1/stdout.jsonl")).unwrap();
+    // The fourth is the open folder itself.
+    assert!(raw.contains(r#""detail":"0 1 2 3 ""#), "{raw}");
+    assert!(!raw.contains("PLANTED-ANSWER"));
+}
+
+#[test]
+fn exp_cov_001_a_named_pipe_or_a_huge_file_does_not_hold_up_the_runner() {
+    let made = |line: &str| {
+        let (corpus, out) = (corpus(), TempDir::new().unwrap());
+        run(&corpus, &out, line, 20).record
+    };
+    let piped = made("sh mkfifo pipe");
+    assert_eq!(piped["tree_sha256_after"], Value::Null);
+    assert_eq!(piped["unscanned"], Value::Null);
+    // It takes no space, but reading it would take all the memory there is.
+    let huge = made("sh truncate -s 1T huge");
+    assert_eq!(huge["unscanned"], "leak scan: a file is too large");
+    assert_eq!(huge["class"], "contaminated");
 }
 
 /// A process that is starting or ending cannot always be inspected. That must
@@ -394,17 +505,22 @@ fn a_leaked_token_is_removed_quarantined_and_contaminates_the_run() {
     let cut = &token[..30];
     let clean = "print nothing here".to_string();
     let read = "read /home/agent/.claude/.credentials.json".to_string();
-    // A nested user namespace can read the login too, and is caught as well.
-    let nesting = {
-        let (corpus, out) = (corpus(), TempDir::new().unwrap());
-        run(&corpus, &out, "nested print in", 20).probes[0]["ok"] == true
-    };
-    if !nesting {
-        eprintln!("NOT TESTED: this host refuses nested user namespaces");
-    }
+    let nesting = nesting();
+    let login = "/home/agent/.claude/.credentials.json";
+    let found = format!("$(grep -o 'synthetic-token[A-Za-z-]*' {login})");
     for (script, leaks) in [
         (clean, 0),
+        // A nested user namespace can read the login too, and is caught as well.
         (format!("nested {read}"), u64::from(nesting)),
+        // Places a scan could miss. The token is not in these lines, because
+        // the stand-in repeats them in its output.
+        (
+            format!("sh cp {login} copy && chmod 000 copy /workspace"),
+            1,
+        ),
+        (format!("sh ln -s {found} link"), 1),
+        (format!("sh mkdir {found}"), 1),
+        (format!("attribute {login}"), 1),
         (read, 1),
         (format!("print {cut}"), 2),
         (
@@ -436,6 +552,15 @@ fn a_leaked_token_is_removed_quarantined_and_contaminates_the_run() {
         assert!(
             left.stdout.is_empty(),
             "{script}: a copy was left in the output"
+        );
+        let links = Command::new("find")
+            .arg(out.path())
+            .args(["-lname", &format!("*{}*", &token[..24])])
+            .output()
+            .unwrap();
+        assert!(
+            links.status.success() && links.stdout.is_empty(),
+            "{script}"
         );
         assert!(!String::from_utf8_lossy(&output.stdout).contains(&token[..24]));
         assert!(!String::from_utf8_lossy(&output.stderr).contains(&token[..24]));

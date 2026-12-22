@@ -429,6 +429,9 @@ fn walk(
             excluded.insert((path, "symlink".into()));
         } else if kind.is_dir() {
             walk(&entry.path(), &format!("{path}/"), files, excluded)?;
+        } else if !kind.is_file() {
+            // Reading a named pipe would wait for a writer that never comes.
+            return Err(format!("{path}: not a regular file"));
         } else {
             let bytes = std::fs::read(entry.path()).map_err(|e| format!("{path}: {e}"))?;
             files.insert(
