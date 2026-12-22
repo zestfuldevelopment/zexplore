@@ -71,7 +71,8 @@ digest also covers the screening and grading instructions:
 cargo run --release --manifest-path corpus/repos/verify/Cargo.toml -- --cache <dir> freeze docs/evaluation/protocol.md
 ```
 
-No digest is frozen yet. Freeze after the protocol and this corpus are both merged.
+No digest is frozen yet. Freeze after this corpus and the protocol's grading fix
+([pull request 4](https://github.com/zestfuldevelopment/zexplore/pull/4)) are both merged.
 
 ## Rules for measured runs
 
@@ -116,8 +117,8 @@ Absent questions list names that occur nowhere in the snapshot.
 **Ranking.** Each study question has a fixed rank within its class. Languages take turns, repositories take
 turns within a language, and the order within a repository is the SHA-256 of the question id, so no one
 chooses it. The first 28 cross-file, 20 ambiguous, 12 lookup and 12 absent form the initial selection: at
-most 6 broad questions per repository and two thirds of them from little-known ones. A replacement is the
-next rank in the class whose repository is under the cap. Replacement can unbalance languages.
+most 6 broad questions per repository and two thirds of them from little-known ones. Replacements follow
+section 9.1 of [the protocol](protocol.md), which keeps the class and, where a spare exists, the language.
 
 ## Coding tasks
 
