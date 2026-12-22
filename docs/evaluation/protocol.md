@@ -507,8 +507,12 @@ These figures assume no savings from any tool and leave out grading. For the scr
 
 - **Claude Code.** Its stream reports the account's limit state (observed). Pause when any reported limit passes 80%, so other work on the account is not blocked. Stop at once if a run reports overage.
 - **Codex.** It reports no overage (observed), and OpenAI documents that it can use purchased credits by itself once an included limit is reached. A stop on overage would therefore never fire, so stop well before the limit:
-  1. Before each request, read every limit window that Codex reports. Codex offers this without a model request, as `account/rateLimits/read` in its app server (documented in the schema of codex-cli 0.179.0, not yet tried by us). Start nothing if any window is at 80% or more, or if the reading is missing or stale. A reading is stale if it was taken before the previous Codex request ended, or more than 5 minutes before the new one starts.
-  2. Send one Codex request at a time. Read the windows again after each one, and stop the stage if any has passed 90% or if this reading is missing.
+  1. Before each request, take a fresh reading of the account's limits. Codex offers one without a model request, as `account/rateLimits/read` in its app server (documented in the schema of codex-cli 0.179.0, not yet tried by us). Use every window in it: those in `rateLimits` and those of every entry in `rateLimitsByLimitId`.
+     - *Missing or stale:* start nothing. A reading without any usable window counts as missing. It is stale if it was taken before the previous Codex request ended, or more than 5 minutes before the new one starts.
+     - *Windows:* start nothing if any window is at 80% or more.
+     - *Denied:* start nothing if `ordinaryUsageAllowed` is false, or if any entry has `rateLimitReachedType` set or `spendControlReached` true, however low the percentages are. After a denial, only a later fresh reading in which `ordinaryUsageAllowed` is true, and nothing else denies, allows a start. Low percentages, a reset time that has passed, or a missing value do not.
+     - *Permission unknown:* if `ordinaryUsageAllowed` is null or absent and the study has seen no denial since the last explicit true, record it as unknown and decide by the other rules.
+  2. Send one Codex request at a time. Take a new reading after each one. Stop the stage if any window has passed 90%, if the reading denies use as above, or if it is missing.
   3. Report credit use as "not reported", never as zero. If Codex reports a credit balance, record it with each reading and stop the stage if it has fallen, whatever the cause.
 - **Both.** Start a block only when both vendors' rules allow it, because every block holds a run of each arm. Resume by starting a new block.
 
@@ -544,7 +548,7 @@ After stage 2 starts, any change makes a new version. Runs made under different 
 | 2 | 2026-12-22 | Made before any screen, pilot or measured run. Section 4.6: a definite correct answer to a decidable ambiguous question succeeds, where version 1 failed it. Section 8.2: the two kinds are reported. Section 9.1: a replacement keeps the language where it can, and the order is fixed. Section 12: rules other than the gates and margin can be corrected before stage 0b. |
 | 3 | 2026-12-22 | Made before any screen, pilot or measured run. Records the project owner's decisions. Section 2: `CC-S` is Blocked by decision and nothing of SpannerCG is run. Section 10: only the screen and pilot are approved, with limits, and later stages need a new answer. Section 10 also makes provider-request attribution a condition of the first run. |
 | 4 | 2026-12-22 | Made before any screen, pilot or measured run. Section 9.3: grading requests may hold several items, under a fixed batching rule, and planted answers are to 20 different questions. Section 10: records the owner's limit of 25 million tokens, grading included, and adds a grading estimate. Section 3: the proxy must refuse every process except the CLI, where version 3 only detected direct requests, and the evidence is per connection. |
-| 5 | 2026-12-22 | Made before any screen, pilot or measured run. Section 10: Codex gets its own usage stop, because it does not report overage and can spend purchased credits. The Claude rule and the owner's limits are unchanged. |
+| 5 | 2026-12-22 | Made before any screen, pilot or measured run. Section 10: Codex gets its own usage stop, because it does not report overage and can spend purchased credits. It covers low percentages with an explicit denial, and readings that are missing or stale. The Claude rule and the owner's limits are unchanged. |
 
 ## Appendix: power simulation
 
