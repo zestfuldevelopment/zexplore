@@ -58,6 +58,25 @@ fn byte_column(line: &str, column: usize, encoding: PositionEncoding) -> Option<
     (units == column).then_some(line.len())
 }
 
+/// Parameters and namespaces are not symbols in the label sense.
+fn is_symbol(symbol: &str) -> bool {
+    use scip::types::descriptor::Suffix;
+    if symbol.starts_with("local ") {
+        return true;
+    }
+    let Ok(parsed) = scip::symbol::parse_symbol(symbol) else {
+        return false;
+    };
+    let last = parsed
+        .descriptors
+        .last()
+        .map(|d| d.suffix.enum_value_or_default());
+    !matches!(
+        last,
+        Some(Suffix::Parameter | Suffix::TypeParameter | Suffix::Namespace | Suffix::Meta) | None
+    )
+}
+
 /// `syntax_defs` are definition sites found by the parser. A local symbol is kept
 /// only when it points at one of them, which drops ordinary local variables.
 pub fn read(index_path: &Path, root: &Path, syntax_defs: &HashSet<Site>) -> Result<Read, String> {
@@ -140,6 +159,9 @@ pub fn read(index_path: &Path, root: &Path, syntax_defs: &HashSet<Site>) -> Resu
                 column: column as u32 + 1,
                 text: text.to_string(),
             };
+            if !is_symbol(&occ.symbol) {
+                continue;
+            }
             // Local symbol names are only unique within their document.
             let scope = if occ.symbol.starts_with("local ") {
                 path.clone()
@@ -201,11 +223,9 @@ pub fn with_call_sites(scip: &Analysis, syntax: &Analysis) -> Analysis {
     for e in &syntax.edges {
         at.insert(&e.site, (e.kind, &e.from));
     }
-    let unresolved: HashMap<&Site, EdgeKind> = syntax
-        .unresolved
-        .iter()
-        .map(|u| (&u.site, u.kind))
-        .collect();
+    for u in &syntax.unresolved {
+        at.entry(&u.site).or_insert((u.kind, &u.from));
+    }
     let edges = scip
         .edges
         .iter()
@@ -213,8 +233,6 @@ pub fn with_call_sites(scip: &Analysis, syntax: &Analysis) -> Analysis {
             let mut e = e.clone();
             if let Some((kind, from)) = at.get(&e.site) {
                 (e.kind, e.from) = (*kind, (*from).clone());
-            } else if let Some(kind) = unresolved.get(&e.site) {
-                e.kind = *kind;
             }
             e
         })

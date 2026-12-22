@@ -37,6 +37,7 @@ pub struct Edge {
 #[derive(Clone, Serialize, Debug)]
 pub struct Unresolved {
     pub kind: EdgeKind,
+    pub from: Option<Site>,
     pub site: Site,
     pub reason: &'static str,
 }
@@ -678,6 +679,7 @@ impl<'a> Project<'a> {
                 if !any {
                     out.unresolved.push(Unresolved {
                         kind,
+                        from,
                         site: occ.site.clone(),
                         reason,
                     });
@@ -704,6 +706,7 @@ impl<'a> Project<'a> {
                     }),
                     _ => out.unresolved.push(Unresolved {
                         kind,
+                        from: self.enclosing(f, imp.scope),
                         site: imp.site.clone(),
                         reason: "not_a_project_symbol",
                     }),

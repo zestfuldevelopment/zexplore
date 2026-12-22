@@ -72,16 +72,25 @@ fn run(args: &[String]) -> Result<serde_json::Value, String> {
             let project = Project::new(&facts, &tree.crates);
             let (name, scoped) = (project.analyze(Tier::Name), project.analyze(Tier::Scoped));
             let mut out = serde_json::Map::new();
-            out.insert("tree_sitter_name".into(), score::score(&labels, &name));
-            out.insert("tree_sitter_scoped".into(), score::score(&labels, &scoped));
+            out.insert(
+                "tree_sitter_name".into(),
+                score::score(&labels, &name, false),
+            );
+            out.insert(
+                "tree_sitter_scoped".into(),
+                score::score(&labels, &scoped, false),
+            );
             if let [index] = rest {
                 let defs: HashSet<_> = scoped.symbols.iter().map(|s| s.1.clone()).collect();
                 let read = scip_read::read(Path::new(index), Path::new(root), &defs)?;
-                out.insert("scip_alone".into(), score::score(&labels, &read.analysis));
+                out.insert(
+                    "scip_alone".into(),
+                    score::score(&labels, &read.analysis, true),
+                );
                 let hybrid = scip_read::with_call_sites(&read.analysis, &scoped);
                 out.insert(
                     "scip_with_syntax_call_sites".into(),
-                    score::score(&labels, &hybrid),
+                    score::score(&labels, &hybrid, false),
                 );
                 out.insert(
                     "scip_info".into(),
