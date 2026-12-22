@@ -176,7 +176,24 @@ This says what was on disk in the authorized scope, not only what was indexed. F
 
 An ignored file in scope rules out `exact_commit`, and so does a checkout that converted line endings. The state can therefore be `commit_plus_changes` while the uncommitted-changes flag is false, because that flag follows Git and leaves both out.
 
-A `status` request returns the identity of the index without running a query. It says whether the current tree was checked against it. If not, the content state is `unknown`. The check can take as long as reading every file in scope. The same rules about the grant apply.
+#### Does the index still match?
+
+A `status` request returns the identity of the index without running a query or updating the index. The caller can also ask it to compare the index with the current files in scope and the current configuration (EXP-FRESH-007).
+
+| `index_check` | Meaning |
+| --- | --- |
+| `match` | The bytes of every file in scope were compared. None differs, was added or is missing, and the configuration is the same. |
+| `differ` | A difference was found. The answer says whether in the files, the configuration or both. |
+| `not_checked` | The caller did not ask, there is no index, or the check could not finish and found no difference. |
+
+- **Not the content state.** The content state compares the files with the Git commit. This check compares them with the index. Without the check, the content state is `unknown`.
+- **One generation.** The answer, the snapshot digest and the configuration digest describe the same generation and the same scope. With no index there is no digest.
+- **What counts as a file.** Every entry of the digest rule above. A submodule counts by its checked-out commit only.
+- **Bytes, not times.** An edit can keep a file's size and modification time, so neither proves a match. A file that cannot be read, or changes while it is read, rules out `match`.
+- **"Differ" names what was found.** The check may stop at the first difference. If it names only the configuration, the files may differ too, and the other way round. The answer never says that the side it did not finish matches.
+- **Not one moment.** Each file is compared when it is read, and it can change right after. Ask again before each use and do not store the answer. A query may update the index first, so `differ` does not mean that its result will be stale.
+- **It can be slow.** It reads every file in scope. This is not measured yet.
+- **Grant.** Only files inside the grant and the requested scope are read, and the answer says nothing about others.
 
 ### Settings
 
