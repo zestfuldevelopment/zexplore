@@ -6,7 +6,7 @@
 //! unknown and stops the schedule until a person records a figure.
 
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
@@ -16,8 +16,13 @@ use crate::limits::Limits;
 use crate::usage::Cli;
 
 /// Approved by the project owner for the screen and the pilot together.
-/// Changing either needs a new decision, not a configuration change.
-pub const MAX_RUNS: u64 = 200;
+/// Changing any of these needs a new decision, not a configuration change.
+/// One first start for each planned run: 168 and 32.
+pub const PLANNED_RUNS: u64 = 200;
+/// Later starts of a planned run: to repeat an invalid one, or to make an
+/// abandoned block again. They are never used for another run.
+pub const EXTRA_STARTS: u64 = 30;
+pub const MAX_RUNS: u64 = PLANNED_RUNS + EXTRA_STARTS;
 pub const MAX_TOKENS: u64 = 25_000_000;
 
 /// What a session is, for the run count and for what to set aside before it.
@@ -93,8 +98,8 @@ pub enum Entry {
     Reading {
         id: String,
         after: bool,
-        /// "unchanged" or "fell", against the balance seen before. The figure
-        /// itself is kept out of the ledger.
+        /// "unchanged", "fell" or "lost", against the balance seen before.
+        /// The figure itself is kept out of the ledger.
         credit: Option<String>,
         /// The largest change of any window since the reading before the
         /// session, for a reading after one.
@@ -122,6 +127,9 @@ pub enum Entry {
         tokens: u64,
         why: String,
     },
+    /// A run needed more starts than are approved. Nothing more starts, not
+    /// even a run never made, until a person has asked.
+    Exhausted { why: String },
     /// A person has looked, and every stop before this is lifted.
     Resume { why: String },
 }
@@ -133,6 +141,13 @@ pub struct Halt {
     /// No session before this time. With none, a person has to say why it is
     /// safe to go on.
     pub until_unix_s: Option<u64>,
+}
+
+/// Which of the two counts of starts would be passed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Short {
+    Planned(String),
+    Extra(String),
 }
 
 /// Holds the file's lock, so one runner works on a study at a time.
@@ -224,11 +239,51 @@ impl Ledger {
     }
 
     pub fn runs_started(&self) -> u64 {
-        let runs = self
-            .entries
-            .iter()
-            .filter(|e| matches!(e, Entry::Start { kind, .. } if kind.is_run()));
-        runs.count() as u64
+        let (first, extra) = self.starts();
+        first + extra
+    }
+
+    /// The first starts and the extra starts made so far.
+    pub fn starts(&self) -> (u64, u64) {
+        let mut runs = BTreeSet::new();
+        let (mut first, mut extra) = (0, 0);
+        for entry in &self.entries {
+            match entry {
+                Entry::Start { run, kind, .. } if kind.is_run() => {
+                    if runs.insert(run.as_str()) {
+                        first += 1;
+                    } else {
+                        extra += 1;
+                    }
+                }
+                _ => {}
+            }
+        }
+        (first, extra)
+    }
+
+    /// Whether the approved starts cover one start of each of `runs`.
+    pub fn room(&self, runs: &[&str]) -> std::result::Result<(), Short> {
+        let started = |run: &str| {
+            let of_run = |e: &Entry| matches!(e, Entry::Start { run: r, .. } if r == run);
+            self.entries.iter().any(of_run)
+        };
+        let again = runs.iter().filter(|r| started(r)).count() as u64;
+        let new = runs.len() as u64 - again;
+        let (first, extra) = self.starts();
+        if extra + again > EXTRA_STARTS {
+            return Err(Short::Extra(format!(
+                "this needs {again} extra starts and {extra} of the {EXTRA_STARTS} approved are \
+                 used: start nothing more and ask explore-lead"
+            )));
+        }
+        if first + new > PLANNED_RUNS {
+            return Err(Short::Planned(format!(
+                "this needs {new} first starts and {first} of the {PLANNED_RUNS} planned are \
+                 made: ask explore-lead"
+            )));
+        }
+        Ok(())
     }
 
     /// Recorded use. Sessions in `unknown` are not in it.
@@ -300,7 +355,7 @@ impl Ledger {
                 Entry::End { halt: Some(h), .. } | Entry::Reading { halt: Some(h), .. } => {
                     (h.why.as_str(), h.until_unix_s)
                 }
-                Entry::Unhealthy { why, .. } => (why.as_str(), None),
+                Entry::Unhealthy { why, .. } | Entry::Exhausted { why } => (why.as_str(), None),
                 Entry::Resume { .. } => {
                     (person, timed) = (None, None);
                     continue;
@@ -360,14 +415,10 @@ impl Ledger {
         Ok(())
     }
 
-    /// Whether a session of `kind` may start now, and if not why.
+    /// Whether a session of `kind` may start now, and if not why. For a run,
+    /// [`Ledger::room`] has to agree as well.
     pub fn may_start(&self, kind: Kind, now_unix_s: u64) -> std::result::Result<(), String> {
         self.held(now_unix_s)?;
-        if kind.is_run() && self.runs_started() >= MAX_RUNS {
-            return Err(format!(
-                "{MAX_RUNS} runs have started, which is all that is approved: ask explore-lead"
-            ));
-        }
         let (used, reserve) = (self.tokens(), self.reserve(kind));
         if used.saturating_add(reserve) > MAX_TOKENS {
             return Err(format!(
@@ -407,17 +458,36 @@ mod tests {
     }
 
     #[test]
-    fn exp_cost_001_the_two_hundred_first_run_does_not_start() {
+    fn exp_cost_001_first_starts_and_extra_starts_are_counted_apart() {
         let dir = TempDir::new().unwrap();
         let mut ledger = Ledger::open(dir.path(), false).unwrap();
-        for n in 0..MAX_RUNS {
-            assert_eq!(ledger.may_start(Kind::Screen, 0), Ok(()));
+        // A block stopped after two of its four runs: making it again takes
+        // two extra starts and two first ones.
+        session(&mut ledger, "a", Kind::Broad, Some(1));
+        session(&mut ledger, "b", Kind::Broad, Some(1));
+        for run in ["a", "b", "c", "d"] {
+            session(&mut ledger, run, Kind::Broad, Some(1));
+        }
+        assert_eq!(ledger.starts(), (4, 2));
+        for _ in 2..EXTRA_STARTS {
+            assert_eq!(ledger.room(&["a"]), Ok(()));
+            session(&mut ledger, "a", Kind::Broad, Some(1));
+        }
+        // The 31st extra start is refused though planned runs are left, and a
+        // run never made still has its first.
+        assert!(matches!(ledger.room(&["a"]), Err(Short::Extra(_))));
+        assert_eq!(ledger.room(&["new"]), Ok(()));
+        // Extra starts are not for other runs, nor first starts for repeats.
+        for n in 4..PLANNED_RUNS {
+            assert_eq!(ledger.room(&[&format!("r{n}")]), Ok(()));
             session(&mut ledger, &format!("r{n}"), Kind::Screen, Some(1));
         }
-        let why = ledger.may_start(Kind::Screen, 0).unwrap_err();
-        assert!(why.starts_with("200 runs have started"), "{why}");
+        assert_eq!(ledger.starts(), (PLANNED_RUNS, EXTRA_STARTS));
+        assert_eq!(ledger.runs_started(), MAX_RUNS);
+        assert!(matches!(ledger.room(&["new"]), Err(Short::Planned(_))));
         // Grading is not a run.
-        assert_eq!(ledger.may_start(Kind::Grading, 0), Ok(()));
+        session(&mut ledger, "g", Kind::Grading, Some(1));
+        assert_eq!(ledger.starts(), (PLANNED_RUNS, EXTRA_STARTS));
     }
 
     #[test]

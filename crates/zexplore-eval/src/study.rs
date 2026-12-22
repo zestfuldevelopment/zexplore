@@ -16,7 +16,7 @@ use crate::account;
 use crate::arms::{self, Arm, Tool};
 use crate::corpus::{self, Source};
 use crate::health::{self, Health};
-use crate::ledger::{Entry, Halt, Kind, Ledger, MAX_RUNS, MAX_TOKENS};
+use crate::ledger::{EXTRA_STARTS, Entry, Halt, Kind, Ledger, MAX_RUNS, MAX_TOKENS, Short};
 use crate::limits::{self, CODEX_ALARM, Limits};
 use crate::sandbox::Mount;
 use crate::schedule::{self, Planned, Question, Stage};
@@ -148,6 +148,9 @@ pub struct Status {
     pub missing: Vec<String>,
     pub runs_started: u64,
     pub runs_allowed: u64,
+    /// The runs started more than once account for these.
+    pub extra_starts_used: u64,
+    pub extra_starts_allowed: u64,
     pub tokens_used: u64,
     /// The part of `tokens_used` added for lost responses.
     pub tokens_estimated: u64,
@@ -247,6 +250,9 @@ impl Runner {
                     if let Err(why) = self.ledger.may_start(planned.kind, now_s()) {
                         return Ok(Outcome::Stopped { why });
                     }
+                    if let Err(why) = self.room(&[&planned.run])? {
+                        return Ok(Outcome::Stopped { why });
+                    }
                     match self.attempt(planned)? {
                         Ok((id, class)) => progress(&format!("{n}/{} {id}: {class}", plan.len())),
                         Err(why) => return Ok(Outcome::Stopped { why }),
@@ -262,8 +268,21 @@ impl Runner {
         Ok(Outcome::Complete { answers })
     }
 
-    /// Whether a block may be begun: all of it has to fit under the run limit,
-    /// and both vendors' rules have to allow it. The inner error stops the
+    /// Whether the approved starts cover `runs`. Running out of extra starts
+    /// is recorded, and stops everything.
+    fn room(&mut self, runs: &[&str]) -> Result<std::result::Result<(), String>> {
+        match self.ledger.room(runs) {
+            Ok(()) => Ok(Ok(())),
+            Err(Short::Planned(why)) => Ok(Err(why)),
+            Err(Short::Extra(why)) => {
+                self.ledger.append(Entry::Exhausted { why: why.clone() })?;
+                Ok(Err(why))
+            }
+        }
+    }
+
+    /// Whether a block may be begun: all of it has to fit in the approved
+    /// starts, and both vendors' rules have to allow it. The inner error stops the
     /// stage.
     fn may_open(&mut self, block: &[Planned]) -> Result<std::result::Result<(), String>> {
         let due: Vec<_> = block
@@ -276,13 +295,9 @@ impl Runner {
         if let Err(why) = self.ledger.may_start(first.kind, now_s()) {
             return Ok(Err(why));
         }
-        let left = MAX_RUNS.saturating_sub(self.ledger.runs_started());
-        if due.len() as u64 > left {
-            return Ok(Err(format!(
-                "the next block needs {} runs and {left} of the {MAX_RUNS} approved are left: \
-                 ask explore-lead",
-                due.len()
-            )));
+        let runs: Vec<_> = due.iter().map(|p| p.run.as_str()).collect();
+        if let Err(why) = self.room(&runs)? {
+            return Ok(Err(why));
         }
         // A block that goes on to Codex needs a reading before its first run.
         if schedule::parent_arm(&first.arm)?.cli == Cli::Claude {
@@ -311,6 +326,8 @@ impl Runner {
                 .collect(),
             runs_started: self.ledger.runs_started(),
             runs_allowed: MAX_RUNS,
+            extra_starts_used: self.ledger.starts().1,
+            extra_starts_allowed: EXTRA_STARTS,
             tokens_used: self.ledger.tokens(),
             tokens_estimated: self.ledger.estimated(),
             tokens_allowed: MAX_TOKENS,
@@ -321,7 +338,13 @@ impl Runner {
                 .map(ToString::to_string)
                 .collect(),
             codex_credit_use: "not reported",
-            stopped: next.and_then(|p| self.ledger.may_start(p.kind, now_s()).err()),
+            stopped: next.and_then(|p| {
+                let room = || match self.ledger.room(&[&p.run]) {
+                    Ok(()) => None,
+                    Err(Short::Planned(why) | Short::Extra(why)) => Some(why),
+                };
+                self.ledger.may_start(p.kind, now_s()).err().or_else(room)
+            }),
         })
     }
 
@@ -826,8 +849,9 @@ impl Runner {
         let balance = limits.credits;
         let credit = self.compare_balance(balance);
         let moved = after.then(|| self.moved(id, &limits)).flatten();
-        let why = if credit == Some(FELL) {
-            Some(CREDITS_FELL.into())
+        let stop = credit.and_then(balance_stop);
+        let why = if let Some(stop) = stop {
+            Some(stop.into())
         } else if after {
             self.doubt(id, &limits, refusal.as_deref())
         } else {
@@ -843,8 +867,8 @@ impl Runner {
         })?;
         // The new balance is kept only once the stop it may call for is saved.
         self.keep_balance(balance)?;
-        if credit == Some(FELL) {
-            return Ok(Err(CREDITS_FELL.into()));
+        if let Some(stop) = stop {
+            return Ok(Err(stop.into()));
         }
         Ok(refusal.filter(|_| !after).map_or(Ok(()), Err))
     }
@@ -883,27 +907,52 @@ impl Runner {
         self.dir.join("codex-balance.private")
     }
 
+    /// How `now` stands against the last balance seen: "unchanged", "fell",
+    /// or "lost" when one was seen and cannot be read back. None when there is
+    /// nothing to compare.
     fn compare_balance(&self, now: Option<f64>) -> Option<&'static str> {
-        let before = std::fs::read_to_string(self.balance_file()).ok()?;
-        let before = before.trim().parse::<f64>().ok()?;
-        now.map(|now| if now < before { FELL } else { "unchanged" })
+        let now = now?;
+        let kept = match std::fs::read_to_string(self.balance_file()) {
+            Ok(text) => text.trim().parse::<f64>().ok().filter(|b| b.is_finite()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                let seen = self.ledger.entries().iter().any(|e| {
+                    matches!(e, Entry::Reading { limits, .. } | Entry::End { limits, .. }
+                        if limits.balance_reported)
+                });
+                if !seen {
+                    return None;
+                }
+                None
+            }
+            Err(_) => None,
+        };
+        Some(match kept {
+            None => LOST,
+            Some(before) if now < before => FELL,
+            Some(_) => "unchanged",
+        })
     }
 
+    /// Replaces the kept balance in one step, so that the old one stays whole
+    /// until the new one is.
     fn keep_balance(&self, now: Option<f64>) -> Result<()> {
         use std::os::unix::fs::OpenOptionsExt;
         let Some(now) = now else {
             return Ok(());
         };
         let path = self.balance_file();
+        let next = path.with_extension("new");
         let at = |e: std::io::Error| format!("{}: {e}", path.display());
         let mut file = std::fs::OpenOptions::new()
             .write(true)
             .create(true)
             .truncate(true)
             .mode(0o600)
-            .open(&path)
+            .open(&next)
             .map_err(at)?;
-        std::io::Write::write_all(&mut file, now.to_string().as_bytes()).map_err(at)
+        std::io::Write::write_all(&mut file, now.to_string().as_bytes()).map_err(at)?;
+        file.sync_all().map_err(at)?;
+        std::fs::rename(&next, &path).map_err(at)
     }
 
     /// How far any window moved since the reading before the session `id`.
@@ -947,7 +996,10 @@ impl Runner {
         let limits = &done.limits;
         let codex = cli == Cli::Codex;
         let balance = limits.credits.filter(|_| codex);
-        let spent = (self.compare_balance(balance) == Some(FELL)).then(|| CREDITS_FELL.to_string());
+        let spent = self
+            .compare_balance(balance)
+            .and_then(balance_stop)
+            .map(String::from);
         let halt = if let Some(why) = limits.overage.clone().or(spent) {
             Some(needs_person(why))
         } else if codex && limits.highest.is_some_and(|used| used > CODEX_ALARM) {
@@ -1184,8 +1236,21 @@ struct StoredReply {
 
 pub(crate) const DIED: &str = "the runner stopped during the session";
 pub(crate) const FELL: &str = "fell";
+const LOST: &str = "lost";
 /// Other work uses the account too, so a fall may not be the study's.
 const CREDITS_FELL: &str = "the Codex credit balance fell, cause unknown: tell explore-lead";
+
+/// The stop a comparison of balances calls for, if any.
+fn balance_stop(credit: &str) -> Option<&'static str> {
+    match credit {
+        FELL => Some(CREDITS_FELL),
+        LOST => Some(
+            "the last Codex credit balance seen cannot be read back, so a fall would not \
+             show: tell explore-lead",
+        ),
+        _ => None,
+    }
+}
 
 fn alarm(id: &str) -> String {
     format!("a Codex limit passed 90% during {id}: tell explore-lead")

@@ -6,7 +6,7 @@ use std::fmt::Write;
 
 use super::{Attempt, Grading, MAX_ATTEMPTS, Metrics, Stage, Window};
 use crate::cost::{Cost, Figure, Used};
-use crate::ledger::{Kind, MAX_TOKENS};
+use crate::ledger::{EXTRA_STARTS, Kind, MAX_TOKENS, PLANNED_RUNS};
 use crate::usage::{Cli, PerSuccess, per_success};
 use crate::{Result, schedule};
 
@@ -14,11 +14,6 @@ use crate::{Result, schedule};
 const BROAD: f64 = 48.0;
 const NARROW: f64 = 24.0;
 const STAGE_2_RUNS: u64 = 288;
-
-/// Approved for the screen and the pilot together (protocol section 10). The
-/// two are counted apart: an unused first start is not one more extra start.
-const FIRST_STARTS: u64 = 200;
-const EXTRA_STARTS: u64 = 30;
 
 struct Run<'a> {
     attempt: &'a Attempt,
@@ -359,7 +354,7 @@ fn summary(out: &mut String, metrics: &Metrics, views: &[View]) -> std::fmt::Res
         .sum();
     writeln!(
         out,
-        "| Planned runs started | {} | {FIRST_STARTS} |\n\
+        "| Planned runs started | {} | {PLANNED_RUNS} |\n\
          | Extra starts, listed below | {extra} | {EXTRA_STARTS} |",
         metrics.runs_started.saturating_sub(extra)
     )?;

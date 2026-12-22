@@ -412,6 +412,7 @@ fn abandoned(after: &[Entry], run: &str) -> Option<String> {
             Entry::End { halt: Some(h), .. } | Entry::Reading { halt: Some(h), .. } => {
                 h.why.clone()
             }
+            Entry::Exhausted { why } => why.clone(),
             Entry::Unhealthy { why, .. } => format!("the added tool failed its check: {why}"),
             Entry::End { problems, .. } if problems.iter().any(|p| p == DIED) => DIED.into(),
             Entry::End {

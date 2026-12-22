@@ -437,6 +437,7 @@ fn exp_cov_001_a_killed_runner_resumes_with_each_run_counted_once() {
     let status = world.output(&["status", &world.study_file(), &world.dir(), "pilot"]);
     let status: Value = serde_json::from_slice(&status.stdout).unwrap();
     assert_eq!(status["runs_started"], planned.len() + 3);
+    assert_eq!(status["extra_starts_used"], 3);
     let file = world.dir.path().join("pilot-answers.json");
     let answers: Vec<Recorded> = serde_json::from_slice(&std::fs::read(file).unwrap()).unwrap();
     let graded: Vec<_> = answers.iter().map(|a| a.run_id.as_str()).collect();
@@ -447,33 +448,70 @@ fn exp_cov_001_a_killed_runner_resumes_with_each_run_counted_once() {
     assert_eq!(graded, made);
 }
 
+/// A ledger in which `first` runs were made and then `extra` of one of them.
+fn with_starts(world: &World, first: usize, extra: usize) {
+    let mut lines = vec![json!({"event": "open", "real": false})];
+    let runs = (0..first).chain(std::iter::repeat_n(0, extra));
+    for (n, run) in runs.enumerate() {
+        lines.push(
+            json!({"event": "start", "id": format!("old{n}"), "run": format!("old{run}"),
+            "kind": "screen", "cli": "claude", "at_ms": 0}),
+        );
+        lines.push(
+            json!({"event": "end", "id": format!("old{n}"), "class": "completed",
+            "tokens": 1, "at_least": 1, "limits": {"reports": 0}, "problems": []}),
+        );
+    }
+    let text: String = lines.iter().map(|l| format!("{l}\n")).collect();
+    std::fs::write(world.dir.path().join("ledger.jsonl"), text).unwrap();
+}
+
 #[test]
-fn exp_cost_001_the_two_hundred_first_run_does_not_start() {
-    let with_old = |old: usize| {
+fn exp_cost_001_the_two_hundred_first_planned_run_does_not_start() {
+    let with_old = |first: usize| {
         let world = World::new();
         world.small(&["", ""], &[]);
-        let mut lines = vec![json!({"event": "open", "real": false})];
-        for n in 0..old {
-            lines.push(
-                json!({"event": "start", "id": format!("old{n}"), "run": format!("old{n}"),
-                "kind": "screen", "cli": "claude", "at_ms": 0}),
-            );
-            lines.push(
-                json!({"event": "end", "id": format!("old{n}"), "class": "completed",
-                "tokens": 1, "at_least": 1, "limits": {"reports": 0}, "problems": []}),
-            );
-        }
-        let text: String = lines.iter().map(|l| format!("{l}\n")).collect();
-        std::fs::write(world.dir.path().join("ledger.jsonl"), text).unwrap();
+        with_starts(&world, first, 0);
         world
     };
-    // The first block of two fits and the second does not.
-    let printed = with_old(198).stops("screen", "200 runs have started");
-    assert_eq!(printed["status"]["runs_started"], 200);
+    // The first block of two fits and the second does not. The extra starts
+    // are not for it.
+    let printed = with_old(198).stops("screen", "needs 2 first starts and 200 of the 200");
     assert_eq!(printed["status"]["counted"], 2);
+    assert_eq!(printed["status"]["extra_starts_used"], 0);
     // A block that cannot be finished is not begun.
-    let printed = with_old(199).stops("screen", "needs 2 runs and 1 of the 200");
+    let printed = with_old(199).stops("screen", "needs 2 first starts and 199 of the 200");
     assert_eq!(printed["status"]["runs_started"], 199);
+}
+
+#[test]
+fn exp_cost_001_the_thirty_first_extra_start_is_refused_and_nothing_follows() {
+    let world = World::new();
+    // Claude's screen run calls a tool, so it is contaminated and repeated.
+    world.small(&["FAKE:toolcall"], &[""]);
+    with_starts(&world, 1, 29);
+    // With one extra start left, the first starts and one repeat are made.
+    world.stops("screen", "failed an isolation check");
+    world.resume();
+    world.stops("screen", "failed an isolation check");
+    world.resume();
+    let printed = world.stops("screen", "of the 30 approved are used");
+    assert!(printed["status"]["extra_starts_used"].as_u64().unwrap() <= 30);
+    let started = world.events("start").len();
+    // Nothing starts after that, not even a run never made, or grading.
+    world.stops("pilot", "start nothing more");
+    let (sent, why) = ask(&world, "a");
+    assert!(!sent && why.contains("start nothing more"), "{why}");
+    assert_eq!(world.events("start").len(), started);
+    assert_eq!(world.events("exhausted").len(), 1);
+}
+
+#[test]
+fn exp_cost_001_first_starts_go_on_when_the_extra_starts_are_used() {
+    let world = World::new();
+    world.small(&["", ""], &[]);
+    with_starts(&world, 1, 30);
+    world.complete("screen");
 }
 
 #[test]
@@ -554,6 +592,10 @@ fn exp_cost_001_codex_does_not_start_without_a_reading_of_its_limits() {
             "individual limit",
         ),
         ("not a reply".into(), "could not be read"),
+        (
+            window(10, 7).to_string().replace("\"7\"", "\"NaN\""),
+            "balance could not be read",
+        ),
     ] {
         let world = World::new();
         world.small(&[""], &[""]);
@@ -659,6 +701,30 @@ fn exp_cost_001_a_fallen_balance_stays_stopped_if_the_runner_dies() {
     std::fs::write(world.dir.path().join("codex-balance.private"), "7").unwrap();
     let (sent, why) = ask(&world, "c");
     assert!(!sent && why.contains("balance fell"), "{why}");
+
+    // A kept balance that is cut short, gone or not a number stops the study
+    // rather than passing for no balance at all.
+    for damaged in [Some(""), Some("NaN"), None] {
+        let world = World::new();
+        world.small(&[""], &[]);
+        let say = |reply: Value| world.write("codex/bin/limits.json", &reply.to_string());
+        say(window(10, 7));
+        assert!(ask(&world, "a").0);
+        let kept = world.dir.path().join("codex-balance.private");
+        match damaged {
+            Some(text) => std::fs::write(&kept, text).unwrap(),
+            None => std::fs::remove_file(&kept).unwrap(),
+        }
+        say(window(10, 6));
+        let (sent, why) = ask(&world, "b");
+        assert!(
+            !sent && why.contains("cannot be read back"),
+            "{damaged:?}: {why}"
+        );
+        // A person looked. The balance now seen is the one kept.
+        world.resume();
+        assert!(ask(&world, "c").0, "{damaged:?}");
+    }
 
     // A balance given as a number is compared just the same.
     let world = World::new();
