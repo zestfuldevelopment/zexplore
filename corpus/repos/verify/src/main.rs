@@ -5,6 +5,7 @@ const USAGE: &str = "usage: zexplore-corpus --cache <dir> [--root <repo>] <comma
   verify              rebuild every repository and compare digests, citations and the lock
   write               recompute manifest fields, counts and the lock (authoring only)
   export <id> <dir>   write one repository's pinned source, without git metadata
+  queries             write the query list for the speed target and print its digest
   freeze <file>...    print the digest of the corpus plus these instruction files";
 
 fn run(mut args: Vec<String>) -> Result<bool, String> {
@@ -42,6 +43,10 @@ fn run(mut args: Vec<String>) -> Result<bool, String> {
         }
         ["export", id, dest] => {
             zexplore_corpus::export(&root, &cache, id, &PathBuf::from(dest))?;
+            Ok(true)
+        }
+        ["queries"] => {
+            println!("{}", zexplore_corpus::queries(&root, &cache)?);
             Ok(true)
         }
         ["freeze", files @ ..] => {

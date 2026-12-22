@@ -115,6 +115,55 @@ jobs:
             out/reader-crlf.json | tr -d '\r' | tee -a "$GITHUB_STEP_SUMMARY"
           mv out/reader-crlf.json out/compare/reader.json
 
+      # The same reader again with the network taken away, in the way each host
+      # allows. 1.1.1.1 is reached first, so that a later failure means something.
+      - name: Offline fixture reader without a network
+        env:
+          HOST: ${{ matrix.name }}
+        run: |
+          reader="$PWD/target/debug/zexplore-eval"
+          probe=(curl -sS --max-time 10 -o /dev/null https://1.1.1.1)
+          no_network='if "$@" 2>/dev/null; then echo "the network is still reachable" >&2; exit 1; fi'
+          "${probe[@]}"
+          case $RUNNER_OS in
+            Linux)
+              # A network namespace with nothing in it, for the whole process tree.
+              how="Linux network namespace"
+              sudo unshare --net -- setpriv --reuid="$(id -u)" --regid="$(id -g)" --init-groups \
+                bash -c "set -e; $no_network; exit 0" sh "${probe[@]}"
+              sudo unshare --net -- setpriv --reuid="$(id -u)" --regid="$(id -g)" --init-groups \
+                .github/scripts/offline-reader.sh "$reader" out 5 ;;
+            macOS)
+              how="macOS sandbox profile denying network"
+              deny='(version 1)(allow default)(deny network*)'
+              sandbox-exec -p "$deny" bash -c "set -e; $no_network; exit 0" sh "${probe[@]}"
+              sandbox-exec -p "$deny" .github/scripts/offline-reader.sh "$reader" out 5 ;;
+            Windows)
+              # Windows blocks by program path, not by process tree. curl stands
+              # at the reader's path first, to show that the rule holds there.
+              how="Windows Firewall rule blocking the reader's outbound connections"
+              mkdir -p "$RUNNER_TEMP/offline"
+              here="$RUNNER_TEMP/offline/zexplore-eval.exe"
+              cp /c/Windows/System32/curl.exe "$here"
+              "$here" "${probe[@]:1}"
+              PROGRAM=$(cygpath -w "$here") powershell -NoProfile -Command \
+                '$ErrorActionPreference = "Stop"
+                 Set-NetFirewallProfile -All -Enabled True
+                 New-NetFirewallRule -DisplayName zexplore-offline -Direction Outbound -Program $env:PROGRAM -Action Block | Out-Null'
+              if "$here" "${probe[@]:1}" 2>/dev/null; then echo "the network is still reachable" >&2; exit 1; fi
+              cp "$reader.exe" "$here"
+              .github/scripts/offline-reader.sh "$here" out 5 ;;
+          esac
+          # Kept per host and never compared across hosts.
+          jq -n --arg host "$HOST" --arg how "$how" --arg image "$ImageOS $ImageVersion" \
+            --slurpfile ms out/offline-times.json \
+            '{host: $host, image: $image, network_removed_by: $how,
+              timed: "zexplore-eval verify on corpus/fixtures, debug build, wall time",
+              runs_ms: $ms[0], median_ms: ($ms[0] | sort | .[length / 2 | floor])}' > out/timing.json
+          rm out/offline-times.json
+          echo "Reader output without a network equals the run with one ($how)." >> "$GITHUB_STEP_SUMMARY"
+          jq -c . out/timing.json | tee -a "$GITHUB_STEP_SUMMARY"
+
       - name: A changed fixture byte is rejected
         run: |
           cp -R corpus/fixtures "$RUNNER_TEMP/changed"
@@ -230,7 +279,12 @@ jobs:
       - name: Workspace tests, with the sandbox tests
         run: |
           rustup toolchain install
-          cargo test --workspace --locked 2>&1 | tee test.log
+          # A passing test's output is shown so that "NOT TESTED" can be seen.
+          RUST_TEST_NOCAPTURE=1 cargo test --workspace --locked 2>&1 | tee test.log
+          if grep 'NOT TESTED' test.log; then
+            echo "::error title=Not tested::A sandbox test could not try what it is for"
+            exit 1
+          fi
           gated=$(cargo metadata --no-deps --format-version 1 |
             jq -r '.packages[].targets[] | select(."required-features" // [] | index("sandbox-tests")) | .name')
           test -n "$gated"

@@ -37,8 +37,10 @@ From ZE-M3 a request can carry a free-text question instead:
 }
 ```
 
-- **Operations.** Definitions, references and literal search work from ZE-M1. Callers, callees, dependencies, impact, tests, a path between two symbols and `status` arrive in ZE-M2. `target.path` is optional and names the file that defines the symbol. If a name matches several symbols, return them all as candidates and mark the answer partial. A path answer uses the fewest edges, prefers a certain path to a possible one, and breaks ties by the [result order](design/graph-semantics.md#queries).
+- **Operations.** Definitions, references and literal search work from ZE-M1. Callers, callees, dependencies, impact, tests, a path between two symbols and `status` arrive in ZE-M2. `target.path` is optional and names the file that defines the symbol. `definitions` returns every symbol with the name, and that can be a complete answer. The other operations on a name start from one symbol. If several match, return them all as candidates and mark the answer partial. A path answer uses the fewest edges, prefers a certain path to a possible one, and breaks ties by the [result order](design/graph-semantics.md#queries).
 - **The three ZE-M1 operations** are called `definitions`, `references` and `search`. The first two take `target.name` and an optional `target.path`. `search` takes `target.text` instead, for example `{"version": 1, "operation": "search", "target": {"text": "TODO"}}`. It finds that exact text within one line, with case, and is not a pattern. Text that is empty or contains a line break is `invalid`. None of the three has a depth. A request that gives a depth of 1 or more is `unsupported`, and one that gives 0 or anything else that is not a depth is `invalid`, as for every operation. The CLI and MCP accept these requests from ZE-M2. Before that, a test can pass them straight to the query engine.
+- **Nothing in a request is ignored.** An unknown field, a repeated key, a `null` or a value of the wrong type is `invalid`, at every level. Otherwise a misspelled limit would be dropped without a word. Check the text as it was received, because reading JSON first can lose a repeated key. If `correlation_id` is repeated, the error repeats neither value.
+- **Order of checks.** First JSON that cannot be read, then a malformed or repeated `correlation_id`, then a missing, malformed or repeated `version`: all `invalid`. Next, a version that zexplore does not know is `unsupported`, whatever else the request holds, because a later version can have fields and rules that this one does not know. The rule above applies to the rest of the request only after that. Unknown keys in MCP `_meta` are ignored, because other products put theirs there.
 - **Result.** Return the request ID, status, snapshot identity, answer, evidence, completeness with its reasons, and usage. Each citation has a repository-relative path and an inclusive line range that exists in the selected snapshot. Existence alone cannot establish that the cited code supports the answer.
 - **Status.** One of complete, partial, cancelled, denied or failed. An empty answer also says whether it is verified or unknown. An unsupported or invalid request gets an ordinary result with status failed and a [reason code](#reason-codes), not a transport error.
 - **Exhaustion.** Return partial evidence with the reason. Record unknown usage as unknown. Never silently broaden access or switch to a paid provider.
@@ -51,11 +53,28 @@ Every failed result has a reason with a stable, machine-readable code and a text
 
 | Code | Meaning | Work started |
 | --- | --- | --- |
-| `unsupported` | Well formed, but this version does not offer it. The reason names the part: operation, target, depth or version. | No |
+| `unsupported` | Well formed, but this version does not offer it. The reason names the part: operation, target, depth, limits or version. | No |
 | `invalid` | Malformed, such as a missing target, depth 0 or a correlation ID that is not a lowercase UUID | No |
 | `read_error`, `provider_error`, `internal_error` | Something failed after the request was accepted | Yes |
 
 When no work started, no repository file was read, no provider was called and usage is zero. A code never changes its meaning, but new ones can be added. A client treats a code it does not know as an ordinary failure.
+
+### Why an answer is partial
+
+A partial answer lists every reason that applies. The [completeness rules](design/graph-semantics.md#completeness) say when an answer may be complete. As with reason codes, new ones can be added.
+
+| Code | Meaning |
+| --- | --- |
+| `several_symbols` | The name matches several symbols and the operation starts from one |
+| `subject_not_found` | The operation starts from one symbol and no symbol has the name. An empty answer is then unknown, never verified, because a misspelled name would read as "nobody uses this". `definitions` and `search` never give this reason, and can return a verified empty answer. |
+| `stale_files` | Files that changed since they were indexed, with a flag that says whether the list is complete |
+| `skipped_files` | Files in scope that were not read or not indexed, for example because of their size or language, and submodules |
+| `parse_errors` | Files that were not parsed without errors |
+| `unresolved_sites` | Sites that may reach the subject or define the name. That includes a `dispatch` site with an incomplete candidate list, evaluated code, an import by a computed name and an unexpanded macro. |
+| `name_in_data_file` | A [data file](design/graph-semantics.md#data-files), such as `pyproject.toml`, contains the subject's name and may use it. The reason names the file. |
+| `limit_reached` | A limit ended the work. The reason names it. |
+
+**A verified "none" is not proof that a symbol is unused.** Something can run a function without naming it: the language starts Rust's `main`, a test runner finds tests, and Python calls `__enter__` for a `with` block. Every verified empty answer to a question about who uses a symbol therefore has the note `not_proof_of_unused`. Its text claims only what the operation looked for, such as "No callers were found in scope. The symbol may still run." or "No references were found in scope. The symbol may still run." A symbol that is imported and never called has references and no callers. The note is on every such answer, because a list of special cases would miss some. It is not a reason for a partial answer.
 
 ### Request IDs and cancellation
 
@@ -99,7 +118,7 @@ MCP tasks would cover this too, but they are an optional extension. Do not depen
 | `result_tokens` | Tokens in the answer returned to the caller, counted with a named tokenizer | ZE-M3 |
 | `reads`, `calls` | Follow-up reads and provider calls | ZE-M3 |
 
-"From" is when the CLI and MCP accept the limit. The query engine applies `results` and `wall_ms` from ZE-M1, so a test can pass them to it before then.
+"From" is when the CLI and MCP accept the limit. Before that it is `unsupported`, because a caller must not believe that a limit applies when it does not. The query engine applies `results` and `wall_ms` from ZE-M1, so a test can pass them to it before then.
 
 The effective limit is the smaller of the launch limit and the request limit. Every limit is hard. Before each provider call, reserve the most it could use. If the remaining limit cannot cover that, or the provider gives no upper bound, do not make the call (EXP-COST-005).
 
@@ -108,6 +127,22 @@ The first cause recorded ends the request. If several are pending at the same ch
 **Reservations.** Every attempt is its own provider call with its own reservation, and that includes a retry. zexplore makes any retries itself, so a client library must not add hidden ones. When usage arrives, the measured amount replaces the reservation. If a call ends without usage, its whole reservation stays spent.
 
 **Late replies.** The terminal result is written once and its status and reason never change. A call still in flight at that moment is listed with usage `missing` and its reservation as the upper bound, so the first reader sees an unknown total with a limit and not a low number. If the reply arrives later, discard its content. The MCP server fills in the usage on the existing record and marks when it did. That is not a second terminal result. A CLI process has already exited, so there the usage stays missing.
+
+### Destinations
+
+A destination is a provider that receives data from the request. From ZE-M3 a request can name the ones it permits, in a field called `destinations` (EXP-PRIV-005).
+
+| `destinations` | Meaning |
+| --- | --- |
+| A list | Only these, and only if the launcher approved them too. A request can narrow the approval and never widen it. |
+| An empty list | None. A structured request still works, because it needs no provider. |
+| Missing | Only the launcher's approval applied. The result says that the request set no limit. |
+
+- **Missing does not mean checked.** zexplore sees one request, not the caller's whole session. Without a list, nobody has checked whether the caller's content may go to that provider. An integrating product treats this as "not enforced".
+- **Refusal.** If no permitted destination can serve the request, its status is `denied` and nothing was sent.
+- **Failure halfway.** If a permitted provider fails after a call, data has already gone to it. zexplore does not move to one that is not permitted. It returns a partial or failed result.
+- **In the result.** Name every destination that received data, also when the call failed.
+- **A model on the same machine is a destination too**, because it receives data from the request. **Open until ZE-M3:** how it is named and approved.
 
 ### Snapshot identity
 
@@ -141,11 +176,28 @@ This says what was on disk in the authorized scope, not only what was indexed. F
 
 An ignored file in scope rules out `exact_commit`, and so does a checkout that converted line endings. The state can therefore be `commit_plus_changes` while the uncommitted-changes flag is false, because that flag follows Git and leaves both out.
 
-A `status` request returns the identity of the index without running a query. It says whether the current tree was checked against it. If not, the content state is `unknown`. The check can take as long as reading every file in scope. The same rules about the grant apply.
+#### Does the index still match?
+
+A `status` request returns the identity of the index without running a query or updating the index. The caller can also ask it to compare the index with the current files in scope and the current configuration (EXP-FRESH-007).
+
+| `index_check` | Meaning |
+| --- | --- |
+| `match` | The bytes of every file in scope were compared. None differs, was added or is missing, and the configuration is the same. |
+| `differ` | A difference was found. The answer says whether in the files, the configuration or both. |
+| `not_checked` | The caller did not ask, there is no index, or the check could not finish and found no difference. |
+
+- **Not the content state.** The content state compares the files with the Git commit. This check compares them with the index. Without the check, the content state is `unknown`.
+- **One generation.** The answer, the snapshot digest and the configuration digest describe the same generation and the same scope. With no index there is no digest.
+- **What counts as a file.** Every entry of the digest rule above. A submodule counts by its checked-out commit only.
+- **Bytes, not times.** An edit can keep a file's size and modification time, so neither proves a match. A file that cannot be read, or changes while it is read, rules out `match`.
+- **"Differ" names what was found.** The check may stop at the first difference. If it names only the configuration, the files may differ too, and the other way round. The answer never says that the side it did not finish matches.
+- **Not one moment.** Each file is compared when it is read, and it can change right after. Ask again before each use and do not store the answer. A query may update the index first, so `differ` does not mean that its result will be stale.
+- **It can be slow.** It reads every file in scope. This is not measured yet.
+- **Grant.** Only files inside the grant and the requested scope are read, and the answer says nothing about others.
 
 ### Settings
 
-Values come from built-in defaults, the user's settings, the repository's settings, launch flags and the request.
+Values come from built-in defaults, the user's settings, the repository's settings, launch flags and the request. The first two rules below are the documented behaviour (EXP-CFG-004). A pull request that changes the behaviour changes them too.
 
 - **Ordinary defaults.** The last source in that list that sets a value wins. A default depth is an example.
 - **Limits.** Access, approved destinations and budget combine to the strictest of the sources that were read (EXP-CFG-002). For paths and destinations that is what all of them allow, which can be nothing. A built-in value applies when neither the user nor the launch sets one. They can raise it, and a repository cannot. A launch flag that exceeds a limit in the user's settings is refused. A request that asks for more than the launch limit gets the launch limit, and the result says so. A path outside the grant is denied.
@@ -157,13 +209,30 @@ Values come from built-in defaults, the user's settings, the repository's settin
 
 ### Index format version
 
-Another version of zexplore may be using an index in the same directory, so a version that cannot read an index leaves it alone (EXP-RES-005). A first release without this rule could not be fixed later, because the older program is the one that has to refuse.
+Another version of zexplore may be using an index in the same directory, so a version that cannot read an index leaves it alone (EXP-RES-008). A first release without this rule could not be fixed later, because the older program is the one that has to refuse.
 
-- Check the version before any write. If it is missing, unknown or different, leave every byte unchanged and build a separate index beside it. Never overwrite, migrate or delete the other one. An empty file under zexplore's own name is not an index. It is a build that was interrupted, and it may be filled. A file that is not empty and has no version is left alone, even if an interrupted build made it.
+- Check the version before any write. If it is missing, unknown or different, leave every byte unchanged and build a separate index beside it. Never overwrite, migrate or delete the other one, unless the user removes it with the [cleanup command](#cleaning-up-old-indexes). An empty file under zexplore's own name is not an index. It is a build that was interrupted, and it may be filled. A file that is not empty and has no version is left alone, even if an interrupted build made it.
 - If nothing can be built, for example in a read-only sandbox, report the index as unusable and give the version found. The [fallback](#local-code-graph-and-model-routing) then applies, and the answer is never a verified empty one.
-- **These files stay until the user removes them, and they take disk space.** To a caller granted the whole repository, `status` lists each one that belongs to this repository with its format version, its size and all of its files, including any `-wal`, `-shm` and `-journal` companions, so that none is left behind. Other callers get no names, count or sizes, because those hint at how much is hidden. zexplore never removes them itself. Before deleting one, the user should check that no other version is in use.
+- **These files stay until the user removes them, and they take disk space.** To a caller granted the whole repository, `status` lists each one that belongs to this repository with its format version, its size and all of its files, including any `-wal`, `-shm` and `-journal` companions, so that none is left behind. Other callers get no names, count or sizes, because those hint at how much is hidden. The cleanup command removes them when the user asks.
 
 **Accepted by the project owner on 2026-12-22:** the [storage record](decisions/0001-index-storage.md#format-version) says where the version is stored and how files are named.
+
+### Cleaning up old indexes
+
+**zexplore cannot always know whether another version still uses an index.** A lock shows a process that has it open now. Nothing shows a version that will open it again tomorrow, or a reader of an exported copy. Whether a lock is visible from a sandbox with its own kernel is unknown.
+
+- **Lock file, from ZE-M1 (EXP-RES-006).** Each index has an empty lock file beside it, created before the index. Every version takes a shared lock on it before opening the index and holds it until the index is closed. It checks that the index exists only after it has the lock, because cleanup may have removed it in the meantime. The first release must do this, because a later version cannot detect one that does not.
+- **Without a lock.** An exported copy has no lock file. An index in a read-only location may lack one, and zexplore then opens it anyway and creates nothing. Nobody can see that such a file is in use.
+- **Last use.** The lock file's modification time says when the index was last used, updated at most once a day. It is only a hint. A read-only consumer cannot update it and clocks change, so an old time never proves that an index is unused.
+- **Cleanup command, from ZE-M2 (EXP-RES-007).** It lists this repository's leftover indexes with path, version, size, last use and companion files. It removes them only after the user confirms. It needs a grant for the whole repository, because the list hints at hidden content.
+- **What it removes.** Only an index that carries zexplore's marker and has a lock file, and only while the command holds the exclusive lock. With both, a missing or unknown version does not prevent it, because the user has confirmed. It does not wait for that lock: if it cannot have it, the index is in use and stays. It never creates a missing lock file, because a reader that opened the index without one would then look absent.
+- **What it refuses.** Everything else stays, with the reason: no lock file, no marker or an exported copy. The user can delete such a file outside zexplore, and has to know that nobody uses it.
+- **Order.** With the exclusive lock held, rename the main file from `X` to `X.removing`. Sync the directory where the system allows it. Remove `X-wal`, `X-shm` and `X-journal`, then `X.removing`, and keep the empty lock file. The rename is one step, so a removal that is killed leaves a whole index or none. Removing `X-wal` first could leave a main file that opens and shows an older generation. **This order does not protect readers. Only the lock does.**
+- **After an interruption.** The next run lists the unfinished removal and continues only after the user confirms again. It takes the exclusive lock, checks zexplore's marker in `X.removing` and goes on from the directory sync. If `X` exists too, it changes neither and reports both. Companions without a `.removing` file stay and are listed.
+- **What ZE-M1 needs.** A version without the command finds no index at `X`, so it needs to know only one rule: a build uses no name that has companions or a `.removing` file.
+- **Unknown.** Power loss is not tested, and neither is whether Windows can sync a directory this way.
+- **Who can start it.** Never a repository's settings or an MCP request. An agent that can run shell commands can run this one too, and zexplore cannot tell it from the user.
+- **No automatic cleanup of other versions' files.** A wrong removal costs a rebuild, and compiler data must be imported again. A read-only consumer cannot rebuild at all. The lock and the time of last use keep this possible later, as a setting that is off by default. zexplore's removal of old files in its own format takes the same exclusive lock.
 
 ## Local code graph and model routing
 

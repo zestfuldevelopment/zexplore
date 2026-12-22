@@ -1,0 +1,117 @@
+{
+  "schema_version": 1,
+  "version": 1,
+  "requirement": "EXP-ACC-005",
+  "milestone": "ZE-M1",
+  "declared": "2026-12-22",
+  "basis": "Each label's `requires` field. ZE-M1 has no type checker and no macro expansion, so it must settle every fact labelled `syntax`. The parser spike's scores were known when this was written, and are not the basis.",
+  "limits_of_use": "A check against known errors on small fixtures that the spike was tuned on. It does not estimate accuracy on other code.",
+  "rules": [
+    "Grade by docs/design/graph-semantics.md, including its rule for alias tokens.",
+    "Compare whole numbers, per label. Rounded rates are for display only.",
+    "Every fact labelled `syntax` must be found: the right target at the labelled site, as `syntactic` or `compiler_confirmed`. One returned only as `inferred` is not found. Only the facts in `may_be_missed` may be missing, and finding one of them does not make up for missing another fact.",
+    "Definitions leave out modules, which `modules_left_out` counts.",
+    "References are the labelled edges with a target, except `overrides`. A `dispatch` edge is found if the declared method is the target. A call site counts as a reference. Calls get their own floors in ZE-M2.",
+    "Wrong counts every definition or reference that the grading table calls wrong, in any evidence class. Labelled candidates of an unresolvable site may be given as `inferred` candidates. Returning that site as a reference to one of them is wrong in any class.",
+    "Overclaimed counts right targets returned with stronger evidence than the label allows.",
+    "False completeness counts the labelled definitions and references queries that are answered `complete` when the label is `partial`, or while results are missing.",
+    "Always publish, without a floor: correct `complete` claims out of `queries.complete`, because an engine that never claims `complete` would pass the rule above; facts returned as `inferred`; disclosed and silent misses, apart; and scores by edge kind and evidence class, with counts. An empty class has no precision.",
+    "A changed label or a new fixture needs a new version of this file, with a reason and explore-lead's approval, before the affected score is run. No floor is lowered to pass."
+  ],
+  "at_most": {
+    "wrong": 0,
+    "overclaimed": 0,
+    "false_completeness": 0
+  },
+  "languages": {
+    "python": {
+      "definitions": {
+        "labelled": 32,
+        "required": 32,
+        "may_be_missed": [],
+        "modules_left_out": 8
+      },
+      "references": {
+        "labelled": 25,
+        "required": 24,
+        "may_be_missed": [
+          "python-similar-names: e24"
+        ],
+        "dispatch": 0
+      },
+      "queries": {
+        "complete": 3,
+        "partial": 1
+      }
+    },
+    "rust": {
+      "definitions": {
+        "labelled": 27,
+        "required": 26,
+        "may_be_missed": [
+          "rust-similar-names: src/generated.rs#parse_config_fast"
+        ],
+        "modules_left_out": 6
+      },
+      "references": {
+        "labelled": 30,
+        "required": 25,
+        "may_be_missed": [
+          "rust-similar-names: e4",
+          "rust-similar-names: e6",
+          "rust-similar-names: e7",
+          "rust-similar-names: e31",
+          "rust-similar-names: e33"
+        ],
+        "dispatch": 1
+      },
+      "queries": {
+        "complete": 2,
+        "partial": 1
+      }
+    },
+    "typescript": {
+      "definitions": {
+        "labelled": 23,
+        "required": 23,
+        "may_be_missed": [],
+        "modules_left_out": 5
+      },
+      "references": {
+        "labelled": 24,
+        "required": 22,
+        "may_be_missed": [
+          "typescript-similar-names: e26",
+          "typescript-similar-names: e28"
+        ],
+        "dispatch": 1
+      },
+      "queries": {
+        "complete": 3,
+        "partial": 0
+      }
+    }
+  },
+  "fixtures": {
+    "python-renamed-value": {
+      "manifest_sha256": "fea093bbd066c03287efb59622289661da5fdeffdcd9f123f627c869fb40ca42",
+      "labels_sha256": "0309c1daede837279a87c8c94b33f051260abf33bb1eb10c189de3997e9d13a2"
+    },
+    "python-similar-names": {
+      "manifest_sha256": "963864b401307fa6aa9cc25b799fdfcb5f2fd21d302da05c227de32d74c3527a",
+      "labels_sha256": "43f8f0db3319d4643c73cda9c6a35764fd6f6608c5b51f78b0f19124cab233dc"
+    },
+    "python-unknown-empty": {
+      "manifest_sha256": "d7bf2caefaa9d93eec0c5bebb21480b966d4f6afb203909e4eb384d7d03a4508",
+      "labels_sha256": "c9846647320012af85a4874d6d121e12a40f96a369e7cec3e2819b0248c1a95c"
+    },
+    "rust-similar-names": {
+      "manifest_sha256": "21d13ab74c5f034b4dfbf484b3df3224e0a1fd168029061d3f992968181d5995",
+      "labels_sha256": "295c4f8be77a1e39ac5644369b52a8836aaa03c8117e6929bf146d3e6793290a"
+    },
+    "typescript-similar-names": {
+      "manifest_sha256": "fadf79d610bc25f7735bf28724ce6283ded4afb008165189e4a97c2431e13879",
+      "labels_sha256": "c9dc631ba3edf46b061babccdee35e4232f1fcaaa2fc5e89dc38cb726b99c862"
+    }
+  }
+}

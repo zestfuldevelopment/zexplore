@@ -2,7 +2,7 @@
 
 [Architecture](architecture.md) · [Milestones](milestones.md) · [Verification matrix](verification-matrix.md)
 
-**Proposed obligations · 56 requirements**
+**Proposed obligations · 62 requirements, 1 retired**
 
 Each ID names a testable outcome. The milestone identifies the first planned acceptance point. All results start pending. Keep an ID when refining its wording. If its meaning changes, allocate a new ID and retain the retired one with a successor link.
 
@@ -109,6 +109,12 @@ Give every result from an index a versioned digest of the exact bytes in its aut
 When the index cannot serve the current snapshot, return either a bounded search of the current bytes as a separately identified result, or a partial result that names the limitation and the known stale files as in EXP-FRESH-004. Never mix the two.
 
 [ZE-M2 · Query engine](verification-matrix.md#ze-m2)
+
+### EXP-FRESH-007
+
+Let a caller ask, without running a query or updating the index, whether the current files in the requested scope and the current configuration match one generation of the index. Answer "match" only if the bytes of every file were compared and none was added or missing, "differ" if any difference was found, and "not checked" otherwise. With "differ", say whether files, configuration or both were found to differ. In the same answer, return that generation's snapshot digest for the same scope, with its rule name, and its configuration digest.
+
+[ZE-M2 · Index reader](verification-matrix.md#ze-m2)
 
 ## Evidence
 
@@ -248,6 +254,12 @@ Import compiler data only from a file the user supplies, and never run the tool 
 
 [ZE-M2 · Compiler data importer](verification-matrix.md#ze-m2)
 
+### EXP-PRIV-005
+
+Let a request name the destinations it permits, or none. Never send data to any other. If no permitted destination can serve the request, refuse before sending anything. Name each destination used in the result. If the request gives no list, say that it set no limit on destinations.
+
+[ZE-M3 · Provider gateway](verification-matrix.md#ze-m3)
+
 ## Determinism
 
 ### EXP-DET-001
@@ -290,7 +302,25 @@ Keep one terminal record for each request that the caller can match to its own c
 
 ### EXP-RES-005
 
-Give every index a format version and check it before any write. Never change or delete an index whose version is missing, unknown or different. Build a separate one, or report the index as unusable.
+**Retired.** Replaced by [EXP-RES-008](#exp-res-008), which lets the user remove such an index. The approved text was: Give every index a format version and check it before any write. Never change or delete an index whose version is missing, unknown or different. Build a separate one, or report the index as unusable.
+
+[Retired](verification-matrix.md#retired)
+
+### EXP-RES-006
+
+Before opening an index, take a shared lock on a separate lock file, and hold it until the index is closed. Record there when the index was last used. Never change how that file is named or locked, so that every later version can tell when an index is in use. In a read-only location, take the lock if the file exists, and create and record nothing. An exported copy has no lock file.
+
+[ZE-M1 · Index store](verification-matrix.md#ze-m1)
+
+### EXP-RES-007
+
+Let the user list this repository's leftover indexes with their sizes and, after confirming, remove them. Remove only an index that carries zexplore's marker and whose lock shows that nobody uses it. Keep every other one and give the reason. Never start a removal for a repository's settings or an MCP request.
+
+[ZE-M2 · Index store](verification-matrix.md#ze-m2)
+
+### EXP-RES-008
+
+Give every index a format version and check it before any write. Never change or delete an index whose version is missing, unknown or different, except when the user removes it through EXP-RES-007. Build a separate one, or report the index as unusable.
 
 [ZE-M1 · Index store](verification-matrix.md#ze-m1)
 
@@ -313,6 +343,20 @@ Combine limits on access, destinations and budget to the strictest of the source
 Name the kind of source that set each value in effect. For a settings file outside the caller's grant, never give its path, or anything in it except values in effect and its format version. Never reveal that a repository settings file exists outside the grant.
 
 [ZE-M2 · Settings loader](verification-matrix.md#ze-m2)
+
+### EXP-CFG-004
+
+Document the order in which ordinary settings apply and how limits combine, and keep the behaviour the same as the document.
+
+[ZE-M2 · Settings loader](verification-matrix.md#ze-m2)
+
+## Releases
+
+### EXP-REL-001
+
+Every released artifact names its public source commit, toolchain, locked dependencies and target, and can be rebuilt from them. List every difference between the released and the rebuilt artifact.
+
+[ZE-M2 · Release process](verification-matrix.md#ze-m2)
 
 ## Evaluation
 
