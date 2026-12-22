@@ -1,0 +1,37 @@
+{
+  "schema_version": 1,
+  "id": "django",
+  "description": "django/django pinned for ZE-M0 evaluation. Selection reasons are in ../selection.json.",
+  "requirements": [
+    "EXP-COV-001",
+    "EXP-PLAT-001"
+  ],
+  "languages": [
+    "python"
+  ],
+  "source": {
+    "type": "git",
+    "url": "https://github.com/django/django",
+    "commit": "bb4be85f88aa6535bcebf2cf2f7ea5661d8b45b5",
+    "licence": "BSD-3-Clause"
+  },
+  "file_count": 7109,
+  "tree_sha256": "196165687fd2e49c02c3445803299f5dc2af2108ce8368d35ffd913d24fc91e8",
+  "files": [
+    {
+      "path": "LICENSE",
+      "bytes": 1552,
+      "sha256": "b846415d1b514e9c1dff14a22deb906d794bc546ca6129f950a18cd091e2a669",
+      "line_endings": "lf",
+      "language": null,
+      "role": "other"
+    }
+  ],
+  "excluded": [],
+  "filesystem": {
+    "requires_case_sensitive": false,
+    "requires_unicode_preserving": true,
+    "requires_symlinks": false,
+    "longest_path_bytes": 117
+  }
+}

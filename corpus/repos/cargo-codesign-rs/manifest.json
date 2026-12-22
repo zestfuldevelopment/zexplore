@@ -1,0 +1,37 @@
+{
+  "schema_version": 1,
+  "id": "cargo-codesign-rs",
+  "description": "sassman/cargo-codesign-rs pinned for ZE-M0 evaluation. Selection reasons are in ../selection.json.",
+  "requirements": [
+    "EXP-COV-001",
+    "EXP-PLAT-001"
+  ],
+  "languages": [
+    "rust"
+  ],
+  "source": {
+    "type": "git",
+    "url": "https://github.com/sassman/cargo-codesign-rs",
+    "commit": "3ccc786f1a6eec5f717fc4202270f7d40030af53",
+    "licence": "MIT OR Apache-2.0"
+  },
+  "file_count": 84,
+  "tree_sha256": "303b1435eb53c240c6d68d57ad02b82d9d1465f9809289cc8bb306f431f8660e",
+  "files": [
+    {
+      "path": "LICENSE-APACHE",
+      "bytes": 11358,
+      "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+      "line_endings": "lf",
+      "language": null,
+      "role": "other"
+    }
+  ],
+  "excluded": [],
+  "filesystem": {
+    "requires_case_sensitive": false,
+    "requires_unicode_preserving": false,
+    "requires_symlinks": false,
+    "longest_path_bytes": 44
+  }
+}

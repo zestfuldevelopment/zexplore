@@ -1,0 +1,37 @@
+{
+  "schema_version": 1,
+  "id": "tellus",
+  "description": "tellus-rs/tellus pinned for ZE-M0 evaluation. Selection reasons are in ../selection.json.",
+  "requirements": [
+    "EXP-COV-001",
+    "EXP-PLAT-001"
+  ],
+  "languages": [
+    "rust"
+  ],
+  "source": {
+    "type": "git",
+    "url": "https://github.com/tellus-rs/tellus",
+    "commit": "4217873c55f843fd1ebbf17e2c08308caea69a94",
+    "licence": "Apache-2.0"
+  },
+  "file_count": 319,
+  "tree_sha256": "204dbba24cf8be5a5f4871ba5435eabdccc0c020c4540c44dbd892fc0cbc878e",
+  "files": [
+    {
+      "path": "LICENSE",
+      "bytes": 11358,
+      "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+      "line_endings": "lf",
+      "language": null,
+      "role": "other"
+    }
+  ],
+  "excluded": [],
+  "filesystem": {
+    "requires_case_sensitive": false,
+    "requires_unicode_preserving": false,
+    "requires_symlinks": false,
+    "longest_path_bytes": 78
+  }
+}

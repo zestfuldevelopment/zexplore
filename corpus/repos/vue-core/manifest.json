@@ -1,0 +1,37 @@
+{
+  "schema_version": 1,
+  "id": "vue-core",
+  "description": "vuejs/core pinned for ZE-M0 evaluation. Selection reasons are in ../selection.json.",
+  "requirements": [
+    "EXP-COV-001",
+    "EXP-PLAT-001"
+  ],
+  "languages": [
+    "typescript"
+  ],
+  "source": {
+    "type": "git",
+    "url": "https://github.com/vuejs/core",
+    "commit": "132459294e814399d3e9e9f8f0fb8cc5bd30a4e2",
+    "licence": "MIT"
+  },
+  "file_count": 705,
+  "tree_sha256": "757b4df8d7ec131ec9cd24de6e6ea440d4400af7ad58510f30633412d1f3395f",
+  "files": [
+    {
+      "path": "LICENSE",
+      "bytes": 1112,
+      "sha256": "49190d1f742dd61e47fe816df4963e5186a2a62100d9122f9883a60ea32973ac",
+      "line_endings": "lf",
+      "language": null,
+      "role": "other"
+    }
+  ],
+  "excluded": [],
+  "filesystem": {
+    "requires_case_sensitive": false,
+    "requires_unicode_preserving": false,
+    "requires_symlinks": false,
+    "longest_path_bytes": 95
+  }
+}

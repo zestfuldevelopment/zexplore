@@ -1,0 +1,17 @@
+{
+  "schema_version": 1,
+  "corpus_sha256": "1b7ee6e91d7f4b1934e1169b3a433a2ecdeed3a3b33123256c92110621243837",
+  "files": {
+    "corpus/questions/.gitattributes": "cf9e4d63ee6d9cf9dc4f74b7873c43fa6d3c3fac68fb97e015e24fa25498c60a",
+    "corpus/repos/cargo-codesign-rs/manifest.json": "189ac54befb7dc49601ea24455e3c40c08e7949dff0238f500ac39ba679feb05",
+    "corpus/repos/chibi-yomi/manifest.json": "b4cb25ed77ae9029452960862a0e32b5d5a1567bc1a191cd7f04e1c4fe25e82a",
+    "corpus/repos/django/manifest.json": "0c10b3d8d7a2adbc8ae7660a836a3caea81a7a905c9e6d15991383d518bdb521",
+    "corpus/repos/glm-acp-agent/manifest.json": "c18a8bbf809128a5225617caecb3712c53ab894f99593d3a47c60032d6623036",
+    "corpus/repos/s7commplus/manifest.json": "bfc2365115bd329e85b159f3a087be60def5939ce446b6cb6287d6012665784a",
+    "corpus/repos/selection.json": "907662ce276e7e5412bb07d8d49b6062f5b8799306a1e460c51443f983c6f6e7",
+    "corpus/repos/tellus/manifest.json": "6114c2549beda7b5cdfa5ce2f6840197340560c533e34099ad248c84fa76f32b",
+    "corpus/repos/tokio/manifest.json": "1ec4357a78b0d68bbe36e4d11ffb61a2afe11222744a965928036da5212334ae",
+    "corpus/repos/vercel-error/manifest.json": "13d887da4a7d03bc573ca7f3de28a70e8e1e352ffd0c32182ffafdd21eeeecca",
+    "corpus/repos/vue-core/manifest.json": "ccdfa4c3a81bfc869298ceee0833a098df531e714a53156712f3f0253cef6f0b"
+  }
+}

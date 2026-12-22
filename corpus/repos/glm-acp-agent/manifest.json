@@ -1,0 +1,37 @@
+{
+  "schema_version": 1,
+  "id": "glm-acp-agent",
+  "description": "natchster/glm-acp-agent pinned for ZE-M0 evaluation. Selection reasons are in ../selection.json.",
+  "requirements": [
+    "EXP-COV-001",
+    "EXP-PLAT-001"
+  ],
+  "languages": [
+    "typescript"
+  ],
+  "source": {
+    "type": "git",
+    "url": "https://github.com/natchster/glm-acp-agent",
+    "commit": "b0d89f90b56cb9673861b5a38a49eaff6497f410",
+    "licence": "Apache-2.0"
+  },
+  "file_count": 101,
+  "tree_sha256": "a09d2ed31729677f5254b7904c563ff98e82a80d221d6356c4dcf0a02c977fe3",
+  "files": [
+    {
+      "path": "LICENSE",
+      "bytes": 11350,
+      "sha256": "5b363774816c4b325cd02e34c993812e6f6b724936bfe8e7b57c13d7298eb862",
+      "line_endings": "lf",
+      "language": null,
+      "role": "other"
+    }
+  ],
+  "excluded": [],
+  "filesystem": {
+    "requires_case_sensitive": false,
+    "requires_unicode_preserving": false,
+    "requires_symlinks": false,
+    "longest_path_bytes": 47
+  }
+}

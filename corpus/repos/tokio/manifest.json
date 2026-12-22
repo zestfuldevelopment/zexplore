@@ -1,0 +1,37 @@
+{
+  "schema_version": 1,
+  "id": "tokio",
+  "description": "tokio-rs/tokio pinned for ZE-M0 evaluation. Selection reasons are in ../selection.json.",
+  "requirements": [
+    "EXP-COV-001",
+    "EXP-PLAT-001"
+  ],
+  "languages": [
+    "rust"
+  ],
+  "source": {
+    "type": "git",
+    "url": "https://github.com/tokio-rs/tokio",
+    "commit": "5215cd5653846f36a767c8a8e3da9801a5fc750a",
+    "licence": "MIT"
+  },
+  "file_count": 900,
+  "tree_sha256": "735ab47b555f7f455d5f191291fe780f4861261ffc268ae71b2f6cbbee4373a2",
+  "files": [
+    {
+      "path": "LICENSE",
+      "bytes": 1070,
+      "sha256": "253cd04c6714889df2d32f3f64d669179a1c95c76ac43c40882c52eb06bc3552",
+      "line_endings": "lf",
+      "language": null,
+      "role": "other"
+    }
+  ],
+  "excluded": [],
+  "filesystem": {
+    "requires_case_sensitive": false,
+    "requires_unicode_preserving": false,
+    "requires_symlinks": false,
+    "longest_path_bytes": 64
+  }
+}

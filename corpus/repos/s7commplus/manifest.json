@@ -1,0 +1,37 @@
+{
+  "schema_version": 1,
+  "id": "s7commplus",
+  "description": "gijzelaerr/s7commplus-python pinned for ZE-M0 evaluation. Selection reasons are in ../selection.json.",
+  "requirements": [
+    "EXP-COV-001",
+    "EXP-PLAT-001"
+  ],
+  "languages": [
+    "python"
+  ],
+  "source": {
+    "type": "git",
+    "url": "https://github.com/gijzelaerr/s7commplus-python",
+    "commit": "fc35abe41f8e5732b458eaab290840dc0cb1a847",
+    "licence": "MIT"
+  },
+  "file_count": 257,
+  "tree_sha256": "00aeff5bb1439ed105538c6ed54ce1933b1a5179fe2271d29ef0d6f9dceadbcf",
+  "files": [
+    {
+      "path": "LICENSE",
+      "bytes": 1097,
+      "sha256": "3c88a113fc8ffbc81cf9f7fd8a4bd040f39ad1b88e099e8173eea1dc6df14544",
+      "line_endings": "lf",
+      "language": null,
+      "role": "other"
+    }
+  ],
+  "excluded": [],
+  "filesystem": {
+    "requires_case_sensitive": false,
+    "requires_unicode_preserving": false,
+    "requires_symlinks": false,
+    "longest_path_bytes": 62
+  }
+}
