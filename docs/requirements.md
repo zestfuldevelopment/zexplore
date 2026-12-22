@@ -2,7 +2,7 @@
 
 [Architecture](architecture.md) · [Milestones](milestones.md) · [Verification matrix](verification-matrix.md)
 
-**Proposed obligations · 56 requirements**
+**Proposed obligations · 58 requirements**
 
 Each ID names a testable outcome. The milestone identifies the first planned acceptance point. All results start pending. Keep an ID when refining its wording. If its meaning changes, allocate a new ID and retain the retired one with a successor link.
 
@@ -313,6 +313,20 @@ Combine limits on access, destinations and budget to the strictest of the source
 Name the kind of source that set each value in effect. For a settings file outside the caller's grant, never give its path, or anything in it except values in effect and its format version. Never reveal that a repository settings file exists outside the grant.
 
 [ZE-M2 · Settings loader](verification-matrix.md#ze-m2)
+
+### EXP-CFG-004
+
+Document the order in which ordinary settings apply and how limits combine, and keep the behaviour the same as the document.
+
+[ZE-M2 · Settings loader](verification-matrix.md#ze-m2)
+
+## Releases
+
+### EXP-REL-001
+
+Every released artifact names its public source commit, toolchain, locked dependencies and target, and can be rebuilt from them. List every difference between the released and the rebuilt artifact.
+
+[ZE-M2 · Release process](verification-matrix.md#ze-m2)
 
 ## Evaluation
 

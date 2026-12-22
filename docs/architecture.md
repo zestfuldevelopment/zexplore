@@ -145,7 +145,7 @@ A `status` request returns the identity of the index without running a query. It
 
 ### Settings
 
-Values come from built-in defaults, the user's settings, the repository's settings, launch flags and the request.
+Values come from built-in defaults, the user's settings, the repository's settings, launch flags and the request. The first two rules below are the documented behaviour (EXP-CFG-004). A pull request that changes the behaviour changes them too.
 
 - **Ordinary defaults.** The last source in that list that sets a value wins. A default depth is an example.
 - **Limits.** Access, approved destinations and budget combine to the strictest of the sources that were read (EXP-CFG-002). For paths and destinations that is what all of them allow, which can be nothing. A built-in value applies when neither the user nor the launch sets one. They can raise it, and a repository cannot. A launch flag that exceeds a limit in the user's settings is refused. A request that asks for more than the launch limit gets the launch limit, and the result says so. A path outside the grant is denied.
