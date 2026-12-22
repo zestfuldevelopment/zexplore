@@ -1,0 +1,20 @@
+
+Project Structure (12 files):
+
+├── py
+│   ├── app.py (python, 9 symbols)
+│   ├── broken.py (python, 4 symbols)
+│   ├── config.py (python, 2 symbols)
+│   ├── crlf.py (python, 3 symbols)
+│   └── legacy.py (python, 2 symbols)
+├── rs
+│   ├── src
+│   │   ├── app.rs (rust, 7 symbols)
+│   │   ├── config.rs (rust, 2 symbols)
+│   │   ├── legacy.rs (rust, 2 symbols)
+│   │   └── lib.rs (rust, 1 symbols)
+│   └── build.rs (rust, 2 symbols)
+└── ts
+    ├── app.ts (typescript, 5 symbols)
+    └── parsers.ts (typescript, 7 symbols)
+

@@ -1,0 +1,149 @@
+{
+  "schema_version": 1,
+  "id": "tokio",
+  "description": "tokio-rs/tokio pinned for ZE-M0 evaluation. Selection reasons are in ../selection.json.",
+  "requirements": [
+    "EXP-COV-001",
+    "EXP-PLAT-001"
+  ],
+  "languages": [
+    "rust"
+  ],
+  "source": {
+    "type": "git",
+    "url": "https://github.com/tokio-rs/tokio",
+    "commit": "5215cd5653846f36a767c8a8e3da9801a5fc750a",
+    "licence": "MIT"
+  },
+  "file_count": 900,
+  "tree_sha256": "735ab47b555f7f455d5f191291fe780f4861261ffc268ae71b2f6cbbee4373a2",
+  "files": [
+    {
+      "path": "tokio/src/fs/file.rs",
+      "bytes": 41765,
+      "sha256": "47e2b59a4f97235a6fd0e1cffa02366b86cf61c32e5ab3f3a62eff67aeb08ace",
+      "line_endings": "lf",
+      "language": "rust",
+      "role": "source"
+    },
+    {
+      "path": "tokio/src/fs/mod.rs",
+      "bytes": 9781,
+      "sha256": "2f689c937f7d09e5113467eca5bdb07334f01e7701eb150ae27daa4b9eed6fee",
+      "line_endings": "lf",
+      "language": "rust",
+      "role": "source"
+    },
+    {
+      "path": "tokio/src/io/blocking.rs",
+      "bytes": 14746,
+      "sha256": "89329b060a6d5b5586c15f4d206cb942cec46e361e2d72ace8c28a63b08fd17e",
+      "line_endings": "lf",
+      "language": "rust",
+      "role": "source"
+    },
+    {
+      "path": "tokio/src/io/stderr.rs",
+      "bytes": 5171,
+      "sha256": "a154dfe0f3bb51cb88ab0c1928f03c014243f06aabda688503398b1687857e68",
+      "line_endings": "lf",
+      "language": "rust",
+      "role": "source"
+    },
+    {
+      "path": "tokio/src/io/stdout.rs",
+      "bytes": 8292,
+      "sha256": "5f299089d1bbe8080bbc1d495c8f51a4693240df200b637c5f612a26eef59da5",
+      "line_endings": "lf",
+      "language": "rust",
+      "role": "source"
+    },
+    {
+      "path": "tokio/src/runtime/blocking/pool.rs",
+      "bytes": 26154,
+      "sha256": "7ed36a0915237c5ab7c8626b0ab3bdef8c7ad96e411e204f07796d89ff3e3050",
+      "line_endings": "lf",
+      "language": "rust",
+      "role": "source"
+    },
+    {
+      "path": "tokio/src/runtime/builder.rs",
+      "bytes": 89771,
+      "sha256": "5c12a6e60e200af54f5bf69428ed48102a8abc9e6efc8e42ba9564f81f20eb05",
+      "line_endings": "lf",
+      "language": "rust",
+      "role": "source"
+    },
+    {
+      "path": "tokio/src/runtime/scheduler/current_thread/mod.rs",
+      "bytes": 34305,
+      "sha256": "ef712905d8059d9c0bacc639ac83dbaebd13ff79b6594b30df6d4b6e2e849b29",
+      "line_endings": "lf",
+      "language": "rust",
+      "role": "source"
+    },
+    {
+      "path": "tokio/src/runtime/scheduler/multi_thread/stats.rs",
+      "bytes": 5453,
+      "sha256": "5c9e0d78768b2eb76608f11705017917918ebbf1ae14d0151cdabe0de9dba73c",
+      "line_endings": "lf",
+      "language": "rust",
+      "role": "source"
+    },
+    {
+      "path": "tokio/src/runtime/scheduler/multi_thread/worker.rs",
+      "bytes": 54981,
+      "sha256": "31022c423c4e0cbe8e004da81afd8ba37e68e2386eb23a30ef760464c9f46f75",
+      "line_endings": "lf",
+      "language": "rust",
+      "role": "source"
+    },
+    {
+      "path": "tokio/src/sync/broadcast.rs",
+      "bytes": 59392,
+      "sha256": "bfe6902e23cca4693f88a211622a59f4eb878442d42d3a54082b524968a5be52",
+      "line_endings": "lf",
+      "language": "rust",
+      "role": "source"
+    },
+    {
+      "path": "tokio/src/sync/mpsc/mod.rs",
+      "bytes": 6889,
+      "sha256": "455441acb6e0fadf2ba5599d8459bd5eabe823aae8a84782cc0056fb1053f5dc",
+      "line_endings": "lf",
+      "language": "rust",
+      "role": "source"
+    },
+    {
+      "path": "tokio/src/sync/watch.rs",
+      "bytes": 53730,
+      "sha256": "2b2cea40ca082da10cceabc7bf4047acef8a252aece11bf01409c4f756f7aa00",
+      "line_endings": "lf",
+      "language": "rust",
+      "role": "source"
+    },
+    {
+      "path": "tokio/src/task/coop/mod.rs",
+      "bytes": 19813,
+      "sha256": "7d36981992a2ee30d304364ce7d7cb474d85448723428a910a768cc646557904",
+      "line_endings": "lf",
+      "language": "rust",
+      "role": "source"
+    },
+    {
+      "path": "tokio/src/time/interval.rs",
+      "bytes": 23282,
+      "sha256": "5fc3da8df01b8e43d6c2b0f77652a65c8d7095cd7ef3755f55ae2078d79a629e",
+      "line_endings": "lf",
+      "language": "rust",
+      "role": "source"
+    }
+  ],
+  "excluded": [],
+  "filesystem": {
+    "requires_case_sensitive": false,
+    "requires_unicode_preserving": false,
+    "requires_symlinks": false,
+    "longest_path_bytes": 64
+  }
+}

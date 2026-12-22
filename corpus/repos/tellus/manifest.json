@@ -1,0 +1,157 @@
+{
+  "schema_version": 1,
+  "id": "tellus",
+  "description": "tellus-rs/tellus pinned for ZE-M0 evaluation. Selection reasons are in ../selection.json.",
+  "requirements": [
+    "EXP-COV-001",
+    "EXP-PLAT-001"
+  ],
+  "languages": [
+    "rust"
+  ],
+  "source": {
+    "type": "git",
+    "url": "https://github.com/tellus-rs/tellus",
+    "commit": "4217873c55f843fd1ebbf17e2c08308caea69a94",
+    "licence": "Apache-2.0"
+  },
+  "file_count": 319,
+  "tree_sha256": "204dbba24cf8be5a5f4871ba5435eabdccc0c020c4540c44dbd892fc0cbc878e",
+  "files": [
+    {
+      "path": "README.md",
+      "bytes": 10117,
+      "sha256": "a734ac9454fe7edbb0d125a9efea451dffbc4d04e7990174131fd4364b08451a",
+      "line_endings": "lf",
+      "language": null,
+      "role": "other"
+    },
+    {
+      "path": "tellus-persistence-postgres/src/lib.rs",
+      "bytes": 12940,
+      "sha256": "00c97cff6c025a3bc9347e029ee838900e16e8d1fcdbfe39fe6b857cb60ea2f9",
+      "line_endings": "lf",
+      "language": "rust",
+      "role": "source"
+    },
+    {
+      "path": "tellus/src/actor_config.rs",
+      "bytes": 12224,
+      "sha256": "afa1bf95f452ec607042310ae13a3fe3b740b1d090804be325ff1caf4c22abdf",
+      "line_endings": "lf",
+      "language": "rust",
+      "role": "source"
+    },
+    {
+      "path": "tellus/src/actor_context.rs",
+      "bytes": 47134,
+      "sha256": "548c0ee93d7dbf2ffae4c1256bb0618f8205f78dd715489b40b5d7b6525df643",
+      "line_endings": "lf",
+      "language": "rust",
+      "role": "source"
+    },
+    {
+      "path": "tellus/src/actor_ref.rs",
+      "bytes": 8819,
+      "sha256": "957303ec66575a6be6f4553b35bf9d0b46e67749ce67d9a2fd92c5dbd45a9209",
+      "line_endings": "lf",
+      "language": "rust",
+      "role": "source"
+    },
+    {
+      "path": "tellus/src/backoff.rs",
+      "bytes": 5888,
+      "sha256": "86cff7c8053a4517bef2cc92a01361d83541e4d4379936d56d7a63a59b09ea6c",
+      "line_endings": "lf",
+      "language": "rust",
+      "role": "source"
+    },
+    {
+      "path": "tellus/src/cluster/frame.rs",
+      "bytes": 66845,
+      "sha256": "849bb9c76012caeee5d6960c47dbeff65adca01265e3d05515f1a9b4d7014a11",
+      "line_endings": "lf",
+      "language": "rust",
+      "role": "source"
+    },
+    {
+      "path": "tellus/src/host.rs",
+      "bytes": 16148,
+      "sha256": "7a61e3f2ef988c7c53f863f63bd4793a5ca47aa0c8293edaab3e9c585a149683",
+      "line_endings": "lf",
+      "language": "rust",
+      "role": "source"
+    },
+    {
+      "path": "tellus/src/persistence.rs",
+      "bytes": 4496,
+      "sha256": "344d5231ae377c7fad473647199551ddf525d8767be63484d4c42a22794213cc",
+      "line_endings": "lf",
+      "language": "rust",
+      "role": "source"
+    },
+    {
+      "path": "tellus/src/persistence/in_memory_store.rs",
+      "bytes": 7017,
+      "sha256": "792a7532ca9731a5903b4824bc7226f4ec7363798df8e99660f099d7c8627cf0",
+      "line_endings": "lf",
+      "language": "rust",
+      "role": "source"
+    },
+    {
+      "path": "tellus/src/persistence/spawn.rs",
+      "bytes": 38928,
+      "sha256": "f43b43c23ca95842cc7cefbfd2f57c12295d76c2476349b3443f8c176eb2c9bf",
+      "line_endings": "lf",
+      "language": "rust",
+      "role": "source"
+    },
+    {
+      "path": "tellus/src/persistence/store.rs",
+      "bytes": 7919,
+      "sha256": "2e296bf9dd6329568dd74faa2a57c199cb8720db0cccd631fe332d690e7c2315",
+      "line_endings": "lf",
+      "language": "rust",
+      "role": "source"
+    },
+    {
+      "path": "tellus/src/quota.rs",
+      "bytes": 10139,
+      "sha256": "0223b9d81ec02e9976d29c55f9adb016181eb692b263b9703483f4d7f6eff60c",
+      "line_endings": "lf",
+      "language": "rust",
+      "role": "source"
+    },
+    {
+      "path": "tellus/src/request_response.rs",
+      "bytes": 12662,
+      "sha256": "8b2ce9c217cbb008dbca994c326cd9c6ec1cc8fd84cbdb0c4e4e4b394e4f0e90",
+      "line_endings": "lf",
+      "language": "rust",
+      "role": "source"
+    },
+    {
+      "path": "tellus/src/stash.rs",
+      "bytes": 39748,
+      "sha256": "50c6faa5f18d3b548f7992b4c093c96d96c549fa0f5f73a6c4e598a58f4f2747",
+      "line_endings": "lf",
+      "language": "rust",
+      "role": "source"
+    },
+    {
+      "path": "tellus/src/testing.rs",
+      "bytes": 15372,
+      "sha256": "2291f8e2eea13d5d727d6393bfc188ea910fecf350c775c4acf08fe9734c5309",
+      "line_endings": "lf",
+      "language": "rust",
+      "role": "source"
+    }
+  ],
+  "excluded": [],
+  "filesystem": {
+    "requires_case_sensitive": false,
+    "requires_unicode_preserving": false,
+    "requires_symlinks": false,
+    "longest_path_bytes": 78
+  }
+}

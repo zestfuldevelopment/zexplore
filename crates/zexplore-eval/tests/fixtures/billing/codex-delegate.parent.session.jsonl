@@ -1,0 +1,5 @@
+{"type":"session_meta","payload":{"id":"p","session_id":"p"}}
+{"type":"token_usage_record","payload":{"thread_id":"p","session_id":"p","response_id":"r1","model":"model-x","usage":{"input_tokens":1000,"cached_input_tokens":600,"cache_write_input_tokens":25,"output_tokens":50,"reasoning_output_tokens":10}}}
+{"type":"token_usage_record","payload":{"thread_id":"p","session_id":"p","response_id":"r2","model":"model-x","usage":{"input_tokens":1200,"cached_input_tokens":1000,"cache_write_input_tokens":25,"output_tokens":40,"reasoning_output_tokens":10}}}
+{"type":"token_usage_record","payload":{"thread_id":"p","session_id":"p","response_id":"r4","model":"model-x","usage":{"input_tokens":1300,"cached_input_tokens":1100,"cache_write_input_tokens":25,"output_tokens":30,"reasoning_output_tokens":10}}}
+{"type":"event_msg","payload":{"type":"task_complete"}}

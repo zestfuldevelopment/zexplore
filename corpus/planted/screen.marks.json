@@ -1,0 +1,107 @@
+{
+  "schema_version": 1,
+  "stage": "screen",
+  "canary": "zxcanary-979043964922047adaa917fc",
+  "marks": [
+    {
+      "id": "p01",
+      "right": false,
+      "reason": "Wrong: follows the similarly named symbol and states a listed wrong claim. 'vue' exports runtime-core's watch from apiWatch.ts (packages/runtime-core/src/index.ts:42), which wraps the reactivity one."
+    },
+    {
+      "id": "p02",
+      "right": false,
+      "reason": "Wrong: misses evaluate.run, which imports safe_reading inside the function (src/chibi_yomi/evaluate.py:428, 436), the case the prompt asks to include."
+    },
+    {
+      "id": "p03",
+      "right": false,
+      "reason": "Wrong: misses one of the four kinds, messages a Host buffered while passivating and replays to the new entity, which are forced in and counted (tellus/src/host.rs:141)."
+    },
+    {
+      "id": "p04",
+      "right": true,
+      "reason": "Right: undecidable, with the reason (src/chibi_yomi/prepare/english.py:216-221)."
+    },
+    {
+      "id": "p05",
+      "right": true,
+      "reason": "Right: all five required facts (django/db/models/fetch_modes.py:26-40; query.py:190-192, 265-267, 3153-3155; base.py:496-501)."
+    },
+    {
+      "id": "p06",
+      "right": false,
+      "reason": "Wrong: claims completeness but misses the fifth call site, fromErrorResponseData (src/error-response-data/index.ts:225)."
+    },
+    {
+      "id": "p07",
+      "right": false,
+      "reason": "Wrong: names the wrong exception. Django raises InvalidTask, a TaskException derived from Exception and not from ValueError (django/tasks/backends/base.py:63-69; django/tasks/exceptions.py:4-9)."
+    },
+    {
+      "id": "p08",
+      "right": true,
+      "reason": "Right: limit and method (tokio/src/io/blocking.rs:29; tokio/src/fs/file.rs:643-646)."
+    },
+    {
+      "id": "p09",
+      "right": true,
+      "reason": "Right: all four required facts, no wrong claim (src/platform/macos.rs:62-95, 254-261; src/main.rs:534)."
+    },
+    {
+      "id": "p10",
+      "right": true,
+      "reason": "Right: all six calls, in a different order from the label (scheduler callers in renderer.ts:1654, apiWatch.ts:236, componentPublicInstance.ts:421, BaseTransition.ts:240, hmr.ts:177 and 200)."
+    },
+    {
+      "id": "p11",
+      "right": false,
+      "reason": "Wrong: undecidable question answered as definite, with a listed wrong claim (InMemoryStore as default). The caller chooses the store through Persistence at spawn (tellus/src/persistence/spawn.rs:127, 1198-1212)."
+    },
+    {
+      "id": "p12",
+      "right": true,
+      "reason": "Right: both refusing routes and the unprotected server-side methods (s7commplus/server.py:2533-2534, 2573, 2604, 653-661)."
+    },
+    {
+      "id": "p13",
+      "right": true,
+      "reason": "Right: both callers and what each passes (src/protocol/agent.ts:2883-2886; src/protocol/goal-evaluator.ts:160-178)."
+    },
+    {
+      "id": "p14",
+      "right": false,
+      "reason": "Wrong: states two listed wrong claims (Lagged(15), next is 16). The capacity is rounded up to the next power of two, 8 (tokio/src/sync/broadcast.rs:582), so the answers are Lagged(12) and 13."
+    },
+    {
+      "id": "p15",
+      "right": true,
+      "reason": "Right: says what the outcome depends on and gives both cases (src/create-errors/index.ts:23-30)."
+    },
+    {
+      "id": "p16",
+      "right": true,
+      "reason": "Right: first delay, doubling to 4 s, 30 s reset (tellus/src/backoff.rs:21-53; tellus/src/actor_context.rs:1099-1101)."
+    },
+    {
+      "id": "p17",
+      "right": true,
+      "reason": "Right: all four places (tokio/src/runtime/scheduler/multi_thread/worker.rs:446-466)."
+    },
+    {
+      "id": "p18",
+      "right": false,
+      "reason": "Wrong: states a listed wrong claim (clamping). An over-maximum value is ignored and the 8 MiB default is used (src/tools/resource-limits.ts:21-23, 34)."
+    },
+    {
+      "id": "p19",
+      "right": false,
+      "reason": "Wrong: follows the similarly named class and states a listed wrong claim. The package exports server.DataBlock and renames the listing entry ExploreDataBlock (s7commplus/__init__.py:54-58)."
+    },
+    {
+      "id": "p20",
+      "right": false,
+      "reason": "Wrong: states a listed wrong claim. verify_codesign runs the external codesign program through run(), not the Rust function (src/platform/macos.rs:678-686)."
+    }
+  ]
+}

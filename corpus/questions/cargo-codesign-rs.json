@@ -1,0 +1,881 @@
+{
+  "schema_version": 1,
+  "canary": "zxcanary-7e36a7ff0d62fa303b99d8e4",
+  "corpus": "cargo-codesign-rs",
+  "tree_sha256": "303b1435eb53c240c6d68d57ad02b82d9d1465f9809289cc8bb306f431f8660e",
+  "questions": [
+    {
+      "id": "cargo-codesign-rs-01",
+      "class": "cross_file",
+      "set": "study",
+      "prompt": "I want to rehearse a release safely. In this tool, what exactly does passing `--dry-run` to `cargo codesign macos --app MyApp.app` stop from happening? Base the answer on what the code does, not on the help text.",
+      "expected": {
+        "decidable": true,
+        "answer": "Nothing. `--dry-run` is declared as a global flag on the argument struct but its value is never read: `main` only forwards `config` and `verbose`, so the macOS app flow codesigns, notarizes, staples and builds the DMG exactly as without the flag.",
+        "required_facts": [
+          "`--dry-run` prevents nothing: signing, notarization, stapling and DMG creation still run"
+        ],
+        "wrong_claims": [
+          "Dry run skips the notarization submission",
+          "Dry run makes the subprocess layer print commands without executing them",
+          "Dry run stops before any codesign invocation"
+        ],
+        "citations": [
+          {
+            "file": "src/main.rs",
+            "lines": [
+              31,
+              33
+            ],
+            "anchor": "dry_run: bool",
+            "supports": "flag declaration"
+          },
+          {
+            "file": "src/main.rs",
+            "lines": [
+              140,
+              173
+            ],
+            "anchor": "fn main()",
+            "supports": "main reads only config and verbose"
+          },
+          {
+            "file": "src/main.rs",
+            "lines": [
+              160,
+              170
+            ],
+            "anchor": "cmd_macos(",
+            "supports": "macOS call takes no dry-run parameter"
+          },
+          {
+            "file": "src/subprocess.rs",
+            "lines": [
+              65,
+              84
+            ],
+            "anchor": "pub fn run_args(",
+            "supports": "subprocess runner has no dry-run gate"
+          }
+        ]
+      },
+      "note": "Searched the whole repository for `dry_run` and `dry-run`: only the field in src/main.rs and the CLI reference in the book match.",
+      "rank": 16
+    },
+    {
+      "id": "cargo-codesign-rs-02",
+      "class": "cross_file",
+      "set": "study",
+      "prompt": "My sign.toml has `[update.env]` with `signing-key = \"MY_UPDATE_KEY\"`. When I run `cargo codesign update --archive app.tar.gz`, which environment variable is the private key read from, and what in this codebase does use that `signing-key` setting?",
+      "expected": {
+        "decidable": true,
+        "answer": "It is read from `UPDATE_SIGNING_KEY` (the default of the `--key-env` option), or whatever `--key-env` names. The `update` subcommand never loads sign.toml, so `MY_UPDATE_KEY` is ignored by signing. The `signing-key` setting is consumed by `cargo codesign status`, which checks that the named variable is set and non-empty; CI workflow generation ignores the whole `[update]` section.",
+        "required_facts": [
+          "The key is read from the variable named by `--key-env`, default `UPDATE_SIGNING_KEY`",
+          "`check_status` (the `status` command) is what reads `update.env.signing_key`"
+        ],
+        "wrong_claims": [
+          "Signing reads MY_UPDATE_KEY",
+          "`--config` makes `update` pick the variable name from sign.toml",
+          "The generated CI workflow exposes MY_UPDATE_KEY as a secret"
+        ],
+        "citations": [
+          {
+            "file": "src/main.rs",
+            "lines": [
+              101,
+              102
+            ],
+            "anchor": "default_value = \"UPDATE_SIGNING_KEY\"",
+            "supports": "default of --key-env"
+          },
+          {
+            "file": "src/main.rs",
+            "lines": [
+              189,
+              194
+            ],
+            "anchor": "SignCommand::Update {",
+            "supports": "dispatch passes no config path"
+          },
+          {
+            "file": "src/main.rs",
+            "lines": [
+              1242,
+              1242
+            ],
+            "anchor": "std::env::var(key_env)",
+            "supports": "variable actually read"
+          },
+          {
+            "file": "src/status.rs",
+            "lines": [
+              87,
+              88
+            ],
+            "anchor": "update.env.signing_key.as_ref()",
+            "supports": "status consumes signing-key"
+          },
+          {
+            "file": "src/ci.rs",
+            "lines": [
+              9,
+              35
+            ],
+            "anchor": "pub fn generate_workflow",
+            "supports": "workflow covers only three platforms"
+          }
+        ]
+      },
+      "note": "Searched for `signing_key` and `signing-key`: in non-test code it is read only in src/status.rs (src/init.rs writes it into a generated file; src/keygen.rs and src/update.rs use a local of the same name).",
+      "rank": 40
+    },
+    {
+      "id": "cargo-codesign-rs-03",
+      "class": "cross_file",
+      "set": "study",
+      "prompt": "I run the macOS flows with `--verbose` in a public CI log. Which credential values handed to external tools would be echoed in clear text in the printed command lines, and which are masked? Cover certificate import and both notarization auth modes; ignore whatever the external tools print themselves.",
+      "expected": {
+        "decidable": true,
+        "answer": "Only arguments wrapped as `Arg::Sensitive` are masked. In certificate import the ephemeral keychain password and the .p12 certificate password are masked as `****`. Both notarization functions use `run`, which turns every argument into `Arg::Plain`: in apple-id mode the app-specific password (with the Apple ID and team ID) is printed in clear; in api-key mode the key ID and issuer ID are printed, plus the path of the temporary .p8 key file (not its contents).",
+        "required_facts": [
+          "In apple-id mode the app-specific password is printed in clear text by `--verbose`",
+          "In api-key mode the key ID and issuer ID are printed, and the key only as a file path",
+          "During certificate import the certificate password and keychain password are redacted"
+        ],
+        "wrong_claims": [
+          "The app-specific password is redacted",
+          "All passwords are redacted in verbose output",
+          "The base64 contents of the notarization key appear on the command line"
+        ],
+        "citations": [
+          {
+            "file": "src/subprocess.rs",
+            "lines": [
+              59,
+              62
+            ],
+            "anchor": "pub fn run(command: &str",
+            "supports": "run marks everything Plain"
+          },
+          {
+            "file": "src/subprocess.rs",
+            "lines": [
+              70,
+              73
+            ],
+            "anchor": "if verbose {",
+            "supports": "verbose echo uses Display"
+          },
+          {
+            "file": "src/subprocess.rs",
+            "lines": [
+              53,
+              53
+            ],
+            "anchor": "Arg::Sensitive(_) => f.write_str(\"****\")",
+            "supports": "masking rule"
+          },
+          {
+            "file": "src/platform/macos.rs",
+            "lines": [
+              307,
+              324
+            ],
+            "anchor": "\"--password\",",
+            "supports": "apple-id password passed through run"
+          },
+          {
+            "file": "src/platform/macos.rs",
+            "lines": [
+              274,
+              288
+            ],
+            "anchor": "\"--issuer\",",
+            "supports": "api-key arguments"
+          },
+          {
+            "file": "src/platform/macos.rs",
+            "lines": [
+              550,
+              550
+            ],
+            "anchor": "Arg::sensitive(cert_password)",
+            "supports": "certificate password redacted"
+          },
+          {
+            "file": "src/platform/macos.rs",
+            "lines": [
+              489,
+              489
+            ],
+            "anchor": "Arg::sensitive(&keychain_password)",
+            "supports": "keychain password redacted"
+          }
+        ]
+      },
+      "note": "Read every `run`/`run_args` call on the import and notarize paths in src/platform/macos.rs; `Arg::sensitive` appears only inside `import_certificate` in non-test code.",
+      "rank": 25
+    },
+    {
+      "id": "cargo-codesign-rs-04",
+      "class": "cross_file",
+      "set": "study",
+      "prompt": "When I pass `--entitlements app.plist` to `cargo codesign macos`, which of the codesign invocations made by this tool actually receive the entitlements? Consider the .app flow, the existing-DMG flow and the flow with neither --app nor --dmg.",
+      "expected": {
+        "decidable": true,
+        "answer": "Only the signing of the .app bundle path itself in the .app flow (both zip and dmg output), where the CLI value overrides `[macos] entitlements`. The inner files in Contents/MacOS, the items in Contents/Frameworks, the produced or supplied DMG, and the bare-binary mode are all signed with no entitlements.",
+        "required_facts": [
+          "In the .app flow only the final `codesign` call on the bundle gets the entitlements",
+          "Binaries in Contents/MacOS and items in Contents/Frameworks are signed without entitlements",
+          "DMG signing (supplied with --dmg or created from the app) uses no entitlements",
+          "With neither --app nor --dmg the discovered release binaries are signed without entitlements, so the flag has no effect there"
+        ],
+        "wrong_claims": [
+          "Every signed binary receives the entitlements",
+          "Bare-binary mode applies the entitlements to each discovered binary",
+          "The DMG is signed with the entitlements"
+        ],
+        "citations": [
+          {
+            "file": "src/main.rs",
+            "lines": [
+              256,
+              256
+            ],
+            "anchor": "let entitlements = entitlements_override.or(",
+            "supports": "CLI overrides config"
+          },
+          {
+            "file": "src/platform/macos.rs",
+            "lines": [
+              62,
+              95
+            ],
+            "anchor": "pub fn codesign_app(",
+            "supports": "inner items get None, bundle gets opts"
+          },
+          {
+            "file": "src/platform/macos.rs",
+            "lines": [
+              254,
+              261
+            ],
+            "anchor": "pub fn codesign_dmg(",
+            "supports": "DMG strips entitlements"
+          },
+          {
+            "file": "src/main.rs",
+            "lines": [
+              534,
+              534
+            ],
+            "anchor": "entitlements: None,",
+            "supports": "bare mode passes none"
+          }
+        ]
+      },
+      "note": "Followed every path from cmd_macos to the `codesign` function; all four call sites in macos.rs and the one in main.rs were read.",
+      "rank": 34
+    },
+    {
+      "id": "cargo-codesign-rs-05",
+      "class": "cross_file",
+      "set": "study",
+      "prompt": "For the `[windows.env]` table in sign.toml: which of its entries does `cargo codesign windows` itself read in order to sign, and which other parts of the tool use the remaining entries?",
+      "expected": {
+        "decidable": true,
+        "answer": "The sign command resolves only `endpoint`, `account-name` and `cert-profile`. `tenant-id`, `client-id` and `client-secret` are not read by it; they are checked by `cargo codesign status` (which checks all six) and listed as secrets in the generated GitHub Actions workflow (which includes all six configured names).",
+        "required_facts": [
+          "`cmd_windows` reads only endpoint, account-name and cert-profile",
+          "tenant-id, client-id and client-secret are not read by the sign command",
+          "`status` checks all six entries",
+          "The CI workflow generator puts every configured one of the six into the job's secrets"
+        ],
+        "wrong_claims": [
+          "The sign command passes the client secret to signtool",
+          "tenant-id, client-id and client-secret are unused anywhere"
+        ],
+        "citations": [
+          {
+            "file": "src/main.rs",
+            "lines": [
+              786,
+              788
+            ],
+            "anchor": "let endpoint = resolve_env(",
+            "supports": "three entries resolved"
+          },
+          {
+            "file": "src/status.rs",
+            "lines": [
+              62,
+              81
+            ],
+            "anchor": "if let Some(windows) = &config.windows",
+            "supports": "status checks six"
+          },
+          {
+            "file": "src/ci.rs",
+            "lines": [
+              75,
+              97
+            ],
+            "anchor": "fn collect_windows_env_vars(",
+            "supports": "workflow collects six"
+          }
+        ]
+      },
+      "note": "Searched for `tenant_id`, `client_id` and `client_secret` across src/: config definition, status.rs and ci.rs only (init.rs writes the names).",
+      "rank": 7
+    },
+    {
+      "id": "cargo-codesign-rs-06",
+      "class": "ambiguous",
+      "set": "study",
+      "prompt": "In the styled-DMG code path there is a call `ds_store.encode()`. Several types in this crate have an `encode` method. Which implementation does that call run, and which trait implementations of `encode` does it go on to reach?",
+      "expected": {
+        "decidable": true,
+        "answer": "It runs the inherent method `DsStore::encode` (DsStore does not implement `BinaryEncode`). That method uses the `BinaryEncode` implementations of `Dsdb`, `AllocatorInfo` and `Bud1Prelude`, and through `serialize_leaf_node` that of `DsRecord`, which calls `RecordValue`'s, which dispatches to `IconLocation`, `WindowSettings`, `IconViewSettings` and `Bookmark`; `IconViewSettings` in turn encodes its `AliasV2`.",
+        "required_facts": [
+          "The call is the inherent `DsStore::encode`, not a `BinaryEncode` implementation",
+          "It encodes the allocator structures Dsdb, AllocatorInfo and Bud1Prelude",
+          "Records are encoded via DsRecord then RecordValue",
+          "RecordValue dispatches to IconLocation, WindowSettings, IconViewSettings and Bookmark, and AliasV2 is encoded from IconViewSettings"
+        ],
+        "wrong_claims": [
+          "`DsStore` implements the `BinaryEncode` trait",
+          "The call is base64 encoding",
+          "It only reaches DsRecord encoding and no allocator types"
+        ],
+        "candidates": [
+          "DsStore::encode (inherent)",
+          "BinaryEncode::encode for DsRecord, RecordValue, IconLocation, WindowSettings, IconViewSettings, AliasV2, Bookmark, Dsdb, AllocatorInfo, Bud1Prelude"
+        ],
+        "unresolved": [],
+        "citations": [
+          {
+            "file": "src/platform/macos.rs",
+            "lines": [
+              203,
+              203
+            ],
+            "anchor": "let ds_store_bytes = ds_store.encode();",
+            "supports": "the call"
+          },
+          {
+            "file": "src/ds_store/mod.rs",
+            "lines": [
+              164,
+              174
+            ],
+            "anchor": "pub fn encode(&self) -> Vec<u8> {",
+            "supports": "inherent method"
+          },
+          {
+            "file": "src/ds_store/mod.rs",
+            "lines": [
+              268,
+              268
+            ],
+            "anchor": "node.extend_from_slice(&rec.encode());",
+            "supports": "record encoding"
+          },
+          {
+            "file": "src/ds_store/encode.rs",
+            "lines": [
+              137,
+              155
+            ],
+            "anchor": "impl BinaryEncode for RecordValue",
+            "supports": "variant dispatch"
+          },
+          {
+            "file": "src/ds_store/encode.rs",
+            "lines": [
+              85,
+              85
+            ],
+            "anchor": "PlistValue::Data(self.background_alias.encode())",
+            "supports": "alias encoded"
+          }
+        ]
+      },
+      "note": "Listed all `impl BinaryEncode for` blocks (ten) and every `.encode()` call in src/ds_store; DsStore has no such impl.",
+      "rank": 18
+    },
+    {
+      "id": "cargo-codesign-rs-07",
+      "class": "ambiguous",
+      "set": "study",
+      "prompt": "`cargo codesign windows --install-tools` has been run repeatedly on my build machine, so `.signing-tools` now holds several versions of the Trusted Signing client package. The next time I run it with `--install-tools`, which version's Azure.CodeSigning.Dlib.dll will the tool sign with?",
+      "expected": {
+        "decidable": false,
+        "undecidable_reason": "The choice depends on the order in which the filesystem returns directory entries and on what is installed on the machine.",
+        "answer": "The source cannot say. After `nuget install`, the code walks `read_dir(\".signing-tools\")` and returns the DLL from the first entry that has `bin/x64/Azure.CodeSigning.Dlib.dll`. There is no sorting or version comparison, and directory iteration order is not guaranteed.",
+        "required_facts": [
+          "The first directory entry under .signing-tools containing bin/x64/Azure.CodeSigning.Dlib.dll is used",
+          "Entries are not sorted or compared by version, and read_dir order is platform/filesystem dependent",
+          "So which version is chosen cannot be determined from the source"
+        ],
+        "wrong_claims": [
+          "The newest version is always chosen",
+          "The version just installed by this run is always chosen"
+        ],
+        "candidates": [
+          "whichever installed Microsoft.Trusted.Signing.Client version directory read_dir yields first and that contains the DLL"
+        ],
+        "unresolved": [
+          "directory iteration order at run time",
+          "which versions are present in .signing-tools"
+        ],
+        "citations": [
+          {
+            "file": "src/platform/windows.rs",
+            "lines": [
+              98,
+              134
+            ],
+            "anchor": "pub fn install_tools(verbose: bool)",
+            "supports": "install and search"
+          },
+          {
+            "file": "src/main.rs",
+            "lines": [
+              776,
+              778
+            ],
+            "anchor": "windows::install_tools(verbose)",
+            "supports": "result used as dlib path"
+          }
+        ]
+      },
+      "note": "Read install_tools in full; no sort, version parse or pinned version argument appears.",
+      "rank": 9
+    },
+    {
+      "id": "cargo-codesign-rs-08",
+      "class": "ambiguous",
+      "set": "study",
+      "prompt": "I want to change the signature of the Rust function named `codesign` (not the external Apple tool, and not the `cargo codesign` command). List every non-test function in this repository that calls it.",
+      "expected": {
+        "decidable": true,
+        "answer": "`codesign` in src/platform/macos.rs is called by `codesign_app` (for Contents/MacOS files, for Contents/Frameworks entries, and for the bundle itself), by `codesign_dmg`, and by `macos_bare_binary_mode` in src/main.rs (as `macos::codesign`). There are no other non-test callers.",
+        "required_facts": [
+          "`codesign_app` calls it (three call sites)",
+          "`codesign_dmg` calls it",
+          "`macos_bare_binary_mode` in main.rs calls it",
+          "There are no other non-test callers"
+        ],
+        "wrong_claims": [
+          "`verify_codesign` calls the Rust `codesign` function",
+          "`macos_app_zip`, `macos_app_dmg` or `macos_dmg_mode` call `codesign` directly",
+          "`cmd_macos` calls `codesign` directly"
+        ],
+        "candidates": [
+          "fn codesign (src/platform/macos.rs)",
+          "fn codesign_app / codesign_dmg / verify_codesign (different functions)",
+          "the external `codesign` program",
+          "the `cargo codesign` subcommand"
+        ],
+        "unresolved": [],
+        "citations": [
+          {
+            "file": "src/platform/macos.rs",
+            "lines": [
+              31,
+              31
+            ],
+            "anchor": "pub fn codesign(path: &Path",
+            "supports": "definition"
+          },
+          {
+            "file": "src/platform/macos.rs",
+            "lines": [
+              74,
+              74
+            ],
+            "anchor": "codesign(&entry.path(), &inner_opts)?;",
+            "supports": "inner binaries call"
+          },
+          {
+            "file": "src/platform/macos.rs",
+            "lines": [
+              94,
+              94
+            ],
+            "anchor": "codesign(app_path, opts)",
+            "supports": "bundle call"
+          },
+          {
+            "file": "src/platform/macos.rs",
+            "lines": [
+              260,
+              260
+            ],
+            "anchor": "codesign(dmg_path, &no_entitlements_opts)",
+            "supports": "codesign_dmg call"
+          },
+          {
+            "file": "src/main.rs",
+            "lines": [
+              545,
+              545
+            ],
+            "anchor": "macos::codesign(&src, &opts)",
+            "supports": "bare binary mode call"
+          }
+        ]
+      },
+      "note": "Grepped `codesign(` across src/ and tests/ and separated the external-program invocations (string \"codesign\") and `verify_codesign`/`codesign_app`/`codesign_dmg` names.",
+      "rank": 27
+    },
+    {
+      "id": "cargo-codesign-rs-09",
+      "class": "direct_lookup",
+      "set": "study",
+      "prompt": "In `delete_keychain`, suppose removing the keychain from the user search list fails but `security delete-keychain` then succeeds. What does the function return to its caller, and is the first failure reported anywhere?",
+      "expected": {
+        "decidable": true,
+        "answer": "It returns `Ok(())`. The search-list error is bound and discarded with `let _ = e;`, so it is neither returned nor logged by the tool, even though the comment beside it says callers will see it. With --verbose the failed `security` command's own stderr is still echoed by the subprocess runner.",
+        "required_facts": [
+          "The function returns Ok(()) in that case",
+          "The search-list removal error is discarded rather than returned or logged"
+        ],
+        "wrong_claims": [
+          "It returns the search-list error",
+          "It prints a warning about the search list",
+          "It aborts before deleting the keychain"
+        ],
+        "citations": [
+          {
+            "file": "src/platform/macos.rs",
+            "lines": [
+              751,
+              771
+            ],
+            "anchor": "pub fn delete_keychain(",
+            "supports": "whole function"
+          }
+        ]
+      },
+      "note": "Read the function; the only error return is from the delete-keychain call.",
+      "rank": 8
+    },
+    {
+      "id": "cargo-codesign-rs-10",
+      "class": "direct_lookup",
+      "set": "study",
+      "prompt": "Which executable, with which arguments, does this tool launch to validate the stapled notarization ticket during `verify --method macos`, and does it launch it the same way it launches the stapling step?",
+      "expected": {
+        "decidable": true,
+        "answer": "Validation launches `stapler validate <path>` directly, while stapling launches `xcrun stapler staple <path>` through `xcrun`. So they are not launched the same way.",
+        "required_facts": [
+          "verify_stapler runs the program `stapler` with arguments `validate` and the path",
+          "staple runs `xcrun` with `stapler staple` and the path",
+          "The two differ: validation does not go through xcrun"
+        ],
+        "wrong_claims": [
+          "Validation runs `xcrun stapler validate`",
+          "Validation uses `spctl` to check the ticket"
+        ],
+        "citations": [
+          {
+            "file": "src/platform/macos.rs",
+            "lines": [
+              738,
+              738
+            ],
+            "anchor": "run(\"stapler\", &[\"validate\"",
+            "supports": "validate command"
+          },
+          {
+            "file": "src/platform/macos.rs",
+            "lines": [
+              338,
+              338
+            ],
+            "anchor": "run(\"xcrun\", &[\"stapler\", \"staple\"",
+            "supports": "staple command"
+          }
+        ]
+      },
+      "note": "Searched for `stapler` in src/platform/macos.rs.",
+      "rank": 16
+    },
+    {
+      "id": "cargo-codesign-rs-11",
+      "class": "absent",
+      "set": "study",
+      "prompt": "When Apple rejects a notarization submission, how does this tool fetch the detailed notarization log (the list of issues for that submission) and show it? Point me to the function.",
+      "expected": {
+        "decidable": true,
+        "answer": "It does not. There is no log retrieval: the two notarize functions run `xcrun notarytool submit ... --wait` once and, if the command fails, return its stdout and stderr in a `NotarizationFailed` error. No submission ID is parsed and `notarytool log` is never invoked.",
+        "required_facts": [
+          "No function fetches the notarization log"
+        ],
+        "wrong_claims": [
+          "A function calls `notarytool log` with the submission ID",
+          "The tool retries or polls the submission status"
+        ],
+        "absent_names": [
+          "fetch_notarization_log",
+          "notarization_log",
+          "submission_id",
+          "notarytool log"
+        ],
+        "citations": [
+          {
+            "file": "src/platform/macos.rs",
+            "lines": [
+              291,
+              296
+            ],
+            "anchor": "return Err(MacosSignError::NotarizationFailed(format!(",
+            "supports": "failure handling"
+          },
+          {
+            "file": "src/platform/macos.rs",
+            "lines": [
+              313,
+              313
+            ],
+            "anchor": "\"submit\",",
+            "supports": "only submit is used"
+          }
+        ]
+      },
+      "note": "Searched for `notarytool`, `submission`, `\"log\"` and `notary` across code and book; every invocation is `submit`.",
+      "rank": 7
+    },
+    {
+      "id": "cargo-codesign-rs-12",
+      "class": "cross_file",
+      "set": "pilot",
+      "prompt": "What is the effect of `[linux.env] key = \"...\"` in sign.toml for each of the three Linux signing methods when running `cargo codesign linux`? Also say what `cargo codesign status` does with it.",
+      "expected": {
+        "decidable": true,
+        "answer": "Only the minisign method uses it: it names the environment variable holding the private key (default `MINISIGN_PRIVATE_KEY` when unset). cosign (keyless) and gpg never read it. `status` checks the named variable for every method, and reports a failure if `key` is not configured at all.",
+        "required_facts": [
+          "For minisign the value names the env var holding the key, defaulting to MINISIGN_PRIVATE_KEY",
+          "The cosign and gpg signing paths do not read it",
+          "`status` checks it whenever a [linux] section exists, regardless of method, and fails if `key` is absent"
+        ],
+        "wrong_claims": [
+          "cosign signs with the key from that variable via --key",
+          "gpg selects the signing key using that variable",
+          "status skips the check for cosign"
+        ],
+        "citations": [
+          {
+            "file": "src/main.rs",
+            "lines": [
+              883,
+              894
+            ],
+            "anchor": "cargo_codesign::config::LinuxMethod::Minisign => {",
+            "supports": "only minisign reads it"
+          },
+          {
+            "file": "src/platform/linux.rs",
+            "lines": [
+              41,
+              41
+            ],
+            "anchor": "&[\"sign-blob\", \"--bundle\"",
+            "supports": "cosign has no key argument"
+          },
+          {
+            "file": "src/status.rs",
+            "lines": [
+              83,
+              84
+            ],
+            "anchor": "check_env(&mut checks, linux.env.key.as_ref(), \"key\");",
+            "supports": "status check"
+          },
+          {
+            "file": "src/status.rs",
+            "lines": [
+              99,
+              99
+            ],
+            "anchor": "not configured in sign.toml",
+            "supports": "absent name fails"
+          }
+        ]
+      },
+      "note": "Searched for `env.key` / `.key` uses on the linux config: main.rs, status.rs and ci.rs only."
+    },
+    {
+      "id": "cargo-codesign-rs-13",
+      "class": "cross_file",
+      "set": "session",
+      "scenario": {
+        "id": "cargo-codesign-rs-s1",
+        "turn": 1
+      },
+      "prompt": "In CI I run `cargo codesign macos --ci-import-cert` in one step and `--ci-cleanup-cert` later. How does the cleanup step know which keychain to delete?",
+      "expected": {
+        "decidable": true,
+        "answer": "The import step writes the absolute path of the ephemeral keychain to the state file `target/.codesign-keychain` (a path relative to the current working directory). The cleanup step reads that file, deletes that keychain (also removing it from the search list) and removes the state file.",
+        "required_facts": [
+          "Import saves the keychain's absolute path into target/.codesign-keychain",
+          "Cleanup loads the path from that file, deletes the keychain and removes the state file"
+        ],
+        "wrong_claims": [
+          "The keychain has a fixed well-known name",
+          "Cleanup searches the keychain list for cargo-codesign keychains",
+          "The path is stored in an environment variable"
+        ],
+        "citations": [
+          {
+            "file": "src/main.rs",
+            "lines": [
+              615,
+              616
+            ],
+            "anchor": "platform::macos::keychain_state_path();",
+            "supports": "import saves state"
+          },
+          {
+            "file": "src/platform/macos.rs",
+            "lines": [
+              389,
+              389
+            ],
+            "anchor": "PathBuf::from(\"target\").join(KEYCHAIN_STATE_FILE)",
+            "supports": "state file location"
+          },
+          {
+            "file": "src/platform/macos.rs",
+            "lines": [
+              380,
+              380
+            ],
+            "anchor": "const KEYCHAIN_STATE_FILE",
+            "supports": "file name"
+          },
+          {
+            "file": "src/main.rs",
+            "lines": [
+              635,
+              658
+            ],
+            "anchor": "fn cmd_macos_ci_cleanup(verbose: bool)",
+            "supports": "cleanup flow"
+          }
+        ]
+      },
+      "note": "Followed both CLI flags from main into macos.rs."
+    },
+    {
+      "id": "cargo-codesign-rs-14",
+      "class": "ambiguous",
+      "set": "session",
+      "scenario": {
+        "id": "cargo-codesign-rs-s1",
+        "turn": 2
+      },
+      "prompt": "And in which directory will that keychain file itself be created on my self-hosted macOS runner?",
+      "expected": {
+        "decidable": false,
+        "undecidable_reason": "The directory is chosen at run time from RUNNER_TEMP, HOME, TMPDIR and which directories exist on the host.",
+        "answer": "Source alone cannot say: it depends on the runner's environment. The order is `$RUNNER_TEMP` if set and an existing directory; otherwise `$HOME/Library/Keychains` if that directory exists; otherwise `$TMPDIR` if set; otherwise `/tmp`. The file is named `cargo-codesign-<random>.keychain-db`.",
+        "required_facts": [
+          "First choice is RUNNER_TEMP when it is an existing directory",
+          "Then HOME/Library/Keychains when it exists",
+          "Then TMPDIR, then /tmp",
+          "The actual directory depends on environment variables and the filesystem of the runner"
+        ],
+        "wrong_claims": [
+          "It is always created in ~/Library/Keychains",
+          "It is created under target/ next to the state file"
+        ],
+        "candidates": [
+          "$RUNNER_TEMP",
+          "$HOME/Library/Keychains",
+          "$TMPDIR",
+          "/tmp"
+        ],
+        "unresolved": [
+          "the runner's environment variables",
+          "which directories exist on the runner"
+        ],
+        "citations": [
+          {
+            "file": "src/platform/macos.rs",
+            "lines": [
+              422,
+              439
+            ],
+            "anchor": "fn keychain_host_dir() -> PathBuf {",
+            "supports": "selection order"
+          },
+          {
+            "file": "src/platform/macos.rs",
+            "lines": [
+              448,
+              449
+            ],
+            "anchor": "let keychain_file = format!(",
+            "supports": "file name"
+          }
+        ]
+      },
+      "note": "Read keychain_host_dir and its only caller generate_keychain_credentials."
+    },
+    {
+      "id": "cargo-codesign-rs-15",
+      "class": "cross_file",
+      "set": "session",
+      "scenario": {
+        "id": "cargo-codesign-rs-s1",
+        "turn": 3
+      },
+      "prompt": "Suppose my cleanup step runs from a different working directory than the import step did. What happens to the keychain?",
+      "expected": {
+        "decidable": true,
+        "answer": "Cleanup looks for `target/.codesign-keychain` relative to its own working directory, finds nothing, prints that there is nothing to clean up and returns successfully (exit code 0). The keychain is not deleted and stays on the user's keychain search list. This contradicts the doc comment on `keychain_state_path`, which says a different working directory works.",
+        "required_facts": [
+          "The state file is looked up relative to the current directory, so it is not found",
+          "The keychain is neither deleted nor removed from the search list"
+        ],
+        "wrong_claims": [
+          "Cleanup still finds the keychain because the stored path is absolute",
+          "Cleanup exits with an error"
+        ],
+        "citations": [
+          {
+            "file": "src/platform/macos.rs",
+            "lines": [
+              389,
+              389
+            ],
+            "anchor": "PathBuf::from(\"target\").join(KEYCHAIN_STATE_FILE)",
+            "supports": "relative path"
+          },
+          {
+            "file": "src/platform/macos.rs",
+            "lines": [
+              408,
+              414
+            ],
+            "anchor": "pub fn load_keychain_state(",
+            "supports": "missing file gives None"
+          },
+          {
+            "file": "src/main.rs",
+            "lines": [
+              635,
+              641
+            ],
+            "anchor": "No keychain state found",
+            "supports": "warn and return"
+          }
+        ]
+      },
+      "note": "The stored keychain path is absolute but the location of the state file is not."
+    }
+  ]
+}

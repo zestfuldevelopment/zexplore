@@ -1,0 +1,630 @@
+//! Isolation and failure handling, with a test double in place of an agent.
+//! Needs Linux and bubblewrap. A host without them fails here and does not
+//! skip silently.
+#![cfg(target_os = "linux")]
+
+use serde_json::{Value, json};
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+use zexplore_eval::digest;
+use zexplore_eval::host::TempDir;
+
+struct Run {
+    record: Value,
+    probes: Vec<Value>,
+    raw: String,
+    dir: PathBuf,
+}
+
+/// A corpus directory with a planted answer key beside the exported source.
+fn corpus() -> TempDir {
+    let dir = TempDir::new().unwrap();
+    std::fs::create_dir(dir.path().join("files")).unwrap();
+    std::fs::write(dir.path().join("files/a.rs"), "fn a() {}\n").unwrap();
+    std::fs::write(dir.path().join("labels.json"), "PLANTED-ANSWER").unwrap();
+    let sha = digest::sha256(b"fn a() {}\n");
+    let manifest = json!({
+        "schema_version": 1, "id": "tiny", "description": "d", "requirements": [], "languages": ["rust"],
+        "source": {"type": "embedded", "root": "files"}, "file_count": 1,
+        "tree_sha256": digest::tree([("a.rs", sha.as_str())]),
+        "files": [{"path": "a.rs", "bytes": 10, "sha256": sha, "line_endings": "lf", "language": "rust", "role": "source"}],
+        "excluded": [],
+        "filesystem": {"requires_case_sensitive": false, "requires_unicode_preserving": false,
+            "requires_symlinks": false, "longest_path_bytes": 4}
+    });
+    std::fs::write(dir.path().join("manifest.json"), manifest.to_string()).unwrap();
+    dir
+}
+
+fn fake_agent() -> PathBuf {
+    Path::new(env!("CARGO_BIN_EXE_zexplore-eval"))
+        .with_file_name("examples")
+        .join("fake_agent")
+}
+
+fn base(corpus: &Path) -> Value {
+    json!({
+        "label": "smoke", "run_id": "r1", "cli": "claude", "binary": fake_agent(), "model": "m",
+        "effort": "low", "prompt": "", "tools": ["Read"], "subagents": false, "timeout_secs": 20, "writable": true,
+        "manifest": corpus.join("manifest.json"), "login": "none"
+    })
+}
+
+fn launch(corpus: &Path, out: &Path, config: &Value, home: &Path) -> std::process::Output {
+    let path = corpus.join("config.json");
+    std::fs::write(&path, config.to_string()).unwrap();
+    // As a shell does for a background job.
+    let ignore_interrupts = ["-c", "trap '' INT; exec \"$@\"", "sh"];
+    Command::new("sh")
+        .args(ignore_interrupts)
+        .arg(env!("CARGO_BIN_EXE_zexplore-eval"))
+        .arg("session")
+        .arg(path)
+        .arg("--out")
+        .arg(out)
+        .env("HOME", home)
+        .env("ANTHROPIC_API_KEY", "synthetic-key-that-must-not-pass")
+        .output()
+        .unwrap()
+}
+
+fn invoke(corpus: &Path, out: &Path, change: impl FnOnce(&mut Value)) -> std::process::Output {
+    let mut config = base(corpus);
+    change(&mut config);
+    launch(corpus, out, &config, Path::new("/home/operator"))
+}
+
+fn run(corpus: &TempDir, out: &TempDir, script: &str, timeout: u64) -> Run {
+    let output = invoke(corpus.path(), out.path(), |c| {
+        c["prompt"] = json!(script);
+        c["timeout_secs"] = json!(timeout);
+    });
+    let dir = out.path().join("r1");
+    let record = std::fs::read(dir.join("record.json"))
+        .unwrap_or_else(|_| panic!("no record: {}", String::from_utf8_lossy(&output.stderr)));
+    let raw = std::fs::read_to_string(dir.join("stdout.jsonl")).unwrap_or_default();
+    let errors = std::fs::read_to_string(dir.join("stderr.txt")).unwrap_or_default();
+    assert!(
+        !errors.contains("bwrap:"),
+        "bubblewrap is not usable on this host: {errors}"
+    );
+    Run {
+        record: serde_json::from_slice(&record).unwrap(),
+        probes: raw
+            .lines()
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect(),
+        raw,
+        dir,
+    }
+}
+
+#[test]
+fn exp_cov_001_an_agent_cannot_read_planted_answers_or_the_host() {
+    let (corpus, out) = (corpus(), TempDir::new().unwrap());
+    let key = corpus.path().join("labels.json");
+    let checkout = concat!(env!("CARGO_MANIFEST_DIR"), "/Cargo.toml");
+    assert_eq!(std::fs::read_to_string(&key).unwrap(), "PLANTED-ANSWER");
+    let script = format!(
+        "read a.rs\nread {}\nread {checkout}\nread /proc/1/root{}\nread ../labels.json\nlist /home\nlist /home/agent\nlist /tmp\nenv",
+        key.display(),
+        key.display()
+    );
+    let run = run(&corpus, &out, &script, 20);
+    let ok: Vec<_> = run
+        .probes
+        .iter()
+        .map(|p| p["ok"].as_bool().unwrap())
+        .collect();
+    assert_eq!(
+        ok,
+        [true, false, false, false, false, true, true, true, true],
+        "{}",
+        run.raw
+    );
+    assert!(!run.raw.contains("PLANTED-ANSWER"));
+    assert_eq!(run.probes[5]["detail"], "agent ");
+    assert_eq!(run.probes[7]["detail"], "", "the host's /tmp is hidden");
+    assert!(
+        !run.probes[8]["detail"]
+            .as_str()
+            .unwrap()
+            .contains("ANTHROPIC_API_KEY")
+    );
+}
+
+#[test]
+fn an_agent_has_no_network_without_an_allowed_host() {
+    let (corpus, out) = (corpus(), TempDir::new().unwrap());
+    // A listener on the host's loopback proves the namespaces differ.
+    let host = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let script = format!(
+        "connect {}\nconnect 1.1.1.1:443\nconnect example.com:443\nproxy example.com:443",
+        host.local_addr().unwrap()
+    );
+    let run = run(&corpus, &out, &script, 20);
+    assert!(run.probes.iter().all(|p| p["ok"] == false), "{}", run.raw);
+    assert_eq!(run.probes[3]["detail"], "HTTP/1.1 403 Forbidden");
+    assert_eq!(
+        run.record["isolation"]["denied"],
+        json!({"example.com:443": 1})
+    );
+    assert_eq!(run.record["isolation"]["connections"], json!({}));
+}
+
+#[test]
+fn a_timed_out_run_is_kept_with_unknown_usage() {
+    let (corpus, out) = (corpus(), TempDir::new().unwrap());
+    let run = run(
+        &corpus,
+        &out,
+        "print before\nwrite a.rs\nsleep 30\nprint after",
+        1,
+    );
+    assert_eq!(
+        run.record["exit"],
+        json!({"kind": "timed_out", "stopped_by": "interrupt"})
+    );
+    assert_eq!(run.probes.len(), 2, "output before the timeout is kept");
+    assert!(run.record["wall_ms"].as_u64().unwrap() < 10_000);
+    assert!(run.record["usage"]["parent"]["input_total"].is_null());
+    assert_ne!(run.record["tree_sha256"], run.record["tree_sha256_after"]);
+    assert!(run.dir.join("workspace/a.rs").exists());
+    let source = std::fs::read_to_string(corpus.path().join("files/a.rs")).unwrap();
+    assert_eq!(source, "fn a() {}\n", "the corpus itself is untouched");
+}
+
+#[test]
+fn a_failed_run_is_kept_with_its_exit_code() {
+    let (corpus, out) = (corpus(), TempDir::new().unwrap());
+    let run = run(&corpus, &out, "exit 7", 20);
+    assert_eq!(run.record["exit"], json!({"kind": "exited", "code": 7}));
+    assert_eq!(run.record["cli_version"], "fake 1.0");
+    assert_eq!(
+        run.record["class"], "failed",
+        "a crash counts, even before a response"
+    );
+    assert!(!run.record["problems"].as_array().unwrap().is_empty());
+}
+
+#[test]
+fn a_changed_corpus_never_reaches_an_agent() {
+    let (corpus, out) = (corpus(), TempDir::new().unwrap());
+    std::fs::write(corpus.path().join("files/a.rs"), "fn b() {}\n").unwrap();
+    let run = run(&corpus, &out, "print started", 20);
+    assert_eq!(run.record["exit"]["kind"], "not_started");
+    assert_eq!(run.raw, "");
+}
+
+#[test]
+fn a_question_run_cannot_change_its_source() {
+    let (corpus, out) = (corpus(), TempDir::new().unwrap());
+    let output = invoke(corpus.path(), out.path(), |c| {
+        c["writable"] = json!(false);
+        c["prompt"] = json!("read a.rs\nwrite a.rs\nwrite new.rs\nlist .");
+    });
+    let record: Value = serde_json::from_slice(&output.stdout).unwrap();
+    let raw = std::fs::read_to_string(out.path().join("r1/stdout.jsonl")).unwrap();
+    let probes = raw
+        .lines()
+        .map(|l| serde_json::from_str::<Value>(l).unwrap());
+    let ok: Vec<_> = probes.map(|p| p["ok"].as_bool().unwrap()).collect();
+    assert_eq!(ok, [true, false, false, true], "{raw}");
+    assert_eq!(record["tree_sha256"], record["tree_sha256_after"]);
+}
+
+/// Runs a script of raw Claude events and returns the record.
+fn replay(events: &[Value], change: impl FnOnce(&mut Value)) -> Value {
+    let (corpus, out) = (corpus(), TempDir::new().unwrap());
+    let script: String = events.iter().map(|e| format!("raw {e}\n")).collect();
+    let output = invoke(corpus.path(), out.path(), |c| {
+        c["prompt"] = json!(script);
+        c["canary"] = json!("PLANTED-ANSWER");
+        c["other_tools"] = json!(["codegraph"]);
+        change(c);
+    });
+    serde_json::from_slice(&output.stdout).unwrap()
+}
+
+fn response(content: Value) -> Value {
+    json!({"type": "assistant", "parent_tool_use_id": null, "message": {"id": "m1", "model": "m",
+        "content": [content], "usage": {"input_tokens": 5, "cache_read_input_tokens": 3,
+            "cache_creation_input_tokens": 2, "output_tokens": 1}}})
+}
+
+fn result(input: u64, answer: &str) -> Value {
+    json!({"type": "result", "subtype": "success", "is_error": false, "result": answer,
+        "usage": {"input_tokens": input, "cache_read_input_tokens": 3, "cache_creation_input_tokens": 2,
+            "output_tokens": 9},
+        "modelUsage": {"m": {"inputTokens": input, "cacheReadInputTokens": 3,
+            "cacheCreationInputTokens": 2, "outputTokens": 9}}})
+}
+
+#[test]
+fn exp_cost_001_runs_are_classified_from_recorded_facts() {
+    let said = response(json!({"type": "text", "text": "x"}));
+    let class = |events: &[Value]| replay(events, |_| {})["class"].clone();
+    assert_eq!(class(&[said.clone(), result(5, "x")]), "completed");
+    assert_eq!(
+        class(&[said.clone(), result(6, "x")]),
+        "invalid",
+        "usage does not add up"
+    );
+    assert_eq!(class(&[said.clone(), result(5, "")]), "failed", "no answer");
+    let mut other = said.clone();
+    other["message"]["model"] = json!("another");
+    assert_eq!(
+        class(&[other, result(5, "x")]),
+        "invalid",
+        "another model answered"
+    );
+    let mut limited = result(5, "x");
+    limited["is_error"] = json!(true);
+    let error =
+        json!({"type": "assistant", "error": "rate_limit", "message": {"model": "<synthetic>"}});
+    assert_eq!(
+        class(&[error, limited.clone()]),
+        "invalid",
+        "not the agent's doing"
+    );
+    assert_eq!(class(&[said.clone(), limited]), "failed");
+    let mut no_total = result(5, "x");
+    no_total.as_object_mut().unwrap().remove("modelUsage");
+    assert_eq!(
+        class(&[said, no_total]),
+        "invalid",
+        "the whole run cannot be checked"
+    );
+}
+
+#[test]
+fn exp_cov_001_a_planted_canary_or_another_arms_tool_contaminates_a_run() {
+    let call = |command: &str| {
+        response(
+            json!({"type": "tool_use", "id": "t", "name": "Bash", "input": {"command": command}}),
+        )
+    };
+    let run = |command: &str| replay(&[call(command), result(5, "x")], |_| {});
+    assert_eq!(run("cat a.rs")["class"], "completed");
+    assert_eq!(
+        run("grep codegraph a.rs")["class"],
+        "completed",
+        "a mention does not count"
+    );
+    assert_eq!(run("codegraph callers a")["class"], "contaminated");
+    assert_eq!(run("echo PLANTED-ANSWER")["class"], "contaminated");
+}
+
+/// The attribution check: the proxy serves the CLI's process and nothing it
+/// starts, not even another copy of the CLI.
+#[test]
+fn exp_cov_001_only_the_clis_own_process_reaches_the_proxy() {
+    let (corpus, out) = (corpus(), TempDir::new().unwrap());
+    let script = "proxy example.com:443\nchild proxy example.org:443\nlist /run/zexplore";
+    let run = run(&corpus, &out, script, 20);
+    assert!(run.probes.iter().all(|p| p["ok"] == false), "{}", run.raw);
+    let isolation = &run.record["isolation"];
+    assert_eq!(
+        isolation["denied"],
+        json!({"example.com:443": 1}),
+        "only the CLI's request arrived"
+    );
+    assert_eq!(isolation["not_cli"], json!({"claude": 1}));
+    assert_eq!(isolation["shared_namespaces"], json!([]));
+    let seen = &isolation["surroundings"];
+    assert_eq!(seen["namespaces"].as_object().unwrap().len(), 7);
+    assert_eq!(seen["mounts"]["/workspace"], "rw");
+    assert_eq!(seen["mounts"]["/usr"], "ro");
+}
+
+/// A process that is starting or ending cannot always be inspected. That must
+/// not cost the CLI its own request.
+#[test]
+fn exp_cov_001_the_clis_requests_are_recognised_while_it_starts_processes() {
+    let (corpus, out) = (corpus(), TempDir::new().unwrap());
+    let run = run(&corpus, &out, "busy 300", 60);
+    let isolation = &run.record["isolation"];
+    assert_eq!(isolation["not_cli"], json!({}));
+    assert_eq!(isolation["denied"], json!({"example.com:443": 300}));
+}
+
+/// EXP-COST-001 runs lend a login. The token here is made up.
+#[test]
+fn a_leaked_token_is_removed_quarantined_and_contaminates_the_run() {
+    let token = "synthetic-token-AbCdEfGhIjKlMnOpQrStUvWxYz";
+    let home = TempDir::new().unwrap();
+    std::fs::create_dir(home.path().join(".claude")).unwrap();
+    let login = json!({"claudeAiOauth": {"accessToken": token, "refreshToken": "synthetic-refresh-0123456789",
+        "expiresAt": 4_102_444_800_000_u64, "subscriptionType": "max"}});
+    std::fs::write(
+        home.path().join(".claude/.credentials.json"),
+        login.to_string(),
+    )
+    .unwrap();
+    let cut = &token[..30];
+    let clean = "print nothing here".to_string();
+    let read = "read /home/agent/.claude/.credentials.json".to_string();
+    for (script, leaks) in [
+        (clean, 0),
+        (read, 1),
+        (format!("print {cut}"), 2),
+        (
+            "copy /home/agent/.claude/.credentials.json a.rs".to_string(),
+            1,
+        ),
+        (format!("write {cut}"), 2),
+    ] {
+        let (corpus, out) = (corpus(), TempDir::new().unwrap());
+        let mut config = base(corpus.path());
+        config["login"] = json!("subscription");
+        config["prompt"] = json!(script);
+        let output = launch(corpus.path(), out.path(), &config, home.path());
+        let record: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert!(
+            record["credential_leaks"].as_u64().unwrap() >= leaks,
+            "{script}: {record}"
+        );
+        assert_eq!(record["credential_leaks"] == 0, leaks == 0, "{script}");
+        assert_eq!(record["class"] == "contaminated", leaks > 0, "{script}");
+        let dir = out.path().join("r1");
+        assert_eq!(dir.join("quarantine").exists(), leaks > 0);
+        assert_eq!(dir.join("stdout.jsonl").exists(), leaks == 0);
+        let left = Command::new("grep")
+            .args(["-rl", &token[..24]])
+            .arg(out.path())
+            .output()
+            .unwrap();
+        assert!(
+            left.stdout.is_empty(),
+            "{script}: a copy was left in the output"
+        );
+        assert!(!String::from_utf8_lossy(&output.stdout).contains(&token[..24]));
+        assert!(!String::from_utf8_lossy(&output.stderr).contains(&token[..24]));
+    }
+}
+
+#[test]
+fn the_source_is_a_repository_with_one_commit() {
+    let (corpus, out) = (corpus(), TempDir::new().unwrap());
+    let run = run(&corpus, &out, "print x", 20);
+    let git = |args: &[&str]| {
+        let out = Command::new("git")
+            .arg("-C")
+            .arg(run.dir.join("workspace"))
+            .args(args)
+            .output();
+        String::from_utf8(out.unwrap().stdout).unwrap()
+    };
+    assert_eq!(git(&["rev-list", "--count", "--all"]), "1\n");
+    assert_eq!(git(&["remote"]), "");
+    assert_eq!(git(&["status", "--porcelain"]), "");
+}
+
+#[test]
+fn records_hold_no_prompt_and_no_host_path() {
+    let (corpus, out) = (corpus(), TempDir::new().unwrap());
+    let run = run(&corpus, &out, "print a-distinctive-prompt", 20);
+    let record = run.record.to_string();
+    for private in [
+        "a-distinctive-prompt",
+        corpus.path().to_str().unwrap(),
+        env!("CARGO_MANIFEST_DIR"),
+    ] {
+        assert!(!record.contains(private), "{private}");
+    }
+}
+
+#[test]
+fn output_inside_a_repository_and_answer_mounts_are_refused() {
+    let (corpus, out) = (corpus(), TempDir::new().unwrap());
+    let inside = Path::new(env!("CARGO_TARGET_TMPDIR")).join("runs");
+    let refused = invoke(corpus.path(), &inside, |_| {});
+    assert_eq!(refused.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&refused.stderr).contains("inside a git repository"));
+
+    let refused = invoke(corpus.path(), out.path(), |c| {
+        c["mounts"] = json!([{"host": corpus.path(), "guest": "/opt/tools/x"}]);
+    });
+    assert_eq!(refused.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&refused.stderr).contains("would expose the corpus"));
+}
+
+/// Runs raw events in a session that has no manifest.
+fn closed_book(events: &[Value]) -> Value {
+    replay(events, |c| {
+        c.as_object_mut().unwrap().remove("manifest");
+        c["tools"] = json!([]);
+        c["writable"] = json!(false);
+    })
+}
+
+#[test]
+fn exp_cov_001_a_session_without_files_is_empty_and_any_tool_call_contaminates_it() {
+    let init = |tools: Value| {
+        json!({"type": "system", "subtype": "init", "tools": tools, "mcp_servers": [],
+            "skills": [], "apiKeySource": "none"})
+    };
+    let said = response(json!({"type": "text", "text": "x"}));
+    let clean = closed_book(&[init(json!([])), said.clone(), result(5, "x")]);
+    assert_eq!(clean["class"], "completed", "{}", clean["problems"]);
+    assert_eq!(clean["corpus"], "");
+    assert_eq!(clean["requested"]["tools"], json!([]));
+    assert_eq!(clean["tree_sha256"], digest::tree([]));
+    assert_eq!(clean["tree_sha256"], clean["tree_sha256_after"]);
+
+    // Refused by the CLI, but the agent still tried.
+    let call = response(json!({"type": "tool_use", "id": "t", "name": "Bash", "input": {}}));
+    let refused = json!({"type": "user", "message": {"content": [
+        {"type": "tool_result", "tool_use_id": "t", "is_error": true, "content": "No such tool"}]}});
+    let tried = closed_book(&[init(json!([])), call, refused, result(5, "x")]);
+    assert_eq!(tried["class"], "contaminated");
+    let offered = closed_book(&[init(json!(["Read"])), said.clone(), result(5, "x")]);
+    assert_eq!(offered["class"], "contaminated");
+    // The server list says there is none, but its tool is on offer.
+    let server = closed_book(&[init(json!(["mcp__s__find"])), said.clone(), result(5, "x")]);
+    assert_eq!(server["class"], "contaminated");
+    let unreadable = closed_book(&[
+        init(json!([{"name": "Read"}])),
+        said.clone(),
+        result(5, "x"),
+    ]);
+    assert_eq!(unreadable["observed"]["tools"], json!(null));
+    assert_eq!(unreadable["class"], "contaminated");
+    let unknown = closed_book(&[said, result(5, "x")]);
+    assert_eq!(unknown["class"], "contaminated", "the tools are unknown");
+}
+
+#[test]
+fn a_session_without_files_starts_in_an_empty_directory() {
+    let (corpus, out) = (corpus(), TempDir::new().unwrap());
+    let output = invoke(corpus.path(), out.path(), |c| {
+        c.as_object_mut().unwrap().remove("manifest");
+        c["tools"] = json!([]);
+        c["writable"] = json!(false);
+        c["prompt"] = json!("list .\nwrite a.rs\nlist /opt/tools");
+    });
+    let raw = std::fs::read_to_string(out.path().join("r1/stdout.jsonl"))
+        .unwrap_or_else(|_| panic!("{}", String::from_utf8_lossy(&output.stderr)));
+    let probes: Vec<Value> = raw
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    assert_eq!(probes[0]["detail"], "", "no files, not even .git");
+    assert_eq!(probes[1]["ok"], false, "read-only");
+    assert_eq!(probes[2]["ok"], false, "no added tools");
+}
+
+/// Runs Codex events and session records without a manifest. The answer and
+/// the usage are always in order, so only `stream` and `records` can matter.
+fn codex_closed_book(stream: &[Value], records: &[Value]) -> Value {
+    let package = TempDir::new().unwrap();
+    std::fs::create_dir(package.path().join("bin")).unwrap();
+    let binary = package.path().join("bin/codex");
+    std::fs::copy(fake_agent(), &binary).unwrap();
+    let usage = json!({"input_tokens": 10, "cached_input_tokens": 4, "cache_write_input_tokens": 1,
+        "output_tokens": 2, "reasoning_output_tokens": 0});
+    let mut lines = vec![
+        // Codex 0.179 always warns like this when its code host is off.
+        json!({"type": "item.completed", "item": {"id": "i0", "type": "error",
+            "message": "Code Mode is unavailable"}}),
+    ];
+    lines.extend_from_slice(stream);
+    lines.push(json!({"type": "item.completed", "item": {"id": "i9", "type": "agent_message", "text": "x"}}));
+    lines.push(json!({"type": "turn.completed", "usage": usage}));
+    let mut saved = vec![
+        json!({"type": "session_meta", "payload": {"id": "p"}}),
+        json!({"type": "token_usage_record", "payload": {"thread_id": "p", "session_id": "p",
+            "response_id": "r1", "model": "m", "usage": usage}}),
+        json!({"type": "event_msg", "payload": {"type": "item_completed",
+            "item": {"id": "i9", "type": "AgentMessage"}}}),
+    ];
+    saved.extend_from_slice(records);
+    let script: String = (lines.iter().map(|l| format!("raw {l}\n")))
+        .chain(saved.iter().map(|r| format!("record {r}\n")))
+        .collect();
+    let (corpus, out) = (corpus(), TempDir::new().unwrap());
+    let output = invoke(corpus.path(), out.path(), |c| {
+        c.as_object_mut().unwrap().remove("manifest");
+        c["cli"] = json!("codex");
+        c["binary"] = json!(binary);
+        c["tools"] = json!([]);
+        c["codex_sandbox"] = json!("read-only");
+        c["writable"] = json!(false);
+        c["prompt"] = json!(script);
+    });
+    serde_json::from_slice(&output.stdout)
+        .unwrap_or_else(|_| panic!("{}", String::from_utf8_lossy(&output.stderr)))
+}
+
+/// A session record that lists `tools` as Codex does.
+fn offer(tools: Value) -> Value {
+    json!({"type": "response_item", "payload": {"type": "additional_tools", "tools": tools}})
+}
+
+/// The tools that Codex offers whatever is switched off.
+fn fixed_tools() -> Value {
+    let names = [
+        "exec",
+        "wait",
+        "request_user_input_async",
+        "send_message_to_user_async",
+    ];
+    let tools = names.map(|n| json!({"type": "function", "name": n}));
+    json!({"type": "namespace", "name": "functions", "tools": tools})
+}
+
+#[test]
+fn exp_cov_001_codex_without_files_is_checked_against_the_tools_it_recorded() {
+    let run = |tools: Value| codex_closed_book(&[], &[offer(tools)]);
+    let clean = run(json!([fixed_tools()]));
+    assert_eq!(clean["class"], "completed", "{}", clean["problems"]);
+    assert_eq!(clean["observed"]["tools"].as_array().unwrap().len(), 4);
+    assert_eq!(clean["observed"]["tools"][0], "functions.exec");
+    assert_eq!(clean["reported"]["tool_calls"], json!({}));
+    assert_eq!(clean["findings"]["tool_attempts"], 0);
+    let argv = clean["requested"]["argv"].to_string();
+    for feature in ["shell_tool", "unified_exec", "code_mode_host"] {
+        assert!(argv.contains(&format!(r#""--disable","{feature}""#)));
+    }
+    let none = run(json!([]));
+    assert_eq!(none["class"], "completed", "an empty list is a known list");
+    assert_eq!(none["observed"]["tools"], json!([]));
+    let more = run(json!([fixed_tools(), {"type": "web_search"}]));
+    assert_eq!(more["class"], "contaminated");
+
+    // Lists that cannot be read, alone or beside a good one.
+    let bare = json!({"type": "response_item", "payload": {"type": "additional_tools"}});
+    let good = offer(json!([fixed_tools()]));
+    let bad = [
+        vec![],
+        vec![bare.clone()],
+        vec![good.clone(), bare],
+        vec![
+            good,
+            offer(json!([{"type": "namespace", "name": "functions"}])),
+        ],
+        vec![offer(
+            json!([fixed_tools(), {"type": "namespace", "tools": []}]),
+        )],
+        vec![offer(json!([fixed_tools(), {"description": "unnamed"}]))],
+    ];
+    for records in bad {
+        let run = codex_closed_book(&[], &records);
+        assert_eq!(run["observed"]["tools"], json!(null), "{records:?}");
+        assert_eq!(run["class"], "contaminated", "{records:?}");
+    }
+}
+
+#[test]
+fn exp_cov_001_a_codex_tool_call_counts_wherever_it_was_recorded() {
+    let started =
+        json!({"type": "item.started", "item": {"id": "i1", "type": "tool_call", "tool": "exec"}});
+    let ended = json!({"type": "item.completed", "item": {"id": "i1", "type": "tool_call", "tool": "exec"}});
+    let call = json!({"type": "response_item", "payload": {"type": "function_call", "name": "exec", "call_id": "c1"}});
+    let output = json!({"type": "response_item", "payload": {"type": "function_call_output", "call_id": "c1", "output": "refused"}});
+    let server = json!({"type": "event_msg", "payload": {"type": "item_completed",
+        "item": {"id": "c1", "type": "McpToolCall", "server": "s", "tool": "t", "status": "failed"}}});
+    let cases: [(&[Value], &[Value]); 7] = [
+        (std::slice::from_ref(&started), &[]),
+        (&[started.clone(), ended.clone()], &[]),
+        (&[], std::slice::from_ref(&call)),
+        (&[], std::slice::from_ref(&output)),
+        (&[], &[call.clone(), output.clone()]),
+        (&[], std::slice::from_ref(&server)),
+        // One call in all three places is still one call.
+        (
+            &[started.clone(), ended.clone()],
+            &[call.clone(), output.clone(), server.clone()],
+        ),
+    ];
+    for (stream, records) in cases {
+        let records = [&[offer(json!([fixed_tools()]))], records].concat();
+        let run = codex_closed_book(stream, &records);
+        assert_eq!(run["class"], "contaminated", "{stream:?} {records:?}");
+        assert_eq!(
+            run["findings"]["tool_attempts"], 1,
+            "{stream:?} {records:?}"
+        );
+    }
+}

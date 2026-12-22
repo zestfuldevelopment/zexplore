@@ -1,0 +1,133 @@
+{
+  "schema_version": 1,
+  "id": "glm-acp-agent",
+  "description": "natchster/glm-acp-agent pinned for ZE-M0 evaluation. Selection reasons are in ../selection.json.",
+  "requirements": [
+    "EXP-COV-001",
+    "EXP-PLAT-001"
+  ],
+  "languages": [
+    "typescript"
+  ],
+  "source": {
+    "type": "git",
+    "url": "https://github.com/natchster/glm-acp-agent",
+    "commit": "b0d89f90b56cb9673861b5a38a49eaff6497f410",
+    "licence": "Apache-2.0"
+  },
+  "file_count": 101,
+  "tree_sha256": "a09d2ed31729677f5254b7904c563ff98e82a80d221d6356c4dcf0a02c977fe3",
+  "files": [
+    {
+      "path": "src/cli-args.ts",
+      "bytes": 1312,
+      "sha256": "836983327a38855f64807dc033c70dc1f703d2ff0ef286e5295ff1d118853670",
+      "line_endings": "lf",
+      "language": "typescript",
+      "role": "source"
+    },
+    {
+      "path": "src/index.ts",
+      "bytes": 6488,
+      "sha256": "ae31926c4f2092bdcb851c9d171c2a29760211a66538d55a10e91c55d35352b8",
+      "line_endings": "lf",
+      "language": "typescript",
+      "role": "source"
+    },
+    {
+      "path": "src/llm/glm-client.ts",
+      "bytes": 37177,
+      "sha256": "69c6c027a27aa22ab88256af77269a8e2d9305290e73ce796aab839af831d48e",
+      "line_endings": "lf",
+      "language": "typescript",
+      "role": "source"
+    },
+    {
+      "path": "src/llm/usage-cost.ts",
+      "bytes": 3162,
+      "sha256": "0d2c6d6d6511293b26ae538e88ffa45fe45fad4f9f9391eca1d4c06128bc3d1f",
+      "line_endings": "lf",
+      "language": "typescript",
+      "role": "source"
+    },
+    {
+      "path": "src/protocol/agent.ts",
+      "bytes": 154660,
+      "sha256": "1d42fba30d004594b5fbc5ce7e1ac9000e2df8d83a7f49e949ab082a260c7dff",
+      "line_endings": "lf",
+      "language": "typescript",
+      "role": "source"
+    },
+    {
+      "path": "src/protocol/connection.ts",
+      "bytes": 2165,
+      "sha256": "42e89065c97eba2c16c9eeb4cb2f8a39f6fef0812b23c482ef94c4a19c90508c",
+      "line_endings": "lf",
+      "language": "typescript",
+      "role": "source"
+    },
+    {
+      "path": "src/protocol/goal-evaluator.ts",
+      "bytes": 11577,
+      "sha256": "4c8247da292387409912e06c4a19cd9ae6f767f478db989ce822fa52fa81b0eb",
+      "line_endings": "lf",
+      "language": "typescript",
+      "role": "source"
+    },
+    {
+      "path": "src/tools/command-limits.ts",
+      "bytes": 1454,
+      "sha256": "8d85c605818cf7286ef084abd02e70207bed8b11b9f8ce2c480125151ce93219",
+      "line_endings": "lf",
+      "language": "typescript",
+      "role": "source"
+    },
+    {
+      "path": "src/tools/executor.ts",
+      "bytes": 86124,
+      "sha256": "b3f7e05e949c7b425d8ab4016a3871767d96b2b49940a0f2c1b6ac4afa657687",
+      "line_endings": "lf",
+      "language": "typescript",
+      "role": "source"
+    },
+    {
+      "path": "src/tools/resource-limits.ts",
+      "bytes": 1628,
+      "sha256": "da608e6ef94410548a541731742f216897f25a90ba4bc57a34c7dcedcbec6d67",
+      "line_endings": "lf",
+      "language": "typescript",
+      "role": "source"
+    },
+    {
+      "path": "src/tools/session-mcp-client.ts",
+      "bytes": 37427,
+      "sha256": "c1de77d27f6f57c4b83caf64085ded28b579629994b9d7e1de2393835a8f1464",
+      "line_endings": "lf",
+      "language": "typescript",
+      "role": "source"
+    },
+    {
+      "path": "src/tools/vision-mcp-client.ts",
+      "bytes": 19980,
+      "sha256": "dc2af27ab98bc664df7bde50ee6cd36478794310a9814971e1c251b661247ee4",
+      "line_endings": "lf",
+      "language": "typescript",
+      "role": "source"
+    },
+    {
+      "path": "src/tools/zai-mcp-client.ts",
+      "bytes": 10660,
+      "sha256": "e9a08be5cddc151d3126f2b549aae02a3f55f94717be969b0e7702407c519c4b",
+      "line_endings": "lf",
+      "language": "typescript",
+      "role": "source"
+    }
+  ],
+  "excluded": [],
+  "filesystem": {
+    "requires_case_sensitive": false,
+    "requires_unicode_preserving": false,
+    "requires_symlinks": false,
+    "longest_path_bytes": 47
+  }
+}

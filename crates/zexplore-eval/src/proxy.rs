@@ -1,0 +1,381 @@
+//! The only way out of a sandbox: an HTTP CONNECT proxy with a host allowlist,
+//! open only to the CLI's own process.
+//!
+//! The sandbox has its own network namespace with nothing but loopback. The
+//! inner half, [`forward`], accepts loopback connections, looks up the process
+//! that owns each one and passes the CLI's to the outer half. The two halves
+//! share a socket pair, so the sandbox contains no socket path to connect to.
+//! A shell, an MCP server or a second copy of the CLI is refused.
+#![cfg(target_os = "linux")]
+
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, BTreeSet};
+use std::io::{Read, Write};
+use std::net::{Shutdown, TcpListener, TcpStream};
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use crate::Result;
+
+/// What the inner half saw of its own surroundings before the CLI started.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Surroundings {
+    /// Namespace name to its kernel identity.
+    pub namespaces: BTreeMap<String, String>,
+    /// Mount point inside the sandbox to `ro` or `rw`.
+    pub mounts: BTreeMap<String, String>,
+    /// Yama setting. At 0 a shell could take over the CLI's process.
+    pub ptrace_scope: Option<u32>,
+}
+
+/// Connection counts by `host:port`.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Log {
+    pub allowed: BTreeMap<String, u64>,
+    pub denied: BTreeMap<String, u64>,
+    /// Connections from a process other than the CLI, by program name.
+    pub not_cli: BTreeMap<String, u64>,
+    pub surroundings: Option<Surroundings>,
+}
+
+/// Distinct denied targets kept. The rest are counted under `other`.
+const MAX_DENIED: usize = 50;
+
+pub struct Proxy {
+    log: Arc<Mutex<Log>>,
+    listener: std::thread::JoinHandle<()>,
+}
+
+impl Proxy {
+    /// Serves until the sandbox closes its end. `allowed` holds exact `host:port` values.
+    pub fn start(channel: OwnedFd, allowed: &[String]) -> Self {
+        let log = Arc::new(Mutex::new(Log::default()));
+        let (shared, allowed) = (Arc::clone(&log), Arc::new(allowed.to_vec()));
+        let listener = std::thread::spawn(move || {
+            while let Some((data, client)) = receive(channel.as_raw_fd()) {
+                match client {
+                    Some(client) => {
+                        let (log, allowed) = (Arc::clone(&shared), Arc::clone(&allowed));
+                        std::thread::spawn(move || serve(client.into(), &allowed, &log));
+                    }
+                    None if data.first() != Some(&b'{') => {
+                        let mut log = shared.lock().expect("no panics while held");
+                        let program = String::from_utf8_lossy(&data).into_owned();
+                        *log.not_cli.entry(program).or_default() += 1;
+                    }
+                    None => {
+                        let mut log = shared.lock().expect("no panics while held");
+                        log.surroundings = serde_json::from_slice(&data).ok();
+                    }
+                }
+            }
+        });
+        Self { log, listener }
+    }
+
+    /// Waits until the sandbox has closed its end, so nothing it sent is missed.
+    pub fn finish(self) -> Log {
+        let _ = self.listener.join();
+        self.log.lock().expect("no panics while held").clone()
+    }
+}
+
+/// A pair of connected sockets that keep message boundaries: ours, theirs.
+pub fn channel() -> Result<(OwnedFd, OwnedFd)> {
+    let mut fds = [0; 2];
+    let kind = libc::SOCK_SEQPACKET | libc::SOCK_CLOEXEC;
+    // SAFETY: `fds` has room for the two descriptors, which are then ours.
+    unsafe {
+        if libc::socketpair(libc::AF_UNIX, kind, 0, fds.as_mut_ptr()) != 0 {
+            return Err(format!("socketpair: {}", std::io::Error::last_os_error()));
+        }
+        Ok((OwnedFd::from_raw_fd(fds[0]), OwnedFd::from_raw_fd(fds[1])))
+    }
+}
+
+/// Sends one message: a tag byte, `data` and perhaps a descriptor.
+fn send(channel: RawFd, data: &[u8], fd: Option<RawFd>) -> bool {
+    let mut bytes = vec![0];
+    bytes.extend_from_slice(data);
+    let mut iov = libc::iovec {
+        iov_base: bytes.as_mut_ptr().cast(),
+        iov_len: bytes.len(),
+    };
+    let mut control = [0u64; 4];
+    // SAFETY: a zeroed msghdr is valid. Its pointers refer to the locals above,
+    // and `control` is aligned and larger than one descriptor needs.
+    unsafe {
+        let mut msg: libc::msghdr = std::mem::zeroed();
+        (msg.msg_iov, msg.msg_iovlen) = (&raw mut iov, 1);
+        if let Some(fd) = fd {
+            msg.msg_control = control.as_mut_ptr().cast();
+            msg.msg_controllen = libc::CMSG_SPACE(size_of::<RawFd>() as u32) as _;
+            let head = libc::CMSG_FIRSTHDR(&raw const msg);
+            (*head).cmsg_level = libc::SOL_SOCKET;
+            (*head).cmsg_type = libc::SCM_RIGHTS;
+            (*head).cmsg_len = libc::CMSG_LEN(size_of::<RawFd>() as u32) as _;
+            libc::CMSG_DATA(head).cast::<RawFd>().write_unaligned(fd);
+        }
+        libc::sendmsg(channel, &raw const msg, libc::MSG_NOSIGNAL) >= 0
+    }
+}
+
+/// The next message without its tag, or None once the other end is closed.
+fn receive(channel: RawFd) -> Option<(Vec<u8>, Option<OwnedFd>)> {
+    let mut data = vec![0; 128 * 1024];
+    let mut iov = libc::iovec {
+        iov_base: data.as_mut_ptr().cast(),
+        iov_len: data.len(),
+    };
+    let mut control = [0u64; 4];
+    // SAFETY: as in `send`. A received descriptor is new and has no other owner.
+    let (n, fd) = unsafe {
+        let mut msg: libc::msghdr = std::mem::zeroed();
+        (msg.msg_iov, msg.msg_iovlen) = (&raw mut iov, 1);
+        msg.msg_control = control.as_mut_ptr().cast();
+        msg.msg_controllen = size_of_val(&control) as _;
+        let n = loop {
+            let n = libc::recvmsg(channel, &raw mut msg, libc::MSG_CMSG_CLOEXEC);
+            if n >= 0 || std::io::Error::last_os_error().kind() != std::io::ErrorKind::Interrupted {
+                break n;
+            }
+        };
+        let head = if n > 0 {
+            libc::CMSG_FIRSTHDR(&raw const msg)
+        } else {
+            std::ptr::null_mut()
+        };
+        let carries = !head.is_null()
+            && (*head).cmsg_level == libc::SOL_SOCKET
+            && (*head).cmsg_type == libc::SCM_RIGHTS;
+        let fd = carries
+            .then(|| OwnedFd::from_raw_fd(libc::CMSG_DATA(head).cast::<RawFd>().read_unaligned()));
+        (n, fd)
+    };
+    let n = usize::try_from(n).ok().filter(|n| *n > 0)?;
+    Some((data[1..n].to_vec(), fd))
+}
+
+fn serve(mut client: TcpStream, allowed: &[String], log: &Mutex<Log>) {
+    let _ = client.set_read_timeout(Some(Duration::from_secs(10)));
+    let Some(target) = read_target(&mut client) else {
+        let _ = client.write_all(b"HTTP/1.1 400 Bad Request\r\n\r\n");
+        return;
+    };
+    if !allowed.contains(&target) {
+        let mut log = log.lock().expect("no panics while held");
+        let full = log.denied.len() >= MAX_DENIED && !log.denied.contains_key(&target);
+        *log.denied
+            .entry(if full { "other".into() } else { target })
+            .or_default() += 1;
+        drop(log);
+        let _ = client.write_all(FORBIDDEN);
+        return;
+    }
+    let upstream = TcpStream::connect(&target);
+    *log.lock()
+        .expect("no panics while held")
+        .allowed
+        .entry(target)
+        .or_default() += 1;
+    let Ok(upstream) = upstream else {
+        let _ = client.write_all(b"HTTP/1.1 502 Bad Gateway\r\ncontent-length: 0\r\n\r\n");
+        return;
+    };
+    let _ = client.set_read_timeout(None);
+    if client.write_all(b"HTTP/1.1 200 OK\r\n\r\n").is_ok() {
+        splice(client, upstream);
+    }
+}
+
+const FORBIDDEN: &[u8] = b"HTTP/1.1 403 Forbidden\r\ncontent-length: 0\r\n\r\n";
+
+/// Reads one CONNECT request head. Any other method is refused, so plain HTTP
+/// never leaves the sandbox.
+fn read_target(client: &mut TcpStream) -> Option<String> {
+    let mut head = Vec::new();
+    let mut byte = [0];
+    while !head.ends_with(b"\r\n\r\n") {
+        if head.len() > 8192 || client.read(&mut byte).ok()? == 0 {
+            return None;
+        }
+        head.push(byte[0]);
+    }
+    let head = String::from_utf8(head).ok()?;
+    let mut words = head.lines().next()?.split(' ');
+    (words.next()? == "CONNECT").then_some(())?;
+    Some(words.next()?.to_ascii_lowercase())
+}
+
+fn splice(client: TcpStream, upstream: TcpStream) {
+    let (Ok(mut client_in), Ok(mut upstream_in)) = (client.try_clone(), upstream.try_clone())
+    else {
+        return;
+    };
+    let (mut client_out, mut upstream_out) = (client, upstream);
+    let up = std::thread::spawn(move || {
+        let _ = std::io::copy(&mut client_in, &mut upstream_out);
+        let _ = upstream_out.shutdown(Shutdown::Write);
+    });
+    let _ = std::io::copy(&mut upstream_in, &mut client_out);
+    let _ = client_out.shutdown(Shutdown::Write);
+    let _ = up.join();
+}
+
+/// The inner half. `listener` must be bound before the CLI starts, and `cli`
+/// is its process.
+pub fn forward(listener: TcpListener, channel: OwnedFd, cli: u32) {
+    std::thread::spawn(move || {
+        for mut client in listener.incoming().flatten() {
+            match other_owner(&client, cli) {
+                None => send(channel.as_raw_fd(), &[], Some(client.as_raw_fd())),
+                Some(program) => {
+                    let _ = client.write_all(FORBIDDEN);
+                    send(channel.as_raw_fd(), program.as_bytes(), None)
+                }
+            };
+        }
+    });
+}
+
+pub fn report(channel: &OwnedFd, seen: &Surroundings) -> Result<()> {
+    let json = serde_json::to_vec(seen).map_err(|e| e.to_string())?;
+    match send(channel.as_raw_fd(), &json, None) {
+        true => Ok(()),
+        false => Err("cannot report the sandbox state".into()),
+    }
+}
+
+/// None if `pid` alone holds the other end of a loopback connection.
+/// Otherwise the program that does, or why that is unclear.
+fn other_owner(client: &TcpStream, pid: u32) -> Option<String> {
+    let ends = client.peer_addr().ok().zip(client.local_addr().ok());
+    // A forking process shares its descriptors for a moment, and one that is
+    // starting or ending cannot be read. Both pass. If not, refuse.
+    let mut unclear = "(shared)";
+    for _ in 0..200 {
+        let Some(socket) = ends.and_then(|(peer, own)| inode(peer.port(), own.port())) else {
+            return Some("(closed)".into());
+        };
+        let Some(found) = holders(&socket) else {
+            unclear = "(unreadable)";
+            std::thread::sleep(Duration::from_millis(1));
+            continue;
+        };
+        if found == BTreeSet::from([pid]) {
+            return None;
+        }
+        if !found.contains(&pid) {
+            let first = found
+                .first()
+                .and_then(|p| std::fs::read_link(format!("/proc/{p}/exe")).ok());
+            let name = first.and_then(|f| Some(f.file_name()?.to_string_lossy().into_owned()));
+            let name = name.map(|n| n.trim_start_matches('{').chars().take(40).collect());
+            return Some(name.unwrap_or_else(|| "(closed)".into()));
+        }
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    Some(unclear.into())
+}
+
+/// Kernel identity of the socket bound to `local` and connected to `remote`.
+fn inode(local: u16, remote: u16) -> Option<String> {
+    let port = |address: &str| u16::from_str_radix(address.rsplit(':').next()?, 16).ok();
+    for table in ["/proc/net/tcp", "/proc/net/tcp6"] {
+        for line in std::fs::read_to_string(table)
+            .unwrap_or_default()
+            .lines()
+            .skip(1)
+        {
+            let fields: Vec<_> = line.split_whitespace().collect();
+            if fields.len() > 9 && port(fields[1]) == Some(local) && port(fields[2]) == Some(remote)
+            {
+                return Some(format!("socket:[{}]", fields[9]));
+            }
+        }
+    }
+    None
+}
+
+fn has_ended(pid: u32) -> bool {
+    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).unwrap_or_default();
+    // The state follows the program name, which is in parentheses.
+    let state = stat.rsplit(')').next().unwrap_or("").trim_start();
+    stat.is_empty() || state.starts_with(['Z', 'X'])
+}
+
+/// Every process with the socket open. None if any process cannot be read,
+/// since that one might hold it too.
+fn holders(socket: &str) -> Option<BTreeSet<u32>> {
+    let mut found = BTreeSet::new();
+    for entry in std::fs::read_dir("/proc").ok()?.flatten() {
+        let Some(pid) = entry.file_name().to_str().and_then(|n| n.parse().ok()) else {
+            continue;
+        };
+        let open = match std::fs::read_dir(entry.path().join("fd")) {
+            Ok(open) => open,
+            // The kernel hides the list of a process that has ended but was
+            // not yet collected by its parent. It has no descriptors left.
+            Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => match has_ended(pid) {
+                true => continue,
+                false => return None,
+            },
+            Err(_) => continue, // It is gone.
+        };
+        for fd in open.flatten() {
+            match std::fs::read_link(fd.path()) {
+                Ok(to) if to.as_os_str() == socket => {
+                    found.insert(pid);
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => return None,
+                _ => {}
+            }
+        }
+    }
+    Some(found)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn ask(channel: &OwnedFd, request: &str) -> (String, TcpStream) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let mut s = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let (inner, _) = listener.accept().unwrap();
+        assert!(send(channel.as_raw_fd(), &[], Some(inner.as_raw_fd())));
+        drop(inner);
+        s.write_all(request.as_bytes()).unwrap();
+        let mut buf = [0; 12];
+        s.read_exact(&mut buf).unwrap();
+        (String::from_utf8_lossy(&buf[9..12]).into_owned(), s)
+    }
+
+    #[test]
+    fn only_listed_targets_connect() {
+        let echo = TcpListener::bind("127.0.0.1:0").unwrap();
+        let target = echo.local_addr().unwrap().to_string();
+        std::thread::spawn(move || {
+            let (mut s, _) = echo.accept().unwrap();
+            s.write_all(b"hello").unwrap();
+        });
+        let (ours, theirs) = channel().unwrap();
+        let proxy = Proxy::start(ours, std::slice::from_ref(&target));
+
+        let (code, mut s) = ask(&theirs, &format!("CONNECT {target} HTTP/1.1\r\n\r\n"));
+        assert_eq!(code, "200");
+        let mut rest = String::new();
+        s.read_to_string(&mut rest).unwrap();
+        assert!(rest.ends_with("hello"), "{rest:?}");
+
+        let refused = ask(&theirs, "CONNECT example.com:443 HTTP/1.1\r\n\r\n").0;
+        assert_eq!(refused, "403");
+        let plain = format!("GET http://{target}/ HTTP/1.1\r\n\r\n");
+        assert_eq!(ask(&theirs, &plain).0, "400");
+        drop(theirs);
+        let log = proxy.finish();
+        assert_eq!(log.allowed.get(&target), Some(&1));
+        assert_eq!(log.denied.get("example.com:443"), Some(&1));
+    }
+}

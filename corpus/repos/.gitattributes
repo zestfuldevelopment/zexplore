@@ -1,0 +1,2 @@
+# The corpus lock hashes these files, so checkouts must not convert them.
+* text eol=lf

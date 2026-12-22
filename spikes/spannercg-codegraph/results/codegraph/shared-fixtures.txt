@@ -1,0 +1,459 @@
+
+## python-renamed-value
+cold index, one run: 572 ms; index size: 217088 bytes
+certain call edges found: 1/1
+non-heuristic tool call edges: 1; to a labelled symbol with no label allowing it: 0; to a definition the labels do not track: 0
+depth-1 callers queries, as answered by `codegraph callers`:
+  callers-property (expected completeness: partial)
+    certain missed:  -
+    possible missed: plugins.py#call
+    not expected:    -
+  callers-setattr (expected completeness: partial)
+    certain missed:  -
+    possible missed: plugins.py#call
+    not expected:    -
+  callers-unused (expected completeness: complete)
+    certain missed:  -
+    possible missed: -
+    not expected:    -
+
+## python-similar-names
+cold index, one run: 412 ms; index size: 241664 bytes
+certain call edges found: 10/13
+  missed e4 app/config.py:4 -> app/registry.py#traced (exact, requires syntax) [stored as a decorates edge]
+  missed e9 app/legacy.py:8 -> app/registry.py#traced (exact, requires syntax) [stored as a decorates edge]
+  missed e24 app/source.py:16 -> app/source.py#MemorySource.read (exact, requires types)
+non-heuristic tool call edges: 11; to a labelled symbol with no label allowing it: 1; to a definition the labels do not track: 0
+  wrong  app/loader.py:22 -> app/config.py#parse_config confidence=0.9 label text match: local_binding
+depth-1 callers queries, as answered by `codegraph callers`:
+  callers-current (expected completeness: partial)
+    certain missed:  -
+    possible missed: app/registry.py#traced.wrapper
+    not expected:    app/loader.py#shadowed
+    sample: codegraph callers parse_config -f app/config.py -j -p .
+{
+  "symbol": "parse_config",
+  "targets": [
+    {
+      "name": "parse_config",
+      "kind": "function",
+      "filePath": "app/config.py",
+      "startLine": 5,
+      "id": "function:b3ee2b4af32bac61c47c48120823dbfb",
+      "qualifiedName": "parse_config",
+      "language": "python"
+    }
+  ],
+  "ambiguous": false,
+  "aggregation": "definition",
+  "file": "app/config.py",
+  "filteredOut": false,
+  "definitions": [
+    {
+      "definition": {
+        "name": "parse_config",
+        "kind": "function",
+        "filePath": "app/config.py",
+        "startLine": 5,
+        "id": "function:b3ee2b4af32bac61c47c48120823dbfb",
+        "qualifiedName": "parse_config",
+        "language": "python"
+      },
+      "roots": [
+        "function:b3ee2b4af32bac61c47c48120823dbfb"
+      ],
+      "callers": [
+        {
+          "id": "function:1f64e257b418843b8d4ef775f5f21f21",
+          "name": "shadowed",
+          "kind": "function",
+          "filePath": "app/loader.py",
+          "startLine": 20,
+          "relationships": [
+            "calls"
+          ],
+          "lines": [
+            22
+          ],
+          "recursive": false
+        },
+        {
+          "id": "function:51e9d1e2e4537fa32305a9a35e875c7f",
+          "name": "include",
+          "kind": "function",
+          "filePath": "app/config.py",
+          "startLine": 11,
+          "relationships": [
+            "calls"
+          ],
+          "lines": [
+            12
+          ],
+          "recursive": false
+        },
+        {
+          "id": "function:6f3f4ac9800ae6f4e27ca2ab40b9ea87",
+          "name": "load",
+          "kind": "function",
+          "filePath": "app/loader.py",
+          "startLine": 4,
+          "relationships": [
+            "calls"
+          ],
+          "lines": [
+            5
+          ],
+          "recursive": false
+        },
+        {
+          "id": "function:bd9e63479bda203d1111865a17d6d0c0",
+          "name": "reload",
+          "kind": "function",
+          "filePath": "app/loader.py",
+          "startLine": 8,
+          "relationships": [
+            "calls"
+          ],
+          "lines": [
+            9
+          ],
+          "recursive": false
+        },
+        {
+          "id": "file:app/__init__.py",
+          "name": "__init__.py",
+          "kind": "file",
+          "filePath": "app/__init__.py",
+          "startLine": 1,
+          "relationships": [
+            "imports"
+          ],
+          "lines": [
+            1
+          ],
+          "recursive": false
+        },
+        {
+          "id": "file:app/loader.py",
+          "name": "loader.py",
+          "kind": "file",
+          "filePath": "app/loader.py",
+          "startLine": 1,
+          "relationships": [
+            "imports"
+          ],
+          "lines": [
+            1
+          ],
+          "recursive": false
+        },
+        {
+          "id": "function:ed3fdd0a08a6df7a0f322f6f6b67b5d9",
+          "name": "load_all",
+          "kind": "function",
+          "filePath": "app/loader.py",
+          "startLine": 25,
+          "relationships": [
+            "references"
+          ],
+          "lines": [
+            26
+          ],
+          "recursive": false
+        }
+      ],
+      "edges": [
+        {
+          "source": "function:1f64e257b418843b8d4ef775f5f21f21",
+          "target": "function:b3ee2b4af32bac61c47c48120823dbfb",
+          "kind": "calls",
+          "metadata": {
+            "confidence": 0.9,
+            "resolvedBy": "import",
+            "refName": "parse_config"
+          },
+          "line": 22,
+          "column": 11,
+          "provenance": null
+        },
+        {
+          "source": "function:51e9d1e2e4537fa32305a9a35e875c7f",
+          "target": "function:b3ee2b4af32bac61c47c48120823dbfb",
+          "kind": "calls",
+          "metadata": {
+            "confidence": 0.9,
+            "resolvedBy": "exact-match",
+            "refName": "parse_config"
+          },
+          "line": 12,
+          "column": 11,
+          "provenance": null
+        },
+        {
+          "source": "function:6f3f4ac9800ae6f4e27ca2ab40b9ea87",
+          "target": "function:b3ee2b4af32bac61c47c48120823dbfb",
+          "kind": "calls",
+          "metadata": {
+            "confidence": 0.9,
+            "resolvedBy": "import",
+            "refName": "parse_config"
+          },
+          "line": 5,
+          "column": 11,
+          "provenance": null
+        },
+        {
+          "source": "function:bd9e63479bda203d1111865a17d6d0c0",
+          "target": "function:b3ee2b4af32bac61c47c48120823dbfb",
+          "kind": "calls",
+          "metadata": {
+            "confidence": 0.85,
+            "resolvedBy": "import",
+            "refName": "config.parse_config"
+          },
+          "line": 9,
+          "column": 11,
+          "provenance": null
+        },
+        {
+          "source": "file:app/__init__.py",
+          "target": "function:b3ee2b4af32bac61c47c48120823dbfb",
+          "kind": "imports",
+          "metadata": {
+            "confidence": 0.9,
+            "resolvedBy": "import",
+            "refName": "parse_config"
+          },
+          "line": 1,
+          "column": 20,
+          "provenance": null
+        },
+        {
+          "source": "file:app/loader.py",
+          "target": "function:b3ee2b4af32bac61c47c48120823dbfb",
+          "kind": "imports",
+          "metadata": {
+            "confidence": 0.9,
+            "resolvedBy": "import",
+            "refName": "parse_config"
+          },
+          "line": 1,
+          "column": 30,
+          "provenance": null
+        },
+        {
+          "source": "function:ed3fdd0a08a6df7a0f322f6f6b67b5d9",
+          "target": "function:b3ee2b4af32bac61c47c48120823dbfb",
+          "kind": "references",
+          "metadata": {
+            "confidence": 0.9,
+            "resolvedBy": "import",
+            "refName": "parse_config",
+            "refKind": "function_ref",
+            "fnRef": true
+          },
+          "line": 26,
+          "column": 20,
+          "provenance": null
+        }
+      ],
+      "total": 7,
+      "limit": 20,
+      "truncated": false
+    }
+  ],
+  "callers": [
+    {
+      "name": "shadowed",
+      "kind": "function",
+      "filePath": "app/loader.py",
+      "startLine": 20,
+      "relationships": [
+        "calls"
+      ],
+      "lines": [
+        22
+      ],
+      "recursive": false
+    },
+    {
+      "name": "include",
+      "kind": "function",
+      "filePath": "app/config.py",
+      "startLine": 11,
+      "relationships": [
+        "calls"
+      ],
+      "lines": [
+        12
+      ],
+      "recursive": false
+    },
+    {
+      "name": "load",
+      "kind": "function",
+      "filePath": "app/loader.py",
+      "startLine": 4,
+      "relationships": [
+        "calls"
+      ],
+      "lines": [
+        5
+      ],
+      "recursive": false
+    },
+    {
+      "name": "reload",
+      "kind": "function",
+      "filePath": "app/loader.py",
+      "startLine": 8,
+      "relationships": [
+        "calls"
+      ],
+      "lines": [
+        9
+      ],
+      "recursive": false
+    },
+    {
+      "name": "__init__.py",
+      "kind": "file",
+      "filePath": "app/__init__.py",
+      "startLine": 1,
+      "relationships": [
+        "imports"
+      ],
+      "lines": [
+        1
+      ],
+      "recursive": false
+    },
+    {
+      "name": "loader.py",
+      "kind": "file",
+      "filePath": "app/loader.py",
+      "startLine": 1,
+      "relationships": [
+        "imports"
+      ],
+      "lines": [
+        1
+      ],
+      "recursive": false
+    },
+    {
+      "name": "load_all",
+      "kind": "function",
+      "filePath": "app/loader.py",
+      "startLine": 25,
+      "relationships": [
+        "references"
+      ],
+      "lines": [
+        26
+      ],
+      "recursive": false
+    }
+  ],
+  "total": 7,
+  "limit": 20,
+  "truncated": false
+}
+  callers-legacy (expected completeness: partial)
+    certain missed:  -
+    possible missed: app/loader.py#load_by_kind
+    not expected:    -
+  callers-yaml (expected completeness: partial)
+    certain missed:  -
+    possible missed: app/loader.py#load_by_kind, app/registry.py#traced.wrapper
+    not expected:    -
+  callers-unused (expected completeness: complete)
+    certain missed:  -
+    possible missed: -
+    not expected:    -
+  callers-current-deep depth 3, as answered by `codegraph impact`:
+    expected returned: 5/6; missed: app/registry.py#traced.wrapper
+    also returned:     app/__init__.py#, app/loader.py#, app/loader.py#load_all, app/loader.py#shadowed
+    per-result depth in the answer: no
+
+## python-unknown-empty
+cold index, one run: 427 ms; index size: 217088 bytes
+certain call edges found: 1/1
+non-heuristic tool call edges: 1; to a labelled symbol with no label allowing it: 0; to a definition the labels do not track: 0
+depth-1 callers queries, as answered by `codegraph callers`:
+  callers-unused (expected completeness: partial)
+    certain missed:  -
+    possible missed: -
+    not expected:    -
+  callers-double (expected completeness: partial)
+    certain missed:  -
+    possible missed: -
+    not expected:    -
+
+## rust-similar-names
+cold index, one run: 461 ms; index size: 245760 bytes
+certain call edges found: 13/17
+  missed e4 src/generated.rs:4 -> src/legacy.rs#parse_config (exact, requires expansion)
+  missed e5 src/generated.rs:9 -> src/generated.rs#define_parser (exact, requires syntax)
+  missed e6 src/generated.rs:12 -> src/generated.rs#parse_config_fast (exact, requires expansion)
+  missed e17 src/loader.rs:17 -> src/legacy.rs#parse_config (exact, requires syntax)
+non-heuristic tool call edges: 13; to a labelled symbol with no label allowing it: 0; to a definition the labels do not track: 0
+heuristic call edges: 2
+  heuristic src/source.rs#Source.read -> src/source.rs#<FileSource as Source>.read
+  heuristic src/source.rs#Source.read -> src/source.rs#<MemorySource as Source>.read
+depth-1 callers queries, as answered by `codegraph callers`:
+  callers-current (expected completeness: complete)
+    certain missed:  -
+    possible missed: -
+    not expected:    -
+  callers-legacy (expected completeness: partial)
+    certain missed:  src/generated.rs#parse_config_fast, src/loader.rs#migrate
+    possible missed: src/loader.rs#run
+    not expected:    -
+  callers-unused (expected completeness: complete)
+    certain missed:  -
+    possible missed: -
+    not expected:    -
+  callers-file-read (expected completeness: complete)
+    certain missed:  -
+    possible missed: src/source.rs#read_any
+    not expected:    src/source.rs#Source.read
+  callers-current-deep depth 3, as answered by `codegraph impact`:
+    expected returned: 6/6; missed: -
+    also returned:     src/lib.rs#, src/loader.rs#
+    per-result depth in the answer: no
+
+## typescript-similar-names
+cold index, one run: 458 ms; index size: 241664 bytes
+certain call edges found: 12/12
+non-heuristic tool call edges: 13; to a labelled symbol with no label allowing it: 0; to a definition the labels do not track: 1
+  unlabelled target src/loader.ts:28 -> src/loader.ts#?parseConfig@27
+heuristic call edges: 2
+  heuristic src/source.ts#Source.read -> src/source.ts#FileSource.read
+  heuristic src/source.ts#Source.read -> src/source.ts#MemorySource.read
+depth-1 callers queries, as answered by `codegraph callers`:
+  callers-current (expected completeness: partial)
+    certain missed:  -
+    possible missed: src/loader.ts#runNamed, src/loader.ts#runPlugin
+    not expected:    -
+  callers-legacy (expected completeness: partial)
+    certain missed:  -
+    possible missed: src/loader.ts#runNamed, src/loader.ts#runPlugin
+    not expected:    -
+  callers-unused (expected completeness: complete)
+    certain missed:  -
+    possible missed: -
+    not expected:    -
+  callers-file-read (expected completeness: complete)
+    certain missed:  -
+    possible missed: src/source.ts#readAny
+    not expected:    src/source.ts#Source.read
+  callers-current-deep depth 3, as answered by `codegraph impact`:
+    expected returned: 5/7; missed: src/loader.ts#runNamed, src/loader.ts#runPlugin
+    also returned:     src/index.ts#, src/loader.ts#, src/loader.ts#handlers
+    per-result depth in the answer: no
+
+## total
+certain call edges found: 37/44
+non-heuristic tool call edges to a labelled symbol with no label allowing it: 1/39 (1 more point at untracked locals)
+depth-1 callers queries: 17; certain callers returned 16/18; possible callers returned 0/13; callers not expected 3; queries expected to say partial: 10 (the answer has no completeness field)

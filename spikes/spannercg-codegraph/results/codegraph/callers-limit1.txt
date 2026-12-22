@@ -1,0 +1,258 @@
+$ codegraph callers parse_config --limit 1 -j -p .
+{
+  "symbol": "parse_config",
+  "targets": [
+    {
+      "name": "parse_config",
+      "kind": "function",
+      "filePath": "py/config.py",
+      "startLine": 1,
+      "id": "function:23c9ae7c1f083987c95b2a60bcee9cf0",
+      "qualifiedName": "parse_config",
+      "language": "python"
+    },
+    {
+      "name": "parse_config",
+      "kind": "function",
+      "filePath": "py/legacy.py",
+      "startLine": 1,
+      "id": "function:54de6e2aed0e0629e1c7e1a7187cc4e1",
+      "qualifiedName": "parse_config",
+      "language": "python"
+    },
+    {
+      "name": "parse_config",
+      "kind": "function",
+      "filePath": "rs/src/config.rs",
+      "startLine": 1,
+      "id": "function:dcc8dbba721d45d2c307457edf09103d",
+      "qualifiedName": "parse_config",
+      "language": "rust"
+    },
+    {
+      "name": "parse_config",
+      "kind": "function",
+      "filePath": "rs/src/legacy.rs",
+      "startLine": 1,
+      "id": "function:90caad31c37e49b4fcb74447a11a9ae7",
+      "qualifiedName": "parse_config",
+      "language": "rust"
+    }
+  ],
+  "ambiguous": true,
+  "aggregation": "union",
+  "filteredOut": false,
+  "definitions": [
+    {
+      "definition": {
+        "name": "parse_config",
+        "kind": "function",
+        "filePath": "py/config.py",
+        "startLine": 1,
+        "id": "function:23c9ae7c1f083987c95b2a60bcee9cf0",
+        "qualifiedName": "parse_config",
+        "language": "python"
+      },
+      "roots": [
+        "function:23c9ae7c1f083987c95b2a60bcee9cf0"
+      ],
+      "callers": [
+        {
+          "id": "function:5720efa7a4b655b219a13fc673f2c161",
+          "name": "load",
+          "kind": "function",
+          "filePath": "py/app.py",
+          "startLine": 5,
+          "relationships": [
+            "calls"
+          ],
+          "lines": [
+            6
+          ],
+          "recursive": false
+        }
+      ],
+      "edges": [
+        {
+          "source": "function:5720efa7a4b655b219a13fc673f2c161",
+          "target": "function:23c9ae7c1f083987c95b2a60bcee9cf0",
+          "kind": "calls",
+          "metadata": {
+            "confidence": 0.9,
+            "resolvedBy": "import",
+            "refName": "parse_config"
+          },
+          "line": 6,
+          "column": 11,
+          "provenance": null
+        }
+      ],
+      "total": 7,
+      "limit": 1,
+      "truncated": true
+    },
+    {
+      "definition": {
+        "name": "parse_config",
+        "kind": "function",
+        "filePath": "py/legacy.py",
+        "startLine": 1,
+        "id": "function:54de6e2aed0e0629e1c7e1a7187cc4e1",
+        "qualifiedName": "parse_config",
+        "language": "python"
+      },
+      "roots": [
+        "function:54de6e2aed0e0629e1c7e1a7187cc4e1"
+      ],
+      "callers": [
+        {
+          "id": "function:8e2cd015a9f31477f60523f384b0e93e",
+          "name": "load_legacy",
+          "kind": "function",
+          "filePath": "py/app.py",
+          "startLine": 9,
+          "relationships": [
+            "calls"
+          ],
+          "lines": [
+            10
+          ],
+          "recursive": false
+        }
+      ],
+      "edges": [
+        {
+          "source": "function:8e2cd015a9f31477f60523f384b0e93e",
+          "target": "function:54de6e2aed0e0629e1c7e1a7187cc4e1",
+          "kind": "calls",
+          "metadata": {
+            "confidence": 0.85,
+            "resolvedBy": "import",
+            "refName": "legacy.parse_config"
+          },
+          "line": 10,
+          "column": 11,
+          "provenance": null
+        }
+      ],
+      "total": 2,
+      "limit": 1,
+      "truncated": true
+    },
+    {
+      "definition": {
+        "name": "parse_config",
+        "kind": "function",
+        "filePath": "rs/src/config.rs",
+        "startLine": 1,
+        "id": "function:dcc8dbba721d45d2c307457edf09103d",
+        "qualifiedName": "parse_config",
+        "language": "rust"
+      },
+      "roots": [
+        "function:dcc8dbba721d45d2c307457edf09103d"
+      ],
+      "callers": [
+        {
+          "id": "function:4e784f77b87c4af6d3e2fc7499756dd4",
+          "name": "load",
+          "kind": "function",
+          "filePath": "rs/src/app.rs",
+          "startLine": 3,
+          "relationships": [
+            "calls"
+          ],
+          "lines": [
+            4
+          ],
+          "recursive": false
+        }
+      ],
+      "edges": [
+        {
+          "source": "function:4e784f77b87c4af6d3e2fc7499756dd4",
+          "target": "function:dcc8dbba721d45d2c307457edf09103d",
+          "kind": "calls",
+          "metadata": {
+            "confidence": 0.9,
+            "resolvedBy": "exact-match",
+            "refName": "parse_config"
+          },
+          "line": 4,
+          "column": 4,
+          "provenance": null
+        }
+      ],
+      "total": 2,
+      "limit": 1,
+      "truncated": true
+    },
+    {
+      "definition": {
+        "name": "parse_config",
+        "kind": "function",
+        "filePath": "rs/src/legacy.rs",
+        "startLine": 1,
+        "id": "function:90caad31c37e49b4fcb74447a11a9ae7",
+        "qualifiedName": "parse_config",
+        "language": "rust"
+      },
+      "roots": [
+        "function:90caad31c37e49b4fcb74447a11a9ae7"
+      ],
+      "callers": [
+        {
+          "id": "function:1a7c6da581126fd73f21f8c17c5aac80",
+          "name": "load_legacy",
+          "kind": "function",
+          "filePath": "rs/src/app.rs",
+          "startLine": 7,
+          "relationships": [
+            "calls"
+          ],
+          "lines": [
+            8
+          ],
+          "recursive": false
+        }
+      ],
+      "edges": [
+        {
+          "source": "function:1a7c6da581126fd73f21f8c17c5aac80",
+          "target": "function:90caad31c37e49b4fcb74447a11a9ae7",
+          "kind": "calls",
+          "metadata": {
+            "confidence": 0.9,
+            "resolvedBy": "import",
+            "refName": "crate::legacy::parse_config"
+          },
+          "line": 8,
+          "column": 4,
+          "provenance": null
+        }
+      ],
+      "total": 2,
+      "limit": 1,
+      "truncated": true
+    }
+  ],
+  "callers": [
+    {
+      "name": "load",
+      "kind": "function",
+      "filePath": "py/app.py",
+      "startLine": 5,
+      "relationships": [
+        "calls"
+      ],
+      "lines": [
+        6
+      ],
+      "recursive": false
+    }
+  ],
+  "total": 13,
+  "limit": 1,
+  "truncated": true
+}
+[exit 0]

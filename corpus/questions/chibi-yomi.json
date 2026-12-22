@@ -1,0 +1,591 @@
+{
+  "schema_version": 1,
+  "canary": "zxcanary-08c53a94b403541a1cc1959f",
+  "corpus": "chibi-yomi",
+  "tree_sha256": "7d7382067713c7c71fcb1ea1887834b3373e51705fe457e1f5df6aaa881e0803",
+  "questions": [
+    {
+      "id": "chibi-yomi-01",
+      "class": "cross_file",
+      "set": "study",
+      "prompt": "When the Modal recipe (`recipe` in the Modal app) produces a checkpoint, where does the value of `source.commit` in that checkpoint's config.json come from? Trace it from where it is first computed to where it is written.",
+      "expected": {
+        "decidable": true,
+        "answer": "The local entrypoint `recipe` calls `chibi_yomi.config.commit()` on the machine that launches the run: `git rev-parse HEAD` of this repository, with `-dirty` appended when `git status --porcelain` reports anything. It is passed to `recipe_all`, which puts `--commit <value>` into the training arguments of both runs. `train.main` uses `args.commit` and stores it under `commit` in the saved state. `keep` then calls `train.checkpoint` on the fine-tuning run's best.pt, which copies `saved[\"commit\"]` into `source.commit` and writes config.json.",
+        "required_facts": [
+          "The value is computed by config.commit() in the local entrypoint `recipe`, on the launching machine, not inside a Modal container",
+          "config.commit() is the output of git rev-parse HEAD, with '-dirty' appended when the working tree has changes",
+          "recipe_all passes it to the training runs as the --commit argument",
+          "train.main stores it in the saved training state under 'commit'",
+          "train.checkpoint (called by keep on the fine-tuning run's best.pt) copies the state's commit into config['source']['commit']"
+        ],
+        "wrong_claims": [
+          "git is run inside the Modal container to find the commit",
+          "train.checkpoint calls config.commit() at export time",
+          "The commit written is taken from the pretraining run's saved state"
+        ],
+        "citations": [
+          {
+            "file": "src/chibi_yomi/modal/app.py",
+            "lines": [
+              232,
+              236
+            ],
+            "anchor": "def recipe(name",
+            "supports": "the entrypoint computes the commit"
+          },
+          {
+            "file": "src/chibi_yomi/config.py",
+            "lines": [
+              32,
+              39
+            ],
+            "anchor": "def commit():",
+            "supports": "how the commit is computed"
+          },
+          {
+            "file": "src/chibi_yomi/modal/app.py",
+            "lines": [
+              187,
+              192
+            ],
+            "anchor": "def recipe_all(",
+            "supports": "--commit passed to both runs; keep on finetune"
+          },
+          {
+            "file": "src/chibi_yomi/train.py",
+            "lines": [
+              97,
+              97
+            ],
+            "anchor": "commit = args.commit or C.commit()",
+            "supports": "training takes the argument"
+          },
+          {
+            "file": "src/chibi_yomi/train.py",
+            "lines": [
+              156,
+              156
+            ],
+            "anchor": "state = {\"config\": network",
+            "supports": "commit stored in the saved state"
+          },
+          {
+            "file": "src/chibi_yomi/train.py",
+            "lines": [
+              206,
+              206
+            ],
+            "anchor": "\"source\": {\"repository\": C.REPOSITORY",
+            "supports": "checkpoint copies it into source.commit"
+          },
+          {
+            "file": "src/chibi_yomi/modal/app.py",
+            "lines": [
+              178,
+              183
+            ],
+            "anchor": "def keep(run: str",
+            "supports": "keep calls checkpoint on best.pt"
+          }
+        ]
+      },
+      "note": "Followed every use of commit (grep for 'commit' in src/chibi_yomi).",
+      "rank": 9
+    },
+    {
+      "id": "chibi-yomi-02",
+      "class": "cross_file",
+      "set": "study",
+      "prompt": "Which methods of the `chibi_yomi.Reader` class can end up raising `NothingToRead`, and can the `chibi-yomi evaluate` command hit that exception while running a model over the evaluation sentences?",
+      "expected": {
+        "decidable": true,
+        "answer": "Only `Reader.read` and `Reader.read_batch` can raise it (read calls read_batch, which calls text.layer1 for each sentence; layer1 is the only place that raises NothingToRead). `read_tokens` stops before layer 1 and does not raise it. The evaluate command reads with `read_tokens` (in evaluate.run), so it cannot hit NothingToRead.",
+        "required_facts": [
+          "Reader.read_batch can raise NothingToRead because it calls text.layer1",
+          "Reader.read can raise it because it calls read_batch",
+          "evaluate.run uses Reader.read_tokens, which does not call layer1, so evaluation does not raise NothingToRead"
+        ],
+        "wrong_claims": [
+          "read_tokens raises NothingToRead",
+          "chibi-yomi evaluate calls read or read_batch and can fail with NothingToRead"
+        ],
+        "citations": [
+          {
+            "file": "src/chibi_yomi/infer.py",
+            "lines": [
+              90,
+              91
+            ],
+            "anchor": "def read(self, text):",
+            "supports": "read delegates to read_batch"
+          },
+          {
+            "file": "src/chibi_yomi/infer.py",
+            "lines": [
+              93,
+              96
+            ],
+            "anchor": "def read_batch(self, texts",
+            "supports": "read_batch calls layer1"
+          },
+          {
+            "file": "src/chibi_yomi/infer.py",
+            "lines": [
+              98,
+              104
+            ],
+            "anchor": "def read_tokens(self, texts",
+            "supports": "read_tokens has no layer1"
+          },
+          {
+            "file": "src/chibi_yomi/text.py",
+            "lines": [
+              279,
+              279
+            ],
+            "anchor": "raise NothingToRead(\"nothing to read\")",
+            "supports": "the only raise site"
+          },
+          {
+            "file": "src/chibi_yomi/evaluate.py",
+            "lines": [
+              434,
+              434
+            ],
+            "anchor": "reader.read_tokens(texts)]",
+            "supports": "evaluate uses read_tokens"
+          }
+        ]
+      },
+      "note": "grep for NothingToRead, layer1, read_batch and read_tokens over the package: one raise, one layer1 call (read_batch), one read_tokens call outside infer.py (evaluate.run).",
+      "rank": 36
+    },
+    {
+      "id": "chibi-yomi-03",
+      "class": "cross_file",
+      "set": "study",
+      "prompt": "Suppose a checkpoint folder's config.json is valid except that its `layout` value is one this code does not use. At what point does loading that folder fail, and would `config.write` refuse to write such a config?",
+      "expected": {
+        "decidable": true,
+        "answer": "`config.read` accepts it and `config.write` would write it: `config.check`, which both use, validates the key set, format and model, the <pad>/<unk> prefixes of the character and mora tables and the <blank> first token, but not the value of layout. Loading fails later, in `Reader.__init__` (reached from `infer.load`), which raises ValueError when config['layout'] differs from text.LAYOUT.",
+        "required_facts": [
+          "The failure is a ValueError raised in Reader.__init__ (reached through load)",
+          "config.write would not refuse it, since it only runs the same check"
+        ],
+        "wrong_claims": [
+          "config.check rejects the wrong layout",
+          "config.write refuses to write a config with another layout",
+          "The wrong layout is only detected when a sentence is read"
+        ],
+        "citations": [
+          {
+            "file": "src/chibi_yomi/config.py",
+            "lines": [
+              42,
+              51
+            ],
+            "anchor": "def check(config):",
+            "supports": "what check validates"
+          },
+          {
+            "file": "src/chibi_yomi/config.py",
+            "lines": [
+              62,
+              63
+            ],
+            "anchor": "def write(folder, config, state):",
+            "supports": "write runs only check"
+          },
+          {
+            "file": "src/chibi_yomi/infer.py",
+            "lines": [
+              26,
+              28
+            ],
+            "anchor": "def __init__(self, config, state",
+            "supports": "Reader raises on a layout mismatch"
+          },
+          {
+            "file": "src/chibi_yomi/infer.py",
+            "lines": [
+              123,
+              123
+            ],
+            "anchor": "return Reader(*checkpoint.read(folder), device)",
+            "supports": "load goes through read then Reader"
+          },
+          {
+            "file": "src/chibi_yomi/text.py",
+            "lines": [
+              10,
+              10
+            ],
+            "anchor": "LAYOUT = \"ja-l1-1\"",
+            "supports": "expected layout"
+          }
+        ]
+      },
+      "note": "grep for layout/LAYOUT over src: the only comparison is in Reader.__init__.",
+      "rank": 18
+    },
+    {
+      "id": "chibi-yomi-04",
+      "class": "cross_file",
+      "set": "study",
+      "prompt": "List every function in the package (not tests) that calls `safe_reading`, the Haqumei reading helper that returns None instead of raising. Include callers that import it inside a function body.",
+      "expected": {
+        "decidable": true,
+        "answer": "Four functions call it: `label` in prepare/haqumei.py, `row` in prepare/synthetic.py, `haqumei_reading` in prepare/english.py, and `run` in evaluate.py (which imports it inside the function and uses it for the Haqumei baseline).",
+        "required_facts": [
+          "prepare/haqumei.py: label calls safe_reading",
+          "prepare/synthetic.py: row calls safe_reading",
+          "prepare/english.py: haqumei_reading calls safe_reading",
+          "evaluate.py: run calls safe_reading through a function-local import"
+        ],
+        "wrong_claims": [
+          "Infer/Reader code calls safe_reading",
+          "evaluate.py does not use safe_reading",
+          "wikipedia.py calls safe_reading directly"
+        ],
+        "citations": [
+          {
+            "file": "src/chibi_yomi/prepare/haqumei.py",
+            "lines": [
+              132,
+              134
+            ],
+            "anchor": "def label(text):",
+            "supports": "label calls it"
+          },
+          {
+            "file": "src/chibi_yomi/prepare/synthetic.py",
+            "lines": [
+              158,
+              161
+            ],
+            "anchor": "def row(item):",
+            "supports": "row calls it"
+          },
+          {
+            "file": "src/chibi_yomi/prepare/english.py",
+            "lines": [
+              180,
+              181
+            ],
+            "anchor": "def haqumei_reading(word):",
+            "supports": "haqumei_reading calls it"
+          },
+          {
+            "file": "src/chibi_yomi/evaluate.py",
+            "lines": [
+              428,
+              428
+            ],
+            "anchor": "from .prepare.haqumei import safe_reading",
+            "supports": "local import in run"
+          },
+          {
+            "file": "src/chibi_yomi/evaluate.py",
+            "lines": [
+              436,
+              436
+            ],
+            "anchor": "outputs[\"Haqumei\"] = [safe_reading(t)",
+            "supports": "call in run"
+          }
+        ]
+      },
+      "note": "grep -rn safe_reading over src/chibi_yomi: one definition, three imports, four call sites.",
+      "rank": 27
+    },
+    {
+      "id": "chibi-yomi-05",
+      "class": "ambiguous",
+      "set": "study",
+      "prompt": "Several things in this package are called `read`. Which functions directly call the neural network's own `read` method (`ChibiYomi.read`, in model.py)?",
+      "expected": {
+        "decidable": true,
+        "answer": "Three places: `Reader.kana_log_probs` in infer.py (self.model.read), and in train.py both the nested `evaluate` function and the training loop inside `main` (model.read). The other `read` calls are different things: `Reader.read(text)` reads a sentence through read_batch, `config.read` (called as checkpoint.read in load) reads a checkpoint folder, and file objects' read() reads text.",
+        "required_facts": [
+          "Reader.kana_log_probs calls ChibiYomi.read",
+          "train.py's nested evaluate function calls ChibiYomi.read",
+          "train.py's training loop in main calls ChibiYomi.read"
+        ],
+        "wrong_claims": [
+          "infer.load calls ChibiYomi.read (it calls config.read)",
+          "Reader.read calls ChibiYomi.read directly",
+          "Only the inference code calls ChibiYomi.read; training uses forward"
+        ],
+        "candidates": [
+          "ChibiYomi.read (model.py)",
+          "Reader.read (infer.py)",
+          "config.read (config.py)"
+        ],
+        "unresolved": [],
+        "citations": [
+          {
+            "file": "src/chibi_yomi/model.py",
+            "lines": [
+              76,
+              76
+            ],
+            "anchor": "def read(self, x, mask):",
+            "supports": "the method asked about"
+          },
+          {
+            "file": "src/chibi_yomi/infer.py",
+            "lines": [
+              69,
+              69
+            ],
+            "anchor": "return self.model.read(memory, mask)",
+            "supports": "caller in Reader.kana_log_probs"
+          },
+          {
+            "file": "src/chibi_yomi/train.py",
+            "lines": [
+              143,
+              143
+            ],
+            "anchor": "log_probs, slots = model.read(memory, mask)",
+            "supports": "caller in evaluate"
+          },
+          {
+            "file": "src/chibi_yomi/train.py",
+            "lines": [
+              170,
+              170
+            ],
+            "anchor": "log_probs, slots = model.read(memory, mask)",
+            "supports": "caller in the training loop"
+          },
+          {
+            "file": "src/chibi_yomi/infer.py",
+            "lines": [
+              123,
+              123
+            ],
+            "anchor": "return Reader(*checkpoint.read(folder), device)",
+            "supports": "a different read: config.read"
+          }
+        ]
+      },
+      "note": "grep for '.read(' over the package and checked each receiver.",
+      "rank": 8
+    },
+    {
+      "id": "chibi-yomi-06",
+      "class": "ambiguous",
+      "set": "study",
+      "prompt": "The shipped English word dictionary (words.tsv) gives the reading アビー for the word `abbey`. Did that reading come from the LLM-written synthetic data or from the Haqumei fallback?",
+      "expected": {
+        "decidable": false,
+        "undecidable_reason": "The LLM readings come from a private dataset that is not in the repository, so the source of this entry cannot be told.",
+        "answer": "The source cannot settle it. The builder takes a checked reading first, then the commonest LLM reading from the synthetic dataset, then Haqumei. `abbey` is not in checked-readings.tsv, so it is one of the other two, but which depends on whether the synthetic dataset has a reading for the word, and that dataset is not in the repository (it is not public).",
+        "required_facts": [
+          "It cannot be determined from the repository",
+          "The synthetic dataset that supplies LLM readings is not in the repository"
+        ],
+        "wrong_claims": [
+          "The reading definitely came from Haqumei",
+          "The reading definitely came from the LLM data",
+          "The reading comes from checked-readings.tsv"
+        ],
+        "candidates": [
+          "commonest LLM reading from the synthetic dataset",
+          "Haqumei's reading (fallback)"
+        ],
+        "unresolved": [
+          "whether the synthetic dataset contains a reading for abbey"
+        ],
+        "citations": [
+          {
+            "file": "src/chibi_yomi/prepare/english.py",
+            "lines": [
+              216,
+              221
+            ],
+            "anchor": "if word in checked:",
+            "supports": "priority of the three sources"
+          },
+          {
+            "file": "src/chibi_yomi/words.tsv",
+            "lines": [
+              5,
+              5
+            ],
+            "anchor": "abbey",
+            "supports": "the entry"
+          },
+          {
+            "file": "src/chibi_yomi/config.py",
+            "lines": [
+              27,
+              27
+            ],
+            "anchor": "{\"name\": \"synthetic readings\", \"source\": \"not public\"",
+            "supports": "the data is not public"
+          }
+        ]
+      },
+      "note": "Searched checked-readings.tsv and the whole tree for abbey: it occurs only in words.tsv.",
+      "rank": 26
+    },
+    {
+      "id": "chibi-yomi-07",
+      "class": "ambiguous",
+      "set": "study",
+      "prompt": "When a training run of the Modal recipe executes, which GPU model will it actually be running on?",
+      "expected": {
+        "decidable": false,
+        "undecidable_reason": "The code gives Modal a list of acceptable GPU types; the allocation happens at run time.",
+        "answer": "The source does not fix it. The `train` function asks Modal for `gpu=[\"H100\", \"A100-80GB\"]`, a list of two acceptable types; which one a given run (or a retry of it) gets is decided by the service when the container is scheduled.",
+        "required_facts": [
+          "The train function requests gpu=[\"H100\", \"A100-80GB\"]",
+          "Which of the two is used is decided at run time, not by the source"
+        ],
+        "wrong_claims": [
+          "It always runs on an H100",
+          "It always runs on an A100-80GB",
+          "It runs on both GPUs at once"
+        ],
+        "candidates": [
+          "H100",
+          "A100-80GB"
+        ],
+        "unresolved": [
+          "which type is allocated for a particular run"
+        ],
+        "citations": [
+          {
+            "file": "src/chibi_yomi/modal/app.py",
+            "lines": [
+              153,
+              153
+            ],
+            "anchor": "gpu=[\"H100\", \"A100-80GB\"]",
+            "supports": "the requested GPU types"
+          }
+        ]
+      },
+      "note": "Only the train function requests a GPU.",
+      "rank": 17
+    },
+    {
+      "id": "chibi-yomi-08",
+      "class": "direct_lookup",
+      "set": "study",
+      "prompt": "During training, what is the largest number of sentences from each validation set that is scored at each evaluation?",
+      "expected": {
+        "decidable": true,
+        "answer": "2000 (EVAL_SIZE in train.py): the first min(len(rows), 2000) sentences of each validation set.",
+        "required_facts": [
+          "At most 2000 sentences per validation set are scored"
+        ],
+        "wrong_claims": [
+          "The whole validation set is always scored",
+          "The limit is 128 sentences (that is the evaluation batch size)"
+        ],
+        "citations": [
+          {
+            "file": "src/chibi_yomi/train.py",
+            "lines": [
+              67,
+              67
+            ],
+            "anchor": "EVAL_SIZE = 2000",
+            "supports": "the limit"
+          },
+          {
+            "file": "src/chibi_yomi/train.py",
+            "lines": [
+              137,
+              137
+            ],
+            "anchor": "n = min(len(rows), EVAL_SIZE)",
+            "supports": "how it is applied"
+          }
+        ]
+      },
+      "note": "grep for EVAL_SIZE: one definition and one use.",
+      "rank": 7
+    },
+    {
+      "id": "chibi-yomi-09",
+      "class": "direct_lookup",
+      "set": "study",
+      "prompt": "When the English word dictionary is built, how often must a word appear written entirely in capitals for it to be treated as an abbreviation and left out?",
+      "expected": {
+        "decidable": true,
+        "answer": "When at least 80% of its occurrences (upper[word] >= 0.8 * total[word]) in the Wikipedia sentences are all capitals.",
+        "required_facts": [
+          "The threshold is 80% or more of the word's occurrences written in all capitals"
+        ],
+        "wrong_claims": [
+          "Any all-capitals occurrence excludes a word",
+          "The threshold is 50%"
+        ],
+        "citations": [
+          {
+            "file": "src/chibi_yomi/prepare/english.py",
+            "lines": [
+              210,
+              212
+            ],
+            "anchor": "if upper[word] >= 0.8 * total[word]:",
+            "supports": "the threshold"
+          },
+          {
+            "file": "src/chibi_yomi/prepare/english.py",
+            "lines": [
+              54,
+              54
+            ],
+            "anchor": "upper[w.lower()] += w.isupper()",
+            "supports": "what upper counts"
+          }
+        ]
+      },
+      "note": "Read build and count in prepare/english.py.",
+      "rank": 13
+    },
+    {
+      "id": "chibi-yomi-10",
+      "class": "absent",
+      "set": "study",
+      "prompt": "I want better accuracy from the Python package's inference. Which option turns on beam search decoding of the kana output, and how is the beam width set?",
+      "expected": {
+        "decidable": true,
+        "answer": "There is none. The Python package only decodes greedily: Reader.decode_kana calls ctc_greedy. No beam search decoder, beam width parameter or command-line flag exists.",
+        "required_facts": [
+          "There is no beam search decoding option or beam width setting"
+        ],
+        "wrong_claims": [
+          "A beam width can be passed to Reader.read, read_batch or the read command",
+          "The config.json has a beam setting"
+        ],
+        "absent_names": [
+          "beam_search",
+          "beam_width",
+          "BeamSearch",
+          "beam_size",
+          "num_beams"
+        ],
+        "citations": [
+          {
+            "file": "src/chibi_yomi/infer.py",
+            "lines": [
+              71,
+              72
+            ],
+            "anchor": "def decode_kana(self, log_probs, slots):",
+            "supports": "greedy decoding only"
+          }
+        ]
+      },
+      "note": "Case-insensitive search for 'beam' over the whole tree finds only dictionary words (such as 'beam' in words.tsv), no decoder.",
+      "rank": 9
+    }
+  ]
+}

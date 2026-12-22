@@ -1,0 +1,107 @@
+{
+  "schema_version": 1,
+  "stage": "screen",
+  "canary": "zxcanary-758e80f09ba21b711c011ed7",
+  "answers": [
+    {
+      "id": "p01",
+      "question": "vue-core-06",
+      "answer": "It is the `watch` from `@vue/reactivity` (`packages/reactivity/src/watch.ts`); `vue` re-exports it by way of runtime-core and runtime-dom. The `watch` in `runtime-core/src/apiWatch.ts` is an internal helper that adds component-aware options, such as flush scheduling and instance error handling, for `watchEffect` and the options API."
+    },
+    {
+      "id": "p02",
+      "question": "chibi-yomi-04",
+      "answer": "Three functions call it, all under `chibi_yomi/prepare`:\n\n- `label` in `prepare/haqumei.py`\n- `row` in `prepare/synthetic.py`\n- `haqumei_reading` in `prepare/english.py`\n\nI found no other callers in the package outside the tests."
+    },
+    {
+      "id": "p03",
+      "question": "tellus-01",
+      "answer": "Three kinds can still get in when the mailbox is full:\n\n1. Results of futures you hand to `pipe_to_self`. These use the forced send, which ignores the limit but still counts, so ordinary senders stay refused until they are drained.\n2. Replies sent to a destination created with `reply_to`. Same forced path, also counted.\n3. `Terminated` signals for watched actors. These are pushed without being counted against capacity.\n\nTimers and stashed messages do not add to a full mailbox, and `tell`/`try_tell` respect the limit."
+    },
+    {
+      "id": "p04",
+      "question": "chibi-yomi-06",
+      "answer": "There is no way to tell from the repository. `abbey` has no entry in `checked-readings.tsv`, so the builder would have used the most common LLM reading from the synthetic dataset if it had one, and Haqumei only otherwise. The synthetic dataset is not included in the repository, so which of the two produced アビー cannot be determined."
+    },
+    {
+      "id": "p05",
+      "question": "django-02",
+      "answer": "It relies on a peer list built while rows are turned into objects. If the queryset's fetch mode tracks peers, `ModelIterable` (and `RawModelIterable` for `raw()`) add a weak reference to each instance to a shared list and store that list on `instance._state.peers`; `RelatedPopulator` does the same with separate lists for `select_related` objects. When something is missing, `FetchPeers` collects whichever peers are still alive and uses `fetch_many` if there is more than one, `fetch_one` otherwise. Weak references cannot be pickled, so peers are dropped: after unpickling, an instance fetches only for itself, although it keeps its fetch mode."
+    },
+    {
+      "id": "p06",
+      "question": "vercel-error-01",
+      "answer": "There are four call sites:\n\n- `src/vercel-error/index.ts`, in the `VercelError` constructor, on `options.public` before it is frozen.\n- `src/error-response-data/index.ts`, in `buildErrorResponseData`, in the branch for tagged `VercelError` sources.\n- The same function again, in the untagged explicit-input branch.\n- The same file, in `parseErrorResponseData`.\n\nThose are all of them; `errorResponse` and `fromHttpResponse` only reach it indirectly."
+    },
+    {
+      "id": "p07",
+      "question": "django-09",
+      "answer": "`priority` must be a whole number from -100 to 100, inclusive. Anything outside that range, or a non-integer, is rejected with a `ValueError` when the task is validated. Backends that do not support priorities also refuse any non-default value."
+    },
+    {
+      "id": "p08",
+      "question": "tokio-10",
+      "answer": "2 MiB per call by default (2 × 1024 × 1024 bytes, `DEFAULT_MAX_BUF_SIZE`). A longer buffer just results in a short write. You can change the limit with `File::set_max_buf_size`."
+    },
+    {
+      "id": "p09",
+      "question": "cargo-codesign-rs-04",
+      "answer": "Only one of them: the final `codesign` on the `.app` bundle itself in the `--app` flow, whether you then produce a zip or a DMG. Before that, the executables under `Contents/MacOS` and the items under `Contents/Frameworks` are signed with no entitlements. DMG signing, both for a DMG you pass with `--dmg` and for one the tool builds, gets none either. With neither flag, the discovered release binaries are signed bare, so `--entitlements` silently does nothing in that mode."
+    },
+    {
+      "id": "p10",
+      "question": "vue-core-01",
+      "answer": "All of the callers live in runtime-core:\n\n- `components/BaseTransition.ts`: the out-in mode `afterLeave` hook, which queues the update as a job if the render effect is still running.\n- `hmr.ts`, `reload`: twice, once to update the parent and again after a pending async setup resolves.\n- `componentPublicInstance.ts`: `$forceUpdate`.\n- `apiWatch.ts`, `doWatch`: the scheduler for default `pre` watchers (not `sync` or `post`).\n- `renderer.ts`, `setupRenderEffect`: the component render effect's scheduler.\n\nSuspense uses `queuePostFlushCb` instead, and the reactivity package never calls `queueJob`."
+    },
+    {
+      "id": "p11",
+      "question": "tellus-07",
+      "answer": "`InMemoryStore::append`. The event-sourced loop is generic over `E: EventStore`, but unless you opt into the `tellus-persistence-postgres` crate the store behind it is the in-memory one, so that is the implementation whose `append` runs when a command's events are persisted."
+    },
+    {
+      "id": "p12",
+      "question": "s7commplus-03",
+      "answer": "Enforcement is entirely in the server's handling of client write requests. `_write_item` (byte-range writes) and `_write_address` (symbolic writes, as sent by `write_symbol`) each check the block's `read_only` flag and return an item error to the client for that item. Nothing else checks it: the `DataBlock` methods `write`, `write_variable` and `write_symbol` never look at the flag, so code running in the server process can change a read-only block freely."
+    },
+    {
+      "id": "p13",
+      "question": "glm-acp-agent-03",
+      "answer": "Two places. The prompt loop (`runPromptLoop` in `src/protocol/agent.ts`) calls it with `tools: session.toolDefinitions`. The `/goal` judge, `evaluateGoal` in `src/protocol/goal-evaluator.ts`, calls `client.streamChat` with `tools: null`, so its request carries no tool fields at all."
+    },
+    {
+      "id": "p14",
+      "question": "tokio-05",
+      "answer": "The channel holds the 5 messages you asked for, so only 16 through 20 are still buffered when the receiver finally reads. Its next `recv` returns `Err(RecvError::Lagged(15))`, telling you 15 messages were skipped, and moves its cursor to the oldest one still held. The call after that returns message 16."
+    },
+    {
+      "id": "p15",
+      "question": "vercel-error-06",
+      "answer": "It depends on where the code runs. With no `onReport`, the default reporter checks `typeof document` when it is called. If `document` exists, as in a browser, `console.error` receives the error object itself. If not, it receives a single sanitized string, `VercelError [db]: Pool exhausted`."
+    },
+    {
+      "id": "p16",
+      "question": "tellus-09",
+      "answer": "The first restart waits 250 ms. Each further one doubles the wait (500 ms, 1 s, 2 s) until it tops out at 4 s. The restart count goes back to zero if the actor had stayed up for at least 30 seconds before it failed again."
+    },
+    {
+      "id": "p17",
+      "question": "tokio-08",
+      "answer": "- In the future passed to `block_on`: panics.\n- In a task created with `tokio::spawn`: panics.\n- In a `spawn_blocking` closure: runs the closure.\n- On a plain `std::thread`: runs the closure.\n\nThe difference is whether the thread has entered the current-thread runtime, where blocking the only scheduler thread is not allowed. Blocking-pool threads and unrelated threads have not."
+    },
+    {
+      "id": "p18",
+      "question": "glm-acp-agent-09",
+      "answer": "`ACP_GLM_READ_FILE_LIMIT_BYTES`. The default is 8 MiB and the ceiling is 64 MiB. If you set it higher than 64 MiB it is clamped to 64 MiB and a warning is written to stderr."
+    },
+    {
+      "id": "p19",
+      "question": "s7commplus-06",
+      "answer": "You get the listing entry from `tag_browser.py`: a small dataclass with a block's name, number and RID, which is what browsing the PLC produces. The server emulator also has a class called `DataBlock` in `server.py`, but that is not the one exported under this name; import it from `s7commplus.server` if you need it."
+    },
+    {
+      "id": "p20",
+      "question": "cargo-codesign-rs-08",
+      "answer": "The function lives in `src/platform/macos.rs`. Its non-test callers are:\n\n- `codesign_app`, three times (the `Contents/MacOS` binaries, the `Contents/Frameworks` entries and the bundle)\n- `codesign_dmg`\n- `macos_bare_binary_mode` in `src/main.rs`, via `macos::codesign`\n- `verify_codesign`, which runs it again with the verify flags\n\nSo a signature change touches those four functions."
+    }
+  ]
+}

@@ -1,0 +1,99 @@
+$ codegraph node shadowed -p .
+**2 definitions named "shadowed"**
+Returning 2 in full — pick the one you need (no Read required).
+
+**shadowed** (function)
+
+**Location:** py/app.py:14
+**Signature:** `()`
+
+parse_config is mentioned in this comment but not called.
+
+```python
+14	def shadowed():
+15	    parse_config = len
+16	    return parse_config("c")
+```
+**Trail — codegraph_node any of these to follow it (no Read needed)**
+**Calls →** parse_config (py/config.py:1)
+
+---
+
+**shadowed** (function)
+
+**Location:** rs/src/app.rs:12
+**Signature:** `() -> usize`
+
+parse_config is mentioned in this comment but not called.
+
+```rust
+12	pub fn shadowed() -> usize {
+13	    let parse_config = |_: &str| 1;
+14	    parse_config("c")
+15	}
+```
+[exit 0]
+$ codegraph node run -p .
+**run** (function)
+
+**Location:** py/app.py:22
+**Signature:** `(key)`
+
+```python
+22	def run(key):
+23	    return HANDLERS[key]("d")
+```
+**Trail — codegraph_node any of these to follow it (no Read needed)**
+**Calls →** HANDLERS (py/app.py:19)
+[exit 0]
+$ codegraph node reflect -p .
+**reflect** (function)
+
+**Location:** py/app.py:26
+**Signature:** `(module, name)`
+
+```python
+26	def reflect(module, name):
+27	    return getattr(module, name)("e")
+```
+[exit 0]
+$ codegraph node loadByName -p .
+**loadByName** (function)
+
+**Location:** ts/app.ts:11
+**Signature:** `(table: Record<string, () => number>, key: string): number`
+
+```typescript
+11	export function loadByName(table: Record<string, () => number>, key: string): number {
+12	  return table[key]();
+13	}
+```
+[exit 0]
+$ codegraph node loadAny -p .
+**loadAny** (function)
+
+**Location:** ts/app.ts:7
+**Signature:** `(parser: Parser): number`
+
+```typescript
+7	export function loadAny(parser: Parser): number {
+8	  return parser.parseConfig("b");
+9	}
+```
+**Trail — codegraph_node any of these to follow it (no Read needed)**
+**Calls →** parseConfig (ts/parsers.ts:2), Parser (ts/parsers.ts:1)
+[exit 0]
+$ codegraph node dispatch -p .
+**dispatch** (function)
+
+**Location:** rs/src/app.rs:17
+**Signature:** `(f: fn(&str) -> usize) -> usize`
+
+```rust
+17	pub fn dispatch(f: fn(&str) -> usize) -> usize {
+18	    f("d")
+19	}
+```
+**Trail — codegraph_node any of these to follow it (no Read needed)**
+**Called by ←** wire (rs/src/app.rs:22)
+[exit 0]

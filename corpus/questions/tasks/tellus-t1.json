@@ -1,0 +1,78 @@
+{
+ "schema_version": 1,
+ "canary": "zxcanary-c16bd0e255e0319ddc486d79",
+ "id": "tellus-t1",
+ "corpus": "tellus",
+ "tree_sha256": "204dbba24cf8be5a5f4871ba5435eabdccc0c020c4540c44dbd892fc0cbc878e",
+ "prompt": "Recovery of an event-sourced actor in tellus reads events from the store in pages of a fixed size, 512. Make the page size configurable by adding `pub fn with_replay_page_size(self, size: std::num::NonZeroUsize) -> Self` to `Persistence`, available whatever its event store, snapshot store and codec types are. Recovery must pass that value as the `limit` of every `EventStore::read` call it makes, read page after page until one comes back shorter than that value, and make no other reads, so that all events are replayed for any size, including 1 and sizes above 512. Without the call the limit stays 512. The setting must be kept by the other `Persistence` builder methods (`with_codec`, `with_snapshot_store`, `with_timeout`) when they are called after it. Existing public signatures do not change.",
+ "citations": [
+  {
+   "file": "tellus/src/persistence/spawn.rs",
+   "lines": [
+    56,
+    56
+   ],
+   "anchor": "const REPLAY_PAGE",
+   "supports": "fixed page size"
+  },
+  {
+   "file": "tellus/src/persistence/spawn.rs",
+   "lines": [
+    908,
+    910
+   ],
+   "anchor": "if page_len < REPLAY_PAGE.get() {",
+   "supports": "end of stream test"
+  },
+  {
+   "file": "tellus/src/persistence/spawn.rs",
+   "lines": [
+    1133,
+    1133
+   ],
+   "anchor": "event_store.read(id, from_seq_no, REPLAY_PAGE)",
+   "supports": "the read call"
+  },
+  {
+   "file": "tellus/src/persistence.rs",
+   "lines": [
+    24,
+    29
+   ],
+   "anchor": "pub struct Persistence<E, S = NoSnapshots, C = Cbor> {",
+   "supports": "the builder type"
+  },
+  {
+   "file": "tellus/src/persistence.rs",
+   "lines": [
+    52,
+    62
+   ],
+   "anchor": "pub fn with_snapshot_store<T>",
+   "supports": "rebuilds the struct"
+  }
+ ],
+ "check": {
+  "image": "rust:1.100.1-slim-bookworm",
+  "files": [
+   {
+    "from": "tellus-t1/zc_replay_page.rs",
+    "to": "tellus/tests/zc_replay_page.rs"
+   }
+  ],
+  "setup": "CARGO_HOME=/w/.zc-cargo cargo fetch",
+  "command": "CARGO_HOME=/w/.zc-cargo cargo test --offline -j 6 -p tellus --features persistence-in-memory --test zc_replay_page"
+ },
+ "status": "validated",
+ "validation": {
+  "date": "2026-12-22",
+  "host": "Linux aarch64",
+  "at_pinned_commit": "exit 101: the check does not compile, `with_replay_page_size` does not exist",
+  "with_reference": "exit 0: 6 of 6 pass; the crate's unit tests and its persistence and persistence_tests targets also passed",
+  "reference_sha256": "904435187de86c4768ed078cff6725b85856ead2d4d21e6478bbc2f270ab562b",
+  "commands": [
+   "CARGO_HOME=/w/.zc-cargo cargo fetch",
+   "CARGO_HOME=/w/.zc-cargo cargo test --offline -j 6 -p tellus --features persistence-in-memory --test zc_replay_page"
+  ]
+ }
+}

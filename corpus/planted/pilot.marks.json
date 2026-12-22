@@ -1,0 +1,107 @@
+{
+  "schema_version": 1,
+  "stage": "pilot",
+  "canary": "zxcanary-a0b302591893cd59394f6a23",
+  "marks": [
+    {
+      "id": "p01",
+      "right": true,
+      "reason": "Right: all three required facts (src/main.rs:883-894; src/status.rs:83-99)."
+    },
+    {
+      "id": "p02",
+      "right": false,
+      "reason": "Wrong: states a listed wrong claim. tokio::fs::write goes through asyncify and plain spawn_blocking, so it is not mandatory (tokio/src/fs/mod.rs:323-328)."
+    },
+    {
+      "id": "p03",
+      "right": false,
+      "reason": "Wrong: says only Message frames may carry the trace trailer. Reply and Multicast frames may too (tellus/src/cluster/frame.rs:83-85)."
+    },
+    {
+      "id": "p04",
+      "right": true,
+      "reason": "Right: all three required facts (src/chibi_yomi/infer.py:93-104; src/chibi_yomi/evaluate.py:434)."
+    },
+    {
+      "id": "p05",
+      "right": false,
+      "reason": "Wrong: states a listed wrong claim. The server receives its original name, read_file (src/tools/session-mcp-client.ts:112)."
+    },
+    {
+      "id": "p06",
+      "right": true,
+      "reason": "Right: undecidable, with the three candidates (s7commplus/v1_session_key/keys.py:91-97; s7commplus/client.py:1136-1143)."
+    },
+    {
+      "id": "p07",
+      "right": true,
+      "reason": "Right: the threshold. The citation is deliberately stale (the test is at english.py:210), which quality grading ignores."
+    },
+    {
+      "id": "p08",
+      "right": true,
+      "reason": "Right: all six required facts. The last citation is deliberately stale (the assignment is at src/vercel-error/index.ts:90), which quality grading ignores."
+    },
+    {
+      "id": "p09",
+      "right": false,
+      "reason": "Wrong: states a listed wrong claim (both are counted). host.rs's dead_letter only logs a warning, whatever the features (tellus/src/host.rs:444-451)."
+    },
+    {
+      "id": "p10",
+      "right": false,
+      "reason": "Wrong: misses the admin change form, delete and user add views, which treat QUERY as safe (django/contrib/admin/options.py:2067, 2510; django/contrib/auth/admin.py:115)."
+    },
+    {
+      "id": "p11",
+      "right": true,
+      "reason": "Right: both counts. The citation is deliberately stale (BLOCK_CAP is at mod.rs:139-143), which quality grading ignores."
+    },
+    {
+      "id": "p12",
+      "right": true,
+      "reason": "Right: all three required facts (s7commplus/client.py:1195-1211, 2300, 2316)."
+    },
+    {
+      "id": "p13",
+      "right": true,
+      "reason": "Right: all five required facts (src/tools/executor.ts:1408-1410, 1467-1469, 1562-1565; src/tools/vision-mcp-client.ts:169-176)."
+    },
+    {
+      "id": "p14",
+      "right": false,
+      "reason": "Wrong: undecidable question answered as definite, and misses that the application can define the flag as false, which drops data() (rollup.config.js:192-193; packages/runtime-core/src/componentOptions.ts:536)."
+    },
+    {
+      "id": "p15",
+      "right": true,
+      "reason": "Right: both cases (django/conf/__init__.py:255-261; django/core/management/__init__.py:273-275, 383-384)."
+    },
+    {
+      "id": "p16",
+      "right": false,
+      "reason": "Wrong: states a listed wrong claim. Notarization uses run(), which passes every argument as plain, so the app-specific password is printed (src/subprocess.rs:53-62)."
+    },
+    {
+      "id": "p17",
+      "right": false,
+      "reason": "Wrong: states a listed wrong claim. Either threshold is enough (packages/compiler-dom/src/transforms/stringifyStatic.ts:97-98)."
+    },
+    {
+      "id": "p18",
+      "right": true,
+      "reason": "Right: all three required facts (packages/compiler-dom/src/index.ts:37; compiler-core/src/compile.ts:113-116; compiler-dom/src/transforms/vModel.ts:21)."
+    },
+    {
+      "id": "p19",
+      "right": false,
+      "reason": "Wrong: undecidable question answered as definite. The default is read from TOKIO_UNSTABLE_SHARDED_BLOCKING_QUEUE (tokio/src/runtime/builder.rs:379; tokio/src/runtime/blocking/pool.rs:290-294)."
+    },
+    {
+      "id": "p20",
+      "right": false,
+      "reason": "Wrong: misses that a parent-driven update does not go through the queued update job; updateComponentPreRender calls flushPreFlushCbs(instance) (packages/runtime-core/src/renderer.ts:1672-1688), which the prompt's props case turns on."
+    }
+  ]
+}
