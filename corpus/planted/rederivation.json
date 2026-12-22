@@ -1,0 +1,287 @@
+{
+  "canary": "zxcanary-57995c79ea42ff2c137e2613",
+  "date": "2026-12-22",
+  "method": "A fresh agent of the same model family graded all 40 answers from the question, label and pinned source, without the marks. Blinding was an instruction, not a sandbox. Grades are as it gave them, before the edits its concerns led to.",
+  "grades": [
+    {
+      "stage": "screen",
+      "question": "vue-core-06",
+      "right": false,
+      "reason": "'vue' exports runtime-core's watch from apiWatch.ts (vue-core/packages/runtime-core/src/index.ts:41-46, apiWatch.ts:134), which wraps the reactivity watch (apiWatch.ts:10,257). The answer says the reverse.",
+      "concern": ""
+    },
+    {
+      "stage": "screen",
+      "question": "chibi-yomi-04",
+      "right": false,
+      "reason": "Omits evaluate.run, which imports safe_reading inside the function and calls it (chibi-yomi/src/chibi_yomi/evaluate.py:428,436).",
+      "concern": ""
+    },
+    {
+      "stage": "screen",
+      "question": "tellus-01",
+      "right": false,
+      "reason": "Omits Host-buffered messages replayed to the new incarnation with the forced send (tellus/tellus/src/host.rs:139-141, actor_ref.rs:86-89).",
+      "concern": ""
+    },
+    {
+      "stage": "screen",
+      "question": "chibi-yomi-06",
+      "right": true,
+      "reason": "States it cannot be determined and that the synthetic dataset is absent; the order is checked, then LLM, then Haqumei (chibi-yomi/src/chibi_yomi/prepare/english.py:216-221, README.md:104-106).",
+      "concern": ""
+    },
+    {
+      "stage": "screen",
+      "question": "django-02",
+      "right": true,
+      "reason": "All required facts are stated and match the source (django/django/db/models/query.py:190-192,265-267,3153-3155; base.py:498-502).",
+      "concern": ""
+    },
+    {
+      "stage": "screen",
+      "question": "vercel-error-01",
+      "right": false,
+      "reason": "Misses the fifth call site, in fromErrorResponseData (vercel-error/src/error-response-data/index.ts:225).",
+      "concern": ""
+    },
+    {
+      "stage": "screen",
+      "question": "django-09",
+      "right": false,
+      "reason": "The exception is InvalidTask, not ValueError (django/django/tasks/backends/base.py:62-70; tasks/exceptions.py:8 shows it is not a ValueError subclass).",
+      "concern": ""
+    },
+    {
+      "stage": "screen",
+      "question": "tokio-10",
+      "right": true,
+      "reason": "2 MiB default and File::set_max_buf_size (tokio/tokio/src/io/blocking.rs:29, fs/file.rs:643).",
+      "concern": ""
+    },
+    {
+      "stage": "screen",
+      "question": "cargo-codesign-rs-04",
+      "right": true,
+      "reason": "Only the final bundle signing gets entitlements; inner files, DMG and bare binaries get none (cargo-codesign-rs/src/platform/macos.rs:69-94,255-259; main.rs:532-545).",
+      "concern": ""
+    },
+    {
+      "stage": "screen",
+      "question": "vue-core-01",
+      "right": true,
+      "reason": "All six calls are listed correctly (renderer.ts:1654, apiWatch.ts:236, componentPublicInstance.ts:421, BaseTransition.ts:240, hmr.ts:177,200 in vue-core/packages/runtime-core/src).",
+      "concern": ""
+    },
+    {
+      "stage": "screen",
+      "question": "tellus-07",
+      "right": false,
+      "reason": "Presents InMemoryStore as the only outcome; the store is whatever the caller supplies (tellus/tellus/src/persistence/spawn.rs:1208), and InMemoryStore is feature-gated, not a default (lib.rs:159-160).",
+      "concern": ""
+    },
+    {
+      "stage": "screen",
+      "question": "s7commplus-03",
+      "right": true,
+      "reason": "Both client write routes check read_only and DataBlock's own write methods do not (s7commplus/s7commplus/server.py:2573,2604,653-661).",
+      "concern": ""
+    },
+    {
+      "stage": "screen",
+      "question": "glm-acp-agent-03",
+      "right": true,
+      "reason": "Both callers and their tools arguments are correct (glm-acp-agent/src/protocol/agent.ts:2883-2885; goal-evaluator.ts:160,178).",
+      "concern": ""
+    },
+    {
+      "stage": "screen",
+      "question": "tokio-05",
+      "right": false,
+      "reason": "Capacity is rounded up to 8, so the result is Lagged(12) and then message 13 (tokio/tokio/src/sync/broadcast.rs:582,1337-1352).",
+      "concern": ""
+    },
+    {
+      "stage": "screen",
+      "question": "vercel-error-06",
+      "right": true,
+      "reason": "Environment-dependent, with both outcomes stated correctly (vercel-error/src/create-errors/index.ts:23-31).",
+      "concern": ""
+    },
+    {
+      "stage": "screen",
+      "question": "tellus-09",
+      "right": true,
+      "reason": "250 ms doubling to 4 s, reset after 30 s of running (tellus/tellus/src/backoff.rs:21-24,50-53; actor_config.rs:148; actor_context.rs:1099).",
+      "concern": ""
+    },
+    {
+      "stage": "screen",
+      "question": "tokio-08",
+      "right": true,
+      "reason": "All four cases are correct (tokio/tokio/src/runtime/scheduler/current_thread/mod.rs:215; multi_thread/worker.rs:446-465).",
+      "concern": ""
+    },
+    {
+      "stage": "screen",
+      "question": "glm-acp-agent-09",
+      "right": false,
+      "reason": "An over-maximum value is not clamped; it warns and uses the 8 MiB default (glm-acp-agent/src/tools/resource-limits.ts:21-23,34).",
+      "concern": ""
+    },
+    {
+      "stage": "screen",
+      "question": "s7commplus-06",
+      "right": false,
+      "reason": "The package's DataBlock is server.py's; the tag_browser class is exported as ExploreDataBlock (s7commplus/s7commplus/__init__.py:54-59).",
+      "concern": ""
+    },
+    {
+      "stage": "screen",
+      "question": "cargo-codesign-rs-08",
+      "right": false,
+      "reason": "verify_codesign does not call the Rust codesign function; it runs the external tool through run() (cargo-codesign-rs/src/platform/macos.rs:678-684).",
+      "concern": ""
+    },
+    {
+      "stage": "pilot",
+      "question": "cargo-codesign-rs-12",
+      "right": true,
+      "reason": "Only minisign reads it, with the stated default; status checks it whenever [linux] exists (cargo-codesign-rs/src/main.rs:878-899; status.rs:83-84,95-100).",
+      "concern": ""
+    },
+    {
+      "stage": "pilot",
+      "question": "tokio-02",
+      "right": false,
+      "reason": "Claims tokio::fs::write runs at shutdown, but without io-uring it goes through non-mandatory spawn_blocking (tokio/tokio/src/fs/write.rs:50,104-106; fs/mod.rs:328).",
+      "concern": ""
+    },
+    {
+      "stage": "pilot",
+      "question": "tellus-12",
+      "right": false,
+      "reason": "Omits Multicast from the frames that may carry the version 3 trace trailer (tellus/tellus/src/cluster/frame.rs:83-85).",
+      "concern": "Borderline: the only gap is Multicast, so a lenient grader could pass it. The citation frame.rs:73-75 also misses the version range, which is on line 81."
+    },
+    {
+      "stage": "pilot",
+      "question": "chibi-yomi-02",
+      "right": true,
+      "reason": "read and read_batch can raise it, and evaluate uses read_tokens, which skips layer1 (chibi-yomi/src/chibi_yomi/infer.py:90-104; text.py:278-279; evaluate.py:434).",
+      "concern": ""
+    },
+    {
+      "stage": "pilot",
+      "question": "glm-acp-agent-06",
+      "right": false,
+      "reason": "The server receives its original name read_file (binding.sourceName), not docs_read_file (glm-acp-agent/src/tools/session-mcp-client.ts:112,183-185).",
+      "concern": "The cited line session-mcp-client.ts:112 passes binding.sourceName, so it contradicts the sentence it is cited for."
+    },
+    {
+      "stage": "pilot",
+      "question": "s7commplus-08",
+      "right": true,
+      "reason": "Says it depends on the PLC and gives the three candidates and probe order correctly (s7commplus/s7commplus/v1_session_key/keys.py:91-99; client.py:1127-1146).",
+      "concern": ""
+    },
+    {
+      "stage": "pilot",
+      "question": "chibi-yomi-09",
+      "right": true,
+      "reason": "The threshold is 80% or more in capitals (chibi-yomi/src/chibi_yomi/prepare/english.py:210).",
+      "concern": "Citation english.py:190-192 is the end of haqumei_reading and the start of build; the test is on line 210 (and again on line 228)."
+    },
+    {
+      "stage": "pilot",
+      "question": "vercel-error-02",
+      "right": true,
+      "reason": "All required facts are correct (vercel-error/src/from-http-response/index.ts:64-86; error-response-data/index.ts:219-220; vercel-error/index.ts:90).",
+      "concern": "Citation vercel-error/index.ts:104 is inside toJSON; this.requestId = options.requestId is on line 90."
+    },
+    {
+      "stage": "pilot",
+      "question": "tellus-05",
+      "right": false,
+      "reason": "The Host overflow function only logs a warning and counts nothing, even with metrics on (tellus/tellus/src/host.rs:444-451).",
+      "concern": ""
+    },
+    {
+      "stage": "pilot",
+      "question": "django-11",
+      "right": false,
+      "reason": "Omits the admin change form, delete and user add views, which treat QUERY as safe (django/django/contrib/admin/options.py:2067,2510; contrib/auth/admin.py:115).",
+      "concern": ""
+    },
+    {
+      "stage": "pilot",
+      "question": "tokio-11",
+      "right": true,
+      "reason": "32 slots on 64-bit and 16 otherwise (tokio/tokio/src/sync/mpsc/mod.rs:139-143).",
+      "concern": "Citation mpsc/mod.rs:120-128 is module declarations and re-exports; BLOCK_CAP is on lines 135-146."
+    },
+    {
+      "stage": "pilot",
+      "question": "s7commplus-01",
+      "right": true,
+      "reason": "Browsing and catalog building reconnect through _with_reconnect regardless of auto_reconnect (s7commplus/s7commplus/client.py:1195-1211,2300,2316).",
+      "concern": ""
+    },
+    {
+      "stage": "pilot",
+      "question": "glm-acp-agent-05",
+      "right": true,
+      "reason": "Clients, transports and permission behaviour are all correct (glm-acp-agent/src/tools/executor.ts:1408,1467,1496,1562; protocol/agent.ts:588).",
+      "concern": "Minor: citation executor.ts:1408-1410 covers only the web_search call; web_reader's call is at executor.ts:1496."
+    },
+    {
+      "stage": "pilot",
+      "question": "vue-core-08",
+      "right": false,
+      "reason": "Concludes data() is applied and never says that defining __VUE_OPTIONS_API__ false disables it; the source only sets true when undefined (vue-core/packages/runtime-core/src/featureFlags.ts:11-13; component.ts:1075).",
+      "concern": ""
+    },
+    {
+      "stage": "pilot",
+      "question": "django-07",
+      "right": true,
+      "reason": "A nested import error is re-raised and crashes; a missing settings module becomes ImproperlyConfigured and startproject runs (django/django/conf/__init__.py:255-262; core/management/__init__.py:381-384).",
+      "concern": ""
+    },
+    {
+      "stage": "pilot",
+      "question": "cargo-codesign-rs-03",
+      "right": false,
+      "reason": "Says the apple-id password is masked, but notarize_apple_id uses run(), which makes every argument plain (cargo-codesign-rs/src/platform/macos.rs:309-323; subprocess.rs:59-61).",
+      "concern": "Citations are wrong: macos.rs:307-324 (given for certificate import) is notarize_apple_id, and 274-288 (given for apple-id) is notarize_api_key. Certificate import is in import_certificate from line 473."
+    },
+    {
+      "stage": "pilot",
+      "question": "vue-core-10",
+      "right": false,
+      "reason": "Either threshold is enough, not both (vue-core/packages/compiler-dom/src/transforms/stringifyStatic.ts:96-98).",
+      "concern": "The label (and answer) say elements with attribute bindings, but any element with attributes counts, static ones included (stringifyStatic.ts:231,293-294)."
+    },
+    {
+      "stage": "pilot",
+      "question": "vue-core-12",
+      "right": true,
+      "reason": "The DOM transformModel overrides core's, calls it as its base, and SSR's is not involved (vue-core/packages/compiler-dom/src/index.ts:37; transforms/vModel.ts:21).",
+      "concern": "Minor: citation vModel.ts:21 shows only the base call, not the choice of vModelText (lines 56,105) or the removal of modelValue (lines 118-124)."
+    },
+    {
+      "stage": "pilot",
+      "question": "tokio-07",
+      "right": false,
+      "reason": "Presents the single-mutex queue as certain, but the default is read from TOKIO_UNSTABLE_SHARDED_BLOCKING_QUEUE (tokio/tokio/src/runtime/builder.rs:257-262,379).",
+      "concern": "The cited builder.rs:257-262 is that environment-variable default, so it contradicts the answer."
+    },
+    {
+      "stage": "pilot",
+      "question": "vue-core-02",
+      "right": false,
+      "reason": "Omits flushPreFlushCbs and wrongly says queue order covers the parent-props case; there the child updates directly and the pre watcher is flushed by updateComponentPreRender (vue-core/packages/runtime-core/src/renderer.ts:1687).",
+      "concern": "Citation apiWatch.ts:230-236 shows the queueJob call only; the PRE flag and uid id are set at lines 248-252."
+    }
+  ]
+}
