@@ -171,7 +171,7 @@ A `status` request returns the identity of the index without running a query or 
 - **One generation.** The answer, the snapshot digest and the configuration digest describe the same generation and the same scope. With no index there is no digest.
 - **What counts as a file.** Every entry of the digest rule above. A submodule counts by its checked-out commit only.
 - **Bytes, not times.** An edit can keep a file's size and modification time, so neither proves a match. A file that cannot be read, or changes while it is read, rules out `match`.
-- **"Differ" names what was found.** The check may stop at the first difference. If it names only the configuration, the files may differ too.
+- **"Differ" names what was found.** The check may stop at the first difference. If it names only the configuration, the files may differ too, and the other way round. The answer never says that the side it did not finish matches.
 - **Not one moment.** Each file is compared when it is read, and it can change right after. Ask again before each use and do not store the answer. A query may update the index first, so `differ` does not mean that its result will be stale.
 - **It can be slow.** It reads every file in scope. This is not measured yet.
 - **Grant.** Only files inside the grant and the requested scope are read, and the answer says nothing about others.
