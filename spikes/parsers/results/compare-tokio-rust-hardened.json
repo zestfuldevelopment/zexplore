@@ -1,0 +1,34 @@
+{
+  "call_sites": {
+    "both_different_target": 87,
+    "both_same_target": 4718,
+    "neither_has_a_project_target": 31618,
+    "scip_only_by_syntax_reason": {
+      "ambiguous": 4,
+      "local_binding": 136,
+      "not_found": 3691,
+      "unknown_path": 2656,
+      "untyped_receiver": 5166
+    },
+    "syntax_only": 1355,
+    "total": 49431
+  },
+  "scip_info": {
+    "definitions": 32293,
+    "documents": 710,
+    "documents_with_embedded_text": 0,
+    "enclosing_ranges": 33143,
+    "implementation_relationships": 0,
+    "import_roles": 0,
+    "index_bytes": 22813247,
+    "missing_files": 0,
+    "occurrences": 204455,
+    "out_of_range": 0,
+    "position_encodings": [
+      "UTF8CodeUnitOffsetFromLineStart"
+    ],
+    "rejected_paths": 0,
+    "tool": "rust-analyzer",
+    "tool_version": "0.3.3162-standalone"
+  }
+}
