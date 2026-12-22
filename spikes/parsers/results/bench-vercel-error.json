@@ -10,20 +10,20 @@
       "imports": 237,
       "incremental": {
         "files_sampled": 42,
-        "full_reparse_ms_median": 0.135553,
-        "full_reparse_ms_p95": 0.911715,
-        "incremental_ms_median": 0.011552,
-        "incremental_ms_p95": 0.047472,
+        "full_reparse_ms_median": 0.135792,
+        "full_reparse_ms_p95": 0.887649,
+        "incremental_ms_median": 0.011937,
+        "incremental_ms_p95": 0.046352,
         "of_which_fresh_parse_had_no_errors": 0,
         "trees_differing_from_fresh_parse": 0
       },
       "lines": 5640,
       "occurrences": 4432,
       "opaque_macro_calls": 0,
-      "parse_1_thread_ms_median": 12.552881,
-      "parse_extract_1_thread_ms_median": 16.005083,
-      "parse_extract_n_threads_ms_median": 7.436692,
-      "sha256_all_ms_median": 0.319681
+      "parse_1_thread_ms_median": 16.758637999999998,
+      "parse_extract_1_thread_ms_median": 16.781423,
+      "parse_extract_n_threads_ms_median": 7.716558,
+      "sha256_all_ms_median": 0.33332799999999996
     }
   },
   "parser_versions": {
@@ -32,17 +32,17 @@
     "tree-sitter-rust": "0.24.2",
     "tree-sitter-typescript": "0.23.2"
   },
-  "peak_rss_kib": 9332,
+  "peak_rss_kib": 9296,
   "reps": 5,
   "resolution": {
     "name": {
       "edges": 3038,
-      "ms": 1.66474,
+      "ms": 1.761747,
       "unresolved": 2763
     },
     "scoped": {
       "edges": 1025,
-      "ms": 1.781557,
+      "ms": 1.86506,
       "unresolved": 3644
     }
   },

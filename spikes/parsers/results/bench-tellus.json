@@ -10,20 +10,20 @@
       "imports": 11,
       "incremental": {
         "files_sampled": 2,
-        "full_reparse_ms_median": 0.852066,
-        "full_reparse_ms_p95": 0.453377,
-        "incremental_ms_median": 0.092432,
-        "incremental_ms_p95": 0.056801,
+        "full_reparse_ms_median": 0.9462090000000001,
+        "full_reparse_ms_p95": 0.5477449999999999,
+        "incremental_ms_median": 0.096992,
+        "incremental_ms_p95": 0.096321,
         "of_which_fresh_parse_had_no_errors": 0,
         "trees_differing_from_fresh_parse": 0
       },
       "lines": 297,
       "occurrences": 383,
       "opaque_macro_calls": 0,
-      "parse_1_thread_ms_median": 1.416756,
-      "parse_extract_1_thread_ms_median": 1.9574610000000001,
-      "parse_extract_n_threads_ms_median": 1.0653629999999998,
-      "sha256_all_ms_median": 0.038592
+      "parse_1_thread_ms_median": 1.560195,
+      "parse_extract_1_thread_ms_median": 2.2190119999999998,
+      "parse_extract_n_threads_ms_median": 2.937669,
+      "sha256_all_ms_median": 0.038608
     },
     "rust": {
       "bytes": 3371632,
@@ -35,20 +35,20 @@
       "imports": 5267,
       "incremental": {
         "files_sampled": 160,
-        "full_reparse_ms_median": 0.584098,
-        "full_reparse_ms_p95": 4.948541,
-        "incremental_ms_median": 0.029744,
-        "incremental_ms_p95": 0.11716900000000001,
+        "full_reparse_ms_median": 0.6526890000000001,
+        "full_reparse_ms_p95": 6.798093,
+        "incremental_ms_median": 0.031136,
+        "incremental_ms_p95": 0.15201599999999998,
         "of_which_fresh_parse_had_no_errors": 0,
         "trees_differing_from_fresh_parse": 0
       },
       "lines": 98334,
       "occurrences": 86371,
       "opaque_macro_calls": 7918,
-      "parse_1_thread_ms_median": 260.58108000000004,
-      "parse_extract_1_thread_ms_median": 333.588177,
-      "parse_extract_n_threads_ms_median": 98.10468399999999,
-      "sha256_all_ms_median": 5.963839999999999
+      "parse_1_thread_ms_median": 289.724976,
+      "parse_extract_1_thread_ms_median": 370.56737899999996,
+      "parse_extract_n_threads_ms_median": 114.51944,
+      "sha256_all_ms_median": 7.70587
     }
   },
   "parser_versions": {
@@ -57,17 +57,17 @@
     "tree-sitter-rust": "0.24.2",
     "tree-sitter-typescript": "0.23.2"
   },
-  "peak_rss_kib": 786224,
+  "peak_rss_kib": 788980,
   "reps": 5,
   "resolution": {
     "name": {
       "edges": 1403422,
-      "ms": 705.547107,
+      "ms": 928.1682,
       "unresolved": 34966
     },
     "scoped": {
       "edges": 27132,
-      "ms": 139.32170699999998,
+      "ms": 166.565262,
       "unresolved": 64894
     }
   },
