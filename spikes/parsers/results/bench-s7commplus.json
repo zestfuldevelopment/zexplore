@@ -1,0 +1,51 @@
+{
+  "languages": {
+    "python": {
+      "bytes": 2799070,
+      "definitions": 5152,
+      "error_nodes": 0,
+      "files": 174,
+      "files_with_depth_truncation": 0,
+      "files_with_parse_errors": 0,
+      "imports": 2979,
+      "incremental": {
+        "files_sampled": 174,
+        "full_reparse_ms_median": 0.445073,
+        "full_reparse_ms_p95": 4.148667,
+        "incremental_ms_median": 0.078433,
+        "incremental_ms_p95": 1.265939,
+        "of_which_fresh_parse_had_no_errors": 0,
+        "trees_differing_from_fresh_parse": 0
+      },
+      "lines": 63408,
+      "occurrences": 85247,
+      "opaque_macro_calls": 0,
+      "parse_1_thread_ms_median": 198.76806299999998,
+      "parse_extract_1_thread_ms_median": 256.761129,
+      "parse_extract_n_threads_ms_median": 71.04026900000001,
+      "sha256_all_ms_median": 4.935517000000001
+    }
+  },
+  "parser_versions": {
+    "tree-sitter": "0.27.3",
+    "tree-sitter-python": "0.25.0",
+    "tree-sitter-rust": "0.24.2",
+    "tree-sitter-typescript": "0.23.2"
+  },
+  "peak_rss_kib": 78404,
+  "reps": 5,
+  "resolution": {
+    "name": {
+      "edges": 55399,
+      "ms": 49.156418,
+      "unresolved": 60344
+    },
+    "scoped": {
+      "edges": 20311,
+      "ms": 62.104755999999995,
+      "unresolved": 67915
+    }
+  },
+  "skipped_over_size_limit": 0,
+  "threads": 6
+}

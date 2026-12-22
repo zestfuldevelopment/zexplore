@@ -1,0 +1,76 @@
+{
+  "languages": {
+    "python": {
+      "bytes": 11238,
+      "definitions": 38,
+      "error_nodes": 0,
+      "files": 2,
+      "files_with_depth_truncation": 0,
+      "files_with_parse_errors": 0,
+      "imports": 11,
+      "incremental": {
+        "files_sampled": 2,
+        "full_reparse_ms_median": 0.852066,
+        "full_reparse_ms_p95": 0.453377,
+        "incremental_ms_median": 0.092432,
+        "incremental_ms_p95": 0.056801,
+        "of_which_fresh_parse_had_no_errors": 0,
+        "trees_differing_from_fresh_parse": 0
+      },
+      "lines": 297,
+      "occurrences": 383,
+      "opaque_macro_calls": 0,
+      "parse_1_thread_ms_median": 1.416756,
+      "parse_extract_1_thread_ms_median": 1.9574610000000001,
+      "parse_extract_n_threads_ms_median": 1.0653629999999998,
+      "sha256_all_ms_median": 0.038592
+    },
+    "rust": {
+      "bytes": 3371632,
+      "definitions": 10547,
+      "error_nodes": 2,
+      "files": 160,
+      "files_with_depth_truncation": 0,
+      "files_with_parse_errors": 2,
+      "imports": 5267,
+      "incremental": {
+        "files_sampled": 160,
+        "full_reparse_ms_median": 0.584098,
+        "full_reparse_ms_p95": 4.948541,
+        "incremental_ms_median": 0.029744,
+        "incremental_ms_p95": 0.11716900000000001,
+        "of_which_fresh_parse_had_no_errors": 0,
+        "trees_differing_from_fresh_parse": 0
+      },
+      "lines": 98334,
+      "occurrences": 86371,
+      "opaque_macro_calls": 7918,
+      "parse_1_thread_ms_median": 260.58108000000004,
+      "parse_extract_1_thread_ms_median": 333.588177,
+      "parse_extract_n_threads_ms_median": 98.10468399999999,
+      "sha256_all_ms_median": 5.963839999999999
+    }
+  },
+  "parser_versions": {
+    "tree-sitter": "0.27.3",
+    "tree-sitter-python": "0.25.0",
+    "tree-sitter-rust": "0.24.2",
+    "tree-sitter-typescript": "0.23.2"
+  },
+  "peak_rss_kib": 786224,
+  "reps": 5,
+  "resolution": {
+    "name": {
+      "edges": 1403422,
+      "ms": 705.547107,
+      "unresolved": 34966
+    },
+    "scoped": {
+      "edges": 27132,
+      "ms": 139.32170699999998,
+      "unresolved": 64894
+    }
+  },
+  "skipped_over_size_limit": 0,
+  "threads": 6
+}

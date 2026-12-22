@@ -5,7 +5,7 @@ use crate::resolve::{Analysis, Edge, EdgeKind};
 use protobuf::{Enum, Message};
 use scip::types::{Index, PositionEncoding, SymbolRole};
 use serde::Serialize;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::Path;
 
 pub const MAX_INDEX_BYTES: u64 = 256 * 1024 * 1024;
@@ -218,14 +218,16 @@ pub fn read(index_path: &Path, root: &Path, syntax_defs: &HashSet<Site>) -> Resu
 
 /// Producers differ on where a token ends (scip-python spans `a as b`), so sites
 /// are joined on where it starts.
-fn start(site: &Site) -> (&str, u32, u32) {
+type Start<'a> = (&'a str, u32, u32);
+
+fn start(site: &Site) -> Start<'_> {
     (&site.file, site.line, site.column)
 }
 
 /// SCIP has no call role. Take the kind of each site, and its enclosing
 /// definition, from the syntax analysis of the same snapshot.
 pub fn with_call_sites(scip: &Analysis, syntax: &Analysis) -> Analysis {
-    let mut at: HashMap<(&str, u32, u32), (EdgeKind, &Option<Site>)> = HashMap::new();
+    let mut at: HashMap<Start, (EdgeKind, &Option<Site>)> = HashMap::new();
     for e in &syntax.edges {
         at.insert(start(&e.site), (e.kind, &e.from));
     }
@@ -248,4 +250,49 @@ pub fn with_call_sites(scip: &Analysis, syntax: &Analysis) -> Analysis {
         edges,
         unresolved: Vec::new(),
     }
+}
+
+/// Agreement at every call site the parser found. Real repositories have no
+/// labels, so this is agreement between two tools, not precision or recall.
+pub fn compare_calls(scip: &Analysis, syntax: &Analysis) -> serde_json::Value {
+    let mut compiler: HashMap<Start, Vec<Start>> = HashMap::new();
+    for e in &scip.edges {
+        compiler
+            .entry(start(&e.site))
+            .or_default()
+            .push(start(&e.to));
+    }
+    let mut resolved: HashMap<Start, Start> = HashMap::new();
+    for e in syntax.edges.iter().filter(|e| e.kind == EdgeKind::Calls) {
+        resolved.insert(start(&e.site), start(&e.to));
+    }
+    let (mut same, mut different, mut syntax_only, mut neither) = (0, 0, 0, 0);
+    let mut scip_only: BTreeMap<&str, usize> = BTreeMap::new();
+    for (site, to) in &resolved {
+        match compiler.get(site) {
+            Some(targets) if targets.contains(to) => same += 1,
+            Some(_) => different += 1,
+            None => syntax_only += 1,
+        }
+    }
+    for u in syntax
+        .unresolved
+        .iter()
+        .filter(|u| u.kind == EdgeKind::Calls)
+    {
+        if compiler.contains_key(&start(&u.site)) {
+            *scip_only.entry(u.reason).or_default() += 1;
+        } else {
+            neither += 1;
+        }
+    }
+    let unresolved_by_syntax: usize = scip_only.values().sum();
+    serde_json::json!({
+        "total": resolved.len() + unresolved_by_syntax + neither,
+        "both_same_target": same,
+        "both_different_target": different,
+        "syntax_only": syntax_only,
+        "scip_only_by_syntax_reason": scip_only,
+        "neither_has_a_project_target": neither,
+    })
 }
