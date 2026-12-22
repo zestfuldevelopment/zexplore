@@ -22,10 +22,24 @@ A snapshot is a set of files with fixed bytes. Everything below is relative to o
 
 **Closed world.** The same limit applies to values. It decides which candidates a label lists for a parameter:
 
-1. If calls in the snapshot supply the parameter, its values are the ones they pass.
-2. If no call in the snapshot supplies it, its values are the snapshot's own modules and the objects its code creates, as far as they have the member being used.
+1. If calls in the snapshot supply the parameter, its values are the ones they pass. If a call passes on a value that is itself unknown, apply these rules to that value.
+2. If no call in the snapshot supplies it, its values are:
+   - instances of every concrete type the snapshot defines, **even if nothing creates one**
+   - other objects the snapshot's code creates, including instances it adds members to
+   - the snapshot's modules, in languages where a module is a value
+   - functions the snapshot uses as values
+
+A declared type keeps only the values compatible with it. A receiver without a type, or typed `any`, keeps every value that has the member being used. Strings and numbers are never limited this way: a parameter used as a key can hold anything.
 
 Objects that outside code could assemble are not considered. For example, a caller elsewhere could pass `{ parseConfig: load }` to `runPlugin`, and the label does not list `load`.
+
+| Example | Values | Candidates |
+| --- | --- | --- |
+| Rust `run(parser, …)` | Rule 1: `run_legacy` and `run_line` each pass a function | Those two functions |
+| Rust and TypeScript `read_any` / `readAny` | Rule 2, declared type `Source` | `read` of `FileSource`, which nothing creates, and of `MemorySource` |
+| Python `read_any` | Rule 2, no type, member `read` | The same two methods |
+| TypeScript `runPlugin` | Rule 2, `any`, member `parseConfig` | The function each module exports under that name |
+| Python `call` in `plugins.py` | Rule 2, no type, member `run` | Both functions that `build` may store there |
 
 - **Path.** Relative, separated by `/`, spelled exactly as stored.
 - **Line.** One plus the number of `0x0A` bytes before the position. A carriage return belongs to the line it ends.
@@ -194,7 +208,7 @@ In a label, `completeness` is the strongest claim the source supports and `block
 
 For whole answers, claiming `complete` when the label is `partial`, or while results are missing, is **false completeness**. Count it on its own, because it is the error that makes an agent act on a wrong "no callers". Claiming `partial` when the label is `complete` is a coverage limit.
 
-Grade `references` against the exact set of sites. Reporting a candidate site there is a false positive, and leaving it out is correct if the answer is `partial`. Grade `callers` and `callees` by certainty: a `possible` label returned as `certain` is wrong, and one left out of a `partial` answer is missed but disclosed.
+Grade `references` against the exact set of sites. A site that only has the subject as a candidate is never a result: reporting it is a false positive and leaving it out is correct. Grade completeness separately. A blocker makes the answer `partial`, while a `dispatch` site with complete candidates allows a `complete` answer that omits the site. Grade `callers` and `callees` by certainty: a `possible` label returned as `certain` is wrong, and one left out of a `partial` answer is missed but disclosed.
 
 Compute precision and recall per language and edge kind, with counts. Leave out edges to external symbols, locals, parameters and modules. SCIP has no call role, so score its occurrences as references, where a labelled call also counts as a reference.
 
@@ -239,7 +253,7 @@ Each of the first three also holds a comment, a string and a hidden local that c
 uv run corpus/schema/check.py --self-test
 ```
 
-The checker validates both files against their schemas, compares every digest and position with the bytes on disk, and finds any use of a labelled name that has no label. It recomputes each expected answer from the labelled edges. The self-test breaks a copy of each fixture in nine ways, or ten if it has a `dispatch` edge, and requires a rejection for the right reason. The checker reads files only. It never runs fixture code.
+The checker validates both files against their schemas, compares every digest and position with the bytes on disk, and finds any use of a labelled name that has no label. It recomputes each expected answer from the labelled edges. The self-test breaks a copy of each fixture in ten ways, or eleven if it has a `dispatch` edge, and requires a rejection for the right reason. The checker reads files only. It never runs fixture code.
 
 The checker is an authoring aid. Evidence for EXP-PLAT-001 comes from the Rust reader (ZEXP-10), and both must agree on every fixture.
 

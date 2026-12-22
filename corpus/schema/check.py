@@ -314,6 +314,8 @@ def self_test(directory):
         ("exact edge without target", edit(lambda d: d["labels"]["edges"][first_exact].update(to=None)), "labels.schema.json"),
         ("flipped completeness", edit(lambda d: d["labels"]["queries"][empty]["expected"].update(
             completeness="partial" if d["labels"]["queries"][empty]["expected"]["completeness"] == "complete" else "complete")), "edges give"),
+        ("newline at the end of a path", edit(lambda d: d["manifest"]["excluded"].append(
+            {"path": "link\n", "reason": "symlink"})), "manifest.schema.json: excluded/0/path"),
         ("unknown field", edit(lambda d: d["manifest"].update(extra=1)), "manifest.schema.json"),
     ]
     dispatch = next((i for i, e in enumerate(labels["edges"]) if e["resolution"] == "dispatch"), None)
