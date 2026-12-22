@@ -747,12 +747,12 @@
         "id": "vue-core-s1",
         "turn": 1
       },
-      "prompt": "Is there a cap on how many times the scheduler will run the same job during one flush? What is it, and does it apply in production builds?",
+      "prompt": "The scheduler guards against a job that keeps re-queueing itself during one flush. What value is its recursion limit constant, and does the check apply in production builds?",
       "expected": {
         "decidable": true,
-        "answer": "RECURSION_LIMIT is 100: once a job has been counted more than 100 times in a flush, the scheduler reports a 'Maximum recursive updates exceeded' error through handleError. The check runs only in development (__DEV__); production has no cap.",
+        "answer": "RECURSION_LIMIT is 100. The check compares the previous count with `> 100` before incrementing, so a job can run 101 times in one flush and the 102nd attempt reports 'Maximum recursive updates exceeded' through handleError. It runs only in development (__DEV__); production has no cap.",
         "required_facts": [
-          "The limit is 100",
+          "The recursion limit constant is 100",
           "The check only runs in development builds"
         ],
         "wrong_claims": [

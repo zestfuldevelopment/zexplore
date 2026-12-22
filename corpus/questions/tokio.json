@@ -69,7 +69,7 @@
       "id": "tokio-02",
       "class": "cross_file",
       "set": "study",
-      "prompt": "When a tokio runtime shuts down while work is still queued on the blocking pool, some queued operations are run anyway and the rest are dropped. Which public APIs' operations are in the first group? Default features, not the unstable io-uring backend.",
+      "prompt": "When a tokio runtime shuts down while work is still queued on the blocking pool, some queued operations are run anyway and the rest are dropped. Which public APIs' operations are in the first group? Assume a build with the `rt`, `fs` and `io-std` features, without the unstable io-uring backend.",
       "expected": {
         "decidable": true,
         "answer": "Only tasks spawned as mandatory run: writes on `tokio::fs::File` (`poll_write` and `poll_write_vectored`) and writes and flushes of `tokio::io::stdout()` and `tokio::io::stderr()`. Everything else queued but not started, including ordinary `spawn_blocking` closures and `asyncify`-based fs functions such as `tokio::fs::write`, is shut down without running. Work submitted after shutdown has begun is refused even if mandatory.",
@@ -644,7 +644,8 @@
         "decidable": true,
         "answer": "32 on 64-bit targets and 16 on other pointer widths (`BLOCK_CAP`); 2 only under loom testing.",
         "required_facts": [
-          "A block has 32 slots (on 64-bit targets)"
+          "A block has 32 slots on 64-bit targets",
+          "A block has 16 slots on other targets"
         ],
         "wrong_claims": [
           "The block size equals the channel capacity",

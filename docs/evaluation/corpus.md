@@ -132,11 +132,22 @@ it and made no listed wrong claim. The differences were in detail and wording:
 - `glm-acp-agent-02` and `s7commplus-04` omitted a then-required fact that the prompt did not ask for.
   Grading requires every required fact, so this would have failed correct answers. The author then
   reread the labels against their prompts and narrowed the required facts of 65 questions to what each
-  prompt asks. 14 of those are in the sample. **No second agent has checked the narrowed lists.**
+  prompt asks. 14 of those are in the sample.
 - `chibi-yomi-05` could be read as including indirect callers, and `cargo-codesign-rs-07` assumed that
   every signing run looks in `.signing-tools`. Both prompts were reworded and not derived again.
 - `cargo-codesign-rs-09` pointed out that `--verbose` still echoes the failed command's stderr. The label
   answer now says so.
+
+Review of the pull request then compared the prompt and required facts of the 51 narrowed lists outside
+the sample, with targeted source checks, and found four labels that would mis-grade:
+
+- `tokio-11` had lost the slot count for targets that are not 64-bit.
+- `tokio-02` assumed Tokio's default features include the file and stdio APIs. The default set is empty.
+- `vue-core-13` asked how many times a job runs and answered with the limit constant, 100. The job can
+  run 101 times. The prompt now asks for the constant.
+- `django-13` required mail delivery when `DEBUG` is false. `ADMINS` is empty by default, so none is sent.
+
+These four were not derived again.
 
 The second agent was from the same model family as the authors, and its blinding was an instruction, not
 a sandbox. It reported reading only the exported sources and the prompts. Its session also loaded

@@ -787,13 +787,14 @@
       "prompt": "I have not configured any logging. For that failed task, where does a record of the failure end up when DEBUG is True, and where when DEBUG is False?",
       "expected": {
         "decidable": true,
-        "answer": "A task_finished receiver logs it at ERROR level on the django.tasks logger, with the traceback. That propagates to the django logger of the default configuration: with DEBUG=True it is written to the console; with DEBUG=False the console handler is filtered out and the mail_admins handler emails it to the ADMINS.",
+        "answer": "A task_finished receiver logs it at ERROR level on the django.tasks logger, with the traceback. That propagates to the django logger of the default configuration: with DEBUG=True it is written to the console; with DEBUG=False the console handler is filtered out and the record reaches the mail_admins handler, which emails it to the ADMINS. ADMINS is empty by default, and the handler then returns without sending, so with no settings changed nothing is shown or sent.",
         "required_facts": [
           "With DEBUG=True it goes to the console",
-          "With DEBUG=False it does not go to the console but is sent by the mail_admins handler to ADMINS"
+          "With DEBUG=False it does not go to the console",
+          "With DEBUG=False the mail_admins handler emails it only when ADMINS is set, and ADMINS is empty by default"
         ],
         "wrong_claims": [
-          "It is silently discarded when DEBUG is False",
+          "With DEBUG=False it is emailed even when ADMINS is empty",
           "It is printed to the console regardless of DEBUG",
           "No log record is made; only the result object holds the error"
         ],
@@ -833,6 +834,24 @@
             ],
             "anchor": "\"django\": {",
             "supports": "handlers on the django logger"
+          },
+          {
+            "file": "django/conf/global_settings.py",
+            "lines": [
+              26,
+              26
+            ],
+            "anchor": "ADMINS = []",
+            "supports": "no recipients by default"
+          },
+          {
+            "file": "django/utils/log.py",
+            "lines": [
+              123,
+              130
+            ],
+            "anchor": "not settings.ADMINS",
+            "supports": "no mail without ADMINS"
           }
         ]
       },
