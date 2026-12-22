@@ -2,7 +2,7 @@
 
 Evidence for EXP-ACC-001 to 004 and 006, EXP-COV-002, EXP-PERF-002, EXP-PRIV-001 and 004, EXP-PLAT-001 and EXP-EVAL-003. explore-review approved the spike, and every matrix row stays Pending.
 
-**Status:** Recommended. Waiting for the project owner's acceptance.
+**Status:** Accepted by the project owner on 2026-12-22. This is a decision and not a test result.
 
 Claims are **observed** (run for this report) unless marked **documented** (a vendor or specification says so) or **unknown**. Recommendations are marked as such.
 
