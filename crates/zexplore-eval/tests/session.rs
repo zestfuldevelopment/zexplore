@@ -323,10 +323,11 @@ fn exp_cov_001_only_the_clis_own_process_reaches_the_proxy() {
 }
 
 /// The sandbox does not turn nested user namespaces off, because Codex uses them
-/// for its shell. This covers only the attempts listed here, and only on a host
-/// that allows nesting. Elsewhere it is no evidence about nested namespaces.
+/// for its shell. This covers only the denied attempts listed here, and only on
+/// a host that allows nesting. Elsewhere it is no evidence about nested
+/// namespaces. The login can be read: see the leaked token test.
 #[test]
-fn exp_cov_001_root_in_a_nested_user_namespace_fails_at_each_listed_attempt() {
+fn exp_cov_001_root_in_a_nested_user_namespace_is_denied_each_listed_attempt() {
     let (corpus, out) = (corpus(), TempDir::new().unwrap());
     let key = corpus.path().join("labels.json");
     let key = key.display();
