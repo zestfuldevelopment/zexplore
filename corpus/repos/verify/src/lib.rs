@@ -12,6 +12,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
+mod perf;
 mod planted;
 
 pub type Result<T> = std::result::Result<T, String>;
@@ -753,6 +754,7 @@ pub fn run(root: &Path, cache: &Path, write: bool) -> Result<Vec<String>> {
         trees.insert(id.clone(), tree);
     }
     errors.extend(planted::check(root, &documents, &trees));
+    errors.extend(perf::check(root, &trees));
     let lock_path = repos.join("corpus.lock.json");
     if write {
         write_json(&selection_path, &selection)?;
@@ -761,6 +763,24 @@ pub fn run(root: &Path, cache: &Path, write: bool) -> Result<Vec<String>> {
         errors.push("corpus.lock.json does not match the corpus files".into());
     }
     Ok(errors)
+}
+
+/// Write the fixed query list and its digest under `corpus/perf`.
+pub fn queries(root: &Path, cache: &Path) -> Result<String> {
+    let mut trees = BTreeMap::new();
+    for id in ids(root)? {
+        let manifest = read_json(&root.join("corpus/repos").join(&id).join("manifest.json"))?;
+        let source = &manifest["source"];
+        let repo = fetch(cache, &id, text(source, "url"), text(source, "commit"))?;
+        let tree = Tree::read(&repo, text(source, "commit"))?;
+        if tree.digest() != text(&manifest, "tree_sha256") {
+            return Err(format!("{id}: digest does not match the manifest"));
+        }
+        trees.insert(id, tree);
+    }
+    let list = perf::build(root, &trees)?;
+    perf::write(root, &list)?;
+    Ok(hex(list.as_bytes()))
 }
 
 /// Export one repository's pinned source.
