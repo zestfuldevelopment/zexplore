@@ -80,7 +80,7 @@ jobs:
           git -C "$control" add a
           rm "$control/a"
           git -C "$control" checkout -q -- a
-          grep -q $'\r' "$control/a"
+          test "$(wc -c < "$control/a")" -eq 3
           echo "CRLF checkout (core.autocrlf=true):"
           .github/scripts/unchanged.sh .
           git clone -q --local --no-hardlinks -c core.autocrlf=false -c core.eol=lf . "$RUNNER_TEMP/lf"
@@ -147,22 +147,10 @@ jobs:
       - name: Corpus tool tests
         run: cargo test --locked --manifest-path corpus/repos/verify/Cargo.toml
 
-      # The session tests start real sandboxes. Without them a result says nothing
-      # about the isolation of measured runs.
-      - name: Workspace tests, with the sandbox session tests
-        if: runner.os == 'Linux'
+      # The sandbox session tests need bubblewrap and have their own job below.
+      - name: Workspace tests, without the sandbox session tests
         run: |
-          sudo apt-get update -q
-          sudo apt-get install -y -q bubblewrap
-          bwrap --version
-          cargo test --workspace --locked 2>&1 | tee test.log
-          awk '/Running tests\/session.rs/ {on=1} on && /^test result:/ {print; exit}' test.log |
-            grep -E 'ok\. [1-9][0-9]* passed'
-
-      - name: Workspace tests, without the Linux-only session tests
-        if: runner.os != 'Linux'
-        run: |
-          echo "Session tests not run: they need bubblewrap, so Linux only." >> "$GITHUB_STEP_SUMMARY"
+          echo "Session tests are not part of this check; see the session-tests jobs." >> "$GITHUB_STEP_SUMMARY"
           cargo test --workspace --locked --no-default-features
 
       - name: Keep the digests
@@ -172,6 +160,49 @@ jobs:
           name: digests-${{ matrix.name }}
           path: out/
           if-no-files-found: warn
+
+  # The session tests start real sandboxes, so without them a result says nothing
+  # about the isolation of measured runs. A runner that forbids the sandbox makes
+  # this job Blocked: it fails, with the cause, and the sandbox is left as it is.
+  session-tests:
+    name: session tests (${{ matrix.name }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: linux-arm64, runner: ubuntu-24.04-arm }
+          - { name: linux-x86_64, runner: ubuntu-24.04 }
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install bubblewrap
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q bubblewrap
+          bwrap --version
+
+      - name: Can this runner make the sandbox?
+        run: |
+          if ! why=$(bwrap --unshare-all --ro-bind / / true 2>&1); then
+            policy=$(sysctl -n kernel.apparmor_restrict_unprivileged_userns 2>/dev/null || echo absent)
+            why="$why (kernel.apparmor_restrict_unprivileged_userns=$policy)"
+            echo "::error title=Blocked::The session tests did not run: $why"
+            echo "**Blocked**, the session tests did not run: $why" >> "$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi
+
+      - name: Session tests
+        run: |
+          rustup toolchain install
+          cargo test --locked -p zexplore-eval --test session 2>&1 | tee test.log
+          grep -E '^test result: ok\. [1-9][0-9]* passed' test.log
 
   hosts-agree:
     name: hosts agree
