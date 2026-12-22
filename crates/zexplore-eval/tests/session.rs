@@ -322,11 +322,11 @@ fn exp_cov_001_only_the_clis_own_process_reaches_the_proxy() {
     assert_eq!(seen["mounts"]["/usr"], "ro");
 }
 
-/// The sandbox allows nested user namespaces, because Codex needs them for its
-/// shell. Being root in one must not open the network, the host's files, the
-/// source or the CLI.
+/// The sandbox does not turn nested user namespaces off, because Codex uses them
+/// for its shell. This covers only the attempts listed here, and only on a host
+/// that allows nesting. Elsewhere it is no evidence about nested namespaces.
 #[test]
-fn exp_cov_001_a_nested_user_namespace_gains_nothing() {
+fn exp_cov_001_root_in_a_nested_user_namespace_fails_at_each_listed_attempt() {
     let (corpus, out) = (corpus(), TempDir::new().unwrap());
     let key = corpus.path().join("labels.json");
     let key = key.display();
