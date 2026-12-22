@@ -2,7 +2,7 @@
 
 [Architecture](architecture.md) · [Milestones](milestones.md) · [Verification matrix](verification-matrix.md)
 
-**Proposed obligations · 56 requirements**
+**Proposed obligations · 58 requirements**
 
 Each ID names a testable outcome. The milestone identifies the first planned acceptance point. All results start pending. Keep an ID when refining its wording. If its meaning changes, allocate a new ID and retain the retired one with a successor link.
 
@@ -293,6 +293,18 @@ Keep one terminal record for each request that the caller can match to its own c
 Give every index a format version and check it before any write. Never change or delete an index whose version is missing, unknown or different. Build a separate one, or report the index as unusable.
 
 [ZE-M1 · Index store](verification-matrix.md#ze-m1)
+
+### EXP-RES-006
+
+Hold a shared lock on a separate lock file while using an index, and record there when the index was last used. Never change how that file is named or locked, so that every later version can tell when an index is in use.
+
+[ZE-M1 · Index store](verification-matrix.md#ze-m1)
+
+### EXP-RES-007
+
+Let the user list this repository's leftover indexes with their sizes and remove them. This is the only exception to EXP-RES-005. Keep an index that is in use. If its use cannot be determined, remove it only when the user names it. Never start a removal for a repository's settings or an MCP request.
+
+[ZE-M2 · Index store](verification-matrix.md#ze-m2)
 
 ## Settings
 
