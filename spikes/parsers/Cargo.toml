@@ -1,0 +1,7 @@
+# Spike workspace for ZEXP-13. Deliberately separate from any root workspace.
+[workspace]
+members = ["extract"]
+resolver = "3"
+
+[profile.release]
+debug = "line-tables-only"

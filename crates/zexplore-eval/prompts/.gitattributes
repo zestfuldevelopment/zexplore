@@ -1,0 +1,2 @@
+# The answer-key digest covers these bytes, so they must not change on checkout.
+*.md text eol=lf

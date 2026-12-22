@@ -1,0 +1,17 @@
+[package]
+name = "zexplore-search-control"
+description = "Literal-search MCP server used as the control arm in zexplore evaluations"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+# ripgrep's own libraries, so files are chosen and matched as ripgrep does.
+grep-regex = "0.1"
+grep-searcher = "0.1"
+ignore = "0.4"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"

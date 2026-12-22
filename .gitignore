@@ -1,0 +1,4 @@
+/target/
+# Raw agent output never belongs in the repository.
+/runs/
+*.transcript.jsonl

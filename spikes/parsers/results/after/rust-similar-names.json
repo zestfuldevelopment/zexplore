@@ -1,0 +1,459 @@
+{
+  "scip_alone": {
+    "corpus": "rust-similar-names",
+    "edges": {
+      "references": {
+        "candidate_targets": 0,
+        "disclosed_misses": 0,
+        "expected": 28,
+        "false_negative": 1,
+        "false_positive": 0,
+        "misses": [
+          {
+            "edge": "e4",
+            "requires": "expansion",
+            "resolution": "exact",
+            "site": "src/generated.rs:4:28"
+          }
+        ],
+        "overclaimed_evidence": 0,
+        "precision": 1.0,
+        "recall": 0.964,
+        "true_positive": 27,
+        "wrong": [],
+        "wrong_enclosing_symbol": 0
+      }
+    },
+    "label_kinds_not_emitted": {
+      "implements": 2,
+      "overrides": 2
+    },
+    "labelling": "exhaustive",
+    "no_target_sites": {
+      "abstained": 1,
+      "claimed_a_wrong_target": 0,
+      "inferred_candidate_edges": 0
+    },
+    "symbols": {
+      "candidate_targets": 0,
+      "disclosed_misses": 0,
+      "expected": 27,
+      "false_negative": 0,
+      "false_positive": 0,
+      "misses": [],
+      "overclaimed_evidence": 0,
+      "precision": 1.0,
+      "recall": 1.0,
+      "true_positive": 27,
+      "wrong": [],
+      "wrong_enclosing_symbol": 0
+    }
+  },
+  "scip_info": {
+    "definitions": 52,
+    "documents": 6,
+    "documents_with_embedded_text": 0,
+    "enclosing_ranges": 58,
+    "implementation_relationships": 0,
+    "import_roles": 0,
+    "index_bytes": 16916,
+    "missing_files": 0,
+    "multiline_ranges": 6,
+    "occurrences": 156,
+    "out_of_range": 0,
+    "position_encodings": [
+      "UTF8CodeUnitOffsetFromLineStart"
+    ],
+    "rejected_paths": 0,
+    "tool": "rust-analyzer",
+    "tool_version": "0.3.3162-standalone"
+  },
+  "scip_with_syntax_call_sites": {
+    "corpus": "rust-similar-names",
+    "edges": {
+      "calls": {
+        "candidate_targets": 0,
+        "disclosed_misses": 0,
+        "expected": 17,
+        "false_negative": 2,
+        "false_positive": 0,
+        "misses": [
+          {
+            "edge": "e4",
+            "requires": "expansion",
+            "resolution": "exact",
+            "site": "src/generated.rs:4:28"
+          },
+          {
+            "edge": "e7",
+            "requires": "expansion",
+            "resolution": "exact",
+            "site": "src/generated.rs:16:34"
+          }
+        ],
+        "overclaimed_evidence": 0,
+        "precision": 1.0,
+        "recall": 0.882,
+        "true_positive": 15,
+        "wrong": [],
+        "wrong_enclosing_symbol": 0
+      },
+      "imports": {
+        "candidate_targets": 0,
+        "disclosed_misses": 0,
+        "expected": 2,
+        "false_negative": 0,
+        "false_positive": 0,
+        "misses": [],
+        "overclaimed_evidence": 0,
+        "precision": 1.0,
+        "recall": 1.0,
+        "true_positive": 2,
+        "wrong": [],
+        "wrong_enclosing_symbol": 0
+      },
+      "re_exports": {
+        "candidate_targets": 0,
+        "disclosed_misses": 0,
+        "expected": 2,
+        "false_negative": 0,
+        "false_positive": 0,
+        "misses": [],
+        "overclaimed_evidence": 0,
+        "precision": 1.0,
+        "recall": 1.0,
+        "true_positive": 2,
+        "wrong": [],
+        "wrong_enclosing_symbol": 0
+      },
+      "references": {
+        "candidate_targets": 0,
+        "disclosed_misses": 0,
+        "expected": 7,
+        "false_negative": 0,
+        "false_positive": 1,
+        "misses": [],
+        "overclaimed_evidence": 0,
+        "precision": 0.875,
+        "recall": 1.0,
+        "true_positive": 7,
+        "wrong": [
+          {
+            "decoy": false,
+            "site": "src/generated.rs:16:34",
+            "to": "src/config.rs:3:8"
+          }
+        ],
+        "wrong_enclosing_symbol": 0
+      }
+    },
+    "label_kinds_not_emitted": {
+      "implements": 2,
+      "overrides": 2
+    },
+    "labelling": "exhaustive",
+    "no_target_sites": {
+      "abstained": 1,
+      "claimed_a_wrong_target": 0,
+      "inferred_candidate_edges": 0
+    },
+    "symbols": {
+      "candidate_targets": 0,
+      "disclosed_misses": 0,
+      "expected": 27,
+      "false_negative": 0,
+      "false_positive": 0,
+      "misses": [],
+      "overclaimed_evidence": 0,
+      "precision": 1.0,
+      "recall": 1.0,
+      "true_positive": 27,
+      "wrong": [],
+      "wrong_enclosing_symbol": 0
+    }
+  },
+  "tree_sitter_name": {
+    "corpus": "rust-similar-names",
+    "edges": {
+      "calls": {
+        "candidate_targets": 2,
+        "disclosed_misses": 2,
+        "expected": 17,
+        "false_negative": 4,
+        "false_positive": 8,
+        "misses": [
+          {
+            "edge": "e4",
+            "requires": "expansion",
+            "resolution": "exact",
+            "site": "src/generated.rs:4:28"
+          },
+          {
+            "edge": "e6",
+            "requires": "expansion",
+            "resolution": "exact",
+            "site": "src/generated.rs:12:5"
+          },
+          {
+            "edge": "e7",
+            "requires": "expansion",
+            "resolution": "exact",
+            "site": "src/generated.rs:16:34"
+          },
+          {
+            "edge": "e17",
+            "requires": "syntax",
+            "resolution": "exact",
+            "site": "src/loader.rs:17:5"
+          }
+        ],
+        "overclaimed_evidence": 0,
+        "precision": 0.619,
+        "recall": 0.765,
+        "true_positive": 13,
+        "wrong": [
+          {
+            "edge": "e3",
+            "site": "src/config.rs:11:5",
+            "to": "src/legacy.rs:3:8"
+          },
+          {
+            "edge": "e8",
+            "site": "src/legacy.rs:10:5",
+            "to": "src/config.rs:3:8"
+          },
+          {
+            "edge": "e13",
+            "site": "src/loader.rs:5:5",
+            "to": "src/legacy.rs:3:8"
+          },
+          {
+            "edge": "e14",
+            "site": "src/loader.rs:9:13",
+            "to": "src/legacy.rs:3:8"
+          },
+          {
+            "edge": "e33",
+            "site": "src/source.rs:25:18",
+            "to": "src/source.rs:2:8"
+          },
+          {
+            "edge": "e33",
+            "site": "src/source.rs:25:18",
+            "to": "src/source.rs:9:8"
+          },
+          {
+            "decoy": true,
+            "site": "src/loader.rs:22:5",
+            "to": "src/config.rs:3:8"
+          },
+          {
+            "decoy": true,
+            "site": "src/loader.rs:22:5",
+            "to": "src/legacy.rs:3:8"
+          }
+        ],
+        "wrong_enclosing_symbol": 0
+      },
+      "imports": {
+        "candidate_targets": 0,
+        "disclosed_misses": 0,
+        "expected": 2,
+        "false_negative": 0,
+        "false_positive": 0,
+        "misses": [],
+        "overclaimed_evidence": 0,
+        "precision": 1.0,
+        "recall": 1.0,
+        "true_positive": 2,
+        "wrong": [],
+        "wrong_enclosing_symbol": 0
+      },
+      "re_exports": {
+        "candidate_targets": 0,
+        "disclosed_misses": 0,
+        "expected": 2,
+        "false_negative": 0,
+        "false_positive": 0,
+        "misses": [],
+        "overclaimed_evidence": 0,
+        "precision": 1.0,
+        "recall": 1.0,
+        "true_positive": 2,
+        "wrong": [],
+        "wrong_enclosing_symbol": 0
+      },
+      "references": {
+        "candidate_targets": 0,
+        "disclosed_misses": 0,
+        "expected": 7,
+        "false_negative": 0,
+        "false_positive": 2,
+        "misses": [],
+        "overclaimed_evidence": 0,
+        "precision": 0.778,
+        "recall": 1.0,
+        "true_positive": 7,
+        "wrong": [
+          {
+            "edge": "e18",
+            "site": "src/loader.rs:26:31",
+            "to": "src/legacy.rs:3:8"
+          },
+          {
+            "edge": "e21",
+            "site": "src/loader.rs:34:17",
+            "to": "src/config.rs:3:8"
+          }
+        ],
+        "wrong_enclosing_symbol": 0
+      }
+    },
+    "label_kinds_not_emitted": {
+      "implements": 2,
+      "overrides": 2
+    },
+    "labelling": "exhaustive",
+    "no_target_sites": {
+      "abstained": 1,
+      "claimed_a_wrong_target": 0,
+      "inferred_candidate_edges": 0
+    },
+    "symbols": {
+      "candidate_targets": 0,
+      "disclosed_misses": 0,
+      "expected": 27,
+      "false_negative": 1,
+      "false_positive": 0,
+      "misses": [
+        {
+          "at": "src/generated.rs:9:16",
+          "id": "src/generated.rs#parse_config_fast",
+          "requires": "expansion"
+        }
+      ],
+      "overclaimed_evidence": 0,
+      "precision": 1.0,
+      "recall": 0.963,
+      "true_positive": 26,
+      "wrong": [],
+      "wrong_enclosing_symbol": 0
+    }
+  },
+  "tree_sitter_scoped": {
+    "corpus": "rust-similar-names",
+    "edges": {
+      "calls": {
+        "candidate_targets": 0,
+        "disclosed_misses": 2,
+        "expected": 17,
+        "false_negative": 4,
+        "false_positive": 0,
+        "misses": [
+          {
+            "edge": "e4",
+            "requires": "expansion",
+            "resolution": "exact",
+            "site": "src/generated.rs:4:28"
+          },
+          {
+            "edge": "e6",
+            "requires": "expansion",
+            "resolution": "exact",
+            "site": "src/generated.rs:12:5"
+          },
+          {
+            "edge": "e7",
+            "requires": "expansion",
+            "resolution": "exact",
+            "site": "src/generated.rs:16:34"
+          },
+          {
+            "edge": "e31",
+            "requires": "types",
+            "resolution": "dispatch",
+            "site": "src/source.rs:21:12"
+          }
+        ],
+        "overclaimed_evidence": 1,
+        "precision": 1.0,
+        "recall": 0.765,
+        "true_positive": 13,
+        "wrong": [],
+        "wrong_enclosing_symbol": 0
+      },
+      "imports": {
+        "candidate_targets": 0,
+        "disclosed_misses": 0,
+        "expected": 2,
+        "false_negative": 0,
+        "false_positive": 0,
+        "misses": [],
+        "overclaimed_evidence": 0,
+        "precision": 1.0,
+        "recall": 1.0,
+        "true_positive": 2,
+        "wrong": [],
+        "wrong_enclosing_symbol": 0
+      },
+      "re_exports": {
+        "candidate_targets": 0,
+        "disclosed_misses": 0,
+        "expected": 2,
+        "false_negative": 0,
+        "false_positive": 0,
+        "misses": [],
+        "overclaimed_evidence": 0,
+        "precision": 1.0,
+        "recall": 1.0,
+        "true_positive": 2,
+        "wrong": [],
+        "wrong_enclosing_symbol": 0
+      },
+      "references": {
+        "candidate_targets": 0,
+        "disclosed_misses": 0,
+        "expected": 7,
+        "false_negative": 0,
+        "false_positive": 0,
+        "misses": [],
+        "overclaimed_evidence": 0,
+        "precision": 1.0,
+        "recall": 1.0,
+        "true_positive": 7,
+        "wrong": [],
+        "wrong_enclosing_symbol": 0
+      }
+    },
+    "label_kinds_not_emitted": {
+      "implements": 2,
+      "overrides": 2
+    },
+    "labelling": "exhaustive",
+    "no_target_sites": {
+      "abstained": 1,
+      "claimed_a_wrong_target": 0,
+      "inferred_candidate_edges": 0
+    },
+    "symbols": {
+      "candidate_targets": 0,
+      "disclosed_misses": 0,
+      "expected": 27,
+      "false_negative": 1,
+      "false_positive": 0,
+      "misses": [
+        {
+          "at": "src/generated.rs:9:16",
+          "id": "src/generated.rs#parse_config_fast",
+          "requires": "expansion"
+        }
+      ],
+      "overclaimed_evidence": 0,
+      "precision": 1.0,
+      "recall": 0.963,
+      "true_positive": 26,
+      "wrong": [],
+      "wrong_enclosing_symbol": 0
+    }
+  }
+}

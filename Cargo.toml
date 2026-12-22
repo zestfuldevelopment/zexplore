@@ -1,0 +1,15 @@
+[workspace]
+resolver = "3"
+members = ["crates/zexplore-eval", "crates/zexplore-search-control"]
+
+[workspace.package]
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.89"
+license = "Apache-2.0"
+repository = "https://github.com/zestfuldevelopment/zexplore"
+publish = false
+
+# Digests of CLI binaries and corpora are slow without optimisation.
+[profile.dev.package.sha2]
+opt-level = 3

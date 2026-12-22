@@ -1,0 +1,7 @@
+# The compiler for local work, CI and the standalone build. An exact version, so
+# that every host builds with the same one. `rust-version` in Cargo.toml is the
+# oldest compiler the crates support, which is a separate promise.
+[toolchain]
+channel = "1.100.1"
+profile = "minimal"
+components = ["clippy", "rustfmt"]

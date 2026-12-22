@@ -1,0 +1,914 @@
+{
+  "schema_version": 1,
+  "canary": "zxcanary-7affb04b3fdcf1294ebe06d1",
+  "corpus": "vue-core",
+  "tree_sha256": "757b4df8d7ec131ec9cd24de6e6ea440d4400af7ad58510f30633412d1f3395f",
+  "questions": [
+    {
+      "id": "vue-core-01",
+      "class": "cross_file",
+      "set": "study",
+      "prompt": "In non-test source under packages/*/src, what calls the scheduler's queueJob? For each call, name the file and what feature or function it belongs to.",
+      "expected": {
+        "decidable": true,
+        "answer": "Six calls in five files, all in runtime-core: renderer.ts setupRenderEffect (the component render effect's scheduler); apiWatch.ts doWatch (the default 'pre' watcher scheduler, for runs after the first); componentPublicInstance.ts ($forceUpdate); components/BaseTransition.ts (the afterLeave hook in out-in mode, when the render effect is still running); and two in hmr.ts reload (queuing the parent update, and re-queuing it after a pending async setup resolves).",
+        "required_facts": [
+          "renderer.ts setupRenderEffect calls it from the render effect scheduler",
+          "apiWatch.ts doWatch calls it for non-post, non-sync watchers",
+          "componentPublicInstance.ts calls it for $forceUpdate",
+          "BaseTransition.ts calls it in an out-in afterLeave hook",
+          "hmr.ts reload calls it, at two places"
+        ],
+        "wrong_claims": [
+          "runtime-dom or server-renderer calls queueJob",
+          "reactivity's watch.ts or effect.ts calls queueJob",
+          "Suspense.ts calls queueJob (it uses queuePostFlushCb)"
+        ],
+        "citations": [
+          {
+            "file": "packages/runtime-core/src/scheduler.ts",
+            "lines": [
+              110,
+              110
+            ],
+            "anchor": "export function queueJob(job: SchedulerJob): void {",
+            "supports": "definition"
+          },
+          {
+            "file": "packages/runtime-core/src/renderer.ts",
+            "lines": [
+              1654,
+              1654
+            ],
+            "anchor": "effect.scheduler = () => queueJob(job)",
+            "supports": "render effect"
+          },
+          {
+            "file": "packages/runtime-core/src/apiWatch.ts",
+            "lines": [
+              236,
+              236
+            ],
+            "anchor": "queueJob(job)",
+            "supports": "pre watcher"
+          },
+          {
+            "file": "packages/runtime-core/src/componentPublicInstance.ts",
+            "lines": [
+              421,
+              421
+            ],
+            "anchor": "queueJob(i.update)",
+            "supports": "$forceUpdate"
+          },
+          {
+            "file": "packages/runtime-core/src/components/BaseTransition.ts",
+            "lines": [
+              240,
+              240
+            ],
+            "anchor": "queueJob(job)",
+            "supports": "out-in afterLeave"
+          },
+          {
+            "file": "packages/runtime-core/src/hmr.ts",
+            "lines": [
+              177,
+              177
+            ],
+            "anchor": "queueJob(update)",
+            "supports": "HMR re-queue after async setup"
+          },
+          {
+            "file": "packages/runtime-core/src/hmr.ts",
+            "lines": [
+              200,
+              200
+            ],
+            "anchor": "queueJob(update)",
+            "supports": "HMR parent update"
+          }
+        ]
+      },
+      "note": "Search for the word queueJob over packages/*/src excluding __tests__; other hits are the definition and imports. It is not re-exported from the runtime-core index.",
+      "rank": 35
+    },
+    {
+      "id": "vue-core-02",
+      "class": "cross_file",
+      "set": "study",
+      "prompt": "Inside a component's setup(), watch(source, cb) is created with default options. When the source later changes together with props from the parent, how is the callback scheduled relative to the component's own re-render, and which mechanisms enforce that order?",
+      "expected": {
+        "decidable": true,
+        "answer": "The default flush is 'pre'. After the initial run, triggers go to queueJob with a job flagged PRE, whose id is the instance uid; the queue is sorted by id and insertion places it before the component's update job of the same id. When the change arrives through a parent re-render, updateComponentPreRender calls flushPreFlushCbs(instance) after updating props and slots, so the pre watcher runs before the child renders.",
+        "required_facts": [
+          "The default flush is pre and re-runs are queued with queueJob",
+          "The job gets the PRE flag and the instance uid as its id",
+          "The sorted queue runs it before the component's update job",
+          "updateComponentPreRender calls flushPreFlushCbs(instance) before the render update"
+        ],
+        "wrong_claims": [
+          "The callback runs synchronously when the source is assigned",
+          "The callback runs after the DOM is patched",
+          "It is queued with queuePostFlushCb"
+        ],
+        "citations": [
+          {
+            "file": "packages/runtime-core/src/apiWatch.ts",
+            "lines": [
+              230,
+              236
+            ],
+            "anchor": "// default: 'pre'",
+            "supports": "queueJob scheduler"
+          },
+          {
+            "file": "packages/runtime-core/src/apiWatch.ts",
+            "lines": [
+              249,
+              252
+            ],
+            "anchor": "job.flags! |= SchedulerJobFlags.PRE",
+            "supports": "flag and id"
+          },
+          {
+            "file": "packages/runtime-core/src/scheduler.ts",
+            "lines": [
+              99,
+              99
+            ],
+            "anchor": "(middleJobId === id && middleJob.flags! & SchedulerJobFlags.",
+            "supports": "insertion order"
+          },
+          {
+            "file": "packages/runtime-core/src/renderer.ts",
+            "lines": [
+              1687,
+              1687
+            ],
+            "anchor": "flushPreFlushCbs(instance)",
+            "supports": "flush before render"
+          }
+        ]
+      },
+      "note": "Followed doWatch, the scheduler's ordering and the renderer's pre-render step.",
+      "rank": 17
+    },
+    {
+      "id": "vue-core-03",
+      "class": "cross_file",
+      "set": "study",
+      "prompt": "A watch() callback created in a component's setup() throws synchronously. Trace what gets a chance to handle the error, in order, and what happens if nothing does, in development and in production.",
+      "expected": {
+        "decidable": true,
+        "answer": "doWatch sets the base watcher's call option to callWithAsyncErrorHandling with the owning instance; the base watch invokes the callback through it with WATCH_CALLBACK. The catch calls handleError, which runs errorCaptured hooks of the parent chain (not the component's own), stopping if one returns false; then app.config.errorHandler if set, which ends handling. Otherwise logError: in dev it warns 'Unhandled error during execution of watcher callback' and rethrows; in production it console.errors the error unless app.config.throwUnhandledErrorInProduction is true, in which case it throws.",
+        "required_facts": [
+          "errorCaptured hooks of ancestors run first, starting at the parent",
+          "A hook returning false stops propagation",
+          "app.config.errorHandler is used next",
+          "Unhandled errors are warned and rethrown in development",
+          "In production they are logged unless throwUnhandledErrorInProduction is set"
+        ],
+        "wrong_claims": [
+          "The component's own onErrorCaptured hook receives it",
+          "The error is silently swallowed",
+          "Production always rethrows"
+        ],
+        "citations": [
+          {
+            "file": "packages/runtime-core/src/apiWatch.ts",
+            "lines": [
+              217,
+              218
+            ],
+            "anchor": "baseWatchOptions.call = (fn, type, args) =>",
+            "supports": "call option"
+          },
+          {
+            "file": "packages/reactivity/src/watch.ts",
+            "lines": [
+              290,
+              290
+            ],
+            "anchor": "? call(cb!, WatchErrorCodes.WATCH_CALLBACK, args)",
+            "supports": "callback invocation"
+          },
+          {
+            "file": "packages/runtime-core/src/errorHandling.ts",
+            "lines": [
+              123,
+              147
+            ],
+            "anchor": "let cur = instance.parent",
+            "supports": "parent chain"
+          },
+          {
+            "file": "packages/runtime-core/src/errorHandling.ts",
+            "lines": [
+              150,
+              157
+            ],
+            "anchor": "if (errorHandler) {",
+            "supports": "app handler"
+          },
+          {
+            "file": "packages/runtime-core/src/errorHandling.ts",
+            "lines": [
+              164,
+              182
+            ],
+            "anchor": "function logError(",
+            "supports": "fallback"
+          },
+          {
+            "file": "packages/runtime-core/src/errorHandling.ts",
+            "lines": [
+              186,
+              190
+            ],
+            "anchor": "} else if (throwInProd) {",
+            "supports": "production behaviour"
+          }
+        ]
+      },
+      "note": "Followed the call option into reactivity's watch and back into errorHandling.",
+      "rank": 8
+    },
+    {
+      "id": "vue-core-04",
+      "class": "cross_file",
+      "set": "study",
+      "prompt": "In the full 'vue' build, how does a component's template string option become its render function: who installs the compiler, where is it invoked, and in what order do the app-level and component-level compiler settings override each other?",
+      "expected": {
+        "decidable": true,
+        "answer": "Importing the full entry calls registerRuntimeCompiler(compileToFunction), which stores it in component.ts. finishComponentSetup calls that compile function when not SSR, no render exists and there is a template. Options start with isCustomElement and delimiters (app config value and the component's delimiters), then app.config.compilerOptions overrides them, then the component's compilerOptions overrides both. compileToFunction compiles with compiler-dom's compile and caches the result.",
+        "required_facts": [
+          "The full entry registers compileToFunction via registerRuntimeCompiler",
+          "finishComponentSetup invokes the compiler",
+          "app.config.compilerOptions overrides isCustomElement and the component delimiters",
+          "The component compilerOptions override app.config.compilerOptions"
+        ],
+        "wrong_claims": [
+          "The renderer imports the compiler directly",
+          "app.config.compilerOptions override component compilerOptions",
+          "The component delimiters option overrides app.config.compilerOptions.delimiters"
+        ],
+        "citations": [
+          {
+            "file": "packages/vue/src/index.ts",
+            "lines": [
+              104,
+              104
+            ],
+            "anchor": "registerRuntimeCompiler(compileToFunction)",
+            "supports": "registration"
+          },
+          {
+            "file": "packages/runtime-core/src/component.ts",
+            "lines": [
+              993,
+              994
+            ],
+            "anchor": "export function registerRuntimeCompiler(_compile: any): void",
+            "supports": "stored compiler"
+          },
+          {
+            "file": "packages/runtime-core/src/component.ts",
+            "lines": [
+              1025,
+              1025
+            ],
+            "anchor": "if (!isSSR && compile && !Component.render) {",
+            "supports": "invocation condition"
+          },
+          {
+            "file": "packages/runtime-core/src/component.ts",
+            "lines": [
+              1039,
+              1057
+            ],
+            "anchor": "const finalCompilerOptions: CompilerOptions = extend(",
+            "supports": "override order"
+          },
+          {
+            "file": "packages/vue/src/index.ts",
+            "lines": [
+              74,
+              74
+            ],
+            "anchor": "const { code } = compile(template, opts)",
+            "supports": "compiler-dom compile"
+          }
+        ]
+      },
+      "note": "extend() assigns later objects over earlier ones, so the nesting order gives the precedence.",
+      "rank": 26
+    },
+    {
+      "id": "vue-core-05",
+      "class": "ambiguous",
+      "set": "study",
+      "prompt": "When EffectScope.run() is called on a stopped scope and emits its warning, which warn implementation is it? Will the message include a Vue component trace or go to app.config.warnHandler?",
+      "expected": {
+        "decidable": true,
+        "answer": "It is the reactivity package's own warn (packages/reactivity/src/warning.ts), a plain console.warn with a '[Vue warn]' prefix. It adds no component trace and does not consult app.config.warnHandler; those belong to runtime-core's separate warn.",
+        "required_facts": [
+          "effectScope uses reactivity/src/warning.ts warn",
+          "No component trace and no warnHandler"
+        ],
+        "wrong_claims": [
+          "It uses runtime-core's warn",
+          "app.config.warnHandler receives it"
+        ],
+        "candidates": [
+          "reactivity/src/warning.ts warn",
+          "runtime-core/src/warning.ts warn",
+          "compiler-sfc warn"
+        ],
+        "unresolved": [],
+        "citations": [
+          {
+            "file": "packages/reactivity/src/effectScope.ts",
+            "lines": [
+              2,
+              2
+            ],
+            "anchor": "import { warn } from './warning'",
+            "supports": "which warn"
+          },
+          {
+            "file": "packages/reactivity/src/warning.ts",
+            "lines": [
+              2,
+              2
+            ],
+            "anchor": "console.warn(`[Vue warn] ${msg}`, ...args)",
+            "supports": "implementation"
+          },
+          {
+            "file": "packages/reactivity/src/effectScope.ts",
+            "lines": [
+              116,
+              116
+            ],
+            "anchor": "warn(`cannot run an inactive effect scope.`)",
+            "supports": "call site"
+          },
+          {
+            "file": "packages/runtime-core/src/warning.ts",
+            "lines": [
+              44,
+              44
+            ],
+            "anchor": "const appWarnHandler =",
+            "supports": "warnHandler lives in runtime-core"
+          }
+        ]
+      },
+      "note": "The import is relative to the reactivity package.",
+      "rank": 25
+    },
+    {
+      "id": "vue-core-06",
+      "class": "ambiguous",
+      "set": "study",
+      "prompt": "In an application, `import { watch } from 'vue'`: which of the functions named watch in this repository is that, and what does it add on top of the other one?",
+      "expected": {
+        "decidable": true,
+        "answer": "It is runtime-core's watch in apiWatch.ts, re-exported through runtime-dom and vue. It wraps the reactivity package's base watch (imported as baseWatch), adding component error handling, pre/post/sync scheduling through the Vue scheduler, instance ownership and SSR behaviour. The reactivity watch is not what 'vue' exports.",
+        "required_facts": [
+          "It is the watch defined in runtime-core/src/apiWatch.ts",
+          "It adds scheduling by flush option",
+          "It adds component instance based error handling"
+        ],
+        "wrong_claims": [
+          "vue exports the watch from @vue/reactivity directly",
+          "The two are the same function"
+        ],
+        "candidates": [
+          "runtime-core/src/apiWatch.ts watch",
+          "reactivity/src/watch.ts watch"
+        ],
+        "unresolved": [],
+        "citations": [
+          {
+            "file": "packages/runtime-core/src/index.ts",
+            "lines": [
+              42,
+              42
+            ],
+            "anchor": "watch,",
+            "supports": "export from apiWatch"
+          },
+          {
+            "file": "packages/runtime-core/src/apiWatch.ts",
+            "lines": [
+              10,
+              10
+            ],
+            "anchor": "watch as baseWatch,",
+            "supports": "wraps reactivity watch"
+          },
+          {
+            "file": "packages/runtime-core/src/apiWatch.ts",
+            "lines": [
+              257,
+              257
+            ],
+            "anchor": "const watchHandle = baseWatch(source, cb, baseWatchOptions)",
+            "supports": "delegation"
+          },
+          {
+            "file": "packages/runtime-dom/src/index.ts",
+            "lines": [
+              312,
+              312
+            ],
+            "anchor": "export * from '@vue/runtime-core'",
+            "supports": "runtime-dom re-export"
+          },
+          {
+            "file": "packages/vue/src/runtime.ts",
+            "lines": [
+              10,
+              10
+            ],
+            "anchor": "export * from '@vue/runtime-dom'",
+            "supports": "vue re-export"
+          }
+        ]
+      },
+      "note": "Checked the runtime-core index: watch comes from ./apiWatch, and the @vue/reactivity export list does not include watch.",
+      "rank": 16
+    },
+    {
+      "id": "vue-core-07",
+      "class": "ambiguous",
+      "set": "study",
+      "prompt": "A component with only a string template option (no render or ssrRender) is rendered with @vue/server-renderer. Is the template compiled on the fly, or does rendering fail?",
+      "expected": {
+        "decidable": false,
+        "undecidable_reason": "The behaviour depends on which build of @vue/server-renderer the application resolves (CJS or ESM).",
+        "answer": "Source alone cannot say: the server renderer calls ssrCompile for such a component, and ssrCompile throws 'On-the-fly template compilation is not supported' unless it is running as the CJS build. So the CJS build compiles it (with compiler-ssr) and the ESM builds throw.",
+        "required_facts": [
+          "The CJS build of server-renderer compiles it",
+          "Non-CJS builds throw an error",
+          "Which build runs depends on how the package is resolved"
+        ],
+        "wrong_claims": [
+          "It always compiles",
+          "It always throws",
+          "The client compiler registered by the full vue build compiles it during SSR"
+        ],
+        "candidates": [
+          "compiled at runtime (CJS build)",
+          "Error thrown (ESM builds)"
+        ],
+        "unresolved": [
+          "Which build the application or bundler loads"
+        ],
+        "citations": [
+          {
+            "file": "packages/server-renderer/src/render.ts",
+            "lines": [
+              165,
+              167
+            ],
+            "anchor": "isString(comp.template)",
+            "supports": "when ssrCompile is called"
+          },
+          {
+            "file": "packages/server-renderer/src/helpers/ssrCompile.ts",
+            "lines": [
+              27,
+              28
+            ],
+            "anchor": "if (!__CJS__) {",
+            "supports": "non-CJS throws"
+          },
+          {
+            "file": "rollup.config.js",
+            "lines": [
+              183,
+              183
+            ],
+            "anchor": "__CJS__: String(isCJSBuild),",
+            "supports": "build flag"
+          }
+        ]
+      },
+      "note": "finishComponentSetup skips compilation when isSSR, so ssrCompile is the only path.",
+      "rank": 22
+    },
+    {
+      "id": "vue-core-08",
+      "class": "ambiguous",
+      "set": "study",
+      "prompt": "An application bundles Vue's esm-bundler build. Will a component's data() option be applied?",
+      "expected": {
+        "decidable": false,
+        "undecidable_reason": "__VUE_OPTIONS_API__ is defined by the consuming application's build, which the repository does not contain.",
+        "answer": "It depends on the application's bundler configuration. The Options API is applied only if __FEATURE_OPTIONS_API__ is true, and in esm-bundler builds that is the __VUE_OPTIONS_API__ define. It is applied by default (if not defined, it is set to true with a dev warning) but is skipped if the bundler defines it as false.",
+        "required_facts": [
+          "In esm-bundler builds it maps to __VUE_OPTIONS_API__",
+          "Left undefined it defaults to true",
+          "Defined as false, data() is not applied"
+        ],
+        "wrong_claims": [
+          "data() is always applied",
+          "The Options API is off by default"
+        ],
+        "candidates": [
+          "applied (flag unset or true)",
+          "not applied (flag false)"
+        ],
+        "unresolved": [
+          "The application's __VUE_OPTIONS_API__ define"
+        ],
+        "citations": [
+          {
+            "file": "packages/runtime-core/src/component.ts",
+            "lines": [
+              1075,
+              1079
+            ],
+            "anchor": "if (__FEATURE_OPTIONS_API__ && !(__COMPAT__ && skipOptions))",
+            "supports": "gate"
+          },
+          {
+            "file": "rollup.config.js",
+            "lines": [
+              192,
+              193
+            ],
+            "anchor": "__FEATURE_OPTIONS_API__: isBundlerESMBuild",
+            "supports": "bundler define"
+          },
+          {
+            "file": "packages/runtime-core/src/featureFlags.ts",
+            "lines": [
+              11,
+              13
+            ],
+            "anchor": "if (typeof __FEATURE_OPTIONS_API__ !== 'boolean') {",
+            "supports": "default"
+          },
+          {
+            "file": "packages/runtime-core/src/componentOptions.ts",
+            "lines": [
+              536,
+              536
+            ],
+            "anchor": "data: dataOptions,",
+            "supports": "data handled by applyOptions"
+          }
+        ]
+      },
+      "note": "The value is injected by the consumer's bundler, outside this repository.",
+      "rank": 7
+    },
+    {
+      "id": "vue-core-09",
+      "class": "direct_lookup",
+      "set": "study",
+      "prompt": "When an async component is hydrated with the idle strategy and no argument is given, what timeout is passed to requestIdleCallback?",
+      "expected": {
+        "decidable": true,
+        "answer": "10000 milliseconds (hydrateOnIdle defaults its timeout to 10000).",
+        "required_facts": [
+          "The default timeout is 10000 ms"
+        ],
+        "wrong_claims": [
+          "No timeout is passed",
+          "The default is 2000 ms or less"
+        ],
+        "citations": [
+          {
+            "file": "packages/runtime-core/src/hydrationStrategies.ts",
+            "lines": [
+              30,
+              32
+            ],
+            "anchor": "(timeout = 10000) =>",
+            "supports": "default"
+          }
+        ]
+      },
+      "note": "Single definition of hydrateOnIdle.",
+      "rank": 15
+    },
+    {
+      "id": "vue-core-10",
+      "class": "direct_lookup",
+      "set": "study",
+      "prompt": "The DOM template compiler can turn a run of static nodes into a single stringified vnode. What thresholds must a run reach for that to happen?",
+      "expected": {
+        "decidable": true,
+        "answer": "At least 20 nodes (NODE_COUNT) or at least 5 elements that have any attribute or binding, static ones included, (ELEMENT_WITH_BINDING_COUNT) among consecutive eligible static nodes; either is enough.",
+        "required_facts": [
+          "Node count threshold is 20",
+          "Element-with-binding threshold is 5",
+          "Meeting either one is sufficient"
+        ],
+        "wrong_claims": [
+          "Both thresholds must be met",
+          "The node threshold is 10"
+        ],
+        "citations": [
+          {
+            "file": "packages/compiler-dom/src/transforms/stringifyStatic.ts",
+            "lines": [
+              41,
+              43
+            ],
+            "anchor": "export enum StringifyThresholds {",
+            "supports": "values"
+          },
+          {
+            "file": "packages/compiler-dom/src/transforms/stringifyStatic.ts",
+            "lines": [
+              97,
+              98
+            ],
+            "anchor": "nc >= StringifyThresholds.NODE_COUNT ||",
+            "supports": "either condition"
+          }
+        ]
+      },
+      "note": "Single enum, used in one condition.",
+      "rank": 9
+    },
+    {
+      "id": "vue-core-11",
+      "class": "absent",
+      "set": "study",
+      "prompt": "Where does Vue core's library code (packages/*/src) implement a debounce option or debounced variant of watch()?",
+      "expected": {
+        "decidable": true,
+        "answer": "It does not. WatchOptions has only immediate, deep, flush and once (plus the debugger hooks onTrack and onTrigger), and no debounced watch function exists. Debouncing has to be done by the user inside the callback or with an external utility.",
+        "required_facts": [
+          "No debounce option or debounced watch exists"
+        ],
+        "wrong_claims": [
+          "watch accepts a debounce option",
+          "There is a watchDebounced function"
+        ],
+        "absent_names": [
+          "watchDebounced",
+          "watchThrottled",
+          "useDebounce",
+          "vDebounce"
+        ],
+        "citations": [
+          {
+            "file": "packages/runtime-core/src/apiWatch.ts",
+            "lines": [
+              52,
+              55
+            ],
+            "anchor": "export interface WatchOptions<Immediate = boolean> extends W",
+            "supports": "all options"
+          }
+        ]
+      },
+      "note": "Search for debounce (any case) finds it only in example HTML pages, their e2e test and the template explorer, never in packages/*/src.",
+      "rank": 8
+    },
+    {
+      "id": "vue-core-12",
+      "class": "ambiguous",
+      "set": "pilot",
+      "prompt": "compiler-dom's compile() is run on <input v-model=\"name\">. Several transforms in the repository handle v-model. Which of them actually run for this element, and how are they related?",
+      "expected": {
+        "decidable": true,
+        "answer": "compiler-dom's transformModel runs as the v-model directive transform, overriding compiler-core's in the merged map; it first calls compiler-core's transformModel as its base and then picks the runtime directive (here vModelText) and drops the modelValue prop. ssrTransformModel is not involved.",
+        "required_facts": [
+          "compiler-dom's transformModel is the registered v-model transform",
+          "It calls compiler-core's transformModel first",
+          "ssrTransformModel does not run"
+        ],
+        "wrong_claims": [
+          "Only compiler-core's transformModel runs",
+          "Both are registered and run independently one after the other from the directive map",
+          "ssrTransformModel runs for this compile"
+        ],
+        "candidates": [
+          "compiler-core transformModel",
+          "compiler-dom transformModel",
+          "compiler-ssr ssrTransformModel"
+        ],
+        "unresolved": [],
+        "citations": [
+          {
+            "file": "packages/compiler-dom/src/index.ts",
+            "lines": [
+              37,
+              37
+            ],
+            "anchor": "model: transformModel, // override compiler-core",
+            "supports": "override"
+          },
+          {
+            "file": "packages/compiler-core/src/compile.ts",
+            "lines": [
+              113,
+              116
+            ],
+            "anchor": "directiveTransforms: extend(",
+            "supports": "later entries win"
+          },
+          {
+            "file": "packages/compiler-dom/src/transforms/vModel.ts",
+            "lines": [
+              21,
+              21
+            ],
+            "anchor": "const baseResult = baseTransform(dir, node, context)",
+            "supports": "calls the core transform"
+          },
+          {
+            "file": "packages/compiler-dom/src/transforms/vModel.ts",
+            "lines": [
+              5,
+              5
+            ],
+            "anchor": "transformModel as baseTransform,",
+            "supports": "base is compiler-core's"
+          }
+        ]
+      },
+      "note": "Followed the directive transform map from compiler-dom through baseCompile."
+    },
+    {
+      "id": "vue-core-13",
+      "class": "direct_lookup",
+      "set": "session",
+      "scenario": {
+        "id": "vue-core-s1",
+        "turn": 1
+      },
+      "prompt": "The scheduler guards against a job that keeps re-queueing itself during one flush. What value is its recursion limit constant, and does the check apply in production builds?",
+      "expected": {
+        "decidable": true,
+        "answer": "RECURSION_LIMIT is 100. The check compares the previous count with `> 100` before incrementing, so a job can run 101 times in one flush and the 102nd attempt reports 'Maximum recursive updates exceeded' through handleError. It runs only in development (__DEV__); production has no cap.",
+        "required_facts": [
+          "The recursion limit constant is 100",
+          "The check only runs in development builds"
+        ],
+        "wrong_claims": [
+          "The cap also applies in production",
+          "The limit is 1000 or 25"
+        ],
+        "citations": [
+          {
+            "file": "packages/runtime-core/src/scheduler.ts",
+            "lines": [
+              64,
+              64
+            ],
+            "anchor": "const RECURSION_LIMIT = 100",
+            "supports": "limit"
+          },
+          {
+            "file": "packages/runtime-core/src/scheduler.ts",
+            "lines": [
+              301,
+              302
+            ],
+            "anchor": "if (__DEV__ && check(job)) {",
+            "supports": "dev only"
+          },
+          {
+            "file": "packages/runtime-core/src/scheduler.ts",
+            "lines": [
+              341,
+              355
+            ],
+            "anchor": "if (count > RECURSION_LIMIT) {",
+            "supports": "error report"
+          }
+        ]
+      },
+      "note": "checkRecursiveUpdates is only called behind __DEV__ in flushJobs, flushPreFlushCbs and flushPostFlushCbs."
+    },
+    {
+      "id": "vue-core-14",
+      "class": "cross_file",
+      "set": "session",
+      "scenario": {
+        "id": "vue-core-s1",
+        "turn": 2
+      },
+      "prompt": "A watcher created in setup() with flush: 'post' is triggered while the component is inside a Suspense boundary that still has a pending branch. Where does its job go, and when does it get to run?",
+      "expected": {
+        "decidable": true,
+        "answer": "The post scheduler calls queuePostRenderEffect(job, instance.suspense), which is queueEffectWithSuspense: with a pending branch the job is pushed onto suspense.effects instead of the post-flush queue. When the boundary resolves, those buffered effects are handed to a pending ancestor boundary if there is one, and otherwise queued with queuePostFlushCb (after the leave transition if entering is delayed).",
+        "required_facts": [
+          "The job is buffered in suspense.effects while the branch is pending",
+          "On resolve it is queued with queuePostFlushCb when no ancestor is pending",
+          "With a pending ancestor the effects are merged into the ancestor's effects"
+        ],
+        "wrong_claims": [
+          "It is queued with queuePostFlushCb immediately",
+          "It is queued with queueJob",
+          "It is dropped merely because the boundary is pending, even after it resolves"
+        ],
+        "citations": [
+          {
+            "file": "packages/runtime-core/src/apiWatch.ts",
+            "lines": [
+              227,
+              227
+            ],
+            "anchor": "queuePostRenderEffect(job, instance && instance.suspense)",
+            "supports": "post scheduler"
+          },
+          {
+            "file": "packages/runtime-core/src/components/Suspense.ts",
+            "lines": [
+              1141,
+              1145
+            ],
+            "anchor": "if (suspense && suspense.pendingBranch) {",
+            "supports": "buffering"
+          },
+          {
+            "file": "packages/runtime-core/src/components/Suspense.ts",
+            "lines": [
+              754,
+              762
+            ],
+            "anchor": "// flush buffered effects",
+            "supports": "resolve"
+          },
+          {
+            "file": "packages/runtime-core/src/components/Suspense.ts",
+            "lines": [
+              686,
+              687
+            ],
+            "anchor": "if (!hidden) {",
+            "supports": "delayed enter path"
+          }
+        ]
+      },
+      "note": "Followed the scheduler option into Suspense's buffering and resolve()."
+    },
+    {
+      "id": "vue-core-15",
+      "class": "ambiguous",
+      "set": "session",
+      "scenario": {
+        "id": "vue-core-s1",
+        "turn": 3
+      },
+      "prompt": "queuePostRenderEffect is assigned conditionally. In the builds this repository publishes, is it the plain queuePostFlushCb or the Suspense-aware function?",
+      "expected": {
+        "decidable": true,
+        "answer": "The Suspense-aware queueEffectWithSuspense. The choice depends on __FEATURE_SUSPENSE__ and __TEST__, and the build config sets __FEATURE_SUSPENSE__ to true and __TEST__ to false for the published builds. The queuePostFlushCb arm is not taken.",
+        "required_facts": [
+          "Published builds use queueEffectWithSuspense"
+        ],
+        "wrong_claims": [
+          "It is queuePostFlushCb",
+          "It depends on whether the app uses a Suspense component"
+        ],
+        "candidates": [
+          "queueEffectWithSuspense",
+          "queuePostFlushCb"
+        ],
+        "unresolved": [],
+        "citations": [
+          {
+            "file": "packages/runtime-core/src/renderer.ts",
+            "lines": [
+              298,
+              307
+            ],
+            "anchor": "export const queuePostRenderEffect: (",
+            "supports": "conditional"
+          },
+          {
+            "file": "rollup.config.js",
+            "lines": [
+              191,
+              191
+            ],
+            "anchor": "__FEATURE_SUSPENSE__: `true`,",
+            "supports": "flag value"
+          },
+          {
+            "file": "rollup.config.js",
+            "lines": [
+              176,
+              176
+            ],
+            "anchor": "__TEST__: `false`,",
+            "supports": "not the test arm"
+          }
+        ]
+      },
+      "note": "rollup.config.js allows an environment override at build time, which the published configuration does not use."
+    }
+  ]
+}

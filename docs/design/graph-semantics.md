@@ -57,7 +57,7 @@ Objects that outside code could assemble are not considered. For example, a call
 | File modes and empty directories | Not covered. Windows does not keep the executable bit. |
 | Paths | UTF-8 without newlines. Others are not supported. |
 
-**Undecided: working trees.** ZE-M0 pins commits and fixtures only, so this rule does not say how to digest a tree with uncommitted, untracked or ignored files, or whether to hash its checked-out bytes or the bytes Git would store. The first choice makes the same commit differ between LF and CRLF checkouts. A digest shared between tools has to settle this. It also has to cover link targets and submodule commits, and carry a version.
+**Working trees use another rule.** This one covers pinned commits and fixtures only. [Snapshot identity](../architecture.md#snapshot-identity) defines the rule for a tree with uncommitted or untracked files. It hashes the bytes on disk, covers link targets and submodule commits, and carries a version. The two digests are never compared with each other.
 
 ## Symbols
 
@@ -209,6 +209,29 @@ In a label, `completeness` is the strongest claim the source supports and `block
 For whole answers, claiming `complete` when the label is `partial`, or while results are missing, is **false completeness**. Count it on its own, because it is the error that makes an agent act on a wrong "no callers". Claiming `partial` when the label is `complete` is a coverage limit.
 
 Grade `references` against the exact set of sites. A site that only has the subject as a candidate is never a result: reporting it is a false positive and leaving it out is correct. Grade completeness separately. A blocker makes the answer `partial`, while a `dispatch` site with complete candidates allows a `complete` answer that omits the site. Grade `callers` and `callees` by certainty: a `possible` label returned as `certain` is wrong, and one left out of a `partial` answer is missed but disclosed.
+
+**Alias tokens.** An import or re-export can introduce a new name, which the label records in `alias`. Some tools report a reference at that name as well as at the site. The alias token is the first match of the alias after the site's text on the same line.
+
+| Reported at the alias token | Grade |
+| --- | --- |
+| The edge's `to` symbol | Ignored. Neither a true nor a false positive. |
+| Any other symbol | Wrong |
+
+It never stands in for the site. A tool that reports only the alias token has missed the edge. This covers only the alias token of a labelled edge, and later uses of the new name are graded as usual.
+
+For example, line 10 of `src/lib.rs` in `rust-similar-names` is:
+
+```rust
+pub use legacy::parse_config as parse_legacy_config;
+```
+
+The label's site is `parse_config` at column 17, `to` is `src/legacy.rs#parse_config` and `alias` is `parse_legacy_config`, found at column 33.
+
+| Tool reports | Result |
+| --- | --- |
+| `src/legacy.rs#parse_config` at columns 17 and 33 | One correct edge |
+| `src/legacy.rs#parse_config` at column 33 only | One missed edge |
+| `src/legacy.rs#parse_config` at column 17, `src/config.rs#parse_config` at column 33 | One correct edge and one wrong |
 
 Compute precision and recall per language and edge kind, with counts. Leave out edges to external symbols, locals, parameters and modules. SCIP has no call role, so score its occurrences as references, where a labelled call also counts as a reference.
 

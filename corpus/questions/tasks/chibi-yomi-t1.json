@@ -1,0 +1,60 @@
+{
+ "schema_version": 1,
+ "canary": "zxcanary-246aefbba737d18af7d45f4c",
+ "id": "chibi-yomi-t1",
+ "corpus": "chibi-yomi",
+ "tree_sha256": "7d7382067713c7c71fcb1ea1887834b3373e51705fe457e1f5df6aaa881e0803",
+ "prompt": "Let sentences with nothing to read be skipped instead of failing the whole batch. `Reader.read_batch` gets a keyword argument `skip_unreadable` (default False). When it is True, a sentence that would raise `NothingToRead` gives None at its position in the returned list; other errors are still raised. With False, and for `Reader.read`, behaviour is unchanged. The `chibi-yomi read` command gets a `--skip-unreadable` flag that prints the line `null` for such a sentence, so that output lines stay aligned with the input sentences.",
+ "citations": [
+  {
+   "file": "src/chibi_yomi/infer.py",
+   "lines": [
+    93,
+    96
+   ],
+   "anchor": "def read_batch(self, texts",
+   "supports": "the batch reading method"
+  },
+  {
+   "file": "src/chibi_yomi/cli.py",
+   "lines": [
+    8,
+    15
+   ],
+   "anchor": "def cmd_read(args):",
+   "supports": "the read command"
+  },
+  {
+   "file": "src/chibi_yomi/cli.py",
+   "lines": [
+    90,
+    93
+   ],
+   "anchor": "p = sub.add_parser(\"read\"",
+   "supports": "the read command's options"
+  }
+ ],
+ "check": {
+  "image": "python:3.12-slim",
+  "files": [
+   {
+    "from": "chibi-yomi-t1/check_skip_unreadable.py",
+    "to": "check_skip_unreadable.py"
+   }
+  ],
+  "setup": "python -m venv .venv && .venv/bin/pip install --index-url https://download.pytorch.org/whl/cpu torch==2.15.0 && .venv/bin/pip install numpy==2.4.6 safetensors==0.8.0",
+  "command": "PYTHONPATH=src .venv/bin/python -B check_skip_unreadable.py"
+ },
+ "status": "validated",
+ "validation": {
+  "date": "2026-12-22",
+  "host": "Linux aarch64",
+  "at_pinned_commit": "fails: TypeError, read_batch got an unexpected keyword argument skip_unreadable",
+  "with_reference": "check exits 0 and prints ok",
+  "reference_sha256": "049da2a37b8985b8ae293206dad314b08e6c3f34a1702d10b8169fe1ccc194d1",
+  "commands": [
+   "python -m venv .venv && .venv/bin/pip install --index-url https://download.pytorch.org/whl/cpu torch==2.15.0 && .venv/bin/pip install numpy==2.4.6 safetensors==0.8.0",
+   "PYTHONPATH=src .venv/bin/python -B check_skip_unreadable.py"
+  ]
+ }
+}

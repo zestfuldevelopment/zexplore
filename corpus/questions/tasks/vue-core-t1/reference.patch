@@ -1,0 +1,57 @@
+Reference solution for vue-core-t1. zxcanary-3f1c4faf815336fa68295727
+diff --git a/packages/reactivity/src/effectScope.ts b/packages/reactivity/src/effectScope.ts
+index 0a930b5..e775084 100644
+--- a/packages/reactivity/src/effectScope.ts
++++ b/packages/reactivity/src/effectScope.ts
+@@ -22,0 +23,8 @@
++  /**
++   * @internal
++   */
++  pauseCbs: (() => void)[] = []
++  /**
++   * @internal
++   */
++  resumeCbs: (() => void)[] = []
+@@ -69,0 +78,5 @@
++      if (!this._isPaused) {
++        this._isPaused = true
++        const cbs = this.pauseCbs.slice()
++        for (let j = 0; j < cbs.length; j++) cbs[j]()
++      }
+@@ -101,0 +115,2 @@
++        const cbs = this.resumeCbs.slice()
++        for (let j = 0; j < cbs.length; j++) cbs[j]()
+@@ -174,0 +190,2 @@
++      this.pauseCbs.length = 0
++      this.resumeCbs.length = 0
+@@ -242,0 +260,16 @@
++
++export function onScopePause(fn: () => void, failSilently = false): void {
++  if (activeEffectScope) {
++    if (activeEffectScope.active) activeEffectScope.pauseCbs.push(fn)
++  } else if (__DEV__ && !failSilently) {
++    warn(`onScopePause() is called when there is no active effect scope.`)
++  }
++}
++
++export function onScopeResume(fn: () => void, failSilently = false): void {
++  if (activeEffectScope) {
++    if (activeEffectScope.active) activeEffectScope.resumeCbs.push(fn)
++  } else if (__DEV__ && !failSilently) {
++    warn(`onScopeResume() is called when there is no active effect scope.`)
++  }
++}
+diff --git a/packages/reactivity/src/index.ts b/packages/reactivity/src/index.ts
+index f0445e8..35bd561 100644
+--- a/packages/reactivity/src/index.ts
++++ b/packages/reactivity/src/index.ts
+@@ -79,0 +80,2 @@
++  onScopePause,
++  onScopeResume,
+diff --git a/packages/runtime-core/src/index.ts b/packages/runtime-core/src/index.ts
+index 792a28b..5c938e6 100644
+--- a/packages/runtime-core/src/index.ts
++++ b/packages/runtime-core/src/index.ts
+@@ -38,0 +39,2 @@
++  onScopePause,
++  onScopeResume,

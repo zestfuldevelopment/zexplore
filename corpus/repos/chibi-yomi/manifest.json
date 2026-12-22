@@ -1,0 +1,125 @@
+{
+  "schema_version": 1,
+  "id": "chibi-yomi",
+  "description": "simulacra-inc/chibi-yomi pinned for ZE-M0 evaluation. Selection reasons are in ../selection.json.",
+  "requirements": [
+    "EXP-COV-001",
+    "EXP-PLAT-001"
+  ],
+  "languages": [
+    "python"
+  ],
+  "source": {
+    "type": "git",
+    "url": "https://github.com/simulacra-inc/chibi-yomi",
+    "commit": "ed5ebba7e4efe26f8cc51f1da48443aa7d1a0b49",
+    "licence": "Apache-2.0"
+  },
+  "file_count": 46,
+  "tree_sha256": "7d7382067713c7c71fcb1ea1887834b3373e51705fe457e1f5df6aaa881e0803",
+  "files": [
+    {
+      "path": "src/chibi_yomi/cli.py",
+      "bytes": 6574,
+      "sha256": "172dc97f444e69d3c8bb80e03d4db1a669635b0b6a331e8ce19f7a5923face80",
+      "line_endings": "lf",
+      "language": "python",
+      "role": "source"
+    },
+    {
+      "path": "src/chibi_yomi/config.py",
+      "bytes": 3187,
+      "sha256": "52b55478ac3bb3f8d831a4dd91d408b3781a69d7543f3357ee1ff47c163b794c",
+      "line_endings": "lf",
+      "language": "python",
+      "role": "source"
+    },
+    {
+      "path": "src/chibi_yomi/evaluate.py",
+      "bytes": 19583,
+      "sha256": "c0f47ba5ccf65d9348d1cae7302f59a541cdde41c8fb84afe95f8e0144133c80",
+      "line_endings": "lf",
+      "language": "python",
+      "role": "source"
+    },
+    {
+      "path": "src/chibi_yomi/infer.py",
+      "bytes": 5792,
+      "sha256": "9c692d2a9de4abab93d03dbae8b240144ca6a723308af722711b7a9b32a1c546",
+      "line_endings": "lf",
+      "language": "python",
+      "role": "source"
+    },
+    {
+      "path": "src/chibi_yomi/modal/app.py",
+      "bytes": 10857,
+      "sha256": "a8947c5e5a11070728ad59f6a6d80917f6bb80d7fa3589d33799197c3cffc66d",
+      "line_endings": "lf",
+      "language": "python",
+      "role": "source"
+    },
+    {
+      "path": "src/chibi_yomi/model.py",
+      "bytes": 5026,
+      "sha256": "da5f35e89a0ea6b9bf8dbcccf37d3e819794f1f28ecc2bee773dadf188e54903",
+      "line_endings": "lf",
+      "language": "python",
+      "role": "source"
+    },
+    {
+      "path": "src/chibi_yomi/prepare/english.py",
+      "bytes": 10912,
+      "sha256": "ea7309bba7b77ec3eedb838f1d3a0cab0c65ebea8759d284031124e75d07a9aa",
+      "line_endings": "lf",
+      "language": "python",
+      "role": "source"
+    },
+    {
+      "path": "src/chibi_yomi/prepare/haqumei.py",
+      "bytes": 5379,
+      "sha256": "019032146fab298ea991361de4e101807700b7484dfa01aeb4eebc608f9e50eb",
+      "line_endings": "lf",
+      "language": "python",
+      "role": "source"
+    },
+    {
+      "path": "src/chibi_yomi/prepare/synthetic.py",
+      "bytes": 9267,
+      "sha256": "bb8e8e12e1422a0f089ab611882afa4475e50048eebd1012628dedfcbf73a593",
+      "line_endings": "lf",
+      "language": "python",
+      "role": "source"
+    },
+    {
+      "path": "src/chibi_yomi/text.py",
+      "bytes": 14895,
+      "sha256": "ff1fb004cec6b6bab1c58a3fbf57e389529d288aafc586599e7442f5e0acf0b3",
+      "line_endings": "lf",
+      "language": "python",
+      "role": "source"
+    },
+    {
+      "path": "src/chibi_yomi/train.py",
+      "bytes": 10395,
+      "sha256": "dafb473b53292cc7e02ab7a9631c45a6e99b73ed0e120b0b600dd04039a07a11",
+      "line_endings": "lf",
+      "language": "python",
+      "role": "source"
+    },
+    {
+      "path": "src/chibi_yomi/words.tsv",
+      "bytes": 193974,
+      "sha256": "81fe65501b38d1428b8b23b721163d4cd80a2add9789f30fa1b66f799c0e5c3e",
+      "line_endings": "lf",
+      "language": null,
+      "role": "other"
+    }
+  ],
+  "excluded": [],
+  "filesystem": {
+    "requires_case_sensitive": false,
+    "requires_unicode_preserving": false,
+    "requires_symlinks": false,
+    "longest_path_bytes": 43
+  }
+}

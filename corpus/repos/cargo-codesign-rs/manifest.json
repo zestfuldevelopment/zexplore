@@ -1,0 +1,117 @@
+{
+  "schema_version": 1,
+  "id": "cargo-codesign-rs",
+  "description": "sassman/cargo-codesign-rs pinned for ZE-M0 evaluation. Selection reasons are in ../selection.json.",
+  "requirements": [
+    "EXP-COV-001",
+    "EXP-PLAT-001"
+  ],
+  "languages": [
+    "rust"
+  ],
+  "source": {
+    "type": "git",
+    "url": "https://github.com/sassman/cargo-codesign-rs",
+    "commit": "3ccc786f1a6eec5f717fc4202270f7d40030af53",
+    "licence": "MIT OR Apache-2.0"
+  },
+  "file_count": 84,
+  "tree_sha256": "303b1435eb53c240c6d68d57ad02b82d9d1465f9809289cc8bb306f431f8660e",
+  "files": [
+    {
+      "path": "src/ci.rs",
+      "bytes": 3153,
+      "sha256": "c69a8fb3a8bd1645ba335bb434d14c5e0b6f5f6dab28a5f894d6c9a6f246d046",
+      "line_endings": "lf",
+      "language": "rust",
+      "role": "source"
+    },
+    {
+      "path": "src/config/mod.rs",
+      "bytes": 3085,
+      "sha256": "4777adbf2a5063a169889cc9945686479438d68d3835e37dbee5a3a9596e8f85",
+      "line_endings": "lf",
+      "language": "rust",
+      "role": "source"
+    },
+    {
+      "path": "src/config/resolve.rs",
+      "bytes": 1981,
+      "sha256": "301b77b81ba7d690a2362e81d7ffff597e08791f84dc3a6bae42785553ed6932",
+      "line_endings": "lf",
+      "language": "rust",
+      "role": "source"
+    },
+    {
+      "path": "src/ds_store/encode.rs",
+      "bytes": 8638,
+      "sha256": "45311c52706f6acb8694960d450cb5a1b12f81807a57a7ad3280678138abf00b",
+      "line_endings": "lf",
+      "language": "rust",
+      "role": "source"
+    },
+    {
+      "path": "src/ds_store/mod.rs",
+      "bytes": 18918,
+      "sha256": "c56b6862314ba8f2ffcb842f1685ef4e6fa08b80451a184a749e3c1bac9b8d49",
+      "line_endings": "lf",
+      "language": "rust",
+      "role": "source"
+    },
+    {
+      "path": "src/main.rs",
+      "bytes": 44917,
+      "sha256": "7c896ee4942a7a673c6a020d10772d36b26dd849c46bb473f9e995e54c64cb5c",
+      "line_endings": "lf",
+      "language": "rust",
+      "role": "source"
+    },
+    {
+      "path": "src/platform/linux.rs",
+      "bytes": 5872,
+      "sha256": "7eed8580cca732435e631c55338520670538f5cff0a60270e8404c9c78d1725f",
+      "line_endings": "lf",
+      "language": "rust",
+      "role": "source"
+    },
+    {
+      "path": "src/platform/macos.rs",
+      "bytes": 28660,
+      "sha256": "3d14cf60056a8b8066f5c1298b4c97236a45b331efa2926a7271b138e7b004bd",
+      "line_endings": "lf",
+      "language": "rust",
+      "role": "source"
+    },
+    {
+      "path": "src/platform/windows.rs",
+      "bytes": 4739,
+      "sha256": "0c0297d30dec074584ee93f3f3607c39dec29566db92231e8ab3ffbac0c7b242",
+      "line_endings": "lf",
+      "language": "rust",
+      "role": "source"
+    },
+    {
+      "path": "src/status.rs",
+      "bytes": 7405,
+      "sha256": "a3d6be3f1a4f74e268a3e1ed0e1c21eb42f0112a1dbdb66ac4abf0eb52b2980f",
+      "line_endings": "lf",
+      "language": "rust",
+      "role": "source"
+    },
+    {
+      "path": "src/subprocess.rs",
+      "bytes": 3774,
+      "sha256": "66364d285e9f599bdbad3243be2a48fa8d9417fd791caabd883d2d16788e08ea",
+      "line_endings": "lf",
+      "language": "rust",
+      "role": "source"
+    }
+  ],
+  "excluded": [],
+  "filesystem": {
+    "requires_case_sensitive": false,
+    "requires_unicode_preserving": false,
+    "requires_symlinks": false,
+    "longest_path_bytes": 44
+  }
+}

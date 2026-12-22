@@ -1,0 +1,44 @@
+$ codegraph callers reflect -j -p .
+{
+  "symbol": "reflect",
+  "targets": [
+    {
+      "name": "reflect",
+      "kind": "function",
+      "filePath": "py/app.py",
+      "startLine": 26,
+      "id": "function:28e0b03587c29f6d4d160eb330b25d20",
+      "qualifiedName": "reflect",
+      "language": "python"
+    }
+  ],
+  "ambiguous": false,
+  "aggregation": "definition",
+  "filteredOut": false,
+  "definitions": [
+    {
+      "definition": {
+        "name": "reflect",
+        "kind": "function",
+        "filePath": "py/app.py",
+        "startLine": 26,
+        "id": "function:28e0b03587c29f6d4d160eb330b25d20",
+        "qualifiedName": "reflect",
+        "language": "python"
+      },
+      "roots": [
+        "function:28e0b03587c29f6d4d160eb330b25d20"
+      ],
+      "callers": [],
+      "edges": [],
+      "total": 0,
+      "limit": 20,
+      "truncated": false
+    }
+  ],
+  "callers": [],
+  "total": 0,
+  "limit": 20,
+  "truncated": false
+}
+[exit 0]

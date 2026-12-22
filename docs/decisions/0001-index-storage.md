@@ -1,23 +1,25 @@
 # 0001 · Index storage and generations
 
-**Status: proposed.** It stays proposed until the parser evidence (ZEXP-13) and the reuse evidence (ZEXP-12) are merged. ZEXP-14 owns this record.
+**Status: recommended. Waiting for the project owner's acceptance.** The evidence it waited for is merged: [parsers and SCIP](../evaluation/tree-sitter-scip.md) (ZEXP-13) and [SpannerCG and CodeGraph](../evaluation/spannercg-codegraph.md) (ZEXP-12). Only the project owner's answer changes the status to accepted. Written under ZEXP-14, updated under ZEXP-39.
 
-It covers EXP-FRESH-001 and 002, EXP-PERF-001 and 002, EXP-RES-001, EXP-DET-001 and 002, and EXP-PLAT-002 and 004. No verification matrix entry changes: the measurements come from a [spike](../../spikes/storage) on synthetic graphs.
+It covers EXP-FRESH-001, 002, 004 and 005, EXP-PERF-001 and 002, EXP-RES-001, EXP-DET-001 and 002, EXP-EVAL-003, and EXP-PLAT-002, 004 and 006. No verification matrix entry changes: the measurements come from a [spike](../../spikes/storage) on synthetic graphs.
 
 Claims are marked **observed** (this spike), **documented** (by a vendor, not tested here) or **unknown**.
 
 ## Decision
 
 1. **Store the index in SQLite, in WAL mode, one database per worktree.** Publish each generation as one transaction.
-2. **Never replace or rename an index file that has a published name.** A new schema, parser or configuration gets a new file name.
+2. **Never replace or rename an index file that has a published name.** A new format, parser or configuration gets a new file name.
 3. **Export a finished single-file copy for read-only consumers** such as sandboxes, and later for the shared bases in ZE-M4.
 4. **Identify a snapshot by its content**, not by its revision or generation number.
 5. **Keep what a file says apart from what it resolves to**, and rebind by lookup key when a dependency changes.
-6. **Index uncommitted edits from ZE-M1.** This changes the schedule and needs John's approval (see [Uncommitted changes](#uncommitted-changes)).
+6. **Index uncommitted edits from ZE-M1**, as EXP-FRESH-004 requires (see [Uncommitted changes](#uncommitted-changes)).
 
 ## Why SQLite
 
-Query speed does not decide this. At 50,000 files every store finds the callers of a symbol in under 5 ms at the median, and the slowest p95 for any query is 28 ms. That p95 comes from names shared by thousands of definitions. The EXP-PERF-001 target is 100 ms, but on a corpus that is not declared yet.
+Query speed does not decide this. At 50,000 files every store finds the callers of a symbol in under 5 ms at the median, and the slowest p95 for any query is 28 ms. That p95 comes from names shared by thousands of definitions.
+
+**The 100 ms target of EXP-PERF-001 is still unproven.** Its [corpus](../verification-matrix.md#performance-reference) is declared: nine pinned repositories, each of which must meet the target. The largest, django, has 2,943 Python files. The spike used larger graphs, but synthetic ones, and timed only the store. It did not run any of the nine repositories, a real parser, or the CLI and MCP layers.
 
 The stores differ in what an update costs and in what happens when several processes share an index.
 
@@ -57,21 +59,31 @@ The `sqlite-copy` query times above were taken before the spike opened finished 
 | --- | --- | --- | --- | --- | --- |
 | Complete generation after a kill | Yes | Yes | Yes | Yes | Yes |
 | Readable after a kill without a writer | Yes | Yes | **No** | Yes | Yes |
-| Second writer | Error after the timeout | Error after the timeout | Error after the timeout | **Waits without limit** | Error after the timeout |
+| Second writer, index already open | Error after 2 s, as set | Error after 2 s | Error after 2 s | **Waited 6 s**, until the first finished | Error after 2 s |
+| Second writer, opening the index | Error after 2 s | Error after 2 s | **Waited 6 s** | **Waited 6 s** | Error after 2 s |
 | Index size after a reader holds one snapshot for 200 commits | 1.3 GB, then 16 MB after close | 13 MB | **2.2 GB, stays** | **2.0 GB, stays** | 10 MB |
 | Read-only directory | Yes, if the WAL files are kept | Yes | Yes | **No** | Yes |
-| Read-only mount, snapshot held while a writer commits | Correct | Correct | Correct | **Unreadable** | Correct |
+| Reader beside a running writer, on Windows | Correct | Correct | Correct | **Reader crashed** | Correct |
+| Live read-only mount, snapshot held while a writer commits | Correct | Correct | Correct | **Unreadable** | Correct |
 
-**SQLite is not the fastest.** At 50,000 files LMDB updates in a third to two thirds of the time, and redb is quicker for small edits. Both have a failure in this table that a user would hit. The copied and flat files have none, but each edit costs 0.5 s and 5 s at that size. SQLite in WAL mode avoids both problems, and a one-file update takes 31 ms.
+**SQLite is not the fastest.** At 50,000 files LMDB updates in a third to two thirds of the time, and redb is quicker for small edits. SQLite is preferred because of how the others behave when processes share an index:
 
-With eight reader processes and one writer at 10,000 files, no store returned an error or a mixed generation (observed). The worst reader's p95 was 0.11 ms for SQLite with `NORMAL`. The spike also killed the writer 390 to 513 times per store beside a live reader, and the reader never saw an error, a mixed generation or an empty index. ZEXP-12 found that a CodeGraph rebuild can fail that check: a kill or a competing reader left an empty index, and the query exited 0 with no results.
+- **redb** refuses every reader after a crash until a writer has repaired the file.
+- **LMDB and redb** miss the bounded wait that EXP-PLAT-004 asks for. The holder in the test released after 6 seconds, so 6 seconds is what was observed. LMDB's source has no timeout: it takes the write lock with `pthread_mutex_lock`, or `WaitForSingleObject(…, INFINITE)` on Windows ([`mdb.c`](https://github.com/LMDB/lmdb/blob/mdb.master/libraries/liblmdb/mdb.c), `LOCK_MUTEX0`). An application could add its own lock around either store.
+- **LMDB readers crash on Windows.** Beside a writer that was never killed, both read-only readers ended with an access violation (`0xc0000005`) while the file grew from 3 MB to 105 MB (observed). The likely cause, read in the source and not proven, is that a read-only open on Windows maps only the size the file has at that moment (`mdb_env_map`). Opening readers with write access might avoid it. That is untested, and a sandbox could not do it.
+- **LMDB** is also unsafe through a live read-only mount. That matters only if a sandbox reads the live index. It would not affect an exported copy.
+- **The copied and flat files** have none of these problems, but each edit costs 0.5 s and 5 s at 50,000 files. SQLite in WAL mode takes 31 ms.
+
+**Readers beside a writer**, on the local Linux host (observed). With eight reader processes and one writer at 10,000 files, no store returned an error or a mixed generation, and the writer finished. The worst reader's p95 was 0.28 ms for SQLite. In a second test the writer was killed 179 to 491 times per store beside one live reader. The reader checked two canary rows and one sampled caller query per snapshot, not every row, and found no error or mixed generation. After the last kill, every row matched the oracle.
+
+**Using SQLite is not enough.** CodeGraph 1.6.7 also stores its graph in SQLite, and its rebuild is not atomic ([observed by ZEXP-12](../evaluation/spannercg-codegraph.md#rebuild-and-publication)). With a reader running, 1 of 10 rebuilds failed and left an empty index. After a kill in the first 600 ms, the next query found nothing and exited 0 without a warning. After a later kill, about half the edges were missing. The safety here comes from publishing each generation in one transaction, and from never reporting an unpublished index as an empty answer.
 
 ### Settings that matter
 
 - **SQLite 3.51.3 or later.** Versions 3.7.0 to 3.51.2 can corrupt a WAL database when a checkpoint races a write ([documented](https://www.sqlite.org/wal.html), with backports in 3.44.6 and 3.50.7). The spike bundles 3.55.0. Bundle SQLite and refuse to run against an older one.
 - **`synchronous=NORMAL`.** A power cut may lose the last commits but should not corrupt the file ([documented](https://www.sqlite.org/pragma.html#pragma_synchronous)). The index can be rebuilt, so that is a fair trade.
 - **Keep the WAL files on close** (`SQLITE_FCNTL_PERSIST_WAL`). Without them, a process that may not write to the directory cannot open the index after the writer exits (observed).
-- **Never open the live file with `immutable=1`.** Four readers that did so, opening the file afresh for each query while a writer committed, got 1,226 errors and 142 mixed generations in 69,157 queries (observed).
+- **Never open the live file with `immutable=1`.** Four readers that did so, opening the file afresh for each query while a writer committed, got 612 errors and 38 mixed generations in 20,199 queries (observed).
 - **Never hold a snapshot between requests.** The time limit on a query also bounds WAL growth.
 - **Check that `PRAGMA journal_mode=WAL` returns `wal`.** WAL needs shared memory between processes on one machine (documented), so refuse network file systems with a clear error. They are untested here.
 
@@ -79,10 +91,20 @@ With eight reader processes and one writer at 10,000 files, no store returned an
 
 A write transaction replaces the facts of the changed files, rebinds the affected references and sets the generation, then commits. A reader opens a read transaction and reads the generation first. Everything in that query then comes from one generation, and other processes see the new one at their next query.
 
-- **First build.** It is one transaction. If it is interrupted, the file has no generation and a query reports "no index". It must not report an empty answer (EXP-COV-003).
-- **New schema, parser version or configuration.** Their digest is part of the file name, `index-<digest>.db`. The old index keeps serving until the new one commits, and two zexplore versions do not fight over one file. Old files are deleted later, on a best-effort basis.
+- **First build.** It is one transaction. If it is interrupted, the file has no generation and a query reports "no index". It must not report an empty answer (EXP-COV-003). Report "no index" only after checking that the schema is empty. Any other failure to read is damage or refusal and needs its own error.
+- **New parser version or configuration.** Their digest is part of the file name. The old index keeps serving until the new one commits. An old file is deleted later on a best-effort basis, but only if it has this zexplore's own format version.
 - **Two writers.** The second waits up to a limit, then returns a "locked, retry" error. It never waits without limit (EXP-PLAT-004).
 - **Export.** `VACUUM INTO` writes a temporary file, which is synced and renamed to a new name, `gen-<n>.db`. Consumers take the highest number and open it with `immutable=1`, which is safe because nobody writes that file again.
+
+### Format version
+
+- **Where it is.** The format version is a whole number, raised by any change to the tables or their meaning. It is in the file name, `index-v<format>-<digest>.db`, so two versions normally never open the same file. It is also in the SQLite header: `user_version` holds the number and `application_id` marks the file as zexplore's.
+- **Creating a file.** Set both fields in one transaction, then switch to WAL, then build the index. In that order the main file's header is right even while later commits are only in the WAL file. Stamped after the switch, the header still read 0 (observed). The number never changes afterwards.
+- **Before anything is written.** Read the two fields from the first 100 bytes, without opening the file through SQLite, because opening a database for writing can change it. Reading them changed no file, and `VACUUM INTO` copied both fields to the export (observed). A writer checks again inside its write transaction.
+- **Unknown version or marker.** Leave the file untouched and build beside it. A file that is not empty and has no version counts as unknown, even if an interrupted build made it. If the name itself is taken by such a file, add `-2`, `-3` and so on. Never overwrite, migrate or delete a file with another format version, because another zexplore may be using it. The cost is disk space, so list such files with their `-wal`, `-shm` and `-journal` companions and let the user remove them. Only a caller granted the whole repository gets the list, because the sizes hint at hidden content.
+- **Cannot write.** If there is no file with a known version and none can be built, report the index as unusable and give the version found. Never report an empty answer (EXP-COV-003). The same applies to an exported file in a sandbox.
+
+An empty file with zexplore's own name is a creation that was interrupted, and may be filled. The spike does not implement these rules. ZE-M1 needs a test in which two format versions share a directory.
 
 ### Windows
 
@@ -95,40 +117,46 @@ Tested on Windows Server 2025 with NTFS, on a hosted x86-64 runner (observed):
 
 Linux and macOS allowed all of these. So a design that swaps in a new SQLite file fails on Windows whenever a reader is open. This design never does that: a commit changes the file in place, and an export or a new configuration gets a new name. Deleting an old file may fail while a reader holds it, so ignore the failure and try again later.
 
-On all four targets a reader kept its snapshot through 200 commits, a killed writer left a complete generation, and a second SQLite writer got "database is locked" after two to three seconds. The wait was set to two seconds.
+All four targets passed the corrected checks, with one known failure: the LMDB reader crash on Windows described [above](#why-sqlite). On each target (observed, [run 51177851379](https://github.com/zestfuldevelopment/zexplore/actions/runs/51177851379)):
+
+- 200 kills per store left the last published generation or the one in flight, with every row matching the oracle, or a confirmed unpublished index on a first build.
+- SQLite was killed 98 to 559 times beside a live reader, across its three variants, with no error or mixed generation in the queries that the reader sampled.
+- A reader kept its snapshot through 200 commits.
+- A second SQLite WAL writer got "database is locked" after 2 to 3.1 seconds. The wait was set to 2 seconds.
 
 Opening the index from a read-only directory is not tested on Windows.
 
 ### Sandboxes and read-only mounts
 
-A sandbox that loses its scratch storage needs a prepared index. Results through a read-only bind mount with four reader processes, on Linux (observed):
+A sandbox that loses its scratch storage needs a prepared index. These results are for a **live** index that a writer outside the mount keeps changing, except for the first row. They used a read-only bind mount and four reader processes on Linux (observed):
 
 | Store | Files it needs | While a writer outside publishes |
 | --- | --- | --- |
-| Exported SQLite file, `immutable=1` | The one file. No lock, journal or shared memory. | Correct. Mount the directory, not the file, to see newer exports. |
+| Exported SQLite file, `immutable=1` (fits EXP-PLAT-006) | The one file. No lock, journal or shared memory. | Correct. Mount the directory, not the file, to see newer exports. |
 | Live SQLite WAL | `-wal` and `-shm` must already exist | Correct, also after the writer was killed |
 | redb | Its file | Correct, but refuses to open after a writer was killed |
-| LMDB | Its file. It cannot register the reader. | Not safe. A held snapshot became unreadable in 5 of 5 tries. |
+| LMDB | Its file. It skips its lock file on a read-only file system, so the writer cannot see the reader. | Not safe. A held snapshot became unreadable in [5 of 5 recorded trials](../../spikes/storage/results/read-only-mount-linux-arm64.txt). Short queries failed now and then. In the main log, one of 222,897 queries failed with one environment kept open. With a fresh open per query, one query failed and one of four readers stopped on `MDB_CORRUPTED`. [Six repeats](../../spikes/storage/results/read-only-mount-lmdb-live-repeats.txt) of the first case had no failures. |
 | Flat file | The one file | Correct |
 
 **Give sandboxes the exported file.** The live WAL file worked only because both sides shared one kernel. With gVisor or a microVM the shared memory may not be shared, and that is unknown. Exporting a 10,000-file index took 304 ms at the median (10 samples, slowest 1.5 s) and produced 115 MiB, so export when a sandbox starts or after a quiet period, not after every edit. A sandbox cannot update this copy. If its files differ from the snapshot, it must return partial results and name the stale files.
 
 ## Snapshot and file identity
 
-**Snapshot ID.** Extend the tree digest from the [graph semantics](https://github.com/zestfuldevelopment/zexplore/pull/2) draft (ZEXP-9), which is SHA-256 over the sorted file digests and paths. That draft leaves working trees undecided. This record proposes:
+**Snapshot identity** is defined in the [architecture](../architecture.md#snapshot-identity) (EXP-FRESH-005). For the store it means:
 
-- Hash the bytes on disk, including changed and untracked files that are not ignored. EXP-PLAT-003 requires line ranges to match the exact indexed bytes. LF and CRLF checkouts of one commit therefore have different snapshot IDs.
-- List what was not hashed, such as links, submodules and unreadable files, and include link targets and submodule commits in the digest.
-- Put a version number in the digest input.
+- Keep one row per path with its kind (file, link, submodule or unread) and its digest. The `zexplore-worktree-1` digest can then be computed for any authorized scope without reading the files again.
+- Compute it for the scope of the caller's grant, not for the whole index. One index can serve callers with different grants, and a digest of the whole tree would reveal changes in withheld files.
+- Keep the base revision, tree ID and object format apart from the digest, because only a caller granted the whole repository may see them.
+- An export holds only what its consumer's grant covers. Otherwise the withheld rows are readable in the file. `VACUUM INTO` copies the whole index, so a narrower grant needs a filtered build. That is not tested.
 
-Every result returns this digest, a configuration digest, the base revision and whether the tree has uncommitted changes (EXP-FRESH-002). The configuration digest covers parser versions, language settings and ignore rules. The generation number is a local counter and never appears in a citation.
+The generation number is a local counter and never appears in a citation.
 
 **File identity** (EXP-PLAT-002)
 
 - The identity is the repository-relative path with `/` separators, spelled as the directory listing or Git gives it. Store it as bytes. Do not fold case or normalize Unicode.
 - Store a second key, normalized and lowercased, only to find collisions. Two identities with the same key are both kept and reported as a collision. If the file system can hold only one of them, index the bytes that exist and report the other as unavailable.
 - Do not follow symbolic links or junctions out of the repository.
-- The spike stores a case pair and two Unicode spellings of one name as separate files in every store (observed). It uses text paths. The tests passed on case-insensitive disks (APFS and NTFS), but they only store the names. Walking such a disk is untested, and so are paths that are not valid Unicode. The ZEXP-9 draft does not support those, so report them as skipped files.
+- The spike stores a case pair and two Unicode spellings of one name as separate files in every store (observed). It uses text paths. The tests passed on case-insensitive disks (APFS and NTFS), but they only store the names. Walking such a disk is untested, and so are paths that are not valid Unicode. The graph semantics do not support those, so report them as skipped files.
 
 **Symbol identity.** Hash the path, the qualified name and a counter for duplicates. Moving a function within its file then keeps its identity, so edits that only move lines do not touch other files. Order results by path and line, never by an internal number. The spike returns the same truncated results from incremental and clean builds this way (EXP-DET-001).
 
@@ -137,21 +165,26 @@ Every result returns this digest, a configuration digest, the base revision and 
 **Facts** come from one file and depend only on its bytes and the parser configuration. Each file row keeps its digest, so an unchanged file is never parsed again (EXP-PERF-002). **Bindings** connect a reference to a definition and can change when another file changes.
 
 1. Replace the facts of the changed and deleted files.
-2. Compare the old and new definitions of those files. Every lookup key that gained or lost a definition is dirty.
-3. Rebind each reference that looked up a dirty key, **including references that found nothing before**.
-4. Commit.
+2. Compare what each lookup key meant before and after. A key is dirty if its set of definitions **or the target of an alias** changed, even when the names a file offers stay the same.
+3. A key that leads to a dirty key through a re-export is dirty too. Follow the chain and stop at cycles.
+4. Rebind each reference that looked up a dirty key, **including references that found nothing before**.
+5. Commit.
 
-The spike applied 39 generations of edits, renames, deletions and additions to every store. After each one the facts matched a clean build (observed, EXP-DET-002). Its lookup rule is one step. A real resolver follows imports and re-exports, so each binding must record every key it consulted along the way. Glob imports consult the whole export list of a module.
+Pointing a re-export from `a::run` to `b::run` shows why the names alone are not enough. The re-export keeps its name and the importer is not edited, but its call now reaches another function. The spike tests this through a chain of two re-exports, with a missing target, a cycle and an ambiguous pair. It also applies 39 generations of random edits, renames, deletions, additions and retargeted re-exports. After each one, every store matched a clean build (observed, EXP-FRESH-001 and EXP-DET-002). Both tests fail if step 3 and the alias target are left out.
+
+A real resolver has more rules, so each binding must record every key it consulted along the way. Glob imports consult the whole export list of a module. Bound every walk over names from source. An early resolver in the parser spike overflowed its stack on 2 of the 9 pinned repositories, on cycles of glob imports. Bounding the walk fixed it ([observed by ZEXP-13](../evaluation/tree-sitter-scip.md#defects-found-by-running-on-real-repositories)).
+
+**Rebinding only what changed is not yet shown with a real resolver.** The ZEXP-13 resolver works on the whole project. On django, parsing and extracting every file on one thread took 2.4 s (median of 5 runs), and one resolution pass took 0.8 s (a single run). The [host was heavily loaded](../evaluation/tree-sitter-scip.md#tree-sitter-cost), so read both as orders of magnitude. ZE-M1 may start by resolving everything after each edit and storing only the bindings that differ. The clean-build comparison applies either way.
 
 Files such as `Cargo.toml`, `tsconfig.json`, `package.json` and `__init__.py` change how names resolve. Treat a change to one as dirtying every binding in its package. If the affected set cannot be bounded, rebuild.
 
-**Completeness needs data too.** The ZEXP-9 draft allows a "no callers" answer only if every file parsed and no unresolved site could reach the symbol. So store the status of each file, including skipped files and parse errors, and keep unresolved references as rows with the key they looked up.
+**Completeness needs data too.** The graph semantics allow a "no callers" answer only if every file parsed and no unresolved site could reach the symbol. So store the status of each file, including skipped files and parse errors, and keep unresolved references as rows with the key they looked up and the reason. Also store, for each file, how many **possible** calls its macro arguments hold. This is a heuristic: the parser spike counts a name followed by parentheses, so `stringify!(f())` counts as one although nothing calls `f`. The count is not a number of real calls, and zero does not prove that the file is complete.
 
 **Checks for ZE-M1:** the comparison with a clean build runs as a test on every fixture, and `zexplore` offers a command that does the same on a real index.
 
 ## Uncommitted changes
 
-EXP-FRESH-003 is planned for ZE-M4, but agents edit files throughout a session. An index of the last commit would give wrong lines after the first edit, and ZE-M2 is the first standalone release.
+EXP-FRESH-004 requires answers from the current bytes of one worktree at ZE-M1, or a partial result that names the known stale files and says whether that list is complete. Agents edit files throughout a session, so an index of the last commit would give wrong lines after the first edit.
 
 Noticing edits is cheap. For 10,000 files on this host, walking the tree and reading metadata took 9.6 ms at the median and 11.4 ms at p95 (30 samples). Reading and hashing every file took 63 ms and 73 ms. The files were in the page cache.
 
@@ -159,43 +192,73 @@ Noticing edits is cheap. For 10,000 files on this host, walking the tree and rea
 
 - Index the bytes in the worktree, including untracked files that are not ignored. Each worktree has its own database, so no overlay is needed.
 - Check metadata before each query, and hash any file whose size, times or file ID changed. Also hash a file modified at or after the last check, because timestamps can be too coarse to show a second edit.
-- Update first if few files changed. Otherwise answer from the old generation, mark the result partial and name the stale files.
+- Update first if few files changed. Otherwise answer from the old generation, mark the result partial, name the known stale files and say whether the list is complete. It is complete only if the check covered every file in scope.
 - Check the file's digest again before quoting lines from it. On a mismatch, update and retry once, then return partial. The index stores digests and no source text.
 
 **ZE-M2 must** run the same check on every MCP request. A file watcher may make it faster but cannot replace it, because watchers can drop events.
 
-**ZE-M4 keeps** what is really about sharing: one base index for several worktrees, private overlays and their cache keys.
+**ZE-M2 also adds** a bounded search as a separate result when the index is missing, locked or stale (EXP-FRESH-006). The index never mixes such matches into its own rows.
 
-**Proposed requirement change, for John through ZEXP-18.** Add an ID at ZE-M1: *"Answer from the current bytes of the active worktree, including new, changed and deleted files, or name the files that are stale."* Leave EXP-FRESH-003 at ZE-M4 for overlays on a shared base. The cost of not doing this is a ZE-M2 release that is wrong whenever the user has edited something.
+**EXP-FRESH-003 stays at ZE-M4.** It covers what is really about sharing: one base index for several worktrees, private overlays and their cache keys.
 
 ## Compiler-derived data
 
 SCIP data sits beside syntactic data and never overwrites it.
 
 - **Layers.** Each import is a layer with its producer, version, configuration digest, the snapshot it was made from and its coverage. An edge row names its layer. If two layers describe the same site, both rows stay and the query returns both classes.
-- **The class is worked out when a query runs.** The layer stores what the producer claimed. A query returns `compiler_confirmed` only if the layer's snapshot and configuration equal the current ones. Otherwise the edge is at most `inferred`, following the rule in the ZEXP-9 draft. Edges at sites in changed files are left out, because their lines are wrong. This is one comparison per layer and one per file, with no rewriting.
+- **The class is worked out when a query runs.** The layer stores what the producer claimed. A query returns `compiler_confirmed` only if the layer's snapshot and configuration equal the current ones. Otherwise the edge is at most `inferred`, following the graph semantics. This is one comparison per layer, with no rewriting.
+- **A stale edge must be checked at both ends before it is returned.** An unchanged caller can still name a definition that was deleted or renamed. Return the edge only if the file at the site is unchanged and the target resolves to a definition in the selected snapshot. Cite the target's lines from that snapshot, never from the layer. Otherwise leave the edge out, mark the result partial and give the reason (EXP-FRESH-001, EXP-EVD-001).
 - **An edit anywhere therefore downgrades the whole layer.** That is strict, and it means compiler evidence is rarely current while an agent is editing. ZE-M2 should show it as extra evidence and should not depend on it.
-- **zexplore reads SCIP files and never runs a producer.** explore-parsers observed rust-analyzer's SCIP command running a build script and a procedural macro from the repository (ZEXP-13, not merged yet). That would break EXP-PRIV-001.
-- **The importer must be told which snapshot the data describes.** As explore-parsers understands the format, SCIP carries no source digest. Without one, import the data as `inferred`.
+- **zexplore reads SCIP files and never runs a producer.** By default, rust-analyzer's `scip` command ran a build script and a procedural macro from the repository ([observed by ZEXP-13](../evaluation/tree-sitter-scip.md#project-code-execution-exp-priv-001)). That would break EXP-PRIV-001 and 004.
+- **The importer must be told which snapshot the data describes.** The SCIP schema has no digest per document, and the producers tested embedded no source text (ZEXP-13). Without a record of the producer's inputs, import the data as `inferred`.
+- **The producer can be wrong or silent.** At 4,030 call sites in django, scip-python's target was `DateTimeField` while the site names another class from the same module. ZEXP-13 did not resolve each site independently. All three producers also exited 0 with a dependency missing. So every edge must lead back to its producer and version through its layer, and the layer must list the source files it does not cover.
+- **Ranges can span lines.** ZEXP-13 counted 710 such ranges in tokio's index and skipped them. Check both ends of a range against the source before storing it, or skip it, count it and report the gap.
+- **Normalize paths on import.** On Windows, rust-analyzer and scip-typescript wrote backslashes, although the SCIP schema requires `/` (ZEXP-13). Convert them only for a file known to come from Windows, before any path check. That conversion is not tested. Elsewhere a backslash can be part of a name, so reject the document and list it as not covered.
 
 ## Rejected options
 
 | Option | Why not | What would change this |
 | --- | --- | --- |
 | One SQLite file per generation as the working index | Copies the whole file for each edit, so the cost grows with the repository | A file system with cheap copies on every target. Kept as the export format. |
-| redb 5.0.1 | Refuses readers after a crash until a writer opens the file. The file does not shrink. Its multi-process mode is recent. | Read-only recovery, and a reason to avoid C code |
-| LMDB (heed 0.23.1) | Unsafe through a read-only mount while a writer runs. A second writer waits without limit. | Dropping the sandbox requirement. It has the fastest updates. |
+| redb 5.0.1 | Refuses readers after a crash until a writer opens the file. Opening it waits for another writer. The file did not shrink. Its multi-process mode is recent. | Read-only recovery and a bounded open, and a reason to avoid C code |
+| LMDB (heed 0.23.1) | Read-only readers crash on Windows beside a writer. A second writer waits with no timeout. The file did not shrink. Unsafe through a live read-only mount. | Update speed becoming the main problem, and a fix for the Windows crash. We would add our own write lock and give sandboxes only exported copies. |
 | Hand-written flat file | Rewrites everything for each edit, and we would own a file format | Query time becoming a problem, or shared bases that never change. The spike's update is simple and could be made faster. |
 | Not measured: RocksDB and fjall | Log-structured stores suit heavy writes, which this is not | Sustained indexing of very large repositories |
 | Not measured: DuckDB | Built for scans, while these queries are short lookups | Analytical questions over whole graphs |
 
-**Reopen the decision** if the pinned corpus shows a warm median near 100 ms, if updates after a typical edit exceed about a second, or if the parser evidence needs a data model this one cannot hold.
+**Reopen the decision** if any of these happens:
+
+- On one of the nine pinned repositories, storage takes a large part of a warm median near or above 100 ms.
+- Storing a typical edit takes more than about a second, not counting parsing and resolution.
+- A power cut or a supported file system damages a published generation.
+- The ZE-M1 resolver needs data that these tables cannot hold. The merged parser evidence does not: unresolved sites with reasons, status and heuristic counts for each file, and a producer for each edge all fit as rows.
+
+## Comparison rubric
+
+EXP-EVAL-003 asks for every option on every criterion in the [rubric](../milestones.md#comparison-rubric). SQLite here is the WAL design with its export. *O* is observed in this spike, *S* is read from source or licence files, and unknown means not tested. The last column stands for three options, and each "unknown" there applies to all three.
+
+| Criterion | SQLite, WAL (chosen) | SQLite file per generation | redb | LMDB | Flat file | RocksDB, fjall, DuckDB |
+| --- | --- | --- | --- | --- | --- | --- |
+| Correctness | Expected callers on this spike's fixture (O). Precision and recall, by language and edge kind: unknown. | Same | Same | Same | Same | Unknown |
+| Disclosure | Keeps ambiguous and unresolved references, and tells "no index" from "no callers" (O) | Same | Same | Same | Same | Unknown |
+| Offline use | Tests pass with no network (O) | Same | Same | Same | Same | Unknown |
+| Execution | Stores rows and runs no repository code (O) | Same | Same | Same | Same | Unknown |
+| Updates: one file at 50,000 files, median | 31 ms, equals a clean build (O) | 510 ms, equal (O) | 19 ms, equal (O) | 11 ms, equal (O) | 5.4 s, equal (O) | Unknown |
+| Failure: after a killed write | Old or new generation, complete (O) | Same (O) | Complete, but refuses readers until a writer repairs it (O) | Complete (O) | Complete (O) | Unknown |
+| Failure: beside a writer | Correct (O) | Correct (O) | Correct (O) | Correct on Linux and macOS. **Readers crash on Windows** (O) | Correct (O) | Unknown |
+| Platforms run | All four | All four | All four | All four | All four | None |
+| Terms | SQLite is public domain, rusqlite is MIT (S) | Same | MIT or Apache-2.0 (S) | OpenLDAP Public License, heed is MIT (S) | Our own code | RocksDB: GPL-2.0 or Apache-2.0. fjall: MIT or Apache-2.0. DuckDB: MIT (S). |
+
+- **Precision and recall belong to the parser and resolver.** Every store returned the same rows, so the choice of store does not change them. The parser evaluation [scores them by language and edge kind](../evaluation/tree-sitter-scip.md#fixtures-precision-and-recall). It did not use any of these stores.
+- **Terms** were read in the crates used, and in each project's repository for the three that were not measured. The licences of the measured stores do not restrict publishing results.
 
 ## Limits of the evidence
 
-- **Synthetic graphs.** 20 definitions and 100 references per file, with a skewed choice of targets. Repeat with real facts once a parser exists.
+- **RocksDB, fjall and DuckDB were not run.** Nothing blocked them. They were left out because of their purpose, as the table of rejected options says. Unknown does not count for or against them.
+- **Synthetic graphs.** 20 definitions and 100 references per file, with a skewed choice of targets. Repeat with facts from the pinned repositories in ZE-M1.
 - **The binding rule is a stand-in**, so update costs show storage work, not resolver work. Parsing is excluded.
 - **SQLite's row in the read-only mount table** needs the WAL files to exist, and the spike keeps them.
+- **The live reader in the kill test samples.** It would miss damage outside the canaries and the callers it asked for. The other kill tests compare every row.
 - **Killing a process is not a power cut.** Behaviour after power loss is unknown.
 - **The host was shared**, and its load average ranged from 9 to 35 during the timings. Compare the stores with each other and do not treat the numbers as a baseline.
 - **Row IDs are random 64-bit hashes in every store.** They spread writes over many pages, about 6 MB of WAL per 10-file commit at 1,000 files. Try small sequential IDs in ZE-M1.
@@ -206,8 +269,14 @@ SCIP data sits beside syntactic data and never overwrites it.
 
 | What | Where | Code |
 | --- | --- | --- |
-| Timings, readers beside a writer, worktree scan | [`S`, `M`, `L`, `concurrent`, `scan`](../../spikes/storage/results) | `bb2536b` |
-| Kills, contention, held snapshots, read-only mounts, export, `M-immutable` | [`checks`, `read-only-mount`, `export`](../../spikes/storage/results) | `e15f423` |
-| Windows, macOS and both Linux targets | [`native-*`](../../spikes/storage/results), copied from [run 51160526875](https://github.com/zestfuldevelopment/zexplore/actions/runs/51160526875) | `98f04b1` on `zexp-14-native-spike` |
+| Timings and worktree scan | [`S`, `M`, `L`, `scan`](../../spikes/storage/results) | `bb2536b` |
+| Export and `M-immutable` timings | [`export`, `M-immutable`](../../spikes/storage/results) | `e15f423` |
+| Readers beside a writer, read-only mounts | [`concurrent`, `read-only-mount*`](../../spikes/storage/results) | `477b95f` |
+| Format version in the header, with SQLite 3.45.1 from Python | [`format-version`](../../spikes/storage/results/format-version-linux-arm64.txt) | [`format-version.py`](../../spikes/storage/format-version.py) |
+| Tests with no network | [`offline`](../../spikes/storage/results/offline-linux-arm64.txt) | `94685b2` |
+| Kills, contention, held snapshots, read-only directory | [`checks`](../../spikes/storage/results) | `94685b2` |
+| Windows, macOS and both Linux targets | [`native-*`](../../spikes/storage/results), copied from [run 51177851379](https://github.com/zestfuldevelopment/zexplore/actions/runs/51177851379) | `94685b2`, merged into `8f0da42` on `zexp-14-native-spike` |
+
+The first hosted run, [51160526875](https://github.com/zestfuldevelopment/zexplore/actions/runs/51160526875) at `98f04b1`, used checks that could accept a missing or damaged generation. Its logs were replaced and it is not evidence.
 
 **Host for the local results:** Linux 7.0 ARM64 (Ubuntu 24.04), 10 Cortex-X925 and 10 Cortex-A725 cores, 121 GiB of memory, ext4 on NVMe, Rust 1.100.1. Timings were pinned to the X925 cores, except the readers beside a writer. **Stores:** SQLite 3.55.0 through rusqlite 0.44.0, redb 5.0.1, LMDB through heed 0.23.1. The [spike README](../../spikes/storage/README.md) lists the commands.

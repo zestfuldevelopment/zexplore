@@ -1,0 +1,317 @@
+{
+  "schema_version": 1,
+  "id": "django",
+  "description": "django/django pinned for ZE-M0 evaluation. Selection reasons are in ../selection.json.",
+  "requirements": [
+    "EXP-COV-001",
+    "EXP-PLAT-001"
+  ],
+  "languages": [
+    "python"
+  ],
+  "source": {
+    "type": "git",
+    "url": "https://github.com/django/django",
+    "commit": "bb4be85f88aa6535bcebf2cf2f7ea5661d8b45b5",
+    "licence": "BSD-3-Clause"
+  },
+  "file_count": 7109,
+  "tree_sha256": "196165687fd2e49c02c3445803299f5dc2af2108ce8368d35ffd913d24fc91e8",
+  "files": [
+    {
+      "path": "django/conf/__init__.py",
+      "bytes": 15799,
+      "sha256": "315a42f581f7097336ce4acfc2cedc77c2b7e4b89343fcf8ae43e0bf54a5affa",
+      "line_endings": "lf",
+      "language": "python",
+      "role": "source"
+    },
+    {
+      "path": "django/conf/global_settings.py",
+      "bytes": 23715,
+      "sha256": "3c82ce45a0f468df5daea1b1ff5194e604712477ab8d2d07c267b8acd02e84a5",
+      "line_endings": "lf",
+      "language": "python",
+      "role": "source"
+    },
+    {
+      "path": "django/contrib/admin/options.py",
+      "bytes": 117371,
+      "sha256": "7639f4c5acad79380b70d5e96e74035272152863ce74b1c94b7ed77a7d5d55b1",
+      "line_endings": "lf",
+      "language": "python",
+      "role": "source"
+    },
+    {
+      "path": "django/contrib/auth/admin.py",
+      "bytes": 10172,
+      "sha256": "9b7f4ec72b91680419db85760f7a1101c2ba936674da11a5ca7d367270df9ce6",
+      "line_endings": "lf",
+      "language": "python",
+      "role": "source"
+    },
+    {
+      "path": "django/contrib/contenttypes/fields.py",
+      "bytes": 32961,
+      "sha256": "03b7603ebda2a9686e98d51a867132a301a9929fc0f59d0fa5ec5b66de685733",
+      "line_endings": "lf",
+      "language": "python",
+      "role": "source"
+    },
+    {
+      "path": "django/core/cache/backends/base.py",
+      "bytes": 15772,
+      "sha256": "0bb18ca0d70bebb985275b5793cc3bba30bd0561f6353b7972dbb80e6ef04330",
+      "line_endings": "lf",
+      "language": "python",
+      "role": "source"
+    },
+    {
+      "path": "django/core/cache/backends/db.py",
+      "bytes": 11739,
+      "sha256": "b4c4a2dce31b35a8b4e372cb989efd379ed53d54d611158d07702897fc7bde28",
+      "line_endings": "lf",
+      "language": "python",
+      "role": "source"
+    },
+    {
+      "path": "django/core/exceptions.py",
+      "bytes": 6773,
+      "sha256": "57b1f04d9a423a4dfe38f559ecd5dc567a59f4abf0cb25815599891592870f15",
+      "line_endings": "lf",
+      "language": "python",
+      "role": "source"
+    },
+    {
+      "path": "django/core/management/__init__.py",
+      "bytes": 17317,
+      "sha256": "387873f4548d8a75f06b0816f0b2df3899c806522f30d3e135a8a74926bdd1e6",
+      "line_endings": "lf",
+      "language": "python",
+      "role": "source"
+    },
+    {
+      "path": "django/core/management/commands/listurls.py",
+      "bytes": 5601,
+      "sha256": "59491178fda2fb833cfb60566afb93a99dbbcad1c0725c5fe8d2f95f34522cf6",
+      "line_endings": "lf",
+      "language": "python",
+      "role": "source"
+    },
+    {
+      "path": "django/core/management/commands/makemessages.py",
+      "bytes": 29826,
+      "sha256": "ace7277fbaf873d93305d72b1c0f9e609e3d17cb23b3c445031a8430731e2acd",
+      "line_endings": "lf",
+      "language": "python",
+      "role": "source"
+    },
+    {
+      "path": "django/core/management/commands/startproject.py",
+      "bytes": 839,
+      "sha256": "cdd66ee8879e0dd288638bfbb124773f25d070deff3d6d47ba46b77389b28d10",
+      "line_endings": "lf",
+      "language": "python",
+      "role": "source"
+    },
+    {
+      "path": "django/core/management/templates.py",
+      "bytes": 15494,
+      "sha256": "28eb1ae97be8a01d47e944912028c2c46facf7a860515b8afe81e1309d4a4dcc",
+      "line_endings": "lf",
+      "language": "python",
+      "role": "source"
+    },
+    {
+      "path": "django/db/models/__init__.py",
+      "bytes": 3358,
+      "sha256": "ee2739b5b28c0d953ba4eb8ae2b013b9fcaa425b28d99ff83bd005476f9fbd64",
+      "line_endings": "lf",
+      "language": "python",
+      "role": "source"
+    },
+    {
+      "path": "django/db/models/base.py",
+      "bytes": 100387,
+      "sha256": "9e9a318c307d1fe2c497002d9ced5ddb1c9f6c6a4c0bddea089db9fca828c3b7",
+      "line_endings": "lf",
+      "language": "python",
+      "role": "source"
+    },
+    {
+      "path": "django/db/models/fetch_modes.py",
+      "bytes": 1271,
+      "sha256": "f9db293407877ac373e2b4bf14ff51fdc872a6b7b241bb097d5e8bc69e18b6e1",
+      "line_endings": "lf",
+      "language": "python",
+      "role": "source"
+    },
+    {
+      "path": "django/db/models/fields/related_descriptors.py",
+      "bytes": 70010,
+      "sha256": "9e74321a402689fe34c67971c6b7e38131d488b2ec6a1bebbfa323eaa2066ddb",
+      "line_endings": "lf",
+      "language": "python",
+      "role": "source"
+    },
+    {
+      "path": "django/db/models/query.py",
+      "bytes": 123049,
+      "sha256": "bab477beba4ba433ce3ec36f7732a696eb51e7e985253670fec425ee3f5edfa9",
+      "line_endings": "lf",
+      "language": "python",
+      "role": "source"
+    },
+    {
+      "path": "django/db/models/query_utils.py",
+      "bytes": 21208,
+      "sha256": "4490ba51e4e3867f2d2769701696caf5224c7b34c88c5649ac8ba7ca1cc991d9",
+      "line_endings": "lf",
+      "language": "python",
+      "role": "source"
+    },
+    {
+      "path": "django/middleware/cache.py",
+      "bytes": 9509,
+      "sha256": "b0dcb87c757c1a1e341906fac528ec8c0e96e8706203d9aa774f53121f571702",
+      "line_endings": "lf",
+      "language": "python",
+      "role": "source"
+    },
+    {
+      "path": "django/middleware/csrf.py",
+      "bytes": 19538,
+      "sha256": "1238ee0f2813fc8e0ef977fbfb3ceca6dafd9e9fa7fd64bf4808fafd507d5f18",
+      "line_endings": "lf",
+      "language": "python",
+      "role": "source"
+    },
+    {
+      "path": "django/middleware/http.py",
+      "bytes": 1627,
+      "sha256": "b716d925c11301b0161fec6652a5a8f4b6c416648dcb51a7d89faf9165c38a43",
+      "line_endings": "lf",
+      "language": "python",
+      "role": "source"
+    },
+    {
+      "path": "django/tasks/backends/base.py",
+      "bytes": 3796,
+      "sha256": "ff2b9cca2fc035a3d52d8923d4ac9b40ca32d56e4a0b43bd8c7f77da83b6be66",
+      "line_endings": "lf",
+      "language": "python",
+      "role": "source"
+    },
+    {
+      "path": "django/tasks/backends/dummy.py",
+      "bytes": 1957,
+      "sha256": "262edacf2311d8aa904360b9da90ed4cbd8b4291533747aeffdbeee31aaf0ea6",
+      "line_endings": "lf",
+      "language": "python",
+      "role": "source"
+    },
+    {
+      "path": "django/tasks/backends/immediate.py",
+      "bytes": 3342,
+      "sha256": "2d2c892f509bc4059d396268366a9e15efbf12ff14a8d05818702762aefaf183",
+      "line_endings": "lf",
+      "language": "python",
+      "role": "source"
+    },
+    {
+      "path": "django/tasks/base.py",
+      "bytes": 8526,
+      "sha256": "1e88128bc7a2705ffc84a0b478961640c4492f7126f8e890666bf6987559ee8a",
+      "line_endings": "lf",
+      "language": "python",
+      "role": "source"
+    },
+    {
+      "path": "django/tasks/signals.py",
+      "bytes": 1690,
+      "sha256": "e49ffb3e8b434b1aa9da4665925801b21e67088e1339393840ecc3c44a7e30bb",
+      "line_endings": "lf",
+      "language": "python",
+      "role": "source"
+    },
+    {
+      "path": "django/template/base.py",
+      "bytes": 49490,
+      "sha256": "7f769c7b0480068b296b45af883c049abae1ff880ab9893cb561495477e0bfaf",
+      "line_endings": "lf",
+      "language": "python",
+      "role": "source"
+    },
+    {
+      "path": "django/template/engine.py",
+      "bytes": 9024,
+      "sha256": "be198050169c546df8af44241a3bb0d1e17cf9f5951f6258289fddd2a9ed08d0",
+      "line_endings": "lf",
+      "language": "python",
+      "role": "source"
+    },
+    {
+      "path": "django/urls/utils.py",
+      "bytes": 7382,
+      "sha256": "d1ac87b3586de04358032dda349cb16abab0b9038e87c70282bd866811d0c78a",
+      "line_endings": "lf",
+      "language": "python",
+      "role": "source"
+    },
+    {
+      "path": "django/utils/cache.py",
+      "bytes": 16963,
+      "sha256": "481d14fe2f8c968700f64177f1f1912d26c7fc4127ba9c7acdd20eda22e8f727",
+      "line_endings": "lf",
+      "language": "python",
+      "role": "source"
+    },
+    {
+      "path": "django/utils/json.py",
+      "bytes": 767,
+      "sha256": "4c6c267cccdfbecd1a52d74580f54bbb3cd9bf0eba471dd72407b7abe929649a",
+      "line_endings": "lf",
+      "language": "python",
+      "role": "source"
+    },
+    {
+      "path": "django/utils/log.py",
+      "bytes": 10291,
+      "sha256": "927f2048ea8e3ca9b252785877ff22bd671b32369bcbd8bbbf19843aa78907a0",
+      "line_endings": "lf",
+      "language": "python",
+      "role": "source"
+    },
+    {
+      "path": "django/utils/text.py",
+      "bytes": 15831,
+      "sha256": "0f837bf584d843f58206bc5bf6e1491fa9d03d344c2fb6cc69930107c742e7d6",
+      "line_endings": "lf",
+      "language": "python",
+      "role": "source"
+    },
+    {
+      "path": "django/utils/translation/template.py",
+      "bytes": 10549,
+      "sha256": "4ce7cf353eb646751b506eb86bfe9dfd543bb6c0c2d7f1754c2a29c3f1f095c0",
+      "line_endings": "lf",
+      "language": "python",
+      "role": "source"
+    },
+    {
+      "path": "django/views/decorators/http.py",
+      "bytes": 6543,
+      "sha256": "129f602f24a0130892b4f527f832d216840c8b50c75447d78c3b969207539360",
+      "line_endings": "lf",
+      "language": "python",
+      "role": "source"
+    }
+  ],
+  "excluded": [],
+  "filesystem": {
+    "requires_case_sensitive": false,
+    "requires_unicode_preserving": true,
+    "requires_symlinks": false,
+    "longest_path_bytes": 117
+  }
+}

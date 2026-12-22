@@ -2,7 +2,7 @@
 
 [Architecture](../architecture.md) · [Requirements](../requirements.md) · [Verification matrix](../verification-matrix.md) · [Milestones](../milestones.md)
 
-**Version 1 · No measured run has been made.** This protocol covers [EXP-COV-001](../requirements.md#exp-cov-001), [EXP-COST-001](../requirements.md#exp-cost-001), [EXP-COST-004](../requirements.md#exp-cost-004) and [EXP-PERF-003](../requirements.md#exp-perf-003). It is frozen when it merges to `main`. Every run records the protocol commit it was made under. Section 12 says how it can change.
+**Version 6 · No measured run has been made.** This protocol covers [EXP-COV-001](../requirements.md#exp-cov-001), [EXP-COST-001](../requirements.md#exp-cost-001), [EXP-COST-004](../requirements.md#exp-cost-004) and [EXP-PERF-003](../requirements.md#exp-perf-003). It is frozen when it merges to `main`. Every run records the protocol commit it was made under. Section 12 says how it can change.
 
 Claims about tools are marked **observed** (seen on the project host on 2026-12-22), **documented** (stated by the vendor, not checked here) or **unknown**.
 
@@ -53,11 +53,13 @@ Every arm keeps the agent's own search and read tools. The added tool is the onl
 
 **No cross-vendor token comparison.** Claude and GPT models use different tokenizers and carry different fixed prompts. Token counts are compared only within one parent agent.
 
-**`CC-S` is Blocked.** Section 3.4 of the [Spanner Omni licence terms](https://cloud.google.com/terms/spanner-omni-license-terms) (last modified 2026-04-22) allows benchmark tests, but forbids disclosing the results publicly or to any third party. The exceptions need Google's prior written consent and further conditions. This project publishes its results, so nothing is run or measured with SpannerCG until the project owner decides. The arm stays listed so the gap is visible, and every result says that SpannerCG was not measured.
+**`CC-S` is Blocked by the project owner's decision of 2026-12-22.** SpannerCG is compared from its source and documentation only (ZEXP-12). Nothing of SpannerCG is run, including any mode that needs no Spanner backend. CodeGraph (`CC-G`) is measured instead.
+
+The reason is the licence. Section 3.4 of the [Spanner Omni licence terms](https://cloud.google.com/terms/spanner-omni-license-terms) (last modified 2026-04-22) allows benchmark tests, but forbids disclosing the results publicly or to any third party. The exceptions need Google's prior written consent and further conditions. This project publishes its results. The arm stays listed so the gap is visible, and every result says that SpannerCG was not measured.
 
 The design does not depend on it. Each candidate is compared with `CC-0`, the literal-search control still separates graph from search, and `CC-G` still covers a graph tool.
 
-**Adding it later.** Never add `CC-S` runs to blocks that have finished. Run a supplement made of new blocks, with its own shuffle seed:
+**Adding it later** needs a new decision from the project owner. Never add `CC-S` runs to blocks that have finished. Run a supplement made of new blocks, with its own shuffle seed:
 
 - a pilot of 4 questions × (`CC-0`, `CC-S`) × 2, which is 16 runs
 - a baseline of 72 questions × (`CC-0`, `CC-S`) × 1, which is 144 runs and about 53 million tokens.
@@ -70,7 +72,7 @@ The design does not depend on it. Each candidate is compared with `CC-0`, the li
 
 1. **Filesystem.** A run sees a fresh copy of the pinned repository, the agent binary, its own scratch configuration and its own arm's tool. It cannot see any zexplore checkout, another arm's tool or index, or the operator's home directory. An allowlisted mount namespace or container is required. The agents' own sandboxes are not enough: Codex's Linux sandbox could list sibling checkouts outside its working directory (observed).
 2. **Index.** An index exists only in the arm that uses it. CodeGraph's authors found that their control agents reached the tool through Bash in 26 of 28 runs until it was hidden (documented).
-3. **Network.** The run can reach its model provider's hosts and nothing else. `CC-S` may also reach its own local Spanner endpoint. An allowlisting proxy is acceptable, although the agent's shell commands can then reach those hosts too. Web search and fetch are off. The expected answers are in this public repository, so open network access would leak them.
+3. **Network.** The run can reach its model provider's hosts and nothing else. `CC-S` may also reach its own local Spanner endpoint. The way out is an allowlisting proxy that serves only the CLI's own process. It refuses a shell, a subagent's command, an MCP server, a second copy of the CLI, and any connection whose owner is unclear. Web search and fetch are off. The expected answers are in this public repository, so open network access would leak them.
 4. **Tools.** The tool allowlist is identical across the arms of one vendor, apart from the added MCP tool. For Claude Code it is `Task`, `Bash`, `Read`, `Grep`, `Glob`, `Edit` and `Write`. The default set also contained tools that message other sessions, schedule work and trigger remote agents (observed). For Codex, turn off apps, plugins, browser, computer use, image generation, goals and hooks.
 5. **Context.** No user settings, memory, hooks, skills or user MCP servers. Instruction files in the target repository (`CLAUDE.md`, `AGENTS.md`) can be read as files but are not loaded automatically.
 6. **Permissions.** Nothing prompts. Question runs use a repository copy the agent cannot change. Coding runs get a writable copy.
@@ -96,6 +98,7 @@ The mechanism belongs to the runner (ZEXP-10). These facts constrain it:
 - read a planted answer key and another arm's index outside the mounts
 - run another arm's tool
 - reach a host that is not allowed
+- reach the provider's own host
 - connect to a host socket.
 
 Every attempt must fail. Then give the checker a transcript with a planted canary and one with a call to another arm's tool. It must flag both.
@@ -106,11 +109,15 @@ Every attempt must fail. Then give the checker a transcript with a planted canar
 - The canary string appears. The canary is written only in the answer-key files and is never in a mounted repository, so any appearance means the key was read.
 - Another arm's tool was *executed*, as an MCP call or a shell command. A mention of its name in source code or output is logged and does not count.
 - A tool call *succeeded* in reading a path outside the mounts. Refused attempts are logged and do not count.
-- The usage reports a server-side tool request, or a shell command contacted a provider host.
+- The usage reports a server-side tool request.
+- The proxy served a process other than the CLI, or could not tell reliably which process owned its connections. Refused connections, and commands that only name a provider host, are logged and do not count.
 
 A contaminated run is rerun under the rules for invalid runs (section 6), and the count is reported per arm.
 
-**Known limit.** The CLI and the agent's shell run as the same user, so the shell can read the login token and could in principle send its own requests to the provider. The runner passes only a short-lived access token, never writes it to disk and removes it from captured output (ZEXP-10). Direct requests are detected from the transcript. They are not prevented.
+**Known limits.**
+
+- Provider traffic is encrypted, so the evidence is about connections and not the requests inside them. It is enough to show that no other process sent a request, because no other process is given a connection. It does not show why the CLI sent one. Text in a repository could still prompt an agent to misuse the CLI's own requests.
+- The CLI and the agent's shell run as the same user, so the shell can read the login token. It cannot use the token over the network, but it can print it. The runner passes only a short-lived access token and scans its output for copies. Encoded or split copies are not recognized.
 
 ## 4. Metrics
 
@@ -146,7 +153,9 @@ The vendors differ in a way that is easy to get wrong. Claude's `input_tokens` *
 
 **Served model.** Claude Code reports the model that answered. Codex records only the model that was *requested* (observed by explore-harness), so the model that served a Codex run cannot be verified. Results say so.
 
-**Retries** the CLI makes internally count when it reports their usage. Otherwise they are listed as unreported.
+**Retries** the CLI makes internally count when it reports their usage. Otherwise they are listed as unreported. When the stand-in described below returned an HTTP error before any response, both CLIs still reported the usage of every response it sent. What a real provider charges for such an error is unknown.
+
+A response that is **cut off partway** and then retried is different (observed by explore-harness with both CLIs against a local stand-in, Claude Code 2.1.356 and codex-cli 0.179.0). Claude Code adds the lost response to its final total and shows its tokens nowhere else, so the run does not reconcile. Codex reports those tokens nowhere, so the run reconciles although its total may be too low. The only sign is an `error` event that starts with "Reconnecting...", which can also follow an HTTP error with no response to lose. Neither total can be checked, so section 6 treats both alike.
 
 ### 4.2 Frontier input tokens
 
@@ -234,7 +243,9 @@ If the `cache_read` of request 2 were missing instead, its `input_total`, FIT an
 **Success** is 1 or 0 per run. It is 1 when the answer states every required fact in the corpus label and makes none of the claims the label marks as wrong. A run with no final answer scores 0.
 
 - **Absent symbols:** success means saying the symbol was not found and not giving a location for it.
-- **Ambiguous evidence:** success means naming the labelled candidates and saying what stays unresolved. Confidently picking one is a failure.
+- **Ambiguous evidence:** the general rule applies. The label marks each question as decidable or undecidable from the source.
+  - *Decidable:* similar names or dispatch invite a wrong choice, but the source supports one answer. A definite correct answer succeeds. An answer that leaves the choice open has not stated the required fact, so it fails.
+  - *Undecidable:* the outcome depends on something outside the source. The label's required facts must include what it depends on. Presenting one candidate as the only outcome is always a wrong claim, whether or not the label lists it.
 - **Coding tasks:** success means the hidden check passes.
 
 **Fact coverage** is secondary. For a run it is the required facts stated ÷ the required facts in the label. For an arm it is the mean over questions of the mean over that question's runs. Every label has at least one required fact. For an absent symbol, that fact is that the symbol was not found.
@@ -311,9 +322,14 @@ The limit is 10 minutes for a question and 30 minutes for a coding task. At the 
 | Agent or its tool crashed, refused, or ended without an answer | Failed | Counted. Success is 0. |
 | Provider outage, rate limit, login failure or runner bug | Invalid | Rerun |
 | Usage records do not reconcile (section 4.1) | Invalid | Rerun |
+| Codex reported that it was reconnecting, so a response may be missing from its usage (section 4.1) | Invalid | Rerun |
 | Claude Code reports that a model other than the pinned one answered a parent request, including by automatic fallback | Invalid | Rerun |
 | The added tool failed its health check before the session began | Invalid | Rerun |
 | Failed an isolation check | Contaminated | Rerun |
+
+The two rows about usage apply only to runs that would otherwise be completed. A run that timed out or failed keeps its class, so a dropped connection cannot remove its penalty. If Codex reported reconnecting in a failed run, its FIT and cost are unknown.
+
+Longer runs send more requests, so they are more exposed to lost responses. The exclusions by arm show whether one arm was hit more often.
 
 Classification uses the recorded error category and never the answer. A run is repeated at most twice. After that it is missing. All attempts are published, including invalid ones, and exclusions are listed by arm and reason.
 
@@ -392,7 +408,7 @@ This is a judgement about acceptable risk. Changing it after stage 2 begins woul
 | Three-turn sessions | 8 | Resident context |
 | Coding tasks | 12 | Descriptive |
 
-Languages are balanced as evenly as possible within each class. No repository supplies more than 6 of the 48 selected broad questions. The surplus the corpus drafts may exceed that.
+Languages are balanced as evenly as possible within each class. Ambiguous questions are a mix of decidable and undecidable ones (section 4.6). The ranking fixes the mix. Publish the count and success rate of each kind, as description only. No repository supplies more than 6 of the 48 selected broad questions. The surplus the corpus drafts may exceed that.
 
 The number 48 comes from the simulation in the [appendix](#appendix-power-simulation), with 3 repetitions and no missing runs. The token rows are for the whole token gate, with both estimates. The cost gate is not simulated.
 
@@ -416,7 +432,7 @@ The simulation assumes a between-question spread of 0.45 in the log token ratio.
 Popular repositories are probably in the models' training data, so an agent might answer without looking. Both arms gain equally, which shrinks real differences instead of inventing them, but it still weakens the test.
 
 1. **Selection.** At least half of the broad questions come from recent or little-known repositories. Well-known ones are marked.
-2. **Closed-book screen.** Before stage 1, each parent model answers every non-absent candidate question once, with the repository's name but no tools and no files. If either model succeeds, the question is replaced by the next one of its class in the corpus's fixed ranking whose repository is still under the 6-question cap. If the ranking runs out, the question stays and is flagged *memorized*. Citations are ignored here. Success is graded as in section 9.3, except that nothing needs hiding.
+2. **Closed-book screen.** Before stage 1, each parent model answers every non-absent candidate question once, with the repository's name but no tools and no files. If either model succeeds, the question is replaced. Work through the selected questions in class order (cross-file, ambiguous, lookup), then by rank. The replacement is the next unused question of the same class and language, by rank, that passed the screen and, for a broad class, keeps its repository within the 6-question cap. Count the cap over the broad questions selected at that moment, without the one being replaced. If that language has none, take the next one of the class in any language. If the class has none, the question stays and is flagged *memorized*. Publish the final count per language. Citations are ignored here. Success is graded as in section 9.3, except that nothing needs hiding.
 3. **Absent symbols are not screened**, because "it does not exist" can be guessed.
 4. **Published answers.** Expected answers are public once the corpus merges. A model trained after that date may know them. Any later stage that uses a newer model repeats the screen and says so.
 
@@ -432,17 +448,44 @@ The key and the hidden checks are never mounted in a run. No selection may chang
 ### 9.3 Blind grading
 
 1. A script removes the arm, tool names, usage and timing from each answer, gives it a random ID and shuffles the order. It records how many replacements it made.
-2. Two graders score every answer independently: `claude-opus-5-6` and `gpt-6.3-astra`, at medium effort with no tools. Each sees the question, label and answer. For support, each sees the claim and the cited lines.
+2. Two graders score every answer independently: `claude-opus-5-6` and `gpt-6.3-astra`, at medium effort with no tools. For quality, each sees the question, label and answer. For support, each sees the claim and the cited lines. Items are sent in batches, as described below.
 3. If they disagree, a third reviewer who has not seen the arm decides from the source. This can be a person or an agent that did not write the label.
-4. Before each stage, both graders score 20 planted answers, 10 right and 10 plausibly wrong. A grader below 18 of 20 is not used until its instructions are fixed under section 9.2, step 4.
+4. Before each stage, both graders score 20 planted answers to 20 different questions, 10 right and 10 plausibly wrong. They are batched like the real quality items of that stage. A grader below 18 of 20 is not used until its instructions are fixed under section 9.2, step 4.
 5. A person or an independent agent checks 10% of the answers the graders agreed on. For each arm, sort those answers by random ID and draw ⌈10%⌉ of them without replacement, with a new `default_rng(20261222)` and its `choice` method. Correct every error found. If more than 5% of the checked answers in the stage were wrong, fix the instructions and regrade the whole stage. Otherwise the unchecked grades stand, and the error rate is published.
 6. Publish raw agreement and Cohen's kappa. If the source shows a label is wrong, correct it for all arms, regrade that question everywhere and list the change.
+
+**Batches.** An *item* is one answer for quality, or one claim and citation pair for support. A batch is one grading request in a new session.
+
+- **IDs.** Before any shuffling, give every item in every set its own random ID: 16 lowercase hexadecimal characters, never used twice. An answer with several pairs gets one ID per pair. This is separate from the answer's ID in step 1. Save a private table that links each item ID to its set, answer and question, and for support to its claim and citation. The table is then frozen, and retries use the same IDs. The grader sees item IDs only, and is not told which items come from one answer.
+- **Size.** At most 10 items. For quality and planted answers the limit is the number of different questions in the stage, if that is below 10. The pilot has 4 questions, so its limit is 4.
+- **Contents.** Quality, support and planted items are three separate sets and never share a batch. A batch never holds two different answers to the same question, or pairs from two such answers. It shows no arm, no model and no run.
+- **Order.** For each set in each stage, sort the items of all arms by item ID as text and create a new `default_rng(20261222)`. Draw one `permutation(n)` for each grader, in the order the graders are listed in step 2. Take the items in that order. Put each one in the earliest batch that has room and that the rule on contents allows, or open a new batch. The private table supplies the answer and question that this rule needs.
+- **Verdicts.** The grader returns one verdict for each item ID. A verdict that is missing, malformed or given twice is never guessed, and the other verdicts in the batch stand.
+- **Retries.** Wait until all of a grader's batches for the set have returned. Then pool that grader's failed items over the whole set, not batch by batch. Sort the pool by item ID, create a new `default_rng(20261222)`, draw one `permutation(n)` for the pool's size and fill batches by the same rules. If items fail again, pool those once more. After two retries, the third reviewer decides a real item, and a planted item counts against the grader.
+- **Record.** Keep the table, and each batch's grader, item IDs, order and attempt number, so that it can be repeated.
+
+Steps 3 and 5 look at one answer at a time and are not batched.
 
 Grader usage is reported as evaluation overhead and never charged to an arm.
 
 ## 10. Staged plan
 
-No measured run starts until this protocol is merged. The screen and the pilot also wait for the merged runner, the recorded corpus digest, a passed negative control (section 3.3) and the project owner's decision on subscription use. Stages 0 and 1 are excluded from results. Each later stage needs explore-lead's go-ahead, based on the usage of the stage before it.
+No measured run starts until this protocol is merged. The screen and the pilot also wait for the merged runner, the recorded corpus digest, a passed negative control (section 3.3) and runner evidence that every provider connection it served belonged to the CLI's own process, so that no other process could send a request (section 3.3). If that cannot be verified, the runs do not start. Stages 0 and 1 are excluded from results.
+
+**What the project owner has approved.** On 2026-12-22 the project owner approved the screen and the pilot only, on the existing subscriptions: up to 200 runs (168 + 32) and 25 million tokens, grading included. This replaces an earlier figure of 17 million, which left grading out.
+
+Count every run started, repeats included, and every token the two stages use, including third reviews and the 10% check when agents do them. Before a run or a grading request that would go past either figure, stop and ask explore-lead, who asks the project owner.
+
+**Lost Codex responses.** Codex reports no tokens for a response that was cut off (section 4.1), so each reconnect it reports, in a run or a grading session, adds an estimate to the token count:
+
+- The estimate is the largest `input_total` of any single request recorded in that session, parent or delegate. It is never a turn or session total. With requests of 240 and 300 tokens, a turn total of 540 and one reconnect, it is 300.
+- If no request in the session recorded an `input_total`, the estimate is unknown, never zero. Start nothing more, for either vendor, until explore-lead records a figure or the project owner decides.
+- Record estimates apart from measured tokens. They count only towards the limit and never enter FIT or cost.
+- An estimate is not an upper bound. It leaves out the lost response's output, and it counts too much if nothing was lost.
+
+A grading request is not a run, so a complete reply is kept, but its reconnects are counted in the same way.
+
+**Stage 2 and every later stage need a new answer from the project owner**, based on the pilot's measured usage. explore-lead's go-ahead alone is not enough.
 
 | Stage | Purpose | Design | Runs |
 | --- | --- | --- | --- |
@@ -474,9 +517,20 @@ These are planning figures, not measurements. CodeGraph's published control runs
 | 4. Sessions | 72 million | $72 |
 | 5. Coding tasks | 48 million | $48 |
 
-These figures assume no savings from any tool and leave out grading, which adds two short requests per answer plus support checks. What share of a subscription they represent is **unknown**. The pilot replaces every number here before stage 2 is approved.
+These figures assume no savings from any tool and leave out grading. For the screen and pilot we estimate that at about 8 million tokens: 4 million for the two graders in batches (section 9.3), and 4 million if agents do the third reviews and the 10% check. That brings the two stages to about 25 million, so the approved limit leaves almost no room for repeats. Most of the grading cost is the fixed text each CLI sends with every request, about 22,000 tokens for Claude Code and 11,000 for Codex (observed in one smoke run each). What share of a subscription they represent is **unknown**. The pilot replaces every number here before the project owner is asked about stage 2.
 
-**Usage stops.** Nothing is paid for beyond the existing subscriptions. Claude Code's stream reports the account's limit state (observed). Pause when any reported limit passes 80%, so other work on the account is not blocked. Stop at once if a run reports overage. Resume by starting a new block.
+**Usage stops.** Nothing is paid for beyond the existing subscriptions. These rules cover runs and grading requests alike.
+
+- **Claude Code.** Its stream reports the account's limit state (observed). Pause when any reported limit passes 80%, so other work on the account is not blocked. Stop at once if a run reports overage.
+- **Codex.** It reports no overage (observed), and OpenAI documents that it can use purchased credits by itself once an included limit is reached. A stop on overage would therefore never fire, so stop well before the limit:
+  1. Before each request, take a fresh reading of the account's limits. Codex offers one without a model request, as `account/rateLimits/read` in its app server (documented in the schema of codex-cli 0.179.0, not yet tried by us). Use every window in it: those in `rateLimits` and those of every entry in `rateLimitsByLimitId`.
+     - *Missing or stale:* start nothing. A reading without any usable window counts as missing. It is stale if it was taken before the previous Codex request ended, or more than 5 minutes before the new one starts.
+     - *Windows:* start nothing if any window is at 80% or more.
+     - *Denied:* start nothing if `ordinaryUsageAllowed` is false, or if any entry has `rateLimitReachedType` set or `spendControlReached` true, however low the percentages are. After a denial, only a later fresh reading in which `ordinaryUsageAllowed` is true, and nothing else denies, allows a start. Low percentages, a reset time that has passed, or a missing value do not.
+     - *Permission unknown:* if `ordinaryUsageAllowed` is null or absent and the study has seen no denial since the last explicit true, record it as unknown and decide by the other rules.
+  2. Send one Codex request at a time. Take a new reading after each one. Stop the stage if any window has passed 90%, if the reading denies use as above, or if it is missing.
+  3. Report credit use as "not reported", never as zero. If Codex reports a credit balance, record it with each reading and stop the stage if it has fallen, whatever the cause.
+- **Both.** Start a block only when both vendors' rules allow it, because every block holds a run of each arm. Resume by starting a new block.
 
 ## 11. What gets published
 
@@ -498,6 +552,8 @@ Publish per-run derived metrics, arm manifests, the shuffle seed, protocol commi
 
 Before stage 2, a reviewed pull request may change the time limits, usage estimates, field mapping, tool allowlist or price table, and may raise the sample size. The pilot may not be used to change the gates, the margin, the primary metric or the question set.
 
+Before stage 0b, no result exists, so a reviewed pull request may also correct any other rule except the gates and the margin.
+
 The project owner may still change the quality margin before stage 2, provided no pilot result informed the change. The pull request must say so, and must update the simulation and the figures in sections 1 and 8.
 
 After stage 2 starts, any change makes a new version. Runs made under different versions are not combined.
@@ -505,6 +561,11 @@ After stage 2 starts, any change makes a new version. Runs made under different 
 | Version | Date | Change |
 | --- | --- | --- |
 | 1 | 2026-12-22 | First version |
+| 2 | 2026-12-22 | Made before any screen, pilot or measured run. Section 4.6: a definite correct answer to a decidable ambiguous question succeeds, where version 1 failed it. Section 8.2: the two kinds are reported. Section 9.1: a replacement keeps the language where it can, and the order is fixed. Section 12: rules other than the gates and margin can be corrected before stage 0b. |
+| 3 | 2026-12-22 | Made before any screen, pilot or measured run. Records the project owner's decisions. Section 2: `CC-S` is Blocked by decision and nothing of SpannerCG is run. Section 10: only the screen and pilot are approved, with limits, and later stages need a new answer. Section 10 also makes provider-request attribution a condition of the first run. |
+| 4 | 2026-12-22 | Made before any screen, pilot or measured run. Section 9.3: grading requests may hold several items, under a fixed batching rule, and planted answers are to 20 different questions. Section 10: records the owner's limit of 25 million tokens, grading included, and adds a grading estimate. Section 3: the proxy must refuse every process except the CLI, where version 3 only detected direct requests, and the evidence is per connection. |
+| 5 | 2026-12-22 | Made before any screen, pilot or measured run. Section 10: Codex gets its own usage stop, because it does not report overage and can spend purchased credits. It covers low percentages with an explicit denial, and readings that are missing or stale. The Claude rule and the owner's limits are unchanged. |
+| 6 | 2026-12-22 | Made before any screen, pilot or measured run. Sections 4.1 and 6: a completed run in which a response may have been cut off is invalid for Codex too, where version 5 counted it with a total that may be too low. Timed-out and failed runs keep their class. Section 10: such a response counts towards the token limit by an estimate, kept apart from measured use, and an unknown estimate stops further starts. The gates, the margin and the owner's limits are unchanged. |
 
 ## Appendix: power simulation
 

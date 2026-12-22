@@ -1,0 +1,11 @@
+**`zz_other_project`** (function) — defined at `py/other.py:1`; nothing in the index refers to it.
+
+**`py/other.py`** — `zz_other_project`, lines 1-2
+
+```python
+1	def zz_other_project():
+2	    return 3
+3	
+```
+
+> The index holds no reference to `zz_other_project` anywhere in the code.

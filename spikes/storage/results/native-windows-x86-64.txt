@@ -1,9 +1,9 @@
-# run 51160526875, commit 98f04b1d459a397d7fbe115f5142b9b486fa91a1, hosted runner
+# run 51177851379, job 158064280954, commit 8f0da426bce1af05b64621a52231c862b5c89a4f (storage code 94685b2), hosted runner
 10.0.26100
 rustc 1.100.1 (20ddd0171 2026-11-25)
 host: x86_64-pc-windows-msvc
-          D NTFS          
-          C NTFS          
+C NTFS, D NTFS (work directory on D)
+10.0.26100
 case-insensitive
 nothing	rename_over	allowed	holder_still_sees_old_bytes=-
 nothing	delete	allowed	holder_still_sees_old_bytes=-
@@ -17,37 +17,72 @@ redb	rename_over	allowed	holder_still_sees_old_bytes=-
 redb	delete	allowed	holder_still_sees_old_bytes=-
 lmdb	rename_over	refused (Access is denied. (os error 5))	holder_still_sees_old_bytes=-
 lmdb	delete	refused (The process cannot access the file because it is being used by another process. (os error 32))	holder_still_sees_old_bytes=-
-test exp_res_001_no_generation_is_an_error_not_an_empty_answer ... ok
+sqlite-full	XS	readers=2	queries=81619	median_of_reader_p50_ms=0.085	worst_reader_p95_ms=0.335	errors=0	mixed=0	generations_seen=288	writer[n p50 p95]=354 16.317 23.980	readers_crashed=0	KiB_before=2548	KiB_after=2908
+sqlite-normal	XS	readers=2	queries=85942	median_of_reader_p50_ms=0.079	worst_reader_p95_ms=0.325	errors=0	mixed=0	generations_seen=264	writer[n p50 p95]=317 18.224 32.181	readers_crashed=0	KiB_before=2548	KiB_after=2908
+sqlite-copy	XS	readers=2	queries=58303	median_of_reader_p50_ms=0.128	worst_reader_p95_ms=0.421	errors=0	mixed=0	generations_seen=180	writer[n p50 p95]=228 27.690 30.661	readers_crashed=0	KiB_before=2516	KiB_after=2780
+redb	XS	readers=2	queries=98014	median_of_reader_p50_ms=0.074	worst_reader_p95_ms=0.243	errors=0	mixed=0	generations_seen=78	writer[n p50 p95]=100 62.417 73.894	readers_crashed=0	KiB_before=4356	KiB_after=16956
+lmdb: a reader ended with exit code: 0xc0000005
+lmdb: a reader ended with exit code: 0xc0000005
+lmdb	XS	readers=2	queries=0	median_of_reader_p50_ms=NaN	worst_reader_p95_ms=NaN	errors=2	mixed=0	generations_seen=0	writer[n p50 p95]=42 159.833 177.113	readers_crashed=2	KiB_before=3120	KiB_after=107284
+flat	XS	readers=2	queries=117389	median_of_reader_p50_ms=0.072	worst_reader_p95_ms=0.172	errors=0	mixed=0	generations_seen=207	writer[n p50 p95]=260 22.033 26.297	readers_crashed=0	KiB_before=1941	KiB_after=1971
+test tests::writer_output_is_not_taken_on_trust ... ok
 test exp_plat_002_spellings_stay_distinct ... ok
 test exp_fresh_001_labelled_fixture_and_edits ... ok
+test exp_res_001_no_generation_is_an_error_not_an_empty_answer ... ok
+test exp_fresh_001_retargeted_re_export_rebinds_an_unchanged_importer ... ok
+test exp_plat_004_blocked_writer_does_not_claim_to_publish ... ok
 test exp_det_002_incremental_equals_clean ... ok
-flat	read_during_write=Ok(1) in 0.1ms	second_writer_after_ms=2001	result=error: index is locked by another writer: lock acquisition failed because the operation would block
-lmdb	read_during_write=Ok(1) in 0.0ms	second_writer_after_ms=6038	result=waited, then succeeded
-redb	read_during_write=Ok(1) in 0.1ms	second_writer_after_ms=2004	result=error: Another write transaction is in progress
-sqlite-copy	read_during_write=Ok(1) in 0.3ms	second_writer_after_ms=2001	result=error: index is locked by another writer: lock acquisition failed because the operation would block
-sqlite-full	read_during_write=Ok(1) in 0.1ms	second_writer_after_ms=2229	result=error: database is locked
-sqlite-normal	read_during_write=Ok(1) in 0.1ms	second_writer_after_ms=2258	result=error: database is locked
+flat	read_during_write=Ok(1) in 0.1ms	second_writer_after_ms=2003	result=error: index is locked by another writer: lock acquisition failed because the operation would block
+lmdb	read_during_write=Ok(1) in 0.1ms	second_writer_after_ms=6230	result=waited, then succeeded
+redb	read_during_write=Ok(1) in 0.1ms	second_writer_after_ms=2003	result=error: Another write transaction is in progress
+sqlite-copy	read_during_write=Ok(1) in 0.3ms	second_writer_after_ms=2003	result=error: index is locked by another writer: lock acquisition failed because the operation would block
+sqlite-full	read_during_write=Ok(1) in 0.1ms	second_writer_after_ms=2231	result=error: database is locked
+sqlite-normal	read_during_write=Ok(1) in 0.2ms	second_writer_after_ms=2231	result=error: database is locked
 flat	held_snapshot=SAME	failed_writes=0	KiB_start=9585	KiB_while_held=9588	KiB_after_release_and_close=9589
 lmdb	held_snapshot=SAME	failed_writes=0	KiB_start=15104	KiB_while_held=1967332	KiB_after_release_and_close=1967332
 redb	held_snapshot=SAME	failed_writes=0	KiB_start=17412	KiB_while_held=2228228	KiB_after_release_and_close=2227776
 sqlite-copy	held_snapshot=SAME	failed_writes=0	KiB_start=12408	KiB_while_held=25812	KiB_after_release_and_close=13404
 sqlite-full	held_snapshot=SAME	failed_writes=0	KiB_start=24920	KiB_while_held=1281731	KiB_after_release_and_close=15900
 sqlite-normal	held_snapshot=SAME	failed_writes=0	KiB_start=24920	KiB_while_held=21349	KiB_after_release_and_close=15900
-flat	first	rounds=40	killed_inside_write=40	old_complete=35	new_complete=0	no_generation_reported=5	reader_refused_until_writer_opened=0	incomplete=0
-flat	rebuild	rounds=40	killed_inside_write=39	old_complete=37	new_complete=2	no_generation_reported=0	reader_refused_until_writer_opened=0	incomplete=0
-flat	update	rounds=120	killed_inside_write=118	old_complete=111	new_complete=7	no_generation_reported=0	reader_refused_until_writer_opened=0	incomplete=0
-lmdb	first	rounds=40	killed_inside_write=40	old_complete=1	new_complete=0	no_generation_reported=39	reader_refused_until_writer_opened=0	incomplete=0
-lmdb	rebuild	rounds=40	killed_inside_write=39	old_complete=39	new_complete=0	no_generation_reported=0	reader_refused_until_writer_opened=0	incomplete=0
-lmdb	update	rounds=120	killed_inside_write=120	old_complete=120	new_complete=0	no_generation_reported=0	reader_refused_until_writer_opened=0	incomplete=0
-redb	first	rounds=40	killed_inside_write=40	old_complete=6	new_complete=0	no_generation_reported=34	reader_refused_until_writer_opened=6	incomplete=0
-redb	rebuild	rounds=40	killed_inside_write=40	old_complete=40	new_complete=0	no_generation_reported=0	reader_refused_until_writer_opened=40	incomplete=0
-redb	update	rounds=120	killed_inside_write=119	old_complete=119	new_complete=0	no_generation_reported=0	reader_refused_until_writer_opened=120	incomplete=0
-sqlite-copy	first	rounds=40	killed_inside_write=39	old_complete=18	new_complete=0	no_generation_reported=21	reader_refused_until_writer_opened=0	incomplete=0
-sqlite-copy	rebuild	rounds=40	killed_inside_write=40	old_complete=40	new_complete=0	no_generation_reported=0	reader_refused_until_writer_opened=0	incomplete=0
-sqlite-copy	update	rounds=120	killed_inside_write=119	old_complete=118	new_complete=1	no_generation_reported=0	reader_refused_until_writer_opened=0	incomplete=0
-sqlite-full	first	rounds=40	killed_inside_write=40	old_complete=16	new_complete=4	no_generation_reported=20	reader_refused_until_writer_opened=0	incomplete=0
-sqlite-full	rebuild	rounds=40	killed_inside_write=40	old_complete=35	new_complete=5	no_generation_reported=0	reader_refused_until_writer_opened=0	incomplete=0
-sqlite-full	update	rounds=120	killed_inside_write=114	old_complete=64	new_complete=50	no_generation_reported=0	reader_refused_until_writer_opened=0	incomplete=0
-sqlite-normal	first	rounds=40	killed_inside_write=40	old_complete=17	new_complete=2	no_generation_reported=21	reader_refused_until_writer_opened=0	incomplete=0
-sqlite-normal	rebuild	rounds=40	killed_inside_write=39	old_complete=31	new_complete=8	no_generation_reported=0	reader_refused_until_writer_opened=0	incomplete=0
-sqlite-normal	update	rounds=120	killed_inside_write=119	old_complete=65	new_complete=54	no_generation_reported=0	reader_refused_until_writer_opened=0	incomplete=0
+flat	first	rounds=40	killed_inside_write=39	old_complete=28	new_complete=2	unpublished_confirmed=9	needed_a_writer_to_repair=0	killed_after_a_commit=31	longest_delay_ms=120
+flat	rebuild	rounds=40	killed_inside_write=37	old_complete=33	new_complete=4	unpublished_confirmed=0	needed_a_writer_to_repair=0	killed_after_a_commit=32	longest_delay_ms=120
+flat	update	rounds=120	killed_inside_write=118	old_complete=107	new_complete=11	unpublished_confirmed=0	needed_a_writer_to_repair=0	killed_after_a_commit=74	longest_delay_ms=113
+lmdb	first	rounds=40	killed_inside_write=40	old_complete=13	new_complete=0	unpublished_confirmed=27	needed_a_writer_to_repair=0	killed_after_a_commit=13	longest_delay_ms=584
+lmdb	rebuild	rounds=40	killed_inside_write=40	old_complete=40	new_complete=0	unpublished_confirmed=0	needed_a_writer_to_repair=0	killed_after_a_commit=36	longest_delay_ms=2834
+lmdb	update	rounds=120	killed_inside_write=119	old_complete=119	new_complete=0	unpublished_confirmed=0	needed_a_writer_to_repair=0	killed_after_a_commit=94	longest_delay_ms=889
+redb	first	rounds=40	killed_inside_write=40	old_complete=17	new_complete=0	unpublished_confirmed=23	needed_a_writer_to_repair=40	killed_after_a_commit=17	longest_delay_ms=300
+redb	rebuild	rounds=40	killed_inside_write=40	old_complete=38	new_complete=2	unpublished_confirmed=0	needed_a_writer_to_repair=40	killed_after_a_commit=30	longest_delay_ms=424
+redb	update	rounds=120	killed_inside_write=119	old_complete=116	new_complete=3	unpublished_confirmed=0	needed_a_writer_to_repair=120	killed_after_a_commit=81	longest_delay_ms=226
+sqlite-copy	first	rounds=40	killed_inside_write=40	old_complete=26	new_complete=0	unpublished_confirmed=14	needed_a_writer_to_repair=0	killed_after_a_commit=26	longest_delay_ms=164
+sqlite-copy	rebuild	rounds=40	killed_inside_write=39	old_complete=39	new_complete=0	unpublished_confirmed=0	needed_a_writer_to_repair=0	killed_after_a_commit=25	longest_delay_ms=171
+sqlite-copy	update	rounds=120	killed_inside_write=117	old_complete=114	new_complete=3	unpublished_confirmed=0	needed_a_writer_to_repair=0	killed_after_a_commit=77	longest_delay_ms=80
+sqlite-full	first	rounds=40	killed_inside_write=40	old_complete=26	new_complete=6	unpublished_confirmed=8	needed_a_writer_to_repair=0	killed_after_a_commit=32	longest_delay_ms=263
+sqlite-full	rebuild	rounds=40	killed_inside_write=39	old_complete=36	new_complete=3	unpublished_confirmed=0	needed_a_writer_to_repair=0	killed_after_a_commit=22	longest_delay_ms=208
+sqlite-full	update	rounds=120	killed_inside_write=111	old_complete=87	new_complete=24	unpublished_confirmed=0	needed_a_writer_to_repair=0	killed_after_a_commit=77	longest_delay_ms=67
+sqlite-normal	first	rounds=40	killed_inside_write=40	old_complete=16	new_complete=2	unpublished_confirmed=22	needed_a_writer_to_repair=0	killed_after_a_commit=18	longest_delay_ms=149
+sqlite-normal	rebuild	rounds=40	killed_inside_write=40	old_complete=35	new_complete=5	unpublished_confirmed=0	needed_a_writer_to_repair=0	killed_after_a_commit=12	longest_delay_ms=148
+sqlite-normal	update	rounds=120	killed_inside_write=117	old_complete=89	new_complete=28	unpublished_confirmed=0	needed_a_writer_to_repair=0	killed_after_a_commit=73	longest_delay_ms=75
+flat	longest_delay_ms=130	kills_beside_a_reader=223	inside_write=217	reader_queries=367299	errors=0	mixed=0	generations_seen=286	final_generation=286	final_rows_match_oracle=true
+lmdb	longest_delay_ms=278	kills_beside_a_reader=111	inside_write=110	reader_queries=crashed	errors=crashed	mixed=crashed	generations_seen=crashed	final_generation=141	final_rows_match_oracle=true
+redb	longest_delay_ms=124	kills_beside_a_reader=202	inside_write=201	reader_queries=193924	errors=0	mixed=0	generations_seen=85	final_generation=85	final_rows_match_oracle=true
+sqlite-copy	longest_delay_ms=67	kills_beside_a_reader=359	inside_write=349	reader_queries=121562	errors=0	mixed=0	generations_seen=238	final_generation=238	final_rows_match_oracle=true
+sqlite-full	longest_delay_ms=60	kills_beside_a_reader=402	inside_write=395	reader_queries=155582	errors=0	mixed=0	generations_seen=382	final_generation=382	final_rows_match_oracle=true
+sqlite-normal	longest_delay_ms=60	kills_beside_a_reader=396	inside_write=387	reader_queries=154656	errors=0	mixed=0	generations_seen=399	final_generation=399	final_rows_match_oracle=true
+flat	not implemented on this platform
+lmdb	not implemented on this platform
+redb	not implemented on this platform
+sqlite-copy	not implemented on this platform
+sqlite-full	not implemented on this platform
+sqlite-normal	not implemented on this platform
+nothing	rename_over	allowed	holder_still_sees_old_bytes=-
+nothing	delete	allowed	holder_still_sees_old_bytes=-
+std::fs::File	rename_over	allowed	holder_still_sees_old_bytes=true
+std::fs::File	delete	allowed	holder_still_sees_old_bytes=true
+mmap	rename_over	allowed	holder_still_sees_old_bytes=true
+mmap	delete	allowed	holder_still_sees_old_bytes=true
+sqlite	rename_over	refused (Access is denied. (os error 5))	holder_still_sees_old_bytes=-
+sqlite	delete	refused (The process cannot access the file because it is being used by another process. (os error 32))	holder_still_sees_old_bytes=-
+redb	rename_over	allowed	holder_still_sees_old_bytes=-
+redb	delete	allowed	holder_still_sees_old_bytes=-
+lmdb	rename_over	refused (Access is denied. (os error 5))	holder_still_sees_old_bytes=-
+lmdb	delete	refused (The process cannot access the file because it is being used by another process. (os error 32))	holder_still_sees_old_bytes=-

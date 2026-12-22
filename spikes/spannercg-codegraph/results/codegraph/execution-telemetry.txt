@@ -1,0 +1,14 @@
+markers:
+files under HOME with telemetry disabled:
+./.codegraph/daemon.key
+./.codegraph/daemons/28b8cac271d3c6c6.json
+./.codegraph/daemons/d2b3ba828fd4be47.json
+./.codegraph/daemons/d9b741ea3d4d24a6.json
+default telemetry state with a clean HOME and no override:
+
+Telemetry: enabled (default)
+Machine ID: (random UUID, created on first use)
+Config:     /tmp/h2/.codegraph/telemetry.json
+
+Exactly what is collected (and never collected): https://github.com/colbymchenry/codegraph/blob/main/TELEMETRY.md
+

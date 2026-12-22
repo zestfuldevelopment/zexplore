@@ -1,0 +1,749 @@
+//! Ground-truth labels: structure, positions and expected answers (EXP-COV-001).
+//!
+//! The rules are those of `docs/design/graph-semantics.md` and its reference
+//! checker, `corpus/schema/check.py`. Expected answers are recomputed from the
+//! labelled edges, so an answer that the labels do not support is rejected.
+
+use serde::{Deserialize, Deserializer, Serialize};
+use std::cmp::Reverse;
+use std::collections::{BTreeMap, BTreeSet};
+
+use crate::corpus::is_slug;
+use crate::digest;
+
+/// Accepts null but, unlike a plain `Option`, not a missing field.
+pub(crate) fn nullable<'de, D: Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
+    Option::deserialize(d)
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Labels {
+    schema_version: u32,
+    corpus: String,
+    tree_sha256: String,
+    labelling: Labelling,
+    derivation: Derivation,
+    pub symbols: Vec<Symbol>,
+    pub edges: Vec<Edge>,
+    text_matches: Vec<TextMatch>,
+    pub queries: Vec<Query>,
+}
+
+#[derive(Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum Labelling {
+    Exhaustive,
+    Selected,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+#[allow(dead_code, reason = "some fields are checked for shape only")]
+struct Derivation {
+    method: Method,
+    author: String,
+    date: String,
+    notes: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum Method {
+    SourceReading,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum SymbolKind {
+    Module,
+    Function,
+    Method,
+    Class,
+    Struct,
+    Enum,
+    Interface,
+    TypeAlias,
+    Constant,
+    Variable,
+    Field,
+    Macro,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum Requires {
+    Syntax,
+    Types,
+    Expansion,
+    Runtime,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+#[allow(dead_code, reason = "some fields are checked for shape only")]
+pub struct Symbol {
+    pub id: String,
+    name: String,
+    kind: SymbolKind,
+    language: String,
+    file: String,
+    line: usize,
+    column: usize,
+    extent: (usize, usize),
+    #[serde(deserialize_with = "nullable")]
+    container: Option<String>,
+    requires: Requires,
+    #[serde(default)]
+    declarations: Vec<Site>,
+    note: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Site {
+    file: String,
+    line: usize,
+    column: usize,
+    text: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum EdgeKind {
+    Calls,
+    References,
+    Imports,
+    ReExports,
+    Implements,
+    Overrides,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum Resolution {
+    Exact,
+    Dispatch,
+    External,
+    Unresolvable,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum Reason {
+    FunctionValue,
+    ComputedName,
+    UntypedReceiver,
+    RuntimeImport,
+    EvaluatedCode,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Edge {
+    id: String,
+    kind: EdgeKind,
+    from: String,
+    site: Site,
+    resolution: Resolution,
+    #[serde(deserialize_with = "nullable")]
+    to: Option<String>,
+    requires: Requires,
+    candidates: Option<Vec<String>>,
+    candidates_complete: Option<bool>,
+    external: Option<String>,
+    alias: Option<String>,
+    reason: Option<Reason>,
+    #[allow(dead_code, reason = "free text")]
+    note: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct TextMatch {
+    site: Site,
+    #[allow(dead_code, reason = "checked for shape only")]
+    reason: MatchReason,
+    #[allow(dead_code, reason = "free text")]
+    note: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum MatchReason {
+    Comment,
+    String,
+    LocalBinding,
+    UnlabelledSymbol,
+    MacroParameter,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum Operation {
+    Definitions,
+    References,
+    Callers,
+    Callees,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Query {
+    id: String,
+    operation: Operation,
+    name: Option<String>,
+    subject: Option<String>,
+    depth: Option<u32>,
+    expected: Answer,
+    #[allow(dead_code, reason = "free text")]
+    note: Option<String>,
+}
+
+#[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Answer {
+    completeness: Completeness,
+    results: Vec<Hit>,
+    blockers: Vec<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum Completeness {
+    Complete,
+    Partial,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum Certainty {
+    Possible,
+    Certain,
+}
+
+#[derive(Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Hit {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    symbol: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    edge: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    depth: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    certainty: Option<Certainty>,
+}
+
+impl Edge {
+    fn candidates(&self) -> &[String] {
+        self.candidates.as_deref().unwrap_or_default()
+    }
+
+    /// Fields that must or must not accompany each resolution.
+    fn well_formed(&self) -> bool {
+        let listed = self.candidates.is_some() && self.candidates_complete.is_some();
+        let unlisted = self.candidates.is_none() && self.candidates_complete.is_none();
+        let shape = match self.resolution {
+            Resolution::Exact => self.to.is_some() && unlisted && self.external.is_none(),
+            Resolution::Dispatch => self.to.is_some() && listed && self.external.is_none(),
+            Resolution::External => self.to.is_none() && unlisted && self.external.is_some(),
+            Resolution::Unresolvable => self.to.is_none() && listed && self.external.is_none(),
+        };
+        let open = self.resolution == Resolution::Unresolvable;
+        shape && self.reason.is_some() == open && (self.requires == Requires::Runtime) == open
+    }
+
+    /// Whether this occurrence can reach something the labels do not list,
+    /// or cannot be resolved from source at all.
+    fn uncertain(&self) -> bool {
+        self.resolution == Resolution::Unresolvable || self.candidates_complete == Some(false)
+    }
+
+    fn reaches(&self, symbol: &str) -> Option<Certainty> {
+        if self.to.as_deref() == Some(symbol) {
+            Some(Certainty::Certain)
+        } else {
+            let possible = self.candidates().iter().any(|c| c == symbol);
+            possible.then_some(Certainty::Possible)
+        }
+    }
+
+    fn number(&self) -> u64 {
+        self.id[1..].parse().unwrap_or(u64::MAX)
+    }
+}
+
+/// What the labels are checked against.
+pub struct Source<'a> {
+    pub id: &'a str,
+    pub tree_sha256: &'a str,
+    pub files: BTreeMap<&'a str, &'a [u8]>,
+    /// Files with a language, where every labelled name must be accounted for.
+    pub parsed: Vec<&'a str>,
+}
+
+impl Source<'_> {
+    /// Bytes from a 1-based line and byte column to the end of that line.
+    fn at(&self, file: &str, line: usize, column: usize) -> Option<&[u8]> {
+        self.files
+            .get(file)?
+            .split(|b| *b == b'\n')
+            .nth(line.checked_sub(1)?)?
+            .get(column.checked_sub(1)?..)
+    }
+
+    fn holds(&self, site: &Site) -> bool {
+        let found = self.at(&site.file, site.line, site.column);
+        !site.text.is_empty() && found.is_some_and(|b| b.starts_with(site.text.as_bytes()))
+    }
+}
+
+type Place<'a> = (&'a str, usize, usize);
+
+impl Labels {
+    pub fn check(&self, source: &Source) -> Vec<String> {
+        let mut problems = Vec::new();
+        if self.schema_version != 1 {
+            problems.push(format!(
+                "labels: unsupported schema_version {}",
+                self.schema_version
+            ));
+        }
+        if self.corpus != source.id {
+            problems.push(format!("labels are for {}, not {}", self.corpus, source.id));
+        }
+        if self.tree_sha256 != source.tree_sha256 {
+            problems.push("labels are stale: tree_sha256 differs from the manifest".into());
+        }
+        let date: Vec<_> = self.derivation.date.split('-').map(str::len).collect();
+        let digits = |s: &str| s.bytes().all(|b| b.is_ascii_digit() || b == b'-');
+        if self.derivation.author.is_empty() || date != [4, 2, 2] || !digits(&self.derivation.date)
+        {
+            problems.push("labels: derivation needs an author and a date".into());
+        }
+        let (names, accounted) = self.check_facts(source, &mut problems);
+        // The rules below assume that every identity above resolves.
+        if problems.is_empty() {
+            if self.labelling == Labelling::Exhaustive {
+                find_unlabelled(source, &names, &accounted, &mut problems);
+            }
+            self.check_queries(&mut problems);
+        }
+        problems
+    }
+
+    /// Returns every labelled name with its symbols, and every place a label covers.
+    fn check_facts<'a>(
+        &'a self,
+        source: &Source,
+        problems: &mut Vec<String>,
+    ) -> (BTreeMap<&'a str, BTreeSet<&'a str>>, BTreeSet<Place<'a>>) {
+        let ids: BTreeSet<_> = self.symbols.iter().map(|s| s.id.as_str()).collect();
+        if ids.len() != self.symbols.len() {
+            problems.push("duplicate symbol id".into());
+        }
+        let edge_ids: BTreeSet<_> = self.edges.iter().map(|e| e.id.as_str()).collect();
+        if edge_ids.len() != self.edges.len() {
+            problems.push("duplicate edge id".into());
+        }
+        let mut names: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
+        let mut accounted = BTreeSet::new();
+        let misplaced = |who: &str, s: &Site| {
+            format!(
+                "{who}: {:?} is not at {}:{}:{}",
+                s.text, s.file, s.line, s.column
+            )
+        };
+
+        for s in &self.symbols {
+            if !s
+                .id
+                .strip_prefix(s.file.as_str())
+                .is_some_and(|r| r.starts_with('#'))
+            {
+                problems.push(format!("{}: id does not start with its file", s.id));
+            }
+            if s.container
+                .as_ref()
+                .is_some_and(|c| !ids.contains(c.as_str()))
+            {
+                problems.push(format!("{}: its container is not labelled", s.id));
+            }
+            let bytes = source
+                .files
+                .get(s.file.as_str())
+                .copied()
+                .unwrap_or_default();
+            let lines = bytes.split_inclusive(|b| *b == b'\n').count();
+            let (first, last) = s.extent;
+            if !(first >= 1 && first <= s.line && s.line <= last && last <= lines) {
+                problems.push(format!(
+                    "{}: extent misses the name or leaves the file",
+                    s.id
+                ));
+            }
+            // A module is its file, so no token names it.
+            if s.kind == SymbolKind::Module {
+                continue;
+            }
+            names.entry(&s.name).or_default().insert(&s.id);
+            let own = Site {
+                file: s.file.clone(),
+                line: s.line,
+                column: s.column,
+                text: s.name.clone(),
+            };
+            if !source.holds(&own) {
+                problems.push(misplaced(&s.id, &own));
+            }
+            accounted.insert((s.file.as_str(), s.line, s.column));
+            for d in &s.declarations {
+                if !source.holds(d) {
+                    problems.push(misplaced(&s.id, d));
+                }
+                accounted.insert((d.file.as_str(), d.line, d.column));
+            }
+        }
+        for e in &self.edges {
+            if let (Some(alias), Some(to)) = (&e.alias, &e.to) {
+                names.entry(alias).or_default().insert(to);
+            }
+        }
+        for e in &self.edges {
+            let digits = e.id.strip_prefix('e').unwrap_or("");
+            if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+                problems.push(format!("{:?} is not an edge id", e.id));
+                continue;
+            }
+            if !e.well_formed() {
+                problems.push(format!("{}: fields do not fit its resolution", e.id));
+            }
+            for symbol in [&e.from].into_iter().chain(&e.to).chain(e.candidates()) {
+                if !ids.contains(symbol.as_str()) {
+                    problems.push(format!("{}: {symbol} is not labelled", e.id));
+                }
+            }
+            if !source.holds(&e.site) {
+                problems.push(misplaced(&e.id, &e.site));
+            }
+            accounted.insert((&e.site.file, e.site.line, e.site.column));
+            let named = names.get(e.site.text.as_str());
+            if e.to
+                .as_ref()
+                .is_some_and(|to| !named.is_some_and(|n| n.contains(to.as_str())))
+            {
+                problems.push(format!(
+                    "{}: {:?} is not a name of its target",
+                    e.id, e.site.text
+                ));
+            }
+            if let Some(alias) = &e.alias {
+                let after = e.site.column + e.site.text.len();
+                let rest = source
+                    .at(&e.site.file, e.site.line, after)
+                    .unwrap_or_default();
+                match rest
+                    .windows(alias.len().max(1))
+                    .position(|w| w == alias.as_bytes())
+                {
+                    Some(i) => {
+                        accounted.insert((&e.site.file, e.site.line, after + i));
+                    }
+                    None => problems.push(format!("{}: alias is not on the line", e.id)),
+                }
+            }
+        }
+        for m in &self.text_matches {
+            if !source.holds(&m.site) {
+                problems.push(misplaced("text match", &m.site));
+            }
+            if !accounted.insert((&m.site.file, m.site.line, m.site.column)) {
+                problems.push(
+                    misplaced("text match", &m.site).replace("is not at", "is already labelled at"),
+                );
+            }
+        }
+        (names, accounted)
+    }
+
+    fn check_queries(&self, problems: &mut Vec<String>) {
+        let mut seen = BTreeSet::new();
+        for q in &self.queries {
+            if !is_slug(&q.id) {
+                problems.push(format!("{:?} is not a query id", q.id));
+            }
+            if !seen.insert(&q.id) {
+                problems.push(format!("{}: duplicate query id", q.id));
+            }
+            let Some(answer) = self.answer(q) else {
+                problems.push(format!("{}: arguments do not fit the operation", q.id));
+                continue;
+            };
+            if answer != q.expected {
+                let answer = serde_json::to_string(&answer).unwrap_or_default();
+                problems.push(format!("{}: the edges give {answer}", q.id));
+            }
+        }
+    }
+
+    fn position(&self, id: &str) -> (&str, usize, usize, &str) {
+        let s = self.symbols.iter().find(|s| s.id == id).expect("checked");
+        (&s.file, s.line, s.column, &s.id)
+    }
+
+    /// The answer the labelled facts support, or None for a malformed query.
+    fn answer(&self, q: &Query) -> Option<Answer> {
+        let uncertain: Vec<_> = self.edges.iter().filter(|e| e.uncertain()).collect();
+        // Uncertain edges that might also point at one of `targets`.
+        let hiding = |targets: &BTreeSet<&str>| -> Vec<&Edge> {
+            let may = |e: &&&Edge| {
+                e.candidates_complete == Some(false)
+                    || e.resolution == Resolution::Unresolvable
+                        && e.candidates().iter().any(|c| targets.contains(c.as_str()))
+            };
+            uncertain.iter().filter(may).copied().collect()
+        };
+        let known = |id: &str| self.symbols.iter().any(|s| s.id == id);
+
+        let (results, mut blockers) = match (q.operation, &q.name, &q.subject, q.depth) {
+            (Operation::Definitions, Some(name), None, None) => {
+                let named = self.symbols.iter();
+                let mut ids: Vec<_> = named
+                    .filter(|s| s.name == *name && s.kind != SymbolKind::Module)
+                    .map(|s| s.id.as_str())
+                    .collect();
+                ids.sort_by_key(|id| self.position(id));
+                let hit = |id: &str| Hit {
+                    symbol: Some(id.into()),
+                    ..Hit::default()
+                };
+                let evaluated = |e: &&&Edge| e.reason == Some(Reason::EvaluatedCode);
+                let blockers = uncertain.iter().filter(evaluated).copied().collect();
+                (ids.into_iter().map(hit).collect(), blockers)
+            }
+            (Operation::References, None, Some(subject), None) if known(subject) => {
+                let mut hits: Vec<_> = self
+                    .edges
+                    .iter()
+                    .filter(|e| e.kind != EdgeKind::Overrides && e.to.as_ref() == Some(subject))
+                    .collect();
+                hits.sort_by_key(|e| (&e.site.file, e.site.line, e.site.column, e.number()));
+                let hit = |e: &Edge| Hit {
+                    edge: Some(e.id.clone()),
+                    ..Hit::default()
+                };
+                (
+                    hits.into_iter().map(hit).collect(),
+                    hiding(&[subject.as_str()].into()),
+                )
+            }
+            (Operation::Callers | Operation::Callees, None, Some(subject), Some(depth))
+                if known(subject) && depth > 0 =>
+            {
+                let callers = q.operation == Operation::Callers;
+                let all = self.distances(subject, depth, callers, false);
+                let certain = self.distances(subject, depth, callers, true);
+                let mut order: Vec<_> = all.iter().map(|(id, d)| (*d, *id)).collect();
+                order.sort_by_key(|(d, id)| (*d, self.position(id)));
+                let hit = |(d, id): (u32, &str)| Hit {
+                    symbol: Some(id.into()),
+                    depth: Some(d),
+                    certainty: Some(if certain.contains_key(id) {
+                        Certainty::Certain
+                    } else {
+                        Certainty::Possible
+                    }),
+                    ..Hit::default()
+                };
+                let inner = all.iter().filter(|(_, d)| **d < depth).map(|(id, _)| *id);
+                let expanded: BTreeSet<_> = inner.chain([subject.as_str()]).collect();
+                let blockers = if callers {
+                    hiding(&expanded)
+                } else {
+                    let inside = |e: &&&Edge| expanded.contains(e.from.as_str());
+                    uncertain.iter().filter(inside).copied().collect()
+                };
+                (order.into_iter().map(hit).collect(), blockers)
+            }
+            _ => return None,
+        };
+        blockers.sort_by_key(|e| e.number());
+        Some(Answer {
+            completeness: match blockers.is_empty() {
+                true => Completeness::Complete,
+                false => Completeness::Partial,
+            },
+            results,
+            blockers: blockers.into_iter().map(|e| e.id.clone()).collect(),
+        })
+    }
+
+    /// Shortest call distance to each reachable symbol. The start counts only
+    /// when a cycle leads back to it.
+    fn distances(
+        &self,
+        start: &str,
+        depth: u32,
+        callers: bool,
+        certain: bool,
+    ) -> BTreeMap<&str, u32> {
+        let least = if certain {
+            Certainty::Certain
+        } else {
+            Certainty::Possible
+        };
+        let calls: Vec<_> = self
+            .edges
+            .iter()
+            .filter(|e| e.kind == EdgeKind::Calls)
+            .collect();
+        let mut found: BTreeMap<&str, u32> = BTreeMap::new();
+        let mut frontier: BTreeSet<&str> = [self.position(start).3].into();
+        for distance in 1..=depth {
+            let mut next = BTreeSet::new();
+            for symbol in frontier {
+                for e in &calls {
+                    if callers {
+                        next.extend(
+                            e.reaches(symbol)
+                                .filter(|c| *c >= least)
+                                .map(|_| e.from.as_str()),
+                        );
+                    } else if e.from == symbol {
+                        let targets = e.to.iter().chain(e.candidates()).map(String::as_str);
+                        next.extend(targets.filter(|t| e.reaches(t) >= Some(least)));
+                    }
+                }
+            }
+            next.retain(|s| !found.contains_key(s));
+            found.extend(next.iter().map(|s| (*s, distance)));
+            if next.is_empty() {
+                break;
+            }
+            frontier = next;
+        }
+        found
+    }
+
+    /// Digest of one line per labelled fact in file order, so that reordering
+    /// an expected answer changes it.
+    pub fn digest(&self) -> String {
+        let mut out = String::new();
+        let mut line = |parts: &[&str]| {
+            out.push_str(&parts.join("\t"));
+            out.push('\n');
+        };
+        let opt = |v: &Option<String>| v.clone().unwrap_or_else(|| "-".into());
+        let num = |v: Option<u32>| v.map_or_else(|| "-".into(), |n| n.to_string());
+        for s in &self.symbols {
+            let pos = format!("{}:{}:{}", s.file, s.line, s.column);
+            line(&["symbol", &s.id, &word(&s.kind), &pos]);
+        }
+        for e in &self.edges {
+            let pos = format!("{}:{}:{}", e.site.file, e.site.line, e.site.column);
+            line(&[
+                "edge",
+                &e.id,
+                &word(&e.kind),
+                &e.from,
+                &pos,
+                &word(&e.resolution),
+                &opt(&e.to),
+                &e.candidates().join(","),
+            ]);
+        }
+        for q in &self.queries {
+            line(&[
+                "query",
+                &q.id,
+                &word(&q.operation),
+                &opt(&q.name),
+                &opt(&q.subject),
+                &num(q.depth),
+                &word(&q.expected.completeness),
+                &q.expected.blockers.join(","),
+            ]);
+            for h in &q.expected.results {
+                let certainty = h.certainty.map_or_else(|| "-".into(), |c| word(&c));
+                line(&[
+                    "result",
+                    &opt(&h.symbol),
+                    &opt(&h.edge),
+                    &num(h.depth),
+                    &certainty,
+                ]);
+            }
+        }
+        digest::sha256(out.as_bytes())
+    }
+}
+
+/// The name a unit variant has in JSON.
+fn word(value: &impl Serialize) -> String {
+    serde_json::to_value(value)
+        .ok()
+        .and_then(|v| v.as_str().map(String::from))
+        .unwrap_or_default()
+}
+
+/// Reports each whole-word use of a labelled name that no label covers.
+fn find_unlabelled(
+    source: &Source,
+    names: &BTreeMap<&str, BTreeSet<&str>>,
+    accounted: &BTreeSet<Place>,
+    problems: &mut Vec<String>,
+) {
+    let part = |b: Option<&u8>| b.is_some_and(|b| b.is_ascii_alphanumeric() || *b == b'_');
+    // Longest first, so a name never hides a longer one at the same place.
+    let mut names: Vec<_> = names.keys().map(|n| n.as_bytes()).collect();
+    names.sort_by_key(|n| Reverse(n.len()));
+    for file in &source.parsed {
+        let bytes = source.files.get(file).copied().unwrap_or_default();
+        for (index, row) in bytes.split(|b| *b == b'\n').enumerate() {
+            let mut i = 0;
+            while i < row.len() {
+                let whole = |n: &&&[u8]| row[i..].starts_with(n) && !part(row.get(i + n.len()));
+                let found = if i > 0 && part(row.get(i - 1)) {
+                    None
+                } else {
+                    names.iter().find(whole)
+                };
+                let Some(name) = found else {
+                    i += 1;
+                    continue;
+                };
+                if !accounted.contains(&(*file, index + 1, i + 1)) {
+                    let name = String::from_utf8_lossy(name);
+                    problems.push(format!(
+                        "unlabelled {name} at {file}:{}:{}",
+                        index + 1,
+                        i + 1
+                    ));
+                }
+                i += name.len();
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn exp_plat_001_positions_count_bytes_and_keep_cr() {
+        let text = "é x\r\nsecond\n".as_bytes();
+        let source = Source {
+            id: "t",
+            tree_sha256: "",
+            files: [("f", text)].into(),
+            parsed: vec![],
+        };
+        assert_eq!(source.at("f", 1, 4), Some(&b"x\r"[..]));
+        assert_eq!(source.at("f", 2, 1), Some(&b"second"[..]));
+        assert_eq!(source.at("f", 4, 1), None);
+        assert_eq!(source.at("f", 0, 1), None);
+        assert_eq!(source.at("g", 1, 1), None);
+    }
+}

@@ -1,0 +1,164 @@
+{
+  "schema_version": 1,
+  "observed": "2026-12-22",
+  "size_classes": "Physical lines in files of the primary language, tests included: small < 10000, medium < 100000, large >= 100000.",
+  "repositories": [
+    {
+      "id": "cargo-codesign-rs",
+      "primary_language": "rust",
+      "well_known": false,
+      "repository_created": "2026-03-07",
+      "stars_at_selection": 42,
+      "why": "Small, little-known CLI crate. Per-platform modules with parallel names for lookup and ambiguity questions.",
+      "counts": {
+        "files": 84,
+        "text_lines": 11196,
+        "primary_files": 34,
+        "primary_lines": 7620
+      },
+      "size_class": "small",
+      "agent_instruction_files": []
+    },
+    {
+      "id": "tellus",
+      "primary_language": "rust",
+      "well_known": false,
+      "repository_created": "2026-08-04",
+      "stars_at_selection": 108,
+      "why": "Medium, recent actor framework in a multi-crate workspace. Traits, generics and message dispatch give cross-file and ambiguous cases.",
+      "counts": {
+        "files": 319,
+        "text_lines": 124790,
+        "primary_files": 160,
+        "primary_lines": 98334
+      },
+      "size_class": "medium",
+      "agent_instruction_files": [
+        "AGENTS.md"
+      ]
+    },
+    {
+      "id": "tokio",
+      "primary_language": "rust",
+      "well_known": true,
+      "repository_created": "2016-09-09",
+      "stars_at_selection": 34176,
+      "why": "Large, well-known async runtime. Feature gates and macros give cases that syntax alone cannot settle.",
+      "counts": {
+        "files": 900,
+        "text_lines": 209785,
+        "primary_files": 824,
+        "primary_lines": 197486
+      },
+      "size_class": "large",
+      "agent_instruction_files": []
+    },
+    {
+      "id": "vercel-error",
+      "primary_language": "typescript",
+      "well_known": false,
+      "repository_created": "2026-05-13",
+      "stars_at_selection": 22,
+      "why": "Small, recent, little-known library with subpath entry points and re-exports.",
+      "counts": {
+        "files": 96,
+        "text_lines": 11173,
+        "primary_files": 42,
+        "primary_lines": 5640
+      },
+      "size_class": "small",
+      "agent_instruction_files": [
+        ".codex/environments/environment.toml",
+        ".codex/setup.sh",
+        "AGENTS.md"
+      ]
+    },
+    {
+      "id": "glm-acp-agent",
+      "primary_language": "typescript",
+      "well_known": false,
+      "repository_created": "2026-04-27",
+      "stars_at_selection": 96,
+      "why": "Medium, recent agent adapter with a long tool path and runtime tool-name dispatch.",
+      "counts": {
+        "files": 101,
+        "text_lines": 42769,
+        "primary_files": 83,
+        "primary_lines": 39878
+      },
+      "size_class": "medium",
+      "agent_instruction_files": []
+    },
+    {
+      "id": "vue-core",
+      "primary_language": "typescript",
+      "well_known": true,
+      "repository_created": "2018-06-12",
+      "stars_at_selection": 55368,
+      "why": "Large, well-known monorepo with cross-package imports and overloads.",
+      "counts": {
+        "files": 705,
+        "text_lines": 208245,
+        "primary_files": 493,
+        "primary_lines": 172897
+      },
+      "size_class": "large",
+      "agent_instruction_files": []
+    },
+    {
+      "id": "chibi-yomi",
+      "primary_language": "python",
+      "well_known": false,
+      "repository_created": "2026-11-24",
+      "stars_at_selection": 30,
+      "why": "Small, very recent, little-known ML package. Created after most current model cutoffs are likely to fall.",
+      "counts": {
+        "files": 46,
+        "text_lines": 15806,
+        "primary_files": 27,
+        "primary_lines": 3129
+      },
+      "size_class": "small",
+      "agent_instruction_files": [
+        "AGENTS.md"
+      ]
+    },
+    {
+      "id": "s7commplus",
+      "primary_language": "python",
+      "well_known": false,
+      "repository_created": "2026-09-17",
+      "stars_at_selection": 33,
+      "why": "Medium, recent repository of a little-known protocol library. Sync and async classes share method names. Parts are ports of older code, so its contents may be in training data.",
+      "counts": {
+        "files": 257,
+        "text_lines": 76944,
+        "primary_files": 174,
+        "primary_lines": 63408
+      },
+      "size_class": "medium",
+      "agent_instruction_files": [
+        "AGENTS.md",
+        "CLAUDE.md"
+      ]
+    },
+    {
+      "id": "django",
+      "primary_language": "python",
+      "well_known": true,
+      "repository_created": "2012-04-28",
+      "stars_at_selection": 90313,
+      "why": "Large, well-known framework with string-based and metaclass-driven dispatch.",
+      "counts": {
+        "files": 7109,
+        "text_lines": 1125999,
+        "primary_files": 2943,
+        "primary_lines": 533906
+      },
+      "size_class": "large",
+      "agent_instruction_files": [
+        ".github/copilot-instructions.md"
+      ]
+    }
+  ]
+}
