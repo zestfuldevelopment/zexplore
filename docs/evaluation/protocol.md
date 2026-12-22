@@ -2,7 +2,7 @@
 
 [Architecture](../architecture.md) · [Requirements](../requirements.md) · [Verification matrix](../verification-matrix.md) · [Milestones](../milestones.md)
 
-**Version 5 · No measured run has been made.** This protocol covers [EXP-COV-001](../requirements.md#exp-cov-001), [EXP-COST-001](../requirements.md#exp-cost-001), [EXP-COST-004](../requirements.md#exp-cost-004) and [EXP-PERF-003](../requirements.md#exp-perf-003). It is frozen when it merges to `main`. Every run records the protocol commit it was made under. Section 12 says how it can change.
+**Version 6 · No measured run has been made.** This protocol covers [EXP-COV-001](../requirements.md#exp-cov-001), [EXP-COST-001](../requirements.md#exp-cost-001), [EXP-COST-004](../requirements.md#exp-cost-004) and [EXP-PERF-003](../requirements.md#exp-perf-003). It is frozen when it merges to `main`. Every run records the protocol commit it was made under. Section 12 says how it can change.
 
 Claims about tools are marked **observed** (seen on the project host on 2026-12-22), **documented** (stated by the vendor, not checked here) or **unknown**.
 
@@ -153,7 +153,9 @@ The vendors differ in a way that is easy to get wrong. Claude's `input_tokens` *
 
 **Served model.** Claude Code reports the model that answered. Codex records only the model that was *requested* (observed by explore-harness), so the model that served a Codex run cannot be verified. Results say so.
 
-**Retries** the CLI makes internally count when it reports their usage. Otherwise they are listed as unreported.
+**Retries** the CLI makes internally count when it reports their usage. Otherwise they are listed as unreported. An HTTP error before any response loses nothing.
+
+A response that is **cut off partway** and then retried is different (observed by explore-harness with both CLIs against a local stand-in, Claude Code 2.1.356 and codex-cli 0.179.0). Claude Code adds the lost response to its final total and shows its tokens nowhere else, so the run does not reconcile. Codex reports those tokens nowhere, so the run reconciles although its total may be too low. The only sign is an `error` event that starts with "Reconnecting...", which can also follow an HTTP error that lost nothing. Neither total can be checked, so section 6 treats both alike.
 
 ### 4.2 Frontier input tokens
 
@@ -320,9 +322,14 @@ The limit is 10 minutes for a question and 30 minutes for a coding task. At the 
 | Agent or its tool crashed, refused, or ended without an answer | Failed | Counted. Success is 0. |
 | Provider outage, rate limit, login failure or runner bug | Invalid | Rerun |
 | Usage records do not reconcile (section 4.1) | Invalid | Rerun |
+| Codex reported that it was reconnecting, so a response may be missing from its usage (section 4.1) | Invalid | Rerun |
 | Claude Code reports that a model other than the pinned one answered a parent request, including by automatic fallback | Invalid | Rerun |
 | The added tool failed its health check before the session began | Invalid | Rerun |
 | Failed an isolation check | Contaminated | Rerun |
+
+The two rows about usage apply only to runs that would otherwise be completed. A run that timed out or failed keeps its class, so a dropped connection cannot remove its penalty. If Codex reported reconnecting in a failed run, its FIT and cost are unknown.
+
+Longer runs send more requests, so they are more exposed to lost responses. The exclusions by arm show whether one arm was hit more often.
 
 Classification uses the recorded error category and never the answer. A run is repeated at most twice. After that it is missing. All attempts are published, including invalid ones, and exclusions are listed by arm and reason.
 
@@ -467,7 +474,7 @@ No measured run starts until this protocol is merged. The screen and the pilot a
 
 **What the project owner has approved.** On 2026-12-22 the project owner approved the screen and the pilot only, on the existing subscriptions: up to 200 runs (168 + 32) and 25 million tokens, grading included. This replaces an earlier figure of 17 million, which left grading out.
 
-Count every run started, repeats included, and every token the two stages use, including third reviews and the 10% check when agents do them. Before a run or a grading request that would go past either figure, stop and ask explore-lead, who asks the project owner.
+Count every run started, repeats included, and every token the two stages use, including third reviews and the 10% check when agents do them. Codex reports no tokens for a response that was cut off (section 4.1). Each time it reports reconnecting, in a run or a grading request, count the largest `input_total` in that session once more, as an estimate. A grading request is not a run, so its reply is kept if it is complete. Before a run or a grading request that would go past either figure, stop and ask explore-lead, who asks the project owner.
 
 **Stage 2 and every later stage need a new answer from the project owner**, based on the pilot's measured usage. explore-lead's go-ahead alone is not enough.
 
@@ -549,6 +556,7 @@ After stage 2 starts, any change makes a new version. Runs made under different 
 | 3 | 2026-12-22 | Made before any screen, pilot or measured run. Records the project owner's decisions. Section 2: `CC-S` is Blocked by decision and nothing of SpannerCG is run. Section 10: only the screen and pilot are approved, with limits, and later stages need a new answer. Section 10 also makes provider-request attribution a condition of the first run. |
 | 4 | 2026-12-22 | Made before any screen, pilot or measured run. Section 9.3: grading requests may hold several items, under a fixed batching rule, and planted answers are to 20 different questions. Section 10: records the owner's limit of 25 million tokens, grading included, and adds a grading estimate. Section 3: the proxy must refuse every process except the CLI, where version 3 only detected direct requests, and the evidence is per connection. |
 | 5 | 2026-12-22 | Made before any screen, pilot or measured run. Section 10: Codex gets its own usage stop, because it does not report overage and can spend purchased credits. It covers low percentages with an explicit denial, and readings that are missing or stale. The Claude rule and the owner's limits are unchanged. |
+| 6 | 2026-12-22 | Made before any screen, pilot or measured run. Sections 4.1 and 6: a completed run in which a response may have been cut off is invalid for Codex too, where version 5 counted it with a total that may be too low. Timed-out and failed runs keep their class. Section 10: such a response counts towards the token limit by an estimate. The gates, the margin and the owner's limits are unchanged. |
 
 ## Appendix: power simulation
 
