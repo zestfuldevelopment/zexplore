@@ -1,6 +1,6 @@
 # 0001 · Index storage and generations
 
-**Status: recommended. Waiting for the project owner's acceptance.** The evidence it waited for is merged: [parsers and SCIP](../evaluation/tree-sitter-scip.md) (ZEXP-13) and [SpannerCG and CodeGraph](../evaluation/spannercg-codegraph.md) (ZEXP-12). Only the project owner's answer changes the status to accepted. Written under ZEXP-14, updated under ZEXP-39.
+**Status: accepted by the project owner on 2026-12-22.** It rests on this record and on two evaluations: [parsers and SCIP](../evaluation/tree-sitter-scip.md) (ZEXP-13) and [SpannerCG and CodeGraph](../evaluation/spannercg-codegraph.md) (ZEXP-12). Acceptance is a decision and not a test result, so the limits and the reasons to reopen it below still apply. Written under ZEXP-14, updated under ZEXP-39 and ZEXP-49.
 
 It covers EXP-FRESH-001, 002, 004 and 005, EXP-PERF-001 and 002, EXP-RES-001, EXP-DET-001 and 002, EXP-EVAL-003, and EXP-PLAT-002, 004 and 006. No verification matrix entry changes: the measurements come from a [spike](../../spikes/storage) on synthetic graphs.
 
