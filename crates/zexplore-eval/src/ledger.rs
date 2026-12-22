@@ -78,6 +78,10 @@ pub enum Entry {
         tokens: Option<u64>,
         /// A lower bound, for when `tokens` is unknown.
         at_least: u64,
+        /// Added for responses the CLI says it lost and reports nothing for.
+        /// Kept apart from what was measured.
+        #[serde(default)]
+        estimate: u64,
         limits: Limits,
         problems: Vec<String>,
     },
@@ -218,8 +222,19 @@ impl Ledger {
     /// Recorded use. Sessions in `unknown` are not in it.
     pub fn tokens(&self) -> u64 {
         let figures = self.entries.iter().map(|e| match e {
-            Entry::End { tokens, .. } => tokens.unwrap_or(0),
+            Entry::End {
+                tokens, estimate, ..
+            } => tokens.unwrap_or(0).saturating_add(*estimate),
             Entry::Resolve { tokens, .. } | Entry::External { tokens, .. } => *tokens,
+            _ => 0,
+        });
+        figures.fold(0, u64::saturating_add)
+    }
+
+    /// The part of [`Ledger::tokens`] that is estimated, not measured.
+    pub fn estimated(&self) -> u64 {
+        let figures = self.entries.iter().map(|e| match e {
+            Entry::End { estimate, .. } => *estimate,
             _ => 0,
         });
         figures.fold(0, u64::saturating_add)
@@ -294,9 +309,10 @@ impl Ledger {
                     id,
                     tokens,
                     at_least,
+                    estimate,
                     ..
                 } if kinds.get(id.as_str()) == Some(&kind) => {
-                    largest = largest.max(tokens.unwrap_or(*at_least));
+                    largest = largest.max(tokens.unwrap_or(*at_least).saturating_add(*estimate));
                 }
                 _ => {}
             }
@@ -363,6 +379,7 @@ mod tests {
             class: "completed".into(),
             tokens,
             at_least: 5,
+            estimate: 0,
             limits: Limits::default(),
             problems: vec![],
         };

@@ -142,6 +142,8 @@ pub struct Status {
     pub runs_started: u64,
     pub runs_allowed: u64,
     pub tokens_used: u64,
+    /// The part of `tokens_used` added for lost responses.
+    pub tokens_estimated: u64,
     pub tokens_allowed: u64,
     /// Sessions whose use has to be recorded with `resolve`.
     pub unknown: Vec<String>,
@@ -155,6 +157,7 @@ struct Done {
     class: String,
     tokens: Option<u64>,
     at_least: u64,
+    estimate: u64,
     limits: Limits,
     problems: Vec<String>,
 }
@@ -310,6 +313,7 @@ impl Runner {
             runs_started: self.ledger.runs_started(),
             runs_allowed: MAX_RUNS,
             tokens_used: self.ledger.tokens(),
+            tokens_estimated: self.ledger.estimated(),
             tokens_allowed: MAX_TOKENS,
             unknown: self
                 .ledger
@@ -784,6 +788,7 @@ impl Runner {
                 // Only a session that wrote output can have used anything.
                 tokens: (!dir.join("stdout.jsonl").exists()).then_some(0),
                 at_least: 0,
+                estimate: 0,
                 limits: Limits::default(),
                 problems: vec![why],
             },
@@ -927,6 +932,7 @@ impl Runner {
             class: done.class,
             tokens: done.tokens,
             at_least: done.at_least,
+            estimate: done.estimate,
             limits: done.limits,
             problems: done.problems,
         })?;
@@ -980,6 +986,7 @@ impl Runner {
                         // The workspace is made before the CLI starts.
                         tokens: (!dir.join("workspace").exists()).then_some(0),
                         at_least: partial.parent_input_at_least.unwrap_or(0),
+                        estimate: 0,
                         limits: limits::read(cli, &stream, &[]),
                         problems: vec![DIED.into()],
                     }
@@ -1172,6 +1179,24 @@ fn done_from(cli: Cli, dir: &Path, record: &Value) -> Done {
         .chain([finished])
         .max()
         .unwrap_or(0);
+    // Codex reports nothing for a response that was cut off. Each time it
+    // says it reconnects, count its largest request's input once more.
+    let lost = match cli {
+        Cli::Codex => usage["retries_seen"].as_u64().unwrap_or(0),
+        Cli::Claude => 0,
+    };
+    let largest = usage["requests"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|r| r["tokens"]["input_total"].as_u64())
+        .max();
+    let (tokens, estimate) = match (lost, largest) {
+        (0, _) => (tokens, 0),
+        (lost, Some(largest)) => (tokens, largest.saturating_mul(lost)),
+        // Nothing to estimate from: unknown, never zero.
+        (_, None) => (None, 0),
+    };
     let aside = dir.join("quarantine");
     let from = if aside.is_dir() { &aside } else { dir };
     let limits = session::captured(from)
@@ -1190,6 +1215,7 @@ fn done_from(cli: Cli, dir: &Path, record: &Value) -> Done {
         class: record["class"].as_str().unwrap_or("invalid").into(),
         tokens,
         at_least,
+        estimate,
         limits,
         problems,
     }

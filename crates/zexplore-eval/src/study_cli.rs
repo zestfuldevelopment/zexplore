@@ -13,6 +13,7 @@ use crate::ledger::{Entry, Ledger};
 use crate::schedule::{self, Stage};
 use crate::select::{self, Grade, Repository};
 use crate::send::{Request, Sender};
+use crate::session::LoginKind;
 use crate::study::{Outcome, Runner, Study};
 use crate::usage::Cli;
 use crate::{Result, account, limits, secrets};
@@ -190,8 +191,26 @@ fn selection(study: &Path, dir: &Path, grades: &str) -> Result<u8> {
         let bytes = std::fs::read(path).map_err(|e| at(&e))?;
         serde_json::from_slice(&bytes).map_err(|e| at(&e))
     };
-    let grades = Vec::<Grade>::deserialize(&read(Path::new(grades))?["runs"])
-        .map_err(|e| format!("{grades}: {e}"))?;
+    let graded = read(Path::new(grades))?;
+    if graded["check"]["regrade"] == true {
+        return Err(format!(
+            "{grades}: the 10% check failed, so it holds no grades"
+        ));
+    }
+    // A report of a rehearsal must not choose the real questions.
+    let label = if study.login == LoginKind::None {
+        "smoke"
+    } else {
+        "pilot"
+    };
+    if graded["frozen"]["label"]
+        .as_str()
+        .is_some_and(|l| l != label)
+    {
+        return Err(format!("{grades}: its records are not labelled {label:?}"));
+    }
+    let grades =
+        Vec::<Grade>::deserialize(&graded["runs"]).map_err(|e| format!("{grades}: {e}"))?;
     let listed = read(&study.corpus.join("repos/selection.json"))?;
     let mut repositories = BTreeMap::new();
     for repository in listed["repositories"].as_array().into_iter().flatten() {

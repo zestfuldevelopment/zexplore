@@ -816,31 +816,138 @@ fn exp_cost_001_grading_sends_through_the_study_and_its_tokens_count() {
 }
 
 #[test]
-fn exp_cov_001_the_selection_is_made_from_the_screens_grade_report() {
+fn exp_cov_001_a_screen_is_graded_and_the_selection_made_from_the_grades() {
     let world = World::new();
-    world.study(&real_corpus(), |s| {
-        s["corpus_sha256"] = json!("0".repeat(64))
-    });
-    let out = world.output(&["plan", &world.study_file(), "screen"]);
-    let plan: Vec<Value> = serde_json::from_slice(&out.stdout).unwrap();
-    let runs: Vec<_> = plan
-        .iter()
-        .map(|r| {
-            let model = match r["arm"].as_str().unwrap() {
-                "closed-claude" => "claude-opus-5-6",
-                _ => "gpt-6.3-astra",
-            };
-            json!({"run_id": r["run"], "question_id": r["question"], "model": model,
-                "success": false})
+    world.study(&real_corpus(), |_| {});
+    let frozen = world.output(&["freeze", &world.study_file()]);
+    let frozen: Value = serde_json::from_slice(&frozen.stdout).unwrap();
+    let frozen = frozen["corpus_sha256"].as_str().unwrap().to_string();
+    world.study(&real_corpus(), |s| s["corpus_sha256"] = json!(frozen));
+    world.complete("screen");
+
+    // Freeze the answers as `grade prepare` does, with no source to cite and
+    // with planted answers the fake grader can judge.
+    let file = world.dir.path().join("screen-answers.json");
+    let answers: Vec<Recorded> = serde_json::from_slice(&std::fs::read(file).unwrap()).unwrap();
+    let mut questions = stage::read_questions(&real_corpus().join("questions")).unwrap();
+    for n in 0..20 {
+        let id = format!("extra-{n}");
+        let question = json!({"id": id, "class": "cross_file", "corpus": "demo",
+            "prompt": "What stops?", "expected": {"decidable": true, "answer": "It.",
+            "undecidable_reason": null, "required_facts": ["It stops"]}});
+        questions.insert(id, serde_json::from_value(question).unwrap());
+    }
+    let planted: Vec<_> = (0..20)
+        .map(|n| {
+            let word = if n < 10 { "GOOD" } else { "BAD" };
+            json!({"id": format!("p{n}"), "question": format!("extra-{n}"), "answer": word})
         })
         .collect();
-    world.write(
-        "grades.json",
-        &json!({"schema_version": 1, "runs": runs}).to_string(),
-    );
-    let grades = world.at("grades.json").display().to_string();
-    let out = world.output(&["select", &world.study_file(), &world.dir(), &grades]);
+    let marks: Vec<_> = (0..20)
+        .map(|n| json!({"id": format!("p{n}"), "right": n < 10}))
+        .collect();
+    let planted = json!({"schema_version": 1, "stage": "screen", "answers": planted});
+    let marks = json!({"schema_version": 1, "stage": "screen", "marks": marks});
+    let inputs = Inputs {
+        stage: "screen",
+        key_sha256: &frozen,
+        answers: &answers,
+        planted: &serde_json::from_value(planted).unwrap(),
+        marks: &serde_json::from_value(marks).unwrap(),
+        questions: &questions,
+        hide: &[],
+    };
+    let table = stage::freeze(&inputs, |_| Ok(Snapshot(BTreeMap::new()))).unwrap();
+    let folder = world.at("grading");
+    Folder::create(&folder, &table).unwrap();
+    let folder = folder.display().to_string();
+
+    let printed = world.output(&["grade", &world.study_file(), &world.dir(), &folder]);
+    let printed: Value = serde_json::from_slice(&printed.stdout)
+        .unwrap_or_else(|_| panic!("{}", String::from_utf8_lossy(&printed.stderr)));
+    assert_eq!(printed, json!({"graded": "done"}));
+    let grade = |args: &[&str]| {
+        let out = Command::new(env!("CARGO_BIN_EXE_zexplore-eval"))
+            .arg("grade")
+            .args(args)
+            .output()
+            .unwrap();
+        let said = String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.success(), "{args:?}: {said}");
+    };
+    grade(&["status", &folder]);
+    // A reviewer agrees that no screen answer states a fact.
+    let sheets = world.at("grading").join("sheets/check");
+    let verdicts: Vec<_> = std::fs::read_dir(sheets)
+        .unwrap()
+        .map(|sheet| {
+            let path = sheet.unwrap().path();
+            let text = std::fs::read_to_string(&path).unwrap();
+            let item = text.rsplit("<<<item ").next().unwrap();
+            let no = |letter: char| {
+                let numbered = item.lines().filter_map(|line| {
+                    let (name, _) = line.split_once(": ")?;
+                    let n = name.strip_prefix(letter)?.parse::<u32>().ok()?;
+                    Some((format!("{letter}{n}"), json!(false)))
+                });
+                numbered.collect::<serde_json::Map<_, _>>()
+            };
+            let id = path.file_stem().unwrap().to_str().unwrap();
+            json!({"id": id, "facts": no('F'), "wrong": no('W')})
+        })
+        .collect();
+    let review = json!({"reviewer": "a test", "verdicts": verdicts});
+    world.write("review.json", &review.to_string());
+    let review = world.at("review.json").display().to_string();
+    grade(&["decide", &folder, "check", &review]);
+    grade(&["report", &folder]);
+
+    let grades = world.at("grading").join("grades.json");
+    let select = |grades: &Path| {
+        let grades = grades.display().to_string();
+        world.output(&["select", &world.study_file(), &world.dir(), &grades])
+    };
+    let out = select(&grades);
     let report: Value = serde_json::from_slice(&out.stdout)
         .unwrap_or_else(|_| panic!("{}", String::from_utf8_lossy(&out.stderr)));
     assert_eq!(report["selection_sha256"].as_str().unwrap().len(), 64);
+    assert_eq!(report["selection"]["corpus_sha256"], json!(frozen));
+
+    // A failed check, or a rehearsal's label in a real study, chooses nothing.
+    let graded: Value = serde_json::from_slice(&std::fs::read(&grades).unwrap()).unwrap();
+    for (change, why) in [
+        (json!({"check": {"regrade": true}}), "10% check failed"),
+        (json!({"frozen": {"label": "pilot"}}), "not labelled"),
+    ] {
+        let mut altered = graded.clone();
+        for (key, value) in change.as_object().unwrap() {
+            altered[key] = value.clone();
+        }
+        world.write("altered.json", &altered.to_string());
+        let out = select(&world.at("altered.json"));
+        let said = String::from_utf8_lossy(&out.stderr);
+        assert!(said.contains(why), "{said}");
+    }
+}
+
+/// A response Codex lost is not reported, so its largest request stands in.
+#[test]
+fn exp_cost_001_each_codex_reconnect_adds_the_largest_request_again() {
+    let world = World::new();
+    world.small(&[""], &[]);
+    let request = json!({"id": "a", "cli": "codex", "model": "gpt-6.3-astra",
+        "effort": "medium", "prompt": "Grade. FAKE:reconnect=2 FAKE:tokens=5000"});
+    world.write("request.json", &request.to_string());
+    let path = world.at("request.json").display().to_string();
+    world.output(&["send", &world.study_file(), &world.dir(), &path]);
+    let end = &world.events("end")[0];
+    assert_eq!(
+        (&end["tokens"], &end["estimate"]),
+        (&json!(5000), &json!(2 * 4990)),
+        "{end}"
+    );
+    let status = world.output(&["status", &world.study_file(), &world.dir(), "screen"]);
+    let status: Value = serde_json::from_slice(&status.stdout).unwrap();
+    assert_eq!(status["tokens_used"], 5000 + 2 * 4990);
+    assert_eq!(status["tokens_estimated"], 2 * 4990);
 }
