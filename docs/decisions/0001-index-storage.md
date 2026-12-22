@@ -174,11 +174,11 @@ Pointing a re-export from `a::run` to `b::run` shows why the names alone are not
 
 A real resolver has more rules, so each binding must record every key it consulted along the way. Glob imports consult the whole export list of a module. Bound every walk over names from source. An early resolver in the parser spike overflowed its stack on 2 of the 9 pinned repositories, on cycles of glob imports. Bounding the walk fixed it ([observed by ZEXP-13](../evaluation/tree-sitter-scip.md#defects-found-by-running-on-real-repositories)).
 
-**Rebinding only what changed is not yet shown with a real resolver.** The ZEXP-13 resolver works on the whole project. On django it took 0.8 s, after 2.4 s to parse and extract every file on one thread ([medians of 5 runs](../evaluation/tree-sitter-scip.md#tree-sitter-cost) on a heavily loaded host, so read them as orders of magnitude). ZE-M1 may start by resolving everything after each edit and storing only the bindings that differ. The clean-build comparison applies either way.
+**Rebinding only what changed is not yet shown with a real resolver.** The ZEXP-13 resolver works on the whole project. On django, parsing and extracting every file on one thread took 2.4 s (median of 5 runs), and one resolution pass took 0.8 s (a single run). The [host was heavily loaded](../evaluation/tree-sitter-scip.md#tree-sitter-cost), so read both as orders of magnitude. ZE-M1 may start by resolving everything after each edit and storing only the bindings that differ. The clean-build comparison applies either way.
 
 Files such as `Cargo.toml`, `tsconfig.json`, `package.json` and `__init__.py` change how names resolve. Treat a change to one as dirtying every binding in its package. If the affected set cannot be bounded, rebuild.
 
-**Completeness needs data too.** The graph semantics allow a "no callers" answer only if every file parsed and no unresolved site could reach the symbol. So store the status of each file, including skipped files and parse errors, and keep unresolved references as rows with the key they looked up and the reason. Also store how many calls each file has inside macros, because the parser spike can count those but not locate them.
+**Completeness needs data too.** The graph semantics allow a "no callers" answer only if every file parsed and no unresolved site could reach the symbol. So store the status of each file, including skipped files and parse errors, and keep unresolved references as rows with the key they looked up and the reason. Also store, for each file, how many **possible** calls its macro arguments hold. This is a heuristic: the parser spike counts a name followed by parentheses, so `stringify!(f())` counts as one although nothing calls `f`. The count is not a number of real calls, and zero does not prove that the file is complete.
 
 **Checks for ZE-M1:** the comparison with a clean build runs as a test on every fixture, and `zexplore` offers a command that does the same on a real index.
 
@@ -231,7 +231,7 @@ SCIP data sits beside syntactic data and never overwrites it.
 - On one of the nine pinned repositories, storage takes a large part of a warm median near or above 100 ms.
 - Storing a typical edit takes more than about a second, not counting parsing and resolution.
 - A power cut or a supported file system damages a published generation.
-- The ZE-M1 resolver needs data that these tables cannot hold. The merged parser evidence does not: unresolved sites with reasons, counts for each file, and a producer for each edge all fit as rows.
+- The ZE-M1 resolver needs data that these tables cannot hold. The merged parser evidence does not: unresolved sites with reasons, status and heuristic counts for each file, and a producer for each edge all fit as rows.
 
 ## Comparison rubric
 
