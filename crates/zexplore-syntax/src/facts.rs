@@ -1,0 +1,173 @@
+//! Facts from one file. They do not name the file, so the same bytes give the same facts anywhere.
+//!
+//! An index keeps these for every file. After an edit it reads one file again and resolves with
+//! the stored facts of the others, so everything the resolver needs has to be here.
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Language {
+    Rust,
+    #[serde(rename = "typescript")]
+    TypeScript,
+    Python,
+}
+
+/// Both start at 1. A line ends at a `0x0A` byte, and a column counts UTF-8 bytes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub struct Position {
+    pub line: u32,
+    pub column: u32,
+}
+
+/// An inclusive range of lines.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub struct Lines {
+    pub first: u32,
+    pub last: u32,
+}
+
+/// A name as written, and where it starts.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub struct Token {
+    pub text: String,
+    #[serde(flatten)]
+    pub at: Position,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SymbolKind {
+    Module,
+    Function,
+    Method,
+    Class,
+    Struct,
+    Enum,
+    Interface,
+    TypeAlias,
+    Constant,
+    Variable,
+    Field,
+    Macro,
+}
+
+/// Index into [`FileFacts::scopes`].
+pub type ScopeId = usize;
+/// Index into [`FileFacts::definitions`].
+pub type DefinitionId = usize;
+/// Index into [`FileFacts::imports`].
+pub type ImportId = usize;
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Definition {
+    pub kind: SymbolKind,
+    pub name: Token,
+    /// The name with its containers, as in the label IDs: `<FileSource as Source>.read`.
+    pub qualified_name: String,
+    pub extent: Lines,
+    /// The scope that declares the name.
+    pub scope: ScopeId,
+    /// The scope that holds its members, if it has any.
+    pub body: Option<ScopeId>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ScopeKind {
+    Module,
+    Type,
+    Function,
+    Block,
+}
+
+/// What a name means in one scope.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Binding {
+    Definition(DefinitionId),
+    Import(ImportId),
+    /// A parameter or local, with its written type if it has one. It hides outer names.
+    Local {
+        written_type: Option<String>,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Scope {
+    pub kind: ScopeKind,
+    pub parent: Option<ScopeId>,
+    /// The definition whose body this is.
+    pub definition: Option<DefinitionId>,
+    /// The type whose members these are, for a type body or a Rust `impl` block.
+    pub type_name: Option<String>,
+    /// Supertypes as written.
+    pub bases: Vec<String>,
+    pub names: BTreeMap<String, Binding>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SiteKind {
+    Call,
+    MacroCall,
+    Reference,
+}
+
+/// What stands before the name.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Qualifier {
+    None,
+    /// `a::b::name`
+    Path(Vec<String>),
+    /// `self.name` or `this.name`
+    SelfReceiver,
+    /// `value.name`
+    Name(String),
+    /// Any other expression.
+    Expression,
+}
+
+/// A use of a name that is neither a definition nor an import.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Site {
+    pub kind: SiteKind,
+    pub name: Token,
+    pub qualifier: Qualifier,
+    pub scope: ScopeId,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Import {
+    /// The module as written: `crate::a`, `./a` or `.a`.
+    pub module: String,
+    /// The member taken from it, or `None` for the module itself or a glob.
+    pub member: Option<Token>,
+    /// The name it gets here, or `None` for a glob.
+    pub local_name: Option<Token>,
+    pub scope: ScopeId,
+    pub re_export: bool,
+}
+
+/// What the parser could not see (EXP-COV-002). Anything but zero makes the facts incomplete.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Gaps {
+    pub parse_errors: u32,
+    /// Parts not visited because they nest too deeply.
+    pub depth_cutoffs: u32,
+    /// Names followed by parentheses inside macro arguments. This is a heuristic: some are not
+    /// calls, and zero does not show that there are none.
+    pub possible_macro_calls: u32,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FileFacts {
+    pub language: Language,
+    pub definitions: Vec<Definition>,
+    pub scopes: Vec<Scope>,
+    pub sites: Vec<Site>,
+    pub imports: Vec<Import>,
+    pub gaps: Gaps,
+}

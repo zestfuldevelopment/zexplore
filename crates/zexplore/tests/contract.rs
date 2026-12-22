@@ -1,0 +1,274 @@
+//! The examples and rules in docs/architecture.md, checked against the types.
+use serde_json::{Value, json};
+use zexplore::request::{Part, Query, Refused, Request};
+use zexplore::result::*;
+use zexplore_index::snapshot::{ContentState, Sha256, Snapshot, WORKTREE_RULE};
+use zexplore_syntax::evidence::{Evidence, EvidenceClass, Producer};
+use zexplore_syntax::facts::{Language, Lines, Position, SymbolKind};
+
+const ARCHITECTURE: &str = include_str!("../../../docs/architecture.md");
+const LABELS: &str = include_str!("../../../corpus/fixtures/rust-similar-names/labels.json");
+const ID: &str = "3f0c8a52-6d1e-4b7a-9c55-0e2f7d9b1a64";
+
+/// Every JSON object that starts with a version: the blocks, and the one inside a sentence.
+fn documented_requests() -> Vec<Value> {
+    ARCHITECTURE
+        .match_indices("{")
+        .filter_map(|(i, _)| {
+            let mut values = serde_json::Deserializer::from_str(&ARCHITECTURE[i..]).into_iter();
+            values.next()?.ok()
+        })
+        .filter(|v: &Value| v.get("version").is_some())
+        .collect()
+}
+
+fn refused(request: Value) -> Refused {
+    let request = request.to_string();
+    let refusal = match Request::parse(&request) {
+        Ok(parsed) => parsed.accept().expect_err(&request),
+        Err(refusal) => refusal,
+    };
+    refusal.refused
+}
+
+#[test]
+fn exp_api_001_documented_requests_read_and_write_unchanged() {
+    let examples = documented_requests();
+    let has = |key: &str, value: &str| examples.iter().any(|e| e[key] == value);
+    assert!(has("operation", "callers") && has("operation", "search"));
+    assert!(examples.iter().any(|e| e.get("question").is_some()));
+    for example in examples {
+        let request = Request::parse(&example.to_string()).unwrap();
+        assert_eq!(serde_json::to_value(&request).unwrap(), example);
+        let accepted = request.accept();
+        match example.get("operation").and_then(Value::as_str) {
+            Some("search") => assert_eq!(
+                accepted.unwrap().query,
+                Query::Search {
+                    text: "TODO".into()
+                }
+            ),
+            Some("definitions" | "references") => assert!(accepted.is_ok(), "{example}"),
+            // Later milestones: well formed, not offered, and the correlation ID comes back.
+            _ => {
+                let refusal = accepted.unwrap_err();
+                assert_eq!(refusal.refused, Refused::Unsupported(Part::Operation));
+                let sent = example.get("correlation_id").and_then(Value::as_str);
+                assert_eq!(refusal.correlation_id.as_deref(), sent);
+            }
+        }
+    }
+}
+
+#[test]
+fn exp_api_001_accepts_the_three_operations() {
+    for operation in ["definitions", "references"] {
+        let request = json!({"version": 1, "operation": operation, "scope": ["src"],
+            "target": {"name": "parse_config", "path": "src/config.rs"}, "limits": {"results": 5}});
+        let accepted = Request::parse(&request.to_string())
+            .unwrap()
+            .accept()
+            .unwrap();
+        let (name, path) = ("parse_config".into(), Some("src/config.rs".into()));
+        let expected = match operation {
+            "definitions" => Query::Definitions { name, path },
+            _ => Query::References { name, path },
+        };
+        assert_eq!(accepted.query, expected);
+        assert_eq!(accepted.scope, Some(vec!["src".into()]));
+        assert_eq!(accepted.limits.results, Some(5));
+    }
+}
+
+#[test]
+fn exp_api_001_tells_unsupported_from_invalid() {
+    let named = json!({"name": "a"});
+    for (request, part) in [
+        (json!({"version": 2, "new_field": 1}), Part::Version),
+        (
+            json!({"version": 1, "operation": "callers", "target": named, "depth": 1}),
+            Part::Operation,
+        ),
+        (
+            json!({"version": 1, "operation": "definitions", "target": named, "depth": 1}),
+            Part::Depth,
+        ),
+        (
+            json!({"version": 1, "operation": "search", "target": {"text": "a"}, "depth": 2}),
+            Part::Depth,
+        ),
+    ] {
+        assert_eq!(
+            refused(request.clone()),
+            Refused::Unsupported(part),
+            "{request}"
+        );
+    }
+    for request in [
+        json!([]),
+        json!({"operation": "definitions", "target": named}),
+        json!({"version": "1", "operation": "definitions", "target": named}),
+        json!({"version": 1}),
+        json!({"version": 1, "operation": "definitions", "question": "?", "target": named}),
+        json!({"version": 1, "operation": "definitions"}),
+        json!({"version": 1, "operation": "definitions", "target": {}}),
+        json!({"version": 1, "operation": "definitions", "target": {"name": ""}}),
+        json!({"version": 1, "operation": "references", "target": {"text": "a"}}),
+        json!({"version": 1, "operation": "search", "target": named}),
+        json!({"version": 1, "operation": "search", "target": {"text": ""}}),
+        json!({"version": 1, "operation": "search", "target": {"text": "a\nb"}}),
+        json!({"version": 1, "operation": "callers", "target": named, "depth": 0}),
+        json!({"version": 1, "operation": "definitions", "target": named, "depth": -1}),
+        json!({"version": 1, "operation": "definitions", "target": named, "depth": 1.5}),
+        json!({"version": 1, "operation": "definitions", "target": named, "depth": "1"}),
+        json!({"version": 1, "operation": "definitions", "target": named, "depth": null}),
+        json!({"version": 1, "operation": "definitions", "target": named, "limits": {"results": null}}),
+        json!({"version": 1, "operation": "definitions", "target": named, "limit": {}}),
+        json!({"version": 1, "operation": "definitions", "target": named, "limits": {"result": 1}}),
+    ] {
+        assert!(
+            matches!(refused(request.clone()), Refused::Invalid(_)),
+            "{request}"
+        );
+    }
+}
+
+#[test]
+fn exp_api_002_a_malformed_correlation_id_is_not_repeated() {
+    for bad in [
+        "SECRET-VALUE",
+        &ID.to_uppercase(),
+        &ID.replace('-', ""),
+        &format!("{ID} "),
+    ] {
+        let request = json!({"version": 1, "operation": "search", "target": {"text": "a"},
+            "correlation_id": bad});
+        let refusal = Request::parse(&request.to_string()).unwrap_err();
+        let result = QueryResult::refused("r1".into(), refusal);
+        let json = serde_json::to_value(&result).unwrap();
+        assert!(!json.to_string().contains(bad), "{json}");
+        assert!(json.get("correlation_id").is_none(), "{json}");
+        assert_eq!(json["failure"]["code"], "invalid");
+        assert_eq!(json["usage"], json!({"bytes_read": 0, "wall_ms": 0}));
+    }
+}
+
+#[test]
+fn exp_api_002_a_refused_request_echoes_a_valid_correlation_id() {
+    for request in [
+        json!({"version": 9, "correlation_id": ID}),
+        json!({"version": 1, "depth": "x", "correlation_id": ID}),
+        json!({"version": 1, "correlation_id": ID}),
+    ] {
+        let refusal = match Request::parse(&request.to_string()) {
+            Ok(parsed) => parsed.accept().unwrap_err(),
+            Err(refusal) => refusal,
+        };
+        assert_eq!(refusal.correlation_id.as_deref(), Some(ID), "{request}");
+    }
+}
+
+fn snapshot() -> Snapshot {
+    let digest = |c: &str| Sha256::try_from(c.repeat(64)).unwrap();
+    Snapshot {
+        rule: WORKTREE_RULE.into(),
+        digest: digest("a"),
+        configuration_digest: digest("b"),
+        uncommitted_changes: Some(false),
+        content_state: ContentState::ExactCommit,
+        base: None,
+    }
+}
+
+fn answered(answer: Answer, reasons: Vec<Gap>) -> QueryResult {
+    let usage = Usage {
+        bytes_read: None,
+        wall_ms: Some(1),
+    };
+    QueryResult::answered("r1".into(), None, snapshot(), answer, reasons, usage)
+}
+
+/// The labelled fixture has two functions called `parse_config`, one in `src/config.rs` and one in
+/// `src/legacy.rs`. A definitions query for the name returns both, and each stays identifiable.
+#[test]
+fn exp_acc_001_two_symbols_with_one_name_stay_apart() {
+    let labels: Value = serde_json::from_str(LABELS).unwrap();
+    let number = |v: &Value| u32::try_from(v.as_u64().unwrap()).unwrap();
+    let symbols: Vec<Symbol> = labels["symbols"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|s| s["name"] == "parse_config")
+        .map(|s| Symbol {
+            qualified_name: "parse_config".into(),
+            kind: serde_json::from_value::<SymbolKind>(s["kind"].clone()).unwrap(),
+            language: serde_json::from_value::<Language>(s["language"].clone()).unwrap(),
+            name_at: Position {
+                line: number(&s["line"]),
+                column: number(&s["column"]),
+            },
+            citation: Citation {
+                path: s["file"].as_str().unwrap().into(),
+                lines: Lines {
+                    first: number(&s["extent"][0]),
+                    last: number(&s["extent"][1]),
+                },
+            },
+            evidence: Evidence {
+                class: EvidenceClass::Syntactic,
+                producer: Producer {
+                    name: "labels".into(),
+                    version: "1".into(),
+                },
+            },
+        })
+        .collect();
+    let paths: Vec<_> = symbols.iter().map(|s| s.citation.path.as_str()).collect();
+    assert_eq!(paths, ["src/config.rs", "src/legacy.rs"]);
+
+    let result = answered(Answer::Definitions { symbols }, vec![]);
+    assert_eq!(result.status, Status::Complete);
+    let json = serde_json::to_value(&result).unwrap();
+    // EXP-ACC-006: every returned definition has one class, a producer and a version.
+    for symbol in json["answer"]["symbols"].as_array().unwrap() {
+        assert_eq!(symbol["evidence"]["class"], "syntactic");
+        assert!(symbol["evidence"]["producer"]["version"].is_string());
+    }
+    assert!(json["usage"]["bytes_read"].is_null(), "unknown is not zero");
+    assert_eq!(serde_json::from_value::<QueryResult>(json).unwrap(), result);
+}
+
+#[test]
+fn exp_cov_003_an_empty_answer_is_verified_only_without_gaps() {
+    let none = || Answer::Search { matches: vec![] };
+    let completeness = |reasons| answered(none(), reasons).completeness.unwrap();
+    assert_eq!(completeness(vec![]).empty, Some(Empty::Verified));
+    let stale = Gap::StaleFiles {
+        paths: vec!["src/a.rs".into()],
+        list_complete: false,
+    };
+    let result = answered(none(), vec![stale]);
+    assert_eq!(result.status, Status::Partial);
+    let completeness = result.completeness.unwrap();
+    assert_eq!(completeness.empty, Some(Empty::Unknown));
+    assert_eq!(
+        serde_json::to_value(&completeness.reasons).unwrap(),
+        json!([{"code": "stale_files", "paths": ["src/a.rs"], "list_complete": false}])
+    );
+}
+
+/// The labels name the kinds and languages that the engine will be graded on.
+#[test]
+fn label_kinds_and_edges_have_types() {
+    let labels: Value = serde_json::from_str(LABELS).unwrap();
+    for symbol in labels["symbols"].as_array().unwrap() {
+        serde_json::from_value::<SymbolKind>(symbol["kind"].clone()).unwrap();
+        serde_json::from_value::<Language>(symbol["language"].clone()).unwrap();
+    }
+    for edge in labels["edges"].as_array().unwrap() {
+        // A references answer leaves `overrides` out.
+        if edge["kind"] != "overrides" {
+            serde_json::from_value::<EdgeKind>(edge["kind"].clone()).unwrap();
+        }
+    }
+}
