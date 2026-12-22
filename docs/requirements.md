@@ -298,7 +298,7 @@ Give every index a format version and check it before any write. Never change or
 
 ### EXP-CFG-001
 
-Give every stored settings file a format version. Refuse to run on a missing or unknown version, before changing any file.
+Give every stored settings file a format version. Refuse to run on a missing or unknown version, before changing any file. Let the user turn repository settings off at launch, but never let a repository or a request do so.
 
 [ZE-M2 · Settings loader](verification-matrix.md#ze-m2)
 
@@ -310,7 +310,7 @@ Combine limits on access, destinations and budget to the strictest. Settings fro
 
 ### EXP-CFG-003
 
-Report which source set each value in effect, without revealing a file outside the caller's grant.
+Name the kind of source that set each value in effect. For a settings file outside the caller's grant, never give its path, or anything in it except values in effect and its format version. Never reveal that a repository settings file exists outside the grant.
 
 [ZE-M2 · Settings loader](verification-matrix.md#ze-m2)
 
