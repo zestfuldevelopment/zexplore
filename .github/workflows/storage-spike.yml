@@ -37,6 +37,15 @@ jobs:
         run: cargo build --release --locked --all-targets
       - name: Open-file replacement
         run: mkdir -p "$RUNNER_TEMP/r" && target/release/storage-spike replace "$RUNNER_TEMP/r"
+      - name: Readers beside a writer that is not killed
+        if: always()
+        run: |
+          bad=0
+          for k in sqlite-full sqlite-normal sqlite-copy redb lmdb flat; do
+            target/release/storage-spike seed "$RUNNER_TEMP/c/$k-XS" $k XS
+            target/release/storage-spike concurrent "$RUNNER_TEMP/c" $k XS 2 || { echo "FAILED: concurrent $k"; bad=1; }
+          done
+          exit $bad
       - name: Tests
         if: always()
         run: cargo test --release --locked
