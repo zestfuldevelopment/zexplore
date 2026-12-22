@@ -4,6 +4,7 @@ use tree_sitter::Node;
 
 pub(super) fn walk(b: &mut Builder, node: Node, scope: usize, depth: u32) {
     if depth > MAX_DEPTH {
+        b.facts.truncated_subtrees += 1;
         return;
     }
     let d = depth + 1;

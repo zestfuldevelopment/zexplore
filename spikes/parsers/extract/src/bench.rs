@@ -128,6 +128,7 @@ pub fn run(tree: &project::Tree, reps: usize, threads: usize) -> Value {
             (Vec::new(), Vec::new(), Vec::new(), Vec::new());
         let (mut errors, mut error_files, mut opaque, mut defs, mut occs, mut imports) =
             (0u64, 0, 0u64, 0, 0, 0);
+        let mut truncated_files = 0;
         for rep in 0..reps {
             let t = Instant::now();
             for f in files {
@@ -144,6 +145,7 @@ pub fn run(tree: &project::Tree, reps: usize, threads: usize) -> Value {
                     errors += u64::from(facts.parse_errors);
                     error_files += usize::from(facts.parse_errors > 0);
                     opaque += u64::from(facts.opaque_macro_calls);
+                    truncated_files += usize::from(facts.truncated_subtrees > 0);
                     defs += facts.defs.len();
                     occs += facts.occurrences.len();
                     imports += facts.imports.len();
@@ -173,7 +175,7 @@ pub fn run(tree: &project::Tree, reps: usize, threads: usize) -> Value {
                 "parse_extract_n_threads_ms_median": median(parallel),
                 "files_with_parse_errors": error_files, "error_nodes": errors,
                 "definitions": defs, "occurrences": occs, "imports": imports,
-                "opaque_macro_calls": opaque,
+                "opaque_macro_calls": opaque, "files_with_depth_truncation": truncated_files,
                 "incremental": incremental(files),
             }),
         );

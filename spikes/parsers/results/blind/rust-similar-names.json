@@ -348,7 +348,7 @@
       "true_positive": 26,
       "wrong": [
         {
-          "at": "src/lib.rs:6:9"
+          "at": "src/lib.rs:3:9"
         },
         {
           "at": "src/lib.rs:4:9"
@@ -357,7 +357,7 @@
           "at": "src/lib.rs:5:9"
         },
         {
-          "at": "src/lib.rs:3:9"
+          "at": "src/lib.rs:6:9"
         },
         {
           "at": "src/lib.rs:7:9"
@@ -480,19 +480,19 @@
       "true_positive": 26,
       "wrong": [
         {
-          "at": "src/lib.rs:6:9"
+          "at": "src/lib.rs:3:9"
         },
         {
-          "at": "src/lib.rs:3:9"
+          "at": "src/lib.rs:4:9"
         },
         {
           "at": "src/lib.rs:5:9"
         },
         {
-          "at": "src/lib.rs:7:9"
+          "at": "src/lib.rs:6:9"
         },
         {
-          "at": "src/lib.rs:4:9"
+          "at": "src/lib.rs:7:9"
         }
       ],
       "wrong_enclosing_symbol": 0

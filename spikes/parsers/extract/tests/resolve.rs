@@ -200,3 +200,70 @@ fn exp_plat_001_walked_paths_use_forward_slashes_on_every_host() {
         "sorted regardless of directory order"
     );
 }
+
+#[test]
+fn glob_import_cycles_terminate() {
+    let t = tree(&[
+        (
+            "src/lib.rs",
+            "mod a;\nmod b;\nuse a::*;\nuse missing::*;\nfn f() { nowhere(); }\n",
+        ),
+        ("src/a.rs", "pub use crate::b::*;\nuse super::*;\n"),
+        (
+            "src/b.rs",
+            "pub use crate::a::*;\nuse inner::*;\nfn g() { nowhere(); inner::h(); }\n",
+        ),
+    ]);
+    assert!(
+        analyze(&t, Tier::Scoped)
+            .edges
+            .iter()
+            .all(|e| e.to.text != "nowhere")
+    );
+}
+
+#[test]
+fn hostile_nesting_does_not_overflow_the_stack() {
+    let deep = 20_000;
+    let sources = [
+        (
+            "src/lib.rs",
+            format!("fn f(x: {}u8) {{}}\n", "&".repeat(deep)),
+        ),
+        (
+            "src/m.rs",
+            format!("fn f() {{ m!{}{}; }}\n", "(".repeat(deep), ")".repeat(deep)),
+        ),
+        (
+            "a.ts",
+            format!("const x = {}1{};\n", "[".repeat(deep), "]".repeat(deep)),
+        ),
+        (
+            "a.py",
+            format!("x = {}1{}\n", "(".repeat(deep), ")".repeat(deep)),
+        ),
+    ];
+    let files: Vec<_> = sources.iter().map(|(p, s)| (*p, s.as_str())).collect();
+    let t = tree(&files);
+    // Debug-build frames at the depth limit need more than a test thread's 2 MiB.
+    std::thread::Builder::new()
+        .stack_size(8 << 20)
+        .spawn(move || analyze(&t, Tier::Scoped))
+        .unwrap()
+        .join()
+        .unwrap();
+    let t = tree(&[(
+        "a.ts",
+        &format!("const x = {}1{};\n", "[".repeat(1000), "]".repeat(1000)),
+    )]);
+    let facts = std::thread::Builder::new()
+        .stack_size(8 << 20)
+        .spawn(move || zx_parser_spike::project::parse_one(&t.files[0]))
+        .unwrap()
+        .join()
+        .unwrap();
+    assert!(
+        facts.truncated_subtrees > 0,
+        "a skipped subtree is reported, not dropped silently"
+    );
+}

@@ -55,6 +55,9 @@ enum Entity {
     Module(usize, usize),
 }
 
+/// Names one resolution may visit before it gives up as unresolved.
+const MAX_LOOKUPS: usize = 512;
+
 pub struct Project<'a> {
     files: &'a [(Lang, FileFacts)],
     crates: &'a [(String, String)],
@@ -143,7 +146,7 @@ impl<'a> Project<'a> {
         let Some((f, s)) = self.container(of) else {
             return Vec::new();
         };
-        if seen.len() > 4096 || !seen.insert((f, s, name.to_string())) {
+        if seen.len() > MAX_LOOKUPS || !seen.insert((f, s, name.to_string())) {
             return Vec::new();
         }
         let facts = self.facts(f);
@@ -176,6 +179,11 @@ impl<'a> Project<'a> {
         seen: &mut HashSet<(usize, usize, String)>,
         exported: bool,
     ) -> Vec<Entity> {
+        // Resolving a glob's own module can lead back here (`use a::*;` naming `a`).
+        // The guard also bounds recursion depth on hostile or very large trees.
+        if seen.len() > MAX_LOOKUPS || !seen.insert((f, usize::MAX / 2 - s, name.to_string())) {
+            return Vec::new();
+        }
         let mut out = Vec::new();
         for imp in &self.facts(f).imports {
             let visible = !exported || self.lang(f).family() != "typescript" || imp.reexport;
@@ -263,7 +271,7 @@ impl<'a> Project<'a> {
         name: &str,
         seen: &mut HashSet<(usize, usize, String)>,
     ) -> Vec<Entity> {
-        if seen.len() > 4096 {
+        if seen.len() > MAX_LOOKUPS {
             return Vec::new();
         }
         match self.binding(f, s, name) {

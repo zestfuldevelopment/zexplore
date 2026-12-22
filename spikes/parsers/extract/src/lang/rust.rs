@@ -4,6 +4,7 @@ use tree_sitter::Node;
 
 pub(super) fn walk(b: &mut Builder, node: Node, scope: usize, depth: u32) {
     if depth > MAX_DEPTH {
+        b.facts.truncated_subtrees += 1;
         return;
     }
     let d = depth + 1;
@@ -221,14 +222,15 @@ fn callee(b: &mut Builder, f: Node, scope: usize, depth: u32) {
     }
 }
 
-fn base_type(b: &Builder, t: Node) -> String {
-    match t.kind() {
-        "reference_type" | "generic_type" => t
-            .child_by_field_name("type")
-            .map(|i| base_type(b, i))
-            .unwrap_or_default(),
-        _ => b.text(t),
+fn base_type(b: &Builder, mut t: Node) -> String {
+    // A loop, not recursion: `&&&&..T` can be arbitrarily deep.
+    while matches!(t.kind(), "reference_type" | "generic_type") {
+        match t.child_by_field_name("type") {
+            Some(inner) => t = inner,
+            None => return String::new(),
+        }
     }
+    b.text(t)
 }
 
 /// `Type::new(..)` or `Type { .. }` as a written hint of a local's type.
@@ -345,16 +347,19 @@ fn use_tree(b: &mut Builder, node: Node, prefix: &str, scope: usize, public: boo
 }
 
 fn opaque_calls(tree: Node) -> u32 {
-    let kids = children(tree);
     let mut n = 0;
-    for (i, k) in kids.iter().enumerate() {
-        if k.kind() == "token_tree" {
-            n += opaque_calls(*k);
-            if i > 0
-                && kids[i - 1].kind() == "identifier"
-                && k.child(0).is_some_and(|c| c.kind() == "(")
-            {
-                n += 1;
+    let mut stack = vec![tree];
+    while let Some(tree) = stack.pop() {
+        let kids = children(tree);
+        for (i, k) in kids.iter().enumerate() {
+            if k.kind() == "token_tree" {
+                stack.push(*k);
+                if i > 0
+                    && kids[i - 1].kind() == "identifier"
+                    && k.child(0).is_some_and(|c| c.kind() == "(")
+                {
+                    n += 1;
+                }
             }
         }
     }

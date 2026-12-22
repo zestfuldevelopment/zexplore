@@ -121,10 +121,12 @@ pub fn score(labels: &Value, analysis: &Analysis, untyped: bool) -> Value {
         }
     }
     if exhaustive {
-        for pos in found
+        let mut extra: Vec<&At> = found
             .iter()
             .filter(|p| labelled_files.contains(&p.0) && !declared.contains(*p))
-        {
+            .collect();
+        extra.sort();
+        for pos in extra {
             symbols.false_positive += 1;
             symbols.wrong.push(json!({"at": show(pos)}));
         }

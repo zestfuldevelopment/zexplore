@@ -79,6 +79,7 @@ pub fn extract(lang: Lang, path: &str, source: &[u8], tree: &Tree) -> FileFacts 
             imports: Vec::new(),
             parse_errors: count_errors(tree),
             opaque_macro_calls: 0,
+            truncated_subtrees: 0,
         },
     };
     let root = tree.root_node();

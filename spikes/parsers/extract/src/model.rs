@@ -123,4 +123,6 @@ pub struct FileFacts {
     pub parse_errors: u32,
     /// `name(` sequences inside Rust macro arguments, which the grammar leaves unparsed.
     pub opaque_macro_calls: u32,
+    /// Subtrees not visited because they nest too deeply. Non-zero means partial.
+    pub truncated_subtrees: u32,
 }
