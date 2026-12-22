@@ -3,6 +3,7 @@
 //! completeness claims are not scored: this spike answers no queries.
 
 use crate::model::Site;
+use crate::project::Tree;
 use crate::resolve::{Analysis, EdgeKind};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -73,9 +74,33 @@ impl Count {
 /// Edge kinds the analysis can emit. Labels of other kinds are reported as unsupported.
 const KINDS: [&str; 4] = ["calls", "references", "imports", "re_exports"];
 
+/// Where each labelled `alias` is written, with the symbol its edge leads to. The
+/// labels give it no column: like the schema checker, take its first occurrence
+/// after the site token on the same line.
+fn alias_tokens<'a>(edges: &'a [Value], tree: &Tree) -> HashMap<At, &'a str> {
+    edges
+        .iter()
+        .filter_map(|edge| {
+            let alias = edge["alias"].as_str().filter(|a| !a.is_empty())?;
+            let (file, line, column) = at(&edge["site"])?;
+            let after = (column as usize).checked_sub(1)? + edge["site"]["text"].as_str()?.len();
+            let source = &tree.files.iter().find(|f| f.path == file)?.bytes;
+            let row = source
+                .split(|b| *b == b'\n')
+                .nth((line as usize).checked_sub(1)?)?;
+            let found = row
+                .get(after..)?
+                .windows(alias.len())
+                .position(|w| w == alias.as_bytes())?;
+            let token = (file, line, (after + found) as u32 + 1);
+            Some((token, edge["to"].as_str()?))
+        })
+        .collect()
+}
+
 /// `untyped` is for SCIP alone, which has no call role: every labelled kind is
 /// then graded as a reference.
-pub fn score(labels: &Value, analysis: &Analysis, untyped: bool) -> Value {
+pub fn score(labels: &Value, tree: &Tree, analysis: &Analysis, untyped: bool) -> Value {
     let exhaustive = labels["labelling"] == "exhaustive";
     let empty = Vec::new();
     let array = |k: &str| labels[k].as_array().unwrap_or(&empty);
@@ -259,11 +284,24 @@ pub fn score(labels: &Value, analysis: &Analysis, untyped: bool) -> Value {
         .flatten()
         .filter(|p| !module_at.contains(*p))
         .collect();
+    let aliases = alias_tokens(array("edges"), tree);
     for ((kind, pos), targets) in &got {
         if graded.contains(&(*kind, pos.clone())) {
             continue;
         }
         for (t, ..) in targets {
+            // At an alias token the aliased symbol is neither right nor wrong
+            // (ZEXP-9 ruling); any other target is wrong.
+            if let Some(to) = aliases.get(pos) {
+                if !symbol_at.get(to).is_some_and(|places| places.contains(t)) {
+                    let count = kinds.entry(kind.to_string()).or_default();
+                    count.false_positive += 1;
+                    count
+                        .wrong
+                        .push(json!({"site": show(pos), "to": show(t), "alias_of": to}));
+                }
+                continue;
+            }
             if *kind == "references" && other_kind.contains(&(pos.clone(), t.clone())) {
                 continue;
             }

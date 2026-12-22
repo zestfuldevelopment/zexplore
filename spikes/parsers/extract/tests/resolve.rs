@@ -3,9 +3,10 @@
 //! syntax alone cannot resolve.
 
 use zx_parser_spike::lang::Lang;
+use zx_parser_spike::model::Site;
 use zx_parser_spike::project::{SourceFile, Tree};
-use zx_parser_spike::resolve::{Analysis, EdgeKind, Tier};
-use zx_parser_spike::{analyze, scip_read};
+use zx_parser_spike::resolve::{Analysis, Edge, EdgeKind, Tier};
+use zx_parser_spike::{analyze, scip_read, score};
 
 fn tree(files: &[(&str, &str)]) -> Tree {
     let files = files
@@ -282,4 +283,52 @@ fn exp_acc_001_rust_fields_and_macros_are_not_call_targets() {
         ["method -> src/lib.rs:5", "plain -> src/lib.rs:13"],
         "the method, not the field; no edge from the macro invocation to the function"
     );
+}
+
+/// ZEXP-9 ruling on a label's `alias` token: an edge there to the same target is
+/// neither a true nor a false positive, one to any other target is wrong.
+#[test]
+fn alias_tokens_are_ignored_only_for_the_aliased_target() {
+    let source = "mod a;\npub use a::real as other_name;\n";
+    let t = tree(&[
+        ("lib.rs", source),
+        ("a.rs", "pub fn real() {}\npub fn decoy() {}\n"),
+    ]);
+    let symbol = |name: &str, line: u32| serde_json::json!({"id": name, "kind": "function", "file": "a.rs", "line": line, "column": 8});
+    let labels = serde_json::json!({"labelling": "exhaustive", "symbols": [symbol("real", 1), symbol("decoy", 2)],
+        "edges": [{"id": "e1", "kind": "re_exports", "to": "real", "alias": "other_name",
+                   "site": {"file": "lib.rs", "line": 2, "column": 12, "text": "real"}}]});
+    let site = |column: u32| Site {
+        file: "lib.rs".into(),
+        line: 2,
+        column,
+        text: String::new(),
+    };
+    let edge = |column: u32, line: u32| Edge {
+        kind: EdgeKind::References,
+        from: None,
+        site: site(column),
+        to: Site {
+            file: "a.rs".into(),
+            line,
+            column: 8,
+            text: String::new(),
+        },
+        evidence: "syntactic",
+    };
+    // `other_name` starts at column 20 of line 2.
+    let grade = |edges: Vec<Edge>| {
+        let analysis = Analysis {
+            edges,
+            ..Default::default()
+        };
+        score::score(&labels, &t, &analysis, false)["edges"].clone()
+    };
+    let same = grade(vec![edge(20, 1)]);
+    assert!(same["references"].is_null(), "ignored: {same}");
+    assert_eq!(
+        same["re_exports"]["false_negative"], 1,
+        "it does not replace the labelled site"
+    );
+    assert_eq!(grade(vec![edge(20, 2)])["references"]["false_positive"], 1);
 }

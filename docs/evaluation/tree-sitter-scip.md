@@ -73,12 +73,12 @@ Fixtures and labels come from ZEXP-9. Each cell is `TP/FP, precision/recall`. Al
 | --- | --- | --: | --- | --- | --- |
 | Rust | definitions | 27 | 26/0, 1.00/0.96 | 26/0, 1.00/0.96 | 27/0, 1.00/1.00 |
 | Rust | calls | 17 | 13/8, 0.62/0.76 | 13/0, 1.00/0.76 | 15/0, 1.00/0.88 |
-| Rust | references | 7 | 7/2, 0.78/1.00 | 7/0, 1.00/1.00 | 7/2, 0.78/1.00 |
+| Rust | references | 7 | 7/2, 0.78/1.00 | 7/0, 1.00/1.00 | 7/1, 0.88/1.00 |
 | Rust | imports | 2 | 2/0, 1.00/1.00 | 2/0, 1.00/1.00 | 2/0, 1.00/1.00 |
 | Rust | re_exports | 2 | 2/0, 1.00/1.00 | 2/0, 1.00/1.00 | 2/0, 1.00/1.00 |
 | TypeScript | definitions | 23 | 23/1, 0.96/1.00 | 23/1, 0.96/1.00 | 23/1, 0.96/1.00 |
 | TypeScript | calls | 12 | 11/17, 0.39/0.92 | 11/0, 1.00/0.92 | 12/0, 1.00/1.00 |
-| TypeScript | references | 5 | 5/10, 0.33/1.00 | 5/0, 1.00/1.00 | 5/1, 0.83/1.00 |
+| TypeScript | references | 5 | 5/10, 0.33/1.00 | 5/0, 1.00/1.00 | 5/0, 1.00/1.00 |
 | TypeScript | imports | 2 | 2/0, 1.00/1.00 | 2/0, 1.00/1.00 | 2/0, 1.00/1.00 |
 | TypeScript | re_exports | 3 | 3/0, 1.00/1.00 | 3/0, 1.00/1.00 | 3/0, 1.00/1.00 |
 | Python | definitions | 32 | 32/0, 1.00/1.00 | 32/0, 1.00/1.00 | 32/0, 1.00/1.00 |
@@ -92,9 +92,9 @@ SCIP alone:
 | Language | Kind | Expected | Result |
 | --- | --- | --: | --- |
 | Rust | definitions | 27 | 27/0, 1.00/1.00 |
-| Rust | references | 28 | 27/1, 0.96/0.96 |
+| Rust | references | 28 | 27/0, 1.00/0.96 |
 | TypeScript | definitions | 23 | 23/1, 0.96/1.00 |
-| TypeScript | references | 22 | 22/2, 0.92/1.00 |
+| TypeScript | references | 22 | 22/1, 0.96/1.00 |
 | Python | definitions | 32 | 32/0, 1.00/1.00 |
 | Python | references | 25 | 25/0, 1.00/1.00 |
 
@@ -118,11 +118,14 @@ At e7 the call is inside `format!`. SCIP has the occurrence, but Tree-sitter see
 | Input | Site | Note |
 | --- | --- | --- |
 | all | TypeScript definition `src/loader.ts:27` | A local arrow function reported as a definition. The labels treat it as a local. |
-| SCIP inputs | `src/lib.rs:10` (Rust), `src/index.ts:2` (TypeScript) | A reference at the alias token of a re-export, pointing at the original. The semantics say an alias names the same symbol, so this is raised with explore-graph. |
 | SCIP alone | `src/loader.ts:36` `handlers` | A call labelled unresolvable, scored as an untyped reference. |
 | SCIP + call sites | `src/generated.rs:16` | The e7 case above. |
 
 `name` also emits a candidate at sites with no true target; `scoped` abstained at all of them.
+
+### Alias tokens
+
+An edge at a label's `alias` token, to the same target, is neither a true nor a false positive; to any other target it is wrong. It does not replace the labelled site. explore-graph, who owns the labels, settled this on 2026-12-22 **after these results had been seen**, when asked about two SCIP references at re-export aliases (`src/lib.rs:10` in Rust, `src/index.ts:2` in TypeScript). It changed four SCIP reference cells above, each by one false positive, and no Tree-sitter cell. The rule is not yet written into [graph semantics](../design/graph-semantics.md).
 
 ### Before the resolver saw the fixtures
 
@@ -279,7 +282,7 @@ For Tree-sitter, a broken file still yields its definitions and is flagged with 
 
 From CI run 51172364730 on pull request 5, standard hosted runners. Producers indexed the two-file synthetic projects.
 
-| Target | Spike build and 13 tests | rust-analyzer | scip-typescript | scip-python |
+| Target | Spike build and 14 tests | rust-analyzer | scip-typescript | scip-python |
 | --- | --- | --- | --- | --- |
 | Linux x86-64 | pass | 2 documents | 2 documents | 2 documents |
 | Linux ARM64 | pass | 2 documents | 2 documents | 2 documents |

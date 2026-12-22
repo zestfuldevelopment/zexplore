@@ -7,10 +7,10 @@
         "disclosed_misses": 0,
         "expected": 22,
         "false_negative": 0,
-        "false_positive": 2,
+        "false_positive": 1,
         "misses": [],
         "overclaimed_evidence": 0,
-        "precision": 0.917,
+        "precision": 0.957,
         "recall": 1.0,
         "true_positive": 22,
         "wrong": [
@@ -19,11 +19,6 @@
             "label": "unresolvable",
             "site": "src/loader.ts:36:10",
             "to": "src/loader.ts:5:7"
-          },
-          {
-            "decoy": false,
-            "site": "src/index.ts:2:25",
-            "to": "src/legacy.ts:1:17"
           }
         ],
         "wrong_enclosing_symbol": 0
@@ -126,19 +121,13 @@
         "disclosed_misses": 0,
         "expected": 5,
         "false_negative": 0,
-        "false_positive": 1,
+        "false_positive": 0,
         "misses": [],
         "overclaimed_evidence": 0,
-        "precision": 0.833,
+        "precision": 1.0,
         "recall": 1.0,
         "true_positive": 5,
-        "wrong": [
-          {
-            "decoy": false,
-            "site": "src/index.ts:2:25",
-            "to": "src/legacy.ts:1:17"
-          }
-        ],
+        "wrong": [],
         "wrong_enclosing_symbol": 0
       }
     },
