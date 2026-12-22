@@ -2,7 +2,7 @@
 
 [Requirements](requirements.md) · [Architecture](architecture.md) · [Milestones](milestones.md)
 
-**58 checks planned. No results recorded.** Components describe proposed implementation responsibilities. Each heading identifies the acceptance milestone.
+**59 checks planned. No results recorded.** Components describe proposed implementation responsibilities. Each heading identifies the acceptance milestone.
 
 When recording a result, link the exact implementation revision, component or symbol, test name, environment, input fixture, expected and observed outcome, date and reviewer. Use Passed, Failed, Blocked or Unsupported. Preserve earlier evidence and rerun after relevant changes. Keep sensitive payloads out of reports.
 
@@ -100,6 +100,7 @@ The declared corpus and host for [EXP-PERF-001](requirements.md#exp-perf-001).
 | [EXP-COST-002](requirements.md#exp-cost-002) | Investigation planner | Exhaust each limit independently and check for a bounded partial response with the correct reason. Exhaust two at once and cancel at the limit, and check the reason against the [stated order](architecture.md#limits). | Pending |
 | [EXP-COST-003](requirements.md#exp-cost-003) | Provider router | Remove the configured model and verify explicit failure with no substitute request. Run a deterministic query with a fake provider configured and confirm that it receives nothing. | Pending |
 | [EXP-PRIV-002](requirements.md#exp-priv-002) | Provider gateway | Capture mock requests and check excluded source and unrelated parent history are absent. Point the provider at a destination that is not approved and require a refusal before any data is sent. | Pending |
+| [EXP-PRIV-005](requirements.md#exp-priv-005) | Provider gateway | Use fake providers that count the bytes they receive. Send an empty list, and a list without the configured provider. Require a refusal with zero bytes sent, and require a structured request with an empty list to work. Let the permitted provider fail after its first call and require zero bytes at every other. List a destination that the launcher did not approve and require it to stay refused. Send no list, and require the result to name the destination used and to say that the request set no limit. | Pending |
 | [EXP-RES-003](requirements.md#exp-res-003) | Investigation supervisor | Have a fake model request recursive delegation and confirm no additional investigation starts. | Pending |
 | [EXP-COST-005](requirements.md#exp-cost-005) | Investigation planner | Use a fake provider that returns the largest allowed output, replies late and retries. Require the reserved total to stay within the limit and no call after it is reached. Fail a call without usage and require its retry to need a second reservation. Use a provider whose input size cannot be bounded and require a refusal. | Pending |
 | [EXP-COST-006](requirements.md#exp-cost-006) | Provider gateway | Replay calls with full usage, one missing counter, an estimate and no request ID. Require each state to survive into the result and an unknown total wherever a part is missing. Deliver one reply after the terminal result. The first read must show it missing with its upper bound, and a later MCP read must show the measured value on the same record. | Pending |
