@@ -295,48 +295,57 @@ fn repository(id: &str, tree: &Tree) -> Result<(Vec<Value>, Vec<Value>)> {
     let mut add =
         |operation, stratum: &'static str, chosen: Vec<String>, used: &mut BTreeSet<_>| {
             for name in chosen {
-                let path = match (operation, stratum) {
-                    ("references", "references-absent") => {
-                        // An absent name still needs a real file to point at.
-                        let any: Vec<&String> = names.defined.values().flatten().collect();
-                        shuffled(id, &format!("path {name}"), any.into_iter())
-                            .into_iter()
-                            .next()
-                    }
-                    ("references", _) => path_of(&name, stratum),
-                    _ => None,
-                };
+                // An absent name has no defining file to point at.
+                let path = path_of(&name, stratum).filter(|_| operation == "references");
                 used.insert(name.clone());
                 timed.push((operation, stratum, name, path));
             }
         };
 
-    let by_definitions = || names.defined.iter().map(|(n, p)| (n, p.len() as u64));
+    // Names shared by many definitions, asked of every operation.
+    let common = top(5, names.defined.iter().map(|(n, p)| (n, p.len() as u64)));
+    for (operation, stratum) in [
+        ("definitions", "definitions-common"),
+        ("references", "references-common"),
+        ("search", "search-common"),
+    ] {
+        add(operation, stratum, common.clone(), &mut used);
+    }
+    // Names on many lines, so an answer is large. References need a definition.
     let occurrences = |name: &String| names.lines.get(name).copied().unwrap_or(0);
-    add(
-        "definitions",
-        "definitions-common",
-        top(5, by_definitions()),
-        &mut used,
-    );
+    let rest = |name: &&String| !common.contains(*name);
     add(
         "references",
         "references-many",
-        top(5, defined.iter().map(|n| (*n, occurrences(n)))),
+        top(
+            5,
+            defined
+                .iter()
+                .copied()
+                .filter(rest)
+                .map(|n| (n, occurrences(n))),
+        ),
         &mut used,
     );
     add(
         "search",
         "search-many",
-        top(5, names.lines.iter().map(|(n, c)| (n, *c))),
+        top(
+            5,
+            names
+                .lines
+                .iter()
+                .filter(|(n, _)| rest(n))
+                .map(|(n, c)| (n, *c)),
+        ),
         &mut used,
     );
-    for (operation, stratum) in [
-        ("definitions", "definitions-random"),
-        ("references", "references-random"),
-        ("search", "search-random"),
+    for (operation, stratum, count) in [
+        ("definitions", "definitions-random", 10),
+        ("references", "references-random", 5),
+        ("search", "search-random", 5),
     ] {
-        let chosen = sample(10, stratum, &used)?;
+        let chosen = sample(count, stratum, &used)?;
         add(operation, stratum, chosen, &mut used);
     }
     for (operation, stratum) in [
@@ -370,7 +379,11 @@ fn repository(id: &str, tree: &Tree) -> Result<(Vec<Value>, Vec<Value>)> {
             .enumerate()
             .map(|(at, (operation, stratum, name, path))| {
                 json!({"id": number("q", at), "stratum": stratum,
-                       "request": request(operation, name, path.as_deref())})
+                "request": request(operation, name, path.as_deref()),
+                "scan": {
+                    "defining_lines": names.defined.get(name).map_or(0, Vec::len),
+                    "identifier_lines": names.lines.get(name).copied().unwrap_or(0),
+                }})
             })
             .collect(),
     ))
@@ -477,10 +490,10 @@ mod tests {
             let name = target["name"].as_str().or(target["text"].as_str()).unwrap();
             let present = contains(&trees["demo"].files["lib.py"], name.as_bytes());
             assert_eq!(present, !stratum.ends_with("-absent"), "{stratum} {name}");
-            assert_eq!(
-                target["path"].is_string(),
-                request["operation"] == "references"
-            );
+            let defined_reference =
+                request["operation"] == "references" && !stratum.ends_with("-absent");
+            assert_eq!(target["path"].is_string(), defined_reference);
+            assert_eq!(request["limits"]["results"], 200);
         }
         fs::remove_dir_all(root).unwrap();
     }

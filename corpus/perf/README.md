@@ -3,6 +3,9 @@
 The fixed list of structured requests for EXP-PERF-001 at ZE-M1. It was chosen before anyone timed
 anything, by the rule below. EXP-PERF-001 stays Pending.
 
+**Not frozen yet.** How a correct `partial` answer counts towards the median is undecided; see
+[Timing](#timing).
+
 | File | Holds |
 | --- | --- |
 | `queries.json` | For each of the nine repositories, 10 warm-up and 60 timed requests |
@@ -20,10 +23,11 @@ Each repository gets 20 `definitions`, 20 `references` and 20 literal `search` r
 
 | Stratum | Queries | Names |
 | --- | --- | --- |
-| `definitions-common` | 5 | Defined the most times |
-| `references-many` | 5 | Defined names on the most source lines |
-| `search-many` | 5 | Any identifier, keywords included, on the most source lines |
-| `*-random` | 10 per operation | Defined names not used above |
+| `*-common` | 5 per operation | Defined the most times |
+| `references-many` | 5 | Other defined names on the most source lines |
+| `search-many` | 5 | Other identifiers, keywords included, on the most source lines |
+| `definitions-random` | 10 | Defined names not used above |
+| `references-random`, `search-random` | 5 each | Defined names not used above |
 | `*-absent` | 5 per operation | A defined name plus a six-digit suffix that occurs in no file |
 
 The warm-up is 4 `definitions`, 3 `references` and 3 `search` requests for names that are not timed.
@@ -32,12 +36,28 @@ Every random choice, the file a `references` request points at and the order of 
 sorted by the SHA-256 of the seed in `queries.json`, the repository, the stratum and the value. Ties
 in the counted strata go by name bytes.
 
+Every request is version 1 with `limits.results` 200 and `limits.wall_ms` 5000, and no `depth`. A
+`references` request names the defining file in `target.path`, except for an absent name. `search`
+matches `target.text` exactly, with case, within one line. Each timed entry also records `scan`: the
+defining lines and the source lines that hold the name, from the lexical scan. These are not the
+expected result counts.
+
 ## Timing
 
-Run the 10 warm-up requests, then the 60 timed ones once each, in file order, from query sent to
-full response received (protocol 4.8). Report each repository on its own, and each operation within
-it: sample count, median (the mean of the 30th and 31st of 60), 95th percentile (the 57th) and
-failures. Record the host and its load average.
+Run the 10 warm-up requests, then the 60 timed ones once each, in file order. A time runs from query
+sent to full response received, so it includes the freshness check before each query
+(EXP-FRESH-004). The performance reference asks for at least 50 timed queries; the 50 in protocol 4.8
+belongs to the evaluation's own warm lookup.
+
+Report each repository on its own, pooled and for each operation: sample count, median (the mean of
+the two middle values), 95th percentile (position ⌈0.95 × n⌉: the 57th of 60, the 19th of 20), the
+maximum, failures, partial answers and the result count of each query. Record the host and its load
+average.
+
+Many answers here are correctly `partial`: a name matches several symbols, a result limit is reached,
+or references stay unresolved. The performance reference says a partial answer is never treated as a
+fast one, which would leave much of the list out of the median. A change to that wording is proposed
+and needs a decision before the list is frozen.
 
 ## Commands
 
@@ -56,5 +76,4 @@ corpus or the rule shows up there. Do not rewrite the list after any timing has 
   a TypeScript regular expression that holds a quote.
 - A defined name is not always a symbol under the graph semantics. Such a query has an empty answer,
   which is still a request to time.
-- Many of the common names match more than one symbol or exceed `limits.results`, so their correct
-  answer is `partial`.
+- `search` reads files, so it is likely to dominate a pooled figure. Read the per-operation ones.
