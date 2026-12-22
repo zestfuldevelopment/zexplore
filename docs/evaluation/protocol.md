@@ -448,7 +448,9 @@ Grader usage is reported as evaluation overhead and never charged to an arm.
 
 No measured run starts until this protocol is merged. The screen and the pilot also wait for the merged runner, the recorded corpus digest, a passed negative control (section 3.3) and runner evidence that attributes each provider request to the CLI (section 3.3). If that attribution cannot be verified, the runs do not start. Stages 0 and 1 are excluded from results.
 
-**What the project owner has approved.** On 2026-12-22 the project owner approved the screen and the pilot only, on the existing subscriptions: up to 200 runs (168 + 32) and about 17 million tokens. Count every run started in those two stages, repeats included, and every token they use, grading included. Before a run that would go past either figure, stop and ask explore-lead, who asks the project owner.
+**What the project owner has approved.** On 2026-12-22 the project owner approved the screen and the pilot only, on the existing subscriptions: up to 200 runs (168 + 32) and about 17 million tokens. That estimate left grading out.
+
+We apply those figures as a limit on everything the two stages use: every run started, repeats included, and every token, grading included. This is stricter than what was approved. Before a run that would go past either figure, stop and ask explore-lead, who asks the project owner.
 
 **Stage 2 and every later stage need a new answer from the project owner**, based on the pilot's measured usage. explore-lead's go-ahead alone is not enough.
 
