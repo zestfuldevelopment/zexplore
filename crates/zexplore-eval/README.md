@@ -34,6 +34,26 @@ Each run writes `<out>/<run_id>/`:
 
 `class` is the protocol's class for the run (section 6) and `problems` says why. In `usage`, null means unknown. Fields named in `not_applicable` are ones the CLI never reports.
 
+## Blind grading
+
+`grade` scores recorded answers as sections 4.6 and 9.3 of the protocol require. It never starts a session. The scheduler calls `grading::Folder::run` with its own `Sender`, which also counts the tokens.
+
+1. `grade prepare` freezes the answers into `<dir>/private/table.json`. It takes the arm, model, tool names, usage and timing out of each answer, gives every item a random ID, and pairs each claim with its cited lines.
+2. The scheduler sends the batches. Each reply is saved as it arrives, so a stopped stage goes on where it left off. Both graders score the 20 planted answers first, and one below 18 stops the stage before any real answer is sent.
+3. `grade status` writes one page for each item that needs a reviewer: `sheets/third/` where the graders disagreed or gave no usable verdict, `sheets/check/` for the 10% sample.
+4. `grade decide` records the reviewer's verdicts from `{"reviewer": "...", "verdicts": [...]}`.
+5. `grade report` writes `grades.json`, which holds numbers and IDs only. If more than 5% of the sample was wrong it gives no grades: fix the instructions and prepare a new folder.
+
+Give reviewers `sheets/` only. **`private/` links items to arms and holds raw answers. Never commit it.** The instructions are in [`prompts/`](prompts/) and the answer-key digest covers them. A stage refuses to go on if they change.
+
+`grading::numpy` repeats NumPy 2.5.5's random order exactly. [`vectors.py`](tests/fixtures/numpy/vectors.py) prints the values it is tested against.
+
+Known limits:
+
+- Writing style can still hint at the arm. Built-in tools are hidden only where the answer calls them tools, because `Read` and `Task` are also ordinary code names. A name that the question or label uses stays. Each match is recorded, removed or not.
+- A claim is one sentence, list item or table row. A list item that holds nothing but a citation is judged without the sentence that introduces the list.
+- A citation of a very long range puts all of those lines in the request.
+
 ## Isolation
 
 - The CLI runs in its own namespaces with an empty home. The host's home, checkouts and `/tmp` do not exist there.
