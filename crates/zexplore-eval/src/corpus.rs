@@ -7,7 +7,9 @@
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
+use unicode_normalization::UnicodeNormalization;
 
+use crate::labels::{self, Labels};
 use crate::{Result, digest, git, host};
 
 #[derive(Debug, Deserialize)]
@@ -47,8 +49,18 @@ pub struct FileEntry {
     pub bytes: usize,
     pub sha256: String,
     pub line_endings: String,
+    #[serde(deserialize_with = "labels::nullable")]
     pub language: Option<String>,
-    pub role: String,
+    pub role: Role,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Role {
+    Source,
+    Generated,
+    Config,
+    Other,
 }
 
 #[derive(Debug, Deserialize)]
@@ -58,90 +70,13 @@ pub struct Excluded {
     pub reason: String,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Needs {
     pub requires_case_sensitive: bool,
     pub requires_unicode_preserving: bool,
     pub requires_symlinks: bool,
     pub longest_path_bytes: usize,
-}
-
-/// The parts of a label file the reader checks. The schema owner's validator
-/// covers the rest, so other fields are ignored here.
-#[derive(Debug, Deserialize)]
-struct Labels {
-    schema_version: u32,
-    corpus: String,
-    tree_sha256: String,
-    symbols: Vec<Symbol>,
-    edges: Vec<Edge>,
-    text_matches: Vec<TextMatch>,
-    queries: Vec<Query>,
-}
-
-#[derive(Debug, Deserialize)]
-struct Symbol {
-    id: String,
-    name: String,
-    kind: String,
-    file: String,
-    line: usize,
-    column: usize,
-    extent: (usize, usize),
-    container: Option<String>,
-    #[serde(default)]
-    declarations: Vec<Site>,
-}
-
-#[derive(Debug, Deserialize)]
-struct Site {
-    file: String,
-    line: usize,
-    column: usize,
-    text: String,
-}
-
-#[derive(Debug, Deserialize)]
-struct Edge {
-    id: String,
-    kind: String,
-    from: String,
-    site: Site,
-    resolution: String,
-    to: Option<String>,
-    #[serde(default)]
-    candidates: Vec<String>,
-}
-
-#[derive(Debug, Deserialize)]
-struct TextMatch {
-    site: Site,
-}
-
-#[derive(Debug, Deserialize)]
-struct Query {
-    id: String,
-    operation: String,
-    name: Option<String>,
-    subject: Option<String>,
-    depth: Option<u32>,
-    expected: Expected,
-}
-
-#[derive(Debug, Deserialize)]
-struct Expected {
-    completeness: String,
-    results: Vec<Hit>,
-    blockers: Vec<String>,
-}
-
-#[derive(Debug, Deserialize)]
-struct Hit {
-    symbol: Option<String>,
-    edge: Option<String>,
-    depth: Option<u32>,
-    certainty: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -178,7 +113,91 @@ pub fn read_manifest(path: &Path) -> Result<Manifest> {
             manifest.schema_version
         ));
     }
-    Ok(manifest)
+    match manifest.malformed() {
+        Some(what) => Err(format!("{}: {what} is malformed", path.display())),
+        None => Ok(manifest),
+    }
+}
+
+/// Lowercase words of letters and digits joined by single hyphens.
+pub fn is_slug(s: &str) -> bool {
+    let word = |w: &str| {
+        !w.is_empty()
+            && w.bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
+    };
+    s.split('-').all(word)
+}
+
+fn is_language(s: &str) -> bool {
+    s.starts_with(|c: char| c.is_ascii_lowercase())
+        && s.bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b"+#-".contains(&b))
+}
+
+fn is_requirement(s: &str) -> bool {
+    let parts: Vec<_> = s.split('-').collect();
+    matches!(parts.as_slice(), ["EXP", area, number]
+        if !area.is_empty() && area.bytes().all(|b| b.is_ascii_uppercase())
+            && number.len() == 3 && number.bytes().all(|b| b.is_ascii_digit()))
+}
+
+fn is_hex(s: &str, lengths: &[usize]) -> bool {
+    lengths.contains(&s.len()) && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+fn unique(items: &[String]) -> bool {
+    items.iter().collect::<BTreeSet<_>>().len() == items.len()
+}
+
+impl Manifest {
+    /// Names the first field whose text breaks the schema's patterns.
+    fn malformed(&self) -> Option<&'static str> {
+        let source = match &self.source {
+            Source::Embedded { root } => check_path(root).is_ok(),
+            Source::Git {
+                url,
+                commit,
+                licence,
+                subdir,
+            } => {
+                url.starts_with("https://")
+                    && is_hex(commit, &[40, 64])
+                    && !licence.is_empty()
+                    && subdir.as_ref().is_none_or(|d| check_path(d).is_ok())
+            }
+        };
+        let languages = self.files.iter().filter_map(|f| f.language.as_ref());
+        [
+            (is_slug(&self.id), "id"),
+            (!self.description.is_empty(), "description"),
+            (
+                self.requirements.iter().all(|r| is_requirement(r)),
+                "requirements",
+            ),
+            (unique(&self.requirements), "requirements"),
+            (
+                !self.languages.is_empty() && unique(&self.languages),
+                "languages",
+            ),
+            (
+                self.languages
+                    .iter()
+                    .chain(languages)
+                    .all(|l| is_language(l)),
+                "a language",
+            ),
+            (source, "source"),
+            (is_hex(&self.tree_sha256, &[64]), "tree_sha256"),
+            (!self.files.is_empty(), "files"),
+            (
+                self.files.iter().all(|f| check_path(&f.path).is_ok()),
+                "a file path",
+            ),
+        ]
+        .into_iter()
+        .find_map(|(good, what)| (!good).then_some(what))
+    }
 }
 
 fn read_json<T: for<'de> Deserialize<'de>>(path: &Path) -> Result<T> {
@@ -203,6 +222,16 @@ pub fn verify(manifest_path: &Path, clone: Option<&Path>) -> Result<Report> {
         }
     };
     let tree_sha256 = check_bytes(&manifest, &files, &mut problems);
+    let named = dir
+        .canonicalize()
+        .ok()
+        .and_then(|d| Some(d.file_name()?.to_str()? == manifest.id));
+    if named == Some(false) {
+        problems.push(format!(
+            "id {} differs from its directory name",
+            manifest.id
+        ));
+    }
 
     let mut report = Report {
         fixture: manifest.id.clone(),
@@ -220,8 +249,19 @@ pub fn verify(manifest_path: &Path, clone: Option<&Path>) -> Result<Report> {
     let labels_path = dir.join("labels.json");
     if labels_path.exists() {
         let labels: Labels = read_json(&labels_path)?;
-        check_labels(&manifest, &labels, &files, &mut problems);
-        report.labels_sha256 = Some(labels_digest(&labels));
+        let source = labels::Source {
+            id: &manifest.id,
+            tree_sha256: &manifest.tree_sha256,
+            files: files.iter().map(|(p, f)| (p.as_str(), &*f.bytes)).collect(),
+            parsed: manifest
+                .files
+                .iter()
+                .filter(|f| f.language.is_some())
+                .map(|f| f.path.as_str())
+                .collect(),
+        };
+        problems.extend(labels.check(&source));
+        report.labels_sha256 = Some(labels.digest());
         report.symbols = labels.symbols.len();
         report.edges = labels.edges.len();
         report.queries = labels.queries.len();
@@ -405,7 +445,7 @@ fn walk(
 
 /// Accepts only relative paths that stay below their root on every host.
 fn check_path(path: &str) -> Result<()> {
-    let bad = path.contains(['\\', '\0'])
+    let bad = path.contains(['\\', '\0', '\n'])
         || path.split('/').any(|s| matches!(s, "" | "." | ".."))
         || (cfg!(windows) && path.contains(':'));
     if bad {
@@ -413,6 +453,29 @@ fn check_path(path: &str) -> Result<()> {
     } else {
         Ok(())
     }
+}
+
+/// What a filesystem must support to hold these paths.
+fn needs<'a>(paths: impl Iterator<Item = &'a String> + Clone, excluded: &[Excluded]) -> Needs {
+    let folded: BTreeSet<_> = paths.clone().map(|p| p.to_lowercase()).collect();
+    Needs {
+        requires_case_sensitive: folded.len() != paths.clone().count(),
+        requires_unicode_preserving: paths.clone().any(|p| !p.is_ascii()),
+        requires_symlinks: excluded.iter().any(|e| e.reason == "symlink"),
+        longest_path_bytes: paths.map(String::len).max().unwrap_or(0),
+    }
+}
+
+fn fits_windows(path: &str) -> bool {
+    path.split('/').all(|part| {
+        let stem = part.split('.').next().unwrap_or("").to_ascii_uppercase();
+        let port = stem.strip_prefix("COM").or(stem.strip_prefix("LPT"));
+        let reserved = matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL")
+            || port.is_some_and(|n| n.len() == 1 && n.as_bytes()[0].is_ascii_digit());
+        !reserved
+            && !part.ends_with(['.', ' '])
+            && !part.contains(['<', '>', ':', '"', '|', '?', '*'])
+    })
 }
 
 fn line_endings(bytes: &[u8]) -> &'static str {
@@ -474,12 +537,18 @@ fn check_bytes(manifest: &Manifest, files: &Files, problems: &mut Vec<String>) -
             manifest.file_count
         ));
     }
-    let longest = files.keys().map(String::len).max().unwrap_or(0);
-    if longest != manifest.filesystem.longest_path_bytes {
-        problems.push(format!(
-            "longest path is {longest} bytes, expected {}",
-            manifest.filesystem.longest_path_bytes
-        ));
+    let needs = needs(files.keys(), &manifest.excluded);
+    if needs != manifest.filesystem {
+        problems.push(format!("filesystem needs are {needs:?}"));
+    }
+    let composed: BTreeSet<String> = files.keys().map(|p| p.nfc().collect()).collect();
+    if composed.len() != files.len() {
+        problems.push("two paths differ only by Unicode normalization".into());
+    }
+    if matches!(manifest.source, Source::Embedded { .. }) {
+        for path in files.keys().filter(|p| !fits_windows(p)) {
+            problems.push(format!("{path}: cannot exist on Windows"));
+        }
     }
     let shas: Vec<_> = files
         .iter()
@@ -495,179 +564,9 @@ fn check_bytes(manifest: &Manifest, files: &Files, problems: &mut Vec<String>) -
     tree
 }
 
-/// Bytes from a 1-based line and byte column to the end of that line.
-fn at(bytes: &[u8], line: usize, column: usize) -> Option<&[u8]> {
-    bytes
-        .split_inclusive(|b| *b == b'\n')
-        .nth(line.checked_sub(1)?)?
-        .get(column.checked_sub(1)?..)
-}
-
-fn check_labels(manifest: &Manifest, labels: &Labels, files: &Files, problems: &mut Vec<String>) {
-    if labels.schema_version != 1 {
-        problems.push(format!(
-            "labels: unsupported schema_version {}",
-            labels.schema_version
-        ));
-    }
-    if labels.corpus != manifest.id {
-        problems.push(format!(
-            "labels are for {}, not {}",
-            labels.corpus, manifest.id
-        ));
-    }
-    if labels.tree_sha256 != manifest.tree_sha256 {
-        problems.push("labels are stale: tree_sha256 differs from the manifest".into());
-    }
-
-    let mut ids = BTreeSet::new();
-    for s in &labels.symbols {
-        if !ids.insert(s.id.as_str()) {
-            problems.push(format!("{}: duplicate symbol id", s.id));
-        }
-    }
-    let mut edge_ids = BTreeSet::new();
-    for e in &labels.edges {
-        if !edge_ids.insert(e.id.as_str()) {
-            problems.push(format!("{}: duplicate edge id", e.id));
-        }
-    }
-
-    let mut check = |who: &str, file: &str, line: usize, column: usize, text: &str| {
-        let found = files.get(file).and_then(|f| at(&f.bytes, line, column));
-        if !found.is_some_and(|b| b.starts_with(text.as_bytes())) {
-            problems.push(format!("{who}: {text:?} is not at {file}:{line}:{column}"));
-        }
-    };
-    for s in &labels.symbols {
-        // A module is its file, so no token names it.
-        let text = if s.kind == "module" { "" } else { &s.name };
-        check(&s.id, &s.file, s.line, s.column, text);
-        for d in &s.declarations {
-            check(&s.id, &d.file, d.line, d.column, &d.text);
-        }
-    }
-    for e in &labels.edges {
-        check(
-            &e.id,
-            &e.site.file,
-            e.site.line,
-            e.site.column,
-            &e.site.text,
-        );
-    }
-    for t in &labels.text_matches {
-        check(
-            "text match",
-            &t.site.file,
-            t.site.line,
-            t.site.column,
-            &t.site.text,
-        );
-    }
-
-    for s in &labels.symbols {
-        let lines = files
-            .get(&s.file)
-            .map_or(0, |f| f.bytes.split_inclusive(|b| *b == b'\n').count());
-        let (first, last) = s.extent;
-        if first < 1 || first > last || last > lines {
-            problems.push(format!(
-                "{}: extent {first}-{last} is outside {} lines",
-                s.id, lines
-            ));
-        }
-    }
-    let mut known = |who: &str, id: &str, set: &BTreeSet<&str>| {
-        if !set.contains(id) {
-            problems.push(format!("{who}: {id} is not labelled"));
-        }
-    };
-    for s in &labels.symbols {
-        s.container.iter().for_each(|c| known(&s.id, c, &ids));
-    }
-    for e in &labels.edges {
-        known(&e.id, &e.from, &ids);
-        e.to.iter()
-            .chain(&e.candidates)
-            .for_each(|s| known(&e.id, s, &ids));
-    }
-    for q in &labels.queries {
-        q.subject.iter().for_each(|s| known(&q.id, s, &ids));
-        q.expected
-            .blockers
-            .iter()
-            .for_each(|e| known(&q.id, e, &edge_ids));
-        for hit in &q.expected.results {
-            hit.symbol.iter().for_each(|s| known(&q.id, s, &ids));
-            hit.edge.iter().for_each(|e| known(&q.id, e, &edge_ids));
-        }
-    }
-}
-
-/// One line per labelled fact in file order, so that reordering expected
-/// results changes the digest.
-fn labels_digest(labels: &Labels) -> String {
-    let mut out = String::new();
-    let mut line = |parts: &[&str]| {
-        out.push_str(&parts.join("\t"));
-        out.push('\n');
-    };
-    let opt = |v: &Option<String>| v.clone().unwrap_or_else(|| "-".into());
-    let num = |v: Option<u32>| v.map_or_else(|| "-".into(), |n| n.to_string());
-    for s in &labels.symbols {
-        let pos = format!("{}:{}:{}", s.file, s.line, s.column);
-        line(&["symbol", &s.id, &s.kind, &pos]);
-    }
-    for e in &labels.edges {
-        let pos = format!("{}:{}:{}", e.site.file, e.site.line, e.site.column);
-        line(&[
-            "edge",
-            &e.id,
-            &e.kind,
-            &e.from,
-            &pos,
-            &e.resolution,
-            &opt(&e.to),
-            &e.candidates.join(","),
-        ]);
-    }
-    for q in &labels.queries {
-        line(&[
-            "query",
-            &q.id,
-            &q.operation,
-            &opt(&q.name),
-            &opt(&q.subject),
-            &num(q.depth),
-            &q.expected.completeness,
-            &q.expected.blockers.join(","),
-        ]);
-        for h in &q.expected.results {
-            line(&[
-                "result",
-                &opt(&h.symbol),
-                &opt(&h.edge),
-                &num(h.depth),
-                &opt(&h.certainty),
-            ]);
-        }
-    }
-    digest::sha256(out.as_bytes())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn exp_plat_001_positions_count_bytes_and_keep_cr() {
-        let text = "é x\r\nsecond\n".as_bytes();
-        assert_eq!(at(text, 1, 4), Some(&b"x\r\n"[..]));
-        assert_eq!(at(text, 2, 1), Some(&b"second\n"[..]));
-        assert_eq!(at(text, 3, 1), None);
-        assert_eq!(at(text, 0, 1), None);
-    }
 
     #[test]
     fn line_ending_classes() {
@@ -675,6 +574,14 @@ mod tests {
         assert_eq!(line_endings(b"a\n"), "lf");
         assert_eq!(line_endings(b"a\r\n"), "crlf");
         assert_eq!(line_endings(b"a\r\nb\n"), "mixed");
+    }
+
+    #[test]
+    fn paths_that_windows_cannot_hold() {
+        assert!(fits_windows("src/console.rs") && fits_windows("a b/com10.x"));
+        for bad in ["aux.rs", "a/NUL", "com1.txt", "a./b", "a:b"] {
+            assert!(!fits_windows(bad), "{bad}");
+        }
     }
 
     #[test]

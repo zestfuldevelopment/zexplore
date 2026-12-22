@@ -4,6 +4,7 @@ pub mod corpus;
 pub mod digest;
 pub mod git;
 pub mod host;
+pub mod labels;
 pub mod proxy;
 pub mod sandbox;
 pub mod secrets;

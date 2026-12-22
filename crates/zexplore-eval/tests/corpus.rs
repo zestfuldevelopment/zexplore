@@ -13,12 +13,12 @@ const LIB: &str = "// caf\u{e9}\r\nfn parse() {}\r\nfn parse_all() { parse() }\r
 /// Two similarly named symbols. `parse_all` calls `parse`.
 fn fixture() -> TempDir {
     let dir = TempDir::new().unwrap();
-    let files = dir.path().join("files/src");
+    let files = root(&dir).join("files/src");
     std::fs::create_dir_all(&files).unwrap();
     std::fs::write(files.join("lib.rs"), LIB).unwrap();
     std::fs::write(files.join("sp ace.txt"), "x\n").unwrap();
     write(
-        dir.path(),
+        &root(&dir),
         "manifest.json",
         &manifest(json!({"type": "embedded", "root": "files"})),
     );
@@ -38,7 +38,7 @@ fn fixture() -> TempDir {
             "expected": {"completeness": "complete", "blockers": [],
                 "results": [{"symbol": "src/lib.rs#parse_all", "depth": 1, "certainty": "certain"}]}}]
     });
-    write(dir.path(), "labels.json", &labels);
+    write(&root(&dir), "labels.json", &labels);
     dir
 }
 
@@ -69,8 +69,13 @@ fn write(dir: &Path, name: &str, value: &Value) -> PathBuf {
     path
 }
 
+/// The fixture's own directory, which must carry its id.
+fn root(dir: &TempDir) -> PathBuf {
+    dir.path().join("tiny")
+}
+
 fn check(dir: &TempDir) -> Report {
-    verify(&dir.path().join("manifest.json"), None).unwrap()
+    verify(&root(dir).join("manifest.json"), None).unwrap()
 }
 
 fn failed(dir: &TempDir, needle: &str) {
@@ -84,7 +89,7 @@ fn failed(dir: &TempDir, needle: &str) {
 }
 
 fn edit(dir: &TempDir, file: &str, from: &str, to: &str) {
-    let path = dir.path().join(file);
+    let path = root(dir).join(file);
     let text = std::fs::read_to_string(&path).unwrap();
     assert!(text.contains(from));
     std::fs::write(path, text.replacen(from, to, 1)).unwrap();
@@ -133,8 +138,8 @@ fn exp_plat_001_converted_line_endings_are_detected() {
 fn exp_cov_001_missing_and_extra_files_are_detected() {
     let dir = fixture();
     std::fs::rename(
-        dir.path().join("files/src/sp ace.txt"),
-        dir.path().join("files/extra"),
+        root(&dir).join("files/src/sp ace.txt"),
+        root(&dir).join("files/extra"),
     )
     .unwrap();
     failed(&dir, "src/sp ace.txt: missing");
@@ -154,12 +159,39 @@ fn exp_cov_001_wrong_labels_are_detected() {
             r#""to":"src/lib.rs#parser""#,
             "is not labelled",
         ),
+        (
+            r#""completeness":"complete""#,
+            r#""completeness":"partial""#,
+            "the edges give",
+        ),
+        (
+            r#""depth":1,"symbol""#,
+            r#""depth":2,"symbol""#,
+            "the edges give",
+        ),
+        (
+            r#""id":"e1""#,
+            r#""alias":"parse_all","id":"e1""#,
+            "alias is not on the line",
+        ),
         (r#""tree_sha256":""#, r#""tree_sha256":"0"#, "stale"),
     ] {
         let dir = fixture();
         edit(&dir, "labels.json", from, to);
         failed(&dir, needle);
     }
+}
+
+/// Removing the only call would turn "one caller" into a false "no callers".
+#[test]
+fn exp_cov_001_a_missing_edge_is_detected() {
+    let dir = fixture();
+    let path = root(&dir).join("labels.json");
+    let mut labels: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    labels["edges"] = json!([]);
+    labels["queries"][0]["expected"]["results"] = json!([]);
+    std::fs::write(path, labels.to_string()).unwrap();
+    failed(&dir, "unlabelled parse at src/lib.rs:3:18");
 }
 
 #[test]
@@ -171,10 +203,10 @@ fn unknown_manifest_fields_and_versions_are_refused() {
         r#""schema_version":1"#,
         r#""schema_version":2"#,
     );
-    assert!(verify(&dir.path().join("manifest.json"), None).is_err());
+    assert!(verify(&root(&dir).join("manifest.json"), None).is_err());
     let dir = fixture();
     edit(&dir, "manifest.json", r#""id":"#, r#""surprise":1,"id":"#);
-    assert!(verify(&dir.path().join("manifest.json"), None).is_err());
+    assert!(verify(&root(&dir).join("manifest.json"), None).is_err());
 }
 
 /// A git source uses committed bytes even when attributes would rewrite them.
@@ -221,7 +253,8 @@ fn exp_plat_001_git_source_uses_blob_bytes() {
     let dir = TempDir::new().unwrap();
     let source = json!({"type": "git", "url": "https://example.invalid/r", "commit": commit,
         "licence": "Apache-2.0", "subdir": "sub"});
-    let path = write(dir.path(), "manifest.json", &manifest(source));
+    std::fs::create_dir(root(&dir)).unwrap();
+    let path = write(&root(&dir), "manifest.json", &manifest(source));
     let report = verify(&path, Some(repo.path())).unwrap();
     assert_eq!(report.problems, Vec::<String>::new());
 
@@ -229,7 +262,7 @@ fn exp_plat_001_git_source_uses_blob_bytes() {
     std::fs::create_dir(&into).unwrap();
     let manifest = read_manifest(&path).unwrap();
     assert_eq!(
-        export(&manifest, dir.path(), Some(repo.path()), &into).unwrap(),
+        export(&manifest, &root(&dir), Some(repo.path()), &into).unwrap(),
         tree()
     );
     assert_eq!(
