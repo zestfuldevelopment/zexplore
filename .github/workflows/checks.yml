@@ -240,6 +240,9 @@ jobs:
             echo "$target: $result" | tee -a "$GITHUB_STEP_SUMMARY"
             grep -q -E 'ok\. [1-9][0-9]* passed' <<< "$result"
           done
+          cargo test --locked -p zexplore-eval --test session -- --nocapture > nested.log 2>&1
+          grep -E 'NOT TESTED|test [a-z_]*nested|^test result' nested.log
+          echo "not-tested lines: $(grep -c 'NOT TESTED' nested.log || true)"
 
   hosts-agree:
     name: hosts agree
