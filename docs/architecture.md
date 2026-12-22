@@ -123,6 +123,7 @@ A destination is a provider that receives data from the request. From ZE-M3 a re
 - **Refusal.** If no permitted destination can serve the request, its status is `denied` and nothing was sent.
 - **Failure halfway.** If a permitted provider fails after a call, data has already gone to it. zexplore does not move to one that is not permitted. It returns a partial or failed result.
 - **In the result.** Name every destination that received data, also when the call failed.
+- **A model on the same machine is a destination too**, because it receives data from the request. **Open until ZE-M3:** how it is named and approved.
 
 ### Snapshot identity
 
