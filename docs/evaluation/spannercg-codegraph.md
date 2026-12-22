@@ -6,6 +6,8 @@ What the two existing code-graph tools do, where they fall short of the EXP requ
 
 ## Recommendation
 
+**Status:** The recommendation not to build zexplore on CodeGraph or SpannerCG was accepted by the project owner on 2026-12-22. This is a decision and not a test result.
+
 | Tool | Reuse | Compare against | Differ on |
 | --- | --- | --- | --- |
 | CodeGraph 1.6.7 | Do not adopt it as zexplore's engine. Borrow ideas: one bounded call that returns source and call paths, stored unresolved references, a stale-file notice on answers. | Yes. It is the runnable graph arm (`CC-G`). | Snapshot identity, a completeness state on every answer, atomic publication, visible evidence class, no resolution by name alone. |

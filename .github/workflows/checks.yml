@@ -1,0 +1,318 @@
+# ZEXP-16: the root workspace and the pinned corpus on the four native targets
+# (EXP-PLAT-001, EXP-COV-001). Standard GitHub-hosted runners only.
+# The job names are meant to be required checks: renaming one blocks every merge.
+name: checks
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+# No token scopes. The repository is public.
+permissions: {}
+
+concurrency:
+  group: checks-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  check:
+    name: check (${{ matrix.name }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: linux-arm64, runner: ubuntu-24.04-arm, arch: ARM64 }
+          - { name: linux-x86_64, runner: ubuntu-24.04, arch: X64 }
+          - { name: macos-arm64, runner: macos-26, arch: ARM64 }
+          - { name: windows-x86_64, runner: windows-2025, arch: X64 }
+    env:
+      LC_ALL: C
+    defaults:
+      run:
+        shell: bash
+    steps:
+      # The hostile case for digested bytes, on every host.
+      - name: Ask Git to rewrite line endings
+        run: git config --global core.autocrlf true
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Host facts
+        env:
+          EXPECTED_ARCH: ${{ matrix.arch }}
+        run: |
+          test "$RUNNER_ARCH" = "$EXPECTED_ARCH"
+          {
+            echo "### ${{ matrix.name }}"
+            uname -srm
+            echo "image: $ImageOS $ImageVersion"
+            case $RUNNER_OS in
+              Linux)
+                echo "cpus: $(nproc)"
+                echo "filesystem: $(findmnt -no FSTYPE -T .)"
+                if [ -e /dev/kvm ]; then
+                  python3 -c 'import fcntl,os;print("/dev/kvm: API",fcntl.ioctl(os.open("/dev/kvm",os.O_RDWR),0xAE00))' \
+                    2>/dev/null || echo "/dev/kvm: present, not usable by the runner user"
+                else
+                  echo "/dev/kvm: absent"
+                fi ;;
+              macOS)
+                echo "cpus: $(sysctl -n hw.ncpu)"
+                diskutil info / | grep 'File System Personality' | tr -s ' ' ;;
+              Windows)
+                echo "cpus: $NUMBER_OF_PROCESSORS"
+                echo "filesystem: $(powershell -NoProfile -Command '(Get-Volume -DriveLetter (Get-Location).Drive.Name).FileSystem')" ;;
+            esac
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Checkouts did not rewrite a byte
+        run: |
+          # The setting is live: without attributes it does rewrite a file.
+          control="$RUNNER_TEMP/control"
+          git init -q "$control"
+          printf 'a\n' > "$control/a"
+          git -C "$control" add a
+          rm "$control/a"
+          git -C "$control" checkout -q -- a
+          test "$(wc -c < "$control/a")" -eq 3
+          echo "CRLF checkout (core.autocrlf=true):"
+          .github/scripts/unchanged.sh .
+          git clone -q --local --no-hardlinks -c core.autocrlf=false -c core.eol=lf . "$RUNNER_TEMP/lf"
+          echo "LF checkout (core.autocrlf=false):"
+          .github/scripts/unchanged.sh "$RUNNER_TEMP/lf"
+          git config --global --unset core.autocrlf
+
+      - name: Toolchain and fetch
+        run: |
+          rustup toolchain install
+          rustc -vV
+          cargo fetch --locked
+          cargo fetch --locked --manifest-path corpus/repos/verify/Cargo.toml
+          echo "CARGO_NET_OFFLINE=true" >> "$GITHUB_ENV"
+
+      - name: Build
+        run: |
+          cargo build --workspace --locked
+          cargo build --locked --manifest-path corpus/repos/verify/Cargo.toml
+
+      - name: Offline fixture reader
+        run: |
+          mkdir -p out/compare
+          reader="$PWD/target/debug/zexplore-eval"
+          for checkout in . "$RUNNER_TEMP/lf"; do
+            (cd "$checkout/corpus/fixtures" && "$reader" verify */manifest.json) > report.json
+            jq -S 'map(del(.host))' report.json | tr -d '\r' > "out/reader-$([ "$checkout" = . ] && echo crlf || echo lf).json"
+          done
+          jq -c '.[0].host' report.json | tee out/host.json
+          diff out/reader-crlf.json out/reader-lf.json
+          jq -r '.[] | "\(.fixture) \(.status) tree \(.tree_sha256) labels \(.labels_sha256)"' \
+            out/reader-crlf.json | tr -d '\r' | tee -a "$GITHUB_STEP_SUMMARY"
+          mv out/reader-crlf.json out/compare/reader.json
+
+      # The same reader again with the network taken away, in the way each host
+      # allows. 1.1.1.1 is reached first, so that a later failure means something.
+      - name: Offline fixture reader without a network
+        env:
+          HOST: ${{ matrix.name }}
+        run: |
+          reader="$PWD/target/debug/zexplore-eval"
+          probe=(curl -sS --max-time 10 -o /dev/null https://1.1.1.1)
+          no_network='if "$@" 2>/dev/null; then echo "the network is still reachable" >&2; exit 1; fi'
+          "${probe[@]}"
+          case $RUNNER_OS in
+            Linux)
+              # A network namespace with nothing in it, for the whole process tree.
+              how="Linux network namespace"
+              sudo unshare --net -- setpriv --reuid="$(id -u)" --regid="$(id -g)" --init-groups \
+                bash -c "set -e; $no_network; exit 0" sh "${probe[@]}"
+              sudo unshare --net -- setpriv --reuid="$(id -u)" --regid="$(id -g)" --init-groups \
+                .github/scripts/offline-reader.sh "$reader" out 5 ;;
+            macOS)
+              how="macOS sandbox profile denying network"
+              deny='(version 1)(allow default)(deny network*)'
+              sandbox-exec -p "$deny" bash -c "set -e; $no_network; exit 0" sh "${probe[@]}"
+              sandbox-exec -p "$deny" .github/scripts/offline-reader.sh "$reader" out 5 ;;
+            Windows)
+              # Windows blocks by program path, not by process tree. curl stands
+              # at the reader's path first, to show that the rule holds there.
+              how="Windows Firewall rule blocking the reader's outbound connections"
+              mkdir -p "$RUNNER_TEMP/offline"
+              here="$RUNNER_TEMP/offline/zexplore-eval.exe"
+              cp /c/Windows/System32/curl.exe "$here"
+              "$here" "${probe[@]:1}"
+              PROGRAM=$(cygpath -w "$here") powershell -NoProfile -Command \
+                '$ErrorActionPreference = "Stop"
+                 Set-NetFirewallProfile -All -Enabled True
+                 New-NetFirewallRule -DisplayName zexplore-offline -Direction Outbound -Program $env:PROGRAM -Action Block | Out-Null'
+              if "$here" "${probe[@]:1}" 2>/dev/null; then echo "the network is still reachable" >&2; exit 1; fi
+              cp "$reader.exe" "$here"
+              .github/scripts/offline-reader.sh "$here" out 5 ;;
+          esac
+          # Kept per host and never compared across hosts.
+          jq -n --arg host "$HOST" --arg how "$how" --arg image "$ImageOS $ImageVersion" \
+            --slurpfile ms out/offline-times.json \
+            '{host: $host, image: $image, network_removed_by: $how,
+              timed: "zexplore-eval verify on corpus/fixtures, debug build, wall time",
+              runs_ms: $ms[0], median_ms: ($ms[0] | sort | .[length / 2 | floor])}' > out/timing.json
+          rm out/offline-times.json
+          echo "Reader output without a network equals the run with one ($how)." >> "$GITHUB_STEP_SUMMARY"
+          jq -c . out/timing.json | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: A changed fixture byte is rejected
+        run: |
+          cp -R corpus/fixtures "$RUNNER_TEMP/changed"
+          printf 'X' | dd of="$RUNNER_TEMP/changed/rust-similar-names/files/src/config.rs" bs=1 count=1 conv=notrunc
+          cd "$RUNNER_TEMP/changed"
+          status=0
+          "$GITHUB_WORKSPACE/target/debug/zexplore-eval" verify */manifest.json > report.json || status=$?
+          test "$status" = 1
+          jq -e 'map(select(.status == "fail")) | map(.fixture) == ["rust-similar-names"]' report.json
+
+      # Fetches the nine pinned public repositories, so this step needs a network.
+      - name: Corpus rebuild and frozen digest
+        run: |
+          corpus() {
+            cargo run -q --locked --manifest-path corpus/repos/verify/Cargo.toml -- \
+              --cache "$RUNNER_TEMP/corpus-cache" "$@"
+          }
+          corpus verify | tr -d '\r' | tee out/compare/corpus.txt
+          corpus freeze docs/evaluation/protocol.md | tr -d '\r' | tee out/compare/freeze.txt
+          cat out/compare/corpus.txt out/compare/freeze.txt >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Lint
+        env:
+          FEATURES: ${{ runner.os != 'Linux' && '--no-default-features' || '' }}
+        run: |
+          cargo fmt --all --check
+          cargo clippy --workspace --all-targets --locked $FEATURES -- -D warnings
+          cargo clippy --all-targets --locked --manifest-path corpus/repos/verify/Cargo.toml -- -D warnings
+
+      - name: Corpus tool tests
+        run: cargo test --locked --manifest-path corpus/repos/verify/Cargo.toml
+
+      # The sandbox tests need bubblewrap and run in the session-tests jobs below.
+      - name: Workspace tests, without the sandbox session tests
+        run: |
+          echo "Session tests are not part of this check; see the session-tests jobs." >> "$GITHUB_STEP_SUMMARY"
+          cargo test --workspace --locked --no-default-features
+
+      - name: Keep the digests
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: digests-${{ matrix.name }}
+          path: out/
+          if-no-files-found: warn
+
+  # The session tests start real sandboxes, so without them a result says nothing
+  # about the isolation of measured runs. A runner that will not make the sandbox
+  # makes this job Blocked: it fails, with the cause.
+  session-tests:
+    name: session tests (${{ matrix.name }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: linux-arm64, runner: ubuntu-24.04-arm }
+          - { name: linux-x86_64, runner: ubuntu-24.04 }
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install bubblewrap
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q bubblewrap
+          bwrap --version
+
+      - name: Sandbox before the profile
+        run: |
+          if why=$(bwrap --unshare-all --ro-bind / / true 2>&1); then
+            echo "bwrap already works on this runner"
+          else
+            echo "refused: $why"
+          fi
+
+      # Ubuntu refuses unprivileged user namespaces to programs without an
+      # AppArmor profile. This is the profile of the measuring host, so that CI
+      # matches it. The system-wide setting stays on. It covers /usr/bin/bwrap
+      # and, by inheritance, what bwrap starts. It lasts as long as the runner,
+      # which is discarded after the job. Approved by explore-lead for these
+      # jobs only.
+      - name: AppArmor profile for bubblewrap
+        run: |
+          sudo tee /etc/apparmor.d/bwrap <<'PROFILE'
+          abi <abi/4.0>,
+          include <tunables/global>
+          profile bwrap /usr/bin/bwrap flags=(unconfined) {
+            userns,
+            include if exists <local/bwrap>
+          }
+          PROFILE
+          sudo apparmor_parser -r /etc/apparmor.d/bwrap
+
+      - name: Sandbox after the profile
+        run: |
+          setting=$(sysctl -n kernel.apparmor_restrict_unprivileged_userns)
+          if ! why=$(bwrap --unshare-all --ro-bind / / true 2>&1); then
+            echo "::error title=Blocked::The session tests did not run: $why"
+            echo "**Blocked**, the session tests did not run: $why" >> "$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi
+          echo "bwrap works; kernel.apparmor_restrict_unprivileged_userns=$setting"
+          test "$setting" = 1
+
+      # A plain workspace test: it builds the examples the sandbox tests run, and
+      # takes in every test that the sandbox-tests feature gates.
+      - name: Workspace tests, with the sandbox tests
+        run: |
+          rustup toolchain install
+          # A passing test's output is shown so that "NOT TESTED" can be seen.
+          RUST_TEST_NOCAPTURE=1 cargo test --workspace --locked 2>&1 | tee test.log
+          if grep 'NOT TESTED' test.log; then
+            echo "::error title=Not tested::A sandbox test could not try what it is for"
+            exit 1
+          fi
+          gated=$(cargo metadata --no-deps --format-version 1 |
+            jq -r '.packages[].targets[] | select(."required-features" // [] | index("sandbox-tests")) | .name')
+          test -n "$gated"
+          for target in $gated; do
+            result=$(awk -v file="tests/$target.rs" \
+              '$1 == "Running" && $2 == file {on = 1; next} on && /^test result:/ {print; exit}' test.log)
+            echo "$target: $result" | tee -a "$GITHUB_STEP_SUMMARY"
+            grep -q -E 'ok\. [1-9][0-9]* passed' <<< "$result"
+          done
+
+  hosts-agree:
+    name: hosts agree
+    needs: check
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: digests-*
+          path: digests
+      - name: Same digests and labels on all four hosts
+        shell: bash
+        run: |
+          for host in linux-arm64 linux-x86_64 macos-arm64 windows-x86_64; do
+            for file in reader.json corpus.txt freeze.txt; do
+              diff "digests/digests-linux-x86_64/compare/$file" "digests/digests-$host/compare/$file"
+            done
+            echo "$host matches; host: $(cat "digests/digests-$host/host.json")"
+          done | tee -a "$GITHUB_STEP_SUMMARY"
+          sed 's/^/common: /' digests/digests-linux-x86_64/compare/corpus.txt digests/digests-linux-x86_64/compare/freeze.txt

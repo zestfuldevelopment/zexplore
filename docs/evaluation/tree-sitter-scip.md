@@ -2,7 +2,7 @@
 
 Evidence for EXP-ACC-001 to 004 and 006, EXP-COV-002, EXP-PERF-002, EXP-PRIV-001 and 004, EXP-PLAT-001 and EXP-EVAL-003. explore-review approved the spike, and every matrix row stays Pending.
 
-**Status:** Recommended. Waiting for the project owner's acceptance.
+**Status:** Accepted by the project owner on 2026-12-22. This is a decision and not a test result.
 
 Claims are **observed** (run for this report) unless marked **documented** (a vendor or specification says so) or **unknown**. Recommendations are marked as such.
 
@@ -23,7 +23,7 @@ The fixtures are small (44 labelled calls), and the scoped resolver was changed 
 | Input | What it is |
 | --- | --- |
 | `name` | Tree-sitter. Every definition with the same spelling is a candidate, marked `inferred`. |
-| `scoped` | Tree-sitter with lexical scope, imports and written receiver types. It emits an edge only when exactly one target remains. |
+| `scoped` | Tree-sitter with lexical scope, imports and written receiver types. It emits an edge only when exactly one target remains, except for names declared twice in one scope (see Limitations). |
 | SCIP alone | The producer's occurrences. SCIP has no call role, so they are scored as references. |
 | SCIP + call sites | SCIP targets, with each site's kind and caller taken from Tree-sitter on the same files. |
 
@@ -356,6 +356,7 @@ Choice and reason: the recommendation above. Offline use was checked by `probes/
 - Query completeness, `implements` and `overrides` were not scored.
 - TypeScript `tsconfig` path aliases and package-name imports are not handled.
 - A Rust `let` later in a block can shadow an earlier call of the same name.
+- When one scope declares a name twice, such as under Python `if`/`else` or two Rust `#[cfg]` items, the later declaration replaces the earlier one and calls get one `syntactic` edge to it, where there should be none. Observed on a two-file synthetic project (EXP-ACC-006). How many edges this affects in the measured repositories was not counted.
 - Disagreement causes rest on small samples where stated.
 - Timings are from a loaded shared machine; SCIP costs are single runs.
 - Execution and failure probes ran on Linux aarch64 only.
