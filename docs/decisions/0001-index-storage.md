@@ -92,7 +92,7 @@ The `sqlite-copy` query times above were taken before the spike opened finished 
 A write transaction replaces the facts of the changed files, rebinds the affected references and sets the generation, then commits. A reader opens a read transaction and reads the generation first. Everything in that query then comes from one generation, and other processes see the new one at their next query.
 
 - **First build.** It is one transaction. If it is interrupted, the file has no generation and a query reports "no index". It must not report an empty answer (EXP-COV-003). Report "no index" only after checking that the schema is empty. Any other failure to read is damage or refusal and needs its own error.
-- **New parser version or configuration.** Their digest is part of the file name. The old index keeps serving until the new one commits. An old file is deleted later on a best-effort basis, but only if it has this zexplore's own format version.
+- **New parser version or configuration.** Their digest is part of the file name. The old index keeps serving until the new one commits. ZE-M1 deletes no old file. A later version may delete one of its own format version, but only while it holds the exclusive [lock](#lock-file) and in the [order for cleanup](../architecture.md#cleaning-up-old-indexes).
 - **Two writers.** The second waits up to a limit, then returns a "locked, retry" error. It never waits without limit (EXP-PLAT-004).
 - **Export.** `VACUUM INTO` writes a temporary file, which is synced and renamed to a new name, `gen-<n>.db`. Consumers take the highest number and open it with `immutable=1`, which is safe because nobody writes that file again.
 
@@ -106,6 +106,21 @@ A write transaction replaces the facts of the changed files, rebinds the affecte
 
 An empty file with zexplore's own name is a creation that was interrupted, and may be filled. The spike does not implement these rules. ZE-M1 needs a test in which two format versions share a directory.
 
+### Lock file
+
+**Accepted by the project owner on 2026-12-22** with the [cleanup rules](../architecture.md#cleaning-up-old-indexes) (EXP-RES-006). SQLite's own locks do not show that a process has an index open between two queries. A lock file does.
+
+- **Name.** The index's full file name with `.lock` added, for example `index-v1-<digest>.db.lock`. It is empty, and nobody writes to it or reads its contents. Windows refuses to read a file that is locked exclusively (observed).
+- **How it is locked.** The whole file, with Rust's `File::try_lock_shared` by whoever uses the index and `File::try_lock` by whoever removes it. **Neither the name nor the way of locking may ever change,** because every later version relies on both.
+- **Order.** Create the lock file, take the shared lock, look for the index again, then open it. The index may have been removed during the wait. Close the index before releasing the lock.
+- **Waiting.** At most two seconds, then a "locked, try again" error.
+- **Last use.** The modification time of the lock file, moved forward at most once a day and never backwards.
+- **Read-only location.** Take the lock if the file exists. Create and record nothing.
+
+**Why it is needed (observed).** The spike's [`removal-race`](../../spikes/storage/README.md#removing-an-index-that-others-may-open) kept opening an index while another process removed it. On five hosts there were 7,018 removals with the lock and no fault. Without it, 6,906 removals gave 880 errors and 796 answers from an older generation. The race was widened on purpose, so these counts are not failure rates.
+
+**Unknown.** Power loss during a removal, network file systems, and a lock seen from a sandbox with its own kernel.
+
 ### Windows
 
 Tested on Windows Server 2025 with NTFS, on a hosted x86-64 runner (observed):
@@ -115,7 +130,7 @@ Tested on Windows Server 2025 with NTFS, on a hosted x86-64 runner (observed):
 | SQLite or LMDB | **Refused**, access denied | **Refused**, in use |
 | redb, a memory map or `std::fs::File` | Allowed | Allowed |
 
-Linux and macOS allowed all of these. So a design that swaps in a new SQLite file fails on Windows whenever a reader is open. This design never does that: a commit changes the file in place, and an export or a new configuration gets a new name. Deleting an old file may fail while a reader holds it, so ignore the failure and try again later.
+Linux and macOS allowed all of these. So a design that swaps in a new SQLite file fails on Windows whenever a reader is open. This design never does that: a commit changes the file in place, and an export or a new configuration gets a new name. Deleting an old file may fail while a reader holds it, so ignore the failure and try again later. Since the lock file, whoever deletes one must hold the exclusive lock first.
 
 All four targets passed the corrected checks, with one known failure: the LMDB reader crash on Windows described [above](#why-sqlite). On each target (observed, [run 51177851379](https://github.com/zestfuldevelopment/zexplore/actions/runs/51177851379)):
 
