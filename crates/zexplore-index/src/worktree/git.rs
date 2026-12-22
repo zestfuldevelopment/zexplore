@@ -53,6 +53,8 @@ pub(crate) struct Recording {
     pub tree: Tree,
     /// Paths with a merge conflict.
     pub unmerged: BTreeSet<String>,
+    /// Paths that a sparse checkout leaves out of the worktree.
+    pub sparse: BTreeSet<String>,
     /// Recorded paths that are not UTF-8 or contain a line break.
     pub unsupported: Vec<String>,
 }
@@ -118,10 +120,7 @@ impl Git<'_> {
     pub fn head_commit(&self) -> Result<Option<String>, GitError> {
         match self.line(&["rev-parse", "--quiet", "--verify", "HEAD^{commit}"]) {
             Ok(commit) => Ok(Some(commit)),
-            Err(error) if self.is_unborn() => {
-                let _ = error;
-                Ok(None)
-            }
+            Err(_) if self.is_unborn() => Ok(None),
             Err(error) => Err(error),
         }
     }
@@ -190,7 +189,7 @@ impl Git<'_> {
         let same_index = |known: &&Facts| known.settled && known.index_stamp == index_stamp;
         let index = match known.filter(same_index) {
             Some(known) => known.index.clone(),
-            None => self.recording(scope, &["ls-files", "-s", "-z"])?,
+            None => self.recording(scope, &["ls-files", "-s", "-t", "-z"])?,
         };
         Ok(Facts {
             settled: index_stamp
@@ -210,7 +209,7 @@ impl Git<'_> {
     }
 
     /// Reads the output of `ls-tree` (`<mode> <type> <object>\t<path>`) or of `ls-files`
-    /// (`<mode> <object> <stage>\t<path>`).
+    /// (`<tag> <mode> <object> <stage>\t<path>`).
     fn recording(&self, scope: &Scope, args: &[&str]) -> Result<Arc<Recording>, GitError> {
         let is_tree = args[0] == "ls-tree";
         let mut args = args.to_vec();
@@ -223,14 +222,18 @@ impl Git<'_> {
                 continue;
             }
             let (facts, path) = split(record)?;
-            let [mode, second, third] = facts[..] else {
-                return Err(GitError(format!("unexpected {} output", args[0])));
+            let (tag, mode, object, stage) = match facts[..] {
+                [mode, _, object] if is_tree => ("H", mode, object, "0"),
+                [tag, mode, object, stage] if !is_tree => (tag, mode, object, stage),
+                _ => return Err(GitError(format!("unexpected {} output", args[0]))),
             };
-            let object = if is_tree { third } else { second };
             match std::str::from_utf8(path) {
                 Ok(path) if !path.contains('\n') => {
-                    if !is_tree && third != "0" {
+                    if stage != "0" {
                         recording.unmerged.insert(path.into());
+                    }
+                    if tag == "S" {
+                        recording.sparse.insert(path.into());
                     }
                     let (mode, object) = (mode.into(), object.into());
                     let recorded = Recorded { mode, object };

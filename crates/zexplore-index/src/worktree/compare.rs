@@ -45,6 +45,9 @@ impl Compare<'_> {
                 continue;
             }
             let Some(reading) = readings.get(path) else {
+                if facts.index.sparse.contains(path) {
+                    continue;
+                }
                 // Below a directory that could not be listed, a missing file proves nothing.
                 if readings.iter().any(|(above, reading)| {
                     reading.entry == Entry::Unread && scope::is_within(path, above)

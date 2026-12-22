@@ -395,6 +395,34 @@ fn exp_fresh_005_a_limited_grant_shows_no_trace_of_withheld_files() {
 }
 
 #[test]
+fn exp_fresh_005_a_sparse_checkout_differs_without_uncommitted_changes() {
+    let dir = Dir::repository();
+    dir.git(&["sparse-checkout", "set", "--no-cone", "/src/"]);
+    let listing = dir.list();
+    assert_eq!(paths(&listing), ["src/a.rs"]);
+    assert_eq!(dir.git(&["status", "--porcelain"]), "");
+    assert_eq!(state(&listing), (Some(false), CommitPlusChanges));
+    // A missing file that Git did not leave out is a change.
+    fs::remove_file(dir.0.join("src/a.rs")).unwrap();
+    assert_eq!(state(&dir.list()), (Some(true), CommitPlusChanges));
+}
+
+#[test]
+fn exp_fresh_005_a_linked_worktree_has_its_own_commit_and_files() {
+    let (dir, parent) = (Dir::repository(), Dir::new());
+    let linked = Dir(parent.0.join("linked"));
+    let at = linked.0.to_str().unwrap();
+    dir.git(&["worktree", "add", "-q", "-b", "other", at]);
+    linked.write("src/a.rs", "fn b() {}\n");
+    assert_eq!(state(&linked.list()), (Some(true), CommitPlusChanges));
+    linked.commit();
+    let listing = linked.list();
+    assert_eq!(state(&listing), (Some(false), ExactCommit));
+    assert_ne!(listing.base, dir.list().base);
+    assert_eq!(state(&dir.list()), (Some(false), ExactCommit));
+}
+
+#[test]
 fn exp_fresh_005_before_the_first_commit_there_is_no_base() {
     let dir = Dir::new();
     dir.git(&["init", "-q"]);
