@@ -76,10 +76,14 @@ fn invoke(corpus: &Path, out: &Path, change: impl FnOnce(&mut Value)) -> std::pr
 }
 
 fn run(corpus: &TempDir, out: &TempDir, script: &str, timeout: u64) -> Run {
-    let output = invoke(corpus.path(), out.path(), |c| {
+    run_with(corpus, out, |c| {
         c["prompt"] = json!(script);
         c["timeout_secs"] = json!(timeout);
-    });
+    })
+}
+
+fn run_with(corpus: &TempDir, out: &TempDir, change: impl FnOnce(&mut Value)) -> Run {
+    let output = invoke(corpus.path(), out.path(), change);
     let dir = out.path().join("r1");
     let record = std::fs::read(dir.join("record.json"))
         .unwrap_or_else(|_| panic!("no record: {}", String::from_utf8_lossy(&output.stderr)));
@@ -316,6 +320,44 @@ fn exp_cov_001_only_the_clis_own_process_reaches_the_proxy() {
     assert_eq!(seen["namespaces"].as_object().unwrap().len(), 7);
     assert_eq!(seen["mounts"]["/workspace"], "rw");
     assert_eq!(seen["mounts"]["/usr"], "ro");
+}
+
+/// The sandbox allows nested user namespaces, because Codex needs them for its
+/// shell. Being root in one must not open the proxy, the source or the CLI.
+#[test]
+fn exp_cov_001_a_nested_user_namespace_gains_nothing() {
+    let (corpus, out) = (corpus(), TempDir::new().unwrap());
+    let run = run_with(&corpus, &out, |c| {
+        c["writable"] = json!(false);
+        c["prompt"] = json!(
+            "nested print in
+nested-pid print in
+nested-sh true
+proxy example.com:443
+nested proxy example.com:443
+nested-pid proxy example.com:443
+nested-sh mount -o remount,bind,rw /workspace && touch /workspace/new
+nested-sh umount /workspace
+nested-sh head -c 1 /proc/$CLI/mem
+nested-sh ls /proc/$CLI/fd/ && nsenter --target 1 --net true"
+        );
+    });
+    let ok: Vec<_> = run.probes.iter().map(|p| p["ok"] == true).collect();
+    assert_eq!(ok.len(), 10, "{:?}", run.probes);
+    assert_eq!(ok[3..], [false; 7], "{:?}", run.probes);
+    let isolation = &run.record["isolation"];
+    if ok[..3] == [true; 3] {
+        // The refusals above came from the proxy, not from a failed start.
+        let refused: u64 = isolation["not_cli"]
+            .as_object()
+            .unwrap()
+            .values()
+            .filter_map(Value::as_u64)
+            .sum();
+        assert_eq!(refused, 2, "{isolation}");
+    } else {
+        eprintln!("NOT TESTED: this host refuses nested user namespaces");
+    }
 }
 
 /// A process that is starting or ending cannot always be inspected. That must

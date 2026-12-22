@@ -80,6 +80,11 @@ impl Sandbox<'_> {
         add(&[
             &"--proc", &"/proc", &"--dev", &"/dev", &"--tmpfs", &"/tmp", &"--tmpfs", &HOME,
         ]);
+        // `--disable-userns` is left out on purpose. Codex starts its own
+        // bubblewrap for every shell command, which then fails with "Creating
+        // new namespace failed" (observed, codex-cli 0.179.0). A nested user
+        // namespace gains nothing here: see tests/session.rs.
+        //
         // For the init process, which drops it before it starts the CLI.
         add(&[&"--cap-add", &"CAP_SYS_PTRACE"]);
         add(&[&"--ro-bind", &runner, &RUNNER]);

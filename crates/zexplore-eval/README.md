@@ -98,6 +98,7 @@ Known limits:
 - The CLI runs in its own namespaces with an empty home. The host's home, checkouts and `/tmp` do not exist there.
 - It gets a short-lived access token from the existing subscription login. The refresh token and API keys stay behind, and nothing is written to disk.
 - The only way out is a proxy that allows the CLI's inference host. For each connection the runner looks up the owning process and refuses all but the CLI itself, so shells, MCP servers and further copies of the CLI cannot reach the provider. `isolation.not_cli` counts refusals by program.
+- A process inside can start nested user namespaces, because Codex needs them for its shell: with `--disable-userns` every Codex command fails. Root in such a namespace gets no connection, cannot write to a read-only source and cannot read the CLI's memory. `tests/session.rs` checks this.
 - `record.json` lists the namespaces and mounts that were in force, as seen from inside.
 
 ## Limits
