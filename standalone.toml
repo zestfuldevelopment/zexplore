@@ -7,7 +7,7 @@ version = 1
 
 # Independent Cargo workspaces, each with its own Cargo.lock. The second one
 # checks the pinned corpus and is kept out of the root workspace on purpose.
-manifests = ["Cargo.toml", "corpus/repos/verify/Cargo.toml"]
+manifests = ["Cargo.toml", "corpus/repos/verify/Cargo.toml", "spikes/parsers/Cargo.toml", "spikes/storage/Cargo.toml"]
 
 # `--no-default-features` leaves out the two test files named at the end. They
 # start real sandboxes and need bubblewrap, and this build may rely only on
@@ -17,6 +17,8 @@ build = [
   ["cargo", "build", "--workspace", "--locked"],
   ["cargo", "test", "--workspace", "--locked", "--no-default-features"],
   ["cargo", "test", "--locked", "--manifest-path", "corpus/repos/verify/Cargo.toml"],
+  ["cargo", "test", "--locked", "--manifest-path", "spikes/parsers/Cargo.toml"],
+  ["cargo", "test", "--locked", "--manifest-path", "spikes/storage/Cargo.toml"],
 ]
 
 install = [["cargo", "install", "--locked", "--path", "crates/zexplore-eval", "--root", "{prefix}"]]
