@@ -522,18 +522,19 @@ fn codex_closed_book(stream: &[Value], records: &[Value]) -> Value {
             "item": {"id": "i9", "type": "AgentMessage"}}}),
     ];
     saved.extend_from_slice(records);
-    codex_replay(&lines, &saved, 0)
+    codex_replay(&lines, &saved, "exit 0")
 }
 
-/// Runs Codex without a manifest and returns the record.
-fn codex_replay(lines: &[Value], saved: &[Value], exit: i32) -> Value {
+/// Runs Codex without a manifest and returns the record. `end` is the last
+/// thing the stand-in does.
+fn codex_replay(lines: &[Value], saved: &[Value], end: &str) -> Value {
     let package = TempDir::new().unwrap();
     std::fs::create_dir(package.path().join("bin")).unwrap();
     let binary = package.path().join("bin/codex");
     std::fs::copy(fake_agent(), &binary).unwrap();
     let script: String = (lines.iter().map(|l| format!("raw {l}\n")))
         .chain(saved.iter().map(|r| format!("record {r}\n")))
-        .chain([format!("exit {exit}\n")])
+        .chain([format!("{end}\n")])
         .collect();
     let (corpus, out) = (corpus(), TempDir::new().unwrap());
     let output = invoke(corpus.path(), out.path(), |c| {
@@ -544,6 +545,9 @@ fn codex_replay(lines: &[Value], saved: &[Value], exit: i32) -> Value {
         c["codex_sandbox"] = json!("read-only");
         c["writable"] = json!(false);
         c["prompt"] = json!(script);
+        if end.starts_with("sleep") {
+            c["timeout_secs"] = json!(2);
+        }
     });
     serde_json::from_slice(&output.stdout)
         .unwrap_or_else(|_| panic!("{}", String::from_utf8_lossy(&output.stderr)))
@@ -650,11 +654,44 @@ fn exp_cost_001_a_codex_provider_failure_is_not_the_agents() {
         let ended = json!({"type": "event_msg", "payload": {"type": "task_complete",
             "error": {"message": "synthetic", "codex_error_info": cause}}});
         let meta = json!({"type": "session_meta", "payload": {"id": "p"}});
-        let run = codex_replay(&[failed], &[meta, offer(json!([fixed_tools()])), ended], 1);
+        let run = codex_replay(
+            &[failed],
+            &[meta, offer(json!([fixed_tools()])), ended],
+            "exit 1",
+        );
         assert_eq!(run["exit"], json!({"kind": "exited", "code": 1}));
         run["class"].clone()
     };
     assert_eq!(class(json!("internal_server_error")), "invalid");
     assert_eq!(class(json!("usage_limit_exceeded")), "invalid");
     assert_eq!(class(json!("other")), "failed");
+}
+
+/// Codex leaves out a response that was cut off, so the totals of a run that
+/// reconnected cannot be checked. A run that ended badly keeps its penalty.
+#[test]
+fn exp_cost_001_only_a_completed_codex_run_is_repeated_for_reconnecting() {
+    let said = json!({"type": "error", "message": "Reconnecting... 1/2 (synthetic)"});
+    let quiet = codex_closed_book(&[], &[offer(json!([fixed_tools()]))]);
+    assert_eq!(quiet["class"], "completed", "{}", quiet["problems"]);
+
+    let again = codex_closed_book(
+        std::slice::from_ref(&said),
+        &[offer(json!([fixed_tools()]))],
+    );
+    assert_eq!(again["class"], "invalid");
+    assert_eq!(
+        again["usage"]["reconciles"], true,
+        "the totals agree all the same"
+    );
+    let why = json!(["Codex reconnected, so a response may be missing from its usage"]);
+    assert_eq!(again["problems"], why);
+
+    let meta = json!({"type": "session_meta", "payload": {"id": "p"}});
+    let saved = [meta, offer(json!([fixed_tools()]))];
+    for (end, class) in [("exit 1", "failed"), ("sleep 30", "timed_out")] {
+        let run = codex_replay(std::slice::from_ref(&said), &saved, end);
+        assert_eq!(run["class"], class, "{}", run["problems"]);
+        assert_eq!(run["usage"]["retries_seen"], 1);
+    }
 }

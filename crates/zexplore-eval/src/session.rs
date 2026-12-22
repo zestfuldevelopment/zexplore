@@ -1106,6 +1106,11 @@ mod linux {
                 None => "usage records cannot be checked against the CLI's totals",
             };
             add(Class::Invalid, why.into());
+        } else if record.cli == Cli::Codex && record.usage.retries_seen > 0 {
+            // Protocol 4.1: Codex leaves out a response that was cut off, so
+            // its totals can agree and still be too low.
+            let why = "Codex reconnected, so a response may be missing from its usage";
+            add(Class::Invalid, why.into());
         }
         let class = found
             .iter()
