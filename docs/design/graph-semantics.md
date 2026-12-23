@@ -79,7 +79,8 @@ Two definitions with the same qualified name in one file get `~2`, `~3` and so o
 | Generated file that is absent | Not in the snapshot. Uses of it are `external`. |
 | Named function, class or type inside a function | A symbol, as in `app/registry.py#traced.wrapper`. So is a Rust `const` or `static` there. |
 | Constant in a Rust `impl` or trait, or in a TypeScript namespace | A symbol of kind `constant`. |
-| TypeScript namespace | A symbol of kind `module`. Its members have it in their names, as in `geometry.area`. |
+| Named module: a TypeScript namespace, or a Rust `mod` with its body in the same file | A symbol of kind `module`, at its name. Its members have it in their names, as in `geometry.area`. A `definitions` query returns it like any other symbol. |
+| A file's own module, `src/legacy.rs#` | No token names it, so a `definitions` query does not return it. Its position is line 1, column 1. |
 | Several names bound at once in a module, as in `const { a, b } = x` or `a, b = 1, 2` | One symbol for each new name. With `{ a: b }` that is `b`. |
 | Target of `for`, `with` or `except` in a Python module | Not a symbol. |
 | Module variable that is assigned again | One symbol, at the first assignment. |
@@ -116,7 +117,16 @@ The site is the token that names the target. For a call whose callee has no name
 - a keyword argument that sets a field of a Python dataclass
 - `self.x`, read or assigned, where the class body or a base class declares `x`
 
-**One token can name two symbols, and each gets an edge.** A shorthand `{ name }` in a literal names the value and also the field, if the type is declared. In a pattern it names the field and introduces a new name, so it gets one edge, to the field. The new name is a local, or at module level a symbol that is defined at this same token.
+**One token can have several roles. Each role that names a labelled symbol gets an edge,** and a local gets none. Only a token without any such role can be a text match.
+
+| Token | Edges |
+| --- | --- |
+| `{ name }` in a literal, where `name` is a symbol and the type is declared | One to the symbol and one to the field |
+| `{ name }` in a literal, where `name` is a local and the type is declared | One to the field |
+| `{ name }` in a pattern, where the type is declared | One to the field. The new name is a local, or at module level a symbol that is defined at this same token. |
+| `handler` in `c.handler(text)`, where it is a declared field that holds a function | `references` to the field, and `calls` for the function that runs. That call is `unresolvable` with the reason `function_value`. |
+
+The last row is how the fixtures label `handlers[name](text)`. The call stays `unresolvable` even if only one function is ever stored there, and `candidates` then lists that one.
 
 A name in a comment, a string or a hidden local is a **text match**, never an edge (EXP-ACC-002).
 

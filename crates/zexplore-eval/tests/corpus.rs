@@ -182,6 +182,45 @@ fn exp_cov_001_wrong_labels_are_detected() {
     }
 }
 
+/// EXP-ACC-001: a file's own module has no name in the source. A named one, such as an inline Rust
+/// `mod`, is a definition like any other.
+#[test]
+fn exp_acc_001_a_named_module_is_a_definition() {
+    let named = r#""id":"src/lib.rs#parse_all","kind":"module""#;
+    let function = r#""id":"src/lib.rs#parse_all","kind":"function""#;
+    let dir = fixture();
+    edit(&dir, "labels.json", function, named);
+    edit(
+        &dir,
+        "labels.json",
+        r#""name":"parse_all""#,
+        r#""name":"parse_any""#,
+    );
+    failed(&dir, "is not at");
+
+    let query = |results: Value| {
+        let dir = fixture();
+        edit(&dir, "labels.json", function, named);
+        let path = root(&dir).join("labels.json");
+        let mut labels: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        // The file's own module has the same name here, and is not in the answer.
+        let mut own = labels["symbols"][1].clone();
+        own["id"] = json!("src/lib.rs#");
+        own["line"] = json!(1);
+        own["column"] = json!(1);
+        own["extent"] = json!([1, 3]);
+        labels["symbols"].as_array_mut().unwrap().push(own);
+        labels["queries"] = json!([{"id": "q1", "operation": "definitions", "name": "parse_all",
+            "expected": {"completeness": "complete", "blockers": [], "results": results}}]);
+        std::fs::write(path, labels.to_string()).unwrap();
+        dir
+    };
+    failed(&query(json!([])), "the edges give");
+    let dir = query(json!([{"symbol": "src/lib.rs#parse_all"}]));
+    let report = verify(&root(&dir).join("manifest.json"), None).unwrap();
+    assert_eq!(report.status, Status::Pass, "{:?}", report.problems);
+}
+
 /// The project's own fixtures, checked from this checkout alone.
 #[test]
 fn exp_plat_001_every_project_fixture_passes() {

@@ -161,7 +161,7 @@ def expected_answer(labels, query):
 
     operation = query["operation"]
     if operation == "definitions":
-        ids = [s["id"] for s in labels["symbols"] if s["name"] == query["name"] and s["kind"] != "module"]
+        ids = [s["id"] for s in labels["symbols"] if s["name"] == query["name"] and not is_file_module(s)]
         results = [{"symbol": i} for i in sorted(ids, key=position)]
         blockers = [e for e in uncertain if e.get("reason") == "evaluated_code"]
     elif operation == "references":
@@ -177,6 +177,11 @@ def expected_answer(labels, query):
         blockers = may_reach(expanded) if operation == "callers" else [e for e in uncertain if e["from"] in expanded]
     return {"completeness": "partial" if blockers else "complete", "results": results,
             "blockers": sorted((e["id"] for e in blockers), key=lambda i: int(i[1:]))}
+
+
+def is_file_module(symbol):
+    """A file's own module has no name in the source. A named module, such as a TypeScript namespace, has one."""
+    return symbol["id"] == symbol["file"] + "#"
 
 
 def check_labels(manifest, labels, contents):
@@ -216,7 +221,7 @@ def check_labels(manifest, labels, contents):
         total = len(contents.get(s["file"], b"").splitlines())
         if not first <= s["line"] <= last <= total:
             errors.append(f"{what}: extent does not hold the name or leaves the file")
-        if s["kind"] == "module":
+        if is_file_module(s):
             continue
         names.setdefault(s["name"], set()).add(s["id"])
         for site in [dict(file=s["file"], line=s["line"], column=s["column"], text=s["name"])] + s.get("declarations", []):
@@ -302,6 +307,15 @@ def self_test(directory):
                 (root / f"{name}.json").write_text(json.dumps(document), "utf-8")
         return apply
 
+    def add_named_module(documents, **changes):
+        """Label a definition a second time, as a named module, and claim that its name has no definition."""
+        symbol = next(s for s in documents["labels"]["symbols"] if s["kind"] != "module")
+        module = {**symbol, "id": symbol["file"] + "#zz-named", "kind": "module", **changes}
+        documents["labels"]["symbols"].append(module)
+        documents["labels"]["queries"] = [{
+            "id": "no-module", "operation": "definitions", "name": symbol["name"],
+            "expected": {"completeness": "complete", "results": [], "blockers": []}}]
+
     first_exact = next(i for i, e in enumerate(labels["edges"]) if e["resolution"] == "exact" and "alias" not in e)
     empty = next(i for i, q in enumerate(labels["queries"]) if not q["expected"]["results"])
     cases = [
@@ -316,6 +330,8 @@ def self_test(directory):
             completeness="partial" if d["labels"]["queries"][empty]["expected"]["completeness"] == "complete" else "complete")), "edges give"),
         ("newline at the end of a path", edit(lambda d: d["manifest"]["excluded"].append(
             {"path": "link\n", "reason": "symlink"})), "manifest.schema.json: excluded/0/path"),
+        ("named module at a wrong place", edit(lambda d: add_named_module(d, column=99)), "#zz-named: "),
+        ("named module left out of definitions", edit(lambda d: add_named_module(d)), "#zz-named"),
         ("unknown field", edit(lambda d: d["manifest"].update(extra=1)), "manifest.schema.json"),
     ]
     dispatch = next((i for i, e in enumerate(labels["edges"]) if e["resolution"] == "dispatch"), None)
