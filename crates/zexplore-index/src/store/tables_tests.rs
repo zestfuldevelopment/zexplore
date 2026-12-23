@@ -42,6 +42,7 @@ fn function(name: &str, line: u32) -> Definition {
 fn facts(definitions: Vec<Definition>) -> FileFacts {
     FileFacts {
         language: Language::Python,
+        lines: 40,
         definitions,
         scopes: Vec::new(),
         sites: Vec::new(),
@@ -658,6 +659,7 @@ fn exp_acc_001_a_file_is_a_module_that_only_its_path_finds() {
     with_view(&dir, |view| {
         let module = view.definition("src/legacy.py", "").unwrap().unwrap();
         assert_eq!((module.kind, module.name.at.line), (SymbolKind::Module, 1));
+        assert_eq!((module.extent.first, module.extent.last), (1, 40));
         let uses = shown(&view.references(module.key).unwrap());
         assert_eq!(uses, ["src/main.py:2:8 Imports module"]);
         assert_eq!(view.names(module.key).unwrap(), ["old"]);

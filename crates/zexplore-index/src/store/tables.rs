@@ -323,10 +323,10 @@ impl Update<'_> {
         if facts.is_none() {
             self.clear(id, &["candidate", "edge"])?;
         }
-        self.put_definitions(id, facts.map(|facts| facts.definitions.as_slice()))
+        self.put_definitions(id, facts)
     }
 
-    fn put_definitions(&self, file: i64, new: Option<&[Definition]>) -> Result<(), OpenError> {
+    fn put_definitions(&self, file: i64, facts: Option<&FileFacts>) -> Result<(), OpenError> {
         let mut old: BTreeMap<String, i64> = self
             .0
             .prepare_cached("SELECT qualified_name, id FROM definition WHERE file = ?")?
@@ -334,18 +334,24 @@ impl Update<'_> {
             .collect::<Result<_, _>>()?;
         let mut seen = BTreeSet::new();
         // The file's own module. An edge can lead to it, and no token names it.
-        let module = new.map(|_| Definition {
+        let module = facts.map(|facts| Definition {
             kind: SymbolKind::Module,
             name: Token {
                 text: String::new(),
                 at: Position { line: 1, column: 1 },
             },
             qualified_name: String::new(),
-            extent: Lines { first: 1, last: 1 },
+            extent: Lines {
+                first: 1,
+                last: facts.lines,
+            },
             scope: 0,
             body: None,
         });
-        for d in module.iter().chain(new.unwrap_or_default()) {
+        for d in module
+            .iter()
+            .chain(facts.map_or(&[][..], |facts| &facts.definitions))
+        {
             if !seen.insert(&d.qualified_name) {
                 let what = format!("two definitions are called {}", d.qualified_name);
                 return Err(OpenError::Rejected(what));
