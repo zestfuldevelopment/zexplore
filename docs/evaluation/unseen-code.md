@@ -48,7 +48,8 @@ All strands share one machine and one account, so this rests on people keeping t
 3. **Seal the repositories.** Record the digest of the six URLs and commits here. It is the seed of every draw.
 4. **Freeze the engine.** explore-lead names a commit on `main`. explore-corpus runs it on the six repositories and records the digest of its whole output, without opening it.
 5. **Draw and label.** Record the digest of the labels here before anything is compared.
-6. **Score once,** then check the labels as described below. Publish the repositories, draws, labels, engine output and results together, whatever they show.
+6. **Ask the questions of D.** The frozen engine answers them once the labels are sealed. Record the digest of its answers here, without opening them.
+7. **Score once,** then check the labels as described below. Publish the repositories, draws, labels, engine output and results together, whatever they show.
 
 If the engine changes afterwards, this sample has been seen, and a new claim needs a new sample.
 
@@ -102,6 +103,7 @@ The draws cover files of the repository's language, tests included. Files that t
 - **B and C skip nothing.** Every unit up to the last one gets a label, if only "local", "external" or "no definition". B says nothing about wrong reports: stopping at the 50th true reference would make them look rarer than they are.
 - **In C the unit is the line.** It counts as found only if the engine finds every definition on it. The report says how many lines hold more than one.
 - **D takes the first definition on each line** and asks for all its references. A symbol whose name appears more than 60 times in the repository's code is passed over, so common names are under-represented. If fewer than 10 are left, C's draw continues for D only.
+- **D asks about each symbol twice:** in the whole repository, and in a copy that holds only the files zexplore can read, which are those in a supported language and the listed [data files](../design/graph-semantics.md#data-files). One other file anywhere makes the answer for the whole repository partial, so without the copy there might be no complete claim to test. The tool makes the copy by file name alone, in the same way for every repository, and lists what it left out. It needs no further labels: the right answer is the same list, without uses in the files left out.
 
 The labellers get A and B as one mixed list of positions. They are not told which draw a position came from, or what the engine said. The draw tool writes only positions. Its messages and errors never show engine output or name the draw. It hands out positions in batches, reads the labels, and says only whether more are needed. The first batch is made large enough, from the trial, that A and B rarely need another.
 
@@ -186,7 +188,19 @@ explore-lead accepted both floors on 2026-12-22, before anything was drawn. The 
 
 If the engine fails on a repository, or fewer than 77 draws there count, the language is **undetermined**, which does not meet the floor.
 
-**Complete answers that left something out: none in D.** This is only one kind of false completeness. An answer can also be wrong to claim `complete` because of an unresolved call that might reach the symbol, and D does not label those. The fixtures do. With 20 answers in a language, finding none still allows a rate of up to 14% of queries. Over all 60 it allows up to 5%.
+**Complete answers that left something out: none in D,** neither in the whole repository nor in the copy. An engine that never claims to be complete would pass this without being tested, so the report says one of three things for each language, for the whole repositories and for the copies apart:
+
+| Result | When |
+| --- | --- |
+| **Not met** | At least one complete claim left out a labelled use |
+| **Met, with the number of complete claims** | There were complete claims, and none left anything out |
+| **Not tested** | There was no complete claim |
+
+"Not tested" is not a pass, and ZE-M1 then cannot claim this accuracy on unseen code. The number of complete claims stands in the headline. A result for the copies is never given as one for whole repositories: it says how the engine does where it can read every file.
+
+- **With 20 complete claims,** finding no failure still allows a rate of up to 14% of such claims. With 5 it allows up to 45%.
+- **The copy may not be enough.** One unresolved call that might reach the symbol, or evaluated code anywhere, also makes an answer partial. How often that happens is not known.
+- **This is only one kind of false completeness.** An answer can also be wrong to claim `complete` because of an unresolved call that might reach the symbol, and D does not label those. The fixtures do.
 
 **References and definitions found: no floor.** We have no labelled evidence of what is achievable on real code, so any number would be a guess. The measured figures can support a floor for a later sample.
 
@@ -198,7 +212,7 @@ Always with counts:
 
 - **A:** wrong, and right with overclaimed evidence, by evidence class, for each language and each repository
 - **B and C:** found, over all labels and over those that need only syntax. A target given only as `inferred` is counted apart, and so are disclosed and silent misses
-- **D:** complete answers that left something out, as a share of all queries, and apart from that as a share of the complete claims
+- **D:** how many answers claimed to be complete, for the whole repositories and for the copies apart. Then how many of those left something out, as a share of all queries and of the complete claims, and why the other answers were partial
 - the agreement, the checks and every corrected label
 - the results before and after corrections, side by side. If a language passes only because of corrections, the headline says so.
 
@@ -241,4 +255,4 @@ These are the intervals for figures with a full quota:
 | Version | Date | Change |
 | --- | --- | --- |
 | 1 | 2026-12-22 | First plan |
-| 2 | 2026-12-23 | Made before anything was drawn. Says what counts as a reference and a definition and what is not measured, when a draw in A is left out, and how a label is written. The sizes and both floors are unchanged. |
+| 2 | 2026-12-23 | Made before anything was drawn. Says what counts as a reference and a definition and what is not measured, when a draw in A is left out, and how a label is written. D also asks in a copy without the files zexplore cannot read, and its floor is "not tested" where no answer claimed to be complete. The sizes and the limits of both floors are unchanged. |
