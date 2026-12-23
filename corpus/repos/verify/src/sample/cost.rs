@@ -6,6 +6,7 @@
 //! ```text
 //! claude first-1 32 90605 1014266 18357      # fresh input, cache writes, cache reads, output
 //! gemini second-1 planned 400000             # before it starts, replaced by what it took
+//! gemini second-2 estimated 400000           # after it, if its program gives no count
 //! ```
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -33,7 +34,8 @@ pub fn limits(draw: &Value) -> Result<Limits> {
 struct Session<'t> {
     model: &'static str,
     name: &'t str,
-    planned: bool,
+    /// If this is no real count, what it is.
+    note: Option<&'t str>,
     tokens: u64,
 }
 
@@ -43,9 +45,9 @@ fn session(line: &str) -> Option<Session<'_>> {
         return None;
     };
     let model = MODELS.into_iter().find(|known| known == model)?;
-    let (planned, counts) = match counts {
-        ["planned", count] => (true, vec![*count]),
-        [_, _, _, _] => (false, counts.to_vec()),
+    let (note, counts) = match counts {
+        [note @ ("planned" | "estimated"), count] => (Some(*note), vec![*count]),
+        [_, _, _, _] => (None, counts.to_vec()),
         _ => return None,
     };
     let mut tokens: u64 = 0;
@@ -55,7 +57,7 @@ fn session(line: &str) -> Option<Session<'_>> {
     Some(Session {
         model,
         name,
-        planned,
+        note,
         tokens,
     })
 }
@@ -81,10 +83,12 @@ pub fn total(ledgers: &[(String, String)], limits: &Limits) -> Result<String> {
             *sum = sum
                 .checked_add(session.tokens)
                 .ok_or_else(|| bad("too large"))?;
-            let planned = if session.planned { " planned" } else { "" };
+            let note = session
+                .note
+                .map_or(String::new(), |note| format!(" {note}"));
             let _ = writeln!(
                 out,
-                "{folder} {} {}{planned}: {}, {} so far",
+                "{folder} {} {}{note}: {}, {} so far",
                 session.model, session.name, session.tokens, sum
             );
         }
@@ -120,12 +124,14 @@ mod tests {
     #[test]
     fn exp_acc_001_tokens_are_added_up_over_sessions_and_repositories() {
         let small = "# TypeScript\nclaude first-1 1 20 300 4 # a restart follows\nclaude first-1b 0 0 75 0\n";
-        let large = "claude first-1 0 0 600 0\ngemini second-1 planned 100\n";
+        let large =
+            "claude first-1 0 0 600 0\ngemini second-1 estimated 60\ngemini second-2 planned 40\n";
         let said = of(&[small, large]).unwrap();
         let expected = "small claude first-1: 325, 325 so far\n\
                         small claude first-1b: 75, 400 so far\n\
                         large claude first-1: 600, 1000 so far\n\
-                        large gemini second-1 planned: 100, 100 so far\n\
+                        large gemini second-1 estimated: 60, 60 so far\n\
+                        large gemini second-2 planned: 40, 100 so far\n\
                         claude: 1000 of 1000, 0 left\n\
                         gemini: 100 of 100, 0 left";
         assert_eq!(said, expected);

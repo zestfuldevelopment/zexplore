@@ -66,7 +66,7 @@ impl Fixture {
             fs::write(source.join(path), bytes).unwrap();
         }
         git(&source, &["init", "-q"]);
-        git(&source, &["add", "-A"]);
+        git(&source, &["add", "-A", "-f"]);
         if let Some((path, to)) = link {
             // Without a real link, which not every system can make.
             let target = base.join("target");
@@ -104,25 +104,32 @@ impl Fixture {
         self.put("draw.json", &draw.to_string());
     }
 
-    /// Seals after both labellers agreed on everything that is settled.
-    pub fn finish(&self) {
+    /// The entries of the units on a sheet.
+    fn own(&self, sheet: &str, text: &str) -> String {
+        let units: Vec<String> = self.numbers(sheet).into_values().collect();
+        // A name follows the number of some units.
+        let first = |text: &str| text.split(' ').next().map(str::to_string);
+        let unit = |line: &&str| units.iter().any(|u| first(line) == first(u));
+        let lines = text.lines().filter(unit);
+        lines.map(|line| format!("{line}\n")).collect()
+    }
+
+    /// Both labellers agree on everything that is settled, in a sample with one batch.
+    pub fn agree(&self) {
         let settled = self.get("settled.txt");
         self.put("first.txt", &settled);
-        let own = |sheet: &str, text: &str| -> String {
-            let units: Vec<String> = self.numbers(sheet).into_values().collect();
-            // A name follows the number of some units.
-            let first = |text: &str| text.split(' ').next().map(str::to_string);
-            let unit = |line: &&str| units.iter().any(|u| first(line) == first(u));
-            let lines = text.lines().filter(unit);
-            lines.map(|line| format!("{line}\n")).collect()
-        };
-        self.put("second.txt", &own("second-1", &settled));
+        self.put("second.txt", &self.own("second-1", &settled));
+    }
+
+    /// Seals after both labellers agreed on everything that is settled.
+    pub fn finish(&self) {
+        self.agree();
         let whole = self.folder().join("whole-first.txt");
         let whole = fs::read_to_string(whole).unwrap_or_default();
         self.ok(&["next"]);
         self.put("whole-first.txt", &whole);
         self.put("whole-settled.txt", &whole);
-        self.put("whole-second.txt", &own("whole-second", &whole));
+        self.put("whole-second.txt", &self.own("whole-second", &whole));
         self.ok(&["seal"]);
     }
 

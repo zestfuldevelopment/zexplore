@@ -1,5 +1,6 @@
 //! Which files zexplore can read (EXP-ACC-005). The copy that sample D asks
-//! about holds only these. It goes by name, and a data file must also be text.
+//! about holds only these. It goes by name, and by what the same document says about the bytes of
+//! a data file.
 //!
 //! The list is the one published in `docs/design/graph-semantics.md`, under
 //! "Data files". It is repeated here because this crate uses nothing of the
@@ -41,9 +42,60 @@ pub fn left_out(path: &str, bytes: &[u8]) -> Option<&'static str> {
         return Some("file");
     }
     let extension = path.rsplit_once('.').map(|(_, e)| e.to_lowercase());
-    let searched = !extension.is_some_and(|e| has(NOT_SEARCHED, &e));
-    let text = std::str::from_utf8(bytes).is_ok();
-    (grammar(path).is_none() && searched && !text).then_some("not UTF-8")
+    let searched = !extension.as_deref().is_some_and(|e| has(NOT_SEARCHED, e));
+    if grammar(path).is_some() || !searched {
+        return None;
+    }
+    let Ok(text) = std::str::from_utf8(bytes) else {
+        return Some("not UTF-8");
+    };
+    if text.starts_with("#!") {
+        return Some("program");
+    }
+    let markup = ["svg", "xml"]
+        .iter()
+        .any(|e| extension.as_deref() == Some(e));
+    (markup && !stands_alone(text)).then_some("XML with code or links")
+}
+
+/// Whether XML or SVG holds no script, event handler or embedded HTML, and refers to no other
+/// file. Compares text only, so in doubt it says no.
+fn stands_alone(text: &str) -> bool {
+    let text = text.to_lowercase();
+    // The published document type of SVG, and links within the file.
+    let known = [
+        "<!doctype svg public \"-//w3c//dtd svg 1.",
+        "=\"#",
+        "='#",
+        "url(#",
+    ];
+    let text = known
+        .iter()
+        .fold(text, |text, part| text.replace(part, " "));
+    let parts = [
+        "<!doctype",
+        "<!entity",
+        "<?xml-stylesheet",
+        "schemalocation",
+        "href=",
+        "src=",
+        "url(",
+        "@import",
+    ];
+    let elements = ["script", "foreignobject", "handler", "listener", "include"];
+    let joined: String = text.split_whitespace().collect();
+    let mut words = text.split_whitespace().peekable();
+    let mut event = false;
+    while let Some(word) = words.next() {
+        let assigned = word.contains('=') || words.peek().is_some_and(|w| w.starts_with('='));
+        event |= word.starts_with("on") && assigned;
+    }
+    let element = |name: &str| {
+        ["<", ":"]
+            .iter()
+            .any(|at| joined.contains(&format!("{at}{name}")))
+    };
+    !event && !parts.iter().any(|part| joined.contains(part)) && !elements.into_iter().any(element)
 }
 
 fn readable(path: &str) -> bool {
@@ -135,5 +187,34 @@ mod tests {
             assert_eq!(left_out(path, png), None, "{path}");
         }
         assert_eq!(left_out("a.js", png), Some("file"));
+        assert_eq!(left_out("run.txt", b"#!/bin/sh\n"), Some("program"));
+        assert_eq!(left_out("run.py", b"#!/usr/bin/python\n"), None);
+    }
+
+    #[test]
+    fn exp_acc_005_xml_with_code_or_links_is_left_out() {
+        let svg = "<svg xmlns=\"http://www.w3.org/2000/svg\"";
+        for plain in [
+            format!("{svg}><use xlink:href=\"#a\" fill=\"url(#b)\"/></svg>"),
+            "<!DOCTYPE svg PUBLIC \"-//W3C//DTD SVG 1.1//EN\" \
+             \"http://www.w3.org/Graphics/SVG/1.1/DTD/svg11.dtd\"><svg/>"
+                .into(),
+            "<a><description c=\"parse\">parse_config, one script</description></a>".into(),
+        ] {
+            assert_eq!(left_out("a.xml", plain.as_bytes()), None, "{plain}");
+        }
+        for linked in [
+            format!("{svg} onload=\"parse()\"/>"),
+            format!("{svg} onload = \"parse()\"/>"),
+            format!("{svg}><script>parse()</script></svg>"),
+            format!("{svg}><use href = \"b.svg#a\"/></svg>"),
+            "<a xsi:schemaLocation=\"b c.xsd\"/>".into(),
+            "<!DOCTYPE a SYSTEM \"a.dtd\"><a/>".into(),
+        ] {
+            let why = Some("XML with code or links");
+            assert_eq!(left_out("a.svg", linked.as_bytes()), why, "{linked}");
+            // The same words in another format mean nothing.
+            assert_eq!(left_out("a.md", linked.as_bytes()), None, "{linked}");
+        }
     }
 }

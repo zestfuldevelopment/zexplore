@@ -205,15 +205,50 @@ fn written(text: &str, unit: usize) -> String {
         .collect()
 }
 
+/// The entries of `from`, as if they were those of `to`.
+fn renumbered(text: &str, from: usize, to: usize) -> String {
+    let from = from.to_string();
+    let own = text
+        .lines()
+        .filter_map(|line| line.trim().strip_prefix(&from));
+    own.filter(|rest| rest.starts_with(char::is_whitespace))
+        .map(|rest| format!("{to}{rest}\n"))
+        .collect()
+}
+
 const SCOPES: [&str; 2] = ["whole", "copy"];
 
-/// By name and scope. A message gives the line only, because the content is sealed.
+/// Makes a folder a Git repository with one commit, because the engine calls no answer complete
+/// without Git. Files that `.gitignore` names are in it too, as in the original.
+fn commit(folder: &Path) -> Result<()> {
+    let settings = [
+        "user.name=copy",
+        "user.email=copy@example.invalid",
+        "commit.gpgsign=false",
+        "core.autocrlf=false",
+        "core.hooksPath=no-hooks",
+    ];
+    let settings: Vec<&str> = settings.into_iter().flat_map(|s| ["-c", s]).collect();
+    let steps: [&[&str]; 3] = [
+        &["init", "-q", "--template="],
+        &["add", "-A", "-f"],
+        &["commit", "-q", "--allow-empty", "-m", "Copy"],
+    ];
+    for step in steps {
+        git(folder, &[settings.as_slice(), step].concat(), None)?;
+    }
+    Ok(())
+}
+
+/// By name and scope, and only for the question that D asks. An answer about definitions says
+/// nothing about it. A message gives the line only, because the content is sealed.
 fn claims(text: &str) -> Result<BTreeMap<(String, &'static str), bool>> {
     let mut claims = BTreeMap::new();
     for (at, line) in text.lines().enumerate() {
         let read = || {
             let value: Value = serde_json::from_str(line).ok()?;
             let scope = SCOPES.into_iter().find(|s| value["scope"] == *s)?;
+            (value["operation"] == "references").then_some(())?;
             let name = value["name"].as_str()?.to_string();
             Some(((name, scope), value["complete"].as_bool()?))
         };
@@ -559,9 +594,10 @@ impl Session<'_> {
     }
 
     /// The first labels, what differs from them, and how the readers settled it. A trial has no
-    /// readers. In a sample they decide as soon as the second labels are there.
+    /// readers. In a sample nothing goes on without them, because `next` can fix the labels, and
+    /// then a later decision could not change them.
     fn decisions(&self) -> Result<Option<(Labels, Compared, Readers)>> {
-        if self.trial || !self.folder.join("second.txt").exists() {
+        if self.trial {
             return Ok(None);
         }
         let (one, two) = (self.labels("first.txt")?, self.second_labels()?);
@@ -693,6 +729,11 @@ impl Session<'_> {
         let (mut sheet, mut check) = (String::new(), String::new());
         for unit in differences.keys() {
             sheet += &self.sample.show(Some(*unit), &symbols[unit]);
+            // Only the first labeller can write `same`, so the readers see the answer it means.
+            let first = match one.get(unit) {
+                Some(Whole::Same(other)) => renumbered(&first, *other, *unit),
+                _ => first.clone(),
+            };
             sheet += &either(&self.sample, *unit, &first, &second);
         }
         // One answer in ten that only the first labeller gave.
@@ -751,17 +792,24 @@ impl Session<'_> {
         Ok(WholeReaders { disputed, counts })
     }
 
-    /// As `follows`, for whole answers.
-    fn whole_follows(&self, settled: &BTreeMap<usize, Whole>) -> Result<()> {
+    /// As `follows`, for whole answers. `same` can stay if it names an answer like the readers'
+    /// and both of them agree. In doubt the answer has to be there, so that it counts.
+    fn whole_follows(
+        &self,
+        settled: &BTreeMap<usize, Whole>,
+        disputed: &BTreeMap<usize, Whole>,
+    ) -> Result<()> {
         let (one, two) = (self.whole("whole-first.txt")?, self.whole_of_second()?);
         let differences = self.whole_differences(&one, &two, &self.whole_unsure()?);
         if differences.is_empty() {
             return Ok(());
         }
         let own = self.whole_reader(1, &differences)?;
-        let other = own
-            .iter()
-            .filter(|(n, answer)| settled.get(n) != Some(*answer));
+        let holds = |n: &usize| match settled.get(n) {
+            Some(Whole::Same(other)) if !disputed.contains_key(n) => settled.get(other),
+            answer => answer,
+        };
+        let other = own.iter().filter(|(n, answer)| holds(n) != Some(*answer));
         told(
             "whole-settled.txt",
             other.map(|(n, _)| not_decided(*n)).collect(),
@@ -827,8 +875,8 @@ impl Session<'_> {
             whole = self.whole("whole-settled.txt")?;
             agreement = self.compare_whole()?.0;
             if !self.trial {
-                self.whole_follows(&whole)?;
                 let readers = self.whole_readers()?;
+                self.whole_follows(&whole, &readers.disputed)?;
                 agreement["readers"] = readers.counts;
                 whole_disputed = readers.disputed;
             }
@@ -936,9 +984,9 @@ impl Session<'_> {
                 (enough, format!("{count} of {all}"))
             };
             out.push(if enough {
-                format!("{scope}: enough complete answers")
+                format!("{scope}: enough complete answers about references")
             } else {
-                format!("{scope}: too few complete answers, {few}")
+                format!("{scope}: too few complete answers about references, {few}")
             });
         }
         Ok(out.join("\n"))
@@ -1021,6 +1069,7 @@ pub fn run(cache: &Path, folder: &Path, command: &[&str]) -> Result<String> {
         outside_worktrees(dest)?;
         tree.files.retain(|path, _| !missing.contains_key(path));
         tree.export(dest)?;
+        commit(dest)?;
         let mut text = format!("{} files copied. Left out:", tree.files.len());
         let mut reasons: BTreeMap<&str, usize> = BTreeMap::new();
         for kind in missing.values() {

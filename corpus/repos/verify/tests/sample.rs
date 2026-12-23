@@ -3,7 +3,7 @@
 
 mod sampling;
 
-use sampling::{reported, Fixture};
+use sampling::{git, reported, Fixture};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -116,6 +116,12 @@ fn exp_acc_001_from_the_draw_to_the_sealed_labels() {
 
     // The engine's targets are looked at without their sites.
     f.put("settled.txt", &label(&f, &["units-1"], &[]));
+    // Not before the second labels are there, because this fixes the labels.
+    f.put("first.txt", &label(&f, &["units-1"], &[]));
+    let early = f.run(&["next"]).unwrap_err();
+    assert!(early.starts_with("second.txt"), "{early}");
+    assert!(!f.folder().join("fixed.txt").exists());
+    f.agree();
     let said = f.ok(&["next"]);
     assert!(
         said.starts_with("2 places are for explore-review only"),
@@ -354,17 +360,23 @@ fn exp_acc_005_a_data_file_that_is_not_text_is_not_in_the_copy() {
         ("logo.png", png),
         ("a.js", b"x\n".as_slice()),
         ("b.js", b"x\n".as_slice()),
+        (".gitignore", b"latin.py\n".as_slice()),
     ];
     let f = Fixture::with("not-text", true, &files);
     let dest = f.base.join("copy");
     assert_eq!(
         f.ok(&["copy", dest.to_str().unwrap()]),
-        "3 files copied. Left out: 2 file, 1 not UTF-8\n  a.js (file)\n  b.js (file)\n  \
+        "4 files copied. Left out: 2 file, 1 not UTF-8\n  a.js (file)\n  b.js (file)\n  \
          file_png.txt (not UTF-8)"
     );
     for kept in ["lib.py", "latin.py", "logo.png"] {
         assert!(dest.join(kept).exists(), "{kept}");
     }
+    // One commit with all of it, also what `.gitignore` names.
+    assert_eq!(git(&dest, &["rev-list", "--count", "HEAD"]), "1");
+    let held = git(&dest, &["ls-files"]);
+    assert_eq!(held, ".gitignore\nlatin.py\nlib.py\nlogo.png");
+    assert_eq!(git(&dest, &["status", "--porcelain"]), "");
 }
 
 #[test]
@@ -497,16 +509,8 @@ fn exp_acc_001_rust_is_sealed_without_whole_answers() {
             };
             labels += &format!("{number} {label}\n");
         }
-        for name in ["first.txt", "settled.txt"] {
-            f.put(name, &labels);
-        }
-        let second = f.numbers("second-1").into_values();
-        let own = second.map(|n| {
-            let number = n.split(' ').next();
-            let line = labels.lines().find(|l| l.split(' ').next() == number);
-            format!("{}\n", line.unwrap())
-        });
-        f.put("second.txt", &own.collect::<String>());
+        f.put("settled.txt", &labels);
+        f.agree();
 
         let said = f.ok(&["next"]);
         if language != "rust" {
@@ -572,6 +576,7 @@ fn exp_acc_005_at_most_two_symbols_are_named_nowhere_else() {
         let units = f.numbers("units-1").into_iter();
         let lines = units.map(|(place, number)| format!("{number} {}\n", label(&place)));
         f.put("settled.txt", &lines.collect::<String>());
+        f.agree();
         let said = f.ok(&["next"]);
         assert!(said.starts_with("Whole answers are needed"), "{said}");
         let sheet = f.get("sheets/whole.txt");
@@ -635,7 +640,8 @@ fn exp_acc_005_too_few_complete_answers_are_seen_before_labelling() {
         let line = |name: String, scope: &str, complete: bool| {
             format!(
                 "{}\n",
-                json!({"name": name, "scope": scope, "complete": complete})
+                json!({"name": name, "operation": "references", "scope": scope,
+                    "complete": complete})
             )
         };
         let lines = (0..10).flat_map(|i| {
@@ -651,7 +657,8 @@ fn exp_acc_005_too_few_complete_answers_are_seen_before_labelling() {
     let said = claims(4, 5);
     assert_eq!(
         said,
-        "whole: too few complete answers, 4 of 10\ncopy: enough complete answers"
+        "whole: too few complete answers about references, 4 of 10\n\
+         copy: enough complete answers about references"
     );
 
     let labels = f.numbers("units-1").into_iter().map(|(place, number)| {
@@ -672,20 +679,27 @@ fn exp_acc_005_too_few_complete_answers_are_seen_before_labelling() {
     });
     let labels: String = labels.collect();
     f.put("settled.txt", &labels);
+    f.agree();
     assert!(f.ok(&["next"]).contains("Run `claims` first"));
     // Now it counts the symbols that D asks about: at least 8 used ones.
     let said = claims(0, 10);
     let asked = f.numbers("whole").len();
-    let expected =
-        format!("whole: too few complete answers, 0 of {asked}\ncopy: enough complete answers");
+    let expected = format!(
+        "whole: too few complete answers about references, 0 of {asked}\n\
+                 copy: enough complete answers about references"
+    );
     assert_eq!(said, expected);
     f.put("complete.jsonl", "");
     assert!(f.run(&["claims"]).unwrap_err().contains("is missing"));
     f.put("complete.jsonl", "{\"name\": \"secret\"}\n");
     let refused = f.run(&["claims"]).unwrap_err();
     assert_eq!(refused, "complete.jsonl: line 1: not a valid entry");
+    // Definitions can be complete where references are not.
+    let other = "{\"name\": \"f1\", \"operation\": \"definitions\", \"scope\": \"copy\", \"complete\": true}\n";
+    f.put("complete.jsonl", other);
+    assert!(f.run(&["claims"]).unwrap_err().contains("line 1"));
     // Two answers for one name and scope.
-    let twice = "{\"name\": \"f1\", \"scope\": \"copy\", \"complete\": true}\n".repeat(2);
+    let twice = "{\"name\": \"f1\", \"operation\": \"references\", \"scope\": \"copy\", \"complete\": true}\n".repeat(2);
     f.put("complete.jsonl", &twice);
     let refused = f.run(&["claims"]).unwrap_err();
     assert_eq!(refused, "complete.jsonl: line 2: not a valid entry");
@@ -695,15 +709,6 @@ fn exp_acc_005_too_few_complete_answers_are_seen_before_labelling() {
     let mut draw = f.json("draw.json");
     draw["whole_left_out"] = json!(reason);
     f.put("draw.json", &draw.to_string());
-    f.put("first.txt", &labels);
-    // Without the second labels nothing shows where the readers have to decide.
-    assert!(f.run(&["seal"]).unwrap_err().starts_with("second.txt"));
-    let second = f.numbers("second-1").into_values().map(|n| {
-        let number = n.split(' ').next();
-        let line = labels.lines().find(|l| l.split(' ').next() == number);
-        format!("{}\n", line.unwrap())
-    });
-    f.put("second.txt", &second.collect::<String>());
     assert!(f
         .run(&["check", "whole-first"])
         .unwrap_err()

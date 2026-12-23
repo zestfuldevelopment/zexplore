@@ -31,7 +31,7 @@ explore-corpus chooses **six new public repositories, two for each language**: o
 | Who | Repositories and positions | Labels |
 | --- | --- | --- |
 | explore-corpus, first labeller | Yes | Yes |
-| A new Gemini session for each repository, second labeller | Yes | Only their own |
+| A new Gemini session for each repository, or several, second labeller | Yes | Only their own |
 | explore-review on Gemini and explore-research on Claude, the two readers who settle differences | Yes | After both labellers are finished, and without names. Until both have decided, not the other's decision. |
 | explore-review, who also checks labels | Yes | After both labellers are finished |
 | explore-parsers, explore-index, explore-graph | Not before scoring | Not before scoring |
@@ -133,7 +133,7 @@ The draws cover files of the repository's language, tests included. Files that t
 - **In C the unit is the line.** It counts as found only if the engine finds every definition on it. The report says how many lines hold more than one.
 - **D takes the first definition on each line** and asks for all its references. A symbol whose name appears more than 60 times in the repository's code is passed over, so common names are under-represented. At most 2 of the 10 may have a name that appears nowhere but in the definition, and further ones are passed over. If fewer than 10 are left, C's draw continues for D only.
 - **Why at most 2 of those:** if nothing else names the symbol, an answer can leave nothing out. The trial drew two symbols, and both were like that: test functions, which a test runner finds by their names. A few stay in, because "no uses" is an answer too. The rule counts names by their text and does not look at the engine's output. The draw tool does the counting, and it is frozen before the draw. A symbol that other files import only under another name, such as some default exports in TypeScript, also counts as one of these.
-- **D asks about each symbol twice:** in the whole repository, and in a copy that holds only the files zexplore can read, which are those in a supported language and the listed [data files](../design/graph-semantics.md#data-files). One other file anywhere makes the answer for the whole repository partial, so without the copy there might be no complete claim to test. A listed data file that zexplore searches as text must also be valid UTF-8, because one image with a name like `photo.txt` would make every answer partial. A file in a supported language stays in the copy even if it is not UTF-8, since reading it is the engine's task. So do images and fonts on the list, which zexplore does not search. Symlinks and submodules are left out. The tool makes the copy in the same way for every repository, from the names and bytes of the files and never from what the engine did with them. It lists what it left out and why. It needs no further labels: the right answer is the same list, without uses in the files left out.
+- **D asks about each symbol twice:** in the whole repository, and in a copy that holds only the files zexplore can read, which are those in a supported language and the listed [data files](../design/graph-semantics.md#data-files). One other file anywhere makes the answer for the whole repository partial, so without the copy there might be no complete claim to test. A listed data file that zexplore searches as text must also be valid UTF-8 and no program, and XML or SVG in it may hold no code and no link to another file, as graph semantics says. One image with a name like `photo.txt` would otherwise make every answer partial. A file in a supported language stays in the copy even if it is not UTF-8, since reading it is the engine's task. So do images and fonts on the list, which zexplore does not search. Symlinks and submodules are left out. The tool makes the copy in the same way for every repository, from the names and bytes of the files and never from what the engine did with them. It lists what it left out and why, and makes one Git commit in the copy, because the engine calls no answer complete without Git. It needs no further labels: the right answer is the same list, without uses in the files left out.
 - **A use can depend on a file that was left out,** for example when a TypeScript file imports the symbol through a JavaScript file. In the copy, nothing says any more what that name refers to. So the labeller adds `via` and the path of the file to every such use, and in the copy it is neither expected nor wrong. The report gives their number. In the whole repository they count like any other use.
 
 **The engine can also report a site that is no name.** B never draws one, so on the list it would show where it came from. Therefore:
@@ -146,17 +146,19 @@ The draws cover files of the repository's language, tests included. Files that t
 
 **Rust gets A, B and C, with the same sizes and floors, but not D.** A macro that is not expanded can define a name or use a symbol without the engine knowing. So in ZE-M1 every answer that covers a Rust file is partial, and there would be no complete claim to test. Labels for whole answers cost the most, and here they would show nothing.
 
-**The report says for Rust:** "Complete answers: not tested, because the engine never gives one." That is not a pass. ZE-M1 cannot claim this accuracy for Rust, and the matrix row stays open for it.
+**The report says for Rust:** "Complete answers about references: not tested, because the engine never gives one." That is not a pass. ZE-M1 cannot claim this accuracy for Rust, and the matrix row stays open for it.
 
 **This is checked before any draw.** The finished engine answers the questions of the [first count](#trial) in the pinned Rust repositories and their copies. If it calls even one of those answers complete, D comes back for Rust in a new version of this plan.
 
 ### Too few complete answers
 
-Only an answer that claims to be complete can be falsely complete. On one of the pinned Python repositories, none of 427 answers of the unfinished engine did. So D may have nothing to test, and its labels cost the most.
+Only an answer that claims to be complete can be falsely complete. On 2026-12-23 the unfinished engine was asked for the references to 2,830 names in copies of the nine pinned repositories, and **none of its answers was complete.** So D will probably have nothing to test, and its labels cost the most.
+
+**D is only about references.** The engine can call an answer about definitions complete where no answer about references is. Such answers are not counted here, and `claims` refuses them. If the report mentions them, they stand on a line of their own that says "definitions", and says that they show nothing about references.
 
 **At least 5 complete claims that are a test are needed in each repository,** so 10 for a language. With 10, finding no failure still allows a rate of up to 26%. With fewer, the result is **"not shown"**, and never a pass. explore-lead approved this number on 2026-12-23, before the draw. It does not go down later.
 
-**`claims` counts them from the engine's output,** for the whole repository and for the copy:
+**`claims` counts the complete answers about references from the engine's output,** for the whole repository and for the copy:
 
 | When | What it counts | Enough if |
 | --- | --- | --- |
@@ -177,7 +179,7 @@ The labellers get A and B as one mixed list of positions. They are not told whic
 - Follow [graph semantics](../design/graph-semantics.md): kind, target, resolution and `requires`. Labels come from reading the source. A text search may find places to read. The output of zexplore, the spike, SCIP, a compiler or a language server may not be used.
 - **Unresolvable and `dispatch` sites** are labelled as such, without a list of candidates. If the engine offered candidates there, explore-review judges those after scoring.
 - **Whole answers** list every site that names the symbol, including uses through import aliases and re-exports, which a search for the name misses.
-- **The second labeller runs on another model than the first,** in a new session for each repository. In the first trial both ran on the same one, and agreed on 31 of 31 units, which proves little.
+- **The second labeller runs on another model than the first,** in a new session for each repository, or in several if [the cost asks for it](#budget-and-start). In the first trial both ran on the same one, and agreed on 31 of 31 units, which proves little.
 - **They** label one unit in five again, the first in a new hash order, without seeing the first labels. That covers every kind of unit, including "local" and "no definition". Of the whole answers, it is the first and the sixth in the order of D.
 
 **Each unit gets a short entry.** The tool numbers the units and shows each with its place, the marked name, and its source line with the name marked again. It reads a plain text file with one line for each fact:
@@ -285,7 +287,7 @@ explore-corpus runs every command, in the one sealed folder of each repository: 
 | 2 | `check first`, `check second` | Each labeller corrects the errors in their own file. |
 | 3 | `compare units`, then `check reader-1`, `check reader-2` and `compare readers` | Both readers settle `sheets/differences.txt`, explore-review as `reader-1.txt` and explore-research as `reader-2.txt`. `check` prints the digest that they publish. explore-review alone checks `sheets/check.txt`. |
 | 4 | `check settled` | explore-corpus copies `first.txt` to `settled.txt`, and enters what the check corrected and everything from `reader-1.txt`. Where the readers disagree, the tool adds the decision in `reader-2.txt`. For a later batch, they add only the entries of the new units, so that earlier decisions stay. |
-| 5 | `next` | If places are to be looked at, explore-review alone opens `sheets/targets.txt` and answers in `targets.txt`. If more names or lines are needed, add a batch to `draw.json` and go back to step 1 with the new sheets. Repeat until it asks for whole answers, or in Rust until it says that everything is there. |
+| 5 | `next` | It refuses while second labels or readers' decisions are missing, because it can fix the labels. If places are to be looked at, explore-review alone opens `sheets/targets.txt` and answers in `targets.txt`. If more names or lines are needed, add a batch to `draw.json` and go back to step 1 with the new sheets. Repeat until it asks for whole answers, or in Rust until it says that everything is there. |
 | 6 | `claims`, then `check whole-first`, `check whole-second` | If `claims` says that there are too few, D stops here. Otherwise explore-corpus answers `sheets/whole.txt` as `whole-first.txt`, and the second labeller `sheets/whole-second.txt` as `whole-second.txt`. For each `same`, the check asks explore-corpus for one more symbol and adds it to the sheet. |
 | 7 | `compare whole`, then `check whole-reader-1`, `check whole-reader-2` and `compare whole-readers` | As in step 3, with `sheets/whole-differences.txt`, `whole-reader-1.txt` and `whole-reader-2.txt`. explore-review alone checks `sheets/whole-check.txt`. The result is `whole-settled.txt`, made as in step 4. |
 | 8 | `next`, then `seal` | `next` says whether anything is missing. `seal` prints the digest to record here. |
@@ -365,11 +367,19 @@ A rough count in the pinned repositories, by explore-corpus, suggests 600 to 2,5
 1. The ZE-M1 engine is finished, and its commit is frozen and recorded. explore-lead decides in writing if a planned part stays out.
 2. This version of the plan and its tools are merged, with explore-review's approval.
 3. explore-lead has approved the next version of the fixture floors and the new fixtures. No score is made before that.
-4. The scorer is merged and works on the frozen output.
+4. The scorer is merged and works on the frozen output. So is the tool that asks the engine and writes `reported.jsonl` and `complete.jsonl`, because nobody may open them.
 5. Less than 60% of the weekly Claude limit is used. Labelling pauses if it passes that, because the baseline runs go first.
-6. explore-lead has given their word for that repository.
+6. explore-lead has given their word for that repository. The draw waits for their word too, even if everything else is true.
 
-**Every session is counted.** explore-corpus writes its expected tokens into `tokens.txt` before it starts and the real ones after it, also if it failed. Then they run `cost` with the folders of both repositories, which adds everything up and refuses if a limit is passed. **If the expected tokens of the next session would pass a limit, it does not start.** Labelling stops, and explore-lead asks the project owner.
+**Every session is counted.** explore-corpus writes its expected tokens into `tokens.txt` before it starts and the real ones after it, also if it failed. Then they run `cost` with the folders of both repositories, which adds everything up and refuses if a limit is passed. The Gemini program records fresh input, cache reads and output for every call. explore-review adds them up over the whole session, helpers included, after its last turn. It has no figure for cache writes, so that one is 0. If a session's program gives no count, the upper end of its estimate goes in as `estimated`, and the report says how much of the total is estimated. **If the expected tokens of the next session would pass a limit, it does not start.** Labelling stops, and explore-lead asks the project owner.
+
+**The first session of each model stops after its first 20 units,** and its recorded tokens are read. No cost for each unit is known for Gemini yet, and a session reads its own history again at every step, so later units can cost more. It goes on only after this check:
+
+1. explore-eval works out the total for both repositories, from the real cost for each unit and from how that cost grows within the session.
+2. **If the total is over 28 million Claude or 8 million Gemini tokens, labelling stops,** and explore-lead decides.
+3. If units cost more in a longer session, the work is split into several new sessions, each without the history of the one before.
+
+The 20 units are ordinary work and keep their labels, so nothing is done twice.
 
 **After TypeScript,** explore-lead gets the real cost beside the estimate, and the wrong labels that the other model found. With that they ask the project owner about Python and Rust. Nothing is scored before that answer. A language that is not labelled is reported as not tested.
 
@@ -390,7 +400,7 @@ explore-lead accepted both floors on 2026-12-22, before anything was drawn. The 
 
 If the engine fails on a repository, or fewer than 77 draws there count, the language is **undetermined**, which does not meet the floor.
 
-**Complete answers that left something out: none in D,** neither in the whole repository nor in the copy. An engine that never claims to be complete would pass this without being tested, so the report says one of three things for TypeScript and for Python, for the whole repositories and for the copies apart:
+**Complete answers about references that left something out: none in D,** neither in the whole repository nor in the copy. An engine that never claims to be complete would pass this without being tested, so the report says one of three things for TypeScript and for Python, for the whole repositories and for the copies apart:
 
 | Result | When |
 | --- | --- |
@@ -402,7 +412,7 @@ If the engine fails on a repository, or fewer than 77 draws there count, the lan
 
 For Rust it gives the [sentence above](#no-whole-answers-for-rust).
 
-"Not shown" is not a pass, and ZE-M1 then cannot claim this accuracy on unseen code. The number of complete claims that were a test stands in the headline. The report calls the copy "a copy with only the files zexplore can read" wherever it gives a result for it, and never "the repository".
+"Not shown" is not a pass, and ZE-M1 then cannot claim this accuracy on unseen code. The number of complete claims that were a test stands in the headline, with the word "references". The report calls the copy "a copy with only the files zexplore can read" wherever it gives a result for it, and never "the repository".
 
 **Four rules for the report:**
 
@@ -474,4 +484,4 @@ These are the intervals for figures with a full quota:
 | 1 | 2026-12-22 | First plan |
 | 2 | 2026-12-23 | Made before anything was drawn. Says what counts as a reference and a definition and what is not measured, when a draw in A is left out, and how a label is written. D also asks in a copy without the files zexplore cannot read, and its floor is "not tested" where no answer claimed to be complete. The sizes and the limits of both floors are unchanged. |
 | 3 | 2026-12-23 | Made before anything was drawn. Rust gets no D, because the engine never calls a Rust answer complete, and the report says so. After the trial: at most 2 of the 10 symbols in D may be named nowhere else, and a complete claim counts as a test only if there was something to leave out. This makes the second floor harder to meet. Settles what the trial found unclear: external modules, keyword arguments, fields that a string declares, line units, members of instances, modules and classes, Python dicts and `export *`. The other sizes and the limits of both floors are unchanged. |
-| 4 | 2026-12-23 | Made before anything was drawn, and the last version before the draw. After the second trial: each entry repeats the marked name, the second labeller runs on another model, and two readers on different models settle differences. Where they do not agree, the engine has to match both, which makes both floors harder to meet. After comparing every rule with graph semantics: the new name in an import is no reference, a symbol can have several declarations, and rules for two definitions with one name, TypeScript types and values that share one, module variables, constructors and definitions made by a macro. A labeller can be unsure, and the readers settle it. A language is labelled again only after the rule behind the error is clarified, and only if the project owner agrees. TypeScript is labelled first, within limits on tokens that the tool adds up after each session. The second floor needs at least 5 complete claims that are a test in each repository, where one was enough before, and D is not labelled if the engine makes too few. The copy for D also leaves out data files that are not valid UTF-8, which makes a complete claim easier to reach there. Python and Rust wait for a new decision. The sizes and the limits of both floors are unchanged. |
+| 4 | 2026-12-23 | Made before anything was drawn, and the last version before the draw. After the second trial: each entry repeats the marked name, the second labeller runs on another model, and two readers on different models settle differences. Where they do not agree, the engine has to match both, which makes both floors harder to meet. After comparing every rule with graph semantics: the new name in an import is no reference, a symbol can have several declarations, and rules for two definitions with one name, TypeScript types and values that share one, module variables, constructors and definitions made by a macro. A labeller can be unsure, and the readers settle it. A language is labelled again only after the rule behind the error is clarified, and only if the project owner agrees. TypeScript is labelled first, within limits on tokens that the tool adds up after each session. The first session of each model stops after 20 units, to check the expected total. The second floor needs at least 5 complete claims that are a test in each repository, where one was enough before, and D is not labelled if the engine makes too few. D says that it speaks only about references. The copy for D also leaves out data files that are not valid UTF-8, programs with the name of a data file, and XML with code or links, which makes a complete claim easier to reach there. Python and Rust wait for a new decision. The sizes and the limits of both floors are unchanged. |

@@ -135,6 +135,7 @@ fn exp_acc_002_a_symbol_at_the_start_of_a_file_is_not_the_file() {
         f.put("reported.jsonl", &format!("{}{}", order[0], order[1]));
         f.ok(&["units"]);
         settle(&f, "unmeasured");
+        f.agree();
         let said = f.ok(&["next"]);
         assert!(
             said.starts_with("1 places are for explore-review only"),
@@ -163,6 +164,7 @@ fn exp_acc_005_what_the_copy_lacks_is_sealed_and_can_be_named() {
         &format!("{line} defines parse\n"),
     );
     f.put("settled.txt", &text);
+    f.agree();
     f.ok(&["next"]);
     let uses = format!("{line} site lib.py:2 calls via alias.py\n{line} end\n");
     f.put("whole-first.txt", &uses);
@@ -197,6 +199,7 @@ fn exp_acc_005_another_declaration_makes_room_for_the_next_symbol() {
     };
     let lines = numbers.iter().map(|(p, n)| format!("{n} {}\n", label(p)));
     f.put("settled.txt", &lines.collect::<String>());
+    f.agree();
     f.ok(&["next"]);
     let mut first: Vec<usize> = f
         .numbers("whole")
@@ -234,5 +237,36 @@ fn exp_acc_005_another_declaration_makes_room_for_the_next_symbol() {
     assert_eq!(
         (&counts["labelled_twice"], &counts["agree"]),
         (&json!(2), &json!(2))
+    );
+
+    // If the second labeller finds a use, the readers see the answer that `same` stands for, and
+    // not the word, because only the first labeller can write it.
+    let own = all.iter().find(|(_, n)| **n == first[0].to_string());
+    let line = own.unwrap().0.split(':').nth(1).unwrap();
+    let name = format!("f{}", line.parse::<usize>().unwrap() - 1);
+    let column = "def (): ".len() + name.len() + 1;
+    let use_of = format!("{} site m.py:{line}:{column} calls\n", first[0]);
+    f.put("whole-second.txt", &format!("{use_of}{answers}"));
+    let said = f.ok(&["compare", "whole"]);
+    assert!(said.contains("\"differences\": 1"), "{said}");
+    let sheet = f.get("sheets/whole-differences.txt");
+    assert!(
+        !sheet.contains("same") && sheet.contains("  or\n"),
+        "{sheet}"
+    );
+    let shown = format!("    {}", end(&first[0]));
+    assert_eq!(sheet.matches(&shown).count(), 2, "{sheet}");
+    // Both readers agree with the first labeller, so `same` stays.
+    let all = f.get("whole-first.txt");
+    f.put("whole-settled.txt", &all);
+    f.put("whole-reader-1.txt", &end(&first[0]));
+    f.put("whole-reader-2.txt", &end(&first[0]));
+    assert!(f.ok(&["next"]).starts_with("Everything is there"));
+    // If they do not, the answer must be there, so that both decisions count.
+    f.put("whole-reader-2.txt", &format!("{use_of}{}", end(&first[0])));
+    let refused = f.run(&["next"]).unwrap_err();
+    assert!(
+        refused.contains("not what the readers decided"),
+        "{refused}"
     );
 }
