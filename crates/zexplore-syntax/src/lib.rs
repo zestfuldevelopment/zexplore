@@ -7,3 +7,4 @@ pub mod edges;
 pub mod evidence;
 pub mod facts;
 pub mod lang;
+pub mod resolve;

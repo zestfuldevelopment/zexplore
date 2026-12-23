@@ -14,7 +14,7 @@ use tree_sitter::{Node, Parser, Tree};
 
 use crate::evidence::Producer;
 use crate::facts::{
-    Binding, Definition, DefinitionId, FileFacts, Gaps, Import, Language, Lines, Position,
+    Binding, Definition, DefinitionId, FileFacts, Gaps, Holds, Import, Language, Lines, Position,
     Qualifier, Scope, ScopeId, ScopeKind, Site, SiteKind, SymbolKind, Token,
 };
 
@@ -123,6 +123,10 @@ fn on_this_thread(grammar: Grammar, source: &[u8]) -> FileFacts {
         walrus: None,
         elsewhere: HashSet::new(),
         bare: Vec::new(),
+        is_static: false,
+        own_this: HashSet::new(),
+        annotated: HashSet::new(),
+        assigned: Vec::new(),
         facts: FileFacts {
             language: grammar.language(),
             lines: (newlines + unfinished).max(1) as u32,
@@ -130,6 +134,7 @@ fn on_this_thread(grammar: Grammar, source: &[u8]) -> FileFacts {
             scopes: vec![new_scope(None, ScopeKind::Module)],
             sites: Vec::new(),
             imports: Vec::new(),
+            exports: Vec::new(),
             gaps: Gaps {
                 parse_errors: count_errors(&tree),
                 ..Gaps::default()
@@ -145,6 +150,7 @@ fn on_this_thread(grammar: Grammar, source: &[u8]) -> FileFacts {
         Grammar::TypeScript | Grammar::Tsx => typescript::walk(&mut b, root, 0, 0),
         Grammar::Python => python::walk(&mut b, root, 0, 0),
     }
+    b.settle_assignments();
     drop_nameless(&mut b.facts);
     b.facts
 }
@@ -167,6 +173,9 @@ fn drop_nameless(facts: &mut FileFacts) {
         })
         .collect();
     facts.definitions.retain(|d| !d.name.text.is_empty());
+    facts
+        .exports
+        .retain(|e| !e.exported.text.is_empty() && !e.local.text.is_empty());
     for scope in &mut facts.scopes {
         scope.definition = scope.definition.and_then(|d| ids[d]);
         scope.type_name.take_if(|t| t.is_empty());
@@ -184,6 +193,18 @@ fn drop_nameless(facts: &mut FileFacts) {
         }
         scope.names.retain(|_, bound| !bound.is_empty());
     }
+}
+
+/// Whether the value is a function written in place.
+fn is_function(value: Node) -> bool {
+    matches!(
+        value.kind(),
+        "closure_expression"
+            | "arrow_function"
+            | "function_expression"
+            | "generator_function"
+            | "lambda"
+    )
 }
 
 fn count_errors(tree: &Tree) -> u32 {
@@ -240,6 +261,16 @@ struct Builder<'a> {
     /// Bare names in Rust patterns that cannot fail, to judge when the whole file is read.
     /// The last number is the place of the binding among those of its name.
     bare: Vec<(ScopeId, Token, usize)>,
+    /// Set while a Python function that is a `staticmethod` is about to be read.
+    is_static: bool,
+    /// Function scopes of TypeScript that have a `this` of their own, as all but arrows do
+    /// outside a class body.
+    own_this: HashSet<ScopeId>,
+    /// Locals whose type is written beside their name, so that no assignment changes it.
+    annotated: HashSet<(ScopeId, String)>,
+    /// Assignments to a name that may be a local: where, what type the value states, and what
+    /// it holds. They are applied when every declaration has been read.
+    assigned: Vec<(ScopeId, String, Option<String>, Holds)>,
     facts: FileFacts,
 }
 
@@ -380,13 +411,64 @@ impl Builder<'_> {
         or_constant: Option<Position>,
     ) {
         let text = self.text(name);
-        if !self.elsewhere.contains(&(scope, text.clone())) {
+        if self.elsewhere.contains(&(scope, text.clone())) {
+            // `nonlocal x` and then `x = ..` changes what an outer function's `x` is.
+            self.assigned
+                .push((scope, text, written_type, Holds::Unknown));
+        } else {
             let binding = Binding::Local {
                 written_type,
                 from,
                 or_constant,
+                holds: Holds::Unknown,
             };
             self.bind_name(scope, text, binding);
+        }
+    }
+
+    /// A local that is assigned again keeps a type or a function only if the new value states
+    /// the same. A Rust local cannot change its type, and a written type stays.
+    fn settle_assignments(&mut self) {
+        let rust = self.facts.language == Language::Rust;
+        for (scope, name, ty, holds) in std::mem::take(&mut self.assigned) {
+            let mut at = Some(scope);
+            while let Some(s) = at {
+                at = self.facts.scopes[s].parent;
+                let written = self.annotated.contains(&(s, name.clone()));
+                let Some(bound) = self.facts.scopes[s].names.get_mut(&name) else {
+                    continue;
+                };
+                for binding in bound {
+                    if let Binding::Local {
+                        written_type,
+                        holds: of,
+                        ..
+                    } = binding
+                    {
+                        if !rust && !written && *written_type != ty {
+                            *written_type = None;
+                        }
+                        if !(*of == Holds::Function && holds == Holds::Function) {
+                            *of = Holds::Unknown;
+                        }
+                    }
+                }
+                break;
+            }
+        }
+    }
+
+    /// Records what the local that was just bound as `name` is given.
+    fn holds(&mut self, scope: ScopeId, name: Node, value: Node) {
+        let holds = match value.kind() {
+            "identifier" => Holds::Name(self.text(value)),
+            _ if is_function(value) => Holds::Function,
+            _ => return,
+        };
+        let text = self.text(name);
+        let bound = self.facts.scopes[scope].names.get_mut(&text);
+        if let Some(Binding::Local { holds: of, .. }) = bound.and_then(|b| b.last_mut()) {
+            *of = holds;
         }
     }
 
@@ -430,6 +512,33 @@ impl Builder<'_> {
             scope,
             re_export,
         });
+    }
+
+    /// A call whose callee is not a name. It is marked at the callee's first token.
+    fn indirect(&mut self, kind: SiteKind, callee: Node, scope: ScopeId) {
+        let mut first = callee;
+        while let Some(child) = first.child(0) {
+            first = child;
+        }
+        self.site(kind, first, Qualifier::Expression, scope);
+    }
+
+    /// The dotted text of a chain of names, `a.b.c`, or `None` if it holds anything else.
+    /// `object` and `member` are the grammar's field names for the two sides.
+    fn chain(&self, node: Node, access: &str, object: &str, member: &str) -> Option<String> {
+        let mut parts = Vec::new();
+        let mut at = node;
+        // A loop, not recursion: a chain can be arbitrarily long.
+        while at.kind() == access && parts.len() < MAX_DEPTH as usize {
+            parts.push(self.text(at.child_by_field_name(member)?));
+            at = at.child_by_field_name(object)?;
+        }
+        if at.kind() != "identifier" {
+            return None;
+        }
+        parts.push(self.text(at));
+        parts.reverse();
+        Some(parts.join("."))
     }
 
     fn cut_off(&mut self) {
