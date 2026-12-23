@@ -163,10 +163,12 @@ fn on_this_thread(grammar: Grammar, source: &[u8]) -> FileFacts {
         Grammar::Python => python::walk(&mut b, root, 0, 0),
     }
     b.settle_assignments();
-    let modules = crate::passed_on::modules(root, b.facts.language, source);
+    let (modules, imported) = crate::passed_on::modules(root, b.facts.language, source);
     b.settle_properties();
     drop_nameless(&mut b.facts);
-    b.facts.modules = Box::new(written_at_uses(&b.facts, modules));
+    let mut modules = written_at_uses(&b.facts, modules);
+    modules.whole.extend(imported);
+    b.facts.modules = Box::new(modules);
     b.facts
 }
 

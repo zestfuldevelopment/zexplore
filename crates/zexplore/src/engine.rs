@@ -1269,6 +1269,14 @@ impl Work<'_> {
             };
             let sites = self.view.passed_on(module.key)?;
             is_passed_on = sites.iter().any(|s| grant.contains(&s.path));
+            // A namespace of a TypeScript script is a name in every other file, and no edge
+            // leads there from where it is written without a link.
+            if !python && !name.is_empty() {
+                let last = name.rsplit('.').next().unwrap_or_default();
+                let elsewhere = |other: &str| other != path && grant.contains(other);
+                let open = self.view.open_sites(Open::Named(last), 1, elsewhere)?;
+                is_passed_on |= !open.rows.is_empty();
+            }
             modules.extend(offering(module.key)?);
         }
         let files = seen.into_iter().map(|(path, _)| path);

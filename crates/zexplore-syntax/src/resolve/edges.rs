@@ -108,7 +108,8 @@ impl World<'_> {
         self.required_edges(file, out);
         self.override_edges(file, out);
         for edge in &mut out[first..] {
-            edge.whole &= facts.modules.whole.contains(&edge.name.at);
+            let at = edge.name.at;
+            edge.whole &= facts.modules.whole.contains(&at) && !self.aliases_a_type(file, at);
         }
     }
 
@@ -1231,6 +1232,32 @@ impl World<'_> {
                 self.emit(EdgeKind::Imports, path, None, answer, out);
             }
         }
+    }
+
+    /// Whether `at` starts an `import a = b.c` whose `c` is a type, so that passing `a` on hands
+    /// on nothing of `b`. A value, or what cannot be followed, may hand on a module or a symbol.
+    fn aliases_a_type(&self, file: usize, at: Position) -> bool {
+        let facts = self.files[file].facts;
+        let Some(target) = facts.modules.aliased.iter().find(|t| t.at == at) else {
+            return false;
+        };
+        let mut parts = target.text.split('.');
+        let head = parts.next().unwrap_or_default();
+        let site = facts.sites.iter().find(|s| s.name.at == at);
+        let scope = site.map_or(0, |s| s.scope);
+        let trail = &mut Trail::new();
+        let mut reached = self.lexical(file, scope, head, at, Want::Namespace, trail);
+        for part in parts {
+            let Some(item) = reached.one() else {
+                return false;
+            };
+            reached = self.member(item, part, Want::Value, trail);
+        }
+        let is_type = |i: &Item| {
+            let kind = self.kind_of(*i);
+            matches!(kind, Some(SymbolKind::Interface | SymbolKind::TypeAlias))
+        };
+        matches!(&reached, Found::Items(items) if items.iter().all(is_type))
     }
 
     /// `export { a as b }` and `export default a`.
