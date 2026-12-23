@@ -14,7 +14,7 @@ impl Dir {
         fs::create_dir(&dir).unwrap();
         Dir(dir)
     }
-    fn index(&self, more: &str) -> PathBuf {
+    pub(super) fn index(&self, more: &str) -> PathBuf {
         let digest = configuration();
         self.0
             .join(format!("index-v{FORMAT}-{}{more}.db", digest.as_str()))
@@ -64,7 +64,7 @@ fn beside(path: &Path, suffix: &str) -> PathBuf {
     PathBuf::from(format!("{}{suffix}", path.display()))
 }
 /// An SQLite file with these two header fields and one table.
-fn sqlite_file(path: &Path, application_id: u32, version: u32) {
+pub(super) fn sqlite_file(path: &Path, application_id: u32, version: u32) {
     let db = Connection::open(path).unwrap();
     db.pragma_update(None, "application_id", application_id)
         .unwrap();

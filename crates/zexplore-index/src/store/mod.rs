@@ -286,6 +286,8 @@ fn marks(db: &Connection) -> Result<(u32, u32), OpenError> {
 }
 
 #[cfg(test)]
+mod process_tests;
+#[cfg(test)]
 mod tables_tests;
 #[cfg(test)]
 mod tests;

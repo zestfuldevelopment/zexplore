@@ -611,3 +611,39 @@ fn exp_cov_003_files_that_were_not_understood_are_named() {
     .unwrap();
     assert_eq!(with_view(&dir, |v| v.problem_files(9).unwrap().total), 3);
 }
+
+const STAMPED: u32 = 40;
+
+/// Publishes a generation whose every row carries this number, and calls `inside` before the
+/// commit, when half of the files are written.
+pub(super) fn publish_stamped(w: &mut Writer, stamp: u32, inside: impl FnOnce()) {
+    let mut inside = Some(inside);
+    let code = facts(vec![function("parse_config", stamp)]);
+    let edges = |path: &str| [edge(EdgeKind::Calls, stamp, 1, Some(0), exact(path))];
+    w.publish(&snapshot("1"), Some(&stamp.to_string()), |update| {
+        for n in 0..STAMPED {
+            let path = format!("{n}.py");
+            update.put_file(&stored(&path), Content::Code(&code))?;
+            update.put_edges(&path, &code, &edges(&path))?;
+            if n == STAMPED / 2 {
+                inside.take().unwrap()();
+            }
+        }
+        Ok::<_, OpenError>(())
+    })
+    .unwrap();
+}
+
+/// The number that every row of the view carries. Fails if they differ or a row is missing.
+pub(super) fn stamp_of(view: &View) -> Result<u32, OpenError> {
+    let stamp: u32 = view.check_context()?.unwrap().parse().unwrap();
+    let found = view.definitions("parse_config")?;
+    assert_eq!(found.len(), STAMPED as usize);
+    for d in found {
+        assert_eq!(d.name.at.line, stamp);
+        let sites = view.references(d.key)?;
+        assert_eq!(sites.len(), 1);
+        assert_eq!(sites[0].name.at.line, stamp);
+    }
+    Ok(stamp)
+}
