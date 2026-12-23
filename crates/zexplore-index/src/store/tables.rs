@@ -2,11 +2,11 @@
 //! a new [`FORMAT`](super::FORMAT).
 use super::OpenError;
 use crate::snapshot::Sha256;
-use rusqlite::{Connection, OptionalExtension, Row, Transaction, params};
+use rusqlite::{Connection, OptionalExtension, Params, Row, Statement, Transaction, params};
 use std::collections::{BTreeMap, BTreeSet};
 use zexplore_syntax::edges::{Edge, EdgeKind, Outcome, Reason, Target};
 use zexplore_syntax::evidence::EvidenceClass;
-use zexplore_syntax::facts::{Definition, FileFacts, Lines, Position, SymbolKind, Token};
+use zexplore_syntax::facts::{Definition, FileFacts, Gaps, Lines, Position, SymbolKind, Token};
 
 /// References between rows are checked at the commit, so files can be written in any order and an
 /// update that leaves an edge without its target publishes nothing.
@@ -22,8 +22,14 @@ CREATE TABLE IF NOT EXISTS file(
     path TEXT NOT NULL UNIQUE,
     sha256 TEXT,
     check_record TEXT NOT NULL,
+    state INTEGER NOT NULL,
+    parse_errors INTEGER NOT NULL,
+    depth_cutoffs INTEGER NOT NULL,
+    possible_macro_calls INTEGER NOT NULL,
+    problem INTEGER NOT NULL,
     facts BLOB
 );
+CREATE INDEX IF NOT EXISTS file_problem ON file(path) WHERE problem = 1;
 CREATE TABLE IF NOT EXISTS definition(
     id INTEGER PRIMARY KEY,
     file INTEGER NOT NULL REFERENCES file DEFERRABLE INITIALLY DEFERRED,
@@ -43,16 +49,19 @@ CREATE TABLE IF NOT EXISTS edge(
     column INTEGER NOT NULL,
     kind INTEGER NOT NULL,
     name TEXT NOT NULL,
+    alias TEXT,
     from_definition INTEGER REFERENCES definition DEFERRABLE INITIALLY DEFERRED,
     outcome INTEGER NOT NULL,
     complete INTEGER NOT NULL,
+    open INTEGER NOT NULL,
     class INTEGER NOT NULL,
     target INTEGER REFERENCES definition DEFERRABLE INITIALLY DEFERRED,
     PRIMARY KEY (file, line, column, kind)
 ) WITHOUT ROWID;
 CREATE INDEX IF NOT EXISTS edge_target ON edge(target) WHERE target IS NOT NULL;
 CREATE INDEX IF NOT EXISTS edge_from ON edge(from_definition) WHERE from_definition IS NOT NULL;
-CREATE INDEX IF NOT EXISTS edge_open ON edge(name) WHERE complete = 0;
+CREATE INDEX IF NOT EXISTS edge_open ON edge(name) WHERE open > 0;
+CREATE INDEX IF NOT EXISTS edge_any_subject ON edge(file) WHERE open = 2;
 CREATE TABLE IF NOT EXISTS candidate(
     file INTEGER NOT NULL,
     line INTEGER NOT NULL,
@@ -99,6 +108,17 @@ const EXACT: u8 = 0;
 const DISPATCH: u8 = 1;
 const EXTERNAL: u8 = 2;
 const UNRESOLVED: u8 = 3;
+// Whether a site keeps an answer from being complete: for no subject, for one that it may name,
+// or for every subject.
+const CLOSED: u8 = 0;
+const OPEN: u8 = 1;
+const OPEN_FOR_ANY: u8 = 2;
+// The states of a file.
+const CODE: u8 = 0;
+const DATA: u8 = 1;
+const UNDECODED: u8 = 2;
+const UNSUPPORTED: u8 = 3;
+const UNREAD: u8 = 4;
 
 fn number<T: PartialEq>(all: &[T], one: T) -> u8 {
     let at = all.iter().position(|x| *x == one).expect("a listed value");
@@ -139,21 +159,85 @@ pub struct StoredFile {
     pub check_record: String,
 }
 
+/// What a file turned out to be.
+#[derive(Clone, Copy, Debug)]
+pub enum Content<'a> {
+    Code(&'a FileFacts),
+    /// A format on the list of data files, with the names in it.
+    Data {
+        names: &'a BTreeSet<String>,
+        /// False if the format has escapes and could not be decoded, so names may be missing.
+        decoded: bool,
+    },
+    /// Neither a supported language nor on the list of data files.
+    Unsupported,
+    Unread,
+}
+
+/// Why a file keeps an answer from being complete.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Problem {
+    /// Code that the parser did not fully see.
+    Gaps(Gaps),
+    UndecodedData,
+    Unsupported,
+    Unread,
+}
+
+/// The first rows of a list that can be too long to return.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct First<T> {
+    pub total: u64,
+    pub rows: Vec<T>,
+}
+
+/// Which open sites to list. An open site keeps an answer from being complete: it is unresolved,
+/// or it is a dispatch whose candidates are not all known.
+#[derive(Clone, Copy, Debug)]
+pub enum Open<'a> {
+    /// Those with this name.
+    Named(&'a str),
+    /// Those that may reach any subject: evaluated code and computed names.
+    ForAnySubject,
+    /// All of them, for a subject that escapes as a value and may be reached by any name.
+    All,
+}
+
 /// Changes to the rows, published together or not at all.
 pub struct Update<'a>(pub(super) &'a Transaction<'a>);
 
-type EdgeRow = (
-    (u32, u32, u8),
-    (
-        String,
-        Option<i64>,
-        u8,
-        bool,
-        u8,
-        Option<i64>,
-        BTreeSet<i64>,
-    ),
-);
+/// Line, column and kind, which are unique in a file.
+type At = (u32, u32, u8);
+
+#[derive(PartialEq, Eq)]
+struct EdgeRow {
+    name: String,
+    alias: Option<String>,
+    from: Option<i64>,
+    outcome: u8,
+    complete: bool,
+    class: u8,
+    target: Option<i64>,
+    candidates: BTreeSet<i64>,
+}
+
+impl EdgeRow {
+    fn open(&self) -> u8 {
+        let for_any = [Reason::ComputedName, Reason::EvaluatedCode];
+        if for_any
+            .map(|r| UNRESOLVED + number(&REASONS, r))
+            .contains(&self.outcome)
+        {
+            OPEN_FOR_ANY
+        } else if self.outcome >= UNRESOLVED || (self.outcome == DISPATCH && !self.complete) {
+            // An unresolved site stays open even if all its candidates are known, because the
+            // source does not say which one runs.
+            OPEN
+        } else {
+            CLOSED
+        }
+    }
+}
 
 impl Update<'_> {
     fn file_id(&self, path: &str) -> Result<i64, OpenError> {
@@ -175,26 +259,55 @@ impl Update<'_> {
 
     /// Adds a file or replaces what is known of it. A definition that keeps its qualified name
     /// keeps its row, so edges from other files still reach it. The file's own edges stay until
-    /// `put_edges` replaces them, and go at once if there are no facts.
-    pub fn put_file(&self, file: &StoredFile, facts: Option<&FileFacts>) -> Result<(), OpenError> {
+    /// `put_edges` replaces them, and go at once if it is not code.
+    pub fn put_file(&self, file: &StoredFile, content: Content) -> Result<(), OpenError> {
+        let nothing = BTreeSet::new();
+        let (state, facts, names) = match content {
+            Content::Code(facts) => (CODE, Some(facts), &nothing),
+            Content::Data {
+                names,
+                decoded: true,
+            } => (DATA, None, names),
+            Content::Data {
+                names,
+                decoded: false,
+            } => (UNDECODED, None, names),
+            Content::Unsupported => (UNSUPPORTED, None, &nothing),
+            Content::Unread => (UNREAD, None, &nothing),
+        };
+        let gaps = facts.map(|facts| facts.gaps.clone()).unwrap_or_default();
         self.0
             .prepare_cached(
-                "INSERT INTO file(path, sha256, check_record, facts) VALUES (?, ?, ?, ?)
+                "INSERT INTO file(path, sha256, check_record, state, parse_errors, depth_cutoffs,
+                     possible_macro_calls, problem, facts) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
                  ON CONFLICT(path) DO UPDATE SET sha256 = excluded.sha256,
-                     check_record = excluded.check_record, facts = excluded.facts",
+                     check_record = excluded.check_record, state = excluded.state,
+                     parse_errors = excluded.parse_errors, depth_cutoffs = excluded.depth_cutoffs,
+                     possible_macro_calls = excluded.possible_macro_calls,
+                     problem = excluded.problem, facts = excluded.facts",
             )?
             .execute(params![
                 file.path,
                 file.sha256.as_ref().map(Sha256::as_str),
                 file.check_record,
+                state,
+                gaps.parse_errors,
+                gaps.depth_cutoffs,
+                gaps.possible_macro_calls,
+                state > DATA || gaps != Gaps::default(),
                 facts.map(pack)
             ])?;
         let id = self.file_id(&file.path)?;
+        self.clear(id, &["data_name"])?;
+        for name in names {
+            self.0
+                .prepare_cached("INSERT INTO data_name VALUES (?, ?)")?
+                .execute(params![name, id])?;
+        }
         if facts.is_none() {
             self.clear(id, &["candidate", "edge"])?;
         }
-        let none = Vec::new();
-        self.put_definitions(id, facts.map_or(&none, |facts| &facts.definitions))
+        self.put_definitions(id, facts.map_or(&[], |facts| &facts.definitions))
     }
 
     fn put_definitions(&self, file: i64, new: &[Definition]) -> Result<(), OpenError> {
@@ -268,24 +381,36 @@ impl Update<'_> {
             return Ok(false);
         }
         self.clear(file, &["candidate", "edge"])?;
-        let mut edge = self
-            .0
-            .prepare_cached("INSERT INTO edge VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")?;
+        let mut edge = self.0.prepare_cached(
+            "INSERT INTO edge(file, line, column, kind, name, alias, from_definition, outcome,
+                 complete, open, class, target) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        )?;
         let mut candidate = self
             .0
             .prepare_cached("INSERT INTO candidate VALUES (?, ?, ?, ?, ?)")?;
-        for ((line, column, kind), (name, from, outcome, complete, class, to, others)) in new {
+        for ((line, column, kind), row) in new {
             edge.execute(params![
-                file, line, column, kind, name, from, outcome, complete, class, to
+                file,
+                line,
+                column,
+                kind,
+                row.name,
+                row.alias,
+                row.from,
+                row.outcome,
+                row.complete,
+                row.open(),
+                row.class,
+                row.target
             ])?;
-            for other in others {
+            for other in row.candidates {
                 candidate.execute(params![file, line, column, kind, other])?;
             }
         }
         Ok(true)
     }
 
-    fn row(&self, path: &str, facts: &FileFacts, edge: &Edge) -> Result<EdgeRow, OpenError> {
+    fn row(&self, path: &str, facts: &FileFacts, edge: &Edge) -> Result<(At, EdgeRow), OpenError> {
         let from = match edge.from {
             None => None,
             Some(n) => {
@@ -296,7 +421,7 @@ impl Update<'_> {
         };
         let id = |t: &Target| self.definition_id(&t.path, &t.qualified_name);
         let ids = |all: &[Target]| all.iter().map(id).collect::<Result<BTreeSet<_>, _>>();
-        let (outcome, complete, to, others) = match &edge.outcome {
+        let (outcome, complete, target, candidates) = match &edge.outcome {
             Outcome::Exact { to } => (EXACT, true, Some(id(to)?), BTreeSet::new()),
             Outcome::Dispatch {
                 to,
@@ -314,19 +439,17 @@ impl Update<'_> {
             }
         };
         let at = edge.name.at;
-        let class = number(&CLASSES, edge.class);
-        Ok((
-            (at.line, at.column, number(&KINDS, edge.kind)),
-            (
-                edge.name.text.clone(),
-                from,
-                outcome,
-                complete,
-                class,
-                to,
-                others,
-            ),
-        ))
+        let row = EdgeRow {
+            name: edge.name.text.clone(),
+            alias: edge.alias.as_ref().map(|alias| alias.text.clone()),
+            from,
+            outcome,
+            complete,
+            class: number(&CLASSES, edge.class),
+            target,
+            candidates,
+        };
+        Ok(((at.line, at.column, number(&KINDS, edge.kind)), row))
     }
 
     fn definition_id(&self, path: &str, qualified_name: &str) -> Result<i64, OpenError> {
@@ -341,63 +464,39 @@ impl Update<'_> {
         id.ok_or_else(|| OpenError::Rejected(format!("there is no {path}#{qualified_name}")))
     }
 
-    fn edge_rows(&self, file: i64) -> Result<BTreeMap<(u32, u32, u8), EdgeRowRest>, OpenError> {
-        let mut rows: BTreeMap<_, _> = self
-            .0
-            .prepare_cached(
-                "SELECT line, column, kind, name, from_definition, outcome, complete, class, target
-                 FROM edge WHERE file = ?",
-            )?
-            .query_map([file], |r| {
-                Ok((
-                    (r.get(0)?, r.get(1)?, r.get(2)?),
-                    (
-                        r.get(3)?,
-                        r.get(4)?,
-                        r.get(5)?,
-                        r.get(6)?,
-                        r.get(7)?,
-                        r.get(8)?,
-                        BTreeSet::new(),
-                    ),
-                ))
-            })?
-            .collect::<Result<BTreeMap<_, EdgeRowRest>, _>>()?;
+    fn edge_rows(&self, file: i64) -> Result<BTreeMap<At, EdgeRow>, OpenError> {
+        let mut find = self.0.prepare_cached(
+            "SELECT line, column, kind, name, alias, from_definition, outcome, complete, class,
+                 target FROM edge WHERE file = ?",
+        )?;
+        let row = |r: &Row| {
+            let row = EdgeRow {
+                name: r.get(3)?,
+                alias: r.get(4)?,
+                from: r.get(5)?,
+                outcome: r.get(6)?,
+                complete: r.get(7)?,
+                class: r.get(8)?,
+                target: r.get(9)?,
+                candidates: BTreeSet::new(),
+            };
+            Ok(((r.get(0)?, r.get(1)?, r.get(2)?), row))
+        };
+        let mut rows = find
+            .query_map([file], row)?
+            .collect::<Result<BTreeMap<At, EdgeRow>, _>>()?;
         let mut others = self
             .0
             .prepare_cached("SELECT line, column, kind, target FROM candidate WHERE file = ?")?;
         let mut others = others.query([file])?;
         while let Some(r) = others.next()? {
             if let Some(row) = rows.get_mut(&(r.get(0)?, r.get(1)?, r.get(2)?)) {
-                row.6.insert(r.get(3)?);
+                row.candidates.insert(r.get(3)?);
             }
         }
         Ok(rows)
     }
-
-    /// Replaces the names that a file without code contains.
-    pub fn put_data_names(&self, path: &str, names: &BTreeSet<String>) -> Result<(), OpenError> {
-        let file = self.file_id(path)?;
-        self.clear(file, &["data_name"])?;
-        let mut add = self
-            .0
-            .prepare_cached("INSERT INTO data_name VALUES (?, ?)")?;
-        for name in names {
-            add.execute(params![name, file])?;
-        }
-        Ok(())
-    }
 }
-
-type EdgeRowRest = (
-    String,
-    Option<i64>,
-    u8,
-    bool,
-    u8,
-    Option<i64>,
-    BTreeSet<i64>,
-);
 
 /// Names a definition within one [`View`](super::View). It means nothing in another generation.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -422,6 +521,8 @@ pub struct StoredSite {
     /// The qualified name of what contains it, or `None` for the module.
     pub from: Option<String>,
     pub class: EvidenceClass,
+    /// Why the target is not known, for an unresolved site.
+    pub reason: Option<Reason>,
 }
 
 /// Every list is in the order of the graph semantics: path bytes, line, column (EXP-DET-001).
@@ -456,23 +557,31 @@ pub(super) fn definitions(db: &Connection, name: &str) -> Result<Vec<StoredDefin
     Ok(found)
 }
 
-const SITE: &str = "SELECT f.path, e.kind, e.name, e.line, e.column, d.qualified_name, e.class
-     FROM edge e JOIN file f ON f.id = e.file LEFT JOIN definition d ON d.id = e.from_definition";
+const SITE: &str = "f.path, e.kind, e.name, e.line, e.column,
+     (SELECT qualified_name FROM definition WHERE id = e.from_definition), e.class, e.outcome";
 
-fn site(r: &Row) -> Result<StoredSite, OpenError> {
-    Ok(StoredSite {
-        path: r.get(0)?,
-        kind: listed(&KINDS, r.get(1)?)?,
-        name: Token {
-            text: r.get(2)?,
-            at: Position {
-                line: r.get(3)?,
-                column: r.get(4)?,
+fn sites(find: &mut Statement, values: impl Params) -> Result<Vec<StoredSite>, OpenError> {
+    let mut rows = find.query(values)?;
+    let mut found = Vec::new();
+    while let Some(r) = rows.next()? {
+        let outcome: u8 = r.get(7)?;
+        let reason = outcome.checked_sub(UNRESOLVED);
+        found.push(StoredSite {
+            path: r.get(0)?,
+            kind: listed(&KINDS, r.get(1)?)?,
+            name: Token {
+                text: r.get(2)?,
+                at: Position {
+                    line: r.get(3)?,
+                    column: r.get(4)?,
+                },
             },
-        },
-        from: r.get(5)?,
-        class: listed(&CLASSES, r.get(6)?)?,
-    })
+            from: r.get(5)?,
+            class: listed(&CLASSES, r.get(6)?)?,
+            reason: reason.map(|n| listed(&REASONS, n)).transpose()?,
+        });
+    }
+    Ok(found)
 }
 
 /// The sites whose target is this definition. A site that has it only as a candidate names
@@ -483,27 +592,73 @@ pub(super) fn references(
 ) -> Result<Vec<StoredSite>, OpenError> {
     let overrides = number(&KINDS, EdgeKind::Overrides);
     let mut find = db.prepare_cached(&format!(
-        "{SITE} WHERE e.target = ? AND e.kind != ? ORDER BY f.path, e.line, e.column, e.kind"
+        "SELECT {SITE} FROM edge e JOIN file f ON f.id = e.file
+         WHERE e.target = ? AND e.kind != ? ORDER BY f.path, e.line, e.column, e.kind"
     ))?;
-    let mut rows = find.query(params![target.0, overrides])?;
-    let mut found = Vec::new();
-    while let Some(r) = rows.next()? {
-        found.push(site(r)?);
-    }
-    Ok(found)
+    sites(&mut find, params![target.0, overrides])
 }
 
-/// The sites with this name that may reach something the resolver does not know.
-pub(super) fn open_sites(db: &Connection, name: &str) -> Result<Vec<StoredSite>, OpenError> {
+pub(super) fn open_sites(
+    db: &Connection,
+    which: Open,
+    limit: u32,
+) -> Result<First<StoredSite>, OpenError> {
+    // All of them can be most of the table, so that list is read in order from the start.
+    let (from, condition, name) = match which {
+        Open::Named(name) => ("edge e JOIN file f", "e.open > 0 AND e.name = ?1", name),
+        Open::ForAnySubject => ("edge e JOIN file f", "e.open = 2 AND ?1 = ''", ""),
+        Open::All => ("file f CROSS JOIN edge e", "e.open > 0 AND ?1 = ''", ""),
+    };
+    let total = db
+        .prepare_cached(&format!("SELECT count(*) FROM edge e WHERE {condition}"))?
+        .query_row([name], |r| r.get::<_, i64>(0))? as u64;
     let mut find = db.prepare_cached(&format!(
-        "{SITE} WHERE e.name = ? AND e.complete = 0 ORDER BY f.path, e.line, e.column, e.kind"
+        "SELECT {SITE} FROM {from} ON f.id = e.file WHERE {condition}
+         ORDER BY f.path, e.line, e.column, e.kind LIMIT ?2"
     ))?;
-    let mut rows = find.query([name])?;
+    let rows = sites(&mut find, params![name, limit])?;
+    Ok(First { total, rows })
+}
+
+/// The name of a definition and every alias that an import or re-export gives it, sorted.
+pub(super) fn names(db: &Connection, of: DefinitionKey) -> Result<Vec<String>, OpenError> {
+    let mut find = db.prepare_cached(
+        "SELECT name FROM definition WHERE id = ?1
+         UNION SELECT alias FROM edge WHERE target = ?1 AND alias IS NOT NULL ORDER BY 1",
+    )?;
+    let names = find.query_map([of.0], |r| r.get(0))?;
+    Ok(names.collect::<Result<_, _>>()?)
+}
+
+/// The files that keep an answer from being complete.
+pub(super) fn problem_files(
+    db: &Connection,
+    limit: u32,
+) -> Result<First<(String, Problem)>, OpenError> {
+    let total = db
+        .prepare_cached("SELECT count(*) FROM file WHERE problem = 1")?
+        .query_row([], |r| r.get::<_, i64>(0))? as u64;
+    let mut find = db.prepare_cached(
+        "SELECT path, state, parse_errors, depth_cutoffs, possible_macro_calls FROM file
+         WHERE problem = 1 ORDER BY path LIMIT ?",
+    )?;
+    let mut rows = find.query([limit])?;
     let mut found = Vec::new();
     while let Some(r) = rows.next()? {
-        found.push(site(r)?);
+        let problem = match r.get::<_, u8>(1)? {
+            CODE => Problem::Gaps(Gaps {
+                parse_errors: r.get(2)?,
+                depth_cutoffs: r.get(3)?,
+                possible_macro_calls: r.get(4)?,
+            }),
+            UNDECODED => Problem::UndecodedData,
+            UNSUPPORTED => Problem::Unsupported,
+            UNREAD => Problem::Unread,
+            other => return Err(damaged(format!("unknown file state {other}"))),
+        };
+        found.push((r.get(0)?, problem));
     }
-    Ok(found)
+    Ok(First { total, rows: found })
 }
 
 pub(super) fn data_files(db: &Connection, name: &str) -> Result<Vec<String>, OpenError> {

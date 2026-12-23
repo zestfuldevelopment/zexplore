@@ -62,6 +62,7 @@ fn edge(kind: EdgeKind, line: u32, column: u32, from: Option<usize>, outcome: Ou
     Edge {
         kind,
         name: token("parse_config", line, column),
+        alias: None,
         from,
         outcome,
         class,
@@ -125,9 +126,16 @@ fn stored(path: &str) -> StoredFile {
         check_record: format!("record of {path}"),
     }
 }
+fn data(names: &BTreeSet<String>) -> Content<'_> {
+    let decoded = true;
+    Content::Data { names, decoded }
+}
+fn named(view: &View, name: &str) -> Vec<StoredSite> {
+    view.open_sites(Open::Named(name), 99).unwrap().rows
+}
 fn put(update: &Update, code: &[Code]) -> Result<(), OpenError> {
     for (path, facts, _) in code {
-        update.put_file(&stored(path), Some(facts))?;
+        update.put_file(&stored(path), Content::Code(facts))?;
     }
     for (path, facts, edges) in code {
         update.put_edges(path, facts, edges)?;
@@ -138,8 +146,7 @@ fn build(dir: &Dir, code: &[Code]) -> Writer {
     let mut w = writer(dir);
     w.publish(&snapshot("1"), Some("context"), |update| {
         put(update, code)?;
-        update.put_file(&stored("setup.cfg"), None)?;
-        update.put_data_names("setup.cfg", &BTreeSet::from(["parse_config".into()]))
+        update.put_file(&stored("setup.cfg"), data(&["parse_config".into()].into()))
     })
     .unwrap();
     w
@@ -163,16 +170,18 @@ fn everything(dir: &Dir) -> String {
         let mut all = format!("{:?}\n{:?}\n", view.files().unwrap(), view.facts().unwrap());
         for name in ["parse_config", "run", "load"] {
             for d in view.definitions(name).unwrap() {
+                all += &format!("{:?}\n", view.names(d.key).unwrap());
                 let sites = view.references(d.key).unwrap();
                 all += &format!(
                     "{}#{} {:?} {sites:?}\n",
                     d.path, d.qualified_name, d.name.at
                 );
             }
-            all += &format!("{:?}\n", view.open_sites(name).unwrap());
+            all += &format!("{:?}\n", named(view, name));
             all += &format!("{:?}\n", view.data_files(name).unwrap());
         }
-        all
+        all += &format!("{:?}\n", view.open_sites(Open::All, 99).unwrap());
+        all + &format!("{:?}", view.problem_files(99).unwrap())
     })
 }
 
@@ -203,14 +212,15 @@ fn exp_acc_001_two_functions_of_one_name_keep_their_own_references() {
             ]
         );
         // The unknown one belongs to neither, and is not lost.
-        let open = view.open_sites("parse_config").unwrap();
+        let open = named(view, "parse_config");
         assert_eq!(shown(&open), ["src/plugin.py:2:12 Calls load"]);
         assert_eq!(open[0].class, EvidenceClass::Unresolved);
+        assert_eq!(open[0].reason, Some(Reason::UntypedReceiver));
         assert_eq!(view.data_files("parse_config").unwrap(), ["setup.cfg"]);
         // Only the whole name counts.
         for name in ["parse", "Parse_config", "parse_config2"] {
             assert!(view.definitions(name).unwrap().is_empty());
-            assert!(view.open_sites(name).unwrap().is_empty());
+            assert!(named(view, name).is_empty());
             assert!(view.data_files(name).unwrap().is_empty());
         }
     });
@@ -265,16 +275,16 @@ fn exp_res_001_an_update_gives_the_same_answers_as_a_new_build() {
     after.remove(3);
     w.publish(&snapshot("2"), Some("context"), |update| {
         update.remove_file("src/old.py")?;
-        update.put_file(&stored(after[0].0), Some(&after[0].1))?;
+        update.put_file(&stored(after[0].0), Content::Code(&after[0].1))?;
         assert!(update.put_edges(after[3].0, &after[3].1, &after[3].2)?);
         assert!(!update.put_edges(after[2].0, &after[2].1, &after[2].2)?);
-        update.put_data_names("setup.cfg", &BTreeSet::new())
+        update.put_file(&stored("setup.cfg"), data(&BTreeSet::new()))
     })
     .unwrap();
     writer(&new)
         .publish(&snapshot("2"), Some("context"), |update| {
             put(update, &after)?;
-            update.put_file(&stored("setup.cfg"), None)
+            update.put_file(&stored("setup.cfg"), data(&BTreeSet::new()))
         })
         .unwrap();
     assert_eq!(everything(&updated), everything(&new));
@@ -303,7 +313,12 @@ fn exp_res_001_an_update_that_contradicts_itself_publishes_nothing() {
         ("a target is removed", Box::new(|u| u.remove_file(config.0))),
         (
             "a target loses its name",
-            Box::new(|u| u.put_file(&stored(config.0), Some(&facts(vec![function("other", 3)])))),
+            Box::new(|u| {
+                u.put_file(
+                    &stored(config.0),
+                    Content::Code(&facts(vec![function("other", 3)])),
+                )
+            }),
         ),
         (
             "a candidate is removed",
@@ -337,7 +352,7 @@ fn exp_res_001_an_update_that_contradicts_itself_publishes_nothing() {
                     function("parse_config", 3),
                     function("parse_config", 9),
                 ]);
-                u.put_file(&stored(config.0), Some(&twice))
+                u.put_file(&stored(config.0), Content::Code(&twice))
             }),
         ),
         (
@@ -365,14 +380,14 @@ fn exp_cov_003_a_file_without_facts_keeps_no_edges() {
     let dir = Dir::new("unread");
     let mut w = build(&dir, &code());
     w.publish(&snapshot("2"), None, |update| {
-        update.put_file(&stored("src/main.py"), None)?;
-        update.put_file(&stored("src/plugin.py"), None)
+        update.put_file(&stored("src/main.py"), Content::Unread)?;
+        update.put_file(&stored("src/plugin.py"), Content::Unsupported)
     })
     .unwrap();
     with_view(&dir, |view| {
         let key = view.definitions("parse_config").unwrap()[0].key;
         assert!(view.references(key).unwrap().is_empty());
-        assert!(view.open_sites("parse_config").unwrap().is_empty());
+        assert!(named(view, "parse_config").is_empty());
         assert!(view.definitions("run").unwrap().is_empty());
         let paths: Vec<_> = view.facts().unwrap().into_iter().map(|f| f.0).collect();
         assert_eq!(paths, ["src/config.py", "src/legacy.py", "src/old.py"]);
@@ -394,6 +409,7 @@ fn every_outcome_and_kind_can_be_stored() {
             candidates,
             complete,
         };
+        // Only a dispatch is settled by knowing all its candidates.
         outcomes.push((dispatch, !complete));
         for reason in [
             Reason::NotFound,
@@ -409,7 +425,7 @@ fn every_outcome_and_kind_can_be_stored() {
                 candidates,
                 complete,
             };
-            outcomes.push((unresolved, !complete));
+            outcomes.push((unresolved, true));
         }
     }
     let kinds = [Calls, References, Imports, ReExports, Implements, Overrides];
@@ -428,7 +444,7 @@ fn every_outcome_and_kind_can_be_stored() {
     code[2].2 = edges.clone();
     build(&dir, &code);
     with_view(&dir, |view| {
-        let mut found = shown(&view.open_sites("parse_config").unwrap());
+        let mut found = shown(&named(view, "parse_config"));
         found.retain(|s| s.starts_with("src/main.py"));
         assert_eq!(found, open);
         assert_eq!(view.facts().unwrap()[2].1, code[2].1);
@@ -442,4 +458,146 @@ fn every_outcome_and_kind_can_be_stored() {
         Ok::<_, OpenError>(())
     })
     .unwrap();
+}
+
+#[test]
+fn exp_cov_003_an_unresolved_site_is_open_even_if_all_its_candidates_are_known() {
+    let dir = Dir::new("open");
+    let unresolved = |reason| Outcome::Unresolved {
+        reason,
+        candidates: vec![target("src/config.py", "parse_config")],
+        complete: true,
+    };
+    let other = |line, reason| {
+        let mut edge = edge(EdgeKind::Calls, line, 1, None, unresolved(reason));
+        edge.name.text = "handlers".into();
+        edge
+    };
+    let mut code = code();
+    code[2].2 = vec![
+        edge(EdgeKind::Calls, 1, 1, None, unresolved(Reason::Ambiguous)),
+        other(2, Reason::ComputedName),
+        other(3, Reason::EvaluatedCode),
+        other(4, Reason::FunctionValue),
+    ];
+    build(&dir, &code);
+    with_view(&dir, |view| {
+        let ask = |which, limit| {
+            let First { total, rows } = view.open_sites(which, limit).unwrap();
+            let at: Vec<_> = rows
+                .iter()
+                .map(|s| format!("{}:{} {:?}", s.path, s.name.at.line, s.reason.unwrap()))
+                .collect();
+            (total, at.join(", "))
+        };
+        let named = "src/main.py:1 Ambiguous, src/plugin.py:2 UntypedReceiver";
+        assert_eq!(ask(Open::Named("parse_config"), 9), (2, named.into()));
+        let any = "src/main.py:2 ComputedName, src/main.py:3 EvaluatedCode";
+        assert_eq!(ask(Open::ForAnySubject, 9), (2, any.into()));
+        let all = "src/main.py:1 Ambiguous, src/main.py:2 ComputedName, \
+                   src/main.py:3 EvaluatedCode, src/main.py:4 FunctionValue, \
+                   src/plugin.py:2 UntypedReceiver";
+        assert_eq!(ask(Open::All, 9), (5, all.into()));
+        // A limit shortens the list and not the total.
+        let first = "src/main.py:1 Ambiguous";
+        assert_eq!(ask(Open::All, 1), (5, first.into()));
+        assert_eq!(ask(Open::Named("parse_config"), 1), (2, first.into()));
+        assert_eq!(ask(Open::ForAnySubject, 0), (2, String::new()));
+    });
+}
+
+#[test]
+fn exp_cov_003_an_alias_is_a_name_of_its_target_only() {
+    let dir = Dir::new("alias");
+    let mut code = code();
+    code[2].2[1].alias = Some(token("load_config", 1, 36));
+    code[3].2[0].alias = Some(token("old_config", 1, 36));
+    let mut w = build(&dir, &code);
+    let names = || {
+        with_view(&dir, |view| {
+            let found = view.definitions("parse_config").unwrap();
+            found
+                .iter()
+                .map(|d| view.names(d.key).unwrap())
+                .collect::<Vec<_>>()
+        })
+    };
+    assert_eq!(
+        names(),
+        [
+            ["load_config", "parse_config"],
+            ["old_config", "parse_config"]
+        ]
+    );
+    // A new alias at the same site is a change.
+    code[2].2[1].alias = Some(token("read_config", 1, 36));
+    w.publish(&snapshot("2"), None, |update| {
+        assert!(update.put_edges(code[2].0, &code[2].1, &code[2].2)?);
+        Ok::<_, OpenError>(())
+    })
+    .unwrap();
+    assert_eq!(names()[0], ["parse_config", "read_config"]);
+}
+
+#[test]
+fn exp_cov_003_files_that_were_not_understood_are_named() {
+    let dir = Dir::new("problems");
+    let some = Gaps {
+        parse_errors: 2,
+        depth_cutoffs: 0,
+        possible_macro_calls: 1,
+    };
+    let names = BTreeSet::from(["parse_config".to_string()]);
+    let mut gaps = facts(vec![]);
+    gaps.gaps = some.clone();
+    let mut w = build(&dir, &code());
+    assert_eq!(with_view(&dir, |v| v.problem_files(9).unwrap().total), 0);
+    w.publish(&snapshot("2"), None, |update| {
+        update.put_file(&stored("z.rs"), Content::Code(&gaps))?;
+        update.put_file(
+            &stored("b.toml"),
+            Content::Data {
+                names: &names,
+                decoded: false,
+            },
+        )?;
+        update.put_file(&stored("c.vue"), Content::Unsupported)?;
+        update.put_file(&stored("a.py"), Content::Unread)
+    })
+    .unwrap();
+    let rows = vec![
+        ("a.py".to_string(), Problem::Unread),
+        ("b.toml".to_string(), Problem::UndecodedData),
+        ("c.vue".to_string(), Problem::Unsupported),
+        ("z.rs".to_string(), Problem::Gaps(some)),
+    ];
+    with_view(&dir, |view| {
+        let found = view.problem_files(9).unwrap();
+        assert_eq!(
+            found,
+            First {
+                total: 4,
+                rows: rows.clone()
+            }
+        );
+        let found = view.problem_files(1).unwrap();
+        assert_eq!(
+            found,
+            First {
+                total: 4,
+                rows: rows[..1].to_vec()
+            }
+        );
+        // What was found in a file that could not be decoded still counts.
+        assert_eq!(
+            view.data_files("parse_config").unwrap(),
+            ["b.toml", "setup.cfg"]
+        );
+    });
+    // A file that is repaired is no longer named.
+    w.publish(&snapshot("3"), None, |update| {
+        update.put_file(&stored("z.rs"), Content::Code(&facts(vec![])))
+    })
+    .unwrap();
+    assert_eq!(with_view(&dir, |v| v.problem_files(9).unwrap().total), 3);
 }

@@ -12,7 +12,9 @@ use place::{InUse, Place, Purpose};
 use rusqlite::{Connection, ErrorCode, FileControl, OpenFlags, Transaction, TransactionBehavior};
 use std::path::Path;
 use std::time::Duration;
-pub use tables::{DefinitionKey, StoredDefinition, StoredFile, StoredSite, Update};
+pub use tables::{
+    Content, DefinitionKey, First, Open, Problem, StoredDefinition, StoredFile, StoredSite, Update,
+};
 use zexplore_syntax::facts::FileFacts;
 
 /// Older versions can corrupt a WAL database when a checkpoint races a write.
@@ -140,9 +142,18 @@ impl View<'_> {
     pub fn references(&self, target: DefinitionKey) -> Result<Vec<StoredSite>, OpenError> {
         tables::references(&self.tx, target)
     }
-    /// The sites with this name whose targets are not all known.
-    pub fn open_sites(&self, name: &str) -> Result<Vec<StoredSite>, OpenError> {
-        tables::open_sites(&self.tx, name)
+    /// The sites that keep an answer from being complete, up to `limit` of them.
+    pub fn open_sites(&self, which: Open, limit: u32) -> Result<First<StoredSite>, OpenError> {
+        tables::open_sites(&self.tx, which, limit)
+    }
+    /// The definition's name and its aliases. An open site or a data file with any of them may
+    /// mean this definition.
+    pub fn names(&self, of: DefinitionKey) -> Result<Vec<String>, OpenError> {
+        tables::names(&self.tx, of)
+    }
+    /// The files that keep an answer from being complete, up to `limit` of them.
+    pub fn problem_files(&self, limit: u32) -> Result<First<(String, Problem)>, OpenError> {
+        tables::problem_files(&self.tx, limit)
     }
     /// The files without code that contain this name.
     pub fn data_files(&self, name: &str) -> Result<Vec<String>, OpenError> {
