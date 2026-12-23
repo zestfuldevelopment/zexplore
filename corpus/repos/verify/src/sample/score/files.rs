@@ -27,10 +27,9 @@ struct Files {
     sealed_digest: String,
     run: Value,
     failed: Option<String>,
-    /// The three files that the scorer reads itself. The sealed file holds what it needs of the
-    /// folder answers.
     reported: String,
     complete: String,
+    folders: String,
     definitions: String,
 }
 
@@ -45,6 +44,7 @@ impl Files {
             failed: None,
             reported: String::new(),
             complete: String::new(),
+            folders: String::new(),
             definitions: String::new(),
         };
         if folder.join("failed.txt").exists() {
@@ -66,8 +66,8 @@ impl Files {
             match name {
                 "reported.jsonl" => files.reported = text,
                 "complete.jsonl" => files.complete = text,
-                "definitions.jsonl" => files.definitions = text,
-                _ => {}
+                "folders.jsonl" => files.folders = text,
+                _ => files.definitions = text,
             }
         }
         Ok(files)
@@ -82,6 +82,7 @@ impl Files {
         let output = Output {
             reported: &self.reported,
             complete: &self.complete,
+            folders: &self.folders,
             definitions: &self.definitions,
         };
         Input {

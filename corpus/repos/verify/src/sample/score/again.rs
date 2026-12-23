@@ -1,7 +1,8 @@
 //! Which answers explore-review reads again after scoring, and the sheets for that.
 //!
 //! These are all answers in A, D and E that are wrong or overclaimed in one of the three results,
-//! and as many right ones, but at least 20 for the language. See "After scoring" in the plan.
+//! every label that proves a complete answer false, and as many right answers, but at least 20 for
+//! the language. See "After scoring" in the plan.
 
 use std::collections::BTreeSet;
 
@@ -44,6 +45,9 @@ impl Repository {
             }
         };
         for reading in 0..DECIDE {
+            for (part, number) in self.proven(reading, false)?.by {
+                add(part, number, true);
+            }
             for draw in array(&self.sealed["a"], "draws")? {
                 // Without a unit the place does not exist, and there is nothing to read.
                 let Some(unit) = draw["unit"].as_u64() else {
@@ -76,7 +80,7 @@ impl Repository {
     }
 
     /// The symbols of D or the questions of E, as sealed.
-    fn asked(&self, part: &str) -> impl Iterator<Item = &Value> {
+    pub(super) fn asked(&self, part: &str) -> impl Iterator<Item = &Value> {
         let all = if part == "d" {
             &self.sealed["d"]
         } else {
@@ -140,10 +144,12 @@ impl Repository {
                 needs.insert(format!("  it needs {requires}\n"));
             }
         }
+        let mut drawn = false;
         for draw in array(&self.sealed["a"], "draws")? {
             if draw["unit"] != number {
                 continue;
             }
+            drawn = true;
             let target = at(&draw["target"])?;
             for reading in 0..DECIDE {
                 match self.grade(draw, reading, false)? {
@@ -158,7 +164,22 @@ impl Repository {
                 }
             }
         }
-        let site = sample.show_unit(number, &at(unit)?);
+        let place = at(unit)?;
+        if !drawn {
+            // Its label proves a complete answer false. The engine may name nothing here.
+            let pairs = self.pairs.keys().filter(|(site, _)| *site == place);
+            let given: Vec<&Place> = pairs.map(|(_, target)| target).collect();
+            if given.is_empty() {
+                targets.insert("  no target\n".into());
+            }
+            for target in given
+                .into_iter()
+                .filter(|target| !declared.contains(*target))
+            {
+                targets.insert(format!("  the target is {}", sample.show(None, target)));
+            }
+        }
+        let site = sample.show_unit(number, &place);
         Ok(site + &self.mixed(number, targets) + &self.mixed(number, needs))
     }
 

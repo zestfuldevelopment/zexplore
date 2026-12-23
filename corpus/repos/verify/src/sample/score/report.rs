@@ -177,8 +177,10 @@ fn search(both: &[Repository; 2], key: &str, corrected: bool) -> Result<Value> {
 
 /// Whether complete claims left something out.
 fn claimed(found: &[Claims; 2]) -> Status {
-    if found.iter().any(|f| f.incomplete > 0) {
+    if found.iter().any(|f| f.incomplete + f.elsewhere > 0) {
         Status::NotMet
+    } else if found.iter().any(|f| f.open > 0) {
+        Status::Undetermined
     } else if found.iter().all(|f| f.tests >= TESTS) {
         Status::Met
     } else {
@@ -190,7 +192,7 @@ fn claimed(found: &[Claims; 2]) -> Status {
 fn badness(found: &[Claims; 2]) -> i64 {
     let each = found
         .iter()
-        .map(|f| 1000 * f.incomplete as i64 - f.tests as i64);
+        .map(|f| 1000 * (f.incomplete + f.elsewhere) as i64 - f.tests as i64);
     each.sum()
 }
 
@@ -199,7 +201,26 @@ fn claims_say(status: Status, found: &[Claims; 2]) -> String {
     let sum = |of: fn(&Claims) -> usize| of(&found[0]) + of(&found[1]);
     let (tests, incomplete) = (sum(|f| f.tests), sum(|f| f.incomplete));
     let complete = sum(|f| f.complete);
+    let (elsewhere, open) = (sum(|f| f.elsewhere), sum(|f| f.open));
     let mut says = format!("{}. ", status.text());
+    if elsewhere > 0 {
+        says += &format!(
+            "Complete answers about references that lack a use which another sample labelled: \
+             {elsewhere}. "
+        );
+        if complete == 0 {
+            return says.trim_end().to_string();
+        }
+    }
+    if open > 0 {
+        says += &format!(
+            "Complete answers that lack a use which another sample labelled, perhaps because it \
+             is linked through a file that is not there: {open}. "
+        );
+        if complete == 0 {
+            return says.trim_end().to_string();
+        }
+    }
     says += &match (complete, incomplete) {
         (0, _) => "Not tested: no answer about references claimed to be complete.".to_string(),
         (_, 0) if tests == 0 => format!(
@@ -223,6 +244,7 @@ fn claims_value(found: &[Claims; 2], full: Option<usize>) -> Value {
     let repositories = found.each_ref().map(|f| {
         json!({"asked": f.asked, "complete": f.complete, "a_test": f.tests,
             "complete_but_no_test": f.complete - f.tests, "left_something_out": f.incomplete,
+            "proven_false_by_another_sample": f.elsewhere,
             "uses_without_a_label": f.not_labelled, "why_partial": f.reasons})
     });
     json!({
@@ -247,6 +269,8 @@ fn whole(both: &[Repository; 2], scope: &str, corrected: bool) -> Result<Part> {
         }
         let mut value = claims_value(&found, Some(SYMBOLS));
         if scope == "copy" {
+            let open = found.each_ref().map(|f| f.open);
+            value["perhaps_false_by_another_sample"] = json!(open.to_vec());
             let via = found.each_ref().map(|f| f.via);
             value["uses_that_the_copy_cannot_link"] = json!(via.to_vec());
         }
@@ -287,7 +311,8 @@ fn folder(both: &[Repository; 2], corrected: bool) -> Result<Part> {
         for (at, own) in found.iter().enumerate() {
             let own = json!({"asked": own.asked, "a_test": own.tests,
                 "complete_but_no_test": own.complete - own.tests,
-                "left_something_out": own.incomplete, "uses_without_a_label": own.not_labelled,
+                "left_something_out": own.incomplete,
+                "proven_false_by_another_sample": own.elsewhere, "uses_without_a_label": own.not_labelled,
                 "used_outside_its_file": own.outside, "without_a_measured_symbol": own.no_symbol,
                 "files_in_the_folder": own.files});
             value["repositories"][at] = own;
@@ -329,21 +354,30 @@ fn results(both: &[Repository; 2], corrected: bool) -> Result<Results> {
     let a = draws(both, corrected)?;
     let mut headline = vec![a.says];
     let b = search(both, "b", corrected)?;
-    let strict = &b["readings"][READINGS[0]]["repositories"];
-    let own = |at: usize| strict[at]["all"]["missed_claimed_complete"].as_u64();
-    let missed: u64 = [0, 1].into_iter().filter_map(own).sum();
-    if missed > 0 {
-        headline.push(format!(
-            "References in B that are missing from an answer that claimed to be complete: {missed}."
-        ));
-    }
     let mut floors = vec![("wrong references", a.status)];
     let mut value = json!({"a": a.value, "b": b,
         "c": search(both, "c", corrected)?});
     if both[0].sealed["language"] == "rust" {
-        headline.push(RUST.into());
-        value["d"] = json!(RUST);
-        value["e"] = json!(RUST);
+        let mut says = RUST.to_string();
+        let mut most = 0;
+        for reading in 0..DECIDE {
+            for repository in both {
+                let proven = repository.proven(reading, corrected)?;
+                let all = [&proven.whole, &proven.copy, &proven.open, &proven.folders];
+                most = most.max(all.iter().map(|all| all.len()).sum());
+            }
+        }
+        if most > 0 {
+            // Even one breaks the reason for leaving D and E out.
+            says = format!(
+                "Complete answers about references: not met. The engine gave complete answers, \
+                 and at least {most} of them lack a labelled use."
+            );
+            floors.push(("complete answers", Status::NotMet));
+        }
+        headline.push(says.clone());
+        value["d"] = json!(says);
+        value["e"] = json!(says);
         return Ok(Results {
             value,
             floors,

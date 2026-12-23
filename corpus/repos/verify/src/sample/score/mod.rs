@@ -13,12 +13,13 @@
 //! - A missed reference is `missed_disclosed` if the answer about the target's name lists the site
 //!   as unresolved, and `missed_not_known` if that list is cut and lacks the site. The engine
 //!   lists 20 places at most.
-//! - `missed_claimed_complete` is a missed reference in B whose answer claimed to be complete. The
-//!   floor is about D and E, so this only stands in the headline.
+//! - `missed_claimed_complete` is a missed reference in B whose answer about the whole repository
+//!   claimed to be complete. What such a miss does to the floor is in `proof.rs`.
 //! - After a correction, a unit has one label for every reading, because the source was read again.
 
 pub mod again;
 pub mod files;
+mod proof;
 mod report;
 pub mod stats;
 
@@ -64,6 +65,7 @@ pub struct Input<'a> {
 pub struct Output<'a> {
     pub reported: &'a str,
     pub complete: &'a str,
+    pub folders: &'a str,
     pub definitions: &'a str,
 }
 
@@ -198,6 +200,8 @@ pub struct Repository {
     definitions: BTreeMap<Place, String>,
     /// By scope and name.
     answers: BTreeMap<(String, String), Answer>,
+    /// The uses of each complete answer in a folder, by its symbol.
+    in_folders: BTreeMap<Place, BTreeSet<Place>>,
     /// The first label of each unit and the second one, if it is another.
     labels: BTreeMap<usize, (Label, Option<Label>)>,
     corrected: BTreeMap<usize, Label>,
@@ -292,13 +296,28 @@ fn lines<T>(name: &str, text: &str, read: impl Fn(&Value) -> Option<T>) -> Resul
     text.lines().enumerate().map(one).collect()
 }
 
+fn normal_places(value: &Value, normal: &dyn Fn(&Place) -> Place) -> Option<BTreeSet<Place>> {
+    let all = value.as_array()?.iter();
+    all.map(|value| place(value).map(|place| normal(&place)))
+        .collect()
+}
+
+/// The symbol and the uses of an answer in a folder, if it is complete.
+fn in_folder(
+    value: &Value,
+    normal: &dyn Fn(&Place) -> Place,
+) -> Option<Option<(Place, BTreeSet<Place>)>> {
+    (value["operation"] == "references").then_some(())?;
+    if !value["complete"].as_bool()? {
+        return Some(None);
+    }
+    let symbol = normal(&place(&value["definition"])?);
+    Some(Some((symbol, normal_places(&value["uses"], normal)?)))
+}
+
 fn answer(value: &Value, normal: &dyn Fn(&Place) -> Place) -> Option<((String, String), Answer)> {
     let word = |key: &str| Some(value[key].as_str()?.to_string());
-    let places = |value: &Value| -> Option<BTreeSet<Place>> {
-        let all = value.as_array()?.iter();
-        all.map(|value| place(value).map(|place| normal(&place)))
-            .collect()
-    };
+    let places = |value: &Value| normal_places(value, normal);
     let complete = value["complete"].as_bool()?;
     let unresolved = &value["unresolved"];
     let (sites, all_listed) = if unresolved.is_null() {
@@ -329,7 +348,7 @@ impl Repository {
     fn new(input: Input) -> Result<Repository> {
         let normal = input.normal;
         let (mut pairs, mut definitions) = (BTreeMap::new(), BTreeMap::new());
-        let mut answers = BTreeMap::new();
+        let (mut answers, mut in_folders) = (BTreeMap::new(), BTreeMap::new());
         if let Some(output) = &input.output {
             let known = |value: &Value| {
                 let evidence = value["evidence"].as_str()?;
@@ -345,6 +364,8 @@ impl Repository {
             }
             let all = lines("complete.jsonl", output.complete, |v| answer(v, normal))?;
             answers.extend(all);
+            let all = lines("folders.jsonl", output.folders, |v| in_folder(v, normal))?;
+            in_folders.extend(all.into_iter().flatten());
         }
         let sealed = input.sealed;
         let mut labels = BTreeMap::new();
@@ -396,6 +417,7 @@ impl Repository {
             whole_corrected: new(&input.corrected.whole)?,
             folders_corrected: new(&input.corrected.folders)?,
             corrected,
+            in_folders,
             sealed: sealed.clone(),
             failed: input.failed,
             pairs,
@@ -583,8 +605,12 @@ impl Repository {
             }
             found.asked += 1;
             let name = text(value, "name")?.to_string();
-            match self.answers.get(&(scope.to_string(), name)) {
-                Some(answer) if answer.complete => found.add(&labels, &answer.uses, there),
+            match self.answers.get(&(scope.to_string(), name.clone())) {
+                Some(answer) if answer.complete => {
+                    if found.add(&labels, &answer.uses, there) {
+                        found.false_ones.insert(name);
+                    }
+                }
                 Some(answer) => {
                     for reason in &answer.reasons {
                         *found.reasons.entry(reason.clone()).or_default() += 1;
@@ -601,6 +627,12 @@ impl Repository {
                 found.via += via.count();
             }
         }
+        let proven = self.proven(reading, corrected)?;
+        if scope == "whole" {
+            found.prove(&proven.whole, &BTreeSet::new());
+        } else {
+            found.prove(&proven.copy, &proven.open);
+        }
         Ok(found)
     }
 
@@ -614,13 +646,17 @@ impl Repository {
             };
             found.asked += 1;
             let reported = array(value, "reported")?.iter().map(at);
-            found.add(&labels, &reported.collect::<Result<_>>()?, |_| true);
-            let own = at(&value["symbol"])?.path;
+            let symbol = at(&value["symbol"])?;
+            if found.add(&labels, &reported.collect::<Result<_>>()?, |_| true) {
+                found.false_ones.insert(proof::key(&symbol));
+            }
+            let own = symbol.path;
             let elsewhere = |uses: &Vec<Use>| uses.iter().any(|u| u.place.path != own);
             found.outside += usize::from(first.as_ref().is_some_and(elsewhere));
             found.files.push(value["files"].as_u64().ok_or(BAD)?);
             found.no_symbol += usize::from(labels.iter().any(|label| label.is_none()));
         }
+        found.prove(&self.proven(reading, corrected)?.folders, &BTreeSet::new());
         Ok(found)
     }
 }
@@ -729,6 +765,12 @@ struct Claims {
     tests: usize,
     /// Complete claims that did.
     incomplete: usize,
+    /// Which ones, as `proof.rs` names them.
+    false_ones: BTreeSet<String>,
+    /// Complete answers that only the labels of another sample prove false.
+    elsewhere: usize,
+    /// In the copy: those that may lack a use because of a file that is not in it.
+    open: usize,
     /// Uses in complete answers that no label holds.
     not_labelled: usize,
     reasons: BTreeMap<String, usize>,
@@ -748,13 +790,13 @@ impl Draws {
 }
 
 impl Claims {
-    /// Grades an answer that claims to be complete.
+    /// Grades an answer that claims to be complete, and says whether it left something out.
     fn add(
         &mut self,
         labels: &[&Option<Vec<Use>>],
         reported: &BTreeSet<Place>,
         there: impl Fn(&Use) -> bool,
-    ) {
+    ) -> bool {
         self.complete += 1;
         let expected = |label: &&Option<Vec<Use>>| -> BTreeSet<Place> {
             let uses = label.iter().flatten().filter(|u| there(u));
@@ -764,12 +806,20 @@ impl Claims {
         // A test only if every reader lists something.
         self.tests += usize::from(expected.iter().all(|uses| !uses.is_empty()));
         // Every use that any reader lists has to be there.
-        self.incomplete += usize::from(expected.iter().any(|uses| !uses.is_subset(reported)));
+        let bad = expected.iter().any(|uses| !uses.is_subset(reported));
+        self.incomplete += usize::from(bad);
         let labelled = |site: &&Place| {
             let mut all = labels.iter().filter_map(|label| label.as_ref()).flatten();
             all.any(|u| u.place == **site)
         };
         self.not_labelled += reported.iter().filter(|site| !labelled(site)).count();
+        bad
+    }
+
+    /// Adds what the labels of all samples prove.
+    fn prove(&mut self, proven: &BTreeSet<String>, open: &BTreeSet<String>) {
+        self.elsewhere = proven.difference(&self.false_ones).count();
+        self.open = open.difference(&self.false_ones).count();
     }
 }
 

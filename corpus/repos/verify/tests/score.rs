@@ -46,6 +46,7 @@ struct Repo {
     sealed: Value,
     reported: String,
     complete: String,
+    folders: String,
     definitions: String,
     failed: bool,
     corrected: Corrected,
@@ -63,6 +64,7 @@ impl Repo {
                 "not_utf8": [], "not_in_the_copy": {}}),
             reported: String::new(),
             complete: String::new(),
+            folders: String::new(),
             definitions: String::new(),
             failed: false,
             corrected: Corrected::default(),
@@ -158,6 +160,7 @@ impl Repo {
         let output = Output {
             reported: &self.reported,
             complete: &self.complete,
+            folders: &self.folders,
             definitions: &self.definitions,
         };
         Input {
@@ -183,7 +186,7 @@ fn used(line: usize) -> Value {
 }
 
 fn word(place: &Place) -> String {
-    ["load", "loads"][usize::from(place.line == 2)].to_string()
+    ["load", "loads", "third"][place.line.clamp(1, 3) - 1].to_string()
 }
 
 fn pair() -> [Repo; 2] {
@@ -499,9 +502,11 @@ fn exp_acc_002_references_that_were_found_or_missed() {
     let report = run(&repos);
     let found = found(&report, "b", "strict", "all");
     assert_eq!(found["missed_claimed_complete"], 2);
+    // Both are missing from one answer.
     assert!(says(
         &report,
-        "missing from an answer that claimed to be complete: 2."
+        "whole repository: not met. Complete answers about references that lack a use which \
+         another sample labelled: 1."
     ));
     // It has no answer about `loads` at all.
     assert_eq!(found["missed_silent"], 1);
@@ -660,12 +665,22 @@ fn exp_acc_005_a_complete_claim_has_to_hold_what_either_reader_lists() {
     let report = run(&repos);
     let whole = &report["result"]["d"]["whole"];
     assert_eq!(whole["result"], "not shown");
+    let strict = &whole["readings"]["strict"]["repositories"][0];
+    assert_eq!([&strict["a_test"], &strict["complete_but_no_test"]], [4, 1]);
     assert_eq!(whole["readings"]["reader_1"]["result"], "met");
     // Here they find one more.
     repos[0].sealed["d"][0]["disputed"] = json!([used(10), used(12)]);
     let report = run(&repos);
     let whole = &report["result"]["d"]["whole"];
     assert_eq!(whole["result"], "not met");
+    let strict = &whole["readings"]["strict"]["repositories"][0];
+    assert_eq!(
+        [
+            &strict["left_something_out"],
+            &strict["proven_false_by_another_sample"]
+        ],
+        [1, 0]
+    );
     assert_eq!(whole["readings"]["reader_1"]["result"], "met");
     assert_eq!(
         whole["readings"]["without_disputed"]["repositories"][0]["asked"],
@@ -1117,4 +1132,345 @@ fn exp_acc_001_the_sheets_do_not_say_which_target_is_whose() {
     let other = std::fs::read_to_string(twin.join("sheets/again-whole.txt")).unwrap();
     assert_eq!(other, expected);
     assert!(f.run(&["again", twin.to_str().unwrap(), "some"]).is_err());
+}
+
+#[test]
+fn exp_acc_001_what_one_result_alone_finds_wrong_is_read_again() {
+    // Right by the second reader, wrong by the first one and so in the strict result.
+    let mut repos = pair();
+    repos[0].unit(1, reference(loads(), "syntax"));
+    repos[0].second_reader(1, reference(load(), "syntax"));
+    // This one is wrong by the second reader only.
+    repos[0].second_reader(2, reference(loads(), "syntax"));
+    let bad = |repos: &[Repo; 2], kind: Kind| {
+        let both = chosen(repos, false);
+        both.map(|own| own.get(&(kind, true)).copied().unwrap_or_default())
+    };
+    // And this draw is among the first 77 of the second reader only.
+    repos[0].draw(150, loads(), "syntactic", right());
+    repos[0].unit(150, reference(load(), "syntax"));
+    let draws = repos[0].sealed["a"]["draws"].as_array_mut().unwrap();
+    let last = draws.last_mut().unwrap();
+    last["strict"] = Value::Null;
+    last["reader_1"] = Value::Null;
+    assert_eq!(bad(&repos, Kind::Unit), [3, 0]);
+    // The answer about the copy lacks a use, and the one about the repository has it.
+    repos[1].d(301, &[10, 11], &[10, 11]);
+    let (whole, copy) = repos[1].complete.split_once('\n').unwrap();
+    let copy = copy.replace("\"line\":11", "\"line\":12");
+    repos[1].complete = format!("{whole}\n{copy}");
+    assert_eq!(bad(&repos, Kind::Whole), [0, 1]);
+    // Right ones are also taken from the copy, where more answers are complete.
+    let mut repos = pair();
+    for repo in &mut repos {
+        repo.sealed["a"]["draws"] = json!([]);
+        repo.d(301, &[10], &[10]);
+        repo.complete = repo
+            .complete
+            .lines()
+            .skip(1)
+            .map(|l| format!("{l}\n"))
+            .collect();
+    }
+    let both = chosen(&repos, false);
+    assert!(both.iter().all(|own| own[&(Kind::Whole, false)] == 1));
+}
+
+#[test]
+fn exp_acc_005_the_worst_reading_is_the_one_in_the_headline() {
+    // By the first reader one answer is false, and by the second reader two others are. The
+    // sentence is that of the strict result, with all three.
+    let mut repos = tested();
+    let local = || json!([{"role": "local"}]);
+    let targets = [(201, load()), (202, loads()), (203, at("a.py", 3, 5))];
+    for (at, (unit, target)) in targets.into_iter().enumerate() {
+        let name = ["load", "loads", "third"][at];
+        repos[0].answers(
+            json!({"name": name, "scope": "whole", "complete": true, "reasons": [],
+            "definition": target, "uses": (1..=77).map(site).collect::<Vec<_>>()}),
+        );
+        let own = reference(target, "syntax");
+        let (one, two) = if at == 0 {
+            (own, local())
+        } else {
+            (local(), own)
+        };
+        repos[0].b(unit, one);
+        repos[0].second_reader(unit, two);
+    }
+    let report = run(&repos);
+    assert!(says(
+        &report,
+        "whole repository: not met. Complete answers about references that lack \
+        a use which another sample labelled: 3."
+    ));
+    let by_one = |reading: &str| {
+        report["result"]["d"]["whole"]["readings"][reading]["repositories"][0]
+            ["proven_false_by_another_sample"]
+            .clone()
+    };
+    assert_eq!([by_one("reader_1"), by_one("reader_2")], [1, 2]);
+}
+
+/// Five complete claims of D in each repository that are a test and hold every use.
+fn tested() -> [Repo; 2] {
+    let mut repos = pair();
+    for repo in &mut repos {
+        for number in 301..=305 {
+            repo.d(number, &[10], &[10]);
+        }
+    }
+    repos
+}
+
+/// The engine's answer about `load`, which it calls complete, with these uses.
+fn about_load(repo: &mut Repo, scope: &str, uses: impl Iterator<Item = usize>) {
+    let uses: Vec<Value> = uses.map(site).collect();
+    repo.answers(
+        json!({"name": "load", "scope": scope, "complete": true, "reasons": [],
+        "definition": load(), "uses": uses}),
+    );
+}
+
+fn result<'r>(report: &'r Value, scope: &str) -> &'r str {
+    report["result"]["d"][scope]["result"].as_str().unwrap()
+}
+
+#[test]
+fn exp_acc_005_a_use_that_b_labelled_proves_a_complete_answer_false() {
+    let mut repos = tested();
+    repos[0].b(201, reference(load(), "syntax"));
+    repos[0].reports(201, load(), "syntactic");
+    about_load(&mut repos[0], "whole", (1..=77).chain([201]));
+    let report = run(&repos);
+    assert_eq!(
+        [result(&report, "whole"), result(&report, "copy")],
+        ["met"; 2]
+    );
+    // A clean answer that D did not ask about is no test.
+    let own = |report: &Value| {
+        report["result"]["d"]["whole"]["readings"]["strict"]["repositories"][0].clone()
+    };
+    assert_eq!([&own(&report)["complete"], &own(&report)["a_test"]], [5, 5]);
+
+    // Now it lacks the use, although the engine reported it in another answer.
+    repos[0].complete = repos[0]
+        .complete
+        .lines()
+        .take(10)
+        .map(|l| format!("{l}\n"))
+        .collect();
+    about_load(&mut repos[0], "whole", 1..=77);
+    let report = run(&repos);
+    assert_eq!(
+        [result(&report, "whole"), result(&report, "copy")],
+        ["not met", "met"]
+    );
+    let found = own(&report);
+    assert_eq!(
+        [
+            &found["a_test"],
+            &found["left_something_out"],
+            &found["proven_false_by_another_sample"]
+        ],
+        [5, 0, 1]
+    );
+    assert!(says(
+        &report,
+        "The floor for false completeness is not met."
+    ));
+    // The label is read again, and a correction can take the proof away.
+    assert_eq!(chosen(&repos, false)[0][&(Kind::Unit, true)], 1);
+    repos[0]
+        .corrected
+        .units
+        .insert(201, reference(loads(), "syntax"));
+    let report = run(&repos);
+    assert_eq!(result(&report, "whole"), "not met");
+    assert_eq!(
+        report["result_after_corrections"]["d"]["whole"]["result"],
+        "met"
+    );
+    assert!(says(
+        &report,
+        "Met only because of corrections: complete answers in whole"
+    ));
+}
+
+#[test]
+fn exp_acc_005_one_reader_is_enough_to_prove_an_answer_false() {
+    for first in [true, false] {
+        let mut repos = tested();
+        let local = json!([{"role": "local"}]);
+        let (one, two) = (reference(load(), "syntax"), local);
+        let (one, two) = if first { (one, two) } else { (two, one) };
+        repos[1].b(201, one);
+        repos[1].second_reader(201, two);
+        about_load(&mut repos[1], "whole", 1..=77);
+        let report = run(&repos);
+        assert_eq!(result(&report, "whole"), "not met");
+        let readings = &report["result"]["d"]["whole"]["readings"];
+        let of = |reading: &str| {
+            readings[reading]["repositories"][1]["proven_false_by_another_sample"].clone()
+        };
+        let alone = [u64::from(first), u64::from(!first)];
+        assert_eq!(of("strict"), 1);
+        assert_eq!([of("reader_1"), of("reader_2")], alone);
+        assert_eq!(of("without_disputed"), 0);
+    }
+}
+
+#[test]
+fn exp_acc_005_the_copy_is_undetermined_if_the_use_may_be_linked_elsewhere() {
+    let mut repos = tested();
+    repos[0].b(201, reference(load(), "syntax"));
+    about_load(&mut repos[0], "copy", 1..=77);
+    // Nothing is left out of the copy, so the use is there.
+    assert_eq!(result(&run(&repos), "copy"), "not met");
+    // The label does not say whether the use goes through this file.
+    repos[0].sealed["not_in_the_copy"] = json!({"view.vue": "file"});
+    let report = run(&repos);
+    assert_eq!(
+        [result(&report, "whole"), result(&report, "copy")],
+        ["met", "undetermined"]
+    );
+    assert!(says(
+        &report,
+        "perhaps because it is linked through a file that is not there: 1."
+    ));
+    // The site itself, or the symbol, is not in the copy.
+    for file in ["b.py", "a.py"] {
+        let mut repos = tested();
+        for repo in &mut repos {
+            repo.sealed["d"] = json!([]);
+        }
+        repos[0].b(201, reference(load(), "syntax"));
+        about_load(&mut repos[0], "copy", 1..=77);
+        repos[0].sealed["not_in_the_copy"] = json!({file: "not UTF-8"});
+        assert_eq!(result(&run(&repos), "copy"), "not shown");
+    }
+    // A whole answer says how each use is linked, so a proof there is certain. Here E labels a use
+    // of `load`, and the answer that lacks it is that of another symbol with this name.
+    let mut repos = tested();
+    repos[0].sealed["not_in_the_copy"] = json!({"view.vue": "file"});
+    repos[0].e(json!([used(400)]), &[400]);
+    about_load(&mut repos[0], "copy", 1..=77);
+    assert_eq!(result(&run(&repos), "copy"), "not met");
+    // What a whole answer proves is not also listed as open.
+    repos[0].b(401, reference(load(), "syntax"));
+    let report = run(&repos);
+    let copy = &report["result"]["d"]["copy"]["readings"]["strict"];
+    assert_eq!(copy["perhaps_false_by_another_sample"], json!([0, 0]));
+    repos[0].unit(401, json!([{"role": "local"}]));
+    let mut linked = used(400);
+    linked["via"] = json!("view.vue");
+    repos[0].sealed["e"]["answers"][0]["uses"] = json!([linked]);
+    assert_eq!(result(&run(&repos), "copy"), "met");
+}
+
+#[test]
+fn exp_acc_005_a_labelled_use_proves_an_answer_in_a_folder_false() {
+    let symbol = at("src/a.py", 1, 5);
+    let folder = |uses: &[Value], complete: bool| {
+        let mut line = json!({"file": "src/a.py", "name": "load", "operation": "references",
+            "symbols": 1, "complete": complete});
+        if complete {
+            line["definition"] = symbol.clone();
+            line["uses"] = json!(uses);
+        }
+        format!("{line}\n")
+    };
+    let with = |path: &str, folders: &str| {
+        let mut repos = pair();
+        repos[0].b(201, reference(symbol.clone(), "syntax"));
+        repos[0].sealed["units"]["000201"]["path"] = json!(path);
+        repos[0].folders = folders.to_string();
+        let report = run(&repos);
+        report["result"]["e"]["result"]
+            .as_str()
+            .unwrap()
+            .to_string()
+    };
+    let used = at("src/deep/b.py", 201, 1);
+    assert_eq!(with("src/deep/b.py", &folder(&[], true)), "not met");
+    assert_eq!(with("src/deep/b.py", &folder(&[used], true)), "not shown");
+    assert_eq!(with("src/deep/b.py", &folder(&[], false)), "not shown");
+    // Not in that folder.
+    assert_eq!(with("srcs/b.py", &folder(&[], true)), "not shown");
+    assert_eq!(with("b.py", &folder(&[], true)), "not shown");
+}
+
+#[test]
+fn exp_acc_005_an_answer_that_two_samples_prove_false_counts_once() {
+    let mut repos = tested();
+    // D asks about `load` too, and its label and that of B show different uses.
+    repos[0].d(306, &[10, 11], &[10]);
+    repos[0].complete = repos[0].complete.replace("name306", "load");
+    repos[0].sealed["d"][5]["name"] = json!("load");
+    for unit in 1..=77 {
+        repos[0].unit(unit, json!([{"role": "local"}]));
+    }
+    repos[0].b(201, reference(load(), "syntax"));
+    let report = run(&repos);
+    let own = &report["result"]["d"]["whole"]["readings"]["strict"]["repositories"][0];
+    assert_eq!(
+        [
+            &own["left_something_out"],
+            &own["proven_false_by_another_sample"]
+        ],
+        [1, 0]
+    );
+    // By the label of B alone it is still false.
+    repos[0].sealed["d"][5]["uses"] = json!([used(10)]);
+    let report = run(&repos);
+    let own = &report["result"]["d"]["whole"]["readings"]["strict"]["repositories"][0];
+    assert_eq!(
+        [
+            &own["left_something_out"],
+            &own["proven_false_by_another_sample"]
+        ],
+        [0, 1]
+    );
+    assert_eq!(result(&report, "whole"), "not met");
+}
+
+#[test]
+fn exp_acc_005_a_false_complete_answer_in_rust_is_no_untested_language() {
+    let mut repos = pair();
+    for repo in &mut repos {
+        repo.sealed["language"] = json!("rust");
+    }
+    assert!(says(
+        &run(&repos),
+        "not tested, because the engine never gives one"
+    ));
+    about_load(&mut repos[1], "whole", 1..=76);
+    let report = run(&repos);
+    assert!(says(
+        &report,
+        "not met. The engine gave complete answers, and at least 1 of them"
+    ));
+    assert!(!says(&report, "not tested"));
+}
+
+#[test]
+fn exp_acc_005_the_sheet_of_a_use_that_proves_an_answer_false_does_not_say_who_missed_it() {
+    let f = Fixture::with("proof", false, &[("main.py", SOURCE.as_bytes())]);
+    seal(&f, ("main.py", 1, 5));
+    let answer = json!({"name": "loads", "scope": "whole", "operation": "references",
+        "complete": true, "reasons": [], "definition": at("main.py", 2, 5), "uses": []});
+    f.engine(&format!("{answer}\n"), "");
+    f.ok(&["again", f.twin().to_str().unwrap()]);
+    let site = number_of(&f, "units-1", "main.py:3:13");
+    let sheet = f.get("sheets/again.txt");
+    let start = sheet.find(&format!("{site} main.py:3:13 loads\n")).unwrap();
+    let mut lines: Vec<&str> = sheet[start..].lines().skip(2).take(4).collect();
+    lines.sort_unstable();
+    let expected = [
+        "    def >>loads<<(): load()",
+        "  no target",
+        "  or",
+        "  the target is main.py:2:5",
+    ];
+    assert_eq!(lines, expected);
 }
