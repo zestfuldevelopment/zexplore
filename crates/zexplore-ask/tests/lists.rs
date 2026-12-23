@@ -10,12 +10,13 @@ use zexplore::request::Request;
 use zexplore_index::update::Updater;
 use zexplore_index::worktree::{Scope, Worktree};
 
-// `parse` is used in its folder and at the top. `parse_line` is used under another name too.
+// `parse` is used in its folder and at the top. `parse_line` is used under another name too. Two
+// files define a `load`, so only a question about one of the files can get a complete answer.
 const CONFIG: &str = "def parse(text):\n    return parse_line(text)\n\n\n\
                       def parse_line(line):\n    return len(line)\n";
 const USE: &str = "from app.config import parse, parse_line as line\n\n\n\
                    def load(text):\n    return parse(text) + line(text)\n";
-const MAIN: &str = "from app.config import parse\n\n\ndef start(text):\n    return parse(text)\n";
+const MAIN: &str = "from app.config import parse\n\n\ndef load(text):\n    return parse(text)\n";
 const CODE: [(&str, &str); 4] = [
     ("app/__init__.py", ""),
     ("app/config.py", CONFIG),
@@ -123,8 +124,8 @@ fn at(path: &str, line: u32, column: u32) -> Value {
     json!({"path": path, "line": line, "column": column})
 }
 
-/// By hand: each name, its definition, its uses in `app/`, and those outside it.
-fn expected() -> [(&'static str, Value, Vec<Value>, Vec<Value>); 4] {
+/// By hand: each name, its definition in `app/`, its uses there, and those outside it.
+fn expected() -> [(&'static str, Value, Vec<Value>, Vec<Value>); 3] {
     [
         ("load", at("app/use.py", 4, 5), vec![], vec![]),
         (
@@ -143,7 +144,6 @@ fn expected() -> [(&'static str, Value, Vec<Value>, Vec<Value>); 4] {
             ],
             vec![],
         ),
-        ("start", at("main.py", 4, 5), vec![], vec![]),
     ]
 }
 
@@ -183,15 +183,15 @@ fn exp_acc_001_the_lists_are_those_worked_out_by_hand() {
             line
         };
         complete.push(with(json!({"scope": "whole", "complete": false})));
-        complete.push(with(
-            json!({"scope": "copy", "complete": true, "definition": definition,
-            "uses": uses}),
-        ));
-        // `start` is defined at the top, which is no folder.
-        if name != "start" {
-            folders.push(with(json!({"folder": "app", "complete": true,
-                "definition": definition, "uses": inside})));
-        }
+        complete.push(with(if name == "load" {
+            json!({"scope": "copy", "complete": false})
+        } else {
+            json!({"scope": "copy", "complete": true, "definition": definition, "uses": uses})
+        }));
+        // The `load` at the top is in no folder, so nobody asks about it.
+        let file = &definition["path"];
+        folders.push(with(json!({"file": file, "symbols": 1, "complete": true,
+            "definition": definition, "uses": inside})));
     }
     assert_eq!(sorted(f.lines("out/reported.jsonl")), sorted(reported));
     assert_eq!(sorted(f.lines("out/complete.jsonl")), sorted(complete));
@@ -199,7 +199,7 @@ fn exp_acc_001_the_lists_are_those_worked_out_by_hand() {
 
     // Whoever runs it learns numbers, and no name or place.
     let of = |questions: u32, complete: u32| json!({"questions": questions, "complete_answers": complete, "answers_with_links": 0});
-    let counts = json!({"reported": 7, "whole": of(4, 0), "copy": of(4, 4), "folders": of(3, 3)});
+    let counts = json!({"reported": 7, "whole": of(3, 0), "copy": of(3, 2), "folders": of(3, 3)});
     assert_eq!(run["counts"], counts);
 
     // A list is frozen once it is there.
@@ -208,6 +208,38 @@ fn exp_acc_001_the_lists_are_those_worked_out_by_hand() {
     assert_eq!(again.status.code(), Some(2));
     assert!(said(&again).contains("not replaced"), "{}", said(&again));
     assert_eq!(fs::read(f.0.join("out/reported.jsonl")).unwrap(), before);
+}
+
+/// A namespace is a symbol with a name, and not a file's own module. A submodule is no reason to
+/// stop, because the engine never follows one.
+#[test]
+fn exp_acc_001_a_namespace_is_no_module_and_a_submodule_does_not_stop_the_run() {
+    let f = Folder::new("namespace");
+    let code = "export namespace Reader {\n  export function read() {}\n}\nReader.read();\n";
+    f.repository("whole", &[("src/reader.ts", code)]);
+    f.repository("copy", &[("src/reader.ts", code)]);
+    // A clone without its submodules has an empty folder for each.
+    fs::create_dir(f.0.join("whole/vendor")).unwrap();
+    let entry = format!("160000,{},vendor", "1".repeat(40));
+    let user = ["-c", "user.name=t", "-c", "user.email=t@example.invalid"];
+    let add = ["update-index", "--add", "--cacheinfo", &entry];
+    for args in [&add[..], &["commit", "-qm", "submodule"]] {
+        let mut git = Command::new("git");
+        let status = git
+            .current_dir(f.0.join("whole"))
+            .args(user)
+            .args(args)
+            .status();
+        assert!(status.unwrap().success());
+    }
+    let output = f.sample();
+    let counts = f.recorded(&output)["counts"].clone();
+    let with_links = |part: &str| counts[part]["answers_with_links"].clone();
+    assert_eq!([with_links("whole"), with_links("copy")], [2, 0]);
+    let line = json!({"site": at("src/reader.ts", 4, 1), "target": at("src/reader.ts", 1, 18),
+        "module": false, "evidence": "syntactic"});
+    let reported = f.lines("out/reported.jsonl");
+    assert!(reported.contains(&line), "{reported:#?}");
 }
 
 /// The repository can be a sealed one, so a message shows nothing of it.
@@ -317,6 +349,8 @@ fn exp_acc_005_every_question_gets_the_answer_of_the_engine() {
     let output = command(&questions, "fixtures", "work");
     let run = f.recorded(&output);
     assert_eq!(run["counts"], json!({"questions": 4}));
+    let again = command(&questions, "fixtures", "again");
+    assert!(said(&again).contains("not replaced"), "{}", said(&again));
     let lines = f.lines("out/results.jsonl");
     assert_eq!(lines.len(), questions.len());
 

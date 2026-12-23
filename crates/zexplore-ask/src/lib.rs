@@ -111,25 +111,24 @@ impl Repository {
         })
     }
 
-    /// Every name that a file in a supported language defines, with the folder of the file. The
-    /// top of the repository is an empty text.
+    /// Every file in a supported language with each name that it defines.
     pub fn names(&self) -> Result<BTreeSet<(String, String)>> {
         let worktree = &self.engine.worktree;
         let listing = worktree.check(None, &mut Known::default());
         let listing = listing.map_err(|_| "the files could not be listed")?;
-        let (mut folders, mut files) = (Vec::new(), Vec::new());
+        let (mut paths, mut files) = (Vec::new(), Vec::new());
         for (path, entry) in &listing.entries {
             if let (Entry::File { sha256 }, Some(grammar)) = (entry, Grammar::from_path(path)) {
                 let bytes = worktree.bytes(path, sha256);
                 files.push((grammar, bytes.ok_or("a file changed during the run")?));
-                folders.push(path.rsplit_once('/').map_or("", |(folder, _)| folder));
+                paths.push(path);
             }
         }
         let files: Vec<_> = files.iter().map(|(g, bytes)| (*g, &bytes[..])).collect();
         let mut names = BTreeSet::new();
-        for (folder, facts) in folders.iter().zip(extract_all(&files)) {
+        for (path, facts) in paths.into_iter().zip(extract_all(&files)) {
             let own = facts.definitions.into_iter().map(|d| d.name.text);
-            names.extend(own.map(|name| (folder.to_string(), name)));
+            names.extend(own.map(|name| (path.clone(), name)));
         }
         Ok(names)
     }
@@ -224,30 +223,35 @@ impl Uses {
     }
 }
 
-/// Asks for the uses of each name. `folder` limits a question to one folder.
+/// Asks for the uses of each name. With a file, for those of the symbols that it defines, in its
+/// folder.
 fn uses(
     repository: &Repository,
     asked: &[(Option<&str>, &str)],
     line: impl Fn(Option<&str>, &str) -> Value,
 ) -> Result<Uses> {
-    let request = |(folder, name): &(Option<&str>, &str)| {
+    let request = |(file, name): &(Option<&str>, &str)| {
         let mut request =
             json!({"version": 1, "operation": "references", "target": {"name": name}});
-        if let Some(folder) = folder {
+        if let Some((file, folder)) = file.and_then(|file| Some((file, folder_of(file)?))) {
+            request["target"]["path"] = json!(file);
             request["scope"] = json!([folder]);
         }
         request
     };
     let requests: Vec<Value> = asked.iter().map(request).collect();
     let mut uses = Uses::default();
-    for ((folder, name), result) in asked.iter().zip(repository.ask_all(&requests)?) {
+    for ((file, name), result) in asked.iter().zip(repository.ask_all(&requests)?) {
         let Some(Answer::References { subjects, sites }) = &result.answer else {
             return Err("an answer is not about references".into());
         };
         let complete = result.status == Status::Complete;
-        let mut line = line(*folder, name);
+        let mut line = line(*file, name);
         line["operation"] = json!("references");
         line["complete"] = json!(complete);
+        if file.is_some() {
+            line["symbols"] = json!(subjects.len());
+        }
         let mut found = Vec::new();
         for site in sites {
             let target = subjects.get(site.to).ok_or("a use has no target")?;
@@ -279,6 +283,11 @@ fn uses(
     Ok(uses)
 }
 
+/// The folder that holds a file, or nothing for one at the top of the repository.
+fn folder_of(path: &str) -> Option<&str> {
+    path.rsplit_once('/').map(|(folder, _)| folder)
+}
+
 fn text<'l>(lines: impl IntoIterator<Item = &'l String>) -> String {
     lines
         .into_iter()
@@ -305,12 +314,12 @@ pub fn sample(repository: &Path, copy: &Path, work: &Path, out: &Path) -> Result
     let scope = |scope: &'static str| move |_: Option<&str>, name: &str| json!({"name": name, "scope": scope});
     let in_whole = uses(&whole, &everywhere, scope("whole"))?;
     // A file at the top has no folder of its own to ask about.
-    let folders = defined.iter().filter(|(folder, _)| !folder.is_empty());
+    let folders = defined.iter().filter(|(file, _)| folder_of(file).is_some());
     let folders: Vec<_> = folders.map(|(f, name)| (Some(&**f), &**name)).collect();
     let in_folders = uses(
         &whole,
         &folders,
-        |folder, name| json!({"folder": folder, "name": name}),
+        |file, name| json!({"file": file, "name": name}),
     )?;
 
     let copy = Repository::new(copy, work.join("index-copy"))?;

@@ -11,13 +11,13 @@ zexplore-ask sample --repository <dir> --copy <dir> --work <empty dir> --out <fo
 ```
 
 - **`answers`** makes a Git repository of each fixture in the work directory. It writes `results.jsonl`, which is each question with the engine's answer as `result`.
-- **`sample`** asks for the uses of every name that the repository defines: in the repository, in the copy with only the files that zexplore reads, and in the folder of each file that defines the name. It writes the files below for the [plan for unseen code](../../docs/evaluation/unseen-code.md).
+- **`sample`** asks for the uses of every name that the repository defines: in the repository, in the copy with only the files that zexplore reads, and for each file that defines the name, in the folder of that file. It writes the files below for the [plan for unseen code](../../docs/evaluation/unseen-code.md).
 
 | File | One line for each | Content |
 | --- | --- | --- |
 | `reported.jsonl` | Use that the engine reports in the repository | `site`, `target`, `module`, `evidence` |
 | `complete.jsonl` | Name, in the repository and in the copy | `name`, `scope`, `operation`, `complete` |
-| `folders.jsonl` | Name and folder | `folder`, `name`, `operation`, `complete` |
+| `folders.jsonl` | File and name that it defines | `file`, `name`, `symbols` (how many of that name it defines), `operation`, `complete` |
 
 A complete answer also has `definition` and `uses`, as places.
 
