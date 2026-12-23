@@ -1,0 +1,315 @@
+//! One SQLite database per worktree and configuration, as decision 0001 says.
+//!
+//! A writer publishes each generation in one transaction, and a reader answers from one read
+//! transaction, so it sees a whole generation or none (EXP-RES-001, EXP-PLAT-004). An index that
+//! never published is [`OpenError::NoIndex`] and never an empty answer (EXP-COV-003).
+mod place;
+mod tables;
+
+use crate::snapshot::{Sha256, Snapshot};
+pub use place::{FORMAT, WAIT};
+use place::{InUse, Place, Purpose};
+use rusqlite::{Connection, ErrorCode, FileControl, OpenFlags, Transaction, TransactionBehavior};
+use std::path::Path;
+use std::time::Duration;
+pub use tables::{
+    Content, DefinitionKey, First, Open, Problem, StoredDefinition, StoredFile, StoredSite, Update,
+};
+use zexplore_syntax::facts::FileFacts;
+
+/// Older versions can corrupt a WAL database when a checkpoint races a write.
+const OLDEST_SQLITE: i32 = 3_051_003;
+
+#[derive(Debug)]
+pub enum OpenError {
+    /// Nothing was published for this configuration. Checked, not assumed.
+    NoIndex,
+    /// Only files that this version must not touch, with the last version found, if it is known.
+    Unusable {
+        version: Option<u32>,
+    },
+    /// Another process was still busy after the wait. Try again.
+    Locked,
+    /// A build needs a location that it can write to.
+    ReadOnly,
+    /// The file is this version's own, but it cannot be read as an index.
+    Damaged(String),
+    /// The update contradicts itself, for example with an edge to a definition that is not there.
+    /// Nothing was published.
+    Rejected(String),
+    Io(std::io::Error),
+}
+
+impl std::fmt::Display for OpenError {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        match self {
+            OpenError::NoIndex => f.write_str("there is no index yet"),
+            OpenError::Unusable { version: Some(v) } => {
+                write!(
+                    f,
+                    "the index has format {v}, and this version reads {FORMAT}"
+                )
+            }
+            OpenError::Unusable { version: None } => {
+                f.write_str("a file with the index's name is not an index of a known version")
+            }
+            OpenError::Locked => f.write_str("another process is using the index, try again"),
+            OpenError::ReadOnly => f.write_str("the index location cannot be written"),
+            OpenError::Rejected(what) => write!(f, "the update was not published: {what}"),
+            OpenError::Damaged(what) => write!(f, "the index is damaged: {what}"),
+            OpenError::Io(e) => write!(f, "the index cannot be read: {e}"),
+        }
+    }
+}
+impl std::error::Error for OpenError {}
+
+impl From<std::io::Error> for OpenError {
+    fn from(e: std::io::Error) -> Self {
+        OpenError::Io(e)
+    }
+}
+impl From<rusqlite::Error> for OpenError {
+    fn from(e: rusqlite::Error) -> Self {
+        match e.sqlite_error_code() {
+            Some(ErrorCode::DatabaseBusy | ErrorCode::DatabaseLocked) => OpenError::Locked,
+            Some(ErrorCode::ReadOnly) => OpenError::ReadOnly,
+            Some(ErrorCode::ConstraintViolation) => OpenError::Rejected(e.to_string()),
+            Some(
+                ErrorCode::CannotOpen
+                | ErrorCode::PermissionDenied
+                | ErrorCode::SystemIoFailure
+                | ErrorCode::DiskFull,
+            ) => OpenError::Io(std::io::Error::other(e)),
+            _ => OpenError::Damaged(e.to_string()),
+        }
+    }
+}
+
+fn connect(path: &Path, flags: OpenFlags, wait: Duration) -> Result<Connection, OpenError> {
+    if rusqlite::version_number() < OLDEST_SQLITE {
+        let what = format!("SQLite {} is too old", rusqlite::version());
+        return Err(OpenError::Io(std::io::Error::other(what)));
+    }
+    let db = Connection::open_with_flags(path, flags | OpenFlags::SQLITE_OPEN_NO_MUTEX)?;
+    db.busy_timeout(wait)?;
+    Ok(db)
+}
+
+/// Reads published generations. It never changes the index.
+#[derive(Debug)]
+pub struct Reader {
+    // Fields drop in this order: the index closes before its lock is released.
+    db: Connection,
+    _in_use: InUse,
+}
+
+impl Reader {
+    pub fn open(dir: &Path, configuration: &Sha256) -> Result<Reader, OpenError> {
+        let Place { path, in_use } = place::find(dir, configuration, Purpose::Read, WAIT)?;
+        let db = connect(&path, OpenFlags::SQLITE_OPEN_READ_ONLY, WAIT)?;
+        Ok(Reader {
+            db,
+            _in_use: in_use,
+        })
+    }
+
+    /// One generation, unaffected by later writes. Drop it at the end of the request: while it
+    /// lives, the `-wal` file cannot shrink.
+    pub fn view(&mut self) -> Result<View<'_>, OpenError> {
+        let tx = self.db.transaction()?;
+        let (number, snapshot) = generation(&tx)?.ok_or(OpenError::NoIndex)?;
+        Ok(View {
+            tx,
+            number,
+            snapshot,
+        })
+    }
+}
+
+pub struct View<'a> {
+    tx: Transaction<'a>,
+    pub number: u64,
+    pub snapshot: Snapshot,
+}
+
+impl View<'_> {
+    /// Every definition with this simple name.
+    pub fn definitions(&self, name: &str) -> Result<Vec<StoredDefinition>, OpenError> {
+        tables::definitions(&self.tx, name)
+    }
+    /// The definition with this identity. An empty qualified name is the file's own module.
+    pub fn definition(
+        &self,
+        path: &str,
+        qualified_name: &str,
+    ) -> Result<Option<StoredDefinition>, OpenError> {
+        tables::definition(&self.tx, path, qualified_name)
+    }
+    /// The sites that name this definition, without overrides and without sites that only may
+    /// reach it.
+    pub fn references(&self, target: DefinitionKey) -> Result<Vec<StoredSite>, OpenError> {
+        tables::references(&self.tx, target)
+    }
+    /// The sites that keep an answer from being complete, in the files that pass `in_file`. A token
+    /// counts once, and the rows are all open edges of the first `limit` tokens.
+    pub fn open_sites(
+        &self,
+        which: Open,
+        limit: u32,
+        in_file: impl Fn(&str) -> bool,
+    ) -> Result<First<StoredSite>, OpenError> {
+        tables::open_sites(&self.tx, which, limit, in_file)
+    }
+    /// The definition's name and the aliases that files passing `in_file` give it. An open site or
+    /// a data file with any of them may mean this definition.
+    pub fn names(
+        &self,
+        of: DefinitionKey,
+        in_file: impl Fn(&str) -> bool,
+    ) -> Result<Vec<String>, OpenError> {
+        tables::names(&self.tx, of, in_file)
+    }
+    /// The files that keep an answer from being complete and pass `in_file`, up to `limit` of them.
+    pub fn problem_files(
+        &self,
+        limit: u32,
+        in_file: impl Fn(&str) -> bool,
+    ) -> Result<First<(String, Problem)>, OpenError> {
+        tables::problem_files(&self.tx, limit, in_file)
+    }
+    /// The files without code that contain this name.
+    pub fn data_files(&self, name: &str) -> Result<Vec<String>, OpenError> {
+        tables::data_files(&self.tx, name)
+    }
+    pub fn files(&self) -> Result<Vec<StoredFile>, OpenError> {
+        tables::files(&self.tx)
+    }
+    /// What the change check wants back beside the records of the files.
+    pub fn check_context(&self) -> Result<Option<String>, OpenError> {
+        let sql = "SELECT check_context FROM generation";
+        Ok(self.tx.query_row(sql, [], |r| r.get(0))?)
+    }
+    /// The facts of every file, to resolve again after an edit.
+    pub fn facts(&self) -> Result<Vec<(String, FileFacts)>, OpenError> {
+        tables::facts(&self.tx)
+    }
+}
+
+/// The first read of a transaction, which fixes what the rest of it sees.
+fn generation(db: &Connection) -> Result<Option<(u64, Snapshot)>, OpenError> {
+    // The tables and the first generation commit together, so no tables means none was published.
+    let tables: i64 = db.query_row("SELECT count(*) FROM sqlite_schema", [], |r| r.get(0))?;
+    if tables == 0 {
+        return Ok(None);
+    }
+    let (number, snapshot): (i64, String) =
+        db.query_row("SELECT number, snapshot FROM generation", [], |r| {
+            Ok((r.get(0)?, r.get(1)?))
+        })?;
+    let number = u64::try_from(number).map_err(|e| OpenError::Damaged(e.to_string()))?;
+    let snapshot =
+        serde_json::from_str(&snapshot).map_err(|e| OpenError::Damaged(e.to_string()))?;
+    Ok(Some((number, snapshot)))
+}
+
+/// Builds and updates an index. Any number may be open, and one at a time can write.
+#[derive(Debug)]
+pub struct Writer {
+    db: Connection,
+    _in_use: InUse,
+}
+
+impl Writer {
+    pub fn open(dir: &Path, configuration: &Sha256) -> Result<Writer, OpenError> {
+        Writer::open_within(dir, configuration, WAIT)
+    }
+
+    fn open_within(
+        dir: &Path,
+        configuration: &Sha256,
+        wait: Duration,
+    ) -> Result<Writer, OpenError> {
+        let Place { path, in_use } = place::find(dir, configuration, Purpose::Build, wait)?;
+        let flags = OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_CREATE;
+        let mut db = connect(&path, flags, wait)?;
+        // The marker and version come first and in their own transaction. After the switch to WAL
+        // they would reach the main file's header only at a checkpoint.
+        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        match marks(&tx)? {
+            (place::APPLICATION_ID, FORMAT) => {}
+            (0, 0) if generation(&tx)?.is_none() => {
+                tx.pragma_update(None, "application_id", place::APPLICATION_ID)?;
+                tx.pragma_update(None, "user_version", FORMAT)?;
+            }
+            (_, version) => {
+                let version = Some(version).filter(|v| *v != 0);
+                return Err(OpenError::Unusable { version });
+            }
+        }
+        tx.commit()?;
+        let mode: String = db.query_row("PRAGMA journal_mode=WAL", [], |r| r.get(0))?;
+        if mode != "wal" {
+            let what = "this file system does not offer the shared memory that the index needs";
+            return Err(OpenError::Io(std::io::Error::other(what)));
+        }
+        db.execute_batch(
+            "PRAGMA synchronous=NORMAL; PRAGMA journal_size_limit=4194304; PRAGMA foreign_keys=ON;",
+        )?;
+        db.set_prepared_statement_cache_capacity(32);
+        // Keeps -wal and -shm on close. Without them, a process that may not write to the
+        // directory cannot open the index.
+        let mut keep = 1;
+        db.file_control(None::<&str>, FileControl::PersistWal(&mut keep))?;
+        Ok(Writer {
+            db,
+            _in_use: in_use,
+        })
+    }
+
+    /// Runs `change` and publishes the result as the next generation, or changes nothing.
+    pub fn publish<E: From<OpenError>>(
+        &mut self,
+        snapshot: &Snapshot,
+        check_context: Option<&str>,
+        change: impl FnOnce(&Update) -> Result<(), E>,
+    ) -> Result<u64, E> {
+        let sql = |e: rusqlite::Error| E::from(e.into());
+        let tx = self
+            .db
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(sql)?;
+        // Another version may have written since this process opened the file.
+        match marks(&tx)? {
+            (place::APPLICATION_ID, FORMAT) => {}
+            (_, version) => {
+                let version = Some(version).filter(|v| *v != 0);
+                return Err(OpenError::Unusable { version }.into());
+            }
+        }
+        let number = generation(&tx)?.map_or(1, |(number, _)| number + 1);
+        tx.execute_batch(tables::TABLES).map_err(sql)?;
+        change(&Update(&tx))?;
+        let text = serde_json::to_string(snapshot).expect("a snapshot is plain data");
+        tx.execute(
+            "INSERT OR REPLACE INTO generation VALUES (1, ?, ?, ?)",
+            (number as i64, text, check_context),
+        )
+        .map_err(sql)?;
+        tx.commit().map_err(sql)?;
+        Ok(number)
+    }
+}
+
+/// The marker and the format version, as SQLite sees them.
+fn marks(db: &Connection) -> Result<(u32, u32), OpenError> {
+    let read = |pragma| db.pragma_query_value(None, pragma, |r| r.get::<_, i32>(0));
+    // The header holds 32 bits, and SQLite reads them as signed.
+    Ok((read("application_id")? as u32, read("user_version")? as u32))
+}
+
+#[cfg(test)]
+mod process_tests;
+#[cfg(test)]
+mod tables_tests;
+#[cfg(test)]
+mod tests;
