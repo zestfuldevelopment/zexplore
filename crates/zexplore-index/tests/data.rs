@@ -44,6 +44,8 @@ fn exp_cov_003_escapes_are_decoded_in_json_toml_and_yaml() {
         ("a.toml", "run = \"\"\"ma\\\n    in\"\"\""),
         ("a.yaml", r#"run: "ma\x69n""#),
         ("a.yaml", "run: \"ma\\\r\n  in\""),
+        // TOML drops spaces, tabs and line ends after the backslash, and no other white space.
+        ("a.toml", "run = \"\"\"other\\\n\u{a0}ma\\u0069n\"\"\""),
     ] {
         assert!(holds(path, text, "main"), "{path}: {text}");
     }
@@ -66,6 +68,11 @@ fn exp_cov_003_xml_is_read_as_xml_reads_it() {
         "<a>ma<![CDATA[in]]></a>",
         "<a><![CDATA[<!--]]>ma&#105;n<!-- --></a>",
         "<?xml version='1.0'?><a>main &amp; more</a>",
+        // The text of `b` is the name, whatever stands beside `b`.
+        "<r><a>other</a><b>ma<i/>in</b></r>",
+        "<r><b>ma<i/>in</b><a>other</a></r>",
+        "<r>other<b>m<i>a</i>i<i>n</i></b>other</r>",
+        "<r>other<!-- no -->ma&#105;n</r>",
     ] {
         assert!(holds("a.xml", text, "main"), "{text}");
     }
@@ -97,6 +104,9 @@ fn exp_cov_003_a_picture_that_runs_or_loads_something_is_not_data() {
         "<svg><rect id=a onclick=main()/></svg>",
         "<svg><xi:include href='#a'/></svg>",
         "<?xml-stylesheet href='a.xsl'?><svg/>",
+        "<!DOCTYPE svg SYSTEM 'a.dtd'><svg/>",
+        "<r xmlns:xsi='x' xsi:noNamespaceSchemaLocation='local.xsd'/>",
+        "<r xmlns:xsi='x' xsi:schemaLocation='x local.xsd'/>",
         "<?php main(); ?>",
     ] {
         assert!(names("a.svg", text.as_bytes()).is_none(), "{text}");
@@ -107,12 +117,25 @@ fn exp_cov_003_a_picture_that_runs_or_loads_something_is_not_data() {
 #[test]
 fn exp_cov_003_what_was_not_decoded_is_reported() {
     let utf16: Vec<u8> = "main".encode_utf16().flat_map(u16::to_le_bytes).collect();
-    let cases: [(&str, &[u8]); 10] = [
+    let cases: [(&str, &[u8]); 16] = [
         ("a.txt", &utf16),
         ("a.md", b"caf\xe9"),
         ("a.yaml", b"run: !!binary bWFpbg=="),
         ("a.yaml", b"run: !<tag:yaml.org,2002:binary> bWFpbg=="),
+        (
+            "a.yaml",
+            b"%TAG !y! tag:yaml.org,2002:\n--- !y!binary bWFpbg==",
+        ),
+        (
+            "a.yaml",
+            b"%TAG !y! tag:yaml.org,2002:bin\n--- !y!ary bWFpbg==",
+        ),
+        ("a.yaml", b"run: !!bin%61ry bWFpbg=="),
+        // YAML and TOML read these differently.
         ("a.toml", b"run = \"\"\"ma\\  \n in\"\"\""),
+        ("a.yaml", b"run: \"other\\\n\n  ma\\u0069n\""),
+        ("a.yaml", b"run: \"ma\\\xe2\x80\xa8in\""),
+        ("a.xml", b"<a>ma</a><b main"),
         ("a.xml", b"<!DOCTYPE a [<!ENTITY m \"ma\">]><a>&m;in</a>"),
         ("a.xml", b"<a>&m;in</a>"),
         ("setup.cfg", b"run = ma%(rest)s"),
@@ -184,6 +207,7 @@ fn exp_cov_003_only_listed_files_are_data() {
         assert_eq!(names(path, b"main"), None, "{path}");
     }
     assert_eq!(names("run.txt", b"#!/bin/sh\nmain"), None);
+    assert_eq!(names("run.png", b"#!/bin/sh\nmain"), None);
     // A picture is not searched.
     let picture = names("a.png", b"main").unwrap();
     assert!(picture.names.is_empty() && picture.decoded);

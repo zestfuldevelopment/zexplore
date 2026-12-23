@@ -23,8 +23,10 @@ enum Format {
     Text,
     /// Settings that can insert one value into another, as in `%(name)s`.
     Ini,
-    /// JSON, TOML and YAML, whose strings can hold escapes such as `\u0061`.
+    /// JSON and TOML, whose strings can hold escapes such as `\u0061`.
     Escapes,
+    /// The same, with tags that can say that a string is Base64.
+    Yaml,
     /// XML and SVG, with references such as `&#97;`. Some of them hold scripts.
     Markup,
     /// Images and fonts. They are not searched.
@@ -41,10 +43,9 @@ const EXTENSIONS: &[(Format, &[&str])] = &[
     (Format::Ini, &["cfg", "ini"]),
     (
         Format::Escapes,
-        &[
-            "geojson", "json", "jsonc", "jsonl", "lock", "toml", "yaml", "yml",
-        ],
+        &["geojson", "json", "jsonc", "jsonl", "toml"],
     ),
+    (Format::Yaml, &["lock", "yaml", "yml"]),
     (Format::Markup, &["svg", "xml"]),
     (
         Format::Binary,
@@ -81,7 +82,8 @@ const NAMES: &[(Format, &[&str])] = &[
         ],
     ),
     (Format::Ini, &[".coveragerc", ".editorconfig", ".flake8"]),
-    (Format::Escapes, &[".prettierrc", "pipfile"]),
+    (Format::Escapes, &["pipfile"]),
+    (Format::Yaml, &[".prettierrc"]),
 ];
 
 /// A licence often has a suffix and no extension, as in `LICENSE-MIT`.
@@ -116,14 +118,14 @@ pub fn is_listed(path: &str) -> bool {
 /// XML or SVG that runs something or refers to another file, or it starts with `#!`.
 pub fn names(path: &str, bytes: &[u8]) -> Option<DataNames> {
     let format = format(path)?;
+    if bytes.starts_with(b"#!") {
+        return None;
+    }
     if format == Format::Binary {
         return Some(DataNames {
             names: BTreeSet::new(),
             decoded: true,
         });
-    }
-    if bytes.starts_with(b"#!") {
-        return None;
     }
     let text = String::from_utf8_lossy(bytes);
     // UTF-16 text in ASCII letters is valid UTF-8 with a NUL beside each letter.
@@ -135,14 +137,13 @@ pub fn names(path: &str, bytes: &[u8]) -> Option<DataNames> {
     match format {
         Format::Text | Format::Binary => {}
         Format::Ini => found.decoded &= !joins_values(&text),
-        Format::Escapes => {
+        Format::Escapes | Format::Yaml => {
             if text.contains('\\') {
                 let (text, clear) = unescape(&text);
                 found.names.extend(identifiers(&text));
                 found.decoded &= clear;
             }
-            // YAML can hold a string as Base64.
-            found.decoded &= !text.contains("!!binary") && !text.contains("2002:binary");
+            found.decoded &= format == Format::Escapes || !may_hold_base64(&text);
         }
         Format::Markup => {
             let markup = Markup::read(&text);
@@ -151,7 +152,7 @@ pub fn names(path: &str, bytes: &[u8]) -> Option<DataNames> {
             }
             found.names.extend(identifiers(&markup.text));
             found.names.extend(identifiers(&markup.without_tags));
-            found.decoded &= !markup.unknown_entity;
+            found.decoded &= !markup.unclear && markup.names_across_tags(&mut found.names);
         }
     }
     Some(found)
@@ -164,8 +165,6 @@ pub fn names(path: &str, bytes: &[u8]) -> Option<DataNames> {
 /// `$a` and `a`. To look a symbol up, take the identifiers of its name. A file may use the symbol if
 /// it has all of them. A name such as `foo-bar` has two.
 pub fn identifiers(text: &str) -> BTreeSet<String> {
-    // Zero-width joiners can stand inside a TypeScript name.
-    let inside = |c: char| is_xid_continue(c) || matches!(c, '$' | '\u{200c}' | '\u{200d}');
     let mut found: BTreeSet<&str> = text.split(|c| !inside(c)).collect();
     let parts: Vec<&str> = found.iter().flat_map(|name| name.split('$')).collect();
     found.extend(parts);
@@ -177,8 +176,20 @@ pub fn identifiers(text: &str) -> BTreeSet<String> {
     found.into_iter().map(form).collect()
 }
 
-fn in_name(c: Option<char>) -> bool {
-    c.is_some_and(|c| is_xid_continue(c) || c == '$')
+/// Whether a character can stand in a name. Zero-width joiners can in TypeScript.
+fn inside(c: char) -> bool {
+    is_xid_continue(c) || matches!(c, '$' | '\u{200c}' | '\u{200d}')
+}
+
+/// Whether a YAML file may say that a string is Base64. The tag for that has several spellings, and
+/// a directive can give it any other name.
+fn may_hold_base64(text: &str) -> bool {
+    let mut tags = text.split('!').skip(1);
+    text.contains("%TAG")
+        || tags.any(|rest| {
+            let tag = rest.split_whitespace().next().unwrap_or("");
+            tag.contains("binary") || tag.contains('%')
+        })
 }
 
 /// Whether an inserted value touches a name, so that the two form another one: `ma%(rest)s`.
@@ -188,8 +199,8 @@ fn joins_values(text: &str) -> bool {
             let after = text[at..]
                 .find(close)
                 .map(|end| &text[at + end + close.len()..]);
-            in_name(text[..at].chars().next_back())
-                || after.is_some_and(|rest| in_name(rest.chars().next()) || rest.starts_with(open))
+            text[..at].chars().next_back().is_some_and(inside)
+                || after.is_some_and(|rest| rest.starts_with(inside) || rest.starts_with(open))
         })
     })
 }
@@ -212,11 +223,17 @@ fn unescape(text: &str) -> (String, bool) {
         // A backslash at the end of a line joins the next line to this one.
         let line = rest.trim_start_matches([' ', '\t']);
         if line.starts_with(['\n', '\r']) {
-            // With spaces before the line end, TOML joins the lines and YAML does not.
+            // With spaces before the line end or an empty line after it, TOML joins the lines and
+            // YAML does not.
             clear &= line.len() == rest.len();
-            rest = line.trim_start();
+            let next = line.strip_prefix("\r\n").unwrap_or(&line[1..]);
+            let next = next.trim_start_matches([' ', '\t']);
+            clear &= !next.starts_with(['\n', '\r']);
+            rest = next.trim_start_matches([' ', '\t', '\n', '\r']);
             continue;
         }
+        // Older YAML ends a line at these too.
+        clear &= !matches!(kind, '\u{85}' | '\u{2028}' | '\u{2029}');
         let after = &rest[kind.len_utf8()..];
         let digits = match kind {
             'x' => 2,
@@ -265,35 +282,42 @@ struct Markup {
     text: String,
     /// The same without tags, because `ma<b/>in` reads as `main`.
     without_tags: String,
+    /// Where something was left out of `without_tags`.
+    cuts: Vec<usize>,
     /// The file has a script, an event handler or embedded HTML, or refers to another file.
     code: bool,
-    /// The file declares an entity, or uses one that XML does not define.
-    unknown_entity: bool,
+    /// The file declares an entity, uses one that XML does not define, or ends inside a tag.
+    unclear: bool,
 }
 
 impl Markup {
     fn read(text: &str) -> Markup {
         let mut markup = Markup {
-            unknown_entity: text.contains("<!ENTITY"),
+            unclear: text.contains("<!ENTITY"),
             ..Markup::default()
         };
         let mut rest = text;
         while let Some(at) = rest.find('<') {
             markup.add(&rest[..at], true);
             rest = &rest[at..];
+            markup.cuts.push(markup.without_tags.len());
             if let Some(comment) = rest.strip_prefix("<!--") {
                 rest = past(comment, "-->");
             } else if let Some(plain) = rest.strip_prefix("<![CDATA[") {
                 let end = plain.find("]]>").unwrap_or(plain.len());
                 markup.text.push_str(&plain[..end]);
                 markup.without_tags.push_str(&plain[..end]);
+                markup.cuts.push(markup.without_tags.len());
                 rest = past(plain, "]]>");
             } else if let Some(instruction) = rest.strip_prefix("<?") {
                 // `<?xml-stylesheet` loads another file, and `<?php` runs.
                 markup.code |= !instruction.starts_with("xml ");
                 rest = past(instruction, "?>");
             } else {
-                let end = tag_end(rest);
+                let end = tag_end(rest).unwrap_or_else(|| {
+                    markup.unclear = true;
+                    rest.len()
+                });
                 markup.code |= runs_code(&rest[..end]);
                 markup.add(&rest[..end], false);
                 rest = &rest[end..];
@@ -306,11 +330,44 @@ impl Markup {
 
     fn add(&mut self, raw: &str, outside_tags: bool) {
         let (decoded, known) = decode(raw);
-        self.unknown_entity |= !known;
+        self.unclear |= !known;
         self.text.push_str(&decoded);
         if outside_tags {
             self.without_tags.push_str(&decoded);
         }
+    }
+
+    /// Adds every name that starts or ends at a tag. In `<a>other</a><b>ma<i/>in</b>` the text of
+    /// `b` is `main`, and the whole text reads `othermain`. It does not work out which parts belong
+    /// to one element, and adds all of them. False if there are too many.
+    fn names_across_tags(&self, names: &mut BTreeSet<String>) -> bool {
+        const MOST: usize = 32;
+        let text = &self.without_tags;
+        let mut cuts = self.cuts.as_slice();
+        while let Some(&first) = cuts.first() {
+            let start = text[..first].rfind(|c| !inside(c));
+            let start = start.map_or(0, |at| {
+                at + text[at..].chars().next().map_or(0, char::len_utf8)
+            });
+            let end = text[first..]
+                .find(|c| !inside(c))
+                .map_or(text.len(), |at| first + at);
+            let here = cuts.partition_point(|cut| *cut <= end);
+            let mut ends: Vec<usize> = cuts[..here].to_vec();
+            cuts = &cuts[here..];
+            ends.extend([start, end]);
+            ends.sort_unstable();
+            ends.dedup();
+            if ends.len() > MOST {
+                return false;
+            }
+            for (at, from) in ends.iter().enumerate() {
+                for to in &ends[at + 1..] {
+                    names.extend(identifiers(&text[*from..*to]));
+                }
+            }
+        }
+        true
     }
 }
 
@@ -348,25 +405,28 @@ fn past<'a>(text: &'a str, end: &str) -> &'a str {
     text.split_once(end).map_or("", |(_, rest)| rest)
 }
 
-/// The length of the tag at the start of a text. A `>` between quotes does not end it.
-fn tag_end(text: &str) -> usize {
+/// The length of the tag at the start of a text, if it ends. A `>` between quotes does not end it.
+fn tag_end(text: &str) -> Option<usize> {
     let mut quote = None;
     for (at, c) in text.char_indices() {
         match (quote, c) {
-            (None, '>') => return at + 1,
+            (None, '>') => return Some(at + 1),
             (None, '"' | '\'') => quote = Some(c),
             (Some(open), _) if open == c => quote = None,
             _ => {}
         }
     }
-    text.len()
+    None
 }
 
 /// Whether a tag runs a script, embeds HTML, handles an event or refers to another file. In doubt it
-/// does. A document type is not one of them: an entity from it is reported where it is used.
+/// does. The document type of SVG is well known. Any other one outside the file can add values.
 fn runs_code(tag: &str) -> bool {
     if tag.starts_with("<!") {
-        return false;
+        let outside = tag.contains("SYSTEM") || tag.contains("PUBLIC");
+        return outside
+            && !tag.contains("\"-//W3C//DTD SVG ")
+            && !tag.contains("'-//W3C//DTD SVG ");
     }
     let local = |name: &str| name.rsplit(':').next().unwrap_or(name).to_lowercase();
     let mut rest = tag.trim_start_matches(['<', '/']);
@@ -388,7 +448,11 @@ fn runs_code(tag: &str) -> bool {
             return true;
         };
         let value = decode(value).0;
-        let refers = matches!(name.as_str(), "href" | "src") && !stays_inside(&value);
+        let refers = matches!(name.as_str(), "href" | "src") && !stays_inside(&value)
+            || matches!(
+                name.as_str(),
+                "schemalocation" | "nonamespaceschemalocation"
+            );
         if name.starts_with("on") || refers || style_leaves(&value) {
             return true;
         }
