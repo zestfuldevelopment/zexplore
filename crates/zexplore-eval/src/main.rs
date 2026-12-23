@@ -110,12 +110,14 @@ fn dispatch(args: &[String]) -> Result<u8> {
             let code = zexplore_eval::sandbox::init(limit, channel, &args[4..])?;
             Ok(u8::try_from(code).unwrap_or(1))
         }
+        ["score", rest @ ..] => zexplore_eval::score::command(rest),
         ["grade", rest @ ..] => zexplore_eval::grading::command(rest),
         [] | ["help" | "--help" | "-h"] => {
             println!(
                 "{HELP}\n\nBlind grading (private folder, no requests sent):\n{}",
                 zexplore_eval::grading::HELP
             );
+            println!("\n{}", zexplore_eval::score::HELP);
             #[cfg(target_os = "linux")]
             println!("\n{}", zexplore_eval::study_cli::HELP);
             #[cfg(target_os = "linux")]
