@@ -68,7 +68,7 @@ impl Grammar {
         }
     }
 
-    fn parser(self) -> Parser {
+    pub(crate) fn parser(self) -> Parser {
         let grammar = match self {
             Grammar::Rust => tree_sitter_rust::LANGUAGE,
             Grammar::TypeScript => tree_sitter_typescript::LANGUAGE_TYPESCRIPT,
@@ -123,10 +123,13 @@ fn on_this_thread(grammar: Grammar, source: &[u8]) -> FileFacts {
         object: None,
         walrus: None,
         elsewhere: HashSet::new(),
-        globals: HashSet::new(),
         bare: Vec::new(),
         is_static: false,
         own_this: HashSet::new(),
+        is_class_method: false,
+        class_methods: HashSet::new(),
+        made_class_methods: HashSet::new(),
+        globals: HashSet::new(),
         annotated: HashSet::new(),
         assigned: Vec::new(),
         assigned_on: Vec::new(),
@@ -289,6 +292,12 @@ struct Builder<'a> {
     /// Function scopes of TypeScript that have a `this` of their own, as all but arrows do
     /// outside a class body.
     own_this: HashSet<ScopeId>,
+    /// Set while a Python function that is a `classmethod` is about to be read.
+    is_class_method: bool,
+    /// Python functions that get the class, whatever they call it.
+    class_methods: HashSet<ScopeId>,
+    /// Python names that `classmethod(name)` was called with, and where.
+    made_class_methods: HashSet<(ScopeId, String)>,
     /// Locals whose type is written beside their name, so that no assignment changes it.
     annotated: HashSet<(ScopeId, String)>,
     /// Assignments to a name that may be a local: where, and what the new value holds. They
@@ -526,6 +535,7 @@ impl Builder<'_> {
             self.assigned.push((scope, text, Holds::Unknown));
         } else {
             let binding = Binding::Local {
+                name_at: self.token(name).at,
                 written_type,
                 from,
                 or_constant,
@@ -575,12 +585,45 @@ impl Builder<'_> {
         for (scope, object, member) in std::mem::take(&mut self.assigned_on) {
             let scopes = &self.facts.scopes;
             let mut around = std::iter::successors(Some(scope), |s| scopes[*s].parent);
-            let bound = around.find_map(|s| scopes[s].names.get(&object));
-            let is_instance = |b: &Binding| matches!(b, Binding::Local { written_type: Some(ty), .. } if python::is_class_name(ty));
+            // `global` passes over what the functions around it bind.
+            let known = around
+                .find(|s| {
+                    scopes[*s].names.contains_key(&object)
+                        || self.globals.contains(&(*s, object.clone()))
+                })
+                .filter(|s| !self.globals.contains(&(*s, object.clone())));
+            let bound = known.map(|s| scopes[s].names[&object].as_slice());
+            // The parameter that a method gets its object in has no type, and nothing else may
+            // bind the name.
+            let own = object == "self" && known.is_some_and(|s| self.gets_object(s));
+            let is_instance = |b: &Binding| match b {
+                Binding::Local { written_type, .. } => match written_type {
+                    Some(ty) => python::is_class_name(ty),
+                    None => own && bound.is_some_and(|bound| bound.len() == 1),
+                },
+                _ => false,
+            };
             if !bound.is_some_and(|bound| bound.iter().all(is_instance)) {
                 self.facts.replaced_properties.insert(member);
             }
         }
+    }
+
+    /// Whether `scope` is that of a Python method that is called with an object, and not with
+    /// the class or with neither.
+    fn gets_object(&self, scope: ScopeId) -> bool {
+        let here = &self.facts.scopes[scope];
+        let method = here.definition.map(|d| &self.facts.definitions[d]);
+        method.is_some_and(|method| {
+            let name = method.name.text.as_str();
+            let made = (method.scope, name.to_string());
+            here.kind == ScopeKind::Function
+                && method.kind == SymbolKind::Method
+                && !self.own_this.contains(&scope)
+                && !self.class_methods.contains(&scope)
+                && !self.made_class_methods.contains(&made)
+                && !matches!(name, "__new__" | "__init_subclass__" | "__class_getitem__")
+        })
     }
 
     /// The innermost type body around `scope`.
