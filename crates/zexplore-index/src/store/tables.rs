@@ -1,5 +1,6 @@
-//! The rows of one generation. Any change to a table, a number below or the text of `facts` needs
-//! a new [`FORMAT`](super::FORMAT).
+//! The rows of one generation. Any change to a table, to what a value means or to a number below
+//! needs a new [`FORMAT`](super::FORMAT). The text of `facts` alone does not: only the updater reads
+//! it, and only from an index whose name has the digest of this very code.
 use super::OpenError;
 use crate::snapshot::Sha256;
 use crate::worktree::{Entry, sha256};
