@@ -134,8 +134,7 @@ pub enum Gap {
         total: u64,
     },
     /// Macros in these files were not expanded. One can define a name or use the subject without
-    /// the index knowing it. Every Rust file counts, because the index does not say which have
-    /// macros.
+    /// the index knowing it. Every Rust file counts.
     UnexpandedMacros {
         paths: Vec<String>,
         total: u64,
