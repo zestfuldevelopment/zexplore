@@ -1,0 +1,5 @@
+# A helper of the class and one of an object. Only an arrow keeps the class's this.
+a.ts:4 helper calls Unresolved unresolved UntypedReceiver
+a.ts:5 helper calls Unresolved unresolved UntypedReceiver
+a.ts:6 helper calls Unresolved unresolved UntypedReceiver
+a.ts:7 helper calls Syntactic -> a.ts#A.helper

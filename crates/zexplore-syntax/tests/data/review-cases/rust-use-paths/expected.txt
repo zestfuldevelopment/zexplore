@@ -1,0 +1,8 @@
+# A module written in place or a type in a `use` path is a use of it. A file's own module
+# has no name that a token means. Two enums have similar names.
+src/lib.rs:7 a none
+src/lib.rs:8 kinds references Syntactic -> src/lib.rs#kinds
+src/lib.rs:8 State references Syntactic -> src/lib.rs#kinds.State
+src/lib.rs:9 kinds references Syntactic -> src/lib.rs#kinds
+src/lib.rs:9 deep references Syntactic -> src/lib.rs#kinds.deep
+src/lib.rs:10 kinds references Syntactic -> src/lib.rs#kinds

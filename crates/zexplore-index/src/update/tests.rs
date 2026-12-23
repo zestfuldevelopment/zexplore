@@ -1,0 +1,671 @@
+use super::*;
+use crate::store::{First, Problem, Reader};
+use crate::worktree::Scope;
+use std::fs;
+use std::path::Path;
+use std::sync::atomic::{AtomicU32, Ordering};
+
+#[path = "../../build.rs"]
+#[allow(dead_code)]
+mod build_script;
+
+/// Without a limit.
+const ANY: Allowed = Allowed {
+    files: None,
+    check_until: None,
+};
+fn up_to(files: usize) -> Allowed {
+    let files = Some(files);
+    Allowed { files, ..ANY }
+}
+
+/// A directory of files and room for indexes, removed again at the end.
+struct Dir(PathBuf);
+impl Dir {
+    fn new(files: &[(&str, &str)]) -> Dir {
+        static NEXT: AtomicU32 = AtomicU32::new(0);
+        let (process, n) = (std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed));
+        let dir = Dir(std::env::temp_dir().join(format!("zx-update-{process}-{n}")));
+        fs::create_dir_all(dir.0.join("files")).unwrap();
+        for (path, text) in files {
+            dir.write(path, text);
+        }
+        dir
+    }
+    fn write(&self, path: &str, text: &str) {
+        let path = self.0.join("files").join(path);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, text).unwrap();
+    }
+    fn remove(&self, path: &str) {
+        fs::remove_file(self.0.join("files").join(path)).unwrap();
+    }
+    fn updater(&self, grant: Scope) -> Updater {
+        Updater {
+            worktree: Worktree {
+                root: self.0.join("files"),
+                grant,
+                outer_ignore_rules: String::new(),
+            },
+            index: self.0.join("index"),
+        }
+    }
+    fn whole(&self) -> Updater {
+        self.updater(Scope::whole())
+    }
+    /// The rows of a new index over the same files.
+    fn clean(&self, grant: Scope) -> Vec<String> {
+        let mut updater = self.updater(grant);
+        updater.index = self.0.join("clean");
+        updater.update(ANY).unwrap();
+        let rows = rows(&updater.index);
+        fs::remove_dir_all(&updater.index).unwrap();
+        rows
+    }
+}
+impl Drop for Dir {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+fn databases(index: &Path) -> Vec<PathBuf> {
+    let files = fs::read_dir(index).unwrap().map(|e| e.unwrap().path());
+    files
+        .filter(|p| p.extension().is_some_and(|e| e == "db"))
+        .collect()
+}
+
+/// Everything that the one index here says, without row numbers, the generation's number and what
+/// only the change check uses.
+fn rows(index: &Path) -> Vec<String> {
+    let [path] = &databases(index)[..] else {
+        panic!("not one index");
+    };
+    let db = rusqlite::Connection::open(path).unwrap();
+    let definition = |id: &str| {
+        format!(
+            "(SELECT f.path || '#' || d.qualified_name FROM definition d JOIN file f
+              ON f.id = d.file WHERE d.id = {id})"
+        )
+    };
+    let (own, from, target) = (
+        definition("definition.id"),
+        definition("from_definition"),
+        definition("target"),
+    );
+    let queries = [
+        "SELECT 'snapshot', snapshot FROM generation".to_owned(),
+        "SELECT 'file', path, entry, content, state, parse_errors, depth_cutoffs,
+             possible_macro_calls, problem, open_sites, edges_digest, hex(facts) FROM file"
+            .into(),
+        format!(
+            "SELECT 'definition', {own}, name, kind, line, column, first, last FROM definition"
+        ),
+        format!(
+            "SELECT 'edge', path, line, column, kind, n, name, alias, {from}, outcome, complete,
+                 open, class, {target} FROM edge JOIN file ON file.id = edge.file"
+        ),
+        format!(
+            "SELECT 'candidate', path, line, column, kind, n, {target}
+             FROM candidate JOIN file ON file.id = candidate.file"
+        ),
+        "SELECT 'data name', name, path FROM data_name JOIN file ON file.id = data_name.file"
+            .into(),
+    ];
+    let mut all = Vec::new();
+    for sql in &queries {
+        let mut find = db.prepare(sql).unwrap();
+        let columns = find.column_count();
+        let row = |r: &rusqlite::Row| {
+            let values = (0..columns).map(|n| r.get::<_, rusqlite::types::Value>(n));
+            values.collect::<Result<Vec<_>, _>>()
+        };
+        for row in find.query_map([], row).unwrap() {
+            all.push(format!("{:?}", row.unwrap()));
+        }
+    }
+    all.sort();
+    all
+}
+
+fn assert_same(found: &[String], expected: &[String], what: &str) {
+    let extra: Vec<_> = found.iter().filter(|r| !expected.contains(r)).collect();
+    let missing: Vec<_> = expected.iter().filter(|r| !found.contains(r)).collect();
+    assert!(
+        found == expected,
+        "{what}\nonly after the update: {extra:#?}\nonly in the clean build: {missing:#?}"
+    );
+}
+
+/// The callers of the definition, as `path:line`.
+fn callers(updater: &Updater, path: &str, name: &str) -> Vec<String> {
+    let mut reader = Reader::open(&updater.index, &updater.configuration()).unwrap();
+    let view = reader.view().unwrap();
+    let definition = view.definition(path, name).unwrap().unwrap();
+    let sites = view.references(definition.key).unwrap();
+    let calls = sites.iter().filter(|s| s.from.is_some());
+    calls
+        .map(|s| format!("{}:{}", s.path, s.name.at.line))
+        .collect()
+}
+
+fn problems(updater: &Updater) -> First<(String, Problem)> {
+    let mut reader = Reader::open(&updater.index, &updater.configuration()).unwrap();
+    let view = reader.view().unwrap();
+    view.problem_files(99, |_| true).unwrap()
+}
+
+fn snapshot(updater: &Updater) -> (u64, Snapshot) {
+    let mut reader = Reader::open(&updater.index, &updater.configuration()).unwrap();
+    let view = reader.view().unwrap();
+    (view.number, view.snapshot.clone())
+}
+
+/// Two functions of one name. `service.py` calls the one in `config.py` through the package, and
+/// `migrate.py` the one in `legacy.py`. The call in `plugin.py` has a receiver without a type, so
+/// no parser can say which one it means.
+const SIMILAR: &[(&str, &str)] = &[
+    ("app/__init__.py", "from .config import parse_config\n"),
+    (
+        "app/config.py",
+        "def parse_config(text):\n    return text\n",
+    ),
+    (
+        "app/legacy.py",
+        "def parse_config(text):\n    return text\n",
+    ),
+    (
+        "app/service.py",
+        "from app import parse_config\n\ndef start():\n    return parse_config('a')\n",
+    ),
+    (
+        "app/migrate.py",
+        "from .legacy import parse_config\n\ndef migrate():\n    return parse_config('b')\n",
+    ),
+    (
+        "app/plugin.py",
+        "def load(source):\n    return source.parse_config('c')\n",
+    ),
+    ("notes.md", "Call `parse_config` first.\n"),
+];
+
+#[test]
+fn exp_fresh_001_an_edit_changes_the_answers_in_files_that_did_not_change() {
+    let dir = Dir::new(SIMILAR);
+    let updater = dir.whole();
+    let first = updater.update(ANY).unwrap();
+    assert_eq!((first.generation, first.files_parsed), (1, 6));
+    let (config, legacy) = ("app/config.py", "app/legacy.py");
+    assert_eq!(
+        callers(&updater, config, "parse_config"),
+        ["app/service.py:4"]
+    );
+    assert_eq!(
+        callers(&updater, legacy, "parse_config"),
+        ["app/migrate.py:4"]
+    );
+
+    // The package passes on the other one now, and nobody touched the caller.
+    dir.write("app/__init__.py", "from .legacy import parse_config\n");
+    let second = updater.update(ANY).unwrap();
+    assert_eq!((second.generation, second.files_parsed), (2, 1));
+    assert_eq!(callers(&updater, config, "parse_config"), [""; 0]);
+    let both = ["app/migrate.py:4", "app/service.py:4"];
+    assert_eq!(callers(&updater, legacy, "parse_config"), both);
+    assert_same(
+        &rows(&updater.index),
+        &dir.clean(Scope::whole()),
+        "re-export",
+    );
+
+    // An exported function gets another name, and a caller goes away.
+    dir.write(legacy, "def read_config(text):\n    return text\n");
+    dir.remove("app/migrate.py");
+    let third = updater.update(ANY).unwrap();
+    assert_eq!((third.generation, third.files_parsed), (3, 1));
+    assert_eq!(callers(&updater, legacy, "read_config"), [""; 0]);
+    assert_same(&rows(&updater.index), &dir.clean(Scope::whole()), "renamed");
+}
+
+/// Numbers that look random and are the same in every run (xorshift).
+struct Random(u64);
+impl Random {
+    fn below(&mut self, n: usize) -> usize {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        (self.0 % n as u64) as usize
+    }
+    fn of<'a>(&mut self, all: &[&'a str]) -> &'a str {
+        all[self.below(all.len())]
+    }
+}
+
+const NAMES: &[&str] = &["parse_config", "load", "Source", "run"];
+const MODULES: &[&str] = &["alpha", "beta", "gamma", "delta"];
+
+/// A file that defines, imports, passes on and uses a few of the names.
+fn source(random: &mut Random, path: &str) -> String {
+    let mut text = String::new();
+    for _ in 0..4 + random.below(8) {
+        let (name, other, module) = (random.of(NAMES), random.of(NAMES), random.of(MODULES));
+        text += &match (path.rsplit('.').next().unwrap(), random.below(6)) {
+            ("py", 0) => format!("def {name}(x):\n    return {other}(x)\n"),
+            ("py", 1) => format!("class {name}:\n    def {other}(self):\n        self.{name}()\n"),
+            ("py", 2) => format!("from .{module} import {name}\n"),
+            ("py", 3) => format!("from .{module} import {name} as {other}\n"),
+            ("py", 4) => format!("class {name}({other}):\n    pass\n"),
+            ("py", _) => format!("def use_{module}(s):\n    s.{name}()\n    {other}()\n"),
+            ("ts", 0) => format!("export function {name}() {{ return {other}(); }}\n"),
+            ("ts", 1) => format!("export class {name} {{ {other}() {{ this.{name}(); }} }}\n"),
+            ("ts", 2) => format!("import {{ {name} }} from \"@lib/{module}\";\n"),
+            ("ts", 3) => format!("export {{ {name} as {other} }} from \"./{module}\";\n"),
+            ("ts", 4) => format!("export * from \"./{module}\";\n"),
+            ("ts", _) => {
+                format!("function use(s: {name}) {{ s.{other}(); {other}({{ {name} }}); }}\n")
+            }
+            ("rs", 0) => format!("pub fn {name}() {{ {other}() }}\n"),
+            ("rs", 1) => format!("impl {name} {{ pub fn {other}(&self) {{ self.{name}() }} }}\n"),
+            ("rs", 2) => format!("use crate::{module}::{name};\n"),
+            ("rs", 3) => format!("pub use super::{module}::{name} as {other};\n"),
+            ("rs", 4) => format!("pub struct {name};\n"),
+            ("rs", _) => format!("pub trait {name} {{ fn {other}(&self); }}\nmod {module};\n"),
+            _ => format!("{name} {other}\n"),
+        };
+    }
+    text
+}
+
+/// After each of 30 steps, the index has to equal a clean build.
+fn random_edits(seed: u64) {
+    let mut paths = vec!["notes.md".to_owned()];
+    for module in MODULES {
+        let of = [
+            format!("py/{module}.py"),
+            format!("ts/{module}.ts"),
+            format!("src/{module}.rs"),
+        ];
+        paths.extend(of);
+    }
+    paths.extend(["py/__init__.py", "ts/index.ts", "src/lib.rs"].map(String::from));
+    let settings = [
+        (
+            "Cargo.toml",
+            "[package]\nname = \"one\"\n",
+            "[package]\nname = \"two\"\n",
+        ),
+        (
+            "tsconfig.json",
+            "{\"compilerOptions\": {\"paths\": {\"@lib/*\": [\"./ts/*\"]}}}",
+            "{\"extends\": \"./base.json\"}",
+        ),
+        (
+            "base.json",
+            "{\"compilerOptions\": {\"paths\": {\"@lib/*\": [\"./ts/*\"]}}}",
+            "{\"compilerOptions\": {\"paths\": {\"@lib/*\": [\"./other/*\"]}}}",
+        ),
+        (".gitignore", "alpha.*\n", "src/beta.rs\n"),
+    ];
+    let is_there = |dir: &Dir, path: &str| dir.0.join("files").join(path).exists();
+    let mut reached = 0;
+    let mut random = Random(0x9e37_79b9_7f4a_7c15 ^ seed);
+    let dir = Dir::new(&[]);
+    for path in &paths {
+        dir.write(path, &source(&mut random, path));
+    }
+    let updater = dir.whole();
+    updater.update(ANY).unwrap();
+    for step in 0..30 {
+        let mut what = format!("seed {seed}, step {step}:");
+        for _ in 0..=random.below(3) {
+            let path = &paths[random.below(paths.len())];
+            match random.below(8) {
+                0 if is_there(&dir, path) => {
+                    what += &format!(" delete {path}");
+                    dir.remove(path);
+                }
+                1 if is_there(&dir, path) => {
+                    let ending = &path[path.rfind('.').unwrap()..];
+                    let others = paths.iter().filter(|p| p.ends_with(ending));
+                    let others: Vec<_> = others.collect();
+                    let to = others[random.below(others.len())];
+                    what += &format!(" rename {path} to {to}");
+                    let files = dir.0.join("files");
+                    fs::rename(files.join(path), files.join(to)).unwrap();
+                }
+                2 => {
+                    let (path, one, two) = settings[random.below(settings.len())];
+                    what += &format!(" set {path}");
+                    match random.below(3) {
+                        0 if is_there(&dir, path) => dir.remove(path),
+                        1 => dir.write(path, one),
+                        _ => dir.write(path, two),
+                    }
+                }
+                _ => {
+                    what += &format!(" write {path}");
+                    dir.write(path, &source(&mut random, path));
+                }
+            }
+        }
+        let done = updater.update(ANY).unwrap();
+        assert_same(&rows(&updater.index), &dir.clean(Scope::whole()), &what);
+        reached += usize::from(done.files_with_new_edges > done.files_parsed);
+    }
+    // Edits have to change edges in files that were not edited, or this shows little.
+    println!("in {reached} steps");
+    assert!(reached >= 5, "only in {reached} steps");
+}
+
+// One test for each seed, so that they run at the same time.
+#[test]
+fn exp_fresh_001_random_edits_equal_a_clean_build_1() {
+    random_edits(1);
+}
+#[test]
+fn exp_fresh_001_random_edits_equal_a_clean_build_2() {
+    random_edits(2);
+}
+#[test]
+fn exp_fresh_001_random_edits_equal_a_clean_build_3() {
+    random_edits(3);
+}
+#[test]
+fn exp_fresh_001_random_edits_equal_a_clean_build_4() {
+    random_edits(4);
+}
+
+#[test]
+fn exp_perf_002_no_edit_parses_nothing_and_one_edit_parses_one_file() {
+    let dir = Dir::new(SIMILAR);
+    let updater = dir.whole();
+    updater.update(ANY).unwrap();
+    let again = updater.update(ANY).unwrap();
+    let nothing = (
+        again.files_parsed,
+        again.files_resolved,
+        again.files_with_new_edges,
+    );
+    assert_eq!(nothing, (0, 0, 0));
+
+    dir.write(
+        "app/config.py",
+        "# moved down\ndef parse_config(text):\n    return text\n",
+    );
+    let edited = updater.update(ANY).unwrap();
+    assert_eq!((edited.files_parsed, edited.files_resolved), (1, 6));
+    assert_eq!(updater.update(ANY).unwrap().files_parsed, 0);
+
+    // The same bytes under a new time are not an edit.
+    dir.write("app/plugin.py", SIMILAR[5].1);
+    assert_eq!(updater.update(ANY).unwrap().files_parsed, 0);
+    assert_same(
+        &rows(&updater.index),
+        &dir.clean(Scope::whole()),
+        "one edit",
+    );
+}
+
+/// The edges of the file say the same before and after: "the first function here calls that one".
+#[test]
+fn exp_fresh_001_a_renamed_caller_is_named_although_its_edges_are_the_same() {
+    let dir = Dir::new(SIMILAR);
+    let updater = dir.whole();
+    updater.update(ANY).unwrap();
+    let caller = || {
+        let mut reader = Reader::open(&updater.index, &updater.configuration()).unwrap();
+        let view = reader.view().unwrap();
+        let of = view.definition("app/legacy.py", "parse_config").unwrap();
+        let sites = view.references(of.unwrap().key).unwrap();
+        sites.into_iter().find_map(|site| site.from).unwrap()
+    };
+    assert_eq!(caller(), "migrate");
+    dir.write(
+        "app/migrate.py",
+        &SIMILAR[4].1.replace("migrate", "convert"),
+    );
+    updater.update(ANY).unwrap();
+    assert_eq!(caller(), "convert");
+    assert_same(&rows(&updater.index), &dir.clean(Scope::whole()), "renamed");
+}
+
+#[test]
+fn exp_perf_002_an_index_that_is_up_to_date_is_not_written() {
+    let dir = Dir::new(SIMILAR);
+    // Until a file is some time old, equal times do not prove equal bytes.
+    std::thread::sleep(std::time::Duration::from_millis(2200));
+    let updater = dir.whole();
+    let first = updater.update(ANY).unwrap().generation;
+    let second = updater.update(ANY).unwrap().generation;
+    let third = updater.update(ANY).unwrap().generation;
+    // Where a time is never proof, the files are read each time and still nothing is written.
+    assert_eq!((second, third), (first, first));
+}
+
+#[test]
+fn exp_perf_002_a_new_parser_configuration_parses_the_files_again() {
+    let dir = Dir::new(SIMILAR);
+    let mut updater = dir.whole();
+    updater.update(ANY).unwrap();
+    // Stands for any launch setting or parser version: all of them are in the same digest.
+    updater.worktree.outer_ignore_rules = "*.log\n".into();
+    let done = updater.update(ANY).unwrap();
+    assert_eq!((done.generation, done.files_parsed), (1, 6));
+    assert_eq!(databases(&updater.index).len(), 2);
+}
+
+#[test]
+fn exp_fresh_002_an_ignore_or_settings_file_is_an_ordinary_update() {
+    let dir = Dir::new(&[
+        ("tsconfig.json", "{}"),
+        ("lib/a.ts", "export function parseConfig() {}\n"),
+        (
+            "use.ts",
+            "import { parseConfig } from \"@lib/a\";\nfunction run() { parseConfig(); }\n",
+        ),
+        ("notes.txt", "none\n"),
+    ]);
+    let updater = dir.whole();
+    updater.update(ANY).unwrap();
+    let (_, first) = snapshot(&updater);
+    assert_eq!(callers(&updater, "lib/a.ts", "parseConfig"), [""; 0]);
+
+    dir.write(
+        "tsconfig.json",
+        "{\"compilerOptions\": {\"paths\": {\"@lib/*\": [\"./lib/*\"]}}}",
+    );
+    let done = updater.update(ANY).unwrap();
+    let (number, second) = snapshot(&updater);
+    assert_eq!((done.files_parsed, number), (0, 2));
+    assert_ne!(first.configuration_digest, second.configuration_digest);
+    assert_eq!(callers(&updater, "lib/a.ts", "parseConfig"), ["use.ts:2"]);
+
+    dir.write(".gitignore", "notes.txt\n");
+    let done = updater.update(ANY).unwrap();
+    let (number, third) = snapshot(&updater);
+    assert_eq!((done.files_parsed, number), (0, 3));
+    assert_ne!(second.configuration_digest, third.configuration_digest);
+    assert_eq!(databases(&updater.index).len(), 1);
+    assert_same(
+        &rows(&updater.index),
+        &dir.clean(Scope::whole()),
+        "settings",
+    );
+}
+
+#[test]
+fn exp_fresh_004_too_many_changes_are_all_named_and_change_nothing() {
+    let dir = Dir::new(SIMILAR);
+    let updater = dir.whole();
+    updater.update(ANY).unwrap();
+    let before = rows(&updater.index);
+    dir.write("app/config.py", "");
+    dir.write("app/new.py", "");
+    dir.remove("notes.md");
+    let Err(UpdateError::TooMany(changed)) = updater.update(up_to(2)) else {
+        panic!("three files changed");
+    };
+    let expected = [
+        ("app/config.py", Change::Changed),
+        ("app/new.py", Change::Added),
+        ("notes.md", Change::Deleted),
+    ];
+    assert_eq!(changed, expected.map(|(p, c)| (p.to_owned(), c)).into());
+    assert_eq!(rows(&updater.index), before);
+    assert_eq!(updater.update(up_to(3)).unwrap().files_parsed, 2);
+}
+
+#[test]
+fn exp_fresh_004_a_check_that_runs_out_of_time_says_so_and_changes_nothing() {
+    let dir = Dir::new(SIMILAR);
+    let updater = dir.whole();
+    updater.update(ANY).unwrap();
+    let before = rows(&updater.index);
+    dir.write("app/config.py", "");
+    let allowed = |check_until| Allowed {
+        check_until: Some(check_until),
+        ..ANY
+    };
+    let now = Instant::now();
+    let stopped = updater.update(allowed(now));
+    let is_stopped = matches!(stopped, Err(UpdateError::List(ListError::Stopped)));
+    assert!(is_stopped, "{stopped:?}");
+    assert_eq!(rows(&updater.index), before);
+    let later = now + std::time::Duration::from_secs(600);
+    assert_eq!(updater.update(allowed(later)).unwrap().files_parsed, 1);
+}
+
+#[test]
+fn exp_cov_002_a_broken_file_is_listed_with_its_parse_errors() {
+    let dir = Dir::new(&[("broken.ts", "x({ () {} });\n"), ("whole.ts", "x();\n")]);
+    let updater = dir.whole();
+    updater.update(ANY).unwrap();
+    let found = problems(&updater);
+    let [(path, Problem::Gaps(gaps))] = &found.rows[..] else {
+        panic!("{found:?}");
+    };
+    assert_eq!(path, "broken.ts");
+    assert!(gaps.parse_errors > 0);
+}
+
+#[test]
+fn exp_iso_001_a_file_outside_the_grant_leaves_no_trace() {
+    let visible = [
+        (
+            "src/use.py",
+            "from .hidden import secret\n\ndef run():\n    secret()\n",
+        ),
+        ("src/__init__.py", ""),
+    ];
+    let grant = || Scope::paths(&["src/use.py", "src/__init__.py"]).unwrap();
+    let dir = Dir::new(&visible);
+    let updater = dir.updater(grant());
+    updater.update(ANY).unwrap();
+    let without = rows(&updater.index);
+    dir.write("src/hidden.py", "def secret():\n    pass\n");
+    assert_eq!(updater.update(ANY).unwrap().files_parsed, 0);
+    assert_same(&rows(&updater.index), &without, "a hidden file appeared");
+    assert_same(&dir.clean(grant()), &without, "built beside a hidden file");
+}
+
+#[test]
+fn exp_iso_001_one_grant_written_in_two_ways_has_one_index() {
+    let dir = Dir::new(SIMILAR);
+    let named = |paths: &[&str]| dir.updater(Scope::paths(paths).unwrap()).configuration();
+    let app = named(&["app"]);
+    assert_eq!(named(&["app/config.py", "app", "app"]), app);
+    assert_ne!(named(&["app/config.py"]), app);
+    assert_ne!(dir.whole().configuration(), app);
+
+    // The first digits are the grant and the launcher's ignore rules, and nothing else.
+    let access = |digest: &Sha256| digest.as_str()[..ACCESS_DIGITS].to_owned();
+    let mut whole = dir.whole();
+    let before = whole.configuration();
+    assert_ne!(access(&before), access(&app));
+    assert_eq!(
+        before.as_str()[ACCESS_DIGITS..],
+        app.as_str()[ACCESS_DIGITS..]
+    );
+    whole.worktree.outer_ignore_rules = "*.log\n".into();
+    assert_ne!(access(&whole.configuration()), access(&before));
+}
+
+#[test]
+fn exp_res_001_an_update_starts_again_if_another_one_published_first() {
+    let dir = Dir::new(SIMILAR);
+    let updater = dir.whole();
+    updater.update(ANY).unwrap();
+    dir.write("app/config.py", "def one():\n    pass\n");
+    let mut times = 0;
+    let done = updater.update_after(ANY, || {
+        times += 1;
+        if times == 1 {
+            dir.write("app/plugin.py", "from .config import one\n\none()\n");
+            assert_eq!(dir.whole().update(ANY).unwrap().generation, 2);
+        }
+    });
+    // The other one had already read both files.
+    assert_eq!((times, done.unwrap().files_parsed), (2, 0));
+    assert_same(
+        &rows(&updater.index),
+        &dir.clean(Scope::whole()),
+        "two updates",
+    );
+}
+
+#[test]
+fn exp_fresh_001_a_file_that_changes_during_the_update_is_compared_again() {
+    let dir = Dir::new(SIMILAR);
+    let updater = dir.whole();
+    let mut times = 0;
+    updater
+        .update_after(ANY, || {
+            times += 1;
+            if times == 1 {
+                dir.write("app/legacy.py", "def read_config():\n    pass\n");
+            }
+        })
+        .unwrap();
+    assert_eq!(times, 2);
+    assert_same(&rows(&updater.index), &dir.clean(Scope::whole()), "changed");
+
+    // One that never rests is an error, and the last generation stays.
+    let before = rows(&updater.index);
+    dir.write("app/config.py", "def parse_0(text):\n    return text\n");
+    let mut n = 0;
+    let moving = updater.update_after(ANY, || {
+        n += 1;
+        // The check sees one text and the reading another.
+        dir.write(
+            "app/config.py",
+            &format!("def parse_{n}(text):\n    return text\n"),
+        );
+    });
+    assert!(matches!(moving, Err(UpdateError::Moving)), "{moving:?}");
+    assert_eq!(rows(&updater.index), before);
+}
+
+/// The digest is in the index's name and in the version of every claim.
+#[test]
+fn exp_acc_006_the_digest_of_the_rules_changes_with_any_source() {
+    let of_this_build = build_script::digest(&build_script::SOURCES);
+    assert_eq!(crate::RULES, of_this_build);
+
+    let dir = Dir::new(&[
+        ("a/one.rs", "fn one() {}\n"),
+        ("a/b/two.rs", "fn two() {}\n"),
+    ]);
+    let digest = || build_script::digest(&[dir.0.join("files")]);
+    let before = digest();
+    assert_eq!(before.len(), 64);
+    assert_eq!(digest(), before);
+    dir.write("a/b/two.rs", "fn two() { }\n");
+    assert_ne!(digest(), before);
+    dir.write("a/b/two.rs", "fn two() {}\n");
+    assert_eq!(digest(), before);
+    // The same bytes, cut into files at another place.
+    dir.write("a/b/two.rs", "fn two() {}\nfn");
+    dir.write("a/one.rs", " one() {}\n");
+    assert_ne!(digest(), before);
+}

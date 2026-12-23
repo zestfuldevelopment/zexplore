@@ -1,0 +1,4 @@
+# Two fields called name. A key gets its type from around the literal.
+a.ts:4 name references Inferred -> a.ts#Source.name
+a.ts:5 name references Inferred -> a.ts#Sink.name
+a.ts:6 name references Inferred -> a.ts#Source.name

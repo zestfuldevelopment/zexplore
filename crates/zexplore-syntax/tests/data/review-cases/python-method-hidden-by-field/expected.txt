@@ -1,0 +1,3 @@
+# B declares read as a field, so self.read in A may run that in a B. close stays.
+a.py:5 read calls Inferred -> a.py#A.read
+a.py:6 close calls Syntactic -> a.py#A.close

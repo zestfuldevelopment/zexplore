@@ -1,5 +1,12 @@
-//! The files of one worktree: which bytes an answer describes, and later the index over them.
+//! The files of one worktree: which bytes an answer describes, and the index over them.
+
+/// The digest of the code that decides what an index holds: this crate, the extractor, the resolver
+/// and `Cargo.lock`. Two builds with one version number can have different rules, and this tells
+/// them apart.
+pub const RULES: &str = env!("ZEXPLORE_RULES");
 
 pub mod data;
 pub mod snapshot;
+pub mod store;
+pub mod update;
 pub mod worktree;

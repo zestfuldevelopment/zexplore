@@ -1,0 +1,601 @@
+//! Resolves what the files of a snapshot state into edges, with no database: ZEXP-62.
+//!
+//! [`resolve`] takes the facts of every file through [`Project`] and gives each use of a name
+//! one target, or none with a reason. It reads no source and runs nothing (EXP-PRIV-001). The
+//! same files give the same edges in any order.
+//!
+//! What it claims (EXP-ACC-006):
+//!
+//! - `syntactic`: lexical scope and the language's module rules lead to one definition.
+//! - `inferred`: the target follows from the type of a receiver, as the source writes or implies
+//!   it. No type checker has seen it.
+//! - `unresolved`: the site is known and its target is not. No candidate list it gives is claimed
+//!   to be complete.
+
+mod builtins;
+mod config;
+mod edges;
+mod lookup;
+mod modules;
+
+use std::cell::RefCell;
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
+use std::rc::Rc;
+
+use config::{Crate, Package, TsConfig, ancestors, join, parent};
+use lookup::{Ancestor, Found, Trail};
+
+use crate::edges::{Edge, Outcome, Target};
+use crate::evidence::Producer;
+use crate::facts::{
+    DefinitionId, FileFacts, ImportId, Language, Position, ScopeId, ScopeKind, SiteKind, SymbolKind,
+};
+use crate::lang::Grammar;
+
+/// The files of one snapshot, as the resolver asks for them.
+pub trait Project {
+    /// The path of every source file from the root of the snapshot, with `/`.
+    fn paths(&self) -> Vec<String>;
+    /// The facts of the file at `path`, one of [`Project::paths`].
+    fn facts(&self, path: &str) -> Option<&FileFacts>;
+    /// The bytes of a file that says where modules are: `tsconfig.json`, `package.json` or
+    /// `Cargo.toml`. `None` if there is none at `path`, or it is outside the scope.
+    fn config(&self, path: &str) -> Option<&[u8]>;
+}
+
+/// Something that was looked up to resolve a site. A change to it can change the answer.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Key {
+    /// A file or directory at this path, or that there is none.
+    File(String),
+    /// What the file at `path` declares or imports as `name`.
+    Name { path: String, name: String },
+    /// The members, `impl` blocks and subtypes of every type of this name, wherever written.
+    Members(String),
+    /// Whether anything anywhere declares this name.
+    Declared(String),
+    /// Whether anything anywhere assigns a member of this name, on any object.
+    Replaced(String),
+}
+
+/// What the uses of names in one file refer to.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Resolved {
+    /// What every edge here was made by (EXP-ACC-006).
+    pub producer: Producer,
+    /// Sorted by position, kind and target. No two have the same three.
+    pub edges: Vec<Edge>,
+    /// What was looked up, and the positions that looked it up, also where there is no edge.
+    pub lookups: BTreeMap<Key, BTreeSet<Position>>,
+}
+
+/// The tool that the edges of a file come from: the resolver and the grammar that it rests on.
+pub fn producer(language: Language, path: &str) -> Producer {
+    // Every file has facts of a language, whether or not its name says which.
+    let grammar = Grammar::from_path(path).filter(|g| g.language() == language);
+    let grammar = grammar.unwrap_or(match language {
+        Language::Rust => Grammar::Rust,
+        Language::TypeScript => Grammar::TypeScript,
+        Language::Python => Grammar::Python,
+    });
+    let grammar = grammar.producer();
+    Producer {
+        name: "zexplore-resolver".into(),
+        version: format!(
+            "{} {} {}",
+            env!("CARGO_PKG_VERSION"),
+            grammar.name,
+            grammar.version
+        ),
+    }
+}
+
+/// The edges of every file of the project, by path.
+pub fn resolve(project: &dyn Project) -> BTreeMap<String, Resolved> {
+    let world = World::new(project);
+    let mut all = BTreeMap::new();
+    for file in 0..world.files.len() {
+        let mut edges = Vec::new();
+        world.file_edges(file, &mut edges);
+        let lookups = world.lookups.take();
+        let File { path, facts } = &world.files[file];
+        let resolved = Resolved {
+            producer: producer(facts.language, path),
+            edges: distinct(edges),
+            lookups,
+        };
+        all.insert(path.clone(), resolved);
+    }
+    all
+}
+
+/// The targets of an outcome, where `External` and `Unresolved` count as one.
+fn key_of(edge: &Edge) -> (Position, crate::edges::EdgeKind, Option<&Target>) {
+    let target = match &edge.outcome {
+        Outcome::Exact { to } | Outcome::Dispatch { to, .. } => Some(to),
+        Outcome::External | Outcome::Unresolved { .. } => None,
+    };
+    (edge.name.at, edge.kind, target)
+}
+
+/// Sorted, with one edge for each site, kind and target. Of two without a target, the
+/// unresolved one stays, because it keeps an answer from being complete. Of two with the same
+/// target, the stronger claim stays.
+fn distinct(mut edges: Vec<Edge>) -> Vec<Edge> {
+    let outside = |e: &Edge| e.outcome == Outcome::External;
+    edges.sort_by(|a, b| {
+        key_of(a)
+            .cmp(&key_of(b))
+            .then(outside(a).cmp(&outside(b)))
+            .then(a.class.cmp(&b.class))
+    });
+    edges.dedup_by(|later, first| key_of(later) == key_of(first));
+    edges
+}
+
+/// A symbol, or a module that is a whole file or directory.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+enum Item {
+    Def(usize, DefinitionId),
+    File(usize),
+    /// A directory that Python imports as a package without an `__init__.py`.
+    Dir(usize),
+}
+
+/// A Rust `impl` block for a type of the snapshot.
+struct Impl {
+    file: usize,
+    scope: ScopeId,
+    /// The trait, if it is one of the snapshot's.
+    of: Option<Item>,
+}
+
+struct File<'a> {
+    path: String,
+    facts: &'a FileFacts,
+}
+
+/// What a module offers under a name, the keys that gave it, and whether a guess did.
+type Memo = HashMap<(Item, String), (Found, Vec<Key>, bool)>;
+
+/// The methods of one name below a type, and the keys of the types that were looked through.
+type Below = HashMap<(Item, String, bool), (Rc<[Item]>, bool, Rc<[Key]>)>;
+
+/// The method resolution order of a class, the keys that gave it, and whether a guess did.
+type Orders = HashMap<Item, (Option<Rc<[Ancestor]>>, Vec<Key>, bool)>;
+
+/// Every file, and what is worked out once for all lookups.
+struct World<'a> {
+    files: Vec<File<'a>>,
+    by_path: HashMap<String, usize>,
+    python_dirs: Vec<String>,
+    /// By path, with every file that was read for it.
+    tsconfigs: BTreeMap<String, (TsConfig, Vec<String>)>,
+    packages: Vec<Package>,
+    crates: Vec<Crate>,
+    /// The file that each `mod x;` names.
+    rust_children: HashMap<(usize, ImportId), usize>,
+    /// The module that declares each Rust file.
+    rust_parents: HashMap<usize, (usize, ScopeId)>,
+    globs: HashMap<(usize, ScopeId), Vec<ImportId>>,
+    /// The supertype sites of each type body.
+    bases: HashMap<(usize, ScopeId), Vec<usize>>,
+    fields: HashMap<(usize, ScopeId), Vec<DefinitionId>>,
+    field_names: HashSet<&'a str>,
+    methods_named: HashMap<(usize, String), Vec<Item>>,
+    macros: HashMap<&'a str, Vec<Item>>,
+    /// The classes whose methods assign each member on their own object.
+    assigns: HashMap<&'a str, Vec<Item>>,
+    /// The members that some file assigns on an object that is not of a class known by
+    /// name, with the language of the file.
+    assigned_outside: HashSet<(Language, &'a str)>,
+    /// Every name that a definition, an import or an export introduces.
+    declared: HashSet<&'a str>,
+    impls: HashMap<Item, Vec<Impl>>,
+    trait_impls: HashMap<Item, Vec<(usize, ScopeId)>>,
+    subtypes: HashMap<Item, Vec<Item>>,
+    /// The keys of the lookup in hand.
+    keys: RefCell<Vec<Key>>,
+    lookups: RefCell<BTreeMap<Key, BTreeSet<Position>>>,
+    memo: RefCell<Memo>,
+    /// The methods of one name below a type, which many calls ask for.
+    below: RefCell<Below>,
+    orders: RefCell<Orders>,
+}
+
+impl<'a> World<'a> {
+    fn new(project: &'a dyn Project) -> World<'a> {
+        let mut paths = project.paths();
+        paths.sort();
+        paths.dedup();
+        let files: Vec<File> = paths
+            .into_iter()
+            .filter_map(|path| project.facts(&path).map(|facts| File { path, facts }))
+            .collect();
+        let by_path = files
+            .iter()
+            .enumerate()
+            .map(|(i, f)| (f.path.clone(), i))
+            .collect();
+        let mut world = World {
+            files,
+            by_path,
+            python_dirs: Vec::new(),
+            tsconfigs: BTreeMap::new(),
+            packages: Vec::new(),
+            crates: Vec::new(),
+            rust_children: HashMap::new(),
+            rust_parents: HashMap::new(),
+            globs: HashMap::new(),
+            bases: HashMap::new(),
+            fields: HashMap::new(),
+            field_names: HashSet::new(),
+            methods_named: HashMap::new(),
+            macros: HashMap::new(),
+            assigns: HashMap::new(),
+            assigned_outside: HashSet::new(),
+            declared: HashSet::new(),
+            impls: HashMap::new(),
+            trait_impls: HashMap::new(),
+            subtypes: HashMap::new(),
+            keys: RefCell::default(),
+            lookups: RefCell::default(),
+            memo: RefCell::default(),
+            below: RefCell::default(),
+            orders: RefCell::default(),
+        };
+        world.index();
+        world.configure(project);
+        world.rust_modules();
+        world.types();
+        // What the indexes looked up belongs to no site.
+        world.keys.take();
+        world.memo.take();
+        world.orders.take();
+        world
+    }
+
+    fn index(&mut self) {
+        for (f, file) in self.files.iter().enumerate() {
+            let facts = file.facts;
+            for (i, import) in facts.imports.iter().enumerate() {
+                let glob = import.local_name.is_none() && import.member.is_none();
+                if glob {
+                    self.globs.entry((f, import.scope)).or_default().push(i);
+                }
+                if let Some(local) = &import.local_name {
+                    self.declared.insert(&local.text);
+                }
+            }
+            self.declared
+                .extend(facts.exports.iter().map(|e| e.exported.text.as_str()));
+            for (i, site) in facts.sites.iter().enumerate() {
+                if site.kind == SiteKind::Base {
+                    self.bases.entry((f, site.scope)).or_default().push(i);
+                }
+            }
+            let language = facts.language;
+            let elsewhere = facts.assigned_members.iter();
+            self.assigned_outside
+                .extend(elsewhere.map(|member| (language, member.as_str())));
+            for scope in &facts.scopes {
+                for member in &scope.reassigned {
+                    match scope.definition {
+                        Some(class) => {
+                            let classes = self.assigns.entry(member).or_default();
+                            classes.push(Item::Def(f, class));
+                        }
+                        // A class without a name, as one that a function returns.
+                        None => {
+                            self.assigned_outside.insert((language, member));
+                        }
+                    }
+                }
+            }
+            for (d, definition) in facts.definitions.iter().enumerate() {
+                let name = definition.name.text.as_str();
+                self.declared.insert(name);
+                match definition.kind {
+                    SymbolKind::Field => {
+                        self.field_names.insert(name);
+                        self.fields
+                            .entry((f, definition.scope))
+                            .or_default()
+                            .push(d);
+                    }
+                    SymbolKind::Method => {
+                        let key = (f, definition.qualified_name.clone());
+                        let same = self.methods_named.entry(key).or_default();
+                        same.push(Item::Def(f, d));
+                    }
+                    SymbolKind::Macro => {
+                        self.macros.entry(name).or_default().push(Item::Def(f, d));
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+
+    fn configure(&mut self, project: &'a dyn Project) {
+        let mut dirs: BTreeMap<Language, BTreeSet<&str>> = BTreeMap::new();
+        for file in &self.files {
+            let above = dirs.entry(file.facts.language).or_default();
+            above.extend(ancestors(parent(&file.path)));
+        }
+        for dir in dirs.get(&Language::Python).into_iter().flatten() {
+            self.python_dirs.push(dir.to_string());
+        }
+        self.python_dirs.sort();
+        for dir in dirs.get(&Language::TypeScript).into_iter().flatten() {
+            if let Some(path) = join(dir, "package.json")
+                && let Some(package) = project.config(&path).and_then(|b| Package::read(dir, b))
+            {
+                self.packages.push(package);
+            }
+            let Some(path) = join(dir, "tsconfig.json") else {
+                continue;
+            };
+            let mut read = Vec::new();
+            let mut reader = |p: &str| {
+                read.push(p.to_string());
+                project.config(p)
+            };
+            if let Some(tsconfig) = config::tsconfig(&path, &mut reader) {
+                self.tsconfigs.insert(path, (tsconfig, read));
+            }
+        }
+        for dir in dirs.get(&Language::Rust).into_iter().flatten() {
+            if let Some(path) = join(dir, "Cargo.toml")
+                && let Some(found) = project.config(&path).and_then(|b| Crate::read(dir, b))
+            {
+                self.crates.push(found);
+            }
+        }
+    }
+
+    /// Whether a Rust path that starts with `name`, which nothing declares here, leaves the
+    /// repository: a name that the manifest does not list may be one that a macro declares.
+    fn leaves(&self, file: usize, name: &str) -> bool {
+        let sysroot = matches!(name, "std" | "core" | "alloc" | "proc_macro" | "test");
+        if sysroot || builtins::is_builtin(Language::Rust, name) {
+            return true;
+        }
+        match self.crate_of(file) {
+            Some(owner) => {
+                self.note(Key::File(
+                    config::join(&owner.dir, "Cargo.toml").unwrap_or_default(),
+                ));
+                owner.dependencies.iter().any(|d| d == name)
+            }
+            None => true,
+        }
+    }
+
+    /// The crate of the nearest `Cargo.toml` above a file.
+    fn crate_of(&self, file: usize) -> Option<&Crate> {
+        ancestors(parent(&self.files[file].path))
+            .find_map(|dir| self.crates.iter().find(|c| c.dir == dir))
+    }
+
+    /// Whether Cargo starts a crate at this file, by its manifest or by its place.
+    fn is_root(&self, path: &str) -> bool {
+        let named = |c: &Crate| c.lib == path || c.others.iter().any(|o| o == path);
+        let dir = parent(path);
+        let file = path.rsplit('/').next().unwrap_or(path);
+        let in_src = dir == "src" || dir.ends_with("/src");
+        let placed = ["src/bin", "tests", "examples", "benches"]
+            .iter()
+            .any(|d| dir == *d || dir.ends_with(&format!("/{d}")));
+        self.crates.iter().any(named) || (in_src && matches!(file, "lib.rs" | "main.rs")) || placed
+    }
+
+    /// Follows `mod x;` from each root, so that every file has its place in a crate.
+    fn rust_modules(&mut self) {
+        let rust: Vec<usize> = (0..self.files.len())
+            .filter(|f| self.files[*f].facts.language == Language::Rust)
+            .collect();
+        let roots: HashSet<usize> = rust
+            .iter()
+            .copied()
+            .filter(|f| self.is_root(&self.files[*f].path))
+            .collect();
+        // Libraries first: a module that a binary declares as well belongs to the library.
+        let mut order: Vec<usize> = rust.clone();
+        order.sort_by_key(|f| {
+            let path = &self.files[*f].path;
+            let library = self.crates.iter().any(|c| c.lib == *path) || path.ends_with("lib.rs");
+            (!roots.contains(f), !library, *f)
+        });
+        let mut seen = HashSet::new();
+        for start in order {
+            let mut queue = VecDeque::from([start]);
+            while let Some(f) = queue.pop_front() {
+                if !seen.insert(f) {
+                    continue;
+                }
+                for (id, scope, child) in self.declared_modules(f, roots.contains(&f)) {
+                    self.rust_children.insert((f, id), child);
+                    if !roots.contains(&child) && child != start {
+                        self.rust_parents.entry(child).or_insert((f, scope));
+                    }
+                    queue.push_back(child);
+                }
+            }
+        }
+    }
+
+    /// The `mod x;` of a file, with the file that each names.
+    fn declared_modules(&self, f: usize, root: bool) -> Vec<(ImportId, ScopeId, usize)> {
+        let facts = self.files[f].facts;
+        let mut found = Vec::new();
+        for (id, import) in facts.imports.iter().enumerate() {
+            let child = self
+                .module_files(f, id, root)
+                .into_iter()
+                .flatten()
+                .find_map(|p| self.by_path.get(&p).copied());
+            if let Some(child) = child.filter(|c| *c != f) {
+                found.push((id, import.scope, child));
+            }
+        }
+        found
+    }
+
+    /// The files that import `id` of file `f` can name, if it is a `mod x;`.
+    fn module_files(&self, f: usize, id: ImportId, root: bool) -> [Option<String>; 2] {
+        let File { path, facts } = &self.files[f];
+        let import = &facts.imports[id];
+        let Some(local) = &import.local_name else {
+            return [None, None];
+        };
+        let name = local.text.trim_start_matches("r#");
+        let declares = import.member.is_none()
+            && import.module.strip_prefix("self::") == Some(local.text.as_str())
+            && facts.scopes[import.scope].kind == ScopeKind::Module;
+        if !declares {
+            return [None, None];
+        }
+        let own = path.ends_with("/mod.rs") || path == "mod.rs" || root;
+        let mut dir = match own {
+            true => parent(path).to_string(),
+            false => path.strip_suffix(".rs").unwrap_or(path).to_string(),
+        };
+        // Inside `mod a { mod x; }` the file is below `a`.
+        let mut inline = Vec::new();
+        let mut at = Some(import.scope);
+        while let Some(s) = at {
+            if let Some(d) = facts.scopes[s].definition
+                && facts.scopes[s].kind == ScopeKind::Module
+            {
+                inline.push(facts.definitions[d].name.text.as_str());
+            }
+            at = facts.scopes[s].parent;
+        }
+        for part in inline.into_iter().rev() {
+            dir = join(&dir, part).unwrap_or(dir);
+        }
+        [format!("{name}.rs"), format!("{name}/mod.rs")].map(|file| join(&dir, &file))
+    }
+
+    /// Which `impl` blocks each type has, and which types are below each.
+    fn types(&mut self) {
+        let mut impls = Vec::new();
+        for (f, file) in self.files.iter().enumerate() {
+            if file.facts.language != Language::Rust {
+                continue;
+            }
+            for (s, scope) in file.facts.scopes.iter().enumerate() {
+                let (ScopeKind::Type, None, Some(written), Some(outside)) =
+                    (scope.kind, scope.definition, &scope.type_name, scope.parent)
+                else {
+                    continue;
+                };
+                let at = Position { line: 1, column: 1 };
+                let one = |name: &str| {
+                    let found = self.named_type(f, outside, name, at, &mut Trail::new());
+                    found.one()
+                };
+                let of = scope.bases.first().and_then(|of| one(of));
+                impls.push((one(written), of, f, s));
+            }
+        }
+        for (ty, of, file, scope) in impls {
+            if let Some(of) = of {
+                self.trait_impls.entry(of).or_default().push((file, scope));
+            }
+            if let Some(ty) = ty {
+                let block = Impl { file, scope, of };
+                self.impls.entry(ty).or_default().push(block);
+            }
+        }
+        self.memo.take();
+        let mut below = Vec::new();
+        for (f, file) in self.files.iter().enumerate() {
+            for (d, definition) in file.facts.definitions.iter().enumerate() {
+                if Self::is_type(definition.kind) {
+                    let ty = Item::Def(f, d);
+                    for base in self.supertypes(ty, &mut Trail::new()) {
+                        below.extend(base.one().map(|base| (base, ty)));
+                    }
+                }
+            }
+        }
+        for (base, ty) in below {
+            self.subtypes.entry(base).or_default().push(ty);
+        }
+    }
+
+    fn note(&self, key: Key) {
+        self.keys.borrow_mut().push(key);
+    }
+
+    fn record(&self, at: Position, keys: &[Key]) {
+        let mut lookups = self.lookups.borrow_mut();
+        for key in keys {
+            // A key is looked up far more often than it is new.
+            match lookups.get_mut(key) {
+                Some(positions) => {
+                    positions.insert(at);
+                }
+                None => {
+                    lookups.insert(key.clone(), BTreeSet::from([at]));
+                }
+            }
+        }
+    }
+
+    fn mod_child(&self, file: usize, import: ImportId) -> Option<usize> {
+        self.rust_children.get(&(file, import)).copied()
+    }
+
+    /// The module that holds `scope`.
+    fn module_of(&self, file: usize, scope: ScopeId) -> Item {
+        let facts = self.files[file].facts;
+        let mut s = scope;
+        loop {
+            let here = &facts.scopes[s];
+            if here.kind == ScopeKind::Module
+                && let Some(d) = here.definition
+            {
+                return Item::Def(file, d);
+            }
+            match here.parent {
+                Some(parent) => s = parent,
+                None => return Item::File(file),
+            }
+        }
+    }
+
+    fn parent_module(&self, module: Item) -> Option<Item> {
+        match module {
+            Item::Def(f, d) => {
+                let scope = self.files[f].facts.definitions[d].scope;
+                Some(self.module_of(f, scope))
+            }
+            Item::File(f) => {
+                let (parent, scope) = *self.rust_parents.get(&f)?;
+                Some(self.module_of(parent, scope))
+            }
+            Item::Dir(_) => None,
+        }
+    }
+
+    fn crate_root(&self, module: Item) -> Item {
+        let mut at = module;
+        // Files that declare each other make a ring with no root.
+        for _ in 0..self.files.len() + 1000 {
+            match self.parent_module(at) {
+                Some(parent) => at = parent,
+                None => break,
+            }
+        }
+        at
+    }
+
+    /// The root file of the library that other crates of the snapshot call `name`.
+    fn crate_named(&self, name: &str) -> Option<usize> {
+        let found = self.crates.iter().find(|c| c.name == name)?;
+        self.file_at(&found.lib, Language::Rust)
+    }
+}

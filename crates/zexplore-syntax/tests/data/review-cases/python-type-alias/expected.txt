@@ -1,0 +1,7 @@
+# The name of a `type` statement is a symbol. It is no use of another symbol that has the
+# same name.
+a.py:4 Item none
+a.py:5 Item references Syntactic -> a.py#f.Item
+a.py:6 Pair references Syntactic -> a.py#Pair
+a.py:6 Plain none
+a.py:7 Plain references Syntactic -> a.py#Plain

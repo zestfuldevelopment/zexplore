@@ -1,0 +1,106 @@
+{
+  "version": 1,
+  "request_id": "00000000-0000-4000-8000-000000000002",
+  "status": "partial",
+  "snapshot": {
+    "rule": "zexplore-worktree-1",
+    "digest": "a8295d6acd23977af3ea81d755107d0ef64c686b094405f66edd03b8e658e73c",
+    "configuration_digest": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+    "uncommitted_changes": null,
+    "content_state": "not_git"
+  },
+  "answer": {
+    "operation": "references",
+    "subjects": [
+      {
+        "qualified_name": "parse_config",
+        "kind": "function",
+        "language": "rust",
+        "name_at": {
+          "line": 1,
+          "column": 8
+        },
+        "citation": {
+          "path": "src/config.rs",
+          "lines": {
+            "first": 1,
+            "last": 3
+          }
+        },
+        "evidence": {
+          "class": "syntactic",
+          "producer": {
+            "name": "tree-sitter-rust",
+            "version": "0.24.2 rules 0123456789ab"
+          }
+        }
+      }
+    ],
+    "sites": [
+      {
+        "kind": "imports",
+        "from": "",
+        "to": 0,
+        "at": {
+          "line": 4,
+          "column": 13
+        },
+        "citation": {
+          "path": "src/lib.rs",
+          "lines": {
+            "first": 4,
+            "last": 4
+          }
+        },
+        "evidence": {
+          "class": "syntactic",
+          "producer": {
+            "name": "zexplore-resolver",
+            "version": "0.0.0 tree-sitter-rust 0.24.2 rules 0123456789ab"
+          }
+        }
+      },
+      {
+        "kind": "calls",
+        "from": "load",
+        "to": 0,
+        "at": {
+          "line": 7,
+          "column": 5
+        },
+        "citation": {
+          "path": "src/lib.rs",
+          "lines": {
+            "first": 7,
+            "last": 7
+          }
+        },
+        "evidence": {
+          "class": "syntactic",
+          "producer": {
+            "name": "zexplore-resolver",
+            "version": "0.0.0 tree-sitter-rust 0.24.2 rules 0123456789ab"
+          }
+        }
+      }
+    ]
+  },
+  "completeness": {
+    "complete": false,
+    "reasons": [
+      {
+        "code": "made_up_reason",
+        "paths": [
+          "src/config.rs",
+          "src/legacy.rs",
+          "src/lib.rs"
+        ],
+        "total": 3
+      }
+    ]
+  },
+  "usage": {
+    "bytes_read": null,
+    "wall_ms": 1
+  }
+}

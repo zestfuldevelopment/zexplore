@@ -1,0 +1,401 @@
+//! Brings an index up to date with the files on disk: ZEXP-64.
+//!
+//! An update parses the files that changed and takes the facts of all others from the index
+//! (EXP-PERF-002). It then resolves everything again, because an edit in one file can change what a
+//! name in another one means, and publishes what differs as one generation (EXP-FRESH-001). Only
+//! files in the grant are listed, read and resolved (EXP-ISO-001).
+use crate::data;
+use crate::snapshot::{Sha256, Snapshot, WORKTREE_RULE};
+use crate::store::{ACCESS_DIGITS, Content, OpenError, StoredFile, Update, View, Writer};
+use crate::worktree::{Change, Entry, Known, ListError, Listing, Worktree, changes};
+use crate::worktree::{in_parallel, sha256};
+use std::cell::OnceCell;
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::PathBuf;
+use std::time::Instant;
+use zexplore_syntax::facts::FileFacts;
+use zexplore_syntax::lang::{Grammar, extract_all};
+use zexplore_syntax::resolve::{Project, resolve};
+
+/// How often an update starts again because files or the index changed meanwhile.
+const ATTEMPTS: usize = 3;
+/// How many files are held in memory at a time, for each thread.
+const BATCH: usize = 64;
+
+/// The one index that belongs to a worktree and a grant.
+pub struct Updater {
+    pub worktree: Worktree,
+    /// The directory that holds the index. It is made if it is missing.
+    pub index: PathBuf,
+}
+
+/// What an update may take on, for a caller that waits for an answer.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Allowed {
+    /// How many files may have changed.
+    pub files: Option<usize>,
+    /// When finding out which files changed has to be done.
+    pub check_until: Option<Instant>,
+}
+
+/// What an update did.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Updated {
+    /// The generation that now describes the files.
+    pub generation: u64,
+    pub files_parsed: usize,
+    /// How many files had their references resolved again, which needs no parsing.
+    pub files_resolved: usize,
+    /// How many of those got other edges than before.
+    pub files_with_new_edges: usize,
+}
+
+#[derive(Debug)]
+pub enum UpdateError {
+    Index(OpenError),
+    List(ListError),
+    /// More files changed than the caller allows. These are all of them, and nothing was published.
+    TooMany(BTreeMap<String, Change>),
+    /// Files or the index kept changing.
+    Moving,
+}
+
+impl From<OpenError> for UpdateError {
+    fn from(error: OpenError) -> UpdateError {
+        UpdateError::Index(error)
+    }
+}
+
+/// What reading a file gave.
+enum Read {
+    Code(FileFacts),
+    Data(data::DataNames),
+    Unsupported,
+    /// A link, a submodule or a file that could not be read.
+    Unread,
+}
+
+impl Read {
+    fn content(&self) -> Content<'_> {
+        match self {
+            Read::Code(facts) => Content::Code(facts),
+            Read::Data(data) => Content::Data {
+                names: &data.names,
+                decoded: data.decoded,
+            },
+            Read::Unsupported => Content::Unsupported,
+            Read::Unread => Content::Unread,
+        }
+    }
+}
+
+/// The generation that an update starts from.
+#[derive(Default)]
+struct Before {
+    number: u64,
+    snapshot: Option<Snapshot>,
+    context: Option<String>,
+    files: Vec<StoredFile>,
+}
+
+impl Before {
+    fn of(view: Option<&View>) -> Result<Before, OpenError> {
+        let Some(view) = view else {
+            return Ok(Before::default());
+        };
+        Ok(Before {
+            number: view.number,
+            snapshot: Some(view.snapshot.clone()),
+            context: view.check_context()?,
+            files: view.files()?,
+        })
+    }
+}
+
+/// A file that could say where modules are. It is read when the resolver asks for it, and holds
+/// `None` if its bytes are not the listed ones any more.
+struct Settings<'a> {
+    sha256: &'a Sha256,
+    bytes: OnceCell<Option<Vec<u8>>>,
+}
+
+/// The files as the resolver asks for them.
+struct Files<'a> {
+    worktree: &'a Worktree,
+    facts: BTreeMap<String, &'a FileFacts>,
+    settings: BTreeMap<&'a str, Settings<'a>>,
+}
+
+impl Project for Files<'_> {
+    fn paths(&self) -> Vec<String> {
+        self.facts.keys().cloned().collect()
+    }
+    fn facts(&self, path: &str) -> Option<&FileFacts> {
+        self.facts.get(path).copied()
+    }
+    fn config(&self, path: &str) -> Option<&[u8]> {
+        let Settings { sha256, bytes } = self.settings.get(path)?;
+        let read = || self.worktree.bytes(path, sha256);
+        bytes.get_or_init(read).as_deref()
+    }
+}
+
+fn file_name(path: &str) -> &str {
+    path.rsplit('/').next().unwrap_or(path)
+}
+
+/// Whether the resolver may ask for this file. A `tsconfig.json` can extend any JSON file.
+fn may_be_settings(path: &str) -> bool {
+    path.ends_with(".json") || file_name(path) == "Cargo.toml"
+}
+
+/// Whether the file belongs to the configuration even if nothing asked for it.
+fn is_configuration(path: &str) -> bool {
+    let names = [".gitignore", "tsconfig.json", "package.json", "Cargo.toml"];
+    names.contains(&file_name(path))
+}
+
+/// Reads and parses files. `None` if one of them is not the listed one any more.
+fn read(worktree: &Worktree, files: &[(&String, &Entry)]) -> Option<BTreeMap<String, Read>> {
+    let mut found = BTreeMap::new();
+    let mut code = Vec::new();
+    for (path, entry) in files {
+        let Entry::File { sha256 } = entry else {
+            found.insert(path.to_string(), Read::Unread);
+            continue;
+        };
+        let grammar = Grammar::from_path(path);
+        if grammar.is_none() && !data::is_listed(path) {
+            found.insert(path.to_string(), Read::Unsupported);
+            continue;
+        }
+        let bytes = worktree.bytes(path, sha256)?;
+        match grammar {
+            Some(grammar) => code.push((path, grammar, bytes)),
+            None => {
+                let read = data::names(path, &bytes).map_or(Read::Unsupported, Read::Data);
+                found.insert(path.to_string(), read);
+            }
+        }
+    }
+    let sources: Vec<_> = code.iter().map(|(_, g, bytes)| (*g, &bytes[..])).collect();
+    let facts = extract_all(&sources).into_iter().map(Read::Code);
+    found.extend(code.iter().map(|(path, ..)| path.to_string()).zip(facts));
+    Some(found)
+}
+
+impl Updater {
+    /// Names the index: all that makes one useless as a whole. Contents of files are not in it,
+    /// because an edit is an ordinary update of the same index (EXP-FRESH-002).
+    ///
+    /// The first digits stand for what decides which files are read, and the others for the code
+    /// that reads them.
+    pub fn configuration(&self) -> Sha256 {
+        let mut access = match self.worktree.grant.starts() {
+            None => "whole repository\n".to_owned(),
+            Some(paths) => paths.iter().map(|path| format!("path {path}\n")).collect(),
+        };
+        // Last, because it can hold any text.
+        access += &format!("ignore\n{}", self.worktree.outer_ignore_rules);
+        let mut rest = format!("rules {}\n", crate::RULES);
+        for grammar in [Grammar::Rust, Grammar::TypeScript, Grammar::Python] {
+            let parser = grammar.producer();
+            rest += &format!("parser {} {}\n", parser.name, parser.version);
+        }
+        let (access, rest) = (sha256(access.as_bytes()), sha256(rest.as_bytes()));
+        let digits = [
+            &access.as_str()[..ACCESS_DIGITS],
+            &rest.as_str()[ACCESS_DIGITS..],
+        ];
+        Sha256::try_from(digits.concat()).expect("two halves of a digest")
+    }
+
+    /// Makes the index describe the files as they are now, or changes nothing.
+    pub fn update(&self, allowed: Allowed) -> Result<Updated, UpdateError> {
+        self.update_after(allowed, || ())
+    }
+
+    /// `checked` runs each time the files were compared with the index. A test changes them there.
+    fn update_after(
+        &self,
+        allowed: Allowed,
+        mut checked: impl FnMut(),
+    ) -> Result<Updated, UpdateError> {
+        std::fs::create_dir_all(&self.index).map_err(OpenError::Io)?;
+        let mut writer = Writer::open(&self.index, &self.configuration())?;
+        for _ in 0..ATTEMPTS {
+            if let Some(updated) = self.update_once(&mut writer, allowed, &mut checked)? {
+                return Ok(updated);
+            }
+        }
+        Err(UpdateError::Moving)
+    }
+
+    /// `None` if a file or the index changed meanwhile.
+    fn update_once(
+        &self,
+        writer: &mut Writer,
+        allowed: Allowed,
+        checked: &mut impl FnMut(),
+    ) -> Result<Option<Updated>, UpdateError> {
+        let view = writer.view()?;
+        let before = Before::of(view.as_ref())?;
+        let entry = |f: &StoredFile| (f.path.clone(), f.entry.clone());
+        let old: BTreeMap<String, Entry> = before.files.iter().map(entry).collect();
+        let records = before.files.iter();
+        let records = records.map(|f| (f.path.clone(), f.entry.clone(), f.check_record.clone()));
+        let context = before.context.as_deref().unwrap_or_default();
+        let mut known = Known::restore(self.worktree.grant.clone(), context, records);
+        let until = allowed.check_until;
+        let listing = self.worktree.check_until(None, &mut known, until);
+        let listing = listing.map_err(UpdateError::List)?;
+        checked();
+
+        let mut changed = changes(&old, &listing.entries);
+        // A file that still cannot be read is not news.
+        changed.retain(|path, _| old.get(path) != listing.entries.get(path));
+        if allowed.files.is_some_and(|most| changed.len() > most) {
+            return Err(UpdateError::TooMany(changed));
+        }
+        let same_files = before.number > 0 && changed.is_empty();
+
+        let entries = listing.entries.iter();
+        let to_read: Vec<_> = entries.filter(|(p, _)| changed.contains_key(*p)).collect();
+        let parts = in_parallel(&to_read, 16, |part| {
+            let batches = part.chunks(BATCH).map(|batch| read(&self.worktree, batch));
+            batches.collect::<Option<Vec<_>>>()
+        });
+        let Some(parts) = parts.into_iter().collect::<Option<Vec<_>>>() else {
+            return Ok(None);
+        };
+        let new: BTreeMap<String, Read> = parts.into_iter().flatten().flatten().collect();
+
+        // Without a changed file every edge is the one that is stored.
+        let stored = match view.as_ref().filter(|_| !same_files) {
+            Some(view) => view.facts()?,
+            None => vec![],
+        };
+        drop(view);
+        let unchanged = stored
+            .iter()
+            .filter(|(path, _)| !changed.contains_key(path));
+        let mut facts: BTreeMap<_, _> = unchanged.map(|(path, f)| (path.clone(), f)).collect();
+        facts.extend(new.iter().filter_map(|(path, read)| match read {
+            Read::Code(facts) => Some((path.clone(), facts)),
+            _ => None,
+        }));
+        let settings = listing
+            .entries
+            .iter()
+            .filter_map(|(path, entry)| match entry {
+                Entry::File { sha256 } if may_be_settings(path) => {
+                    let bytes = OnceCell::new();
+                    Some((path.as_str(), Settings { sha256, bytes }))
+                }
+                _ => None,
+            });
+        let files = Files {
+            worktree: &self.worktree,
+            settings: settings.collect(),
+            facts,
+        };
+        let resolved = if same_files {
+            BTreeMap::new()
+        } else {
+            resolve(&files)
+        };
+        let asked = files.settings.iter();
+        let asked = asked.filter_map(|(path, file)| Some((*path, file.bytes.get()?)));
+        let asked: BTreeMap<&str, &Option<Vec<u8>>> = asked.collect();
+        if asked.values().any(|bytes| bytes.is_none()) {
+            return Ok(None);
+        }
+
+        let configuration_digest = match before.snapshot.as_ref().filter(|_| same_files) {
+            Some(snapshot) => snapshot.configuration_digest.clone(),
+            None => {
+                let asked = asked.keys().copied().collect();
+                self.configuration_with(&listing, &asked)
+            }
+        };
+        let snapshot = Snapshot {
+            rule: WORKTREE_RULE.into(),
+            digest: listing.digest.clone(),
+            configuration_digest,
+            uncommitted_changes: listing.uncommitted_changes,
+            content_state: listing.content_state,
+            base: listing.base.clone(),
+        };
+        let mut updated = Updated {
+            generation: before.number,
+            files_parsed: new.values().filter(|r| matches!(r, Read::Code(_))).count(),
+            files_resolved: resolved.len(),
+            files_with_new_edges: 0,
+        };
+        let context = known.context();
+        let records = known.records();
+        let records: BTreeMap<&str, String> = records.map(|(path, _, r)| (path, r)).collect();
+        // Files that were read again and had the same bytes need no reading the next time.
+        let kept = before
+            .files
+            .iter()
+            .filter(|f| !changed.contains_key(&f.path));
+        let read_again: Vec<&str> = kept
+            .filter(|f| records[f.path.as_str()] != f.check_record)
+            .map(|f| f.path.as_str())
+            .collect();
+        let same = same_files && read_again.is_empty() && context == before.context;
+        if same && before.snapshot.as_ref() == Some(&snapshot) {
+            return Ok(Some(updated));
+        }
+
+        let change = |update: &Update| {
+            if update.replaces() != before.number {
+                return Err(UpdateError::Moving);
+            }
+            for (path, _) in changed.iter().filter(|(_, c)| **c == Change::Deleted) {
+                update.remove_file(path)?;
+            }
+            for (path, read) in &new {
+                let file = StoredFile {
+                    path: path.clone(),
+                    entry: listing.entries[path].clone(),
+                    check_record: records[path.as_str()].clone(),
+                };
+                update.put_file(&file, read.content())?;
+            }
+            for path in &read_again {
+                update.put_check_record(path, &records[path])?;
+            }
+            for (path, resolved) in &resolved {
+                let is_new = update.put_edges(path, files.facts[path], &resolved.edges)?;
+                updated.files_with_new_edges += usize::from(is_new);
+            }
+            Ok(())
+        };
+        match writer.publish(&snapshot, context.as_deref(), change) {
+            Ok(generation) => updated.generation = generation,
+            Err(UpdateError::Moving) => return Ok(None),
+            Err(error) => return Err(error),
+        }
+        Ok(Some(updated))
+    }
+
+    /// The configuration digest of an answer: the one that names the index, and every file in the
+    /// grant that decides which files count or where modules are. An ignore file that is itself
+    /// ignored is not listed and so is not here. What it does shows in the listing.
+    fn configuration_with(&self, listing: &Listing, asked: &BTreeSet<&str>) -> Sha256 {
+        let mut text = format!("{}\n", self.configuration().as_str());
+        for (path, entry) in &listing.entries {
+            if let Entry::File { sha256 } = entry
+                && (is_configuration(path) || asked.contains(path.as_str()))
+            {
+                text += &format!("{}  {path}\n", sha256.as_str());
+            }
+        }
+        sha256(text.as_bytes())
+    }
+}
+
+#[cfg(test)]
+mod tests;

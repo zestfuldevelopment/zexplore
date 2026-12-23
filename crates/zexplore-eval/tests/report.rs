@@ -10,10 +10,13 @@ use zexplore_eval::arms::{self, Arm};
 use zexplore_eval::digest;
 use zexplore_eval::host::TempDir;
 use zexplore_eval::ledger::{Charge, Entry, Halt, Kind, Ledger};
-use zexplore_eval::limits::Limits;
+use zexplore_eval::limits::{self, Limits};
 use zexplore_eval::usage::Cli;
 
 const COMMIT: &str = "1111111";
+/// When the first run starts, and when the weekly limit is reset.
+const BEGAN_MS: u64 = 1_797_975_853_457;
+const RESETS: u64 = 1_798_113_600;
 /// Three broad questions and a narrow one, as in the real pilot.
 const QUESTIONS: [(&str, Kind); 4] = [
     ("b1", Kind::Broad),
@@ -39,6 +42,8 @@ struct Made {
     dir: TempDir,
     ledger: Ledger,
     weekly: f64,
+    /// When the next session starts.
+    now_ms: u64,
 }
 
 impl Made {
@@ -78,6 +83,7 @@ impl Made {
             dir,
             ledger,
             weekly: 0.10,
+            now_ms: BEGAN_MS,
         }
     }
 
@@ -99,7 +105,7 @@ impl Made {
             "schema_version": 1, "label": "pilot", "protocol_commit": COMMIT, "run_id": id,
             "cli": arm.cli, "cli_version": arm.cli_version, "cli_sha256": binary(arm.cli),
             "corpus": "tiny", "corpus_sha256": "c", "selection_sha256": "s",
-            "tree_sha256": tree(), "class": class, "started_unix_ms": 1_797_975_853_457_u64,
+            "tree_sha256": tree(), "class": class, "started_unix_ms": self.now_ms,
             "wall_ms": 61_000, "host": {"os": "linux", "arch": "aarch64"},
             "requested": {"model": arm.model, "effort": arm.effort, "tools": arm.tools,
                 "argv": ["/home/someone/secret"]},
@@ -114,15 +120,18 @@ impl Made {
         std::fs::write(at.join("record.json"), record.to_string()).unwrap();
         self.weekly += 0.01;
         let stream = json!({"type": "rate_limit_event", "rate_limit_info": {"unifiedWindows":
-            {"seven_day": {"utilization": self.weekly, "resetsAt": 1000}}}});
+            {"seven_day": {"utilization": self.weekly, "resetsAt": RESETS}}}});
         std::fs::write(at.join("stdout.jsonl"), format!("{stream}\n")).unwrap();
+        if arm.cli == Cli::Codex {
+            self.codex_reading(id);
+        }
         for entry in [
             Entry::Start {
                 id: id.into(),
                 run: run.into(),
                 kind,
                 cli: arm.cli,
-                at_ms: 0,
+                at_ms: self.now_ms,
             },
             Entry::End {
                 id: id.into(),
@@ -130,7 +139,7 @@ impl Made {
                 tokens: Some(input + 1000),
                 at_least: 0,
                 estimate: 0,
-                limits: Limits::default(),
+                limits: limits::read(arm.cli, &stream.to_string(), &[]),
                 halt: None,
                 problems: match class {
                     "completed" => vec![],
@@ -140,6 +149,29 @@ impl Made {
         ] {
             self.ledger.append(entry).unwrap();
         }
+        // Each takes 61 seconds, and the next starts a second later.
+        self.now_ms += 62_000;
+    }
+
+    /// What the scheduler records right before a Codex request.
+    fn codex_reading(&mut self, id: &str) {
+        let used = |id: &str, percent: u32| {
+            json!({"limitId": id, "primary":
+            {"usedPercent": percent, "windowDurationMins": 10080, "resetsAt": RESETS}})
+        };
+        let reply = json!({"ordinaryUsageAllowed": true, "rateLimits": used("codex", 20),
+            "rateLimitsByLimitId": {"opaque-name": used("opaque-name", 30)}});
+        let (limits, refusal) = limits::account(&reply, BEGAN_MS / 1000);
+        assert_eq!((limits.windows.len(), refusal), (2, None));
+        let reading = Entry::Reading {
+            id: id.into(),
+            after: false,
+            credit: None,
+            moved: None,
+            limits,
+            halt: None,
+        };
+        self.ledger.append(reading).unwrap();
     }
 
     /// Replaces the weekly limit's readings in a run's output. Each is the
@@ -165,7 +197,7 @@ impl Made {
                 run: run.into(),
                 kind,
                 cli: Cli::Claude,
-                at_ms: 0,
+                at_ms: self.now_ms,
             },
             Entry::End {
                 id: id.into(),
@@ -229,6 +261,7 @@ impl Made {
             dir,
             ledger,
             weekly,
+            now_ms,
         } = self;
         // The ledger is locked while it is open.
         drop(ledger);
@@ -237,6 +270,7 @@ impl Made {
             dir,
             ledger,
             weekly,
+            now_ms,
         };
         let from = made.dir.path().display().to_string();
         let out = made.report(&[&["collect", &from, &made.metrics()], more].concat());
@@ -582,6 +616,15 @@ fn exp_cost_001_extra_starts_are_listed_with_the_reason_for_each() {
         assert!(text.lines().any(|l| l == line), "no {line:?} in\n{text}");
     }
     assert!(text.contains("credit balance fell between readings (1 seen)"));
+    // A stop by hand shows in the block that was begun again.
+    let every = text.split("## The limit reading of every start").nth(1);
+    for (id, reading) in [
+        ("pilot-n1-r1-CC-0.a2", "from before a pause"),
+        ("pilot-n1-r1-CC-L.a1", "from an earlier session"),
+    ] {
+        let line = row(every.unwrap(), &format!("| {id} |"));
+        assert!(line.contains(reading), "{line}");
+    }
     // An abandoned run is listed with its use, and is not one of the eight.
     let left = row(&text, "| pilot-b1-r1-CC-0.a1 | CC-0 | completed |");
     assert!(left.contains("its block was started again"), "{left}");
@@ -847,7 +890,7 @@ fn exp_cost_001_a_weekly_reset_is_counted_and_a_fall_is_not_a_rise() {
     // The same without the times of the resets is not a rise of any size.
     let mut made = Made::new();
     made.complete_but(&[]);
-    made.weekly(first, &[(0.78, 1000), (0.001, 1000)]);
+    made.weekly(first, &[(0.78, RESETS), (0.001, RESETS)]);
     let (made, result) = made.collect(&[]);
     result.unwrap();
     let text = made.rendered();
@@ -880,7 +923,329 @@ fn exp_cost_001_after_an_early_stop_only_whole_blocks_are_analysed() {
     assert!(text.contains("| Tokens, grading included | 5,228,000 |"));
 }
 
+/// Claude Code says how full its limits are only while it runs, so a start can
+/// rest on an old figure. It is then not shown as one that was checked.
+#[test]
+fn exp_cost_001_each_start_names_the_limit_reading_it_relied_on() {
+    let mut made = Made::new();
+    made.attempts(
+        "b1-r1",
+        &[
+            ("CC-0", 1, "completed"),
+            ("CX-0", 1, "completed"),
+            ("CC-L", 1, "completed"),
+        ],
+    );
+    // That one also reported a limit that is reset within the hour.
+    let two = json!({"type": "rate_limit_event", "rate_limit_info": {"unifiedWindows": {
+        "seven_day": {"utilization": made.weekly, "resetsAt": RESETS},
+        "five_hour": {"utilization": 0.05, "resetsAt": BEGAN_MS / 1000 + 3600}}}});
+    let runs = made.dir.path().join("runs");
+    std::fs::write(
+        runs.join("pilot-b1-r1-CC-L.a1/stdout.jsonl"),
+        two.to_string(),
+    )
+    .unwrap();
+    // Nothing ran for three hours, and the ledger does not say why.
+    made.now_ms += 3 * 3_600_000;
+    made.attempts("b1-r1", &[("CC-G", 1, "completed")]);
+    let resume = Entry::Resume { why: "ok".into() };
+    made.ledger.append(resume).unwrap();
+    made.attempts("b2-r1", &[("CC-0", 1, "completed")]);
+    // The weekly limit is reset, and the next reading is from after that.
+    made.now_ms = RESETS * 1000;
+    made.attempts("b2-r1", &[("CC-L", 1, "completed")]);
+    made.weekly("pilot-b2-r1-CC-L.a1", &[(0.02, RESETS + 604_800)]);
+    // Graders use the same accounts. This Codex one has no reading of its own.
+    for (id, cli) in [("grade-1.a1", Cli::Claude), ("grade-2.a1", Cli::Codex)] {
+        let start = Entry::Start {
+            id: id.into(),
+            run: id.into(),
+            kind: Kind::Grading,
+            cli,
+            at_ms: made.now_ms,
+        };
+        let end = Entry::End {
+            id: id.into(),
+            class: "completed".into(),
+            tokens: Some(1),
+            at_least: 0,
+            estimate: 0,
+            limits: Limits::default(),
+            halt: None,
+            problems: vec![],
+        };
+        made.ledger.append(start).unwrap();
+        made.ledger.append(end).unwrap();
+    }
+    let (made, result) = made.collect(&["--stopped-early"]);
+    result.unwrap();
+    let text = made.rendered();
+    let every = text.split("## The limit reading of every start").nth(1);
+    for (id, cli, reading) in [
+        ("pilot-b1-r1-CC-0.a1", "claude", "no reading"),
+        (
+            "pilot-b1-r1-CX-0.a1",
+            "codex",
+            "taken directly before it, time not recorded, another limit 30%, primary 20%",
+        ),
+        (
+            "pilot-b1-r1-CC-L.a1",
+            "claude",
+            "from an earlier session, at most 3 minutes old, weekly 11%",
+        ),
+        (
+            "pilot-b1-r1-CC-G.a1",
+            "claude",
+            "from before a pause, at most 3.1 hours old, weekly 13%, \
+             the 5-hour limit was reset since",
+        ),
+        (
+            "pilot-b2-r1-CC-0.a1",
+            "claude",
+            "from before a pause, at most 2 minutes old, weekly 14%",
+        ),
+        (
+            "pilot-b2-r1-CC-L.a1",
+            "claude",
+            "from before a reset, so not used, at most 35.2 hours old, \
+             the weekly limit was reset since",
+        ),
+        (
+            // The ledger has a higher figure than any limit named in the output.
+            // Grading is another command, so the runner stopped in between.
+            "grade-1.a1",
+            "claude",
+            "from before a pause, at most 2 minutes old, another limit 16%, weekly 2%",
+        ),
+        ("grade-2.a1", "codex", "no reading"),
+    ] {
+        let line = row(every.unwrap(), &format!("| {id} |"));
+        assert_eq!(line, format!("| {id} | {cli} | {reading} |"));
+        // Those without a current reading are also listed at the top.
+        let current = reading.starts_with("taken") || reading.starts_with("from an earlier");
+        assert_eq!(text.contains(&format!("- {id}: {reading}")), !current);
+    }
+    let summary = text.split("## Limit readings before the starts").nth(1);
+    let summary = summary.unwrap();
+    // The reading from before the reset is neither the oldest nor the highest.
+    assert_eq!(
+        row(summary, "| claude |"),
+        "| claude | 6 | 1 | 3 | 1 | 1 | at most 3.1 hours | 16% |"
+    );
+    assert_eq!(
+        row(summary, "| codex |"),
+        "| codex | 2 | 1 | 0 | 0 | 1 | directly before the start, time not recorded | 30% |"
+    );
+    let kept = std::fs::read_to_string(made.metrics()).unwrap();
+    assert!(!kept.contains("opaque-name"));
+}
+
+/// Whatever stops the runner makes the last Claude reading an old one, however
+/// soon the next session starts.
+#[test]
+fn exp_cost_001_a_reading_from_before_any_stop_is_not_current() {
+    let halt = || {
+        Some(Halt {
+            why: "a stop".into(),
+            until_unix_s: None,
+        })
+    };
+    let id = "pilot-b1-r1-CX-0.a1";
+    let session = |kind, tokens, halt, problems: &[&str]| {
+        let start = Entry::Start {
+            id: id.into(),
+            run: "pilot-b1-r1-CX-0".into(),
+            kind,
+            cli: Cli::Codex,
+            at_ms: BEGAN_MS + 62_000,
+        };
+        let end = Entry::End {
+            id: id.into(),
+            class: "invalid".into(),
+            tokens,
+            at_least: 0,
+            estimate: 0,
+            limits: Limits::default(),
+            halt,
+            problems: problems.iter().map(|p| p.to_string()).collect(),
+        };
+        vec![start, end]
+    };
+    let ended = |halt, problems: &[&str]| session(Kind::Broad, Some(1), halt, problems);
+    let reading = |after, halt| Entry::Reading {
+        id: id.into(),
+        after,
+        credit: None,
+        moved: None,
+        limits: Limits::default(),
+        halt,
+    };
+    let read = || reading(false, None);
+    let block = |question: &str| Entry::Block {
+        runs: arms::PILOT
+            .map(|arm| format!("pilot-{question}-{arm}"))
+            .to_vec(),
+    };
+    let charge = Entry::External {
+        id: "elsewhere".into(),
+        tokens: 5,
+        why: "a control".into(),
+        kind: Some(Charge::Other),
+    };
+    let resolve = Entry::Resolve {
+        id: id.into(),
+        tokens: 1,
+        why: "ok".into(),
+    };
+    let unknown = session(Kind::Broad, None, None, &[]);
+    let mut started = vec![read()];
+    started.extend(ended(None, &[]));
+    let unhealthy = Entry::Unhealthy {
+        id: "pilot-b1-r1-CC-G.a1".into(),
+        run: "pilot-b1-r1-CC-G".into(),
+        why: "no answer".into(),
+    };
+    let exhausted = Entry::Exhausted { why: "all".into() };
+    for (what, between, paused) in [
+        ("a session that ended well", ended(None, &[]), false),
+        ("a stop after a session", ended(halt(), &[]), true),
+        (
+            "a runner that died",
+            ended(None, &["the runner stopped during the session"]),
+            true,
+        ),
+        ("a stop after a reading", vec![reading(true, halt())], true),
+        // The ledger always has both. Each is enough.
+        ("a session of unknown use", unknown, true),
+        ("a figure for unknown use", vec![resolve], true),
+        ("a figure entered by a person", vec![charge], true),
+        ("a new block", vec![block("b1-r1")], false),
+        (
+            "a block begun again",
+            vec![block("b1-r1"), block("b1-r1")],
+            true,
+        ),
+        ("two blocks", vec![block("b1-r1"), block("b2-r1")], false),
+        ("a reading and its start", started, false),
+        (
+            "a reading and its block",
+            vec![read(), block("b1-r1")],
+            false,
+        ),
+        ("a refused reading", vec![read()], true),
+        (
+            "a refused reading before a block",
+            vec![read(), read(), block("b1-r1")],
+            true,
+        ),
+        (
+            "another stage",
+            session(Kind::Grading, Some(1), None, &[]),
+            true,
+        ),
+        ("a tool that failed its check", vec![unhealthy], true),
+        ("no extra starts left", vec![exhausted], true),
+    ] {
+        let mut made = Made::new();
+        made.attempts("b1-r1", &[("CC-0", 1, "completed")]);
+        for entry in between {
+            made.ledger.append(entry).unwrap();
+        }
+        made.attempts("b1-r1", &[("CC-L", 1, "completed")]);
+        let (made, result) = made.collect(&["--stopped-early"]);
+        result.unwrap();
+        let text = made.rendered();
+        let every = text.split("## The limit reading of every start").nth(1);
+        let line = row(every.unwrap(), "| pilot-b1-r1-CC-L.a1 |");
+        assert_eq!(
+            line.contains("from before a pause"),
+            paused,
+            "{what}: {line}"
+        );
+        assert_eq!(
+            line.contains("from an earlier session"),
+            !paused,
+            "{what}: {line}"
+        );
+    }
+}
+
 /// The estimate says that no absent-symbol question was measured.
+/// A Codex reading belongs to a start only if nothing came in between.
+#[test]
+fn exp_cost_001_an_older_codex_reading_is_not_the_starts_own() {
+    let id = "pilot-b1-r1-CX-0.a1";
+    for (what, own) in [
+        ("nothing", true),
+        ("a block", false),
+        ("a claude session", false),
+        ("a resume", false),
+        ("a halt", false),
+    ] {
+        let mut made = Made::new();
+        made.codex_reading(id);
+        let entry = match what {
+            "a block" => Some(Entry::Block {
+                runs: vec!["pilot-b1-r1-CX-0".into()],
+            }),
+            "a resume" => Some(Entry::Resume { why: "ok".into() }),
+            // It holds figures, but calls for a stop.
+            "a halt" => {
+                let Some(Entry::Reading { limits, .. }) = made.ledger.entries().last() else {
+                    unreachable!()
+                };
+                Some(Entry::Reading {
+                    id: id.into(),
+                    after: false,
+                    credit: Some("fell".into()),
+                    moved: None,
+                    limits: limits.clone(),
+                    halt: Some(Halt {
+                        why: "a stop".into(),
+                        until_unix_s: None,
+                    }),
+                })
+            }
+            _ => None,
+        };
+        if let Some(entry) = entry {
+            made.ledger.append(entry).unwrap();
+        }
+        if what == "a claude session" {
+            made.attempts("b1-r1", &[("CC-0", 1, "completed")]);
+        }
+        let (run, kind, cli) = ("pilot-b1-r1-CX-0".into(), Kind::Broad, Cli::Codex);
+        let at_ms = made.now_ms;
+        let start = Entry::Start {
+            id: id.into(),
+            run,
+            kind,
+            cli,
+            at_ms,
+        };
+        let end = Entry::End {
+            id: id.into(),
+            class: "invalid".into(),
+            tokens: Some(1),
+            at_least: 0,
+            estimate: 0,
+            limits: Limits::default(),
+            halt: None,
+            problems: vec![],
+        };
+        made.ledger.append(start).unwrap();
+        made.ledger.append(end).unwrap();
+        let (made, result) = made.collect(&["--stopped-early"]);
+        result.unwrap();
+        let text = made.rendered();
+        let every = text.split("## The limit reading of every start").nth(1);
+        let line = row(every.unwrap(), &format!("| {id} |"));
+        assert_eq!(line.contains("taken directly before it"), own, "{what}");
+        assert_eq!(line.contains("no reading"), !own, "{what}: {line}");
+    }
+}
+
 #[test]
 fn exp_cost_001_the_pilots_questions_are_as_the_report_says() {
     let corpus = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../corpus");

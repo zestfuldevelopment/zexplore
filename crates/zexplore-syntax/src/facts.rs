@@ -3,7 +3,7 @@
 //! An index keeps these for every file. After an edit it reads one file again and resolves with
 //! the stored facts of the others, so everything the resolver needs has to be here.
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -81,6 +81,13 @@ pub enum ScopeKind {
     Type,
     Function,
     Block,
+    /// The names of `def f[T]`, `class C[T]` and `type A[T]` in Python, around the definition's
+    /// own scope.
+    /// It sees what the scope around it declares, also in a class body.
+    TypeParameters,
+    /// The annotations and default values of a Python function, which are read outside its
+    /// body and belong to it. It sees what the scope around the `def` sees.
+    Annotations,
 }
 
 /// What a name means in one scope.
@@ -91,6 +98,8 @@ pub enum Binding {
     Import(ImportId),
     /// A parameter or local, with its written type if it has one. It hides outer names.
     Local {
+        /// Where the name is written that binds it.
+        name_at: Position,
         written_type: Option<String>,
         /// Where it starts to be seen, for a Rust `let`: after its initializer. A site before
         /// this, in this scope or one inside it, does not see the binding. None: the whole
@@ -105,7 +114,27 @@ pub enum Binding {
         /// It is the position of the name in the pattern, where there is also a [`Site`]. That
         /// site is a use only if the name turns out to be a constant's. Drop it otherwise.
         or_constant: Option<Position>,
+        /// What it is given where it is bound, if that says what a call of it runs.
+        holds: Holds,
     },
+}
+
+/// What a local is bound to.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Holds {
+    /// A parameter, or a value that does not say what it is.
+    #[default]
+    Unknown,
+    /// A function written in place. What it calls is recorded where it is written.
+    Function,
+    /// The value of this name, as in `parse = len`.
+    Name(String),
+    /// Not a value: a TypeScript type parameter, which is all that a type can see of the locals.
+    Type,
+    /// A constructor parameter that also declares a property. The definition is that of the
+    /// property, so this is no second declaration.
+    Property,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -121,6 +150,9 @@ pub struct Scope {
     /// Every declaration of a name, in source order. `if` and `else`, or two `#[cfg]` items, can
     /// declare one name twice, and the resolver then gives no edge.
     pub names: BTreeMap<String, Vec<Binding>>,
+    /// In a type's body: the members that a method assigns on its own object, as in
+    /// `self.read = f`. A method of that name may not be what runs.
+    pub reassigned: BTreeSet<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -129,6 +161,14 @@ pub enum SiteKind {
     Call,
     MacroCall,
     Reference,
+    /// A supertype: a base class, an implemented interface or trait, or a supertrait. Its scope
+    /// is the member scope of the type that declares it, and the name is looked up outside it.
+    Base,
+    /// A call whose callee is picked by a computed name, as in `handlers[name](x)`. The name
+    /// is the first token of the callee.
+    ComputedCall,
+    /// A call of any other value that no name stands for, as in `make()(x)`.
+    ValueCall,
 }
 
 /// What stands before the name.
@@ -138,12 +178,38 @@ pub enum Qualifier {
     None,
     /// `a::b::name`
     Path(Vec<String>),
+    /// A name of a Rust path before its last one, `a` or `b` in `a::b::name`: a module, a crate
+    /// or a type. The text is what the path has before it.
+    Segment(Vec<String>),
     /// `self.name` or `this.name`
     SelfReceiver,
-    /// `value.name`
+    /// `value.name`, or in Python and TypeScript a chain of names, `a.b.name`.
     Name(String),
+    /// `X().name`, `new X().name` or `X::new().name`: the text is `X`.
+    New(String),
     /// Any other expression.
     Expression,
+    /// A field named without a dot: a key of a literal or pattern, or a keyword argument. The
+    /// text is the type, or for a Python keyword the callee, if the source shows it.
+    Field(Option<String>),
+    /// A name read out of a value by a pattern whose type is written, as `read` in
+    /// `{ read }: Source`. The text is the type.
+    Typed(String),
+    /// A name written as a type in TypeScript. A value of the same name does not hide it.
+    Type,
+    /// A name before a dot in a type, `ns` in `x: ns.Part`. It is a namespace, so a value of
+    /// the same name does not hide it.
+    Namespace,
+    /// A name after a dot in a type: the text is what is before the dot.
+    TypeMember(String),
+    /// A write to a name that is already declared: a later assignment in a Python module or
+    /// class body, or one through `nonlocal`. It is a use of the variable or field only.
+    Write,
+    /// A name that a Python function declares `global`. It is looked up in the module, past
+    /// the locals around the function. A `write` is a use of the module's variable only.
+    Global {
+        write: bool,
+    },
 }
 
 /// A use of a name that is neither a definition nor an import.
@@ -171,6 +237,22 @@ pub struct Import {
     /// Every Python `from` import is marked. It re-exports only in a package's `__init__`, and
     /// the facts do not know the file's name.
     pub re_export: bool,
+    /// A TypeScript `const` that takes a member out of a module, `const { a } = ns`. It names
+    /// the member as an import does, and the edge at its place is a use.
+    pub reads: bool,
+}
+
+/// A name that a TypeScript module offers to others.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Export {
+    /// The name that others import, and where it is written.
+    pub exported: Token,
+    /// The name it has here. In `export { a as b }` this is `a`.
+    pub local: Token,
+    pub scope: ScopeId,
+    /// Written as `export { .. }` or `export default name`, so that the local name is a use of
+    /// it. Otherwise it is the declaration's own name.
+    pub clause: bool,
 }
 
 /// What the parser could not see (EXP-COV-002). Anything but zero makes the facts incomplete.
@@ -193,5 +275,10 @@ pub struct FileFacts {
     pub scopes: Vec<Scope>,
     pub sites: Vec<Site>,
     pub imports: Vec<Import>,
+    pub exports: Vec<Export>,
+    /// The names of members that this file assigns on an object other than its own, as in
+    /// `obj.read = f` or `setattr(A, "read", f)`. A method of such a name may not be what
+    /// runs.
+    pub assigned_members: BTreeSet<String>,
     pub gaps: Gaps,
 }

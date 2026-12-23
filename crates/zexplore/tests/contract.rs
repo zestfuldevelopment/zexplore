@@ -263,7 +263,7 @@ fn exp_iso_001_a_path_outside_the_grant_is_denied_before_any_work() {
         serde_json::to_value(QueryResult::refused("r1".into(), refusal)).unwrap()
     };
     for path in ["Cargo.toml", "no/such/file", "srcs", "SRC"] {
-        let expected = json!({"request_id": "r1", "correlation_id": ID, "status": "denied",
+        let expected = json!({"version": 1, "request_id": "r1", "correlation_id": ID, "status": "denied",
             "failure": {"code": "not_permitted", "part": "path",
                 "text": "this is outside what the launcher allowed"},
             "usage": {"bytes_read": 0, "wall_ms": 0}});
@@ -479,6 +479,31 @@ fn exp_cov_003_an_empty_answer_is_verified_only_without_gaps() {
     );
 }
 
+/// EXP-COV-003: a result that this version does not know, or that says something twice, is not read
+/// as complete.
+#[test]
+fn exp_cov_003_a_result_that_is_not_understood_is_refused() {
+    let none = Answer::Definitions { symbols: vec![] };
+    let text = serde_json::to_string(&answered(none, vec![])).unwrap();
+    let read = |text: &str| serde_json::from_str::<QueryResult>(text).map_err(|e| e.to_string());
+    assert!(read(&text).is_ok());
+    let version = r#""version":1,"#;
+    for (new, says) in [
+        (r#""version":2,"#, "version 2"),
+        (r#""version":0,"#, "version 0"),
+        ("", "missing field `version`"),
+        (r#""version":1,"version":1,"#, "duplicate field `version`"),
+        (
+            r#""version":1,"status":"partial","#,
+            "duplicate field `status`",
+        ),
+    ] {
+        assert_eq!(text.matches(version).count(), 1);
+        let error = read(&text.replace(version, new)).unwrap_err();
+        assert!(error.contains(says), "{new}: {error}");
+    }
+}
+
 /// The labels name the kinds and languages that the engine will be graded on.
 #[test]
 fn label_kinds_and_edges_have_types() {
@@ -488,9 +513,6 @@ fn label_kinds_and_edges_have_types() {
         serde_json::from_value::<Language>(symbol["language"].clone()).unwrap();
     }
     for edge in labels["edges"].as_array().unwrap() {
-        // A references answer leaves `overrides` out.
-        if edge["kind"] != "overrides" {
-            serde_json::from_value::<EdgeKind>(edge["kind"].clone()).unwrap();
-        }
+        serde_json::from_value::<EdgeKind>(edge["kind"].clone()).unwrap();
     }
 }

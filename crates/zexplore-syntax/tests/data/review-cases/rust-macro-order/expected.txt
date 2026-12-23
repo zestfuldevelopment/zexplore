@@ -1,0 +1,3 @@
+# macro_rules! is seen only below its text, so the two declared below f are not meant.
+src/lib.rs:4 vec calls Syntactic external
+src/lib.rs:5 check calls Inferred -> src/m.rs#check

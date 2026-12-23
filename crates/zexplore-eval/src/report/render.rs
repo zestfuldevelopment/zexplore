@@ -4,6 +4,7 @@ use serde::Deserialize;
 use std::collections::BTreeMap;
 use std::fmt::Write;
 
+use super::starts::{Reading, Start};
 use super::{Attempt, Grading, MAX_ATTEMPTS, Metrics, Stage, Window, began_anew};
 use crate::cost::{Cost, Figure, Used};
 use crate::ledger::{EXTRA_STARTS, Kind, MAX_TOKENS, PLANNED_RUNS};
@@ -383,6 +384,7 @@ fn write_all(out: &mut String, metrics: &Metrics, views: &[View]) -> std::fmt::R
              other work on the account spent it is unknown."
         ),
     };
+    readings(out, &metrics.starts)?;
     writeln!(
         out,
         "## Limits of these figures\n\n\
@@ -401,7 +403,120 @@ fn write_all(out: &mut String, metrics: &Metrics, views: &[View]) -> std::fmt::R
     for view in views {
         every_attempt(out, view)?;
     }
-    Ok(())
+    every_start(out, &metrics.starts)
+}
+
+/// Which limit readings the starts relied on, for each CLI, and every start
+/// that had no current one.
+fn readings(out: &mut String, starts: &[Start]) -> std::fmt::Result {
+    writeln!(
+        out,
+        "## Limit readings before the starts\n\n\
+         Codex's limits are read directly before each request. The time of that reading was not \
+         recorded, and the runner sets no limit on the time between the two. It only saves the \
+         reading in between. Claude Code reports its own limits only \
+         while it runs, so a start relies on the last session that did, and other work on the \
+         account may have used more since. An age is the most it can be. Grading is included. \
+         A person who stops the runner between two blocks, or while it grades, leaves no line in \
+         the ledger. If it went on within 5 minutes, that pause is not shown.\n\n\
+         | CLI | Starts | Current reading | From before a pause | From before a reset | None | \
+         Oldest relied on | Highest relied on |\n\
+         | --- | --- | --- | --- | --- | --- | --- | --- |"
+    )?;
+    for cli in [Cli::Claude, Cli::Codex] {
+        let mine: Vec<_> = starts.iter().filter(|s| s.cli == cli).collect();
+        let of = |kinds: &[Reading]| mine.iter().filter(|s| kinds.contains(&s.reading)).count();
+        // Nothing relies on a limit that was reset since.
+        let relied = || mine.iter().filter(|s| !s.limits.is_empty());
+        let oldest = match relied().filter_map(|s| s.age_at_most_ms).max() {
+            Some(ms) => age(ms),
+            None if relied().next().is_some() => {
+                "directly before the start, time not recorded".into()
+            }
+            None => String::new(),
+        };
+        let highest = relied().flat_map(|s| s.limits.values()).copied();
+        let highest = highest.reduce(f64::max);
+        writeln!(
+            out,
+            "| {} | {} | {} | {} | {} | {} | {oldest} | {} |",
+            cli.name(),
+            mine.len(),
+            of(&[Reading::Own, Reading::Earlier]),
+            of(&[Reading::BeforePause]),
+            of(&[Reading::BeforeReset]),
+            of(&[Reading::None]),
+            highest.map_or(String::new(), |h| format!("{:.0}%", h * 100.0)),
+        )?;
+    }
+    let old: Vec<_> = starts
+        .iter()
+        .filter(|s| !matches!(s.reading, Reading::Own | Reading::Earlier))
+        .collect();
+    if !old.is_empty() {
+        writeln!(
+            out,
+            "\nThese started without a current reading, so whether the limits allowed it is not \
+             known from the ledger. A reading that a person took by hand is not in it.\n"
+        )?;
+        for start in old {
+            writeln!(out, "- {}: {}", start.id, relied_on(start))?;
+        }
+    }
+    writeln!(out)
+}
+
+/// The reading behind a start, in words.
+fn relied_on(start: &Start) -> String {
+    let what = match start.reading {
+        Reading::Own => "taken directly before it, time not recorded",
+        Reading::Earlier => "from an earlier session",
+        Reading::BeforePause => "from before a pause",
+        Reading::BeforeReset => "from before a reset, so not used",
+        Reading::None => "no reading",
+    };
+    let aged = start.age_at_most_ms.map(|ms| format!("{} old", age(ms)));
+    let reset = start.reset_since.iter();
+    let reset = reset.map(|name| format!("the {name} limit was reset since"));
+    let all: Vec<_> = [what.to_string()]
+        .into_iter()
+        .chain(aged)
+        .chain(
+            start
+                .limits
+                .iter()
+                .map(|(name, used)| format!("{name} {:.0}%", used * 100.0)),
+        )
+        .chain(reset)
+        .collect();
+    all.join(", ")
+}
+
+/// An upper bound, so it is rounded up.
+fn age(ms: u64) -> String {
+    match ms.div_ceil(60_000) {
+        0 | 1 => "at most 1 minute".into(),
+        minutes if minutes < 120 => format!("at most {minutes} minutes"),
+        _ => format!("at most {:.1} hours", ms.div_ceil(360_000) as f64 / 10.0),
+    }
+}
+
+fn every_start(out: &mut String, starts: &[Start]) -> std::fmt::Result {
+    writeln!(
+        out,
+        "## The limit reading of every start\n\n\
+         | Start | CLI | Reading |\n| --- | --- | --- |"
+    )?;
+    for start in starts {
+        writeln!(
+            out,
+            "| {} | {} | {} |",
+            start.id,
+            start.cli.name(),
+            cell(&relied_on(start))
+        )?;
+    }
+    writeln!(out)
 }
 
 fn summary(out: &mut String, metrics: &Metrics, views: &[View]) -> std::fmt::Result {

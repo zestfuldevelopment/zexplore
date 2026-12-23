@@ -1,0 +1,4 @@
+# A function and a method called load. A bare name does not reach a member of a class.
+# Inside an enum it does, and a type parameter is a name in its class.
+a.ts:4 load calls Syntactic -> a.ts#load
+a.ts:6 One references Syntactic -> a.ts#E.One

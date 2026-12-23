@@ -1,0 +1,5 @@
+# A type parameter of a class hides a type of the same name, also in its methods.
+a.ts:4 Item none
+a.ts:5 Item none
+a.ts:5 Items references Syntactic -> a.ts#Items
+a.ts:7 Item references Syntactic -> a.ts#Item

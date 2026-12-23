@@ -84,6 +84,7 @@ zexplore-eval report render metrics.json > report.md
 - **Refused:** a record whose protocol commit, digests, program, model, effort, tools or label differ from its stage's plan, or whose repository is not in it. `render` makes these checks again on the metrics file. It does not notice other changes to it, such as an edited token count. Also refused are grades that were made for another stage, leave out a completed run, or name a run twice.
 - **Not before the end:** a stage with runs still to make is refused, as the protocol allows no early look. `--stopped-early` is for a stage that will not go on, and uses only blocks in which every run was made.
 - **Extra starts:** every start of a planned run after its first, with the reason for each (protocol section 10). The reason is the invalid or contaminated attempt before it, or what stopped its block. Some stops leave no line in the ledger, such as a person stopping the runner, and are "not recorded". Attempts in a block that was started again are listed and in the totals, but not analysed.
+- **Limit readings (EXP-COST-001):** the reading that each start relied on, grading included. Codex is read directly before each request, and the ledger holds that order but no time. The code sets no limit on the time between the two, in which it only saves the reading. Claude Code reports its limits only while it runs, so its age is counted from the start of the session that reported them, as the most it can be. A reading counts as from before a pause after anything in the ledger that shows that the runner stopped, or more than 5 minutes without a session, which includes a long index build. That is a stop, a resume, a refused Codex reading, a session of unknown use, a figure that a person entered, a block begun again, and the change from one stage to the next or to its grading. A person who stops the runner between two blocks, or while it grades, leaves no line, so that pause is not shown if it was shorter. Starts without a current reading are listed apart. A reading that a person took by hand is not in the ledger, so it is not shown.
 - **Not kept:** prompts, answers, arguments, session identifiers and local paths. Limits other than an account's named windows are left out.
 - **Figures** follow sections 4.2, 4.3 and 6 of the protocol, and [`src/cost.rs`](src/cost.rs) is tested against its worked examples. A figure that lacks a field is unknown, and so is a sum or a rate that needs it. The known part is then shown apart. One from a stopped run is "at least". No rate is given over such a bound.
 - **Charges** count as grading only if they were entered with `grading`, which is refused before the first session. Those entered before it, or with `other` or `estimate`, and every `charge-control` raise the use and leave the estimate for grading alone. A later charge that does not say what it was makes grading unknown. `estimate` is for responses that Codex lost in a control. It is also shown with the runner's own estimates, and that row is "at least" while any charge does not say what it was. A charge's `<id>` and reason are not kept.
@@ -127,6 +128,27 @@ Known limits:
 - A saved batch must match the frozen table in its items and prompt. An edited *reply* is not detected, so protect `private/`.
 - A citation of a very long range puts all of those lines in the request.
 
+## Accuracy on the fixtures
+
+`score` grades definitions and references on the labelled fixtures against `corpus/fixtures/floors.json` (EXP-ACC-005). It works offline on any host and never runs an engine. It reads recorded answers. It is not used for the screen or the pilot.
+
+```sh
+zexplore-eval score questions corpus/fixtures > questions.jsonl
+zexplore-eval score results results.jsonl --fixtures corpus/fixtures
+```
+
+`questions` prints one line for each question, with the fixture and the request. To answer one, add zexplore's result to its line as `result` and change nothing else. `results` exits with 0 if every floor is met, 1 if one is not, and 2 if it could not grade.
+
+- **What is graded:** the rules in `floors.json` and the [grading table](../../docs/design/graph-semantics.md#grading). A claim made in two answers counts once. A label that several questions should return gets the worst grade of them.
+- **What stops it:** labels, sources or floors that are not the recorded ones, an answer that contradicts itself, and an answer to a question that was not asked. A question without an answer is a miss.
+- **How a miss is reported:** `disclosed` if the answer lists the site as unresolved, `file_named` if it only says that something in that file may be missing, `silent` if it says nothing, and `not_known` if a list was cut short.
+- **Precision** counts an overclaimed target as not right. It is `null` where nothing was claimed. The floors compare whole numbers and never the rates.
+- **False completeness** counts in every question, also in those that no label asks. One is enough to fail.
+- **Shown without a floor:** a right target with another edge or symbol kind.
+- **`complete_claims`** counts the correct complete answers, for definitions and references apart. An engine that never claims `complete` would claim nothing false, so `floors.json` also lists the answers that the rules allow without types, and says how many of them must be complete. An answer counts only if it is right. For Rust none is asked for, because no answer about it is complete without compiler data.
+
+The labels and the floors are read when it runs. Do not build them into this program: an agent under test can read the program.
+
 ## Isolation
 
 - The CLI runs in its own namespaces with an empty home. The host's home, checkouts and `/tmp` do not exist there.
@@ -154,6 +176,8 @@ Anything not in the table is unknown, including kernel faults. Where a host refu
 
 **With the real CLIs.** Claude Code 2.1.356 and codex-cli 0.179.0 ran in this sandbox against a local stand-in provider, with no login and no model request. Both ran a shell command and called an MCP server. Neither Codex's shell nor its MCP server could write to its session records, in read-only mode and with a writable copy. `codex app-server`, which reads the usage limits, starts too. The full control with the real logins has not been repeated since these changes.
 
+- **Tool folders of `CC-L` and `CC-G`** (EXP-COV-001). The isolation control ran without them. A test makes its attempts again as a child of the CLI, where an arm's server runs, with that arm's folders mounted. All are refused, and neither that process nor the shell can change a folder. `ZEXPLORE_TOOL_FOLDERS=<dir>` runs it with copies of the real ones, named as below `/opt/tools`. The CLI is a stand-in. Without a login no provider is allowed, so only the control shows that a server is refused the one that the CLI may reach.
+- **What Claude Code hands to its servers** (observed once, 2.1.356 on Linux ARM64, no login). The server had its own standard input, output and error, each a new socket, and nothing else. The CLI's own output was not among them. The CLI marks its other files to be closed when it starts a program. What it hands to a shell command was not looked at.
 - `record.json` lists the namespaces and mounts that were in force, as seen from inside.
 
 ## Screen and pilot

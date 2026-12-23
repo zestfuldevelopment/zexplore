@@ -4,8 +4,9 @@
 //! **Not a published contract yet.** The architecture names the parts of a result. The field names
 //! and the codes in [`Gap`] are a proposal until the CLI and MCP return them in ZE-M2.
 use crate::request::{Part, Refusal, Refused};
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 use zexplore_index::snapshot::Snapshot;
+pub use zexplore_syntax::edges::EdgeKind;
 use zexplore_syntax::evidence::Evidence;
 use zexplore_syntax::facts::{Language, Lines, Position, SymbolKind};
 
@@ -37,21 +38,12 @@ pub struct Symbol {
     pub evidence: Evidence,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum EdgeKind {
-    Calls,
-    References,
-    Imports,
-    ReExports,
-    Implements,
-}
-
 /// One site that names the subject.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Reference {
     pub kind: EdgeKind,
-    /// The qualified name of the function, method or module that contains the site.
+    /// The qualified name of the function, method or module that contains the site. It is empty
+    /// for the file's own module.
     pub from: String,
     /// Index into [`Answer::References::subjects`].
     pub to: usize,
@@ -97,7 +89,7 @@ impl Answer {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct UnsupportedFile {
     pub path: String,
-    /// What a text search for the name found. It can miss a name that is written with an escape
+    /// Whether the name is there as a whole word. This can miss one that is written with an escape
     /// or put together at run time. `None` is not searched and is written as `null`.
     pub name_found_as_text: Option<bool>,
 }
@@ -118,9 +110,10 @@ pub enum Gap {
         paths: Vec<String>,
         list_complete: bool,
     },
-    /// These files were not read, for example because of their size. A submodule is one path here,
+    /// These files were not read, or not searched because of their size or encoding. A submodule is one path here,
     /// because none of its files are indexed. A requested path that is a link, or goes through
     /// one, is here as it was requested, without the link's target.
+    /// `total` also counts files that the request leaves out, if a target can depend on them.
     SkippedFiles {
         paths: Vec<String>,
         total: u64,
@@ -141,13 +134,19 @@ pub enum Gap {
         paths: Vec<String>,
         total: u64,
     },
+    /// Macros in these files were not expanded. One can define a name or use the subject without
+    /// the index knowing it. Every Rust file counts.
+    UnexpandedMacros {
+        paths: Vec<String>,
+        total: u64,
+    },
     /// These files hold no code and contain the subject's name, so they may use it.
     NameInDataFile {
         paths: Vec<String>,
         total: u64,
     },
     /// These sites may reach the subject or define the name: no target was found, or the list of
-    /// candidates is incomplete. Evaluated code, computed imports and unexpanded macros count too.
+    /// candidates is incomplete. Evaluated code and computed imports count too.
     UnresolvedSites {
         sites: Vec<TextMatch>,
         total: u64,
@@ -217,8 +216,27 @@ pub struct Failure {
     pub text: String,
 }
 
+/// The version of the result format. What may be added without a new one is in "Reading a result"
+/// in docs/architecture.md.
+pub const RESULT_VERSION: u32 = 1;
+
+/// Nothing in a result of an unknown version may be interpreted.
+fn known_version<'de, D: Deserializer<'de>>(from: D) -> Result<u32, D::Error> {
+    let version = u32::deserialize(from)?;
+    if version == RESULT_VERSION {
+        return Ok(version);
+    }
+    let text =
+        format!("this is version {version} of the result, and only {RESULT_VERSION} is known");
+    Err(serde::de::Error::custom(text))
+}
+
+/// Reading one refuses every status, code and class that this version does not know. A program
+/// that has to go on then needs a more tolerant reader.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct QueryResult {
+    #[serde(deserialize_with = "known_version")]
+    pub version: u32,
     pub request_id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub correlation_id: Option<String>,
@@ -237,18 +255,23 @@ pub struct QueryResult {
 }
 
 impl QueryResult {
-    /// An answer from one snapshot. It is complete only if nothing may be missing. References are
-    /// complete only for exactly one subject, and this adds that gap itself.
+    /// An answer from one snapshot, or from none if there is no index. It is complete only if
+    /// nothing may be missing. References are complete only for exactly one subject, and this adds
+    /// that gap itself. If a file changed or a limit ended the work, no subject in the answer does
+    /// not mean that no symbol has the name.
     pub fn answered(
         request_id: String,
         correlation_id: Option<String>,
-        snapshot: Snapshot,
+        snapshot: impl Into<Option<Snapshot>>,
         answer: Answer,
         mut reasons: Vec<Gap>,
         usage: Usage,
     ) -> QueryResult {
         if let Answer::References { subjects, .. } = &answer {
+            let unsure =
+                |gap: &Gap| matches!(gap, Gap::StaleFiles { .. } | Gap::LimitReached { .. });
             let gap = match subjects.len() {
+                0 if reasons.iter().any(unsure) => None,
                 0 => Some(Gap::SubjectNotFound),
                 1 => None,
                 _ => Some(Gap::SeveralSymbols),
@@ -274,14 +297,41 @@ impl QueryResult {
             empty: answer.is_empty().then_some(empty),
         };
         QueryResult {
+            version: RESULT_VERSION,
             request_id,
             correlation_id,
             status,
             failure: None,
-            snapshot: Some(snapshot),
+            snapshot: snapshot.into(),
             answer: Some(answer),
             completeness: Some(completeness),
             notes,
+            usage,
+        }
+    }
+
+    /// Something went wrong after the request was accepted.
+    pub fn failed(
+        request_id: String,
+        correlation_id: Option<String>,
+        code: FailureCode,
+        text: String,
+        usage: Usage,
+    ) -> QueryResult {
+        QueryResult {
+            version: RESULT_VERSION,
+            request_id,
+            correlation_id,
+            status: Status::Failed,
+            failure: Some(Failure {
+                code,
+                part: None,
+                text,
+            }),
+            snapshot: None,
+            answer: None,
+            completeness: None,
+            notes: vec![],
             usage,
         }
     }
@@ -310,6 +360,7 @@ impl QueryResult {
             },
         };
         QueryResult {
+            version: RESULT_VERSION,
             request_id,
             correlation_id: refusal.correlation_id,
             status,

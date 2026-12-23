@@ -1,0 +1,7 @@
+# A member with a computed key is no symbol. Its key is still a use, in every signature.
+# The written type of a destructured name is read once.
+a.ts:4 Flags references Syntactic -> a.ts#Flags
+a.ts:5 Flags references Syntactic -> a.ts#Flags
+a.ts:6 Flags references Syntactic -> a.ts#Flags
+a.ts:6 go calls Syntactic -> a.ts#Box.go
+a.ts:9 Meta references Syntactic -> a.ts#Meta

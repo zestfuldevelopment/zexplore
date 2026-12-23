@@ -22,17 +22,31 @@ pub struct Labels {
     schema_version: u32,
     corpus: String,
     tree_sha256: String,
-    labelling: Labelling,
+    pub(crate) labelling: Labelling,
     derivation: Derivation,
+    #[serde(default)]
+    other_blockers: Vec<OtherBlocker>,
     pub symbols: Vec<Symbol>,
     pub edges: Vec<Edge>,
-    text_matches: Vec<TextMatch>,
+    pub(crate) text_matches: Vec<TextMatch>,
     pub queries: Vec<Query>,
+}
+
+/// What makes answers partial and is no edge.
+#[derive(Debug, Deserialize)]
+#[serde(tag = "why", rename_all = "snake_case", deny_unknown_fields)]
+enum OtherBlocker {
+    // These block every answer.
+    ParseErrors { file: String },
+    UnsupportedFile { file: String },
+    // These block the answers about who uses a symbol of that name.
+    NameInDataFile { site: Site },
+    NameInString { site: Site },
 }
 
 #[derive(Debug, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "snake_case")]
-enum Labelling {
+pub(crate) enum Labelling {
     Exhaustive,
     Selected,
 }
@@ -55,7 +69,7 @@ enum Method {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-enum SymbolKind {
+pub(crate) enum SymbolKind {
     Module,
     Function,
     Method,
@@ -73,7 +87,7 @@ enum SymbolKind {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "snake_case")]
-enum Requires {
+pub(crate) enum Requires {
     Syntax,
     Types,
     Expansion,
@@ -85,41 +99,41 @@ enum Requires {
 #[allow(dead_code, reason = "some fields are checked for shape only")]
 pub struct Symbol {
     pub id: String,
-    name: String,
-    kind: SymbolKind,
+    pub(crate) name: String,
+    pub(crate) kind: SymbolKind,
     language: String,
-    file: String,
-    line: usize,
-    column: usize,
+    pub(crate) file: String,
+    pub(crate) line: usize,
+    pub(crate) column: usize,
     extent: (usize, usize),
     #[serde(deserialize_with = "nullable")]
     container: Option<String>,
-    requires: Requires,
+    pub(crate) requires: Requires,
     #[serde(default)]
-    declarations: Vec<Site>,
+    pub(crate) declarations: Vec<Site>,
     note: Option<String>,
 }
 
 impl Symbol {
     /// A file's own module has no name in the source. A named module, such as a TypeScript
     /// namespace, has one and is checked like any other symbol.
-    fn is_file_module(&self) -> bool {
+    pub(crate) fn is_file_module(&self) -> bool {
         self.kind == SymbolKind::Module && self.id.strip_suffix('#') == Some(self.file.as_str())
     }
 }
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Site {
-    file: String,
-    line: usize,
-    column: usize,
-    text: String,
+pub(crate) struct Site {
+    pub(crate) file: String,
+    pub(crate) line: usize,
+    pub(crate) column: usize,
+    pub(crate) text: String,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-enum EdgeKind {
+pub(crate) enum EdgeKind {
     Calls,
     References,
     Imports,
@@ -130,7 +144,7 @@ enum EdgeKind {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-enum Resolution {
+pub(crate) enum Resolution {
     Exact,
     Dispatch,
     External,
@@ -145,23 +159,24 @@ enum Reason {
     UntypedReceiver,
     RuntimeImport,
     EvaluatedCode,
+    SeveralDefinitions,
 }
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Edge {
-    id: String,
-    kind: EdgeKind,
+    pub(crate) id: String,
+    pub(crate) kind: EdgeKind,
     from: String,
-    site: Site,
-    resolution: Resolution,
+    pub(crate) site: Site,
+    pub(crate) resolution: Resolution,
     #[serde(deserialize_with = "nullable")]
-    to: Option<String>,
-    requires: Requires,
+    pub(crate) to: Option<String>,
+    pub(crate) requires: Requires,
     candidates: Option<Vec<String>>,
     candidates_complete: Option<bool>,
     external: Option<String>,
-    alias: Option<String>,
+    pub(crate) alias: Option<String>,
     reason: Option<Reason>,
     #[allow(dead_code, reason = "free text")]
     note: Option<String>,
@@ -169,15 +184,14 @@ pub struct Edge {
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct TextMatch {
-    site: Site,
-    #[allow(dead_code, reason = "checked for shape only")]
+pub(crate) struct TextMatch {
+    pub(crate) site: Site,
     reason: MatchReason,
     #[allow(dead_code, reason = "free text")]
     note: Option<String>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "snake_case")]
 enum MatchReason {
     Comment,
@@ -189,7 +203,7 @@ enum MatchReason {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-enum Operation {
+pub(crate) enum Operation {
     Definitions,
     References,
     Callers,
@@ -199,41 +213,41 @@ enum Operation {
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Query {
-    id: String,
-    operation: Operation,
-    name: Option<String>,
-    subject: Option<String>,
-    depth: Option<u32>,
-    expected: Answer,
+    pub(crate) id: String,
+    pub(crate) operation: Operation,
+    pub(crate) name: Option<String>,
+    pub(crate) subject: Option<String>,
+    pub(crate) depth: Option<u32>,
+    pub(crate) expected: Answer,
     #[allow(dead_code, reason = "free text")]
-    note: Option<String>,
+    pub(crate) note: Option<String>,
 }
 
 #[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Answer {
-    completeness: Completeness,
-    results: Vec<Hit>,
-    blockers: Vec<String>,
+pub(crate) struct Answer {
+    pub(crate) completeness: Completeness,
+    pub(crate) results: Vec<Hit>,
+    pub(crate) blockers: Vec<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-enum Completeness {
+pub(crate) enum Completeness {
     Complete,
     Partial,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-enum Certainty {
+pub(crate) enum Certainty {
     Possible,
     Certain,
 }
 
 #[derive(Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Hit {
+pub(crate) struct Hit {
     #[serde(skip_serializing_if = "Option::is_none")]
     symbol: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -245,7 +259,7 @@ struct Hit {
 }
 
 impl Edge {
-    fn candidates(&self) -> &[String] {
+    pub(crate) fn candidates(&self) -> &[String] {
         self.candidates.as_deref().unwrap_or_default()
     }
 
@@ -462,6 +476,38 @@ impl Labels {
                 }
             }
         }
+        for blocker in &self.other_blockers {
+            let (path, is_source, site) = match blocker {
+                OtherBlocker::ParseErrors { file } => (file, true, None),
+                OtherBlocker::UnsupportedFile { file } => (file, false, None),
+                OtherBlocker::NameInDataFile { site } => (&site.file, false, Some(site)),
+                OtherBlocker::NameInString { site } => (&site.file, true, Some(site)),
+            };
+            if !source.files.contains_key(path.as_str())
+                || source.parsed.contains(&path.as_str()) != is_source
+            {
+                problems.push(format!("other blocker: its reason does not fit {path}"));
+            }
+            let Some(site) = site else { continue };
+            if !source.holds(site) {
+                problems.push(misplaced("other blocker", site));
+            }
+            if !names.contains_key(site.text.as_str()) {
+                problems.push(format!(
+                    "other blocker: {:?} is not a labelled name",
+                    site.text
+                ));
+            }
+            let as_string = |m: &TextMatch| {
+                m.reason == MatchReason::String
+                    && (&m.site.file, m.site.line, m.site.column)
+                        == (&site.file, site.line, site.column)
+            };
+            if is_source && !self.text_matches.iter().any(as_string) {
+                problems
+                    .push(misplaced("other blocker", site).replace("is not at", "is no string at"));
+            }
+        }
         for m in &self.text_matches {
             if !source.holds(&m.site) {
                 problems.push(misplaced("text match", &m.site));
@@ -501,7 +547,7 @@ impl Labels {
     }
 
     /// The answer the labelled facts support, or None for a malformed query.
-    fn answer(&self, q: &Query) -> Option<Answer> {
+    pub(crate) fn answer(&self, q: &Query) -> Option<Answer> {
         let uncertain: Vec<_> = self.edges.iter().filter(|e| e.uncertain()).collect();
         // Uncertain edges that might also point at one of `targets`.
         let hiding = |targets: &BTreeSet<&str>| -> Vec<&Edge> {
@@ -513,6 +559,8 @@ impl Labels {
             uncertain.iter().filter(may).copied().collect()
         };
         let known = |id: &str| self.symbols.iter().any(|s| s.id == id);
+        // The symbols whose users the answer lists.
+        let mut asked: BTreeSet<&str> = BTreeSet::new();
 
         let (results, mut blockers) = match (q.operation, &q.name, &q.subject, q.depth) {
             (Operation::Definitions, Some(name), None, None) => {
@@ -541,10 +589,8 @@ impl Labels {
                     edge: Some(e.id.clone()),
                     ..Hit::default()
                 };
-                (
-                    hits.into_iter().map(hit).collect(),
-                    hiding(&[subject.as_str()].into()),
-                )
+                asked.insert(subject);
+                (hits.into_iter().map(hit).collect(), hiding(&asked))
             }
             (Operation::Callers | Operation::Callees, None, Some(subject), Some(depth))
                 if known(subject) && depth > 0 =>
@@ -567,7 +613,8 @@ impl Labels {
                 let inner = all.iter().filter(|(_, d)| **d < depth).map(|(id, _)| *id);
                 let expanded: BTreeSet<_> = inner.chain([subject.as_str()]).collect();
                 let blockers = if callers {
-                    hiding(&expanded)
+                    asked = expanded;
+                    hiding(&asked)
                 } else {
                     let inside = |e: &&&Edge| expanded.contains(e.from.as_str());
                     uncertain.iter().filter(inside).copied().collect()
@@ -578,12 +625,31 @@ impl Labels {
         };
         blockers.sort_by_key(|e| e.number());
         Some(Answer {
-            completeness: match blockers.is_empty() {
+            completeness: match blockers.is_empty() && !self.blocked_otherwise(&asked) {
                 true => Completeness::Complete,
                 false => Completeness::Partial,
             },
             results,
             blockers: blockers.into_iter().map(|e| e.id.clone()).collect(),
+        })
+    }
+
+    /// Whether something that is no edge keeps an answer partial. `asked` holds the symbols whose
+    /// users the answer lists.
+    fn blocked_otherwise(&self, asked: &BTreeSet<&str>) -> bool {
+        let named = |text: &str| {
+            let own = |s: &Symbol| s.name == text && asked.contains(s.id.as_str());
+            let renamed = |e: &Edge| {
+                e.alias.as_deref() == Some(text)
+                    && e.to.as_deref().is_some_and(|to| asked.contains(to))
+            };
+            self.symbols.iter().any(own) || self.edges.iter().any(renamed)
+        };
+        self.other_blockers.iter().any(|b| match b {
+            OtherBlocker::ParseErrors { .. } | OtherBlocker::UnsupportedFile { .. } => true,
+            OtherBlocker::NameInDataFile { site } | OtherBlocker::NameInString { site } => {
+                named(&site.text)
+            }
         })
     }
 
@@ -644,6 +710,15 @@ impl Labels {
         };
         let opt = |v: &Option<String>| v.clone().unwrap_or_else(|| "-".into());
         let num = |v: Option<u32>| v.map_or_else(|| "-".into(), |n| n.to_string());
+        for blocker in &self.other_blockers {
+            let (why, at) = match blocker {
+                OtherBlocker::ParseErrors { file } => ("parse_errors", file.clone()),
+                OtherBlocker::UnsupportedFile { file } => ("unsupported_file", file.clone()),
+                OtherBlocker::NameInDataFile { site } => ("name_in_data_file", place(site)),
+                OtherBlocker::NameInString { site } => ("name_in_string", place(site)),
+            };
+            line(&["blocker", why, &at]);
+        }
         for s in &self.symbols {
             let pos = format!("{}:{}:{}", s.file, s.line, s.column);
             line(&["symbol", &s.id, &word(&s.kind), &pos]);
@@ -685,6 +760,10 @@ impl Labels {
         }
         digest::sha256(out.as_bytes())
     }
+}
+
+fn place(site: &Site) -> String {
+    format!("{}:{}:{}", site.file, site.line, site.column)
 }
 
 /// The name a unit variant has in JSON.

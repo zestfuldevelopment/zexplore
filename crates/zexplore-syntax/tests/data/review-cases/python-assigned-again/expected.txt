@@ -1,0 +1,8 @@
+# F.read and M.read. Only a local that is bound once has its constructor's type.
+a.py:7 read calls Unresolved unresolved UntypedReceiver
+a.py:9 read calls Unresolved unresolved UntypedReceiver
+a.py:14 read calls Unresolved unresolved UntypedReceiver
+a.py:21 read calls Unresolved unresolved UntypedReceiver
+a.py:25 read calls Unresolved unresolved UntypedReceiver
+a.py:29 read calls Unresolved unresolved UntypedReceiver
+a.py:32 read calls Inferred -> a.py#F.read

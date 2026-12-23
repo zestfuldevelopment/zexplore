@@ -9,14 +9,18 @@ mod walk;
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Instant;
 
 use crate::snapshot::{Base, ContentState, Sha256, WORKTREE_RULE};
 use compare::{Compare, Unix};
 pub use git::GitError;
 use git::{Facts, Git, Tree};
+pub(crate) use read::sha256;
 pub use scope::{Scope, ScopeError};
 use stamp::Stamp;
 use walk::Kind;
+pub(crate) use walk::in_parallel;
 
 /// What lies at one path.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -93,6 +97,8 @@ pub enum ListError {
     Scope(ScopeError),
     /// The commit or the Git index kept changing.
     Moving,
+    /// The time was up. Which files changed is not known, so no list of them is complete.
+    Stopped,
 }
 
 /// `zexplore-worktree-1` over entries in the byte order of their paths.
@@ -201,6 +207,33 @@ impl Known {
     }
 }
 
+/// When to give up, and whether that happened. Once it did, the pass is worth nothing.
+pub(crate) struct Limit {
+    until: Option<Instant>,
+    reached: AtomicBool,
+}
+
+impl Limit {
+    fn new(until: Option<Instant>) -> Limit {
+        let reached = AtomicBool::new(false);
+        Limit { until, reached }
+    }
+
+    /// Asks the clock, and remembers if the time is up.
+    pub(crate) fn is_over(&self) -> bool {
+        let over = self.until.is_some_and(|until| Instant::now() >= until);
+        if over {
+            self.reached.store(true, Ordering::Relaxed);
+        }
+        over
+    }
+
+    /// Whether anything was left out because of `is_over`.
+    fn is_reached(&self) -> bool {
+        self.reached.load(Ordering::Relaxed)
+    }
+}
+
 /// How a path differs between two listings.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Change {
@@ -239,6 +272,17 @@ impl Worktree {
         narrowed: Option<&[String]>,
         known: &mut Known,
     ) -> Result<Listing, ListError> {
+        self.check_until(narrowed, known, None)
+    }
+
+    /// Like `check`, and gives up after `until`. It looks at the time between two files or
+    /// directories, so one large file or a slow `git` can take it past the limit.
+    pub fn check_until(
+        &self,
+        narrowed: Option<&[String]>,
+        known: &mut Known,
+        until: Option<Instant>,
+    ) -> Result<Listing, ListError> {
         let scope = match narrowed {
             Some(paths) => self.grant.narrow(paths).map_err(ListError::Scope)?,
             None => self.grant.clone(),
@@ -248,7 +292,7 @@ impl Worktree {
             known.scope = Some(scope.clone());
         }
         for _ in 0..3 {
-            if let Some(listing) = self.check_once(&scope, known) {
+            if let Some(listing) = self.check_once(&scope, known, until)? {
                 return Ok(listing);
             }
         }
@@ -267,7 +311,12 @@ impl Worktree {
     }
 
     /// `None` if Git's records changed during the pass, because they would not fit the files.
-    fn check_once(&self, scope: &Scope, known: &mut Known) -> Option<Listing> {
+    fn check_once(
+        &self,
+        scope: &Scope,
+        known: &mut Known,
+        until: Option<Instant>,
+    ) -> Result<Option<Listing>, ListError> {
         let git = Git { root: &self.root };
         // Without this test Git would look for a repository in the directories above.
         let is_git = std::fs::symlink_metadata(self.root.join(".git")).is_ok();
@@ -293,9 +342,14 @@ impl Worktree {
             rules += "\n";
             rules += &String::from_utf8_lossy(&text);
         }
-        let walk = walk::walk(&self.root, &self.grant, scope, tracked, &rules, ignore_case);
-        let (mut readings, files_read) =
-            self.read(&walk.found, object_format.as_deref(), &known.readings);
+        let limit = Limit::new(until);
+        let (root, grant) = (&self.root, &self.grant);
+        let walk = walk::walk(root, grant, scope, tracked, &rules, ignore_case, &limit);
+        let format = object_format.as_deref();
+        let (mut readings, files_read) = self.read(&walk.found, format, &known.readings, &limit);
+        if limit.is_reached() {
+            return Err(ListError::Stopped);
+        }
 
         let mut listing = Listing {
             digest: read::sha256(b""),
@@ -340,7 +394,7 @@ impl Worktree {
         known.object_format = object_format;
         known.readings = readings;
         known.files_read = files_read;
-        still_holds.then_some(listing)
+        Ok(still_holds.then_some(listing))
     }
 
     /// Also returns how many files had to be opened for their bytes.
@@ -349,6 +403,7 @@ impl Worktree {
         found: &[(String, Kind)],
         format: Option<&str>,
         known: &BTreeMap<String, Reading>,
+        limit: &Limit,
     ) -> (BTreeMap<String, Reading>, usize) {
         let trusted = stamp::trusted_device(&self.root);
         let one = |(path, kind): &(String, Kind)| {
@@ -361,7 +416,10 @@ impl Worktree {
                 }
             }
         };
-        let parts = walk::in_parallel(found, 64, |part| Vec::from_iter(part.iter().map(one)));
+        let parts = walk::in_parallel(found, 64, |part| {
+            let in_time = part.iter().take_while(|_| !limit.is_over());
+            Vec::from_iter(in_time.map(one))
+        });
         let mut files_read = 0;
         let readings = parts.into_iter().flatten().map(|(path, reading, read)| {
             files_read += usize::from(read);

@@ -117,7 +117,9 @@ jobs:
 
       # The same reader again with the network taken away, in the way each host
       # allows. 1.1.1.1 is reached first, so that a later failure means something.
-      - name: Offline fixture reader without a network
+      # Then the engine's own tests in the same way: definitions, references, search
+      # and a build marker that has to stay untouched (EXP-PRIV-001).
+      - name: Offline fixture reader and engine tests without a network
         env:
           HOST: ${{ matrix.name }}
         run: |
@@ -125,6 +127,10 @@ jobs:
           probe=(curl -sS --max-time 10 -o /dev/null https://1.1.1.1)
           no_network='if "$@" 2>/dev/null; then echo "the network is still reachable" >&2; exit 1; fi'
           "${probe[@]}"
+          engine=$(cargo test --locked -p zexplore --lib --no-run --message-format=json |
+            jq -r 'select(.executable != null and .profile.test) | .executable' | tr -d '\r')
+          test -f "$engine"
+          log="$RUNNER_TEMP/engine-offline.log"
           case $RUNNER_OS in
             Linux)
               # A network namespace with nothing in it, for the whole process tree.
@@ -132,27 +138,36 @@ jobs:
               sudo unshare --net -- setpriv --reuid="$(id -u)" --regid="$(id -g)" --init-groups \
                 bash -c "set -e; $no_network; exit 0" sh "${probe[@]}"
               sudo unshare --net -- setpriv --reuid="$(id -u)" --regid="$(id -g)" --init-groups \
-                .github/scripts/offline-reader.sh "$reader" out 5 ;;
+                .github/scripts/offline-reader.sh "$reader" out 5
+              # Without its own home, Git would look for settings in the one of root.
+              sudo unshare --net -- setpriv --reuid="$(id -u)" --regid="$(id -g)" --init-groups \
+                env HOME="$HOME" PATH="$PATH" "$engine" --test-threads 4 | tee "$log" ;;
             macOS)
               how="macOS sandbox profile denying network"
               deny='(version 1)(allow default)(deny network*)'
               sandbox-exec -p "$deny" bash -c "set -e; $no_network; exit 0" sh "${probe[@]}"
-              sandbox-exec -p "$deny" .github/scripts/offline-reader.sh "$reader" out 5 ;;
+              sandbox-exec -p "$deny" .github/scripts/offline-reader.sh "$reader" out 5
+              sandbox-exec -p "$deny" "$engine" --test-threads 4 | tee "$log" ;;
             Windows)
               # Windows blocks by program path, not by process tree. curl stands
-              # at the reader's path first, to show that the rule holds there.
+              # at each path first, to show that the rule holds there. The rule
+              # does not cover the `git` that the engine's tests start.
               how="Windows Firewall rule blocking the reader's outbound connections"
               mkdir -p "$RUNNER_TEMP/offline"
-              here="$RUNNER_TEMP/offline/zexplore-eval.exe"
-              cp /c/Windows/System32/curl.exe "$here"
-              "$here" "${probe[@]:1}"
-              PROGRAM=$(cygpath -w "$here") powershell -NoProfile -Command \
-                '$ErrorActionPreference = "Stop"
-                 Set-NetFirewallProfile -All -Enabled True
-                 New-NetFirewallRule -DisplayName zexplore-offline -Direction Outbound -Program $env:PROGRAM -Action Block | Out-Null'
-              if "$here" "${probe[@]:1}" 2>/dev/null; then echo "the network is still reachable" >&2; exit 1; fi
-              cp "$reader.exe" "$here"
-              .github/scripts/offline-reader.sh "$here" out 5 ;;
+              for name in zexplore-eval engine; do
+                here="$RUNNER_TEMP/offline/$name.exe"
+                cp /c/Windows/System32/curl.exe "$here"
+                "$here" "${probe[@]:1}"
+                PROGRAM=$(cygpath -w "$here") powershell -NoProfile -Command \
+                  '$ErrorActionPreference = "Stop"
+                   Set-NetFirewallProfile -All -Enabled True
+                   New-NetFirewallRule -DisplayName zexplore-offline -Direction Outbound -Program $env:PROGRAM -Action Block | Out-Null'
+                if "$here" "${probe[@]:1}" 2>/dev/null; then echo "the network is still reachable" >&2; exit 1; fi
+              done
+              cp "$reader.exe" "$RUNNER_TEMP/offline/zexplore-eval.exe"
+              .github/scripts/offline-reader.sh "$RUNNER_TEMP/offline/zexplore-eval.exe" out 5
+              cp "$engine" "$RUNNER_TEMP/offline/engine.exe"
+              "$RUNNER_TEMP/offline/engine.exe" --test-threads 4 | tee "$log" ;;
           esac
           # Kept per host and never compared across hosts.
           jq -n --arg host "$HOST" --arg how "$how" --arg image "$ImageOS $ImageVersion" \
@@ -163,6 +178,8 @@ jobs:
           rm out/offline-times.json
           echo "Reader output without a network equals the run with one ($how)." >> "$GITHUB_STEP_SUMMARY"
           jq -c . out/timing.json | tee -a "$GITHUB_STEP_SUMMARY"
+          grep -q 'exp_priv_001_a_query_runs_and_writes_nothing ... ok' "$log"
+          echo "Engine tests without a network: $(grep '^test result:' "$log" | tr -d '\r')" >> "$GITHUB_STEP_SUMMARY"
 
       - name: A changed fixture byte is rejected
         run: |

@@ -1,0 +1,205 @@
+{
+  "schema_version": 1,
+  "corpus": "python-unsupported-file",
+  "tree_sha256": "754a40754505f1ed089b5b273325c3da62921365b12b4f4278f5c209bdd5b391",
+  "labelling": "exhaustive",
+  "derivation": {
+    "method": "source_reading",
+    "author": "explore-eval",
+    "date": "2026-12-23",
+    "notes": "Facts were decided by reading the source. A script turned each chosen token into its line and column, and worked out the expected answers from the edges. No parser, indexer or language server output was used."
+  },
+  "symbols": [
+    {
+      "id": "config.py#",
+      "name": "config",
+      "kind": "module",
+      "language": "python",
+      "file": "config.py",
+      "line": 1,
+      "column": 1,
+      "extent": [1, 10],
+      "container": null,
+      "requires": "syntax"
+    },
+    {
+      "id": "config.py#parse_config",
+      "name": "parse_config",
+      "kind": "function",
+      "language": "python",
+      "file": "config.py",
+      "line": 1,
+      "column": 5,
+      "extent": [1, 2],
+      "container": "config.py#",
+      "requires": "syntax"
+    },
+    {
+      "id": "config.py#parse_config_line",
+      "name": "parse_config_line",
+      "kind": "function",
+      "language": "python",
+      "file": "config.py",
+      "line": 5,
+      "column": 5,
+      "extent": [5, 6],
+      "container": "config.py#",
+      "requires": "syntax"
+    },
+    {
+      "id": "config.py#unused_config",
+      "name": "unused_config",
+      "kind": "function",
+      "language": "python",
+      "file": "config.py",
+      "line": 9,
+      "column": 5,
+      "extent": [9, 10],
+      "container": "config.py#",
+      "requires": "syntax"
+    },
+    {
+      "id": "legacy.py#",
+      "name": "legacy",
+      "kind": "module",
+      "language": "python",
+      "file": "legacy.py",
+      "line": 1,
+      "column": 1,
+      "extent": [1, 10],
+      "container": null,
+      "requires": "syntax"
+    },
+    {
+      "id": "legacy.py#parse_config",
+      "name": "parse_config",
+      "kind": "function",
+      "language": "python",
+      "file": "legacy.py",
+      "line": 1,
+      "column": 5,
+      "extent": [1, 2],
+      "container": "legacy.py#",
+      "requires": "syntax"
+    },
+    {
+      "id": "legacy.py#run",
+      "name": "run",
+      "kind": "function",
+      "language": "python",
+      "file": "legacy.py",
+      "line": 5,
+      "column": 5,
+      "extent": [5, 6],
+      "container": "legacy.py#",
+      "requires": "syntax"
+    },
+    {
+      "id": "legacy.py#run_legacy",
+      "name": "run_legacy",
+      "kind": "function",
+      "language": "python",
+      "file": "legacy.py",
+      "line": 9,
+      "column": 5,
+      "extent": [9, 10],
+      "container": "legacy.py#",
+      "requires": "syntax"
+    }
+  ],
+  "edges": [
+    {
+      "id": "e1",
+      "kind": "calls",
+      "from": "config.py#parse_config",
+      "site": {"file": "config.py", "line": 2, "column": 12, "text": "parse_config_line"},
+      "resolution": "exact",
+      "to": "config.py#parse_config_line",
+      "requires": "syntax"
+    },
+    {
+      "id": "e2",
+      "kind": "calls",
+      "from": "legacy.py#run",
+      "site": {"file": "legacy.py", "line": 6, "column": 12, "text": "parser"},
+      "resolution": "unresolvable",
+      "to": null,
+      "requires": "runtime",
+      "reason": "function_value",
+      "candidates": ["legacy.py#parse_config"],
+      "candidates_complete": true,
+      "note": "The one call of run passes the parse_config of legacy.py."
+    },
+    {
+      "id": "e3",
+      "kind": "calls",
+      "from": "legacy.py#run_legacy",
+      "site": {"file": "legacy.py", "line": 10, "column": 12, "text": "run"},
+      "resolution": "exact",
+      "to": "legacy.py#run",
+      "requires": "syntax"
+    },
+    {
+      "id": "e4",
+      "kind": "references",
+      "from": "legacy.py#run_legacy",
+      "site": {"file": "legacy.py", "line": 10, "column": 16, "text": "parse_config"},
+      "resolution": "exact",
+      "to": "legacy.py#parse_config",
+      "requires": "syntax"
+    }
+  ],
+  "text_matches": [],
+  "queries": [
+    {
+      "id": "define-parse-config",
+      "operation": "definitions",
+      "name": "parse_config",
+      "expected": {
+        "completeness": "partial",
+        "results": [{"symbol": "config.py#parse_config"}, {"symbol": "legacy.py#parse_config"}],
+        "blockers": []
+      }
+    },
+    {
+      "id": "define-absent",
+      "operation": "definitions",
+      "name": "parse_configuration",
+      "expected": {"completeness": "partial", "results": [], "blockers": []},
+      "note": "Unknown, not verified empty."
+    },
+    {
+      "id": "references-current",
+      "operation": "references",
+      "subject": "config.py#parse_config",
+      "expected": {"completeness": "partial", "results": [], "blockers": []}
+    },
+    {
+      "id": "references-line-parser",
+      "operation": "references",
+      "subject": "config.py#parse_config_line",
+      "expected": {"completeness": "partial", "results": [{"edge": "e1"}], "blockers": []}
+    },
+    {
+      "id": "references-unused",
+      "operation": "references",
+      "subject": "config.py#unused_config",
+      "expected": {"completeness": "partial", "results": [], "blockers": []},
+      "note": "Unknown, not verified empty."
+    },
+    {
+      "id": "callers-unused",
+      "operation": "callers",
+      "subject": "config.py#unused_config",
+      "depth": 1,
+      "expected": {"completeness": "partial", "results": [], "blockers": []},
+      "note": "Unknown, not verified empty."
+    }
+  ],
+  "other_blockers": [
+    {
+      "why": "unsupported_file",
+      "file": "start.sh"
+    }
+  ]
+}

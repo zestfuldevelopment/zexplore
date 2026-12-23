@@ -1,0 +1,5 @@
+# A method and a function called helper. Another self is not the class's.
+a.py:4 helper calls Unresolved unresolved UntypedReceiver
+a.py:6 helper calls Unresolved unresolved UntypedReceiver
+a.py:7 helper calls Unresolved unresolved UntypedReceiver
+a.py:8 helper calls Syntactic -> a.py#A.helper

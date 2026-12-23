@@ -1,0 +1,7 @@
+# Two macros called info and two called vec. A path says which is meant, or none.
+# Whether the private vec! of another module hides the language's own is not read.
+src/lib.rs:4 info calls Syntactic external
+src/lib.rs:5 info calls Unresolved unresolved NotFound
+src/lib.rs:6 vec calls Syntactic external
+src/lib.rs:7 vec calls Unresolved unresolved Ambiguous [src/m.rs#vec]
+src/lib.rs:8 info calls Syntactic -> src/lib.rs#info
