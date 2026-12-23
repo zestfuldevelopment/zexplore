@@ -1,0 +1,1265 @@
+//! The index is built from real files with the real parser. The edges come from the labels of the
+//! fixtures or are written here, because the resolver is not part of this crate.
+use super::*;
+use crate::request::Request;
+use crate::result::{Empty, NoteCode, Status};
+use serde_json::{Value, json};
+use std::fs;
+use std::path::Path;
+use zexplore_index::data;
+use zexplore_index::store::{Content, StoredFile, Writer};
+use zexplore_syntax::edges::{Edge, Outcome, Target};
+use zexplore_syntax::facts::{FileFacts, Position, Token};
+use zexplore_syntax::lang::extract;
+
+struct Project {
+    dir: PathBuf,
+    engine: Engine,
+}
+
+impl Drop for Project {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.dir);
+    }
+}
+
+/// An edge in the form of the fixtures' labels.
+fn edge(kind: &str, from: &str, at: (&str, u32, u32, &str), rest: Value) -> Value {
+    let (file, line, column, text) = at;
+    let mut edge = json!({"kind": kind, "from": from,
+        "site": {"file": file, "line": line, "column": column, "text": text}});
+    let rest = rest.as_object().unwrap().clone();
+    edge.as_object_mut().unwrap().extend(rest);
+    edge
+}
+fn exact(to: &str) -> Value {
+    json!({"resolution": "exact", "to": to})
+}
+fn unknown(reason: &str) -> Value {
+    json!({"resolution": "unresolvable", "reason": reason, "candidates": [],
+        "candidates_complete": false})
+}
+
+impl Project {
+    fn empty(name: &str) -> Project {
+        let dir = std::env::temp_dir().join(format!("zx-engine-{}-{name}", std::process::id()));
+        fs::create_dir_all(dir.join("files")).unwrap();
+        fs::create_dir(dir.join("index")).unwrap();
+        let engine = Engine {
+            worktree: Worktree {
+                root: dir.join("files"),
+                grant: Scope::whole(),
+                outer_ignore_rules: String::new(),
+            },
+            index: dir.join("index"),
+            configuration: Sha256::try_from("c".repeat(64)).unwrap(),
+        };
+        Project { dir, engine }
+    }
+    fn new(name: &str, files: &[(&str, &str)], edges: &[Value]) -> Project {
+        let project = Project::empty(name);
+        for (path, text) in files {
+            project.write(path, text);
+        }
+        project.index(edges);
+        project
+    }
+    fn write(&self, path: &str, text: &str) {
+        let path = self.engine.worktree.root.join(path);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, text).unwrap();
+    }
+
+    fn git(&self, args: &[&str]) -> String {
+        let out = std::process::Command::new("git")
+            .current_dir(&self.engine.worktree.root)
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .args(["-c", "user.name=t", "-c", "user.email=t@example.invalid"])
+            .args(args)
+            .output()
+            .unwrap();
+        let error = String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.success(), "git {args:?}: {error}");
+        String::from_utf8(out.stdout).unwrap().trim().into()
+    }
+
+    fn index(&self, edges: &[Value]) {
+        self.index_as(edges, |_, _| ());
+    }
+    /// `alter` can make the index say something about a file that is not so.
+    fn index_as(&self, edges: &[Value], alter: impl Fn(&str, &mut FileFacts)) {
+        let mut known = Known::default();
+        let worktree = &self.engine.worktree;
+        let listing = worktree.check(None, &mut known).unwrap();
+        let bytes = |path: &str, sha256| worktree.bytes(path, sha256).unwrap();
+        let mut facts: BTreeMap<&str, FileFacts> = BTreeMap::new();
+        for (path, entry) in &listing.entries {
+            if let (Entry::File { sha256 }, Some(g)) = (entry, Grammar::from_path(path)) {
+                let mut of_file = extract(g, &bytes(path, sha256));
+                alter(path, &mut of_file);
+                facts.insert(path, of_file);
+            }
+        }
+        let snapshot = Snapshot {
+            rule: WORKTREE_RULE.into(),
+            digest: listing.digest.clone(),
+            // Not the one that chose the index file: files such as `.gitignore` count here too.
+            configuration_digest: Sha256::try_from("d".repeat(64)).unwrap(),
+            uncommitted_changes: listing.uncommitted_changes,
+            content_state: listing.content_state,
+            base: None,
+        };
+        let mut writer = Writer::open(&self.engine.index, &self.engine.configuration).unwrap();
+        let publish = |update: &zexplore_index::store::Update| {
+            for (path, entry, check_record) in known.records() {
+                let file = StoredFile {
+                    path: path.into(),
+                    entry: entry.clone(),
+                    check_record,
+                };
+                let names = match entry {
+                    Entry::File { sha256 } => data::names(path, &bytes(path, sha256)),
+                    _ => None,
+                };
+                let content = match (entry, facts.get(path), &names) {
+                    // As an updater may do with a file that is too large.
+                    _ if path.starts_with("huge") => Content::Unread,
+                    (Entry::File { .. }, Some(facts), _) => Content::Code(facts),
+                    (Entry::File { .. }, None, Some(data)) => Content::Data {
+                        names: &data.names,
+                        decoded: data.decoded,
+                    },
+                    (Entry::File { .. }, None, None) => Content::Unsupported,
+                    _ => Content::Unread,
+                };
+                update.put_file(&file, content)?;
+            }
+            for (path, facts) in &facts {
+                let here = edges.iter().filter(|e| e["site"]["file"] == **path);
+                let here: Vec<Edge> = here.map(|e| from_label(e, facts)).collect();
+                update.put_edges(path, facts, &here)?;
+            }
+            Ok::<_, OpenError>(())
+        };
+        writer
+            .publish(&snapshot, known.context().as_deref(), publish)
+            .unwrap();
+    }
+
+    fn accepted(&self, request: Value) -> Accepted {
+        let mut whole = json!({"version": 1});
+        let fields = request.as_object().unwrap().clone();
+        whole.as_object_mut().unwrap().extend(fields);
+        let request = Request::parse(&whole.to_string()).unwrap();
+        request.accept(&self.engine.worktree.grant).unwrap()
+    }
+    fn ask(&self, request: Value) -> QueryResult {
+        let result = self.engine.answer("r1".into(), self.accepted(request));
+        self.check_citations(&result);
+        // Nothing can be complete if it is not known which files there are (EXP-COV-003).
+        let state = result.snapshot.as_ref().map(|s| s.content_state);
+        let is_complete = result.status == Status::Complete;
+        assert!(!is_complete || state != Some(ContentState::Unknown));
+        result
+    }
+    /// EXP-EVD-001: every cited name is where the answer says, in the bytes that are on disk.
+    fn check_citations(&self, result: &QueryResult) {
+        let line = |path: &str, line: u32| {
+            let text = fs::read_to_string(self.engine.worktree.root.join(path)).unwrap();
+            // The end of a last line does not begin another one.
+            let mut lines = text.split_inclusive('\n');
+            lines.nth(line as usize - 1).unwrap().to_owned()
+        };
+        let symbols = match &result.answer {
+            Some(Answer::Definitions { symbols }) => symbols,
+            Some(Answer::References { subjects, sites }) => {
+                for site in sites {
+                    assert_eq!(site.citation.lines.first, site.at.line);
+                    line(&site.citation.path, site.at.line);
+                }
+                subjects
+            }
+            _ => return,
+        };
+        for symbol in symbols {
+            let name = symbol.qualified_name.rsplit('.').next().unwrap();
+            let text = line(&symbol.citation.path, symbol.name_at.line);
+            assert!(text[symbol.name_at.column as usize - 1..].starts_with(name));
+            line(&symbol.citation.path, symbol.citation.lines.last);
+        }
+    }
+}
+
+fn number(value: &Value) -> u32 {
+    value.as_u64().unwrap() as u32
+}
+fn target(id: &Value) -> Target {
+    let (path, qualified_name) = id.as_str().unwrap().split_once('#').unwrap();
+    Target {
+        path: path.into(),
+        qualified_name: qualified_name.into(),
+    }
+}
+fn from_label(label: &Value, facts: &FileFacts) -> Edge {
+    let candidates = || {
+        let all = label["candidates"].as_array();
+        all.into_iter().flatten().map(target).collect()
+    };
+    let complete = label["candidates_complete"] == true;
+    let to = || target(&label["to"]);
+    let outcome = match label["resolution"].as_str().unwrap() {
+        "exact" => Outcome::Exact { to: to() },
+        "dispatch" => Outcome::Dispatch {
+            to: to(),
+            candidates: candidates(),
+            complete,
+        },
+        "unresolvable" => Outcome::Unresolved {
+            reason: serde_json::from_value(label["reason"].clone()).unwrap(),
+            candidates: candidates(),
+            complete,
+        },
+        other => panic!("{other}"),
+    };
+    let at = Position {
+        line: number(&label["site"]["line"]),
+        column: number(&label["site"]["column"]),
+    };
+    let from = target(&label["from"]).qualified_name;
+    let mut definitions = facts.definitions.iter();
+    let from_id = definitions.position(|d| d.qualified_name == from);
+    assert_eq!(from_id.is_none(), from.is_empty(), "{label}");
+    Edge {
+        kind: serde_json::from_value(label["kind"].clone()).unwrap(),
+        name: Token {
+            text: label["site"]["text"].as_str().unwrap().into(),
+            at,
+        },
+        alias: label["alias"].as_str().map(|text| Token {
+            text: text.into(),
+            at,
+        }),
+        from: from_id,
+        class: match outcome {
+            Outcome::Unresolved { .. } => EvidenceClass::Unresolved,
+            _ => EvidenceClass::Syntactic,
+        },
+        outcome,
+    }
+}
+
+fn definitions(name: &str) -> Value {
+    json!({"operation": "definitions", "target": {"name": name}})
+}
+fn references(name: &str) -> Value {
+    json!({"operation": "references", "target": {"name": name}})
+}
+fn with(mut request: Value, field: &str, value: Value) -> Value {
+    request[field] = value;
+    request
+}
+fn subjects(result: &QueryResult) -> Vec<String> {
+    let symbols = match result.answer.as_ref().unwrap() {
+        Answer::Definitions { symbols } => symbols,
+        Answer::References { subjects, .. } => subjects,
+        Answer::Search { .. } => unreachable!(),
+    };
+    let id = |s: &Symbol| format!("{}#{}", s.citation.path, s.qualified_name);
+    symbols.iter().map(id).collect()
+}
+/// `kind path:line:column`, for every site.
+fn sites(result: &QueryResult) -> Vec<String> {
+    let Some(Answer::References { sites, .. }) = &result.answer else {
+        panic!("not references")
+    };
+    let show = |s: &Reference| {
+        let kind = serde_json::to_value(s.kind).unwrap();
+        let (kind, at) = (kind.as_str().unwrap(), s.at);
+        format!("{kind} {}:{}:{}", s.citation.path, at.line, at.column)
+    };
+    sites.iter().map(show).collect()
+}
+fn gaps(result: &QueryResult) -> &[Gap] {
+    &result.completeness.as_ref().unwrap().reasons
+}
+/// The codes of the reasons.
+fn codes(result: &QueryResult) -> Vec<String> {
+    let code = |gap| {
+        serde_json::to_value(gap).unwrap()["code"]
+            .as_str()
+            .unwrap()
+            .into()
+    };
+    gaps(result).iter().map(code).collect()
+}
+/// `path:line:column` for each unresolved site that is listed, and how many there are.
+fn unresolved(result: &QueryResult) -> (Vec<String>, u64) {
+    let found = gaps(result).iter().find_map(|gap| match gap {
+        Gap::UnresolvedSites { sites, total } => Some((sites, *total)),
+        _ => None,
+    });
+    let Some((sites, total)) = found else {
+        return (vec![], 0);
+    };
+    let show = |s: &TextMatch| format!("{}:{}:{}", s.citation.path, s.at.line, s.at.column);
+    (sites.iter().map(show).collect(), total)
+}
+
+fn copy(from: &Path, to: &Path, crlf: bool) {
+    fs::create_dir_all(to).unwrap();
+    for entry in fs::read_dir(from).unwrap() {
+        let (path, name) = entry.map(|e| (e.path(), e.file_name())).unwrap();
+        if path.is_dir() {
+            copy(&path, &to.join(name), crlf);
+        } else {
+            let mut text = fs::read_to_string(path).unwrap().replace("\r\n", "\n");
+            if crlf {
+                text = text.replace('\n', "\r\n");
+            }
+            fs::write(to.join(name), text).unwrap();
+        }
+    }
+}
+
+/// EXP-ACC-001, EXP-ACC-002, EXP-ACC-003, EXP-PLAT-003: for every symbol of every fixture the
+/// answer has exactly the labelled sites, with either line ending. A labelled query is never
+/// called complete if its label says partial.
+#[test]
+fn exp_acc_001_answers_agree_with_the_labels_of_the_fixtures() {
+    let corpus = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../corpus/fixtures");
+    let (mut graded, mut cautious) = (0, vec![]);
+    for (fixture, crlf) in [
+        ("python-similar-names", false),
+        ("python-similar-names", true),
+        ("python-renamed-value", false),
+        ("python-unknown-empty", false),
+        ("typescript-similar-names", false),
+        ("rust-similar-names", false),
+    ] {
+        let labels = fs::read(corpus.join(fixture).join("labels.json")).unwrap();
+        let labels: Value = serde_json::from_slice(&labels).unwrap();
+        let project = Project::empty(&format!("{fixture}-{crlf}"));
+        let root = &project.engine.worktree.root;
+        copy(&corpus.join(fixture).join("files"), root, crlf);
+        // What only exists after a macro was expanded is not in the index.
+        let all = labels["edges"].as_array().unwrap();
+        let edges = all.iter().filter(|e| e["requires"] != "expansion");
+        let edges: Vec<Value> = edges.cloned().collect();
+        project.index(&edges);
+
+        let ask = |id: &str| {
+            let to = target(&json!(id));
+            let name = to.qualified_name.rsplit('.').next().unwrap().to_owned();
+            let target = json!({"name": name, "path": to.path});
+            project.ask(json!({"operation": "references", "target": target}))
+        };
+        let mut checked = 0;
+        for symbol in labels["symbols"].as_array().unwrap() {
+            let id = symbol["id"].as_str().unwrap();
+            if id.ends_with('#') || symbol["requires"] == "expansion" {
+                continue;
+            }
+            let result = ask(id);
+            let found = subjects(&result);
+            let to = found.iter().position(|s| s == id);
+            let to = to.unwrap_or_else(|| panic!("{fixture}: no {id} in {found:?}"));
+            let Some(Answer::References { sites: all, .. }) = &result.answer else {
+                unreachable!()
+            };
+            let of_this = all.iter().filter(|s| s.to == to);
+            let found: BTreeSet<_> = of_this
+                .map(|s| {
+                    let kind = serde_json::to_value(s.kind).unwrap();
+                    let kind = kind.as_str().unwrap().to_owned();
+                    (kind, s.citation.path.clone(), s.at, s.from.clone())
+                })
+                .collect();
+            let labelled = edges
+                .iter()
+                .filter(|e| e["to"] == id && e["kind"] != "overrides");
+            let expected: BTreeSet<_> = labelled
+                .map(|e| {
+                    let site = &e["site"];
+                    let at = Position {
+                        line: number(&site["line"]),
+                        column: number(&site["column"]),
+                    };
+                    let kind = e["kind"].as_str().unwrap().to_owned();
+                    let path = site["file"].as_str().unwrap().to_owned();
+                    (kind, path, at, target(&e["from"]).qualified_name)
+                })
+                .collect();
+            assert_eq!(found, expected, "{fixture}: {id}");
+            checked += 1;
+        }
+        assert!(checked >= 3, "{fixture}: {checked}");
+
+        for query in labels["queries"].as_array().unwrap() {
+            let result = match query["operation"].as_str().unwrap() {
+                "definitions" => project.ask(definitions(query["name"].as_str().unwrap())),
+                "references" => ask(query["subject"].as_str().unwrap()),
+                _ => continue,
+            };
+            let expected = &query["expected"];
+            if query["operation"] == "definitions" {
+                let all = expected["results"].as_array().unwrap().iter();
+                let all: Vec<_> = all.map(|r| r["symbol"].as_str().unwrap()).collect();
+                assert_eq!(subjects(&result), all, "{fixture}: {query}");
+            }
+            let complete = result.status == Status::Complete;
+            assert!(
+                !complete || expected["completeness"] == "complete",
+                "{query}"
+            );
+            let agrees = complete == (expected["completeness"] == "complete");
+            if !agrees {
+                let id = query["id"].as_str().unwrap();
+                cautious.push(format!("{fixture} {id} {}", codes(&result).join(" ")));
+            }
+            graded += 1;
+        }
+    }
+    // The labels allow more here. Someone who reads `getattr(legacy, ...)` or `handlers[name]` sees
+    // that it cannot reach this symbol, and the engine does not. Nor does it expand macros.
+    let expected = [
+        "python-similar-names references-line-parser unresolved_sites",
+        "python-similar-names references-line-parser unresolved_sites",
+        "typescript-similar-names references-line-parser unresolved_sites",
+        "rust-similar-names define-parse-config unexpanded_macros",
+        "rust-similar-names define-absent unexpanded_macros",
+    ];
+    assert_eq!(cautious, expected);
+    assert!(graded >= 12, "{graded}");
+}
+
+const CONFIG: &str = "def parse_config(text):\n    return text\n";
+const LEGACY: &str = "# old\ndef parse_config(text):\n    return [text]\n";
+const MAIN: &str =
+    "from config import parse_config\n\ndef run(text):\n    return parse_config(text)\n";
+
+fn two_parsers(name: &str) -> Project {
+    let files = [
+        ("config.py", CONFIG),
+        ("legacy.py", LEGACY),
+        ("main.py", MAIN),
+    ];
+    Project::new(name, &files, &uses())
+}
+fn uses() -> [Value; 2] {
+    let to = || exact("config.py#parse_config");
+    [
+        edge(
+            "imports",
+            "main.py#",
+            ("main.py", 1, 20, "parse_config"),
+            to(),
+        ),
+        edge(
+            "calls",
+            "main.py#run",
+            ("main.py", 4, 12, "parse_config"),
+            to(),
+        ),
+    ]
+}
+fn in_file(name: &str, path: &str) -> Value {
+    with(
+        references(name),
+        "target",
+        json!({"name": name, "path": path}),
+    )
+}
+
+#[test]
+fn exp_cov_003_an_answer_says_what_it_does_not_know() {
+    let project = two_parsers("complete");
+    let both = project.ask(references("parse_config"));
+    assert_eq!(codes(&both), ["several_symbols"]);
+    assert_eq!(sites(&both), ["imports main.py:1:20", "calls main.py:4:12"]);
+    let one = project.ask(in_file("parse_config", "config.py"));
+    assert_eq!((one.status, sites(&one).len()), (Status::Complete, 2));
+    let none = project.ask(in_file("parse_config", "legacy.py"));
+    assert_eq!(
+        none.completeness.as_ref().unwrap().empty,
+        Some(Empty::Verified)
+    );
+    assert_eq!(none.notes[0].code, NoteCode::NotProofOfUnused);
+    let absent = project.ask(references("parse_confg"));
+    assert_eq!(codes(&absent), ["subject_not_found"]);
+    assert_eq!(
+        project.ask(definitions("parse_confg")).status,
+        Status::Complete
+    );
+}
+
+/// EXP-FRESH-001, EXP-FRESH-004: nothing comes from a file that changed, and the answer names it.
+#[test]
+fn exp_fresh_004_a_changed_file_is_named_and_not_cited() {
+    let project = two_parsers("stale");
+    let before = project.ask(definitions("parse_config"));
+    assert_eq!(
+        subjects(&before),
+        ["config.py#parse_config", "legacy.py#parse_config"]
+    );
+    project.write("legacy.py", "def parse_all(text):\n    return text\n");
+    project.write("new.py", CONFIG);
+    let after = project.ask(definitions("parse_config"));
+    assert_eq!(subjects(&after), ["config.py#parse_config"]);
+    let stale = |paths: &[&str]| Gap::StaleFiles {
+        paths: paths.iter().map(|p| p.to_string()).collect(),
+        list_complete: true,
+    };
+    assert_eq!(gaps(&after), [stale(&["legacy.py", "new.py"])]);
+    // It still names the bytes that were indexed, and says nothing about the commit.
+    let (before, after) = (before.snapshot.unwrap(), after.snapshot.unwrap());
+    assert_eq!(before.digest, after.digest);
+    assert_eq!(after.content_state, ContentState::Unknown);
+
+    fs::remove_file(project.engine.worktree.root.join("main.py")).unwrap();
+    let result = project.ask(in_file("parse_config", "config.py"));
+    assert!(sites(&result).is_empty());
+    assert_eq!(result.completeness.unwrap().empty, Some(Empty::Unknown));
+    // The symbol was there when the file was indexed, so its name is not called misspelled.
+    let gone = project.ask(in_file("parse_config", "legacy.py"));
+    assert_eq!(gaps(&gone), [stale(&["legacy.py", "main.py", "new.py"])]);
+}
+
+/// EXP-FRESH-004, EXP-EVD-001: the same for a file that changes after the comparison.
+#[test]
+fn exp_fresh_004_a_file_that_changes_during_the_query_is_not_cited() {
+    let project = two_parsers("race");
+    let request = project.accepted(in_file("parse_config", "config.py"));
+    let edit = || project.write("main.py", "\n\n\n");
+    let answered = project.engine.run(&request, Instant::now(), edit);
+    let (_, answer, gaps) = answered.ok().unwrap();
+    let Answer::References { subjects, sites } = answer else {
+        unreachable!()
+    };
+    assert_eq!((subjects.len(), sites.len()), (1, 0));
+    let stale = Gap::StaleFiles {
+        paths: vec!["main.py".into()],
+        list_complete: true,
+    };
+    assert_eq!(gaps, [stale]);
+}
+
+/// EXP-ISO-001: whatever a hidden file holds, the whole answer is the same as without that file.
+/// The edges are written here, so this does not show that a resolver gives the visible files the
+/// same edges in both cases.
+#[test]
+fn exp_iso_001_an_answer_tells_nothing_from_outside_the_grant() {
+    const HIDDEN: &str = "from src.config import parse_config\nparse_config(1)\neval(x)\n";
+    let to = || exact("src/config.py#parse_config");
+    let main = |line, column| ("src/main.py", line, column, "parse_config");
+    let visible = [
+        edge("imports", "src/main.py#", main(1, 20), to()),
+        edge("calls", "src/main.py#run", main(4, 12), to()),
+    ];
+    let shown = [
+        ("src/config.py", CONFIG),
+        ("src/main.py", MAIN),
+        (
+            "src/tree.py",
+            "class Base:\n    def visit(self):\n        pass\n",
+        ),
+        // Each of these words is a name that only a hidden file gives the symbol.
+        ("src/notes.md", "load it first, then store it\n"),
+        ("src/calls.py", "load(1)\nstore(2)\nother(3)\n"),
+    ];
+    let open = [(1, "load"), (2, "store"), (3, "other")].map(|(line, name)| {
+        let at = ("src/calls.py", line, 1, name);
+        edge("calls", "src/calls.py#", at, unknown("not_found"))
+    });
+    let visible = [&visible[..], &open[..]].concat();
+
+    let in_hidden = |kind: &str, line, column, name, rest| {
+        let at = ("secret/use.py", line, column, name);
+        edge(kind, "secret/use.py#", at, rest)
+    };
+    let hidden_use = |kind: &str| in_hidden(kind, 1, 24, "parse_config", to());
+    let renamed = |kind: &str, name: &str| with(hidden_use(kind), "alias", json!(name));
+    let child =
+        "from src.tree import Base\n\nclass Child(Base):\n    def visit(self):\n        pass\n";
+    let overrides = edge(
+        "overrides",
+        "secret/child.py#Child.visit",
+        ("secret/child.py", 4, 9, "visit"),
+        exact("src/tree.py#Base.visit"),
+    );
+    let of_eval = in_hidden("calls", 3, 1, "eval", unknown("evaluated_code"));
+    let of_name = in_hidden("calls", 2, 1, "parse_config", unknown("not_found"));
+    type Case<'a> = (&'a str, (&'a str, &'a str), Vec<Value>);
+    let hidden: [Case; 14] = [
+        ("import", ("use.py", HIDDEN), vec![hidden_use("imports")]),
+        (
+            "renamed import",
+            ("use.py", HIDDEN),
+            vec![renamed("imports", "load")],
+        ),
+        (
+            "renamed re-export",
+            ("use.py", HIDDEN),
+            vec![renamed("re_exports", "store")],
+        ),
+        (
+            "use as a value",
+            ("use.py", HIDDEN),
+            vec![hidden_use("references")],
+        ),
+        ("second definition", ("config.py", CONFIG), vec![]),
+        ("override", ("child.py", child), vec![overrides]),
+        ("evaluated code", ("use.py", HIDDEN), vec![of_eval]),
+        ("unresolved call", ("use.py", HIDDEN), vec![of_name]),
+        ("parse error", ("broken.py", "def parse_config(\n"), vec![]),
+        ("unsupported file", ("run.sh", "parse_config\n"), vec![]),
+        (
+            "data file",
+            ("names.toml", "name = 'parse_config'\n"),
+            vec![],
+        ),
+        ("undecoded data file", ("bad.toml", "name = '\\\n"), vec![]),
+        ("macros", ("lib.rs", "make!(parse_config);\n"), vec![]),
+        (
+            "other definition",
+            ("other.py", "def absent():\n    pass\n"),
+            vec![],
+        ),
+    ];
+    let requests = [
+        definitions("parse_config"),
+        definitions("absent"),
+        definitions("visit"),
+        references("parse_config"),
+        references("absent"),
+        references("visit"),
+        // The hidden file is in the index, and the request does not narrow the scope.
+        in_file("parse_config", "src/config.py"),
+        with(
+            references("parse_config"),
+            "scope",
+            json!(["src/config.py"]),
+        ),
+        with(references("parse_config"), "limits", json!({"results": 1})),
+    ];
+    let answers = |project: &mut Project| {
+        project.engine.worktree.grant = Scope::paths(&["src"]).unwrap();
+        requests.clone().map(|request| {
+            let mut result = project.ask(request);
+            result.usage.wall_ms = None;
+            serde_json::to_string(&result).unwrap()
+        })
+    };
+    let expected = answers(&mut Project::new("iso", &shown, &visible));
+    assert!(expected[0].contains("\"complete\"") && expected[6].contains("\"complete\""));
+    for (i, (what, (name, text), edges)) in hidden.into_iter().enumerate() {
+        let path = format!("secret/{name}");
+        let files = [&shown[..], &[(&path[..], text)]].concat();
+        let edges = [&visible[..], &edges[..]].concat();
+        let found = answers(&mut Project::new(&format!("iso-{i}"), &files, &edges));
+        for (found, expected) in found.iter().zip(&expected) {
+            assert_eq!(found, expected, "{what}");
+        }
+    }
+}
+
+#[test]
+fn exp_iso_001_a_narrowed_scope_limits_results_and_reasons() {
+    let project = two_parsers("scope");
+    project.write("tools/run.sh", "parse_config\n");
+    project.index(&uses());
+    let all = project.ask(definitions("run"));
+    assert_eq!(codes(&all), ["unsupported_files"]);
+    let some = with(definitions("run"), "scope", json!(["main.py"]));
+    assert_eq!(project.ask(some).status, Status::Complete);
+    // The symbol has to be in scope as well.
+    let elsewhere = with(references("parse_config"), "scope", json!(["main.py"]));
+    let elsewhere = project.ask(elsewhere);
+    assert_eq!(codes(&elsewhere), ["subject_not_found"]);
+}
+
+/// EXP-FRESH-004: a target can depend on a file that the request leaves out, such as one that
+/// passes a name on or a `tsconfig.json`. If that file changed, a use may be wrong or missing.
+#[test]
+fn exp_fresh_004_a_change_outside_the_requested_scope_can_move_a_reference() {
+    let main =
+        "from between import parse_config\n\ndef run(text):\n    return parse_config(text)\n";
+    let files = [
+        ("config.py", CONFIG),
+        ("legacy.py", LEGACY),
+        ("between.py", "from config import parse_config\n"),
+        ("main.py", main),
+    ];
+    let use_of_it = edge(
+        "calls",
+        "main.py#run",
+        ("main.py", 4, 12, "parse_config"),
+        exact("config.py#parse_config"),
+    );
+    let project = Project::new("moved", &files, &[use_of_it]);
+    let some = |request| {
+        with(
+            request,
+            "scope",
+            json!(["config.py", "legacy.py", "main.py"]),
+        )
+    };
+    let of = |path| project.ask(some(in_file("parse_config", path)));
+    assert_eq!(of("config.py").status, Status::Complete);
+    assert_eq!(of("legacy.py").status, Status::Complete);
+
+    // Now `main.py` calls the other one, and none of the requested files changed.
+    project.write("between.py", "from legacy import parse_config\n");
+    let elsewhere = [Gap::StaleFiles {
+        paths: vec![],
+        list_complete: false,
+    }];
+    for path in ["config.py", "legacy.py"] {
+        let result = of(path);
+        assert_eq!(gaps(&result), elsewhere, "{path}");
+        assert!(!serde_json::to_string(&result).unwrap().contains("between"));
+    }
+    // A definition comes from its own file only.
+    let defined = project.ask(some(definitions("parse_config")));
+    assert_eq!(defined.status, Status::Complete);
+    // The digest is the one of the generation (EXP-FRESH-002).
+    let of_generation = defined.snapshot.unwrap().configuration_digest;
+    assert_eq!(of_generation, Sha256::try_from("d".repeat(64)).unwrap());
+    // What nobody asked about stays complete once it is indexed again.
+    project.index(&[]);
+    assert_eq!(of("legacy.py").status, Status::Complete);
+}
+
+/// EXP-COV-002: a path that leads nowhere, or through a link, is not a verified "none".
+#[test]
+fn exp_cov_002_a_requested_path_that_was_not_read_is_named() {
+    let project = two_parsers("paths");
+    project.write("real/deep/a.py", CONFIG);
+    let mut paths = vec!["typo", "config.pyc"];
+    if cfg!(unix) {
+        #[cfg(unix)]
+        std::os::unix::fs::symlink("real", project.engine.worktree.root.join("link")).unwrap();
+        paths.extend(["link", "link/deep", "link/deep/a.py"]);
+    }
+    project.index(&uses());
+    for path in paths {
+        for request in [
+            with(definitions("absent"), "scope", json!(["main.py", path])),
+            with(
+                definitions("x"),
+                "target",
+                json!({"name": "absent", "path": path}),
+            ),
+        ] {
+            let result = project.ask(request);
+            let skipped = gaps(&result).iter().find_map(|gap| match gap {
+                Gap::SkippedFiles { paths, .. } => Some(paths),
+                _ => None,
+            });
+            assert!(skipped.unwrap().contains(&path.to_string()), "{path}");
+            assert!(
+                !serde_json::to_string(&result).unwrap().contains("real"),
+                "{path}"
+            );
+        }
+    }
+}
+
+/// The paths in `skipped_files`, and their number.
+fn skipped(result: &QueryResult) -> (Vec<&str>, u64) {
+    let found = gaps(result).iter().find_map(|gap| match gap {
+        Gap::SkippedFiles { paths, total } => {
+            Some((paths.iter().map(String::as_str).collect(), *total))
+        }
+        _ => None,
+    });
+    found.unwrap_or_default()
+}
+
+/// EXP-EVD-001: a cited line exists in the file. A line break at the end does not begin a line.
+#[test]
+fn exp_evd_001_a_line_after_the_end_is_never_cited() {
+    let two = "def f(x):\n    return x\n";
+    for (text, last, fine) in [
+        (two, 2, true),
+        (two, 3, false),
+        (two.trim_end(), 2, true),
+        (two.trim_end(), 3, false),
+        ("", 1, false),
+    ] {
+        let project = Project::empty("end");
+        project.write("a.py", text);
+        project.index_as(&[], |_, facts| {
+            *facts = extract(Grammar::Python, two.as_bytes());
+            facts.definitions[0].extent.last = last;
+        });
+        let result = project.ask(definitions("f"));
+        let expected = if fine {
+            Status::Complete
+        } else {
+            Status::Failed
+        };
+        assert_eq!(result.status, expected, "{last} of {text:?}");
+    }
+}
+
+/// EXP-EVD-001: the parser and the engine count lines by one rule. An empty file has one line, for
+/// its own module, and nothing else can be cited there.
+#[test]
+fn exp_evd_001_an_empty_file_can_be_imported() {
+    for text in ["", "x", "x\n", "x\ny", "\n", "\n\n", "x\r\ny\r\n"] {
+        let counted = extract(Grammar::Python, text.as_bytes()).lines;
+        assert_eq!(lines_in(text.as_bytes()), counted, "{text:?}");
+    }
+    let main = "import pkg\nfrom pkg.config import parse_config\nparse_config(pkg)\n";
+    let files = [
+        ("pkg/__init__.py", ""),
+        ("pkg/config.py", CONFIG),
+        ("main.py", main),
+    ];
+    let config = || exact("pkg/config.py#parse_config");
+    let edges = [
+        edge(
+            "imports",
+            "main.py#",
+            ("main.py", 1, 8, "pkg"),
+            exact("pkg/__init__.py#"),
+        ),
+        edge(
+            "imports",
+            "main.py#",
+            ("main.py", 2, 24, "parse_config"),
+            config(),
+        ),
+        edge(
+            "calls",
+            "main.py#",
+            ("main.py", 3, 1, "parse_config"),
+            config(),
+        ),
+    ];
+    let project = Project::new("empty-file", &files, &edges);
+    let result = project.ask(references("parse_config"));
+    assert_eq!(result.status, Status::Complete);
+    assert_eq!(
+        sites(&result),
+        ["imports main.py:2:24", "calls main.py:3:1"]
+    );
+    for name in ["pkg", "__init__"] {
+        let result = project.ask(definitions(name));
+        assert_eq!(
+            (result.status, subjects(&result).len()),
+            (Status::Complete, 0)
+        );
+    }
+}
+
+/// EXP-COV-003, EXP-FRESH-005: `complete` never stands beside the content state `unknown`.
+#[test]
+fn exp_cov_003_no_answer_is_complete_if_the_content_state_is_unknown() {
+    let commit = "1".repeat(40);
+    let submodule = |project: &Project| {
+        let record = format!("160000,{commit},vendor/lib");
+        project.git(&["update-index", "--add", "--cacheinfo", &record]);
+        project.git(&["commit", "-q", "-m", "x"]);
+    };
+    type Change<'a> = &'a dyn Fn(&Project);
+    let cases: [(&str, Change); 5] = [
+        ("nothing", &|_| ()),
+        ("a submodule without its directory", &submodule),
+        ("a submodule that is not checked out", &|project| {
+            submodule(project);
+            fs::create_dir_all(project.engine.worktree.root.join("vendor/lib")).unwrap();
+        }),
+        ("a submodule that was taken out of the index", &|project| {
+            submodule(project);
+            project.git(&["update-index", "--force-remove", "vendor/lib"]);
+        }),
+        ("another repository", &|project| {
+            project.write("vendor/lib/a.py", "");
+            let inner = project.engine.worktree.root.join("vendor/lib");
+            project.git(&["init", "-q", inner.to_str().unwrap()]);
+        }),
+    ];
+    for (n, (what, change)) in cases.into_iter().enumerate() {
+        let project = two_parsers(&format!("state-{n}"));
+        project.git(&["init", "-q"]);
+        project.git(&["add", "-A"]);
+        project.git(&["commit", "-q", "-m", "x"]);
+        change(&project);
+        project.index(&uses());
+        for request in [definitions("absent"), in_file("parse_config", "config.py")] {
+            let result = project.ask(request);
+            let state = result.snapshot.unwrap().content_state;
+            let is_known = state != ContentState::Unknown;
+            assert_eq!(is_known, n == 0, "{what}");
+            assert_eq!(result.status == Status::Complete, is_known, "{what}");
+        }
+    }
+}
+
+/// EXP-PLAT-002, EXP-COV-003: Git records two spellings of a name, and one of them is on disk.
+#[test]
+fn exp_plat_002_a_collision_is_named_and_nothing_is_complete() {
+    let project = two_parsers("collision");
+    assert_eq!(project.ask(definitions("absent")).status, Status::Complete);
+    project.git(&["init", "-q"]);
+    let blob = project.git(&["hash-object", "-w", "config.py"]);
+    for name in ["Config.py", "config.py"] {
+        let record = format!("100644,{blob},{name}");
+        project.git(&["update-index", "--add", "--cacheinfo", &record]);
+    }
+    project.index(&uses());
+    for request in [definitions("absent"), references("parse_config")] {
+        assert_eq!(skipped(&project.ask(request)), (vec!["Config.py"], 1));
+    }
+    // An import can mean the other spelling, also if the request leaves both out.
+    let narrow = |request| with(request, "scope", json!(["legacy.py", "main.py"]));
+    assert_eq!(
+        skipped(&project.ask(narrow(references("parse_config")))),
+        (vec![], 1)
+    );
+    assert_eq!(
+        project.ask(narrow(definitions("absent"))).status,
+        Status::Complete
+    );
+}
+
+/// EXP-COV-002: the path of the target can lie outside the requested scope. It is there.
+#[test]
+fn exp_cov_002_a_file_outside_the_requested_scope_is_not_called_skipped() {
+    let project = two_parsers("elsewhere");
+    for (path, there) in [("config.py", true), ("typo.py", false)] {
+        for operation in ["definitions", "references"] {
+            let result = project.ask(json!({"operation": operation, "scope": ["main.py"],
+                "target": {"name": "parse_config", "path": path}}));
+            assert_eq!(subjects(&result), [""; 0]);
+            let expected = if there { (vec![], 0) } else { (vec![path], 1) };
+            assert_eq!(skipped(&result), expected, "{operation} {path}");
+        }
+    }
+}
+
+/// EXP-COV-002: a file that the request leaves out counts once, and only if it is missing now.
+#[test]
+fn exp_cov_002_files_outside_the_requested_scope_are_counted_like_those_inside() {
+    let project = two_parsers("counted");
+    let root = &project.engine.worktree.root;
+    let narrow = json!(["config.py", "main.py"]);
+    let ask = || {
+        project.ask(with(
+            in_file("parse_config", "config.py"),
+            "scope",
+            narrow.clone(),
+        ))
+    };
+    let is_stale = |result: &QueryResult| codes(result).contains(&"stale_files".to_owned());
+
+    project.write("huge.py", "from config import parse_config\n");
+    project.index(&uses());
+    assert_eq!((skipped(&ask()), is_stale(&ask())), ((vec![], 1), false));
+    // The index says that it was too large. That was another file.
+    project.write("huge.py", "x = 1\n");
+    assert_eq!((skipped(&ask()), is_stale(&ask())), ((vec![], 0), true));
+    fs::remove_file(root.join("huge.py")).unwrap();
+    assert_eq!((skipped(&ask()), is_stale(&ask())), ((vec![], 0), true));
+
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink("config.py", root.join("linked.py")).unwrap();
+        project.index(&uses());
+        let request = with(
+            in_file("parse_config", "linked.py"),
+            "scope",
+            json!(["main.py"]),
+        );
+        assert_eq!(skipped(&project.ask(request)), (vec!["linked.py"], 1));
+    }
+}
+
+/// EXP-FRESH-004: an ignore file outside the requested scope decides which files are in it.
+#[test]
+fn exp_fresh_004_an_ignore_file_outside_the_requested_scope_counts() {
+    let files = [
+        ("src/a.py", "def a():\n    pass\n"),
+        ("src/b.py", "def b():\n    pass\n"),
+        ("tsconfig.json", "{}\n"),
+        (".gitignore", "b.py\n"),
+    ];
+    let project = Project::empty("ignore");
+    project.git(&["init", "-q"]);
+    for (path, text) in files {
+        project.write(path, text);
+    }
+    project.index(&[]);
+    let in_src = |request| project.ask(with(request, "scope", json!(["src"])));
+    let stale = |result: &QueryResult| {
+        gaps(result).iter().find_map(|gap| match gap {
+            Gap::StaleFiles {
+                paths,
+                list_complete,
+            } => Some((paths.clone(), *list_complete)),
+            _ => None,
+        })
+    };
+    let named = |path: &str, complete| Some((vec![path.to_owned()], complete));
+    assert_eq!(stale(&in_src(definitions("b"))), None);
+
+    for (rules, changed) in [("", "src/b.py"), ("b.py\na.py\n", "src/a.py")] {
+        project.write(".gitignore", rules);
+        assert_eq!(stale(&in_src(definitions("b"))), named(changed, true));
+        assert_eq!(stale(&in_src(references("b"))), named(changed, false));
+    }
+    // These change nothing in the scope. A target may still be another one.
+    project.write(".gitignore", "b.py\n# nothing new\n");
+    project.write("tsconfig.json", "{\"compilerOptions\": {}}\n");
+    assert_eq!(in_src(definitions("a")).status, Status::Complete);
+    assert_eq!(stale(&in_src(references("a"))), Some((vec![], false)));
+}
+
+/// EXP-COV-002, EXP-FRESH-004: a file that the index could not read can pass a name on. That
+/// counts also if the request leaves the file out, and also when the file can be read again.
+#[cfg(unix)]
+#[test]
+fn exp_cov_002_a_file_outside_the_requested_scope_that_was_not_read_counts() {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+    let project = two_parsers("unread");
+    let root = &project.engine.worktree.root;
+    let narrow = |request| with(request, "scope", json!(["config.py", "main.py"]));
+    let ask = || project.ask(narrow(in_file("parse_config", "config.py")));
+    let allow = |mode| {
+        let mode = fs::Permissions::from_mode(mode);
+        fs::set_permissions(root.join("between.py"), mode).unwrap();
+    };
+    assert_eq!(skipped(&ask()), (vec![], 0));
+
+    project.write("between.py", "from config import parse_config\n");
+    allow(0o000);
+    if fs::read(root.join("between.py")).is_ok() {
+        return; // Root can read every file.
+    }
+    project.index(&uses());
+    assert_eq!(skipped(&ask()), (vec![], 1));
+    assert!(!codes(&ask()).contains(&"stale_files".to_owned()));
+    // It is readable now, and the index has not seen it.
+    allow(0o644);
+    assert!(codes(&ask()).contains(&"stale_files".to_owned()));
+
+    project.index(&uses());
+    assert_eq!(skipped(&ask()), (vec![], 0));
+    symlink("config.py", root.join("linked.py")).unwrap();
+    project.write("huge.py", "from config import parse_config\n");
+    project.index(&uses());
+    assert_eq!(skipped(&ask()), (vec![], 2));
+    // One that the request names is counted once.
+    let scope = json!(["config.py", "linked.py", "main.py"]);
+    let result = project.ask(with(references("parse_config"), "scope", scope));
+    assert_eq!(skipped(&result), (vec!["linked.py"], 2));
+    let result = project.ask(references("absent"));
+    assert_eq!(skipped(&result), (vec!["huge.py", "linked.py"], 2));
+    // The index has this one, and it cannot be read any more.
+    allow(0o000);
+    let result = project.ask(references("absent"));
+    let all = vec!["between.py", "huge.py", "linked.py"];
+    assert_eq!(skipped(&result), (all, 3));
+}
+
+/// EXP-COV-003: a symbol that is used as a value can be reached by a call under any name. A
+/// decorator receives the function that it stands on, and no edge says so.
+#[test]
+fn exp_cov_003_a_value_may_be_reached_under_any_name() {
+    let hooks = "import known\n\n@known.keep\ndef kept(x):\n    return x\n\ndef passed(x):\n    return x\n\ndef plain(x):\n    return x\n\nregister(passed)\n\ndef call(f):\n    f(1)\n";
+    let edges = [
+        edge(
+            "references",
+            "hooks.py#",
+            ("hooks.py", 13, 10, "passed"),
+            exact("hooks.py#passed"),
+        ),
+        edge(
+            "calls",
+            "hooks.py#call",
+            ("hooks.py", 16, 5, "f"),
+            unknown("function_value"),
+        ),
+    ];
+    let project = Project::new("escape", &[("hooks.py", hooks)], &edges);
+    for name in ["kept", "passed"] {
+        let result = project.ask(references(name));
+        assert_eq!(
+            unresolved(&result),
+            (vec!["hooks.py:16:5".into()], 1),
+            "{name}"
+        );
+    }
+    assert_eq!(project.ask(references("plain")).status, Status::Complete);
+}
+
+/// EXP-COV-002, EXP-DET-001: first the sites with the name or an alias, then those that may reach
+/// anything. The list is short and the total is not.
+#[test]
+fn exp_cov_002_unresolved_sites_are_listed_by_how_close_they_are() {
+    let calls: String = (0..30).map(|_| "x.parse_config(1)\n").collect();
+    let files = [
+        ("a.py", "eval(x)\ngetattr(x, y)\n"),
+        ("config.py", CONFIG),
+        ("z.py", calls.as_str()),
+        (
+            "zz.py",
+            "from config import parse_config as read\nx.read(1)\nx.other(1)\n",
+        ),
+    ];
+    let untyped = || unknown("untyped_receiver");
+    let mut import = edge(
+        "imports",
+        "zz.py#",
+        ("zz.py", 1, 20, "parse_config"),
+        exact("config.py#parse_config"),
+    );
+    import["alias"] = json!("read");
+    let mut edges = vec![
+        edge(
+            "calls",
+            "a.py#",
+            ("a.py", 1, 1, "eval"),
+            unknown("evaluated_code"),
+        ),
+        edge(
+            "calls",
+            "a.py#",
+            ("a.py", 2, 1, "getattr"),
+            unknown("computed_name"),
+        ),
+        import,
+        edge("calls", "zz.py#", ("zz.py", 2, 3, "read"), untyped()),
+        edge("calls", "zz.py#", ("zz.py", 3, 3, "other"), untyped()),
+    ];
+    let near = |line| {
+        edge(
+            "calls",
+            "z.py#",
+            ("z.py", line, 3, "parse_config"),
+            untyped(),
+        )
+    };
+    edges.extend((1..=18).map(near));
+    let project = Project::new("order", &files, &edges);
+    let result = project.ask(references("parse_config"));
+    let (listed, total) = unresolved(&result);
+    assert_eq!((listed.len(), total), (LISTED, 21));
+    assert_eq!(listed[17..], ["z.py:18:3", "zz.py:2:3", "a.py:1:1"]);
+    let again = project.ask(references("parse_config"));
+    assert_eq!(
+        (again.answer, again.completeness),
+        (result.answer, result.completeness)
+    );
+    // As a value it can be reached under any name, so `other` counts too. The near ones stay first.
+    let value = ("zz.py", 4, 6, "read");
+    edges.push(edge(
+        "references",
+        "zz.py#",
+        value,
+        exact("config.py#parse_config"),
+    ));
+    project.write(
+        "zz.py",
+        "from config import parse_config as read\nx.read(1)\nx.other(1)\nkeep(read)\n",
+    );
+    project.index(&edges);
+    let escaped = project.ask(references("parse_config"));
+    assert_eq!(unresolved(&escaped), (listed, 22));
+    // Evaluated code can define a name, and a computed name cannot.
+    let result = project.ask(definitions("absent"));
+    assert_eq!(unresolved(&result), (vec!["a.py:1:1".into()], 1));
+}
+
+#[test]
+fn exp_cov_003_other_files_keep_an_answer_from_being_complete() {
+    let project = two_parsers("files");
+    project.write("setup.cfg", "entry = config:parse_config\n");
+    project.write("notes.md", "parse_configs\n");
+    project.write("broken.py", "def broken(:\n");
+    project.write("run.sh", "run\n");
+    project.write("lib.rs", "make!(parse_config);\n");
+    project.index(&uses());
+    let result = project.ask(in_file("parse_config", "config.py"));
+    let in_data = Gap::NameInDataFile {
+        paths: vec!["setup.cfg".into()],
+        total: 1,
+    };
+    assert!(gaps(&result).contains(&in_data), "{:?}", gaps(&result));
+    let of_files = ["unsupported_files", "parse_errors", "unexpanded_macros"];
+    assert_eq!(
+        codes(&result),
+        [&of_files[..], &["name_in_data_file"]].concat()
+    );
+    assert_eq!(codes(&project.ask(definitions("parse_config"))), of_files);
+}
+
+#[test]
+fn exp_res_004_limits_end_the_work_and_are_named() {
+    let project = two_parsers("limits");
+    let request = in_file("parse_config", "config.py");
+    let limited = |limits| project.ask(with(request.clone(), "limits", limits));
+    for (results, subjects_left, sites_left) in [(0, 0, 0), (1, 1, 0), (2, 1, 1)] {
+        let result = limited(json!({"results": results}));
+        assert_eq!(codes(&result), ["limit_reached"]);
+        assert_eq!(subjects(&result).len(), subjects_left);
+        assert_eq!(sites(&result).len(), sites_left);
+    }
+    assert_eq!(limited(json!({"results": 3})).status, Status::Complete);
+    let late = limited(json!({"wall_ms": 0}));
+    assert_eq!(codes(&late), ["limit_reached"]);
+    assert_eq!(late.completeness.unwrap().empty, Some(Empty::Unknown));
+}
+
+#[test]
+fn exp_fresh_006_without_an_index_nothing_is_known() {
+    let project = Project::empty("none");
+    project.write("config.py", CONFIG);
+    for request in [definitions("parse_config"), references("parse_config")] {
+        let result = project.ask(request);
+        let unknown = Gap::StaleFiles {
+            paths: vec![],
+            list_complete: false,
+        };
+        assert_eq!(gaps(&result), [unknown]);
+        assert_eq!((result.status, result.snapshot), (Status::Partial, None));
+    }
+    let search = json!({"operation": "search", "target": {"text": "parse"}});
+    let failure = project.ask(search).failure.unwrap();
+    assert_eq!(failure.part, Some(Part::Operation));
+}
+
+/// EXP-RES-001: an answer comes from the generation that the query started with, and the next
+/// query sees the new one.
+#[test]
+fn exp_res_001_a_new_generation_does_not_mix_with_the_old_one() {
+    let project = two_parsers("generation");
+    let request = project.accepted(in_file("parse_config", "config.py"));
+    let publish = || project.index(&uses()[..1]);
+    let answered = project.engine.run(&request, Instant::now(), publish);
+    let (_, answer, gaps) = answered.ok().unwrap();
+    let Answer::References { sites: old, .. } = answer else {
+        unreachable!()
+    };
+    assert_eq!((old.len(), gaps), (2, vec![]));
+    let new = project.ask(in_file("parse_config", "config.py"));
+    assert_eq!(sites(&new), ["imports main.py:1:20"]);
+}
+
+/// EXP-PLAT-003: lines are counted in the bytes on disk, whatever ends them.
+#[test]
+fn exp_plat_003_mixed_line_endings_and_unicode_cite_the_right_lines() {
+    let text = "# \u{e9}\u{4e2d}\u{1f600}\r\n\n\r\ndef first():\r\n    return '\u{e9}'\n\ndef second():\n    return 2";
+    let path = "d\u{e9}p\u{f4}t/mod ule.py";
+    let project = Project::new("endings", &[(path, text)], &[]);
+    for (name, first, last) in [("first", 4, 5), ("second", 7, 8)] {
+        let result = project.ask(definitions(name));
+        let Some(Answer::Definitions { symbols }) = &result.answer else {
+            unreachable!()
+        };
+        assert_eq!(symbols[0].citation.lines, Lines { first, last });
+        assert_eq!(symbols[0].citation.path, path);
+    }
+}

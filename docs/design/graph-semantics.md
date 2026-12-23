@@ -44,6 +44,7 @@ Objects that outside code could assemble are not considered. For example, a call
 - **Path.** Relative, separated by `/`, spelled exactly as stored.
 - **Line.** One plus the number of `0x0A` bytes before the position. A carriage return belongs to the line it ends.
 - **Column.** One plus the number of bytes since the start of the line. Columns count UTF-8 bytes, not characters or UTF-16 units. Convert SCIP and language-server positions before comparing.
+- **Lines.** A line break at the end of a file does not begin another line. An empty file has one line. Only the file's own module is there, so nothing else can be cited in it.
 - **Extent.** The inclusive first and last line of a definition. It includes decorators, attributes and overload signatures and excludes comments above them.
 - **Tree digest.** SHA-256 over one line per file, `<file sha256>  <path>\n`, sorted by the UTF-8 bytes of the path. [What it covers](#what-the-tree-digest-covers) is below.
 
@@ -351,6 +352,7 @@ The fixtures need no case-sensitive filesystem, no Unicode paths and no symlinks
 
 ## Not covered yet
 
+- **Open question: can compiler data settle Rust macros?** A compiler has expanded them, so SCIP data that the user supplies could show the names that they define and use. Until that is shown, [no answer about Rust symbols is complete](../architecture.md#why-an-answer-is-partial). No work on it is planned before the importer exists.
 - Imports of modules, and modules named in a path such as `config::parse_config`, are not labelled. They are references all the same, so a score that leaves them out must say so.
 - No fixture has an enum, a field, a TypeScript namespace, a method in an object literal, or a module variable that is assigned again or bound together with others. The rules for them are untested.
 - No fixture has a broken or unsupported file (EXP-COV-002), an excluded scope (EXP-ISO-001) or paired LF and CRLF copies (EXP-PLAT-003).
