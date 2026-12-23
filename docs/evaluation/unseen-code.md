@@ -71,6 +71,13 @@ A name is **unmeasured** only if the labeller finds no measured symbol that it r
 
 **One name can refer to two symbols,** as in the shorthand literal `{ name }`, which can name a value and a field. The label lists both. In A, either is right. In B, the name counts as found only if the engine finds both. A name can also define one symbol and refer to another: in `const { name } = c` at the top level of a file, `name` is a new constant and can be a use of a field. The label says both, and the unit counts as a reference.
 
+**A call through a field or key gets two entries,** one for the name and one for the call. The call is always `unresolvable`, even if only one function is ever stored there.
+
+| Call | Entries | In A, the engine is |
+| --- | --- | --- |
+| `self.handler(text)`, where the class declares `handler` | A reference to the field, and `unresolvable` | Right if it names the field, wrong if it names a stored function as certain |
+| `handlers.yaml(text)`, where `yaml` is a key that no type declares | `unmeasured`, and `unresolvable` | Left out if it names the key, wrong if it names a stored function as certain |
+
 ## What is drawn
 
 The draws cover files of the repository's language, tests included. Files that the repository marks as generated or vendored are left out and listed.
@@ -118,13 +125,15 @@ The labellers get A and B as one mixed list of positions. They are not told whic
 24 unresolvable
 25 references src/loader.ts:5 syntax
 25 references src/source.ts:9 types
+26 references src/plugin.ts:3 types
+26 unresolvable
 40 none
 41 defines parse_config
 50 site src/loader.rs:9 calls
 50 end
 ```
 
-- **17 to 25 are identifiers.** `definition` is the name in a definition. 25 refers to two symbols. **40 and 41 are lines.** A line that holds two definitions has two entries. **50 is a whole answer,** closed by `end`.
+- **17 to 26 are identifiers.** `definition` is the name in a definition. 25 refers to two symbols. 26 is a call through a field. **40 and 41 are lines.** A line that holds two definitions has two entries. **50 is a whole answer,** closed by `end`.
 - **A place** is `path:line` if the name occurs once on that line, `path:line name` if the name there differs from the one at the site, and `path:line:column` if that is still ambiguous. The tool works out the column.
 - **A note** after `#` is not scored. explore-review sees it when settling.
 - **An error** gives the unit number and one of three causes: no entry, no such place, or ambiguous.
