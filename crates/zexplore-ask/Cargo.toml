@@ -1,0 +1,19 @@
+[package]
+name = "zexplore-ask"
+description = "Asks the query engine many questions, for the accuracy scorers"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+serde_json = "1"
+sha2 = "0.10"
+zexplore = { path = "../zexplore" }
+zexplore-index = { path = "../zexplore-index" }
+zexplore-syntax = { path = "../zexplore-syntax" }
+
+[dev-dependencies]
+zexplore-eval = { path = "../zexplore-eval", default-features = false }

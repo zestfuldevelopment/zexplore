@@ -96,11 +96,12 @@ Two definitions with the same qualified name in one file get `~2`, `~3` and so o
 | `self.x = …` in a Python method, with or without a type | Not a symbol. Several methods can assign it, so no single place defines it. |
 | Method with a body in an object literal, `{ m() { … } }` | A `method`, named `o.m` if the object is the value of `o`. |
 | Key with a value in an object literal, `{ m: f }` or `{ m: () => … }` | Not a symbol. |
+| Member with a computed key, as in `[KEY]?: number` or `[Flag.Raw] = true` | Not a symbol, because no token is its name. The names in the key are ordinary uses, so `KEY`, `Flag` and `Raw` get edges, and an answer about one of them needs a record of that place to be `complete`. |
 | Locals and parameters | Not labelled. This includes a variable in a function that holds a closure, and the own name of a function expression. A local that hides a labelled name is a text match with the reason `local_binding`. |
 
 ## Edges
 
-Each edge has a source symbol (`from`), a site and a target (`to`). The source is the innermost named function or method that contains the site. In `const twice: Transform = (value) => value * 2`, the function begins after the `=`, so the source of the use of `Transform` is the module, as in `const limit: Kind = 3`. Closures belong to the function around them. Top-level code belongs to the module.
+Each edge has a source symbol (`from`), a site and a target (`to`). The source is the innermost named function or method that contains the site. In `const twice: Transform = (value) => value * 2`, the function begins after the `=`, so the source of the use of `Transform` is the module, as in `const limit: Kind = 3`. Closures belong to the function around them. Top-level code belongs to the module. An annotation or a default value in a function's head belongs to that function, and a decorator to the code that runs the definition.
 
 | Kind | Meaning |
 | --- | --- |
@@ -281,6 +282,7 @@ A tool may claim `complete` only when every rule for the operation holds:
 | 3. Freshness | The index matches the bytes of the snapshot | The same | The same |
 | 4. Limits | No limit, timeout or cancellation cut the work short | The same | The same |
 | 5. Unresolved sites | None in scope may reach the subject or any symbol the search expanded | Does not apply | Does not apply |
+| 6. Written places | Every [place that writes the name](#written-places) in scope is accounted for | Does not apply | Does not apply |
 
 ### Data files
 
@@ -316,7 +318,7 @@ Rule 5 needs care, because comparing names is not enough. A function can reach a
 
 Otherwise the answer is `partial`. Type or data-flow analysis may rule out a site that fails this test, if it proves that the site cannot reach the symbol. The labels are decided that way, by reading.
 
-An unresolvable site stays a blocker even when all its candidates are known, because the source does not say which one runs. A `dispatch` site with complete candidates is not a blocker, and `callers` returns it as `possible` for each implementation. Any site with incomplete candidates blocks every caller and reference query, and every `callees` query that expands the function holding it.
+An unresolvable site stays a blocker even when all its candidates are known, because the source does not say which one runs. In a label, a `dispatch` site with complete candidates is not a blocker, and `callers` returns it as `possible` for each implementation. A tool's answer about an implementation can still be partial because of it, see [written places](#written-places). Any site with incomplete candidates blocks every caller and reference query, and every `callees` query that expands the function holding it.
 
 A partial answer lists its reasons. Every answer says that it covers the authorized scope, in the same words whether or not anything was left out. It never reveals that something was withheld, or any name, count or edge from outside the scope (EXP-ISO-001).
 
@@ -332,6 +334,32 @@ In a label, `completeness` is the strongest claim the source supports and `block
 | `name_in_string`: a string is the name, or a path that contains it, or stands in a Python annotation with the name in it. Not the names in `__all__`, the path of an import that is resolved, or a string that is the site of an edge. | The same |
 
 What stands whole above the error in a broken file is labelled like any other code.
+
+### Written places
+
+A tool cannot list a form of code that it does not know. It can still see that the name is written there. So before an answer about uses is `complete`, look for the subject's name, its aliases and its exported names in every source file in scope, as whole words and with escapes decoded. Each place must be one of these:
+
+- **A use in the answer.**
+- **A use of something else,** with evidence. A guess (`inferred`) is not enough. Nor is a call that names a method which the subject overrides, because it can run the subject.
+- **A definition, or a local** that the scopes of the file show, at exactly this place. A TypeScript variable does not explain a type of its name, nor a type parameter a value. Where the new name of a Rust `let` is not there yet, it explains nothing.
+- **A key or a keyword argument,** as in `{ parse: 1 }` or `f(parse=1)`, if the subject lies in no other symbol and is no member. A method or field may be what it names.
+- **The path of an import,** as in `from "./parse"`, if the resolver knows what every name in that import stands for. `export * from "./parse"` names nothing, so it does not count as known.
+- **A comment, or a string that says more than a name,** as in `"could not parse"`.
+
+Any other place makes the answer partial, and the reason names it. That the resolver recorded nothing there proves nothing.
+
+**These need a record of their own,** whatever else the file says:
+
+- **A member in a pattern,** as in `const { parse } = config`. It reads a member and declares a variable.
+- **Both uses in `{ parse }`,** the variable and the field.
+- **`import x from "./a"`,** if any file makes the subject its default export. It takes what `./a` calls `default` and can give it any name.
+- **`export = parse`** always makes the answer partial, because the resolver does not follow `import x = require("./a")`.
+
+**A string that is only the name, or a path with it, also makes the answer partial:** `ForeignKey("Article")`, `patch("app.Article")`, `load("./parse")`. Something may turn it into a use, as with a name in a [data file](#data-files). So does any string with the name in a Python annotation, such as `"list[Article]"`. The names in Python's `__all__` do not, because the resolver follows them. None of this makes the string an edge or changes a label.
+
+**A question limited to a folder** also needs the other files that the caller may read. One of them can give the subject a new name, as in `export import Other = t.Turn`, and the folder then uses only that name. So look for the subject's names there too. Each place must be one of those listed above, or a direct call, which gives no name. Any other place makes the answer partial. The answer then points at the definition and never names the file outside the folder. A file that the caller may not read changes nothing.
+
+**What this cannot see:** a name that is put together when the program runs, such as `"Art" + "icle"` or `f"{kind}cle"`.
 
 ## Grading
 
@@ -350,7 +378,7 @@ What stands whole above the error in a broken file is labelled like any other co
 
 For whole answers, claiming `complete` when the label is `partial`, or while results are missing, is **false completeness**. Count it on its own, because it is the error that makes an agent act on a wrong "no callers". Claiming `partial` when the label is `complete` is a coverage limit.
 
-Grade `references` against the exact set of sites. A site that only has the subject as a candidate is never a result: reporting it is a false positive and leaving it out is correct. Grade completeness separately. A blocker makes the answer `partial`, while a `dispatch` site with complete candidates allows a `complete` answer that omits the site. Grade `callers` and `callees` by certainty: a `possible` label returned as `certain` is wrong, and one left out of a `partial` answer is missed but disclosed.
+Grade `references` against the exact set of sites. A site that only has the subject as a candidate is never a result: reporting it is a false positive and leaving it out is correct. Grade completeness separately. A blocker makes the answer `partial`, while a `dispatch` site with complete candidates allows a `complete` answer that omits the site. A `partial` answer there is a coverage limit. Grade `callers` and `callees` by certainty: a `possible` label returned as `certain` is wrong, and one left out of a `partial` answer is missed but disclosed.
 
 **Alias tokens.** An import or re-export can introduce a new name, which the label records in `alias`. Some tools report a reference at that name as well as at the site. The alias token is the first match of the alias after the site's text on the same line.
 
