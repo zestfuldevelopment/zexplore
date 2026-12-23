@@ -4,7 +4,7 @@
   "requirement": "EXP-ACC-005",
   "milestone": "ZE-M1",
   "declared": "2026-12-23",
-  "changes": "Version 2 adds eleven fixtures and lowers nothing: every fact and every limit of version 1 stays. The new fixtures cover forms that version 1 had none of, and a `complete` answer was found to be false on some of them. False completeness now counts in every question, and no longer only in the labelled ones. A second floor for complete answers makes an engine that is never complete fail. No engine was scored on the new fixtures before this version was approved.",
+  "changes": "Version 2 adds eleven fixtures and lowers nothing: every fact and every limit of version 1 stays. The new fixtures cover forms that version 1 had none of, and a `complete` answer was found to be false on some of them. False completeness now counts in every question, and no longer only in the labelled ones. A second floor for complete answers makes an engine that is never complete fail. No engine was scored on the new fixtures before this version was approved. The tests of one unfinished engine ran on them once before the labels were reviewed. No score was made, and no label or floor changed after it.",
   "basis": "Each label's `requires` field. ZE-M1 has no type checker and no macro expansion, so it must settle every fact labelled `syntax`. The parser spike's scores were known when this was written, and are not the basis.",
   "limits_of_use": "A check against known errors on small fixtures that the spike was tuned on. It does not estimate accuracy on other code.",
   "rules": [
