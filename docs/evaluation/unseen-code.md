@@ -85,7 +85,7 @@ The draws cover files of the repository's language, tests included. Files that t
 
 - An **identifier** is a whole name in code, outside comments and strings. Reserved words do not count, and neither does code inside an interpolated string.
 - A **line** is a physical line that holds at least one identifier.
-- The draw tool finds both with its own small lexer, not with the engine's parser.
+- The draw tool finds both with its own small lexer, not with the engine's parser. It keeps words that are keywords only in some places, such as `type` or `async`. Where one is a keyword, the labeller writes `none`.
 - **Order of B and C:** sort by the SHA-256 of `<seed>:<draw>:<URL>:<path>:<line>:<column>`, with column 0 for a line. Break ties by path, line and column.
 
 | Sample | Drawn from | For each repository | For each language |
@@ -137,7 +137,7 @@ The labellers get A and B as one mixed list of positions. They are not told whic
 50 end
 ```
 
-- **17 to 26 are identifiers.** `definition` is the name in a definition. 25 refers to two symbols. 26 is a call through a field. **40 and 41 are lines.** A line that holds two definitions has two entries. **50 is a whole answer,** closed by `end`.
+- **17 to 26 are identifiers.** `definition` is the name in a definition, and `none` is a keyword. 25 refers to two symbols. 26 is a call through a field. **40 and 41 are lines.** A line that holds two definitions has two entries. **50 is a whole answer,** closed by `end`.
 - **A place** is `path:line` if the name occurs once on that line, `path:line name` if the name there differs from the one at the site, and `path:line:column` if that is still ambiguous. The tool works out the column.
 - **A note** after `#` is not scored. explore-review sees it when settling.
 - **An error** gives the unit number and one of three causes: no entry, no such place, or ambiguous.

@@ -14,6 +14,7 @@ use std::process::{Command, Stdio};
 
 mod perf;
 mod planted;
+pub mod sample;
 
 pub type Result<T> = std::result::Result<T, String>;
 
