@@ -427,7 +427,8 @@ fn exp_acc_001_each_kind_of_declaration_is_a_symbol_or_not() {
              namespace geo.shapes { export function area() {} }\n\
              interface K { \"read\": string; \"go\"(): void; [k]: number }\n\
              class M { [x]() {} [y] = 1; #z = 1; #w() {} } interface L { [x](): void }\n\
-             const ob = { [x]() {} };\n",
+             const ob = { [x]() {} };\n\
+             let la = () => 1; var va = function () {}; let [de] = y; var n2 = 1;\n",
             &[
                 "I interface",
                 "I.a field",
@@ -463,6 +464,10 @@ fn exp_acc_001_each_kind_of_declaration_is_a_symbol_or_not() {
                 "M.#w method",
                 "L interface",
                 "ob constant",
+                "la variable",
+                "va variable",
+                "de variable",
+                "n2 variable",
             ],
         ),
         (
