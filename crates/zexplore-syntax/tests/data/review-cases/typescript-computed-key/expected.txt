@@ -1,0 +1,6 @@
+# A computed name is a use of what it names: a field, a method, a member of a type
+# written in place and a method of an object. Two enums have a member called IS_REF.
+a.ts:4 IS_REF references Syntactic -> a.ts#Flags.IS_REF
+a.ts:5 IS_REF references Syntactic -> a.ts#Other.IS_REF
+a.ts:7 IS_RAW references Syntactic -> a.ts#Flags.IS_RAW
+a.ts:8 IS_REF references Syntactic -> a.ts#Other.IS_REF
