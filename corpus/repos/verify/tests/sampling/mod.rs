@@ -156,7 +156,10 @@ impl Fixture {
         let heads = text.lines().filter(|line| !line.starts_with(' '));
         heads
             .map(|line| line.split_once(' ').unwrap())
-            .map(|(number, place)| (place.to_string(), number.to_string()))
+            .map(|(number, place)| {
+                let place = place.trim_end_matches(" (whole line)");
+                (place.to_string(), number.to_string())
+            })
             .collect()
     }
 }

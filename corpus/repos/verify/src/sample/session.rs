@@ -582,11 +582,11 @@ impl<'a> Sample<'a> {
     }
 
     /// Two lines for a worksheet: the number and place, and the source with the
-    /// place marked.
+    /// place marked. A unit that is a whole line says so.
     pub fn show(&self, number: Option<usize>, place: &Place) -> String {
         let text = self.index.line(&place.path, place.line).unwrap_or("");
         let (at, marked) = if place.column == 0 {
-            (String::new(), window(text, 0, 0))
+            (" (whole line)".to_string(), window(text, 0, 0))
         } else {
             let start = place.column - 1;
             let word = self.index.word(place).len();
