@@ -4,7 +4,7 @@
 //!
 //! | File | Content |
 //! | --- | --- |
-//! | `draw.json` | `seed`, `url`, `commit`, `language` and `batches`, a list of `{pairs, names, lines}`. With `"trial": true` there are no quotas and only two whole answers |
+//! | `draw.json` | `seed`, `url`, `commit`, `language` and `batches`, a list of `{pairs, names, lines}`. With `"trial": true` there are no quotas and only two whole answers. Rust has no whole answers |
 //! | `reported.jsonl` | One reference that the engine reported on each line: `{"site": {"path", "line", "column"}, "target": {...}, "module": false, "evidence": "syntactic"}` |
 //! | `first.txt`, `second.txt`, `settled.txt` | Labels of the units |
 //! | `targets.txt` | `<path>:<line>:<column> symbol`, `nothing` or `unsure` on each line |
@@ -33,6 +33,8 @@ use super::session::{Batch, Definitions, Holds, Roles, Sample, Setup, Unit, SYMB
 use crate::{fetch, git, hex, is_binary, Result, Tree};
 
 const TRIAL_SYMBOLS: usize = 2;
+/// Why Rust has no whole answers. See "No whole answers for Rust" in the plan.
+const NO_WHOLE: &str = "the engine never calls a Rust answer complete";
 
 struct Config {
     seed: String,
@@ -308,6 +310,8 @@ enum Step {
 struct Session<'a> {
     folder: &'a Path,
     trial: bool,
+    /// Whether the plan asks for whole answers in this language.
+    asks_whole: bool,
     sample: Sample<'a>,
     units: BTreeMap<usize, Unit>,
 }
@@ -500,20 +504,24 @@ impl Session<'_> {
         if !self.trial && progress.more_lines {
             return Ok(Step::More("lines"));
         }
-        let files = ["whole-settled.txt", "whole-first.txt"];
-        let known = files
-            .into_iter()
-            .find(|name| self.folder.join(name).exists());
-        let text = known.map_or(Ok(String::new()), |name| load(self.folder, name))?;
-        let (symbols, more) = self.symbols(known.unwrap_or(""), &text)?;
-        if more && !self.trial {
-            return Ok(Step::More("lines"));
+        let (mut whole, mut agreement) = (BTreeMap::new(), Value::Null);
+        if self.asks_whole {
+            let files = ["whole-settled.txt", "whole-first.txt"];
+            let known = files
+                .into_iter()
+                .find(|name| self.folder.join(name).exists());
+            let text = known.map_or(Ok(String::new()), |name| load(self.folder, name))?;
+            let (symbols, more) = self.symbols(known.unwrap_or(""), &text)?;
+            if more && !self.trial {
+                return Ok(Step::More("lines"));
+            }
+            self.write_whole(&symbols)?;
+            if known != Some("whole-settled.txt") {
+                return Ok(Step::Whole);
+            }
+            whole = self.whole("whole-settled.txt")?;
+            agreement = self.compare_whole()?.0;
         }
-        self.write_whole(&symbols)?;
-        if known != Some("whole-settled.txt") {
-            return Ok(Step::Whole);
-        }
-        let whole = self.whole("whole-settled.txt")?;
 
         let (one, two) = (self.labels("first.txt")?, self.second_labels()?);
         let compared = compare_units(&self.sample, &self.units, &one, &two);
@@ -531,7 +539,12 @@ impl Session<'_> {
         let mut sealed =
             self.sample
                 .sealed(&progress, &settled.roles, &settled.definitions, &whole);
-        sealed["agreement"] = json!({"units": counts, "whole": self.compare_whole()?.0});
+        sealed["agreement"] = json!({"units": counts, "whole": agreement});
+        if !self.asks_whole {
+            // Not an empty list: nobody was asked.
+            sealed["d"] = Value::Null;
+            sealed["d_not_asked"] = json!(NO_WHOLE);
+        }
         Ok(Step::Done(sealed))
     }
 
@@ -623,10 +636,16 @@ pub fn run(cache: &Path, folder: &Path, command: &[&str]) -> Result<String> {
     let session = Session {
         folder,
         trial: config.trial,
+        asks_whole: config.language != "rust",
         units: sample.units(),
         sample,
     };
     match command {
+        ["compare", "whole"] | ["check", "whole-first" | "whole-second" | "whole-settled"]
+            if !session.asks_whole =>
+        {
+            Err(format!("there are no whole answers here: {NO_WHOLE}"))
+        }
         ["units"] => session.write_units(),
         ["check", name] => session.check(name),
         ["compare", "units"] => session.compare(),

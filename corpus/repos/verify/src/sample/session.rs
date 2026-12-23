@@ -415,8 +415,7 @@ impl<'a> Sample<'a> {
             if lines.len() < LINES {
                 lines.push(number);
             }
-            let uses = self.counts.get(self.index.word(symbol)).copied();
-            if uses.unwrap_or(0) <= MOST_USES {
+            if self.named(symbol) <= MOST_USES {
                 symbols.push((number, symbol.clone()));
             }
         }
@@ -434,8 +433,15 @@ impl<'a> Sample<'a> {
         }
     }
 
+    /// How often the name of a symbol appears, its definition included.
+    fn named(&self, symbol: &Place) -> usize {
+        let word = self.index.word(symbol);
+        self.counts.get(word).copied().unwrap_or(0)
+    }
+
     /// The symbols of D by the number of their line, which is also the order
-    /// in which they were drawn. One that `facts` calls the same as another
+    /// in which they were drawn. At most one in five has a name that appears nowhere
+    /// else: an answer about it can leave nothing out. One that `facts` calls the same as another
     /// makes room for the next. Also says if more lines are needed for that.
     pub fn symbols(
         &self,
@@ -447,10 +453,16 @@ impl<'a> Sample<'a> {
             let entries = facts.get(number).map(Vec::as_slice);
             matches!(entries, Some([words]) if words[0] == "same")
         };
-        let (mut out, mut own) = (BTreeMap::new(), 0);
+        let (mut out, mut own, mut unused) = (BTreeMap::new(), 0, 0);
         for (number, place) in &progress.symbols {
             if own == most {
                 break;
+            }
+            if self.named(place) == 1 {
+                if unused == most / 5 {
+                    continue;
+                }
+                unused += usize::from(!same(number));
             }
             own += usize::from(!same(number));
             out.insert(*number, place.clone());

@@ -297,3 +297,133 @@ fn exp_acc_001_what_is_reported_stays_out_of_messages() {
         assert!(refused.unwrap_err().ends_with("is inside a Git worktree"));
     }
 }
+
+/// Rust answers are never complete, so the plan asks for whole ones in the other languages only.
+#[test]
+fn exp_acc_001_rust_is_sealed_without_whole_answers() {
+    // Two similarly named functions, and a use of each.
+    let rust = "fn parse() {}\nfn parse_config() { parse() }\nfn main() { parse_config() }\n";
+    let python = "def parse(): pass\ndef parse_config(): parse()\ndef main(): parse_config()\n";
+    let whole = ["whole-first", "whole-second", "whole-settled"];
+    for (language, file, text) in [("rust", "main.rs", rust), ("python", "main.py", python)] {
+        let f = Fixture::with(&format!("d-{language}"), false, &[(file, text.as_bytes())]);
+        f.language(language);
+        f.batches(json!([{"pairs": 385, "names": 99, "lines": 99}]));
+        let column = |line: usize, name: &str| {
+            let line = text.lines().nth(line - 1).unwrap();
+            line.rfind(name).unwrap() + 1
+        };
+        let (site, target) = (
+            (file, 2, column(2, "parse()")),
+            (file, 1, column(1, "parse")),
+        );
+        f.put("reported.jsonl", &reported(site, target, false));
+        f.ok(&["units"]);
+
+        let defined = ["parse", "parse_config", "main"];
+        let mut labels = String::new();
+        for (place, number) in f.numbers("units-1") {
+            let at: Vec<usize> = place
+                .split(':')
+                .skip(1)
+                .map(|n| n.parse().unwrap())
+                .collect();
+            let label = match at[..] {
+                [line] => format!("defines {}", defined[line - 1]),
+                [line, at] if at == column(line, defined[line - 1]) && line != 3 => {
+                    "definition".to_string()
+                }
+                [2, at] if at == site.2 => format!("calls {file}:1 syntax"),
+                [3, at] if at == column(3, "parse_config") => {
+                    format!("calls {file}:2 parse_config syntax")
+                }
+                [3, at] if at == column(3, "main") => "definition".to_string(),
+                _ => "none".to_string(),
+            };
+            labels += &format!("{number} {label}\n");
+        }
+        for name in ["first.txt", "settled.txt"] {
+            f.put(name, &labels);
+        }
+        let second = f.numbers("second-1").into_values();
+        let own = second.map(|n| {
+            let line = labels.lines().find(|l| l.split(' ').next() == Some(&n));
+            format!("{}\n", line.unwrap())
+        });
+        f.put("second.txt", &own.collect::<String>());
+
+        let said = f.ok(&["next"]);
+        if language == "python" {
+            assert!(said.starts_with("Whole answers are needed"), "{said}");
+            let refused = f.run(&["seal"]).unwrap_err();
+            assert!(refused.contains("still missing"), "{refused}");
+            continue;
+        }
+        assert!(said.starts_with("Everything is there"), "{said}");
+        assert!(!f.folder().join("sheets/whole.txt").exists());
+        for name in whole {
+            let refused = f.run(&["check", name]).unwrap_err();
+            assert!(refused.contains("no whole answers"), "{refused}");
+        }
+        assert!(f.run(&["compare", "whole"]).is_err());
+        f.ok(&["seal"]);
+        let sealed = f.json("sealed.json");
+        assert_eq!(sealed["d"], Value::Null);
+        assert_eq!(
+            sealed["d_not_asked"],
+            "the engine never calls a Rust answer complete"
+        );
+        assert_eq!(sealed["agreement"]["whole"], Value::Null);
+        assert_eq!(sealed["a"]["counted"], 77);
+        assert_eq!(sealed["c"].as_array().unwrap().len(), 3);
+    }
+}
+
+/// An answer about a symbol that nothing else names can leave nothing out. A few stay in, because
+/// "no uses" is an answer too.
+#[test]
+fn exp_acc_005_at_most_two_symbols_are_named_nowhere_else() {
+    // `test_0` to `test_19` are named once. `f0` to `f8` are each used by one of them.
+    let text: String = (0..20)
+        .map(|i| match i {
+            0..9 => format!("def f{i}(): pass\ndef test_{i}(): f{i}()\n"),
+            _ => format!("def test_{i}(): pass\n"),
+        })
+        .collect();
+    for (trial, asked) in [(false, (9, 2)), (true, (2, 0))] {
+        let name = format!("once-{trial}");
+        let f = Fixture::with(&name, trial, &[("m.py", text.as_bytes())]);
+        f.put("reported.jsonl", "");
+        f.batches(json!([{"pairs": 0, "names": 99, "lines": 99}]));
+        f.ok(&["units"]);
+        let label = |place: &str| {
+            let mut at = place
+                .split(':')
+                .skip(1)
+                .map(|n| n.parse::<usize>().unwrap());
+            let (number, column) = (at.next().unwrap(), at.next());
+            let line = text.lines().nth(number - 1).unwrap();
+            let name = &line[4..line.find('(').unwrap()];
+            match column {
+                None => format!("defines {name}"),
+                Some(5) => "definition".to_string(),
+                Some(c) if line[c - 1..].starts_with('f') => {
+                    format!("calls m.py:{} syntax", number - 1)
+                }
+                Some(_) => "none".to_string(),
+            }
+        };
+        let units = f.numbers("units-1").into_iter();
+        let lines = units.map(|(place, number)| format!("{number} {}\n", label(&place)));
+        f.put("settled.txt", &lines.collect::<String>());
+        let said = f.ok(&["next"]);
+        assert!(said.starts_with("Whole answers are needed"), "{said}");
+        let sheet = f.get("sheets/whole.txt");
+        let unused = sheet.matches(">>test_").count();
+        let used = sheet.matches(">>f").count();
+        // Nine used symbols and at most two others, but never more than ten in all.
+        assert_eq!(used + unused, asked.0 + asked.1 - usize::from(!trial));
+        assert!(unused <= asked.1, "{sheet}");
+        assert!(unused >= usize::from(!trial), "{sheet}");
+    }
+}
