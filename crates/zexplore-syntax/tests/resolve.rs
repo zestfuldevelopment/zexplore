@@ -16,12 +16,51 @@ use zexplore_syntax::evidence::EvidenceClass;
 use zexplore_syntax::facts::{Position, SymbolKind};
 use zexplore_syntax::resolve::{Key, Resolved, resolve};
 
-const FIXTURES: [&str; 5] = [
+const FIXTURES: [&str; 16] = [
+    "python-bindings-and-mentions",
+    "python-broken-file",
+    "python-lines-crlf",
+    "python-lines-lf",
+    "python-members",
     "python-renamed-value",
     "python-similar-names",
     "python-unknown-empty",
+    "python-unsupported-file",
+    "rust-paths-and-patterns",
     "rust-similar-names",
+    "typescript-access-forms",
+    "typescript-members",
     "typescript-similar-names",
+    "typescript-star-exports",
+    "typescript-typed-values",
+];
+
+/// Labels that the resolver does not find yet, and the ticket that changes that. The engine
+/// changes and not the label, so this list only gets shorter. It is empty before the engine is
+/// frozen for the accuracy sample.
+const KNOWN_FAILURES: [(&str, &str); 22] = [
+    ("python-bindings-and-mentions e5", "ZEXP-109"),
+    ("rust-paths-and-patterns e6", "ZEXP-99"),
+    ("rust-paths-and-patterns e9", "ZEXP-99"),
+    ("rust-paths-and-patterns e20", "ZEXP-99"),
+    ("rust-paths-and-patterns e21", "ZEXP-99"),
+    ("rust-paths-and-patterns e22", "ZEXP-99"),
+    ("rust-paths-and-patterns e23", "ZEXP-99"),
+    ("rust-paths-and-patterns e24", "ZEXP-99"),
+    ("rust-paths-and-patterns e25", "ZEXP-99"),
+    ("rust-paths-and-patterns e28", "ZEXP-99"),
+    ("rust-paths-and-patterns e31", "ZEXP-99"),
+    ("rust-paths-and-patterns e33", "ZEXP-99"),
+    ("rust-paths-and-patterns e36", "ZEXP-99"),
+    ("typescript-access-forms e3", "ZEXP-95"),
+    ("typescript-access-forms e4", "ZEXP-95"),
+    ("typescript-access-forms e12", "ZEXP-102"),
+    ("typescript-typed-values e6", "ZEXP-99"),
+    ("typescript-typed-values e9", "ZEXP-99"),
+    ("typescript-typed-values e10", "ZEXP-99"),
+    ("typescript-typed-values e20", "ZEXP-99"),
+    ("typescript-typed-values e21", "ZEXP-99"),
+    ("typescript-typed-values e29", "ZEXP-99"),
 ];
 
 fn corpus() -> PathBuf {
@@ -206,7 +245,9 @@ fn grade(root: &Path, grade: &mut Grade) {
                 }
             }
         }
-        if !found {
+        // An `external` label has no target that could be missing. A target in the snapshot is
+        // wrong there, which the loop above notices.
+        if !found && resolution != "external" {
             let disclosed = here
                 .iter()
                 .any(|e| matches!(e.outcome, Outcome::Unresolved { .. }));
@@ -256,6 +297,11 @@ fn exp_acc_001_the_fixtures_have_no_wrong_and_no_overclaimed_edge() {
     println!("inferred {:?}", all.inferred);
     println!("missed, disclosed {:?}", all.disclosed);
     println!("missed, silent {:?}", all.silent);
+    let known: BTreeSet<&str> = KNOWN_FAILURES.iter().map(|(id, _)| *id).collect();
+    // A site that names two targets shows up as wrong too.
+    let id = |wrong: &String| wrong.split(": ").next().unwrap().to_owned();
+    all.wrong
+        .retain(|wrong| !known.contains(id(wrong).as_str()));
     assert_eq!(all.wrong, [""; 0]);
     assert_eq!(all.overclaimed, [""; 0]);
     // Only what the floors let through may be missing or merely `inferred`: every one of these
@@ -268,10 +314,20 @@ fn exp_acc_001_the_fixtures_have_no_wrong_and_no_overclaimed_edge() {
         .flat_map(|l| l["references"]["may_be_missed"].as_array().unwrap())
         .map(|v| text(v).replace(':', ""))
         .collect();
-    for id in all.inferred.iter().chain(&all.disclosed).chain(&all.silent) {
-        assert!(may.contains(id), "{id} is labelled syntax");
+    let missing = all.inferred.iter().chain(&all.disclosed).chain(&all.silent);
+    let missing: BTreeSet<&str> = missing.map(String::as_str).collect();
+    for id in &missing {
+        assert!(
+            may.contains(*id) || known.contains(id),
+            "{id} is labelled syntax"
+        );
     }
-    assert!(all.silent.iter().all(|id| may.contains(id)));
+    for id in known {
+        assert!(
+            missing.contains(id),
+            "{id} is found now, so take it off the list"
+        );
+    }
 }
 
 #[test]

@@ -452,7 +452,7 @@ The fixtures need no case-sensitive filesystem, no Unicode paths and no symlinks
 
 ## Not covered yet
 
-- **Open question: can compiler data settle Rust macros?** A compiler has expanded them, so SCIP data that the user supplies could show the names that they define and use. Until that is shown, [no tool's answer about Rust symbols is complete](../architecture.md#why-an-answer-is-partial). A label can still be `complete` in a fixture where no macro defines or uses a symbol, because a person has read all of it. No work on it is planned before the importer exists.
+- **Open question: can compiler data settle Rust macros?** A compiler has expanded them, so SCIP data that the user supplies could show the names that they define and use. Until that is shown, [no tool's answer about Rust symbols is complete](../architecture.md#why-an-answer-is-partial). A label can still be `complete`, because a person has read what the fixture's macros define and use. No work on it is planned before the importer exists.
 - Imports of modules, and modules named in a path such as `config::parse_config`, are not labelled. They are references all the same, so a score that leaves them out must say so.
 - No fixture has a method in an object literal, or a module variable that is assigned again or bound together with others. The rules for them are untested.
 - No fixture has an excluded scope (EXP-ISO-001).
