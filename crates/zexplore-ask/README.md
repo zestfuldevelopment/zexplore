@@ -18,8 +18,13 @@ zexplore-ask sample --repository <dir> --copy <dir> --work <empty dir> --out <fo
 | `reported.jsonl` | Use that the engine reports in the repository | `site`, `target`, `module`, `evidence` |
 | `complete.jsonl` | Name, in the repository and in the copy | `name`, `scope`, `operation`, `complete` |
 | `folders.jsonl` | File and name that it defines | `file`, `name`, `symbols` (how many of that name it defines), `operation`, `complete` |
+| `definitions.jsonl` | Definition that the engine gives for one of the names, in the repository | `name`, `definition`, `kind`, `evidence` |
 
-A complete answer also has `definition` and `uses`, as places.
+In `complete.jsonl` and `folders.jsonl`:
+
+- A complete answer also has `definition` and `uses`, as places.
+- `reasons` lists why an answer is partial, as the engine's codes.
+- `unresolved` holds the sites that the answer names as unresolved, and their `total`. The engine lists 20 at most. So if `total` is higher, nobody can say from this answer whether it disclosed another site.
 
 **Both also write `run.json`** and print it: the commit that the program and its engine were built from, the kind of build, and the SHA-256 of each file. The commit ends in "with changes" if the sources were not those of the commit.
 

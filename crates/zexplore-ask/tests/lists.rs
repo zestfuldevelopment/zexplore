@@ -169,6 +169,7 @@ fn exp_acc_001_the_lists_are_those_worked_out_by_hand() {
     let run = f.recorded(&output);
 
     let (mut reported, mut complete, mut folders) = (vec![], vec![], vec![]);
+    let mut definitions = vec![at("app/deep/other.py", 1, 5), at("main.py", 4, 5)];
     for (name, definition, inside, outside) in expected() {
         let uses = [&inside[..], &outside].concat();
         for site in &uses {
@@ -184,28 +185,43 @@ fn exp_acc_001_the_lists_are_those_worked_out_by_hand() {
                 .extend(more.as_object().unwrap().clone());
             line
         };
-        complete.push(with(json!({"scope": "whole", "complete": false})));
+        let mut reasons = json!(["unsupported_files"]);
+        if name == "load" {
+            reasons = json!(["unsupported_files", "several_symbols"]);
+        }
+        complete.push(with(
+            json!({"scope": "whole", "complete": false, "reasons": reasons}),
+        ));
         complete.push(with(if name == "load" {
-            json!({"scope": "copy", "complete": false})
+            json!({"scope": "copy", "complete": false, "reasons": ["several_symbols"]})
         } else {
-            json!({"scope": "copy", "complete": true, "definition": definition, "uses": uses})
+            json!({"scope": "copy", "complete": true, "reasons": [], "definition": definition,
+                "uses": uses})
         }));
         // The `load` at the top is in no folder, so nobody asks about it.
         let file = &definition["path"];
         folders.push(with(json!({"file": file, "symbols": 1, "complete": true,
-            "definition": definition, "uses": inside})));
+            "reasons": [], "definition": definition, "uses": inside})));
+        definitions.push(definition);
     }
     folders.push(
         json!({"file": "app/deep/other.py", "name": "load", "operation": "references",
-        "symbols": 1, "complete": true, "definition": at("app/deep/other.py", 1, 5), "uses": []}),
+        "symbols": 1, "complete": true, "reasons": [],
+        "definition": at("app/deep/other.py", 1, 5), "uses": []}),
     );
     assert_eq!(sorted(f.lines("out/reported.jsonl")), sorted(reported));
     assert_eq!(sorted(f.lines("out/complete.jsonl")), sorted(complete));
     assert_eq!(sorted(f.lines("out/folders.jsonl")), sorted(folders));
+    let found = f.lines("out/definitions.jsonl");
+    let shape = |d: &Value| (d["kind"].clone(), d["evidence"].clone());
+    let function = (json!("function"), json!("syntactic"));
+    assert!(found.iter().all(|d| shape(d) == function), "{found:#?}");
+    let places = found.iter().map(|d| d["definition"].clone());
+    assert_eq!(sorted(places.collect()), sorted(definitions));
 
     // Whoever runs it learns numbers, and no name or place.
     let of = |questions: u32, complete: u32| json!({"questions": questions, "complete_answers": complete, "answers_with_links": 0});
-    let counts = json!({"reported": 7, "whole": of(3, 0), "copy": of(3, 2), "folders": of(4, 4)});
+    let counts = json!({"reported": 7, "definitions": 5, "whole": of(3, 0), "copy": of(3, 2), "folders": of(4, 4)});
     assert_eq!(run["counts"], counts);
 
     // A list is frozen once it is there.
@@ -214,6 +230,30 @@ fn exp_acc_001_the_lists_are_those_worked_out_by_hand() {
     assert_eq!(again.status.code(), Some(2));
     assert!(said(&again).contains("not replaced"), "{}", said(&again));
     assert_eq!(fs::read(f.0.join("out/reported.jsonl")).unwrap(), before);
+}
+
+/// The engine lists the first 20 unresolved sites only, and the number says that there are more.
+#[test]
+fn exp_cov_002_an_answer_names_what_it_could_not_resolve() {
+    let f = Folder::new("unresolved");
+    let calls = "    x.read()\n".repeat(25);
+    let code = format!("def read():\n    pass\n\n\ndef go(x):\n{calls}");
+    f.repository("whole", &[("a/m.py", &code)]);
+    f.repository("copy", &[("a/m.py", &code)]);
+    f.recorded(&f.sample());
+    let sites: Vec<Value> = (6..26).map(|line| at("a/m.py", line, 7)).collect();
+    let unresolved = json!({"sites": sites, "total": 25});
+    for (list, answers) in [("out/complete.jsonl", 2), ("out/folders.jsonl", 1)] {
+        let lines = f.lines(list);
+        let read: Vec<&Value> = lines.iter().filter(|l| l["name"] == "read").collect();
+        assert_eq!(read.len(), answers);
+        for line in read {
+            assert_eq!(line["reasons"], json!(["unresolved_sites"]));
+            assert_eq!(line["unresolved"], unresolved);
+        }
+        let go = lines.iter().find(|l| l["name"] == "go").unwrap();
+        assert_eq!(go.get("unresolved"), None);
+    }
 }
 
 /// A namespace is a symbol with a name, and not a file's own module. A submodule is no reason to

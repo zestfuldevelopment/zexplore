@@ -274,13 +274,42 @@ fn uses(
             line["definition"] = place(&subject.citation.path, subject.name_at);
             line["uses"] = json!(found);
         }
+        let gaps = result.completeness.iter().flat_map(|c| &c.reasons);
+        let gaps: Vec<&Gap> = gaps.collect();
+        line["reasons"] = gaps.iter().map(|gap| json!(gap)["code"].take()).collect();
+        for gap in &gaps {
+            // A missed use is disclosed only if the answer about its symbol names it here. The
+            // engine lists the first ones only, so the number of all of them says what is unknown.
+            if let Gap::UnresolvedSites { sites, total } = gap {
+                let sites = sites.iter().map(|s| place(&s.citation.path, s.at));
+                line["unresolved"] = json!({"sites": sites.collect::<Value>(), "total": total});
+            }
+        }
         uses.lines.push(line.to_string());
         uses.complete += usize::from(complete);
-        let reasons = result.completeness.iter().flat_map(|c| &c.reasons);
-        let skipped = |gap: &Gap| matches!(gap, Gap::SkippedFiles { .. });
-        uses.with_links += usize::from(reasons.into_iter().any(skipped));
+        let skipped = |gap: &&Gap| matches!(gap, Gap::SkippedFiles { .. });
+        uses.with_links += usize::from(gaps.iter().any(skipped));
     }
     Ok(uses)
+}
+
+/// Every definition that the engine gives for the names, as lines of `definitions.jsonl`.
+fn definitions(repository: &Repository, names: &BTreeSet<&str>) -> Result<BTreeSet<String>> {
+    let request =
+        |name: &&str| json!({"version": 1, "operation": "definitions", "target": {"name": name}});
+    let requests: Vec<Value> = names.iter().map(request).collect();
+    let mut found = BTreeSet::new();
+    for (name, result) in names.iter().zip(repository.ask_all(&requests)?) {
+        let Some(Answer::Definitions { symbols }) = &result.answer else {
+            return Err("an answer is not about definitions".into());
+        };
+        for symbol in symbols {
+            let line = json!({"name": name, "definition": place(&symbol.citation.path, symbol.name_at),
+                "kind": symbol.kind, "evidence": symbol.evidence.class});
+            found.insert(line.to_string());
+        }
+    }
+    Ok(found)
 }
 
 /// The folder that holds a file, or nothing for one at the top of the repository.
@@ -295,7 +324,7 @@ fn text<'l>(lines: impl IntoIterator<Item = &'l String>) -> String {
         .collect()
 }
 
-/// Writes `reported.jsonl`, `complete.jsonl` and `folders.jsonl`, and `run.json` about them.
+/// Writes the four lists of a repository, and `run.json` about them.
 /// Returns what is in `run.json`, which holds only numbers and digests.
 pub fn sample(repository: &Path, copy: &Path, work: &Path, out: &Path) -> Result<Value> {
     not_there(
@@ -304,6 +333,7 @@ pub fn sample(repository: &Path, copy: &Path, work: &Path, out: &Path) -> Result
             "reported.jsonl",
             "complete.jsonl",
             "folders.jsonl",
+            "definitions.jsonl",
             "run.json",
         ],
     )?;
@@ -313,6 +343,7 @@ pub fn sample(repository: &Path, copy: &Path, work: &Path, out: &Path) -> Result
     let everywhere: Vec<_> = names.iter().map(|name| (None, *name)).collect();
     let scope = |scope: &'static str| move |_: Option<&str>, name: &str| json!({"name": name, "scope": scope});
     let in_whole = uses(&whole, &everywhere, scope("whole"))?;
+    let found = definitions(&whole, &names)?;
     // A file at the top has no folder of its own to ask about.
     let folders = defined.iter().filter(|(file, _)| folder_of(file).is_some());
     let folders: Vec<_> = folders.map(|(f, name)| (Some(&**f), &**name)).collect();
@@ -334,8 +365,9 @@ pub fn sample(repository: &Path, copy: &Path, work: &Path, out: &Path) -> Result
             text(in_whole.lines.iter().chain(&in_copy.lines)),
         ),
         ("folders.jsonl", text(&in_folders.lines)),
+        ("definitions.jsonl", text(&found)),
     ];
-    let counts = json!({"reported": in_whole.reported.len(), "whole": in_whole.counts(),
+    let counts = json!({"reported": in_whole.reported.len(), "definitions": found.len(), "whole": in_whole.counts(),
         "copy": in_copy.counts(), "folders": in_folders.counts()});
     record(out, &files, counts)
 }

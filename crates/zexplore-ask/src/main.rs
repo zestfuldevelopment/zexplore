@@ -7,7 +7,7 @@ zexplore-ask: asks the engine many questions, for the accuracy scorers
   answers <questions.jsonl> --fixtures <dir> --work <empty dir> --out <folder>
       Write results.jsonl: each question of `zexplore-eval score questions` with its answer.
   sample --repository <dir> --copy <dir> --work <empty dir> --out <folder>
-      Write reported.jsonl, complete.jsonl and folders.jsonl.
+      Write reported.jsonl, complete.jsonl, folders.jsonl and definitions.jsonl.
 
 Both also write run.json, with the engine's commit, the kind of build and the digest of each
 file, and print it. They print no name, path or answer.
