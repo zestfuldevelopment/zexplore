@@ -1279,6 +1279,34 @@ fn exp_cov_003_a_value_may_be_reached_under_any_name() {
     assert_eq!(project.ask(references("plain")).status, Status::Complete);
 }
 
+/// EXP-COV-003: a decorator on the setter receives the property too, beside the getter or apart
+/// from it. `values` has none.
+#[test]
+fn exp_cov_003_a_decorated_setter_may_be_reached_under_any_name() {
+    for (id, between) in [("beside", ""), ("apart", "  other() {}\n")] {
+        let box_ts = format!(
+            "export class Box {{\n  get value() {{ return 1; }}\n{between}  @register\n  \
+             set value(x) {{}}\n  get values() {{ return 1; }}\n}}\nfunction call(f) {{ f(1); }}\n"
+        );
+        let line = 7 + between.lines().count() as u32;
+        let call = edge(
+            "calls",
+            "box.ts#call",
+            ("box.ts", line, 20, "f"),
+            unknown("function_value"),
+        );
+        let id = format!("decorated-setter-{id}");
+        let project = Project::new(&id, &[("box.ts", &box_ts)], &[call]);
+        let place = format!("box.ts:{line}:20");
+        assert_eq!(
+            unresolved(&project.ask(references("value"))),
+            (vec![place], 1),
+            "{id}"
+        );
+        assert_eq!(project.ask(references("values")).status, Status::Complete);
+    }
+}
+
 /// EXP-COV-002, EXP-DET-001: first the sites with the name or an alias, then those that may reach
 /// anything. The list is short and the total is not.
 #[test]
