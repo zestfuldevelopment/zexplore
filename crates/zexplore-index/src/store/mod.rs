@@ -266,6 +266,16 @@ impl Writer {
         })
     }
 
+    /// The published generation in the file that this writes to, or `None` before the first one.
+    pub fn view(&mut self) -> Result<Option<View<'_>>, OpenError> {
+        let tx = self.db.transaction()?;
+        Ok(generation(&tx)?.map(|(number, snapshot)| View {
+            tx,
+            number,
+            snapshot,
+        }))
+    }
+
     /// Runs `change` and publishes the result as the next generation, or changes nothing.
     pub fn publish<E: From<OpenError>>(
         &mut self,
@@ -286,9 +296,10 @@ impl Writer {
                 return Err(OpenError::Unusable { version }.into());
             }
         }
-        let number = generation(&tx)?.map_or(1, |(number, _)| number + 1);
+        let replaced = generation(&tx)?.map_or(0, |(number, _)| number);
+        let number = replaced + 1;
         tx.execute_batch(tables::TABLES).map_err(sql)?;
-        change(&Update(&tx))?;
+        change(&Update(&tx, replaced))?;
         let text = serde_json::to_string(snapshot).expect("a snapshot is plain data");
         tx.execute(
             "INSERT OR REPLACE INTO generation VALUES (1, ?, ?, ?)",

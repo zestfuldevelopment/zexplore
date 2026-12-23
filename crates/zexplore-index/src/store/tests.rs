@@ -401,3 +401,26 @@ fn a_damaged_index_is_not_an_empty_one() {
     let found = read(&dir).unwrap_err();
     assert!(matches!(found, OpenError::Damaged(_)), "{found:?}");
 }
+
+/// Two first builds at the same moment can leave two indexes: see "Known limit" in decision 0001.
+#[test]
+fn exp_res_006_readers_and_writers_use_the_first_of_two_own_indexes() {
+    let dir = Dir::new("two");
+    fs::write(dir.index(""), "in the way").unwrap();
+    writer(&dir).publish(&snapshot("2"), None, nothing).unwrap();
+    fs::remove_file(dir.index("")).unwrap();
+    // As if the other build had not seen the second one.
+    let aside = dir.0.join("aside");
+    fs::rename(dir.index("-2"), &aside).unwrap();
+    fs::remove_file(beside(&dir.index("-2"), "-wal")).unwrap();
+    fs::remove_file(beside(&dir.index("-2"), "-shm")).unwrap();
+    drop(writer(&dir));
+    fs::rename(&aside, dir.index("-2")).unwrap();
+    assert!(dir.index("").exists() && dir.index("-2").exists());
+
+    // Nothing was published in the first. That is no answer, and never the wrong one, although the
+    // second has one: reading it while writers fill the first would give answers that go back.
+    assert!(matches!(read(&dir), Err(OpenError::NoIndex)));
+    let next = writer(&dir).publish(&snapshot("1"), None, nothing).unwrap();
+    assert_eq!((next, read(&dir).unwrap()), (1, (1, snapshot("1"))));
+}

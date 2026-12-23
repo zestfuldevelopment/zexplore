@@ -14,9 +14,11 @@ use crate::snapshot::{Base, ContentState, Sha256, WORKTREE_RULE};
 use compare::{Compare, Unix};
 pub use git::GitError;
 use git::{Facts, Git, Tree};
+pub(crate) use read::sha256;
 pub use scope::{Scope, ScopeError};
 use stamp::Stamp;
 use walk::Kind;
+pub(crate) use walk::in_parallel;
 
 /// What lies at one path.
 #[derive(Clone, Debug, PartialEq, Eq)]
