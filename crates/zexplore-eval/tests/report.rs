@@ -1081,7 +1081,7 @@ fn exp_cost_001_a_reading_from_before_any_stop_is_not_current() {
         ("a stop after a session", ended(halt(), &[]), true),
         (
             "a runner that died",
-            ended(None, &["the runner died"]),
+            ended(None, &["the runner stopped during the session"]),
             true,
         ),
         ("a stop after a reading", vec![doubted], true),
