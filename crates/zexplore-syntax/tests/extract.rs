@@ -11,11 +11,9 @@ use zexplore_syntax::lang::{Grammar, extract, extract_all};
 /// Definitions that the parser gets wrong so far, and the ticket that changes that. The parser
 /// changes and not the label, so this list only gets shorter. It is empty before the engine is
 /// frozen for the accuracy sample.
-const KNOWN_FAILURES: [(&str, &str, &str); 4] = [
+const KNOWN_FAILURES: [(&str, &str, &str); 2] = [
     ("src/box.ts#Box.value", "other lines", "ZEXP-95"),
     ("src/box.ts#Box.value~2", "not labelled", "ZEXP-95"),
-    ("src/slots.ts#Marked.[Flag.Raw]", "not labelled", "ZEXP-99"),
-    ("src/wrapped.ts#current", "another kind", "ZEXP-102"),
 ];
 
 fn fixtures() -> Vec<PathBuf> {

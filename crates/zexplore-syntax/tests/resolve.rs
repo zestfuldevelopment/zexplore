@@ -38,7 +38,7 @@ const FIXTURES: [&str; 16] = [
 /// Labels that the resolver does not find yet, and the ticket that changes that. The engine
 /// changes and not the label, so this list only gets shorter. It is empty before the engine is
 /// frozen for the accuracy sample.
-const KNOWN_FAILURES: [(&str, &str); 22] = [
+const KNOWN_FAILURES: [(&str, &str); 16] = [
     ("python-bindings-and-mentions e5", "ZEXP-109"),
     ("rust-paths-and-patterns e6", "ZEXP-99"),
     ("rust-paths-and-patterns e9", "ZEXP-99"),
@@ -55,12 +55,6 @@ const KNOWN_FAILURES: [(&str, &str); 22] = [
     ("typescript-access-forms e3", "ZEXP-95"),
     ("typescript-access-forms e4", "ZEXP-95"),
     ("typescript-access-forms e12", "ZEXP-102"),
-    ("typescript-typed-values e6", "ZEXP-99"),
-    ("typescript-typed-values e9", "ZEXP-99"),
-    ("typescript-typed-values e10", "ZEXP-99"),
-    ("typescript-typed-values e20", "ZEXP-99"),
-    ("typescript-typed-values e21", "ZEXP-99"),
-    ("typescript-typed-values e29", "ZEXP-99"),
 ];
 
 fn corpus() -> PathBuf {
