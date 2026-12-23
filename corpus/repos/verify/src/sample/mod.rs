@@ -8,4 +8,5 @@ pub mod folder;
 pub mod labels;
 pub mod lex;
 pub mod readable;
+pub mod score;
 pub mod session;

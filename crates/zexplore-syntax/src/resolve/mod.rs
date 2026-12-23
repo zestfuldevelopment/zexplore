@@ -189,6 +189,8 @@ struct World<'a> {
     /// The members that some file assigns on an object that is not of a class known by
     /// name, with the language of the file.
     assigned_outside: HashSet<(Language, &'a str)>,
+    /// The members that some file sets in a way that replaces a property too.
+    replaced_properties: HashSet<(Language, &'a str)>,
     /// Every name that a definition, an import or an export introduces.
     declared: HashSet<&'a str>,
     impls: HashMap<Item, Vec<Impl>>,
@@ -234,6 +236,7 @@ impl<'a> World<'a> {
             macros: HashMap::new(),
             assigns: HashMap::new(),
             assigned_outside: HashSet::new(),
+            replaced_properties: HashSet::new(),
             declared: HashSet::new(),
             impls: HashMap::new(),
             trait_impls: HashMap::new(),
@@ -278,6 +281,9 @@ impl<'a> World<'a> {
             let elsewhere = facts.assigned_members.iter();
             self.assigned_outside
                 .extend(elsewhere.map(|member| (language, member.as_str())));
+            let properties = facts.replaced_properties.iter();
+            self.replaced_properties
+                .extend(properties.map(|member| (language, member.as_str())));
             for scope in &facts.scopes {
                 for member in &scope.reassigned {
                     match scope.definition {

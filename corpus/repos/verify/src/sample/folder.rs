@@ -11,7 +11,7 @@ use serde_json::{json, Value};
 use super::commands::{decided, either, facts, load, not_decided, save, told, written};
 use super::draw::Place;
 use super::labels::{self, Cause, Use, Whole};
-use super::session::{place, shown, Sample, MOST_USES, SYMBOLS, TESTS};
+use super::session::{place, shown, shown_uses, Sample, MOST_USES, SYMBOLS, TESTS};
 use crate::{hex, Result};
 
 /// One question whose answer is graded.
@@ -243,6 +243,19 @@ impl Folders {
         Ok((found, unsure))
     }
 
+    /// The answers that the check after scoring changed, as in the sealed file.
+    pub fn corrected(&self, sample: &Sample, sealed: &Path) -> Result<BTreeMap<usize, Value>> {
+        let name = "folder-corrected.txt";
+        let text = load(sealed, name)?;
+        let wanted = facts(name, &text)?.into_keys().collect();
+        let (answers, _) = self.read(sample, sealed, name, &wanted)?;
+        let shown = |(number, answer)| match answer {
+            Answer::NoSymbol => (number, Value::Null),
+            Answer::Uses(uses) => (number, shown_uses(&uses)),
+        };
+        Ok(answers.into_iter().map(shown).collect())
+    }
+
     fn all(&self) -> BTreeSet<usize> {
         self.drawn.keys().copied().collect()
     }
@@ -354,15 +367,7 @@ impl Folders {
         // Null if no measured symbol is defined there.
         let uses = |answer: &Answer| match answer {
             Answer::NoSymbol => Value::Null,
-            Answer::Uses(uses) => {
-                let uses = uses.iter().map(|u| {
-                    let mut value = shown(&u.place);
-                    value["kind"] = json!(u.kind);
-                    value["via"] = json!(u.via);
-                    value
-                });
-                uses.collect()
-            }
+            Answer::Uses(uses) => shown_uses(uses),
         };
         let answers = self.drawn.iter().map(|(number, question)| {
             let mut value = json!({"folder": question.folder, "name": question.name,

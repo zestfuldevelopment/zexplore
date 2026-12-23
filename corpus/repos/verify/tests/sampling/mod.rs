@@ -136,6 +136,41 @@ impl Fixture {
         self.ok(&["seal"]);
     }
 
+    /// What the engine says about its output, and the two files that only the scorer reads.
+    pub fn engine(&self, complete: &str, definitions: &str) {
+        self.put("complete.jsonl", complete);
+        self.put("definitions.jsonl", definitions);
+        let mut digests = json!({});
+        for name in ["reported", "complete", "folders", "definitions"] {
+            let name = format!("{name}.jsonl");
+            digests[&name] = json!(zexplore_corpus::hex(self.get(&name).as_bytes()));
+        }
+        let run = json!({"engine_commit": "0123abcd", "build": "debug", "sha256": digests});
+        self.put("run.json", &run.to_string());
+    }
+
+    /// A second sealed folder, the same except for the address of its repository.
+    pub fn twin(&self) -> PathBuf {
+        let folder = self.base.join("twin");
+        fs::create_dir_all(&folder).unwrap();
+        for entry in fs::read_dir(self.folder()).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_file() {
+                fs::copy(&path, folder.join(path.file_name().unwrap())).unwrap();
+            }
+        }
+        let url = "https://example.invalid/twin";
+        for name in ["draw.json", "sealed.json"] {
+            let mut value = self.json(name);
+            value["url"] = json!(url);
+            fs::write(folder.join(name), value.to_string()).unwrap();
+        }
+        let id = &zexplore_corpus::hex(url.as_bytes())[..16];
+        let cached = format!("cache/sample-{id}.git");
+        git(&self.base, &["clone", "-q", "--bare", "source", &cached]);
+        folder
+    }
+
     pub fn folder(&self) -> PathBuf {
         self.base.join("sealed")
     }
