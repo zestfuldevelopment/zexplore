@@ -2,9 +2,10 @@ use std::collections::HashSet;
 
 use tree_sitter::Node;
 
-use super::{Builder, MAX_DEPTH, children, line_of};
+use super::{Builder, MAX_DEPTH, children, is_function, line_of};
 use crate::facts::{
-    Binding, FileFacts, Position, Qualifier, ScopeId, ScopeKind, Site, SiteKind, SymbolKind, Token,
+    Binding, FileFacts, Holds, Position, Qualifier, ScopeId, ScopeKind, Site, SiteKind, SymbolKind,
+    Token,
 };
 
 pub(super) fn walk(b: &mut Builder, node: Node, scope: ScopeId, depth: u32) {
@@ -275,6 +276,20 @@ fn visit(b: &mut Builder, node: Node, scope: ScopeId, depth: u32, attribute: Opt
             if let Some(other) = node.child_by_field_name("alternative") {
                 walk(b, other, scope, d);
             }
+        }
+        "assignment_expression" => {
+            let left = node.child_by_field_name("left");
+            if let (Some(left), Some(value)) = (left, node.child_by_field_name("right"))
+                && left.kind() == "identifier"
+            {
+                let holds = match is_function(value) {
+                    true => Holds::Function,
+                    false => Holds::Unknown,
+                };
+                let name = b.text(left);
+                b.assigned.push((scope, name, None, holds));
+            }
+            walk_children(b, node, scope, d);
         }
         "call_expression" => {
             if let Some(f) = node.child_by_field_name("function") {

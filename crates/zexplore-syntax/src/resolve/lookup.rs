@@ -1,6 +1,7 @@
 //! What a name means where it is written: lexical scope, imports, re-exports and members.
 
 use std::collections::HashMap;
+use std::rc::Rc;
 
 use super::builtins;
 use super::modules::Module;
@@ -62,6 +63,15 @@ enum Step {
     Import(usize, ImportId),
     Member(Item, String),
     Supertypes(Item),
+}
+
+/// One step of the order in which Python looks through a class and its bases.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Ancestor {
+    Class(Item),
+    /// A base that is no class of the snapshot: the class that names it, its place among that
+    /// class's bases, and whether it is outside the repository.
+    Unknown(Item, usize, bool),
 }
 
 /// Where a lookup has been, so that a cycle ends.
@@ -126,8 +136,11 @@ impl World<'_> {
             Want::Macro => kind == Some(Macro),
             Want::Value => !(rust && matches!(kind, Some(Macro | Module) | None)),
             Want::Call => match kind {
-                Some(Macro | Field) => false,
-                Some(Module | Interface | Enum) => !rust,
+                // A TypeScript interface or type alias is no value, though a function of the
+                // same name is.
+                Some(Macro | Field | Interface) => false,
+                Some(TypeAlias) => language != Language::TypeScript,
+                Some(Module | Enum) => !rust,
                 _ => true,
             },
             Want::Container => !matches!(kind, Some(Function | Method | Macro)),
@@ -242,7 +255,7 @@ impl World<'_> {
         });
         let facts = self.files[file].facts;
         let bindings = facts.scopes[scope].names.get(name)?;
-        let local = bindings.iter().rev().find_map(|binding| match binding {
+        let mut locals = bindings.iter().rev().filter_map(|binding| match binding {
             Binding::Local {
                 written_type,
                 from,
@@ -253,6 +266,15 @@ impl World<'_> {
             }
             _ => None,
         });
+        let mut local = locals.next();
+        // A Rust `let` hides the one before it. Elsewhere any assignment may have been the
+        // last to run, so the type holds only if all of them state it.
+        if facts.language != Language::Rust
+            && let Some((written_type, _)) = &mut local
+            && locals.any(|(other, _)| other != *written_type)
+        {
+            *written_type = &None;
+        }
         if let Some((written_type, or_constant)) = local
             && (or_constant.is_none() || self.constant(file, scope, name, trail).is_none())
         {
@@ -379,6 +401,11 @@ impl World<'_> {
                 if let Some(child) = self.mod_child(file, id) {
                     return Found::Items(vec![Item::File(child)]);
                 }
+                // A `mod x;` with no file yet: making one changes the answer.
+                let root = self.is_root(&self.files[file].path);
+                for path in self.module_files(file, id, root).into_iter().flatten() {
+                    self.note(Key::File(path));
+                }
                 let path: Vec<&str> = import
                     .module
                     .split("::")
@@ -389,9 +416,21 @@ impl World<'_> {
                     // `use a::{self}`, `use a::*`
                     None => container,
                     Some(member) => match container.one() {
-                        Some(item) => self
-                            .member(item, member, Want::Value, trail)
-                            .or_module(|| self.member(item, member, Want::Container, trail)),
+                        Some(item) => {
+                            let named = self
+                                .member(item, member, Want::Value, trail)
+                                .or_module(|| self.member(item, member, Want::Container, trail));
+                            // A macro has a namespace of its own.
+                            let found = named.and(self.member(item, member, Want::Macro, trail));
+                            let root = matches!(path[..], ["crate"] | ["$crate"]);
+                            match self.exported_macros(item, root, member) {
+                                Some(items) if found == Found::Missing => {
+                                    trail.guessed = true;
+                                    Found::items(items)
+                                }
+                                _ => found,
+                            }
+                        }
                         None => container,
                     },
                 };
@@ -676,21 +715,11 @@ impl World<'_> {
 
     /// The member called `name` of a type: its own, or the first that a supertype has.
     pub(super) fn type_member(&self, ty: Item, name: &str, want: Want, trail: &mut Trail) -> Found {
-        if let Item::Def(f, d) = ty {
-            let written = &self.files[f].facts.definitions[d].name.text;
-            self.note(Key::Members(written.clone()));
+        if self.is_python(ty) {
+            return self.python_member(ty, 0, name, want, trail);
         }
-        let (inherent, by_trait) = self.own_members(ty, name);
-        for mut members in [inherent, by_trait] {
-            if members.is_empty() {
-                continue;
-            }
-            // A field and a method can share a name: a call means the method.
-            let field = |i: &Item| self.kind_of(*i) == Some(SymbolKind::Field);
-            let preferred = |i: &Item| field(i) != (want == Want::Call);
-            if members.iter().any(preferred) {
-                members.retain(preferred);
-            }
+        let members = self.declared_members(ty, name, want);
+        if !members.is_empty() {
             return Found::items(members);
         }
         if !trail.enter(Step::Supertypes(ty)) {
@@ -706,6 +735,151 @@ impl World<'_> {
         }
         trail.leave();
         found
+    }
+
+    /// The members that the type declares itself, by what the use of the name can mean.
+    fn declared_members(&self, ty: Item, name: &str, want: Want) -> Vec<Item> {
+        if let Item::Def(f, d) = ty {
+            let written = &self.files[f].facts.definitions[d].name.text;
+            self.note(Key::Members(written.clone()));
+        }
+        let (inherent, by_trait) = self.own_members(ty, name);
+        let mut members = match inherent.is_empty() {
+            true => by_trait,
+            false => inherent,
+        };
+        // A field and a method can share a name: a call means the method.
+        let field = |i: &Item| self.kind_of(*i) == Some(SymbolKind::Field);
+        let preferred = |i: &Item| field(i) != (want == Want::Call);
+        if members.iter().any(preferred) {
+            members.retain(preferred);
+        }
+        members
+    }
+
+    pub(super) fn is_python(&self, item: Item) -> bool {
+        matches!(item, Item::Def(f, _) if self.files[f].facts.language == Language::Python)
+    }
+
+    /// The member of a Python class that its method resolution order reaches first, after
+    /// `skip` steps of it: 1 for `super()`. A base that cannot be read and comes before the
+    /// answer may have the name, so the answer is then a guess.
+    pub(super) fn python_member(
+        &self,
+        class: Item,
+        skip: usize,
+        name: &str,
+        want: Want,
+        trail: &mut Trail,
+    ) -> Found {
+        // With no consistent order Python makes no class: only its own names are certain.
+        let order = self.order(class, trail);
+        let order = order.unwrap_or_else(|| Rc::from([Ancestor::Class(class)]));
+        let mut unread = false;
+        for ancestor in order.iter().skip(skip) {
+            match *ancestor {
+                Ancestor::Unknown(..) => unread = true,
+                Ancestor::Class(ty) => {
+                    let members = self.declared_members(ty, name, want);
+                    if !members.is_empty() {
+                        trail.guessed |= unread;
+                        return Found::items(members);
+                    }
+                }
+            }
+        }
+        Found::Missing
+    }
+
+    /// A Python class and its bases in the order that C3 gives them, or `None` if there is no
+    /// such order, or a cycle or a limit cut the walk.
+    pub(super) fn order(&self, class: Item, trail: &mut Trail) -> Option<Rc<[Ancestor]>> {
+        if let Some((order, keys, guessed)) = self.orders.borrow().get(&class) {
+            self.keys.borrow_mut().extend(keys.iter().cloned());
+            trail.guessed |= guessed;
+            return order.clone();
+        }
+        if !trail.enter(Step::Supertypes(class)) {
+            return None;
+        }
+        let (cut, noted) = (trail.cut, self.keys.borrow().len());
+        let guessed = std::mem::take(&mut trail.guessed);
+        trail.cut = false;
+        let order = self.linearize(class, trail).map(Rc::<[Ancestor]>::from);
+        trail.leave();
+        if !trail.cut {
+            let keys = self.keys.borrow()[noted..].to_vec();
+            let entry = (order.clone(), keys, trail.guessed);
+            self.orders.borrow_mut().insert(class, entry);
+        }
+        trail.guessed |= guessed;
+        trail.cut |= cut;
+        order
+    }
+
+    fn linearize(&self, class: Item, trail: &mut Trail) -> Option<Vec<Ancestor>> {
+        let mut lists = Vec::new();
+        let mut bases = Vec::new();
+        for (i, base) in self.supertypes(class, trail).into_iter().enumerate() {
+            let list = match base.one() {
+                Some(base) => self.order(base, trail)?.to_vec(),
+                None => vec![Ancestor::Unknown(class, i, base == Found::External)],
+            };
+            bases.extend(list.first().copied());
+            lists.push(list);
+        }
+        lists.push(bases);
+        // C3: take the first head that no list still has further down.
+        let mut order = vec![Ancestor::Class(class)];
+        let mut at = vec![0; lists.len()];
+        loop {
+            let mut heads = lists
+                .iter()
+                .zip(&at)
+                .filter_map(|(l, &i)| l.get(i))
+                .peekable();
+            if heads.peek().is_none() {
+                return Some(order);
+            }
+            let next = *heads.find(|head| {
+                let later =
+                    |(l, &i): (&Vec<Ancestor>, &usize)| l.iter().skip(i + 1).any(|a| a == *head);
+                !lists.iter().zip(&at).any(later)
+            })?;
+            for (list, i) in lists.iter().zip(&mut at) {
+                *i += usize::from(list.get(*i) == Some(&next));
+            }
+            order.push(next);
+            if order.len() > BUDGET as usize {
+                return None;
+            }
+        }
+    }
+
+    /// The macros called `name` that `#[macro_export]`, which is not read, may have put in
+    /// `root`, the root of their crate. `by_path`: it was written as `crate` or `$crate`.
+    pub(super) fn exported_macros(
+        &self,
+        root: Item,
+        by_path: bool,
+        name: &str,
+    ) -> Option<Vec<Item>> {
+        let Item::File(file) = root else {
+            return None;
+        };
+        if !by_path && !self.is_root(&self.files[file].path) {
+            return None;
+        }
+        self.note(Key::Declared(name.to_string()));
+        let crate_of = |f: usize| self.crate_of(f).map(|c| c.dir.as_str());
+        let items: Vec<Item> = self
+            .macros
+            .get(name)?
+            .iter()
+            .copied()
+            .filter(|item| matches!(item, Item::Def(f, _) if crate_of(*f) == crate_of(file)))
+            .collect();
+        (!items.is_empty()).then_some(items)
     }
 
     /// What each supertype of a type means, in the order written.
@@ -854,6 +1028,18 @@ impl World<'_> {
 }
 
 impl Found {
+    /// What `self` and `other` found between them.
+    fn and(self, other: Found) -> Found {
+        match (self, other) {
+            (Found::Items(mut a), Found::Items(b)) => {
+                a.extend(b);
+                Found::items(a)
+            }
+            (Found::Missing, other) => other,
+            (found, _) => found,
+        }
+    }
+
     /// `self`, or what `other` finds if this found nothing.
     fn or_module(self, other: impl FnOnce() -> Found) -> Found {
         match self {

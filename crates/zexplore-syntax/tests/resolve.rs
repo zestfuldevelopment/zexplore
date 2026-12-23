@@ -589,3 +589,240 @@ fn exp_acc_001_a_js_specifier_means_the_ts_file_when_a_js_and_a_ts_both_exist() 
     let want = "read calls Syntactic -> a.ts#read";
     assert!(edges.iter().any(|e| e.ends_with(want)), "{edges:?}");
 }
+
+/// The edges at the sites of `name`, in order, without the positions.
+fn at(edges: &[String], name: &str) -> Vec<String> {
+    let start = format!("{name} ");
+    edges
+        .iter()
+        .filter_map(|e| e.strip_prefix(&start).map(str::to_string))
+        .collect()
+}
+
+#[test]
+fn exp_acc_001_a_path_says_which_macro_is_meant() {
+    let files = [
+        (
+            "Cargo.toml",
+            "[package]\nname = \"x\"\n[dependencies]\ntracing = \"0.1\"\n",
+        ),
+        (
+            "src/lib.rs",
+            "mod m;\nmacro_rules! info { () => {} }\npub fn f() {\n    tracing::info!();\n    \
+             crate::m::info!();\n    std::vec![1];\n    vec![2];\n}\n",
+        ),
+        ("src/m.rs", "macro_rules! vec { () => {} }\n"),
+    ];
+    let edges = of(&files, "src/lib.rs");
+    assert_eq!(
+        at(&edges, "info"),
+        [
+            "calls Syntactic external",
+            "calls Unresolved unresolved NotFound"
+        ],
+        "{edges:?}"
+    );
+    // Whether the private `vec!` of another module hides the language's own is not read.
+    assert_eq!(
+        at(&edges, "vec"),
+        [
+            "calls Syntactic external",
+            "calls Unresolved unresolved Ambiguous"
+        ],
+        "{edges:?}"
+    );
+}
+
+#[test]
+fn exp_acc_001_a_use_of_a_macro_brings_it_in() {
+    let files = [
+        (
+            "src/lib.rs",
+            "mod m;\nmod n;\nuse crate::m::shout;\npub fn f() {\n    shout!();\n    \
+             crate::cry!();\n}\n",
+        ),
+        (
+            "src/m.rs",
+            "macro_rules! shout { () => {} }\npub(crate) use shout;\n",
+        ),
+        (
+            "src/n.rs",
+            "#[macro_export]\nmacro_rules! cry { () => {} }\n",
+        ),
+    ];
+    let edges = of(&files, "src/lib.rs");
+    assert_eq!(
+        at(&edges, "shout"),
+        [
+            "imports Syntactic -> src/m.rs#shout",
+            "calls Syntactic -> src/m.rs#shout"
+        ],
+        "{edges:?}"
+    );
+    // `#[macro_export]` is not read.
+    assert_eq!(
+        at(&edges, "cry"),
+        ["calls Inferred -> src/n.rs#cry"],
+        "{edges:?}"
+    );
+}
+
+#[test]
+fn exp_acc_001_python_looks_through_bases_in_its_own_order() {
+    let source = "from ext import Out\n\
+        class A:\n    def m(self): pass\n\
+        class B(A):\n    def go(self): self.m()\n    def up(self): super().m()\n\
+        class C(A):\n    def m(self): pass\n\
+        class D(B, C):\n    def run(self): self.m()\n\
+        class E(D):\n    def run(self): super().m()\n\
+        class F(Out, A):\n    def run(self): self.m()\n";
+    let edges = of(&[("a.py", source)], "a.py");
+    let calls: Vec<String> = at(&edges, "m")
+        .into_iter()
+        .filter(|e| e.starts_with("calls"))
+        .collect();
+    assert_eq!(
+        calls,
+        [
+            // A `D` runs `C.m` from the method that `B` has.
+            "calls Syntactic ~> a.py#A.m",
+            "calls Inferred -> a.py#A.m",
+            "calls Syntactic -> a.py#C.m",
+            "calls Syntactic -> a.py#C.m",
+            // A base that cannot be read comes first.
+            "calls Inferred -> a.py#A.m",
+        ],
+        "{edges:?}"
+    );
+}
+
+#[test]
+fn exp_acc_001_a_keyword_or_a_key_is_a_field_only_as_far_as_a_guess() {
+    let python = "class Client:\n    def __init__(self, retry=True): pass\n    def retry(self): pass\n\
+        class Row:\n    size: int = 0\n\
+        def f():\n    Client(retry=False)\n    Row(size=1)\n";
+    let edges = of(&[("a.py", python)], "a.py");
+    assert_eq!(at(&edges, "retry"), [""; 0], "{edges:?}");
+    assert_eq!(
+        at(&edges, "size"),
+        ["references Inferred -> a.py#Row.size"],
+        "{edges:?}"
+    );
+
+    let typescript = "interface Source { name: string }\n\
+        export function f(name: string) { const s: Source = { name: name }; }\n";
+    let edges = of(&[("a.ts", typescript)], "a.ts");
+    let keys = at(&edges, "name");
+    assert_eq!(
+        keys,
+        ["references Inferred -> a.ts#Source.name"],
+        "{edges:?}"
+    );
+}
+
+#[test]
+fn exp_acc_001_another_this_or_self_is_not_the_class_s() {
+    let typescript = "export class A {\n  helper() {}\n  run() {\n    \
+        const o = { go() { this.helper(); }, helper() {} };\n    \
+        function f() { this.helper(); }\n    \
+        const g = function () { this.helper(); };\n    \
+        const h = () => this.helper();\n  }\n}\n";
+    let python = "class A:\n    def helper(self): pass\n    \
+        @staticmethod\n    def s(self): self.helper()\n    \
+        def run(self):\n        def inner(self): self.helper()\n        \
+        f = lambda self: self.helper()\n        def closure(): self.helper()\n";
+    for (path, source) in [("a.ts", typescript), ("a.py", python)] {
+        let edges = of(&[(path, source)], path);
+        let unknown = "calls Unresolved unresolved UntypedReceiver";
+        let own = format!("calls Syntactic -> {path}#A.helper");
+        assert_eq!(
+            at(&edges, "helper"),
+            [unknown, unknown, unknown, own.as_str()],
+            "{edges:?}"
+        );
+    }
+}
+
+#[test]
+fn exp_acc_001_a_local_that_is_assigned_again_keeps_neither_type_nor_function() {
+    let python = "class F:\n    def read(self): pass\n\
+        class M:\n    def read(self): pass\n\
+        def two():\n    s = F()\n    s.read()\n    s = M()\n    s.read()\n\
+        def maybe(cond, other):\n    s = other\n    if cond:\n        s = M()\n    s.read()\n\
+        def from_within():\n    s = F()\n    def set():\n        nonlocal s\n        s = M()\n    \
+        set()\n    s.read()\n\
+        def once():\n    s = F()\n    s.read()\n";
+    let edges = of(&[("a.py", python)], "a.py");
+    let unknown = "calls Unresolved unresolved UntypedReceiver";
+    assert_eq!(
+        at(&edges, "read"),
+        [
+            unknown,
+            unknown,
+            unknown,
+            unknown,
+            "calls Inferred -> a.py#F.read"
+        ],
+        "{edges:?}"
+    );
+
+    let typescript = "class F { read() {} }\nclass M { read() {} }\n\
+        function parse() {}\n\
+        export function two() { let s = new F(); s = new M(); s.read(); }\n\
+        export function once() { let s = new F(); s.read(); }\n\
+        export function written() { let s: F = new F(); s = new M(); s.read(); }\n\
+        export function swapped() { let f = () => 1; f = parse; f(); }\n\
+        export function inner() { let g = () => 1; const set = () => { g = parse; }; g(); }\n\
+        export function still() { let h = () => 1; h = () => 2; h(); }\n";
+    let edges = of(&[("a.ts", typescript)], "a.ts");
+    assert_eq!(
+        at(&edges, "read"),
+        [
+            unknown,
+            "calls Inferred -> a.ts#F.read",
+            "calls Inferred -> a.ts#F.read"
+        ],
+        "{edges:?}"
+    );
+    let open = ["calls Unresolved unresolved FunctionValue"];
+    assert_eq!(at(&edges, "f"), open, "{edges:?}");
+    assert_eq!(at(&edges, "g"), open, "{edges:?}");
+    assert_eq!(at(&edges, "h"), [""; 0], "{edges:?}");
+
+    let rust = "fn parse() {}\npub fn f() {\n    let mut g: fn() = || {};\n    g = parse;\n    g();\n}\n\
+        pub fn h() {\n    let k = || {};\n    k();\n}\n";
+    let edges = of(&[("src/lib.rs", rust)], "src/lib.rs");
+    assert_eq!(at(&edges, "g"), open, "{edges:?}");
+    assert_eq!(at(&edges, "k"), [""; 0], "{edges:?}");
+}
+
+#[test]
+fn exp_acc_001_an_interface_is_not_called_where_a_function_has_its_name() {
+    let source = "export interface Config {}\nexport function Config() {}\n\
+        export function f() { Config(); }\n";
+    let edges = of(&[("a.ts", source)], "a.ts");
+    let want = "calls Syntactic -> a.ts#Config~2".to_string();
+    assert!(at(&edges, "Config").contains(&want), "{edges:?}");
+}
+
+#[test]
+fn exp_acc_001_the_lookups_name_every_type_below_and_every_file_a_mod_could_be() {
+    let files = [
+        (
+            "a.py",
+            "class Base:\n    def m(self): pass\n    def one(self): self.m()\n    \
+             def two(self): self.m()\n",
+        ),
+        ("b.py", "from a import Base\nclass Mid(Base): pass\n"),
+        ("c.py", "from b import Mid\nclass Leaf(Mid): pass\n"),
+        ("src/lib.rs", "mod sub;\n"),
+    ];
+    let resolved = resolve(&Memory::of(&files));
+    // Both calls, though the second is answered from what the first worked out.
+    let leaf = &resolved["a.py"].lookups[&Key::Members("Leaf".into())];
+    assert_eq!(leaf.len(), 2, "{leaf:?}");
+    for path in ["src/sub.rs", "src/sub/mod.rs"] {
+        let lookups = &resolved["src/lib.rs"].lookups;
+        assert!(lookups.contains_key(&Key::File(path.into())), "{lookups:?}");
+    }
+}

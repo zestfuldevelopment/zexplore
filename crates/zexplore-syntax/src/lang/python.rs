@@ -73,7 +73,13 @@ fn visit(b: &mut Builder, node: Node, scope: ScopeId, depth: u32, start: Option<
     let name = node.child_by_field_name("name");
     match node.kind() {
         "decorated_definition" => {
+            let is_static = children(node).iter().any(|c| {
+                c.kind() == "decorator"
+                    && c.named_child(0)
+                        .is_some_and(|e| b.text(e) == "staticmethod")
+            });
             for child in children(node) {
+                b.is_static = is_static && child.kind() == "function_definition";
                 visit(b, child, scope, d, Some(first));
             }
         }
@@ -86,6 +92,9 @@ fn visit(b: &mut Builder, node: Node, scope: ScopeId, depth: u32, start: Option<
             };
             let def = b.define(kind, name, first, node, scope);
             let inner = b.body(def, ScopeKind::Function);
+            if std::mem::take(&mut b.is_static) {
+                b.own_this.insert(inner);
+            }
             for child in children(node) {
                 if child != name {
                     walk(b, child, inner, d);
@@ -468,7 +477,12 @@ fn member(b: &mut Builder, node: Node, kind: SiteKind, scope: ScopeId, depth: u3
     let attribute = node.child_by_field_name("attribute");
     if let (Some(o), Some(attr)) = (object, attribute) {
         let q = match o.kind() {
-            "identifier" if matches!(b.text(o).as_str(), "self" | "cls") => Qualifier::SelfReceiver,
+            "identifier" if matches!(b.text(o).as_str(), "self" | "cls") => {
+                match is_receiver(b, scope, &b.text(o)) {
+                    true => Qualifier::SelfReceiver,
+                    false => Qualifier::Name(b.text(o)),
+                }
+            }
             "call" => {
                 let called = o
                     .child_by_field_name("function")
@@ -488,6 +502,23 @@ fn member(b: &mut Builder, node: Node, kind: SiteKind, scope: ScopeId, depth: u3
     if let Some(o) = object {
         walk(b, o, scope, depth);
     }
+}
+
+/// Whether `name`, read in `scope`, is the parameter that a method gets its object or class in.
+/// A nested function or lambda with a parameter of its own, and a `staticmethod`, have another.
+fn is_receiver(b: &Builder, scope: ScopeId, name: &str) -> bool {
+    let mut at = Some(scope);
+    while let Some(s) = at {
+        let here = &b.facts.scopes[s];
+        if here.kind == ScopeKind::Function && here.names.contains_key(name) {
+            let method = here
+                .definition
+                .is_some_and(|d| b.facts.definitions[d].kind == SymbolKind::Method);
+            return method && !b.own_this.contains(&s);
+        }
+        at = here.parent;
+    }
+    false
 }
 
 /// The keywords of a call, which may name fields of the class that is called.

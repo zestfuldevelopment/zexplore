@@ -1,7 +1,9 @@
 use tree_sitter::Node;
 
-use super::{Builder, MAX_DEPTH, children, line_of};
-use crate::facts::{Binding, Export, Qualifier, ScopeId, ScopeKind, SiteKind, SymbolKind, Token};
+use super::{Builder, MAX_DEPTH, children, is_function, line_of};
+use crate::facts::{
+    Binding, Export, Holds, Qualifier, ScopeId, ScopeKind, SiteKind, SymbolKind, Token,
+};
 
 pub(super) fn walk(b: &mut Builder, node: Node, scope: ScopeId, depth: u32) {
     visit(b, node, scope, depth, None);
@@ -92,6 +94,9 @@ fn visit(b: &mut Builder, node: Node, scope: ScopeId, depth: u32, start: Option<
             };
             let def = b.define(kind, written(name), first, node, scope);
             let inner = b.body(def, ScopeKind::Function);
+            if kind == SymbolKind::Function {
+                b.own_this.insert(inner);
+            }
             for child in children(node) {
                 if child != name {
                     walk(b, child, inner, d);
@@ -281,11 +286,15 @@ fn visit(b: &mut Builder, node: Node, scope: ScopeId, depth: u32, start: Option<
                 {
                     b.define(SymbolKind::Field, p, first, node, class);
                 }
+                if ty.is_some() {
+                    b.annotated.insert((scope, b.text(p)));
+                }
                 bind(b, p, scope, ty, d);
             }
         }
         "arrow_function"
         | "function_expression"
+        | "generator_function"
         | "statement_block"
         | "for_statement"
         | "switch_body"
@@ -293,13 +302,20 @@ fn visit(b: &mut Builder, node: Node, scope: ScopeId, depth: u32, start: Option<
         | "catch_clause" => {
             let inner = b.scope(scope, ScopeKind::Block);
             // A function expression's own name is seen inside it only.
-            let own = name.filter(|_| node.kind() == "function_expression");
+            let function = matches!(node.kind(), "function_expression" | "generator_function");
+            if function {
+                b.own_this.insert(inner);
+            }
+            let own = name.filter(|_| function);
             if let Some(n) = own {
                 b.local(inner, n, None);
             }
             // `for (x of xs)` without `const` or `let` assigns to an `x` that exists.
             let assigns =
                 node.kind() == "for_in_statement" && node.child_by_field_name("kind").is_none();
+            if assigns && let Some(left) = node.child_by_field_name("left") {
+                assigned(b, left, scope, None, Holds::Unknown);
+            }
             let param = node
                 .child_by_field_name("parameter")
                 .or_else(|| node.child_by_field_name("left"))
@@ -349,6 +365,21 @@ fn visit(b: &mut Builder, node: Node, scope: ScopeId, depth: u32, start: Option<
         }
         "import_statement" => import(b, node, scope),
         "export_statement" => export(b, node, scope, d, first),
+        "assignment_expression" | "augmented_assignment_expression" => {
+            if let Some(left) = node.child_by_field_name("left") {
+                let value = node
+                    .child_by_field_name("right")
+                    .filter(|_| node.kind() == "assignment_expression");
+                let plain = value.filter(|_| left.kind() == "identifier");
+                let ty = plain.and_then(|v| constructed(b, v));
+                let holds = match plain.is_some_and(is_function) {
+                    true => Holds::Function,
+                    false => Holds::Unknown,
+                };
+                assigned(b, left, scope, ty, holds);
+            }
+            walk_children(b, node, scope, d, start);
+        }
         "call_expression" | "new_expression" => {
             let f = node
                 .child_by_field_name("function")
@@ -402,6 +433,7 @@ fn object(
                 let method = written(name);
                 let def = b.declare(SymbolKind::Method, method, line_of(child), child, scope);
                 let inner = b.body(def, ScopeKind::Function);
+                b.own_this.insert(inner);
                 for part in children(child) {
                     if part != name {
                         walk(b, part, inner, depth + 1);
@@ -447,6 +479,9 @@ fn variable(b: &mut Builder, node: Node, scope: ScopeId, depth: u32, first: u32)
             return;
         }
     } else {
+        if annotation(b, node).is_some() {
+            b.annotated.insert((scope, b.text(name)));
+        }
         b.local(scope, name, ty);
         if let Some(value) = value {
             b.holds(scope, name, value);
@@ -596,7 +631,7 @@ fn member(b: &mut Builder, node: Node, kind: SiteKind, scope: ScopeId, depth: u3
     let property = node.child_by_field_name("property");
     if let (Some(o), Some(property)) = (object, property) {
         let q = match o.kind() {
-            "this" => Qualifier::SelfReceiver,
+            "this" if is_class_this(b, scope) => Qualifier::SelfReceiver,
             "super" => Qualifier::Name("super".into()),
             "new_expression" => constructed(b, o).map_or(Qualifier::Expression, Qualifier::New),
             _ => b
@@ -607,6 +642,36 @@ fn member(b: &mut Builder, node: Node, kind: SiteKind, scope: ScopeId, depth: u3
     }
     if let Some(o) = object {
         walk(b, o, scope, depth);
+    }
+}
+
+/// Whether `this` in `scope` is the object of the class around it.
+fn is_class_this(b: &Builder, scope: ScopeId) -> bool {
+    let mut at = Some(scope);
+    while let Some(s) = at {
+        if b.own_this.contains(&s) {
+            return false;
+        }
+        if b.facts.scopes[s].kind == ScopeKind::Type {
+            break;
+        }
+        at = b.facts.scopes[s].parent;
+    }
+    true
+}
+
+/// The names that the left side of an assignment changes. A member is not a name.
+fn assigned(b: &mut Builder, left: Node, scope: ScopeId, ty: Option<String>, holds: Holds) {
+    let mut stack = vec![left];
+    while let Some(node) = stack.pop() {
+        match node.kind() {
+            "identifier" | "shorthand_property_identifier_pattern" => {
+                let name = b.text(node);
+                b.assigned.push((scope, name, ty.clone(), holds.clone()));
+            }
+            "member_expression" | "subscript_expression" => {}
+            _ => stack.extend(children(node)),
+        }
     }
 }
 

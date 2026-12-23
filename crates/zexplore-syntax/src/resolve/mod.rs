@@ -23,7 +23,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::rc::Rc;
 
 use config::{Crate, Package, TsConfig, ancestors, join, parent};
-use lookup::{Found, Trail};
+use lookup::{Ancestor, Found, Trail};
 
 use crate::edges::{Edge, Outcome, Target};
 use crate::evidence::Producer;
@@ -156,8 +156,11 @@ struct File<'a> {
 /// What a module offers under a name, the keys that gave it, and whether a guess did.
 type Memo = HashMap<(Item, String), (Found, Vec<Key>, bool)>;
 
-/// The methods of one name below a type.
-type Below = HashMap<(Item, String), Rc<[Item]>>;
+/// The methods of one name below a type, and the keys of the types that were looked through.
+type Below = HashMap<(Item, String), (Rc<[Item]>, Rc<[Key]>)>;
+
+/// The method resolution order of a class, the keys that gave it, and whether a guess did.
+type Orders = HashMap<Item, (Option<Rc<[Ancestor]>>, Vec<Key>, bool)>;
 
 /// Every file, and what is worked out once for all lookups.
 struct World<'a> {
@@ -190,6 +193,7 @@ struct World<'a> {
     memo: RefCell<Memo>,
     /// The methods of one name below a type, which many calls ask for.
     below: RefCell<Below>,
+    orders: RefCell<Orders>,
 }
 
 impl<'a> World<'a> {
@@ -229,6 +233,7 @@ impl<'a> World<'a> {
             lookups: RefCell::default(),
             memo: RefCell::default(),
             below: RefCell::default(),
+            orders: RefCell::default(),
         };
         world.index();
         world.configure(project);
@@ -237,6 +242,7 @@ impl<'a> World<'a> {
         // What the indexes looked up belongs to no site.
         world.keys.take();
         world.memo.take();
+        world.orders.take();
         world
     }
 
@@ -328,9 +334,7 @@ impl<'a> World<'a> {
         if sysroot || builtins::is_builtin(Language::Rust, name) {
             return true;
         }
-        let owner = config::ancestors(config::parent(&self.files[file].path))
-            .find_map(|dir| self.crates.iter().find(|c| c.dir == dir));
-        match owner {
+        match self.crate_of(file) {
             Some(owner) => {
                 self.note(Key::File(
                     config::join(&owner.dir, "Cargo.toml").unwrap_or_default(),
@@ -339,6 +343,12 @@ impl<'a> World<'a> {
             }
             None => true,
         }
+    }
+
+    /// The crate of the nearest `Cargo.toml` above a file.
+    fn crate_of(&self, file: usize) -> Option<&Crate> {
+        ancestors(parent(&self.files[file].path))
+            .find_map(|dir| self.crates.iter().find(|c| c.dir == dir))
     }
 
     /// Whether Cargo starts a crate at this file, by its manifest or by its place.
@@ -390,47 +400,55 @@ impl<'a> World<'a> {
 
     /// The `mod x;` of a file, with the file that each names.
     fn declared_modules(&self, f: usize, root: bool) -> Vec<(ImportId, ScopeId, usize)> {
-        let File { path, facts } = &self.files[f];
+        let facts = self.files[f].facts;
         let mut found = Vec::new();
         for (id, import) in facts.imports.iter().enumerate() {
-            let Some(local) = &import.local_name else {
-                continue;
-            };
-            let name = local.text.trim_start_matches("r#");
-            let declares = import.member.is_none()
-                && import.module.strip_prefix("self::") == Some(local.text.as_str())
-                && facts.scopes[import.scope].kind == ScopeKind::Module;
-            if !declares {
-                continue;
-            }
-            let own = path.ends_with("/mod.rs") || path == "mod.rs" || root;
-            let mut dir = match own {
-                true => parent(path).to_string(),
-                false => path.strip_suffix(".rs").unwrap_or(path).to_string(),
-            };
-            // Inside `mod a { mod x; }` the file is below `a`.
-            let mut inline = Vec::new();
-            let mut at = Some(import.scope);
-            while let Some(s) = at {
-                if let Some(d) = facts.scopes[s].definition
-                    && facts.scopes[s].kind == ScopeKind::Module
-                {
-                    inline.push(facts.definitions[d].name.text.as_str());
-                }
-                at = facts.scopes[s].parent;
-            }
-            for part in inline.into_iter().rev() {
-                dir = join(&dir, part).unwrap_or(dir);
-            }
-            let child = [format!("{name}.rs"), format!("{name}/mod.rs")]
-                .iter()
-                .filter_map(|file| join(&dir, file))
+            let child = self
+                .module_files(f, id, root)
+                .into_iter()
+                .flatten()
                 .find_map(|p| self.by_path.get(&p).copied());
             if let Some(child) = child.filter(|c| *c != f) {
                 found.push((id, import.scope, child));
             }
         }
         found
+    }
+
+    /// The files that import `id` of file `f` can name, if it is a `mod x;`.
+    fn module_files(&self, f: usize, id: ImportId, root: bool) -> [Option<String>; 2] {
+        let File { path, facts } = &self.files[f];
+        let import = &facts.imports[id];
+        let Some(local) = &import.local_name else {
+            return [None, None];
+        };
+        let name = local.text.trim_start_matches("r#");
+        let declares = import.member.is_none()
+            && import.module.strip_prefix("self::") == Some(local.text.as_str())
+            && facts.scopes[import.scope].kind == ScopeKind::Module;
+        if !declares {
+            return [None, None];
+        }
+        let own = path.ends_with("/mod.rs") || path == "mod.rs" || root;
+        let mut dir = match own {
+            true => parent(path).to_string(),
+            false => path.strip_suffix(".rs").unwrap_or(path).to_string(),
+        };
+        // Inside `mod a { mod x; }` the file is below `a`.
+        let mut inline = Vec::new();
+        let mut at = Some(import.scope);
+        while let Some(s) = at {
+            if let Some(d) = facts.scopes[s].definition
+                && facts.scopes[s].kind == ScopeKind::Module
+            {
+                inline.push(facts.definitions[d].name.text.as_str());
+            }
+            at = facts.scopes[s].parent;
+        }
+        for part in inline.into_iter().rev() {
+            dir = join(&dir, part).unwrap_or(dir);
+        }
+        [format!("{name}.rs"), format!("{name}/mod.rs")].map(|file| join(&dir, &file))
     }
 
     /// Which `impl` blocks each type has, and which types are below each.
