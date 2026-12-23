@@ -153,7 +153,7 @@ The labellers get A and B as one mixed list of positions. They are not told whic
 
 **The places that A's unmeasured sites point to** are looked at once those sites are settled, because the labellers must not see them. If the engine reported the kind `module` at line 1, column 1, it means the whole file, and the tool takes that as unmeasured. A namespace has a name, so it is looked at like any other place. For the rest, explore-review gets each place once, in random order, without the sites or how often it was drawn, and says whether it holds a measured symbol. That answer is used again if the place comes up in a later batch. The tool keeps the link between places and sites to itself. A place that cannot be settled is not evidence that nothing is there, so its draws count, as wrong. The labels of those sites cannot change after that. Naming only those would show which they are, so the tool fixes the labels of every unit handed out so far. If fewer than 77 draws then count, the next ones go through the same steps.
 
-**The tool** is `sample` in [the corpus program](../../corpus/repos/verify/src/sample/commands.rs), which lists its files and commands. It counts the agreement, prepares what explore-review looks at, says what is still missing, and seals the labels. It refuses a folder inside a Git worktree. If a label changed that was neither in dispute nor checked, the sealed file says how many did.
+**The tool** is `sample` in [the corpus program](../../corpus/repos/verify/src/sample/commands.rs), which lists its files. The [steps](#steps-with-the-tool) are below. It counts the agreement, prepares what explore-review looks at, says what is still missing, and seals the labels. It refuses a folder inside a Git worktree. If a label changed that was neither in dispute nor checked, the sealed file says how many did.
 
 **If there are fewer cases to check than asked for,** check all of them, and fill the gap from the other half where there is one. The report gives the number asked for and the number checked. This also holds for the check after scoring.
 
@@ -169,6 +169,28 @@ If target agreement is under 90% in a language, or more than 5% of the checked l
 | A draw that was left out does count | It is added to the wrong answers, even if the engine turns out to be right, and the 77 stay as they are. This is stricter than needed, so that no judgement after scoring can help the engine. |
 
 The floor still allows at most 3 wrong answers in the language, the added ones included. So a change in what counts can only make the corrected result worse.
+
+### Steps with the tool
+
+explore-corpus runs every command, in the one sealed folder of each repository: `zexplore-corpus --cache <dir> sample <folder> <command>`. The others get only the sheets named here, and send back a text file.
+
+| Step | Command | Who does what |
+| --- | --- | --- |
+| 1 | `units` | explore-corpus labels `sheets/units-1.txt` as `first.txt`. explore-research labels `sheets/second-1.txt` as `second.txt`. |
+| 2 | `check first`, `check second` | Each labeller corrects the errors in their own file. |
+| 3 | `compare units` | explore-review settles `sheets/differences.txt` and checks `sheets/check.txt`. |
+| 4 | `check settled` | explore-corpus copies `first.txt` to `settled.txt` and enters what explore-review decided. |
+| 5 | `next` | If places are to be looked at, explore-review alone opens `sheets/targets.txt` and answers in `targets.txt`. If more names or lines are needed, add a batch to `draw.json` and go back to step 1 with the new sheets. Repeat until it asks for whole answers. |
+| 6 | `check whole-first`, `check whole-second` | explore-corpus answers `sheets/whole.txt` as `whole-first.txt`, and explore-research `sheets/whole-second.txt` as `whole-second.txt`. |
+| 7 | `compare whole` | explore-review settles and checks `sheets/whole-differences.txt`. The result is `whole-settled.txt`. |
+| 8 | `next`, then `seal` | `next` says whether anything is missing. `seal` prints the digest to record here. |
+
+**Files that must stay closed,** until the labels are sealed:
+
+- **For both labellers:** `reported.jsonl`, `sheets/targets.txt` and `targets.txt`. They show what the engine said. explore-corpus puts them in place without opening them.
+- **For explore-research also:** everything that comes from the first labels, until both are finished. That is `first.txt`, `settled.txt`, `fixed.txt`, `whole-first.txt`, `whole-settled.txt`, and the sheets for differences and checks.
+
+**In the trial** nobody settles anything, but `next` still reads `settled.txt`. So explore-corpus copies `first.txt` to it. There are no quotas, no `reported.jsonl`, and only 2 whole answers.
 
 ## Trial
 

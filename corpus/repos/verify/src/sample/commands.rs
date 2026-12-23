@@ -13,6 +13,9 @@
 //!
 //! Use a release build. On a large repository a debug build is ten times slower.
 //!
+//! The steps, and who may open which file, are in
+//! `docs/evaluation/unseen-code.md` under "Steps with the tool".
+//!
 //! What a command prints never says what the engine reported or which draw a
 //! unit came from.
 
@@ -128,6 +131,9 @@ fn marked(
 
 fn outside_worktrees(path: &Path) -> Result<()> {
     let full = std::path::absolute(path).map_err(|e| e.to_string())?;
+    // What does not exist yet cannot be a link, so resolve the part that does.
+    let existing = full.ancestors().find_map(|dir| dir.canonicalize().ok());
+    let full = existing.ok_or_else(|| format!("{} cannot be resolved", path.display()))?;
     // A linked worktree has a file there. Git takes a folder without `HEAD` for no repository.
     let is_worktree = |dir: &Path| {
         let git = dir.join(".git");
@@ -572,7 +578,8 @@ pub fn run(cache: &Path, folder: &Path, command: &[&str]) -> Result<String> {
         }
         ["next"] => Ok(match session.step()? {
             Step::Targets(count) => format!(
-                "{count} places are to be looked at, see sheets/targets.txt. \
+                "{count} places are for explore-review only, in sheets/targets.txt. \
+                 Labellers must not open that file or targets.txt. \
                  The labels of all units so far are now fixed."
             ),
             Step::More(what) => format!("More {what} are needed. Add a batch to draw.json."),

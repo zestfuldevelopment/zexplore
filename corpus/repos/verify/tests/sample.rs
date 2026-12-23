@@ -196,7 +196,12 @@ fn exp_acc_001_from_the_draw_to_the_sealed_labels() {
 
     // The engine's targets are looked at without their sites.
     f.put("settled.txt", &f.label(&["units-1"], &[]));
-    assert!(f.ok(&["next"]).starts_with("2 places are to be looked at"));
+    let said = f.ok(&["next"]);
+    assert!(
+        said.starts_with("2 places are for explore-review only"),
+        "{said}"
+    );
+    assert!(said.contains("Labellers must not open that file"), "{said}");
     let targets = f.get("sheets/targets.txt");
     assert!(!targets.contains("app.py"), "{targets}");
     let heads: Vec<&str> = targets.lines().step_by(2).collect();
@@ -356,4 +361,13 @@ fn exp_acc_001_what_is_reported_stays_out_of_messages() {
     let inside = Path::new(env!("CARGO_TARGET_TMPDIR"));
     let refused = zexplore_corpus::sample::commands::run(&f.base, inside, &["units"]);
     assert!(refused.unwrap_err().ends_with("is inside a Git worktree"));
+    // Nor behind a link, even if the folder does not exist yet.
+    #[cfg(unix)]
+    {
+        let link = f.base.join("link");
+        std::os::unix::fs::symlink(inside, &link).unwrap();
+        let folder = link.join("new");
+        let refused = zexplore_corpus::sample::commands::run(&f.base, &folder, &["units"]);
+        assert!(refused.unwrap_err().ends_with("is inside a Git worktree"));
+    }
 }
