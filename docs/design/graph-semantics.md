@@ -116,7 +116,7 @@ The site is the token that names the target. For a call whose callee has no name
 - a keyword argument that sets a field of a Python dataclass
 - `self.x`, read or assigned, where the class body or a base class declares `x`
 
-**One token can name two symbols, and each gets an edge.** A shorthand `{ name }` in a literal names the value and also the field, if the type is declared. In a pattern it names the field and introduces a local, so it gets one edge. The new local gets none.
+**One token can name two symbols, and each gets an edge.** A shorthand `{ name }` in a literal names the value and also the field, if the type is declared. In a pattern it names the field and introduces a new name, so it gets one edge, to the field. The new name is a local, or at module level a symbol that is defined at this same token.
 
 A name in a comment, a string or a hidden local is a **text match**, never an edge (EXP-ACC-002).
 
