@@ -1,7 +1,11 @@
+use std::collections::BTreeSet;
+
 use tree_sitter::Node;
 
 use super::{Builder, MAX_DEPTH, children, line_of};
-use crate::facts::{Binding, Holds, Qualifier, ScopeId, ScopeKind, SiteKind, SymbolKind};
+use crate::facts::{
+    Binding, Dataclass, Holds, Position, Qualifier, ScopeId, ScopeKind, SiteKind, SymbolKind,
+};
 
 pub(super) fn walk(b: &mut Builder, node: Node, scope: ScopeId, depth: u32) {
     visit(b, node, scope, depth, None);
@@ -109,6 +113,10 @@ fn visit(b: &mut Builder, node: Node, scope: ScopeId, depth: u32, start: Option<
                 .filter(|c| c.kind() == "decorator")
                 .find_map(|c| accessor(b, c, &name));
             for child in children(node) {
+                b.decorator = match child.kind() {
+                    "class_definition" => only_decorator(b, node),
+                    _ => None,
+                };
                 b.is_static = is_static && child.kind() == "function_definition";
                 b.accessor = accessor.filter(|_| child.kind() == "function_definition");
                 visit(b, child, scope, d, Some(first));
@@ -173,6 +181,7 @@ fn visit(b: &mut Builder, node: Node, scope: ScopeId, depth: u32, start: Option<
             }
         }
         "class_definition" => {
+            let decorator = b.decorator.take();
             let Some(name) = name else { return };
             let def = b.define(SymbolKind::Class, name, first, node, scope);
             let inner = b.body(def, ScopeKind::Type);
@@ -187,6 +196,23 @@ fn visit(b: &mut Builder, node: Node, scope: ScopeId, depth: u32, start: Option<
             }
             if let Some(body) = node.child_by_field_name("body") {
                 walk(b, body, inner, d);
+                if let Some((decorator, at, init)) = decorator {
+                    let names = &b.facts.scopes[inner].names;
+                    let written = ["__init__", "__new__"]
+                        .iter()
+                        .any(|m| names.contains_key(*m));
+                    let bases = &b.facts.scopes[inner].bases;
+                    // A metaclass can take the call for itself.
+                    let plain = !written && !bases.iter().any(|base| base.contains('='));
+                    let dataclass = Dataclass {
+                        name_at: Builder::position(name),
+                        decorator,
+                        at,
+                        init: init && plain,
+                        fields: taken_fields(b, body),
+                    };
+                    b.facts.dataclasses.push(dataclass);
+                }
             }
         }
         "typed_parameter" | "default_parameter" | "typed_default_parameter" => {
@@ -761,6 +787,94 @@ fn written(b: &Builder, node: Node) -> Option<String> {
 }
 
 /// The keywords of a call, which may name fields of the class that is called.
+/// The decorator of a class that has one and no more, if it can be `dataclass`.
+fn only_decorator(b: &Builder, node: Node) -> Option<(String, Position, bool)> {
+    let mut decorators = children(node)
+        .into_iter()
+        .filter(|c| c.kind() == "decorator");
+    let (decorator, None) = (decorators.next()?, decorators.next()) else {
+        return None;
+    };
+    let mut name = decorator.named_child(0)?;
+    let mut init = true;
+    if name.kind() == "call" {
+        init = says_init(b, name.child_by_field_name("arguments")?);
+        name = name.child_by_field_name("function")?;
+    }
+    let text = b.chain(name, "attribute", "object", "attribute")?;
+    Some((text, Builder::position(name), init))
+}
+
+/// Whether these arguments, of `dataclass(..)` or `field(..)`, leave `init` at `True`.
+fn says_init(b: &Builder, arguments: Node) -> bool {
+    children(arguments).into_iter().all(|argument| {
+        let part = |field| argument.child_by_field_name(field).map(|n| b.text(n));
+        match argument.kind() {
+            "keyword_argument" => {
+                part("name").as_deref() != Some("init") || part("value").as_deref() == Some("True")
+            }
+            "comment" => true,
+            // `**options` can hold it.
+            _ => false,
+        }
+    })
+}
+
+/// The names of a class body that the `__init__` of a dataclass takes: those with a type, unless
+/// something about them is not plain to see.
+fn taken_fields(b: &Builder, body: Node) -> BTreeSet<String> {
+    let mut fields = BTreeSet::new();
+    let mut unclear = BTreeSet::new();
+    for statement in children(body) {
+        if matches!(
+            statement.kind(),
+            "function_definition" | "class_definition" | "decorated_definition" | "comment"
+        ) {
+            if let Some(name) = declared(b, statement) {
+                unclear.insert(name);
+            }
+            continue;
+        }
+        let assignment = statement
+            .named_child(0)
+            .filter(|_| statement.kind() == "expression_statement");
+        let Some(assignment) = assignment else {
+            match statement.kind() {
+                "pass_statement" => continue,
+                // It may bind any of them again.
+                _ => return BTreeSet::new(),
+            }
+        };
+        if assignment.kind() == "string" || assignment.kind() == "ellipsis" {
+            continue;
+        }
+        let part = |field| assignment.child_by_field_name(field);
+        let Some(name) = part("left").filter(|l| l.kind() == "identifier") else {
+            return BTreeSet::new();
+        };
+        let ty = part("type").map(|t| b.text(t)).unwrap_or_default();
+        let special = |ty: &str| ty.is_empty() || ty.contains("ClassVar") || ty.contains("KW_ONLY");
+        let takes = match part("right") {
+            Some(value) if value.kind() == "call" => {
+                let function = value.child_by_field_name("function").map(|f| b.text(f));
+                let of = function.as_deref().and_then(|f| f.rsplit('.').next());
+                // Another function may return a field that `__init__` leaves out.
+                of == Some("field")
+                    && value
+                        .child_by_field_name("arguments")
+                        .is_some_and(|a| says_init(b, a))
+            }
+            _ => true,
+        };
+        let name = b.text(name);
+        if special(&ty) || !takes || !fields.insert(name.clone()) {
+            unclear.insert(name);
+        }
+    }
+    fields.retain(|name| !unclear.contains(name));
+    fields
+}
+
 fn keywords(b: &mut Builder, call: Node, arguments: Node, scope: ScopeId) {
     let Some(callee) = call
         .child_by_field_name("function")

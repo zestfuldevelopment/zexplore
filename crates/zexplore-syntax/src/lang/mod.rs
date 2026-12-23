@@ -135,6 +135,7 @@ fn on_this_thread(grammar: Grammar, source: &[u8]) -> FileFacts {
         merged_into: None,
         signatures: Vec::new(),
         accessor: None,
+        decorator: None,
         facts: FileFacts {
             language: grammar.language(),
             lines: (newlines + unfinished).max(1) as u32,
@@ -146,6 +147,7 @@ fn on_this_thread(grammar: Grammar, source: &[u8]) -> FileFacts {
             assigned_members: BTreeSet::new(),
             replaced_properties: BTreeSet::new(),
             rebound: Vec::new(),
+            dataclasses: Vec::new(),
             gaps: Gaps {
                 parse_errors: count_errors(&tree),
                 ..Gaps::default()
@@ -276,6 +278,9 @@ struct Builder<'a> {
     elsewhere: HashSet<(ScopeId, String)>,
     /// Those of them that a Python `global` names.
     globals: HashSet<(ScopeId, String)>,
+    /// The only decorator of the Python class that comes next: its text, its place, and whether
+    /// it would write an `__init__` if it is `dataclass`.
+    decorator: Option<(String, Position, bool)>,
     /// Bare names in Rust patterns that cannot fail, to judge when the whole file is read.
     /// The last number is the place of the binding among those of its name.
     bare: Vec<(ScopeId, Token, usize)>,

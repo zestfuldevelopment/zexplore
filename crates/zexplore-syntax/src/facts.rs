@@ -273,7 +273,24 @@ pub struct FileFacts {
     /// by the scope of the file or class body. Sorted by scope.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub rebound: Vec<Rebound>,
+    /// The Python classes that have one decorator, which may be `dataclass`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub dataclasses: Vec<Dataclass>,
     pub gaps: Gaps,
+}
+
+/// A Python class with one decorator, for the case that it is that of `dataclasses`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Dataclass {
+    /// The name of the class.
+    pub name_at: Position,
+    /// The decorator as written, without a call: `dataclass` or `dataclasses.dataclass`.
+    pub decorator: String,
+    pub at: Position,
+    /// Whether the decorator would write an `__init__` for it.
+    pub init: bool,
+    /// The names in its body that `__init__` would take, as far as that is plain to see.
+    pub fields: BTreeSet<String>,
 }
 
 /// The names of one Python file or class body that are bound more than once.

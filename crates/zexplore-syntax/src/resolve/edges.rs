@@ -9,8 +9,8 @@ use super::{Item, Key, World};
 use crate::edges::{Edge, EdgeKind, Outcome, Reason, Target};
 use crate::evidence::EvidenceClass;
 use crate::facts::{
-    Binding, DefinitionId, Holds, Import, Language, Position, Qualifier, ScopeId, ScopeKind, Site,
-    SiteKind, SymbolKind, Token,
+    Binding, Dataclass, DefinitionId, Holds, Import, Language, Position, Qualifier, ScopeId,
+    ScopeKind, Site, SiteKind, SymbolKind, Token,
 };
 
 use EvidenceClass::{Inferred, Syntactic};
@@ -373,7 +373,7 @@ impl World<'_> {
                 let found = self.named_type(file, site.scope, written, at, trail);
                 match found {
                     Found::External if !keyword => Answer::External,
-                    Found::Items(_) => match found.one() {
+                    Found::Items(ref all) => match found.one() {
                         Some(ty) if self.is_instance_of(ty) => {
                             match self.type_member(ty, name, Want::Value, trail) {
                                 Found::Items(items) if keyword => {
@@ -387,6 +387,23 @@ impl World<'_> {
                                 Found::Items(items) => Answer::To(items, Syntactic),
                                 _ if keyword => Answer::Nothing,
                                 _ => Answer::Unresolved(Reason::NotFound),
+                            }
+                        }
+                        // One of several, and a class among them may take the field.
+                        None if keyword => {
+                            let mut fields = Vec::new();
+                            for ty in all.iter().filter(|ty| self.is_instance_of(**ty)) {
+                                if let Found::Items(items) =
+                                    self.type_member(*ty, name, Want::Value, trail)
+                                    && let Answer::To(found, _) =
+                                        self.dataclass_field(*ty, items, trail)
+                                {
+                                    fields.extend(found);
+                                }
+                            }
+                            match fields.is_empty() {
+                                true => Answer::Nothing,
+                                false => Answer::Among(Reason::Ambiguous, fields),
                             }
                         }
                         _ => Answer::Nothing,
@@ -403,15 +420,89 @@ impl World<'_> {
     }
 
     /// The field that a Python keyword names, where a call of the class takes its fields: it
-    /// does so through a generated `__init__`, as of a dataclass. Whether one is generated is
-    /// not read, so this is a guess, and no `__init__` may be written.
+    /// does so through a generated `__init__`, as of a dataclass. Where the source does not show
+    /// that one is generated, this is a guess, and no `__init__` may be written.
     fn dataclass_field(&self, class: Item, mut items: Vec<Item>, trail: &mut Trail) -> Answer {
         items.retain(|i| self.kind_of(*i) == Some(SymbolKind::Field));
+        if let [field] = items[..]
+            && self.takes_field(class, field, trail)
+        {
+            return Answer::To(items, Syntactic);
+        }
         let written = self.type_member(class, "__init__", Want::Call, trail) != Found::Missing;
         match items.is_empty() || written {
             true => Answer::Nothing,
             false => Answer::To(items, Inferred),
         }
+    }
+
+    /// Whether the source shows that a call of `class` takes `field` as a keyword: the class is a
+    /// dataclass with a generated `__init__`, and has the field itself or from another dataclass.
+    fn takes_field(&self, class: Item, field: Item, trail: &mut Trail) -> bool {
+        let Item::Def(file, d) = field else {
+            return false;
+        };
+        let facts = self.files[file].facts;
+        let definition = &facts.definitions[d];
+        let Some(owner) = facts.scopes[definition.scope].definition else {
+            return false;
+        };
+        let owner = Item::Def(file, owner);
+        let takes = |of: &Dataclass| of.fields.contains(&definition.name.text);
+        // Code elsewhere may put another `__init__` in its place.
+        self.note(Key::Replaced("__init__".into()));
+        if self
+            .assigned_outside
+            .contains(&(Language::Python, "__init__"))
+            || !self.dataclass(class, trail).is_some_and(|of| of.init)
+            || !self.dataclass(owner, trail).is_some_and(takes)
+        {
+            return false;
+        }
+        // An unknown class in between may have the name too, or decide what a call does.
+        owner == class
+            || self.order(class, trail).is_some_and(|order| {
+                let known = |a: &Ancestor| matches!(a, Ancestor::Class(_));
+                order.iter().all(known)
+            })
+    }
+
+    /// What the decorator says about this class, if it is the one of the standard library.
+    fn dataclass(&self, class: Item, trail: &mut Trail) -> Option<&Dataclass> {
+        let Item::Def(file, d) = class else {
+            return None;
+        };
+        let facts = self.files[file].facts;
+        let definition = &facts.definitions[d];
+        let mut all = facts.dataclasses.iter();
+        let of = all.find(|of| of.name_at == definition.name.at)?;
+        let (module, name) = match of.decorator.rsplit_once('.') {
+            Some((module, name)) => (Some(module), name),
+            None => (None, of.decorator.as_str()),
+        };
+        let head = module.unwrap_or(name);
+        // Whatever else could have the name, this has to be the only thing that it means.
+        let found = self.lexical(file, definition.scope, head, of.at, Want::Value, trail);
+        if found != Found::External || module.is_some() && name != "dataclass" {
+            return None;
+        }
+        let bound = std::iter::successors(Some(definition.scope), |s| facts.scopes[*s].parent)
+            .find_map(|s| facts.scopes[s].names.get(head))?;
+        let is_real = |binding: &Binding| match binding {
+            Binding::Import(i) => {
+                let import = &facts.imports[*i];
+                let member = import.member.as_ref().map(|m| m.text.as_str());
+                import.module == "dataclasses" && member == module.is_none().then_some("dataclass")
+            }
+            _ => false,
+        };
+        let outside = |binding: &Binding| match binding {
+            Binding::Import(i) => self.import(file, *i, &mut Trail::new()) == Found::External,
+            _ => false,
+        };
+        // Of several bindings, `lexical` has ruled out those inside the repository.
+        let mut outside = bound.iter().filter(|b| outside(b)).peekable();
+        (outside.peek().is_some() && outside.all(is_real)).then_some(of)
     }
 
     /// What the definitions and imports among the bindings of a local name stand for.
