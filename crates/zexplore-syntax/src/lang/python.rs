@@ -95,10 +95,35 @@ fn visit(b: &mut Builder, node: Node, scope: ScopeId, depth: u32, start: Option<
             if std::mem::take(&mut b.is_static) {
                 b.own_this.insert(inner);
             }
+            type_parameters(b, node, inner, d);
+            let parameters = node.child_by_field_name("type_parameters");
             for child in children(node) {
-                if child != name {
+                if child != name && Some(child) != parameters {
                     walk(b, child, inner, d);
                 }
+            }
+        }
+        // `type Pair[T] = ...` names `T` in its own two sides.
+        "type_alias_statement" => {
+            let generic = node
+                .child_by_field_name("left")
+                .and_then(|left| left.named_child(0))
+                .filter(|t| t.kind() == "generic_type");
+            let parameters = generic.and_then(|g| {
+                let parts = children(g);
+                parts.into_iter().find(|c| c.kind() == "type_parameter")
+            });
+            let Some(parameters) = parameters else {
+                walk_children(b, node, scope, d);
+                return;
+            };
+            let names = b.scope(scope, ScopeKind::TypeParameters);
+            type_parameter_names(b, parameters, names, d);
+            if let Some(name) = generic.and_then(|g| g.named_child(0)) {
+                walk(b, name, scope, d);
+            }
+            if let Some(value) = node.child_by_field_name("right") {
+                walk(b, value, names, d);
             }
         }
         "class_definition" => {
@@ -106,6 +131,7 @@ fn visit(b: &mut Builder, node: Node, scope: ScopeId, depth: u32, start: Option<
             let def = b.define(SymbolKind::Class, name, first, node, scope);
             let inner = b.body(def, ScopeKind::Type);
             b.facts.scopes[inner].type_name = Some(b.text(name));
+            type_parameters(b, node, inner, d);
             if let Some(bases) = node.child_by_field_name("superclasses") {
                 for base in children(bases) {
                     let text = b.text(base);
@@ -222,6 +248,42 @@ fn visit(b: &mut Builder, node: Node, scope: ScopeId, depth: u32, start: Option<
         "identifier" => b.site(SiteKind::Reference, node, Qualifier::None, scope),
         "comment" => {}
         _ => walk_children(b, node, scope, d),
+    }
+}
+
+/// Puts the names of `def f[T]` or `class C[T]` between the scope `inner` of the definition
+/// and the scope around it.
+fn type_parameters(b: &mut Builder, node: Node, inner: ScopeId, depth: u32) {
+    let Some(parameters) = node.child_by_field_name("type_parameters") else {
+        return;
+    };
+    let around = b.facts.scopes[inner].parent.unwrap_or(inner);
+    let names = b.scope(around, ScopeKind::TypeParameters);
+    b.facts.scopes[inner].parent = Some(names);
+    type_parameter_names(b, parameters, names, depth);
+}
+
+/// Binds the names in `[..]` in the scope `names`, and reads their bounds there.
+fn type_parameter_names(b: &mut Builder, parameters: Node, names: ScopeId, depth: u32) {
+    for parameter in children(parameters) {
+        // `T`, `T: Bound`, `*Ts` or `**P`.
+        let mut name = parameter;
+        let mut bound = None;
+        while name.kind() != "identifier" {
+            if name.kind() == "constrained_type" {
+                bound = name.named_child(1);
+            }
+            match name.named_child(0) {
+                Some(first) => name = first,
+                None => break,
+            }
+        }
+        if name.kind() == "identifier" {
+            b.local(names, name, None);
+        }
+        if let Some(bound) = bound {
+            walk(b, bound, names, depth);
+        }
     }
 }
 

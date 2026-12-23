@@ -218,8 +218,12 @@ impl World<'_> {
             return false;
         }
         match facts.language {
-            // A Python class body sees its own names, and its methods do not.
-            Language::Python => s != from,
+            // A Python class body sees its own names, and its methods do not. The type
+            // parameters of a definition in the body see them too.
+            Language::Python => {
+                let inner = &facts.scopes[from];
+                s != from && !(inner.kind == ScopeKind::TypeParameters && inner.parent == Some(s))
+            }
             // A type parameter is a name there, and a TypeScript enum's members are in its
             // initializers.
             language => {
