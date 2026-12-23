@@ -113,7 +113,7 @@ pub fn is_listed(path: &str) -> bool {
 }
 
 /// The names in a data file, or `None` if the file is not one: its path is not on the list, it is
-/// XML or SVG with a script, or it starts with `#!`.
+/// XML or SVG that runs something or refers to another file, or it starts with `#!`.
 pub fn names(path: &str, bytes: &[u8]) -> Option<DataNames> {
     let format = format(path)?;
     if format == Format::Binary {
@@ -265,7 +265,7 @@ struct Markup {
     text: String,
     /// The same without tags, because `ma<b/>in` reads as `main`.
     without_tags: String,
-    /// The file has a script, an event handler, embedded HTML or a processing instruction.
+    /// The file has a script, an event handler or embedded HTML, or refers to another file.
     code: bool,
     /// The file declares an entity, or uses one that XML does not define.
     unknown_entity: bool,
@@ -289,7 +289,8 @@ impl Markup {
                 markup.without_tags.push_str(&plain[..end]);
                 rest = past(plain, "]]>");
             } else if let Some(instruction) = rest.strip_prefix("<?") {
-                markup.code |= !instruction.starts_with("xml");
+                // `<?xml-stylesheet` loads another file, and `<?php` runs.
+                markup.code |= !instruction.starts_with("xml ");
                 rest = past(instruction, "?>");
             } else {
                 let end = tag_end(rest);
@@ -299,40 +300,48 @@ impl Markup {
             }
         }
         markup.add(rest, true);
-        let address: String = markup.text.split_ascii_whitespace().collect();
-        markup.code |= address.to_ascii_lowercase().contains("javascript:");
+        markup.code |= style_leaves(&markup.without_tags);
         markup
     }
 
     fn add(&mut self, raw: &str, outside_tags: bool) {
-        let mut decoded = String::with_capacity(raw.len());
-        let mut rest = raw;
-        while let Some(at) = rest.find('&') {
-            decoded.push_str(&rest[..at]);
-            rest = &rest[at + 1..];
-            let Some((name, after)) = rest.split_once(';') else {
-                break;
-            };
-            let number = name
-                .strip_prefix('#')
-                .and_then(|n| match n.strip_prefix('x') {
-                    Some(n) => u32::from_str_radix(n, 16).ok(),
-                    None => n.parse().ok(),
-                });
-            if let Some(c) = number.and_then(char::from_u32) {
-                decoded.push(c);
-            } else {
-                self.unknown_entity |= !matches!(name, "amp" | "lt" | "gt" | "quot" | "apos");
-                decoded.push(' ');
-            }
-            rest = after;
-        }
-        decoded.push_str(rest);
+        let (decoded, known) = decode(raw);
+        self.unknown_entity |= !known;
         self.text.push_str(&decoded);
         if outside_tags {
             self.without_tags.push_str(&decoded);
         }
     }
+}
+
+/// Decodes the references of XML. The flag is false if one is not defined by XML itself.
+fn decode(raw: &str) -> (String, bool) {
+    let mut decoded = String::with_capacity(raw.len());
+    let mut known = true;
+    let mut rest = raw;
+    while let Some(at) = rest.find('&') {
+        decoded.push_str(&rest[..at]);
+        rest = &rest[at + 1..];
+        let Some((name, after)) = rest.split_once(';') else {
+            known = false;
+            break;
+        };
+        let number = name
+            .strip_prefix('#')
+            .and_then(|n| match n.strip_prefix('x') {
+                Some(n) => u32::from_str_radix(n, 16).ok(),
+                None => n.parse().ok(),
+            });
+        if let Some(c) = number.and_then(char::from_u32) {
+            decoded.push(c);
+        } else {
+            known &= matches!(name, "amp" | "lt" | "gt" | "quot" | "apos");
+            decoded.push(' ');
+        }
+        rest = after;
+    }
+    decoded.push_str(rest);
+    (decoded, known)
 }
 
 fn past<'a>(text: &'a str, end: &str) -> &'a str {
@@ -353,20 +362,58 @@ fn tag_end(text: &str) -> usize {
     text.len()
 }
 
+/// Whether a tag runs a script, embeds HTML, handles an event or refers to another file. In doubt it
+/// does. A document type is not one of them: an entity from it is reported where it is used.
 fn runs_code(tag: &str) -> bool {
-    let tag = tag.to_ascii_lowercase();
-    let element = tag[1..]
-        .split(|c: char| c.is_whitespace() || c == '>' || c == '/')
-        .find(|name| !name.is_empty());
-    let element = element.map(|name| name.rsplit(':').next().unwrap_or(name));
-    let handler = tag.split('=').any(|before| {
-        let name = before.trim_end();
-        let start = name.rfind(|c: char| c.is_whitespace() || matches!(c, '"' | '\'' | '/'));
-        start.is_some_and(|at| name[at + 1..].starts_with("on"))
-    });
-    handler
-        || matches!(
-            element,
-            Some("script" | "foreignobject" | "handler" | "listener")
-        )
+    if tag.starts_with("<!") {
+        return false;
+    }
+    let local = |name: &str| name.rsplit(':').next().unwrap_or(name).to_lowercase();
+    let mut rest = tag.trim_start_matches(['<', '/']);
+    let end = rest.find(|c: char| c.is_whitespace() || matches!(c, '/' | '>'));
+    let (element, attributes) = rest.split_at(end.unwrap_or(rest.len()));
+    let elements = ["script", "foreignobject", "handler", "listener", "include"];
+    if elements.contains(&local(element).as_str()) {
+        return true;
+    }
+    rest = attributes;
+    while let Some((name, after)) = rest.split_once('=') {
+        let name = local(name.trim().trim_start_matches('/'));
+        let after = after.trim_start();
+        let Some(quote) = after.chars().next().filter(|c| matches!(c, '"' | '\'')) else {
+            // XML requires quotes.
+            return true;
+        };
+        let Some((value, next)) = after[1..].split_once(quote) else {
+            return true;
+        };
+        let value = decode(value).0;
+        let refers = matches!(name.as_str(), "href" | "src") && !stays_inside(&value);
+        if name.starts_with("on") || refers || style_leaves(&value) {
+            return true;
+        }
+        rest = next;
+    }
+    false
+}
+
+/// Whether an address points into the same file or holds a plain picture itself.
+fn stays_inside(address: &str) -> bool {
+    let address: String = address.split_ascii_whitespace().collect();
+    let address = address.to_ascii_lowercase();
+    let picture = address.strip_prefix("data:image/");
+    address.is_empty()
+        || address.starts_with('#')
+        || picture.is_some_and(|kind| !kind.starts_with("svg"))
+}
+
+/// Whether a style loads another file.
+fn style_leaves(style: &str) -> bool {
+    let style = style.to_ascii_lowercase();
+    let mut addresses = style.split("url(").skip(1);
+    style.contains("@import")
+        || addresses.any(|rest| {
+            let address = rest.split(')').next().unwrap_or(rest);
+            !stays_inside(address.trim().trim_matches(['"', '\'']))
+        })
 }

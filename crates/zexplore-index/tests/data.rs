@@ -72,9 +72,16 @@ fn exp_cov_003_xml_is_read_as_xml_reads_it() {
 }
 
 #[test]
-fn exp_cov_003_a_picture_with_a_script_is_not_data() {
-    let plain = r#"<svg xmlns="http://www.w3.org/2000/svg" version="1.1"><path d="M0 0"/></svg>"#;
-    assert!(names("a.svg", plain.as_bytes()).is_some());
+fn exp_cov_003_a_picture_that_runs_or_loads_something_is_not_data() {
+    for plain in [
+        r#"<svg xmlns="http://www.w3.org/2000/svg" version="1.1"><path d="M0 0"/></svg>"#,
+        r##"<svg><use xlink:href="#a"/><rect fill="url(#b)" style="fill:url('#b')"/></svg>"##,
+        "<svg><style>.a { fill: url(#b); }</style><!-- <script> --></svg>",
+        "<svg><image href='data:image/png;base64,AAAA'/></svg>",
+        "<!DOCTYPE svg PUBLIC '-//W3C//DTD SVG 1.1//EN' 'http://www.w3.org/svg11.dtd'><svg/>",
+    ] {
+        assert!(names("a.svg", plain.as_bytes()).is_some(), "{plain}");
+    }
     for text in [
         "<svg><script>main()</script></svg>",
         "<svg><svg:script href='a.js'/></svg>",
@@ -83,6 +90,13 @@ fn exp_cov_003_a_picture_with_a_script_is_not_data() {
         "<svg><a href='javascript:main()'/></svg>",
         "<svg><a href='java&#9;script:main()'/></svg>",
         "<svg><foreignObject/></svg>",
+        "<svg><use href='other.svg#a'/></svg>",
+        "<svg><image href='data:image/svg+xml,main'/></svg>",
+        "<svg><style>@import 'a.css';</style></svg>",
+        "<svg><rect style='fill:url(a.svg#b)'/></svg>",
+        "<svg><rect id=a onclick=main()/></svg>",
+        "<svg><xi:include href='#a'/></svg>",
+        "<?xml-stylesheet href='a.xsl'?><svg/>",
         "<?php main(); ?>",
     ] {
         assert!(names("a.svg", text.as_bytes()).is_none(), "{text}");
