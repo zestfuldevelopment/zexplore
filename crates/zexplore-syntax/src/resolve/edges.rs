@@ -226,7 +226,7 @@ impl World<'_> {
         let mut imported = None;
         let mut scope = Some(site.scope);
         while let Some(s) = scope {
-            match self.bound(file, s, name, None, trail) {
+            match self.bound(file, s, name, None, false, trail) {
                 Some(Found::Items(items)) => {
                     let bound = facts.scopes[s].names.get(name).into_iter().flatten();
                     let used = { bound }.any(|b| matches!(b, Binding::Import(_)));
@@ -283,10 +283,20 @@ impl World<'_> {
         let at = site.name.at;
         let want = match call {
             true => Want::Call,
+            false if site.qualifier == Qualifier::Type => Want::Type,
             false => Want::Value,
         };
         match &site.qualifier {
-            Qualifier::None => {
+            Qualifier::Typed(written) => {
+                match self.named_type(file, site.scope, written, at, trail) {
+                    Found::External => Answer::External,
+                    found => match found.one() {
+                        Some(class) => self.typed(class, name, call, trail),
+                        None => Answer::Unresolved(Reason::UntypedReceiver),
+                    },
+                }
+            }
+            Qualifier::None | Qualifier::Type => {
                 let found = self.lexical(file, site.scope, name, at, want, trail);
                 let evaluates = match language {
                     Language::Python => matches!(name, "eval" | "exec"),
@@ -930,9 +940,13 @@ impl World<'_> {
         let package = self.files[file].path.ends_with("__init__.py");
         let kind = match import.re_export && (facts.language != Language::Python || package) {
             true => EdgeKind::ReExports,
+            false if import.reads => EdgeKind::References,
             false => EdgeKind::Imports,
         };
-        let from = None;
+        let from = match import.reads {
+            true => self.enclosing(file, import.scope),
+            false => None,
+        };
         let before = out.len();
         match found {
             Found::Items(items) => {

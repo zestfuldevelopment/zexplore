@@ -128,6 +128,11 @@ pub enum Holds {
     Function,
     /// The value of this name, as in `parse = len`.
     Name(String),
+    /// Not a value: a TypeScript type parameter, which is all that a type can see of the locals.
+    Type,
+    /// A constructor parameter that also declares a property. The definition is that of the
+    /// property, so this is no second declaration.
+    Property,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -185,6 +190,11 @@ pub enum Qualifier {
     /// A field named without a dot: a key of a literal or pattern, or a keyword argument. The
     /// text is the type, or for a Python keyword the callee, if the source shows it.
     Field(Option<String>),
+    /// A name read out of a value by a pattern whose type is written, as `read` in
+    /// `{ read }: Source`. The text is the type.
+    Typed(String),
+    /// A name written as a type in TypeScript. A value of the same name does not hide it.
+    Type,
 }
 
 /// A use of a name that is neither a definition nor an import.
@@ -212,6 +222,9 @@ pub struct Import {
     /// Every Python `from` import is marked. It re-exports only in a package's `__init__`, and
     /// the facts do not know the file's name.
     pub re_export: bool,
+    /// A TypeScript `const` that takes a member out of a module, `const { a } = ns`. It names
+    /// the member as an import does, and the edge at its place is a use.
+    pub reads: bool,
 }
 
 /// A name that a TypeScript module offers to others.

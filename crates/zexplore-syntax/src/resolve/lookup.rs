@@ -56,6 +56,8 @@ pub(super) enum Want {
     Call,
     Macro,
     Container,
+    /// A type of TypeScript.
+    Type,
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -144,6 +146,7 @@ impl World<'_> {
                 _ => true,
             },
             Want::Container => !matches!(kind, Some(Function | Method | Macro)),
+            Want::Type => !matches!(kind, Some(Function | Method | Constant | Variable | Field)),
         }
     }
 
@@ -176,7 +179,7 @@ impl World<'_> {
         loop {
             let here = &facts.scopes[s];
             if !self.members_only(file, s, scope, name) {
-                let own = self.bound(file, s, name, Some(at), trail);
+                let own = self.bound(file, s, name, Some(at), want == Want::Type, trail);
                 // An import that leads nowhere still takes the name.
                 if own == Some(Found::Missing) {
                     return Found::Missing;
@@ -286,6 +289,7 @@ impl World<'_> {
         scope: ScopeId,
         name: &str,
         at: Option<Position>,
+        types: bool,
         trail: &mut Trail,
     ) -> Option<Found> {
         self.note(Key::Name {
@@ -299,8 +303,10 @@ impl World<'_> {
                 written_type,
                 from,
                 or_constant,
-                ..
-            } if from.is_none_or(|from| at.is_none_or(|at| from <= at)) => {
+                holds,
+            } if from.is_none_or(|from| at.is_none_or(|at| from <= at))
+                && (!types || *holds == Holds::Type) =>
+            {
                 Some((written_type, or_constant))
             }
             _ => None,
@@ -636,7 +642,7 @@ impl World<'_> {
         if language == Language::TypeScript && scope == 0 && self.has_exports(file) {
             return self.exported(file, name, trail);
         }
-        let own = self.bound(file, scope, name, None, trail);
+        let own = self.bound(file, scope, name, None, false, trail);
         let found = own.or_else(|| self.globbed(file, scope, name, trail));
         let package = match module {
             Item::File(f) => self.files[f].path.strip_suffix("__init__.py"),
@@ -683,7 +689,7 @@ impl World<'_> {
         for export in &facts.exports {
             if export.scope == 0 && export.exported.text == name {
                 own = true;
-                let found = self.bound(file, 0, &export.local.text, None, trail);
+                let found = self.bound(file, 0, &export.local.text, None, false, trail);
                 take(found.unwrap_or(Found::Missing), &mut items);
             }
         }

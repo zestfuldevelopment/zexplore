@@ -117,6 +117,7 @@ fn visit(b: &mut Builder, node: Node, scope: ScopeId, depth: u32, start: Option<
         "type_parameter" => {
             if let Some(n) = name {
                 b.local(scope, n, None);
+                b.local_holds(scope, n, Holds::Type);
             }
             for child in children(node) {
                 if Some(child) != name {
@@ -301,6 +302,8 @@ fn visit(b: &mut Builder, node: Node, scope: ScopeId, depth: u32, start: Option<
                 }
             }
             if let Some(p) = pattern {
+                let from = taken_from(b, node, node.child_by_field_name("value"), scope);
+                member_reads(b, p, &from, scope, d);
                 // `constructor(private x: T)` declares a field of the class as well.
                 let mut cursor = node.walk();
                 let declares = node
@@ -312,6 +315,9 @@ fn visit(b: &mut Builder, node: Node, scope: ScopeId, depth: u32, start: Option<
                     && b.facts.scopes[class].kind == ScopeKind::Type
                 {
                     b.define(SymbolKind::Field, p, first, node, class);
+                    bind(b, p, scope, ty.clone(), d);
+                    b.local_holds(scope, p, Holds::Property);
+                    return;
                 }
                 if ty.is_some() {
                     b.annotated.insert((scope, b.text(p)));
@@ -342,12 +348,14 @@ fn visit(b: &mut Builder, node: Node, scope: ScopeId, depth: u32, start: Option<
                 node.kind() == "for_in_statement" && node.child_by_field_name("kind").is_none();
             if assigns && let Some(left) = node.child_by_field_name("left") {
                 assigned(b, left, scope, Holds::Unknown);
+                member_reads(b, left, &Qualifier::Expression, scope, d);
             }
             let param = node
                 .child_by_field_name("parameter")
                 .or_else(|| node.child_by_field_name("left"))
                 .filter(|_| !assigns);
             if let Some(p) = param {
+                member_reads(b, p, &Qualifier::Expression, inner, d);
                 bind(b, p, inner, None, d);
                 for child in children(node) {
                     if child != p {
@@ -394,6 +402,10 @@ fn visit(b: &mut Builder, node: Node, scope: ScopeId, depth: u32, start: Option<
         "export_statement" => export(b, node, scope, d, first),
         "assignment_expression" | "augmented_assignment_expression" => {
             if let Some(left) = node.child_by_field_name("left") {
+                if let Some(value) = node.child_by_field_name("right") {
+                    let from = receiver(b, value, scope);
+                    member_reads(b, left, &from, scope, d);
+                }
                 let value = node
                     .child_by_field_name("right")
                     .filter(|_| node.kind() == "assignment_expression");
@@ -427,7 +439,7 @@ fn visit(b: &mut Builder, node: Node, scope: ScopeId, depth: u32, start: Option<
         }
         "member_expression" => member(b, node, SiteKind::Reference, scope, d),
         "identifier" | "type_identifier" | "shorthand_property_identifier" => {
-            b.site(SiteKind::Reference, node, Qualifier::None, scope);
+            b.site(SiteKind::Reference, node, written_as(node), scope);
         }
         "comment" | "string" | "regex" => {}
         _ => walk_children(b, node, scope, d, start),
@@ -504,7 +516,16 @@ fn variable(b: &mut Builder, node: Node, scope: ScopeId, depth: u32, first: u32)
         walk(b, written_type, scope, depth);
     }
     if name.kind() != "identifier" {
-        if top {
+        let from = taken_from(b, node, value, scope);
+        let module = value
+            .filter(|_| fixed && !top && name.kind() == "object_pattern")
+            .and_then(|v| namespace(b, v, scope));
+        if module.is_none() {
+            member_reads(b, name, &from, scope, depth);
+        }
+        if let Some(module) = module {
+            destructure_namespace(b, name, &module, &from, scope, depth);
+        } else if top {
             let mut names = Vec::new();
             targets(b, name, scope, depth, &mut names);
             for bound in names {
@@ -677,18 +698,154 @@ fn member(b: &mut Builder, node: Node, kind: SiteKind, scope: ScopeId, depth: u3
     let object = node.child_by_field_name("object");
     let property = node.child_by_field_name("property");
     if let (Some(o), Some(property)) = (object, property) {
-        let q = match o.kind() {
-            "this" if is_class_this(b, scope) => Qualifier::SelfReceiver,
-            "super" => Qualifier::Name("super".into()),
-            "new_expression" => constructed(b, o).map_or(Qualifier::Expression, Qualifier::New),
-            _ => b
-                .chain(o, "member_expression", "object", "property")
-                .map_or(Qualifier::Expression, Qualifier::Name),
-        };
+        let q = receiver(b, o, scope);
         b.site(kind, property, q, scope);
     }
     if let Some(o) = object {
         walk(b, o, scope, depth);
+    }
+}
+
+/// What a member of `object` is looked up on.
+fn receiver(b: &Builder, object: Node, scope: ScopeId) -> Qualifier {
+    match object.kind() {
+        "this" if is_class_this(b, scope) => Qualifier::SelfReceiver,
+        "super" => Qualifier::Name("super".into()),
+        "new_expression" => constructed(b, object).map_or(Qualifier::Expression, Qualifier::New),
+        _ => b
+            .chain(object, "member_expression", "object", "property")
+            .map_or(Qualifier::Expression, Qualifier::Name),
+    }
+}
+
+/// How a name stands where it is written.
+fn written_as(name: Node) -> Qualifier {
+    match name.kind() {
+        "type_identifier" => Qualifier::Type,
+        _ => Qualifier::None,
+    }
+}
+
+/// What the pattern of `declaration`, a variable or a parameter, takes its names from: a value
+/// of the written type, or `value`.
+fn taken_from(b: &Builder, declaration: Node, value: Option<Node>, scope: ScopeId) -> Qualifier {
+    if declaration.child_by_field_name("type").is_some() {
+        return annotation(b, declaration).map_or(Qualifier::Expression, Qualifier::Typed);
+    }
+    value.map_or(Qualifier::Expression, |v| receiver(b, v, scope))
+}
+
+/// A record for each member that `pattern` reads out of `from`.
+fn member_reads(b: &mut Builder, pattern: Node, from: &Qualifier, scope: ScopeId, depth: u32) {
+    if depth > MAX_DEPTH {
+        b.cut_off();
+        return;
+    }
+    match pattern.kind() {
+        "object_pattern" => {
+            for child in children(pattern) {
+                member_read(b, child, from, scope, depth);
+            }
+        }
+        "array_pattern" => {
+            for child in children(pattern) {
+                member_reads(b, child, &Qualifier::Expression, scope, depth + 1);
+            }
+        }
+        // `{ a: { b } = fallback }`
+        "assignment_pattern" | "object_assignment_pattern" => {
+            if let Some(left) = pattern.child_by_field_name("left") {
+                member_reads(b, left, from, scope, depth + 1);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// One entry of an object pattern.
+fn member_read(b: &mut Builder, entry: Node, from: &Qualifier, scope: ScopeId, depth: u32) {
+    match entry.kind() {
+        "shorthand_property_identifier_pattern" => {
+            b.site(SiteKind::Reference, entry, from.clone(), scope);
+        }
+        "object_assignment_pattern" => {
+            if let Some(left) = entry.child_by_field_name("left") {
+                member_read(b, left, from, scope, depth);
+            }
+        }
+        "pair_pattern" => {
+            let key = entry.child_by_field_name("key");
+            let value = entry.child_by_field_name("value");
+            let named = key.filter(|k| matches!(k.kind(), "property_identifier" | "string"));
+            let mut inner = Qualifier::Expression;
+            if let Some(key) = named.map(written) {
+                b.site(SiteKind::Reference, key, from.clone(), scope);
+                if let Qualifier::Name(chain) = from {
+                    inner = Qualifier::Name(format!("{chain}.{}", b.text(key)));
+                }
+            }
+            if let Some(value) = value {
+                member_reads(b, value, &inner, scope, depth + 1);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// The module that `value` is, if it is the name of an `import * as ns`.
+fn namespace(b: &Builder, value: Node, scope: ScopeId) -> Option<String> {
+    if value.kind() != "identifier" {
+        return None;
+    }
+    let name = b.text(value);
+    let mut at = Some(scope);
+    while let Some(s) = at {
+        if let Some(bound) = b.facts.scopes[s].names.get(&name) {
+            let [Binding::Import(i)] = bound.as_slice() else {
+                return None;
+            };
+            let import = &b.facts.imports[*i];
+            let whole = import.member.is_none() && !import.re_export;
+            return whole.then(|| import.module.clone());
+        }
+        at = b.facts.scopes[s].parent;
+    }
+    None
+}
+
+/// `const { a, b: c } = ns` in a function: each name stands for the module's, as after an
+/// import.
+fn destructure_namespace(
+    b: &mut Builder,
+    pattern: Node,
+    module: &str,
+    from: &Qualifier,
+    scope: ScopeId,
+    depth: u32,
+) {
+    for entry in children(pattern) {
+        let taken = match entry.kind() {
+            "shorthand_property_identifier_pattern" => Some((entry, entry)),
+            "pair_pattern" => entry
+                .child_by_field_name("key")
+                .filter(|k| matches!(k.kind(), "property_identifier" | "string"))
+                .zip(
+                    entry
+                        .child_by_field_name("value")
+                        .filter(|v| v.kind() == "identifier"),
+                ),
+            _ => None,
+        };
+        match taken {
+            Some((member, local)) => {
+                b.destructured(entry, module.to_string(), written(member), local, scope)
+            }
+            // A default, a nested pattern or the rest: a local like any other.
+            None => {
+                member_read(b, entry, from, scope, depth);
+                bind(b, entry, scope, None, depth);
+            }
+        }
     }
 }
 
@@ -817,7 +974,7 @@ fn heritage(b: &mut Builder, node: Node, inner: ScopeId, depth: u32) {
                 }
             }
             let (qualifier, name) = match named.kind() {
-                "identifier" | "type_identifier" => (Qualifier::None, named),
+                "identifier" | "type_identifier" => (written_as(named), named),
                 "member_expression" | "nested_type_identifier" => {
                     let (object, member) = match named.kind() {
                         "member_expression" => ("object", "property"),

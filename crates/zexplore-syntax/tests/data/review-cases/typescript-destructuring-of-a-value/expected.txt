@@ -1,0 +1,11 @@
+# A name taken out of a value reads a member. With a written type it is that type's member.
+# Without one the place stays open under the name that is read.
+a.ts:3 read references Inferred -> a.ts#Source.read
+a.ts:4 read references Inferred -> a.ts#Source.read
+a.ts:4 fallback references Syntactic -> a.ts#fallback
+a.ts:5 read references Unresolved unresolved UntypedReceiver
+a.ts:5 reed references Unresolved unresolved UntypedReceiver
+a.ts:6 read references Unresolved unresolved UntypedReceiver
+a.ts:7 reed references Unresolved unresolved UntypedReceiver
+a.ts:8 read references Unresolved unresolved UntypedReceiver
+a.ts:9 read references Unresolved unresolved UntypedReceiver

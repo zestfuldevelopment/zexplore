@@ -454,7 +454,9 @@ impl Builder<'_> {
                         if !rust && !written {
                             *written_type = None;
                         }
-                        if !(*of == Holds::Function && holds == Holds::Function) {
+                        // What these two hold says what they are, not what was given to them.
+                        let kept = matches!(*of, Holds::Type | Holds::Property);
+                        if !(kept || *of == Holds::Function && holds == Holds::Function) {
                             *of = Holds::Unknown;
                         }
                     }
@@ -542,7 +544,34 @@ impl Builder<'_> {
             local_name,
             scope,
             re_export,
+            reads: false,
         });
+    }
+
+    /// `const { member: local } = ns`, where `ns` is the module `module`.
+    fn destructured(
+        &mut self,
+        at: Node,
+        module: String,
+        member: Node,
+        local: Node,
+        scope: ScopeId,
+    ) {
+        let (member, local) = (self.token(member), self.token(local));
+        let id = self.facts.imports.len();
+        self.import(at, module, Some(member), Some(local), scope, false);
+        if let Some(import) = self.facts.imports.get_mut(id) {
+            import.reads = true;
+        }
+    }
+
+    /// Says what the local that `name` has just bound in `scope` holds.
+    fn local_holds(&mut self, scope: ScopeId, name: Node, holds: Holds) {
+        let name = self.text(name);
+        let bound = self.facts.scopes[scope].names.get_mut(&name);
+        if let Some(Binding::Local { holds: of, .. }) = bound.and_then(|b| b.last_mut()) {
+            *of = holds;
+        }
     }
 
     /// A call whose callee is not a name. It is marked at the callee's first token.
