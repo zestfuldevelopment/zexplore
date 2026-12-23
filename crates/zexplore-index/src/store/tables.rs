@@ -2,6 +2,7 @@
 //! a new [`FORMAT`](super::FORMAT).
 use super::OpenError;
 use crate::snapshot::Sha256;
+use crate::worktree::Entry;
 use rusqlite::{Connection, OptionalExtension, Params, Row, Statement, Transaction, params};
 use std::collections::{BTreeMap, BTreeSet};
 use zexplore_syntax::edges::{Edge, EdgeKind, Outcome, Reason, Target};
@@ -20,7 +21,8 @@ CREATE TABLE IF NOT EXISTS generation(
 CREATE TABLE IF NOT EXISTS file(
     id INTEGER PRIMARY KEY,
     path TEXT NOT NULL UNIQUE,
-    sha256 TEXT,
+    entry INTEGER NOT NULL,
+    content TEXT,
     check_record TEXT NOT NULL,
     state INTEGER NOT NULL,
     parse_errors INTEGER NOT NULL,
@@ -113,6 +115,11 @@ const UNRESOLVED: u8 = 3;
 const CLOSED: u8 = 0;
 const OPEN: u8 = 1;
 const OPEN_FOR_ANY: u8 = 2;
+// What lies at a path. Its content is a digest, or the commit of a submodule.
+const FILE: u8 = 0;
+const LINK: u8 = 1;
+const SUBMODULE: u8 = 2;
+const NOT_READ: u8 = 3;
 // The states of a file.
 const CODE: u8 = 0;
 const DATA: u8 = 1;
@@ -153,8 +160,7 @@ fn unpack(bytes: &[u8]) -> Result<FileFacts, OpenError> {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct StoredFile {
     pub path: String,
-    /// Of the bytes that were indexed. `None` for what is not a file or could not be read.
-    pub sha256: Option<Sha256>,
+    pub entry: Entry,
     /// What the change check wants back, not interpreted here.
     pub check_record: String,
 }
@@ -275,12 +281,18 @@ impl Update<'_> {
             Content::Unsupported => (UNSUPPORTED, None, &nothing),
             Content::Unread => (UNREAD, None, &nothing),
         };
+        let (entry, text) = match &file.entry {
+            Entry::File { sha256 } => (FILE, Some(sha256.as_str())),
+            Entry::Link { sha256 } => (LINK, Some(sha256.as_str())),
+            Entry::Submodule { commit } => (SUBMODULE, commit.as_deref()),
+            Entry::Unread => (NOT_READ, None),
+        };
         let gaps = facts.map(|facts| facts.gaps.clone()).unwrap_or_default();
         self.0
             .prepare_cached(
-                "INSERT INTO file(path, sha256, check_record, state, parse_errors, depth_cutoffs,
-                     possible_macro_calls, problem, facts) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-                 ON CONFLICT(path) DO UPDATE SET sha256 = excluded.sha256,
+                "INSERT INTO file(path, entry, content, check_record, state, parse_errors, depth_cutoffs,
+                     possible_macro_calls, problem, facts) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                 ON CONFLICT(path) DO UPDATE SET entry = excluded.entry, content = excluded.content,
                      check_record = excluded.check_record, state = excluded.state,
                      parse_errors = excluded.parse_errors, depth_cutoffs = excluded.depth_cutoffs,
                      possible_macro_calls = excluded.possible_macro_calls,
@@ -288,7 +300,8 @@ impl Update<'_> {
             )?
             .execute(params![
                 file.path,
-                file.sha256.as_ref().map(Sha256::as_str),
+                entry,
+                text,
                 file.check_record,
                 state,
                 gaps.parse_errors,
@@ -676,15 +689,27 @@ pub(super) fn data_files(db: &Connection, name: &str) -> Result<Vec<String>, Ope
 
 pub(super) fn files(db: &Connection) -> Result<Vec<StoredFile>, OpenError> {
     let mut find =
-        db.prepare_cached("SELECT path, sha256, check_record FROM file ORDER BY path")?;
+        db.prepare_cached("SELECT path, entry, content, check_record FROM file ORDER BY path")?;
     let mut rows = find.query([])?;
     let mut found = Vec::new();
     while let Some(r) = rows.next()? {
-        let sha256: Option<String> = r.get(1)?;
+        let content: Option<String> = r.get(2)?;
+        let digest = |text: Option<String>| Sha256::try_from(text.unwrap_or_default());
+        let entry = match r.get::<_, u8>(1)? {
+            FILE => Entry::File {
+                sha256: digest(content).map_err(damaged)?,
+            },
+            LINK => Entry::Link {
+                sha256: digest(content).map_err(damaged)?,
+            },
+            SUBMODULE => Entry::Submodule { commit: content },
+            NOT_READ => Entry::Unread,
+            other => return Err(damaged(format!("unknown entry {other}"))),
+        };
         found.push(StoredFile {
             path: r.get(0)?,
-            sha256: sha256.map(Sha256::try_from).transpose().map_err(damaged)?,
-            check_record: r.get(2)?,
+            entry,
+            check_record: r.get(3)?,
         });
     }
     Ok(found)

@@ -11,6 +11,7 @@
 //! `setup.cfg` has no code and contains the name.
 use super::tests::{Dir, configuration, snapshot, writer};
 use super::*;
+use crate::worktree::Entry;
 use std::collections::BTreeSet;
 use zexplore_syntax::edges::{Edge, EdgeKind, Outcome, Reason, Target};
 use zexplore_syntax::evidence::EvidenceClass;
@@ -122,7 +123,9 @@ fn code() -> Vec<Code> {
 fn stored(path: &str) -> StoredFile {
     StoredFile {
         path: path.into(),
-        sha256: Some(configuration()),
+        entry: Entry::File {
+            sha256: configuration(),
+        },
         check_record: format!("record of {path}"),
     }
 }
