@@ -487,12 +487,20 @@ fn variable(b: &mut Builder, node: Node, scope: ScopeId, depth: u32, first: u32)
     let Some(name) = node.child_by_field_name("name") else {
         return;
     };
-    // A function held by a variable is a definition at module level only. Inside a function
-    // it is a local that shadows.
+    // A function held by a `const` of a module is a definition. A `let` or `var` stays a
+    // variable, because it can get another value. Inside a function it is a local that shadows.
     let top = b.facts.scopes[scope].kind == ScopeKind::Module;
-    let function =
-        value.filter(|v| top && matches!(v.kind(), "arrow_function" | "function_expression"));
+    let fixed = node
+        .parent()
+        .and_then(|p| p.child_by_field_name("kind"))
+        .is_some_and(|k| b.text(k) == "const");
+    let function = value
+        .filter(|v| top && fixed && matches!(v.kind(), "arrow_function" | "function_expression"));
     let ty = annotation(b, node).or_else(|| value.and_then(|v| constructed(b, v)));
+    let held = match fixed {
+        true => SymbolKind::Constant,
+        false => SymbolKind::Variable,
+    };
     // A function's or a class's definition is all that is read below, so its variable's
     // written type is read here.
     let holds_definition = function.is_some() || value.is_some_and(|v| v.kind() == "class");
@@ -508,7 +516,7 @@ fn variable(b: &mut Builder, node: Node, scope: ScopeId, depth: u32, first: u32)
             let mut names = Vec::new();
             targets(b, name, scope, depth, &mut names);
             for bound in names {
-                b.define(SymbolKind::Constant, bound, first, node, scope);
+                b.define(held, bound, first, node, scope);
             }
         } else {
             bind(b, name, scope, None, depth);
@@ -519,7 +527,7 @@ fn variable(b: &mut Builder, node: Node, scope: ScopeId, depth: u32, first: u32)
         walk(b, f, inner, depth);
         return;
     } else if top {
-        let def = b.define(SymbolKind::Constant, name, first, node, scope);
+        let def = b.define(held, name, first, node, scope);
         if let Some(class) = value.filter(|v| v.kind() == "class") {
             let inner = b.body(def, ScopeKind::Type);
             class_value(b, class, inner, depth);
