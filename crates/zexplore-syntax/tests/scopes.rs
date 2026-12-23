@@ -222,6 +222,48 @@ fn exp_acc_002_a_bare_rust_pattern_may_name_a_constant() {
     );
 }
 
+/// A pattern that cannot fail still names a unit struct, a constant or the only variant of an
+/// enum, so the name is left open where the file has one in reach.
+#[test]
+fn exp_acc_002_a_rust_pattern_that_cannot_fail_may_name_a_constant_too() {
+    let marked = |source: &str| {
+        let f = extract(Grammar::Rust, source.as_bytes());
+        assert_eq!(f.gaps.parse_errors, 0, "{source}");
+        let flags: Vec<bool> = f
+            .scopes
+            .iter()
+            .filter_map(|s| s.names.get("Ready"))
+            .flatten()
+            .filter_map(|b| match b {
+                Binding::Local { or_constant, .. } => Some(*or_constant),
+                _ => None,
+            })
+            .collect();
+        // Each marked pattern is a site of its own, and `uses` of the name are sites too.
+        let sites = f.sites.iter().filter(|s| s.name.text == "Ready").count();
+        (flags, sites)
+    };
+    let body = "fn check(Ready: State, Ready: State) -> State { let Ready = Ready; Ready }";
+    for declared in [
+        "pub enum State { Ready }\nuse State::Ready;\n",
+        "use other::*;\n",
+        "struct Ready;\n",
+        "const Ready: u8 = 0;\n",
+    ] {
+        assert_eq!(
+            marked(&format!("{declared}{body}")),
+            (vec![true; 3], 5),
+            "{declared}"
+        );
+    }
+    assert_eq!(marked(body), (vec![false; 3], 2));
+    // A module does not see what the module around it imports, and a block does.
+    let outside = format!("use a::Ready;\nmod m {{ {body} }}");
+    assert_eq!(marked(&outside), (vec![false; 3], 2));
+    let inside = "fn f(x: S) { use a::Ready; let Ready = x; }";
+    assert_eq!(marked(inside), (vec![true], 1));
+}
+
 #[test]
 fn exp_acc_002_typescript_names_are_bound_where_typescript_binds_them() {
     check(
@@ -255,5 +297,5 @@ fn exp_acc_002_typescript_names_are_bound_where_typescript_binds_them() {
           namespace N { export const d = () => 1; }\n",
     );
     let names: Vec<_> = f.definitions.iter().map(|d| d.name.text.as_str()).collect();
-    assert_eq!(names, ["a", "run", "d"]);
+    assert_eq!(names, ["a", "run", "N", "d"]);
 }

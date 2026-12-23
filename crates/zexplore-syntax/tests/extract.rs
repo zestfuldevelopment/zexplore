@@ -382,8 +382,9 @@ fn exp_acc_001_each_kind_of_declaration_is_a_symbol_or_not() {
     let cases: [(Grammar, &str, &[&str]); 3] = [
         (
             Grammar::Python,
-            "X = 1\nX = 2\nclass C:\n    a = 1\n    b: int\n    c, d = 1, 2\n    a = 3\n\
-             \x20   def f(self):\n        self.e = 1\ndef g():\n    h = 1\n    class I:\n        pass\n",
+            "X = 1\nX = 2\nclass C:\n    a = 1\n    b: int\n    c, d = 1, 2\n    a = 3\n    a, b = 2, 3\n    (a, b) = 4, 5\n\
+             \x20   def f(self):\n        self.e = 1\ndef g():\n    h = 1\n    class I:\n        pass\n\
+             p, (q, *r) = 1, (2, 3)\nX, s = 1, 2\nfor t in []:\n    pass\n",
             &[
                 "X variable",
                 "C class",
@@ -394,15 +395,22 @@ fn exp_acc_001_each_kind_of_declaration_is_a_symbol_or_not() {
                 "C.f method",
                 "g function",
                 "g.I class",
+                "p variable",
+                "q variable",
+                "r variable",
+                "s variable",
             ],
         ),
         (
             Grammar::TypeScript,
             "interface I { a: { b: string }; m(): void }\ntype T = { c: string; n(): void };\n\
-             enum U { A, B = 2 }\n\
+             enum U { A, B = 2, \"C\" = 3 }\n\
              class C { d = 1; constructor(private e: number, readonly f: string, g: number) {} }\n\
              namespace N { const h = 1; }\nconst o = { k: 1, l: () => 1 };\n\
-             function p() { const x = () => 1; const y = function z() {}; interface J { q: A } }\n",
+             function p() { const x = () => 1; const y = function z() {}; interface J { q: A } }\n\
+             const { u: v, w = 1, ...rest } = y; const [z0] = y;\n\
+             namespace geo.shapes { export function area() {} }\n\
+             interface K { \"read\": string; \"go\"(): void; [k]: number }\n",
             &[
                 "I interface",
                 "I.a field",
@@ -411,23 +419,36 @@ fn exp_acc_001_each_kind_of_declaration_is_a_symbol_or_not() {
                 "U enum",
                 "U.A enum_member",
                 "U.B enum_member",
+                "U.C enum_member",
                 "C class",
                 "C.d field",
                 "C.constructor method",
                 "C.e field",
                 "C.f field",
-                "h constant",
+                "N module",
+                "N.h constant",
                 "o constant",
                 "p function",
                 "p.J interface",
                 "p.J.q field",
+                "v constant",
+                "w constant",
+                "rest constant",
+                "z0 constant",
+                "geo module",
+                "geo.shapes module",
+                "geo.shapes.area function",
+                "K interface",
+                "K.read field",
+                "K.go method",
             ],
         ),
         (
             Grammar::Rust,
             "struct S { a: u32 }\nenum E { V, W(u32) }\ntrait T { const K: u32; }\n\
              impl T for S { const K: u32 = 1; }\n\
-             fn f() { const L: u32 = 1; static M: u32 = 2; struct Inner; let n = || 1; }\n",
+             fn f() { const L: u32 = 1; static M: u32 = 2; struct Inner; let n = || 1; }\n\
+             enum F { A { value: u8 }, B { value: u8 } }\n",
             &[
                 "S struct",
                 "S.a field",
@@ -441,6 +462,11 @@ fn exp_acc_001_each_kind_of_declaration_is_a_symbol_or_not() {
                 "f.L constant",
                 "f.M constant",
                 "f.Inner struct",
+                "F enum",
+                "F.A enum_member",
+                "F.A.value field",
+                "F.B enum_member",
+                "F.B.value field",
             ],
         ),
     ];
@@ -457,4 +483,37 @@ fn exp_acc_001_each_kind_of_declaration_is_a_symbol_or_not() {
             .collect();
         assert_eq!(found, expected, "{grammar:?}");
     }
+}
+
+#[test]
+fn exp_acc_001_a_symbol_is_where_its_name_is_first_written() {
+    let at = |grammar, source: &str, name: &str| {
+        let f = facts(grammar, source);
+        let found: Vec<_> = f
+            .definitions
+            .iter()
+            .filter(|d| d.qualified_name == name)
+            .map(|d| (d.name.at.line, d.name.at.column))
+            .collect();
+        found
+    };
+    let class = "class C:\n    a = 1\n    a, b = 2, 3\n    (a, b) = 4, 5\n";
+    assert_eq!(at(Grammar::Python, class, "C.a"), [(2, 5)]);
+    assert_eq!(at(Grammar::Python, class, "C.b"), [(3, 8)]);
+    // Inside the quotes.
+    let quoted = "enum E { \"Ready\" = 1 }\ninterface I { \"read\": string }\n";
+    assert_eq!(at(Grammar::TypeScript, quoted, "E.Ready"), [(1, 11)]);
+    assert_eq!(at(Grammar::TypeScript, quoted, "I.read"), [(2, 16)]);
+}
+
+#[test]
+fn exp_acc_002_a_default_in_a_pattern_is_a_use_and_binds_nothing() {
+    let f = facts(
+        Grammar::TypeScript,
+        "const { a = first(), [key]: b } = x;\nfunction f([c = second]) {}\n",
+    );
+    let sites: Vec<_> = f.sites.iter().map(|s| s.name.text.as_str()).collect();
+    assert_eq!(sites, ["first", "key", "x", "second"]);
+    let bound: Vec<_> = f.scopes.iter().flat_map(|s| s.names.keys()).collect();
+    assert_eq!(bound, ["a", "b", "f", "c"]);
 }

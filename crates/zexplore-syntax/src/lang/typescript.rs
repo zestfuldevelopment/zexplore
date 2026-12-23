@@ -90,7 +90,7 @@ fn visit(b: &mut Builder, node: Node, scope: ScopeId, depth: u32, start: Option<
             } else {
                 SymbolKind::Function
             };
-            let def = b.define(kind, name, first, node, scope);
+            let def = b.define(kind, written(name), first, node, scope);
             let inner = b.body(def, ScopeKind::Function);
             for child in children(node) {
                 if child != name {
@@ -149,7 +149,8 @@ fn visit(b: &mut Builder, node: Node, scope: ScopeId, depth: u32, start: Option<
                     ),
                     _ => (Some(member), None),
                 };
-                if let Some(id) = id.filter(|id| id.kind() == "property_identifier") {
+                if let Some(id) = id.filter(|id| is_static(*id)) {
+                    let id = written(id);
                     b.define(SymbolKind::EnumMember, id, line_of(member), member, inner);
                 }
                 if let Some(v) = value {
@@ -159,11 +160,12 @@ fn visit(b: &mut Builder, node: Node, scope: ScopeId, depth: u32, start: Option<
         }
         // Reached in an interface's body only: a type literal's members are read below.
         "property_signature" => {
-            if let Some(n) = name.filter(|n| n.kind() == "property_identifier") {
-                b.define(SymbolKind::Field, n, first, node, scope);
+            let declared = name.filter(|n| is_static(*n));
+            if let Some(n) = declared {
+                b.define(SymbolKind::Field, written(n), first, node, scope);
             }
             for child in children(node) {
-                if Some(child) != name {
+                if Some(child) != declared {
                     walk(b, child, scope, d);
                 }
             }
@@ -186,7 +188,7 @@ fn visit(b: &mut Builder, node: Node, scope: ScopeId, depth: u32, start: Option<
         "variable_declarator" => variable(b, node, scope, d, first),
         "public_field_definition" => {
             if let Some(name) = name {
-                b.define(SymbolKind::Field, name, first, node, scope);
+                b.define(SymbolKind::Field, written(name), first, node, scope);
                 for child in children(node) {
                     if child != name {
                         walk(b, child, scope, d);
@@ -262,8 +264,21 @@ fn visit(b: &mut Builder, node: Node, scope: ScopeId, depth: u32, start: Option<
             class_value(b, node, inner, d);
         }
         "internal_module" | "module" => {
-            // A namespace's constants are definitions, as a file's are.
-            let inner = b.scope(scope, ScopeKind::Module);
+            // `namespace a.b` is `b` in `a`. `declare module "x"` names another module, so it
+            // adds nothing to its members' names.
+            let parts = match name {
+                Some(n) if n.kind() == "identifier" => vec![n],
+                Some(n) if n.kind() == "nested_identifier" => dotted(n),
+                _ => Vec::new(),
+            };
+            let mut inner = scope;
+            for part in &parts {
+                let def = b.define(SymbolKind::Module, *part, first, node, inner);
+                inner = b.body(def, ScopeKind::Module);
+            }
+            if parts.is_empty() {
+                inner = b.scope(scope, ScopeKind::Module);
+            }
             if let Some(body) = node.child_by_field_name("body") {
                 walk_children(b, body, inner, d, None);
             }
@@ -310,7 +325,8 @@ fn object(b: &mut Builder, node: Node, scope: ScopeId, depth: u32, variable: Opt
         match (child.kind(), name) {
             ("method_definition", Some(name)) => {
                 b.object = variable.map(str::to_string);
-                let def = b.declare(SymbolKind::Method, name, line_of(child), child, scope);
+                let method = written(name);
+                let def = b.declare(SymbolKind::Method, method, line_of(child), child, scope);
                 let inner = b.body(def, ScopeKind::Function);
                 for part in children(child) {
                     if part != name {
@@ -335,7 +351,15 @@ fn variable(b: &mut Builder, node: Node, scope: ScopeId, depth: u32, first: u32)
         value.filter(|v| top && matches!(v.kind(), "arrow_function" | "function_expression"));
     let ty = annotation(b, node).or_else(|| value.and_then(|v| constructed(b, v)));
     if name.kind() != "identifier" {
-        bind(b, name, scope, None, depth);
+        if top {
+            let mut names = Vec::new();
+            targets(b, name, scope, depth, &mut names);
+            for bound in names {
+                b.define(SymbolKind::Constant, bound, first, node, scope);
+            }
+        } else {
+            bind(b, name, scope, None, depth);
+        }
     } else if let Some(f) = function {
         let def = b.define(SymbolKind::Function, name, first, node, scope);
         let inner = b.body(def, ScopeKind::Function);
@@ -454,18 +478,68 @@ fn constructed(b: &Builder, v: Node) -> Option<String> {
 }
 
 fn bind(b: &mut Builder, pattern: Node, scope: ScopeId, ty: Option<String>, depth: u32) {
+    let mut names = Vec::new();
+    targets(b, pattern, scope, depth, &mut names);
+    for name in names {
+        b.local(scope, name, ty.clone());
+    }
+}
+
+/// The names that a pattern binds. Defaults and computed keys in it are uses, and are walked.
+fn targets<'t>(
+    b: &mut Builder,
+    pattern: Node<'t>,
+    scope: ScopeId,
+    depth: u32,
+    names: &mut Vec<Node<'t>>,
+) {
     if depth > MAX_DEPTH {
         b.cut_off();
         return;
     }
     match pattern.kind() {
-        "identifier" | "shorthand_property_identifier_pattern" => b.local(scope, pattern, ty),
+        "identifier" | "shorthand_property_identifier_pattern" => names.push(pattern),
+        "computed_property_name" => walk(b, pattern, scope, depth + 1),
+        "object_assignment_pattern" | "assignment_pattern" => {
+            if let Some(left) = pattern.child_by_field_name("left") {
+                targets(b, left, scope, depth + 1, names);
+            }
+            if let Some(default) = pattern.child_by_field_name("right") {
+                walk(b, default, scope, depth + 1);
+            }
+        }
         _ => {
             for child in children(pattern) {
-                bind(b, child, scope, ty.clone(), depth + 1);
+                targets(b, child, scope, depth + 1, names);
             }
         }
     }
+}
+
+/// Whether a member's name is written out, not computed.
+fn is_static(name: Node) -> bool {
+    matches!(name.kind(), "property_identifier" | "string" | "number")
+}
+
+/// The node that spells a member's name: inside the quotes, for a string.
+fn written(name: Node) -> Node {
+    match children(name).as_slice() {
+        [text] if name.kind() == "string" && text.kind() == "string_fragment" => *text,
+        _ => name,
+    }
+}
+
+/// The names in `a.b.c`, in order.
+fn dotted(name: Node) -> Vec<Node> {
+    let mut parts = Vec::new();
+    let mut stack = vec![name];
+    while let Some(node) = stack.pop() {
+        match node.kind() {
+            "identifier" | "property_identifier" => parts.push(node),
+            _ => stack.extend(children(node).into_iter().rev()),
+        }
+    }
+    parts
 }
 
 fn unquote(s: &str) -> String {

@@ -1,7 +1,11 @@
+use std::collections::HashSet;
+
 use tree_sitter::Node;
 
 use super::{Builder, MAX_DEPTH, children, line_of};
-use crate::facts::{Position, Qualifier, ScopeId, ScopeKind, SiteKind, SymbolKind};
+use crate::facts::{
+    Binding, FileFacts, Position, Qualifier, ScopeId, ScopeKind, Site, SiteKind, SymbolKind, Token,
+};
 
 pub(super) fn walk(b: &mut Builder, node: Node, scope: ScopeId, depth: u32) {
     visit(b, node, scope, depth, None);
@@ -101,12 +105,22 @@ fn visit(b: &mut Builder, node: Node, scope: ScopeId, depth: u32, attribute: Opt
             if node.kind() == "field_declaration" {
                 // `x.f()` calls a method, so a field is not found by name.
                 b.declare(SymbolKind::Field, name, first, node, scope);
+            } else if node.kind() == "enum_variant" {
+                let def = b.define(SymbolKind::EnumMember, name, first, node, scope);
+                // A variant's named fields are its own, not the enum's.
+                let fields = node
+                    .child_by_field_name("body")
+                    .filter(|body| body.kind() == "field_declaration_list");
+                let inner = fields.map(|_| b.body(def, ScopeKind::Type));
+                for child in children(node) {
+                    if child != name {
+                        let inside = inner.filter(|_| Some(child) == fields);
+                        walk(b, child, inside.unwrap_or(scope), d);
+                    }
+                }
+                return;
             } else {
-                let kind = match node.kind() {
-                    "enum_variant" => SymbolKind::EnumMember,
-                    _ => SymbolKind::Constant,
-                };
-                b.define(kind, name, first, node, scope);
+                b.define(SymbolKind::Constant, name, first, node, scope);
             }
             for child in children(node) {
                 if child != name {
@@ -381,6 +395,9 @@ fn bind(b: &mut Builder, pattern: Node, scope: ScopeId, ty: Option<String>, how:
             // The name may be a constant's, so it is a use of it as well.
             if how.refutable {
                 b.site(SiteKind::Reference, pattern, Qualifier::None, scope);
+            } else {
+                let name = b.token(pattern);
+                b.bare.push((scope, name));
             }
             b.local_from(scope, pattern, ty, how.from, how.refutable);
         }
@@ -404,6 +421,74 @@ fn bind(b: &mut Builder, pattern: Node, scope: ScopeId, ty: Option<String>, how:
             }
         }
     }
+}
+
+/// A bare name in a pattern that cannot fail still names a constant or unit struct, if one of
+/// that name is in reach. So it is marked where the pattern's module, or a block around the
+/// pattern, declares or imports the name, or imports by glob.
+pub(super) fn settle(b: &mut Builder) {
+    let bare = std::mem::take(&mut b.bare);
+    let open = open_names(&b.facts, &bare);
+    let mut marked = HashSet::new();
+    for ((scope, name), open) in bare.into_iter().zip(open) {
+        if !open {
+            continue;
+        }
+        if marked.insert((scope, name.text.clone())) {
+            let bound = b.facts.scopes[scope].names.get_mut(&name.text);
+            for binding in bound.into_iter().flatten() {
+                if let Binding::Local { or_constant, .. } = binding {
+                    *or_constant = true;
+                }
+            }
+        }
+        b.facts.sites.push(Site {
+            kind: SiteKind::Reference,
+            name,
+            qualifier: Qualifier::None,
+            scope,
+        });
+    }
+}
+
+/// For each bare name, whether the file leaves open that it is a constant.
+fn open_names(facts: &FileFacts, bare: &[(ScopeId, Token)]) -> Vec<bool> {
+    let globs: HashSet<ScopeId> = facts
+        .imports
+        .iter()
+        .filter(|i| i.local_name.is_none())
+        .map(|i| i.scope)
+        .collect();
+    let mut declared = HashSet::new();
+    for (id, scope) in facts.scopes.iter().enumerate() {
+        for (name, bound) in &scope.names {
+            let value = bound.iter().any(|binding| match binding {
+                Binding::Import(_) => true,
+                Binding::Definition(d) => matches!(
+                    facts.definitions[*d].kind,
+                    SymbolKind::Constant | SymbolKind::Struct
+                ),
+                Binding::Local { .. } => false,
+            });
+            if value {
+                declared.insert((id, name.as_str()));
+            }
+        }
+    }
+    bare.iter()
+        .map(|(scope, name)| {
+            let mut at = Some(*scope);
+            while let Some(s) = at {
+                if globs.contains(&s) || declared.contains(&(s, name.text.as_str())) {
+                    return true;
+                }
+                // A module does not see the items of the module around it.
+                let scope = &facts.scopes[s];
+                at = scope.parent.filter(|_| scope.kind != ScopeKind::Module);
+            }
+            false
+        })
+        .collect()
 }
 
 fn join(prefix: Option<&str>, rest: &str) -> String {

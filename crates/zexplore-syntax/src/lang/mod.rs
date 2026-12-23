@@ -122,6 +122,7 @@ fn on_this_thread(grammar: Grammar, source: &[u8]) -> FileFacts {
         object: None,
         walrus: None,
         elsewhere: HashSet::new(),
+        bare: Vec::new(),
         facts: FileFacts {
             language: grammar.language(),
             lines: (newlines + unfinished).max(1) as u32,
@@ -137,7 +138,10 @@ fn on_this_thread(grammar: Grammar, source: &[u8]) -> FileFacts {
     };
     let root = tree.root_node();
     match grammar {
-        Grammar::Rust => rust::walk(&mut b, root, 0, 0),
+        Grammar::Rust => {
+            rust::walk(&mut b, root, 0, 0);
+            rust::settle(&mut b);
+        }
         Grammar::TypeScript | Grammar::Tsx => typescript::walk(&mut b, root, 0, 0),
         Grammar::Python => python::walk(&mut b, root, 0, 0),
     }
@@ -195,6 +199,8 @@ struct Builder<'a> {
     walrus: Option<ScopeId>,
     /// Names that a Python `global` or `nonlocal` keeps out of a function's scope.
     elsewhere: HashSet<(ScopeId, String)>,
+    /// Bare names in Rust patterns that cannot fail, to judge when the whole file is read.
+    bare: Vec<(ScopeId, Token)>,
     facts: FileFacts,
 }
 

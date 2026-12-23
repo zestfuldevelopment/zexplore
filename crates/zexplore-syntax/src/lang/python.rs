@@ -310,34 +310,32 @@ fn assignment(b: &mut Builder, node: Node, scope: ScopeId, depth: u32, first: u3
     let Some(left) = left else { return };
     let declares = match b.facts.scopes[scope].kind {
         _ if node.kind() != "assignment" => None,
-        ScopeKind::Module if left.kind() == "identifier" => Some(SymbolKind::Variable),
-        ScopeKind::Type if left.kind() == "identifier" => Some(SymbolKind::Field),
-        ScopeKind::Type if matches!(left.kind(), "pattern_list" | "tuple_pattern") => {
-            for target in children(left) {
-                if target.kind() == "identifier" {
-                    b.define(SymbolKind::Field, target, first, node, scope);
-                }
-            }
-            return;
-        }
+        ScopeKind::Module => Some(SymbolKind::Variable),
+        ScopeKind::Type => Some(SymbolKind::Field),
         _ => None,
     };
-    if let Some(kind) = declares {
+    let Some(kind) = declares else {
+        if left.kind() == "attribute" {
+            walk(b, left, scope, depth);
+        } else {
+            bind(b, left, scope, ty, depth);
+        }
+        return;
+    };
+    let mut names = Vec::new();
+    targets(b, left, scope, depth, &mut names);
+    for name in names {
         let again = b.facts.scopes[scope]
             .names
-            .get(&b.text(left))
+            .get(&b.text(name))
             .is_some_and(|bound| {
                 bound.iter().any(|binding| {
                     matches!(binding, Binding::Definition(d) if b.facts.definitions[*d].kind == kind)
                 })
             });
         if !again {
-            b.define(kind, left, first, node, scope);
+            b.define(kind, name, first, node, scope);
         }
-    } else if left.kind() == "attribute" {
-        walk(b, left, scope, depth);
-    } else {
-        bind(b, left, scope, ty, depth);
     }
 }
 
@@ -431,16 +429,31 @@ fn constructed(b: &Builder, v: Node) -> Option<String> {
 }
 
 fn bind(b: &mut Builder, pattern: Node, scope: ScopeId, ty: Option<String>, depth: u32) {
+    let mut names = Vec::new();
+    targets(b, pattern, scope, depth, &mut names);
+    for name in names {
+        b.local(scope, name, ty.clone());
+    }
+}
+
+/// The names that a target binds. Attributes and subscripts in it are uses, and are walked.
+fn targets<'t>(
+    b: &mut Builder,
+    pattern: Node<'t>,
+    scope: ScopeId,
+    depth: u32,
+    names: &mut Vec<Node<'t>>,
+) {
     if depth > MAX_DEPTH {
         b.cut_off();
         return;
     }
     match pattern.kind() {
-        "identifier" => b.local(scope, pattern, ty),
+        "identifier" => names.push(pattern),
         "attribute" | "subscript" => walk(b, pattern, scope, depth + 1),
         _ => {
             for child in children(pattern) {
-                bind(b, child, scope, ty.clone(), depth + 1);
+                targets(b, child, scope, depth + 1, names);
             }
         }
     }
