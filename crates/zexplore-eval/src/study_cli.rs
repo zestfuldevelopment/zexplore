@@ -14,12 +14,14 @@ use crate::schedule::{self, Stage};
 use crate::select::{self, Grade, Repository};
 use crate::send::{Request, Sender};
 use crate::session::LoginKind;
-use crate::study::{Outcome, Runner, Study};
+use crate::study::{ControlUse, Outcome, Runner, Study};
 use crate::{Result, account, limits, secrets};
 
 pub const HELP: &str = "\
   study plan <study.json> <screen|pilot>
       Print the stage's runs in order. Starts nothing.
+  study init <study.json> <dir>
+      Start the ledger, so that earlier use can be charged to it.
   study run <study.json> <dir> <screen|pilot>
       Make the stage's remaining runs, until done or stopped by a limit.
       A block that was cut off is made again from its first run.
@@ -39,6 +41,9 @@ pub const HELP: &str = "\
       Record the use of a session whose use is unknown.
   study charge <dir> <id> <tokens> <why>
       Record use outside the runner, such as a review done by an agent.
+  study charge-control <dir> <control report> [<tokens>]
+      Record what an isolation control used, passed or not, from its report.
+      <tokens> is only for a report that does not say all of it.
   study resume <dir> <why>
       Lift a pause that needs a person.";
 
@@ -50,6 +55,10 @@ pub fn command(args: &[&str]) -> Result<u8> {
             let stage = Stage::parse(stage)?;
             let questions = schedule::questions(&study.corpus)?;
             print(&schedule::plan(stage, &questions, study.seed)?)
+        }
+        ["init", study, dir] => {
+            Runner::open(Path::new(study), Path::new(dir))?;
+            Ok(0)
         }
         ["run", study, dir, stage] => {
             // Refused before anything is opened.
@@ -117,18 +126,29 @@ pub fn command(args: &[&str]) -> Result<u8> {
                 },
             )
         }
-        ["charge", dir, id, tokens, why] => {
-            let mut ledger = Ledger::existing(Path::new(dir))?;
-            let seen = |e: &Entry| matches!(e, Entry::External { id: seen, .. } if seen == id);
-            if ledger.entries().iter().any(seen) {
-                return Err(format!("{id} is already charged"));
-            }
-            let entry = Entry::External {
-                id: (*id).into(),
-                tokens: number(tokens)?,
-                why: (*why).into(),
+        ["charge", dir, id, tokens, why] => charge(dir, id, number(tokens)?, why),
+        ["charge-control", dir, report, given @ ..] => {
+            let control = ControlUse::read(Path::new(report))?;
+            let tokens = match (control.tokens, given) {
+                (Some(tokens), []) => tokens,
+                (Some(tokens), _) => {
+                    return Err(format!(
+                        "{report} says that it used {tokens}: give no figure"
+                    ));
+                }
+                (None, [tokens]) => number(tokens)?,
+                (None, _) => {
+                    return Err(format!(
+                        "{report} does not say all that it used: give the tokens, at least {}",
+                        control.at_least
+                    ));
+                }
             };
-            record(&mut ledger, entry)
+            if tokens < control.at_least {
+                return Err(format!("{report} used at least {}", control.at_least));
+            }
+            let why = format!("isolation control {}", control.run_id);
+            charge(dir, &control.id, tokens, &why)
         }
         ["resume", dir, why] => {
             let mut ledger = Ledger::existing(Path::new(dir))?;
@@ -136,6 +156,24 @@ pub fn command(args: &[&str]) -> Result<u8> {
         }
         _ => Err(format!("unrecognised arguments\n\n{HELP}")),
     }
+}
+
+/// Records use from outside the runner, once for each `id`.
+fn charge(dir: &str, id: &str, tokens: u64, why: &str) -> Result<u8> {
+    let mut ledger = Ledger::existing(Path::new(dir))?;
+    let seen = |e: &Entry| matches!(e, Entry::External { id: seen, .. } if seen == id);
+    if ledger.entries().iter().any(seen) {
+        return Err(format!("{id} is already charged"));
+    }
+    if tokens == 0 {
+        return Err(format!("{id}: unknown use is not zero, so give a figure"));
+    }
+    let entry = Entry::External {
+        id: id.into(),
+        tokens,
+        why: why.into(),
+    };
+    record(&mut ledger, entry)
 }
 
 /// What a reading holds, without the account's id, plan or balance.
