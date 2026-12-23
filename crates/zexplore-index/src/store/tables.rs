@@ -50,6 +50,7 @@ CREATE TABLE IF NOT EXISTS edge(
     line INTEGER NOT NULL,
     column INTEGER NOT NULL,
     kind INTEGER NOT NULL,
+    n INTEGER NOT NULL,
     name TEXT NOT NULL,
     alias TEXT,
     from_definition INTEGER REFERENCES definition DEFERRABLE INITIALLY DEFERRED,
@@ -58,7 +59,7 @@ CREATE TABLE IF NOT EXISTS edge(
     open INTEGER NOT NULL,
     class INTEGER NOT NULL,
     target INTEGER REFERENCES definition DEFERRABLE INITIALLY DEFERRED,
-    PRIMARY KEY (file, line, column, kind)
+    PRIMARY KEY (file, line, column, kind, n)
 ) WITHOUT ROWID;
 CREATE INDEX IF NOT EXISTS edge_target ON edge(target) WHERE target IS NOT NULL;
 CREATE INDEX IF NOT EXISTS edge_from ON edge(from_definition) WHERE from_definition IS NOT NULL;
@@ -69,9 +70,10 @@ CREATE TABLE IF NOT EXISTS candidate(
     line INTEGER NOT NULL,
     column INTEGER NOT NULL,
     kind INTEGER NOT NULL,
+    n INTEGER NOT NULL,
     target INTEGER NOT NULL REFERENCES definition DEFERRABLE INITIALLY DEFERRED,
-    PRIMARY KEY (file, line, column, kind, target),
-    FOREIGN KEY (file, line, column, kind) REFERENCES edge DEFERRABLE INITIALLY DEFERRED
+    PRIMARY KEY (file, line, column, kind, n, target),
+    FOREIGN KEY (file, line, column, kind, n) REFERENCES edge DEFERRABLE INITIALLY DEFERRED
 ) WITHOUT ROWID;
 CREATE INDEX IF NOT EXISTS candidate_target ON candidate(target);
 CREATE TABLE IF NOT EXISTS data_name(
@@ -212,8 +214,9 @@ pub enum Open<'a> {
 /// Changes to the rows, published together or not at all.
 pub struct Update<'a>(pub(super) &'a Transaction<'a>);
 
-/// Line, column and kind, which are unique in a file.
-type At = (u32, u32, u8);
+/// Line, column, kind and a number from 0, because one token can name two symbols in the same way:
+/// `{ name }` in a literal is a use of the variable and of the field.
+type At = (u32, u32, u8, u32);
 
 #[derive(PartialEq, Eq)]
 struct EdgeRow {
@@ -320,17 +323,29 @@ impl Update<'_> {
         if facts.is_none() {
             self.clear(id, &["candidate", "edge"])?;
         }
-        self.put_definitions(id, facts.map_or(&[], |facts| &facts.definitions))
+        self.put_definitions(id, facts.map(|facts| facts.definitions.as_slice()))
     }
 
-    fn put_definitions(&self, file: i64, new: &[Definition]) -> Result<(), OpenError> {
+    fn put_definitions(&self, file: i64, new: Option<&[Definition]>) -> Result<(), OpenError> {
         let mut old: BTreeMap<String, i64> = self
             .0
             .prepare_cached("SELECT qualified_name, id FROM definition WHERE file = ?")?
             .query_map([file], |r| Ok((r.get(0)?, r.get(1)?)))?
             .collect::<Result<_, _>>()?;
         let mut seen = BTreeSet::new();
-        for d in new {
+        // The file's own module. An edge can lead to it, and no token names it.
+        let module = new.map(|_| Definition {
+            kind: SymbolKind::Module,
+            name: Token {
+                text: String::new(),
+                at: Position { line: 1, column: 1 },
+            },
+            qualified_name: String::new(),
+            extent: Lines { first: 1, last: 1 },
+            scope: 0,
+            body: None,
+        });
+        for d in module.iter().chain(new.unwrap_or_default()) {
             if !seen.insert(&d.qualified_name) {
                 let what = format!("two definitions are called {}", d.qualified_name);
                 return Err(OpenError::Rejected(what));
@@ -382,31 +397,38 @@ impl Update<'_> {
         edges: &[Edge],
     ) -> Result<bool, OpenError> {
         let file = self.file_id(path)?;
-        let mut new = BTreeMap::new();
+        let mut new: BTreeMap<At, EdgeRow> = BTreeMap::new();
         for edge in edges {
-            let (at, row) = self.row(path, facts, edge)?;
-            if new.insert(at, row).is_some() {
-                let what = format!("two edges of one kind at {path}:{}:{}", at.0, at.1);
-                return Err(OpenError::Rejected(what));
+            let ((line, column, kind), row) = self.row(path, facts, edge)?;
+            let mut n = 0;
+            for (_, other) in new.range((line, column, kind, 0)..=(line, column, kind, u32::MAX)) {
+                if other.target == row.target {
+                    let what =
+                        format!("two edges of one kind and target at {path}:{line}:{column}");
+                    return Err(OpenError::Rejected(what));
+                }
+                n += 1;
             }
+            new.insert((line, column, kind, n), row);
         }
         if new == self.edge_rows(file)? {
             return Ok(false);
         }
         self.clear(file, &["candidate", "edge"])?;
         let mut edge = self.0.prepare_cached(
-            "INSERT INTO edge(file, line, column, kind, name, alias, from_definition, outcome,
-                 complete, open, class, target) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            "INSERT INTO edge(file, line, column, kind, n, name, alias, from_definition, outcome,
+                 complete, open, class, target) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         )?;
         let mut candidate = self
             .0
-            .prepare_cached("INSERT INTO candidate VALUES (?, ?, ?, ?, ?)")?;
-        for ((line, column, kind), row) in new {
+            .prepare_cached("INSERT INTO candidate VALUES (?, ?, ?, ?, ?, ?)")?;
+        for ((line, column, kind, n), row) in new {
             edge.execute(params![
                 file,
                 line,
                 column,
                 kind,
+                n,
                 row.name,
                 row.alias,
                 row.from,
@@ -417,13 +439,18 @@ impl Update<'_> {
                 row.target
             ])?;
             for other in row.candidates {
-                candidate.execute(params![file, line, column, kind, other])?;
+                candidate.execute(params![file, line, column, kind, n, other])?;
             }
         }
         Ok(true)
     }
 
-    fn row(&self, path: &str, facts: &FileFacts, edge: &Edge) -> Result<(At, EdgeRow), OpenError> {
+    fn row(
+        &self,
+        path: &str,
+        facts: &FileFacts,
+        edge: &Edge,
+    ) -> Result<((u32, u32, u8), EdgeRow), OpenError> {
         let from = match edge.from {
             None => None,
             Some(n) => {
@@ -479,32 +506,32 @@ impl Update<'_> {
 
     fn edge_rows(&self, file: i64) -> Result<BTreeMap<At, EdgeRow>, OpenError> {
         let mut find = self.0.prepare_cached(
-            "SELECT line, column, kind, name, alias, from_definition, outcome, complete, class,
+            "SELECT line, column, kind, n, name, alias, from_definition, outcome, complete, class,
                  target FROM edge WHERE file = ?",
         )?;
         let row = |r: &Row| {
             let row = EdgeRow {
-                name: r.get(3)?,
-                alias: r.get(4)?,
-                from: r.get(5)?,
-                outcome: r.get(6)?,
-                complete: r.get(7)?,
-                class: r.get(8)?,
-                target: r.get(9)?,
+                name: r.get(4)?,
+                alias: r.get(5)?,
+                from: r.get(6)?,
+                outcome: r.get(7)?,
+                complete: r.get(8)?,
+                class: r.get(9)?,
+                target: r.get(10)?,
                 candidates: BTreeSet::new(),
             };
-            Ok(((r.get(0)?, r.get(1)?, r.get(2)?), row))
+            Ok(((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?), row))
         };
         let mut rows = find
             .query_map([file], row)?
             .collect::<Result<BTreeMap<At, EdgeRow>, _>>()?;
         let mut others = self
             .0
-            .prepare_cached("SELECT line, column, kind, target FROM candidate WHERE file = ?")?;
+            .prepare_cached("SELECT line, column, kind, n, target FROM candidate WHERE file = ?")?;
         let mut others = others.query([file])?;
         while let Some(r) = others.next()? {
-            if let Some(row) = rows.get_mut(&(r.get(0)?, r.get(1)?, r.get(2)?)) {
-                row.candidates.insert(r.get(3)?);
+            if let Some(row) = rows.get_mut(&(r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)) {
+                row.candidates.insert(r.get(4)?);
             }
         }
         Ok(rows)
@@ -538,14 +565,15 @@ pub struct StoredSite {
     pub reason: Option<Reason>,
 }
 
-/// Every list is in the order of the graph semantics: path bytes, line, column (EXP-DET-001).
-pub(super) fn definitions(db: &Connection, name: &str) -> Result<Vec<StoredDefinition>, OpenError> {
-    let mut find = db.prepare_cached(
-        "SELECT d.id, f.path, d.qualified_name, d.kind, d.line, d.column, d.first, d.last
-         FROM definition d JOIN file f ON f.id = d.file
-         WHERE d.name = ? ORDER BY f.path, d.line, d.column",
-    )?;
-    let mut rows = find.query([name])?;
+const DEFINITION: &str =
+    "SELECT d.id, f.path, d.qualified_name, d.kind, d.name, d.line, d.column, d.first, d.last
+     FROM definition d JOIN file f ON f.id = d.file";
+
+fn read_definitions(
+    find: &mut Statement,
+    by: impl Params,
+) -> Result<Vec<StoredDefinition>, OpenError> {
+    let mut rows = find.query(by)?;
     let mut found = Vec::new();
     while let Some(r) = rows.next()? {
         let kind: String = r.get(3)?;
@@ -555,19 +583,40 @@ pub(super) fn definitions(db: &Connection, name: &str) -> Result<Vec<StoredDefin
             qualified_name: r.get(2)?,
             kind: serde_json::from_value(kind.into()).map_err(damaged)?,
             name: Token {
-                text: name.into(),
+                text: r.get(4)?,
                 at: Position {
-                    line: r.get(4)?,
-                    column: r.get(5)?,
+                    line: r.get(5)?,
+                    column: r.get(6)?,
                 },
             },
             extent: Lines {
-                first: r.get(6)?,
-                last: r.get(7)?,
+                first: r.get(7)?,
+                last: r.get(8)?,
             },
         });
     }
     Ok(found)
+}
+
+/// Every list is in the order of the graph semantics: path bytes, line, column (EXP-DET-001).
+/// No token names a file's own module, so it is never in this one.
+pub(super) fn definitions(db: &Connection, name: &str) -> Result<Vec<StoredDefinition>, OpenError> {
+    let mut find = db.prepare_cached(&format!(
+        "{DEFINITION} WHERE d.name = ? AND d.qualified_name != ''
+         ORDER BY f.path, d.line, d.column, d.qualified_name"
+    ))?;
+    read_definitions(&mut find, [name])
+}
+
+pub(super) fn definition(
+    db: &Connection,
+    path: &str,
+    qualified_name: &str,
+) -> Result<Option<StoredDefinition>, OpenError> {
+    let mut find = db.prepare_cached(&format!(
+        "{DEFINITION} WHERE f.path = ? AND d.qualified_name = ?"
+    ))?;
+    Ok(read_definitions(&mut find, [path, qualified_name])?.pop())
 }
 
 const SITE: &str = "f.path, e.kind, e.name, e.line, e.column,
@@ -606,7 +655,7 @@ pub(super) fn references(
     let overrides = number(&KINDS, EdgeKind::Overrides);
     let mut find = db.prepare_cached(&format!(
         "SELECT {SITE} FROM edge e JOIN file f ON f.id = e.file
-         WHERE e.target = ? AND e.kind != ? ORDER BY f.path, e.line, e.column, e.kind"
+         WHERE e.target = ? AND e.kind != ? ORDER BY f.path, e.line, e.column, e.kind, e.n"
     ))?;
     sites(&mut find, params![target.0, overrides])
 }
@@ -631,16 +680,17 @@ pub(super) fn open_sites(
         .query_row([name], |r| r.get::<_, i64>(0))? as u64;
     let mut find = db.prepare_cached(&format!(
         "SELECT {SITE} FROM {from} ON f.id = e.file WHERE {condition}
-         ORDER BY f.path, e.line, e.column, e.kind LIMIT ?2"
+         ORDER BY f.path, e.line, e.column, e.kind, e.n LIMIT ?2"
     ))?;
     let rows = sites(&mut find, params![name, limit])?;
     Ok(First { total, rows })
 }
 
-/// The name of a definition and every alias that an import or re-export gives it, sorted.
+/// The name of a definition and every alias that an import or re-export gives it, sorted. The
+/// file's own module has only aliases.
 pub(super) fn names(db: &Connection, of: DefinitionKey) -> Result<Vec<String>, OpenError> {
     let mut find = db.prepare_cached(
-        "SELECT name FROM definition WHERE id = ?1
+        "SELECT name FROM definition WHERE id = ?1 AND qualified_name != ''
          UNION SELECT alias FROM edge WHERE target = ?1 AND alias IS NOT NULL ORDER BY 1",
     )?;
     let names = find.query_map([of.0], |r| r.get(0))?;

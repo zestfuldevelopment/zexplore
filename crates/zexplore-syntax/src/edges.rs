@@ -16,7 +16,7 @@ pub enum EdgeKind {
     Overrides,
 }
 
-/// A definition, by the pair that is unique in a snapshot. It stays the same when lines move, but
+/// A definition, by the pair that is unique in a snapshot. An empty name is the file's own module. It stays the same when lines move, but
 /// the `~2` of a repeated name can move to another definition when its file changes.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct Target {
@@ -58,7 +58,8 @@ pub enum Outcome {
     },
 }
 
-/// One use of a name. A site has at most one edge of each kind.
+/// One use of a name. A token can have several edges, also of one kind if their targets differ:
+/// `{ name }` in a literal uses the variable and the field.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Edge {
     pub kind: EdgeKind,

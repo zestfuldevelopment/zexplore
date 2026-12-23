@@ -137,6 +137,14 @@ impl View<'_> {
     pub fn definitions(&self, name: &str) -> Result<Vec<StoredDefinition>, OpenError> {
         tables::definitions(&self.tx, name)
     }
+    /// The definition with this identity. An empty qualified name is the file's own module.
+    pub fn definition(
+        &self,
+        path: &str,
+        qualified_name: &str,
+    ) -> Result<Option<StoredDefinition>, OpenError> {
+        tables::definition(&self.tx, path, qualified_name)
+    }
     /// The sites that name this definition, without overrides and without sites that only may
     /// reach it.
     pub fn references(&self, target: DefinitionKey) -> Result<Vec<StoredSite>, OpenError> {
