@@ -7,7 +7,7 @@ It uses only the engine's public interface, so it sees what any caller sees.
 ```sh
 zexplore-eval score questions corpus/fixtures > questions.jsonl
 zexplore-ask answers questions.jsonl --fixtures corpus/fixtures --work <empty dir> --out <folder>
-zexplore-ask sample --repository <dir> --copy <dir> --work <empty dir> --out <folder>
+zexplore-ask sample --repository <dir> --copy <dir> --work <empty dir> --out <folder> [--threads <n>]
 ```
 
 - **`answers`** makes a Git repository of each fixture in the work directory. It writes `results.jsonl`, which is each question with the engine's answer as `result`.
@@ -40,4 +40,12 @@ In `complete.jsonl` and `folders.jsonl`:
 
 **What the lists cannot hold:** uses of a file's own module, because no name leads to it. Sites without a certain target, uses of something outside the repository, and overrides are left out on purpose.
 
-Use a release build. The engine compares the whole repository with its index for every question. It never replaces a file that is there already.
+**`sample` can take an hour,** because the engine compares the whole repository with its index for every question. So use a release build.
+
+- It asks 4 questions at a time, or as many as `--threads` says. The lists have the same bytes either way.
+- It says on stderr how many questions of each part are answered.
+- After every 512 questions it keeps the answers in `answers.jsonl` in the work directory. If it was stopped, run the same command again: it goes on from there, and writes the same bytes as a run without a stop.
+- It refuses to go on if the program or a file in the repository or in the copy is another one.
+- `answers.jsonl` holds names, places and answers. For a sealed repository, keep the work directory as closed as the lists, and delete it afterwards.
+
+Neither command replaces a file that is there already.

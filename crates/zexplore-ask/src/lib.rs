@@ -3,10 +3,12 @@
 //!
 //! No message may show a name, a path or an answer, because whoever runs this on a sealed
 //! repository may not see them. So an error says which question it was by its number only.
+use kept::Kept;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write;
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -18,9 +20,29 @@ use zexplore_index::worktree::{Entry, Known, Scope, Worktree};
 use zexplore_syntax::facts::SymbolKind;
 use zexplore_syntax::lang::{Grammar, extract_all};
 
+mod kept;
+
 pub type Result<T> = std::result::Result<T, String>;
 
 const THREADS: usize = 4;
+
+/// How a long run works. The lists do not depend on it.
+#[derive(Clone, Copy)]
+pub struct Pace {
+    /// So many questions are asked at the same time.
+    pub threads: usize,
+    /// After so many questions the answers are kept.
+    pub block: usize,
+}
+
+impl Default for Pace {
+    fn default() -> Pace {
+        Pace {
+            threads: THREADS,
+            block: 512,
+        }
+    }
+}
 
 /// The commit of this program and of the engine in it.
 pub const COMMIT: &str = env!("ZEXPLORE_COMMIT");
@@ -72,7 +94,14 @@ fn not_there(out: &Path, files: &[&str]) -> Result<()> {
 }
 
 /// The files in a supported language, as they were when the index was made.
-struct Sources(BTreeMap<String, (Grammar, Vec<u8>)>);
+struct Sources(BTreeMap<String, Source>);
+
+struct Source {
+    grammar: Grammar,
+    bytes: Vec<u8>,
+    /// Where each line ends, without its line break.
+    ends: Vec<usize>,
+}
 
 /// How many places the lists hold, and how many of them are nowhere in the source.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -81,20 +110,39 @@ struct Places {
     missing: usize,
 }
 
+impl Source {
+    fn new(grammar: Grammar, bytes: Vec<u8>) -> Source {
+        let breaks = bytes.iter().enumerate().filter(|(_, b)| **b == b'\n');
+        let ends = breaks.map(|(at, _)| at).chain([bytes.len()]).collect();
+        Source {
+            grammar,
+            bytes,
+            ends,
+        }
+    }
+
+    /// The line with this number, from 1.
+    fn line(&self, number: usize) -> Option<&[u8]> {
+        let before = number.checked_sub(1)?;
+        let end = *self.ends.get(before)?;
+        let first = before.checked_sub(1).map_or(0, |last| self.ends[last] + 1);
+        let line = &self.bytes[first..end];
+        Some(line.strip_suffix(b"\r").unwrap_or(line))
+    }
+}
+
 impl Sources {
     /// Whether a character starts at this place.
     fn has(&self, place: &Value) -> bool {
         let number = |key: &str| place[key].as_u64().and_then(|n| usize::try_from(n).ok());
-        let file = place["path"].as_str().and_then(|path| self.0.get(path));
-        let (Some((_, source)), Some(line), Some(column)) =
-            (file, number("line"), number("column"))
+        let source = place["path"].as_str().and_then(|path| self.0.get(path));
+        let (Some(source), Some(line), Some(column)) = (source, number("line"), number("column"))
         else {
             return false;
         };
-        let mut lines = source.split(|byte| *byte == b'\n');
-        let line = line.checked_sub(1).and_then(|before| lines.nth(before));
-        let line = line.map(|line| line.strip_suffix(b"\r").unwrap_or(line));
-        let first = line.and_then(|line| line.get(column.checked_sub(1)?));
+        let first = source
+            .line(line)
+            .and_then(|line| line.get(column.checked_sub(1)?));
         first.is_some_and(|byte| byte & 0xc0 != 0x80)
     }
 
@@ -123,7 +171,10 @@ impl Sources {
 /// One repository with an index that was made for this run.
 pub struct Repository {
     engine: Engine,
+    threads: usize,
     sources: Sources,
+    /// Of every file, link and submodule that the engine lists.
+    digest: String,
     /// Links and submodules. The engine never reads them, by design.
     links: BTreeSet<String>,
 }
@@ -157,10 +208,12 @@ impl Repository {
             if let (Entry::File { sha256 }, Some(grammar)) = (entry, Grammar::from_path(path)) {
                 let bytes = worktree.bytes(path, sha256);
                 let bytes = bytes.ok_or("a file changed during the run")?;
-                sources.insert(path.clone(), (grammar, bytes));
+                sources.insert(path.clone(), Source::new(grammar, bytes));
             }
         }
         Ok(Repository {
+            threads: THREADS,
+            digest: sha256(format!("{:?}", listing.entries).as_bytes()),
             sources: Sources(sources),
             links: links.map(|(path, _)| path.clone()).collect(),
             engine: Engine {
@@ -174,7 +227,7 @@ impl Repository {
     /// Every file in a supported language with each name that it defines.
     pub fn names(&self) -> BTreeSet<(String, String)> {
         let files = self.sources.0.values();
-        let files: Vec<_> = files.map(|(g, bytes)| (*g, &bytes[..])).collect();
+        let files: Vec<_> = files.map(|f| (f.grammar, &f.bytes[..])).collect();
         let mut names = BTreeSet::new();
         for (path, facts) in self.sources.0.keys().zip(extract_all(&files)) {
             let own = facts.definitions.into_iter().map(|d| d.name.text);
@@ -197,12 +250,17 @@ impl Repository {
 
     /// The answers in the order of the requests. The first error ends the work.
     pub fn ask_all(&self, requests: &[Value]) -> Result<Vec<QueryResult>> {
-        let (next, stop) = (AtomicUsize::new(0), AtomicBool::new(false));
+        self.ask_some(requests, 0..requests.len())
+    }
+
+    /// The same for a part of them.
+    fn ask_some(&self, requests: &[Value], part: Range<usize>) -> Result<Vec<QueryResult>> {
+        let (next, stop) = (AtomicUsize::new(part.start), AtomicBool::new(false));
         let work = || {
             let mut own = Vec::new();
             while !stop.load(Ordering::Relaxed) {
                 let at = next.fetch_add(1, Ordering::Relaxed);
-                let Some(request) = requests.get(at) else {
+                let Some(request) = requests[..part.end].get(at) else {
                     break;
                 };
                 let answer = self.ask(request);
@@ -214,7 +272,7 @@ impl Repository {
             own
         };
         let mut all = std::thread::scope(|scope| {
-            let threads: Vec<_> = (0..THREADS).map(|_| scope.spawn(work)).collect();
+            let threads: Vec<_> = (0..self.threads).map(|_| scope.spawn(work)).collect();
             let joined = threads.into_iter().map(|t| t.join().expect("no panic"));
             joined.flatten().collect::<Vec<_>>()
         });
@@ -255,24 +313,24 @@ fn place(path: &str, at: zexplore_syntax::facts::Position) -> Value {
 }
 
 /// What the engine says about the uses of names, asked in one repository.
-#[derive(Default)]
 struct Uses {
     /// Site and target of each use, as lines of `reported.jsonl`.
     reported: BTreeSet<String>,
     /// One line for each question, with what `complete` adds.
-    lines: Vec<String>,
-    complete: usize,
-    /// Answers that name links or submodules, which the engine never follows.
-    with_links: usize,
-    /// In `lines`, and in `reported`, which is written for the whole repository only.
-    places: Places,
-    in_reported: Places,
+    lines: Vec<Value>,
 }
 
 impl Uses {
     fn counts(&self) -> Value {
-        json!({"questions": self.lines.len(), "complete_answers": self.complete,
-            "answers_with_links": self.with_links})
+        let count = |is: &dyn Fn(&Value) -> bool| self.lines.iter().filter(|l| is(l)).count();
+        // The engine never follows links and submodules, and says so.
+        let with_links = |line: &Value| {
+            let mut reasons = line["reasons"].as_array().into_iter().flatten();
+            reasons.any(|reason| reason == "skipped_files")
+        };
+        json!({"questions": self.lines.len(),
+            "complete_answers": count(&|line| line["complete"] == true),
+            "answers_with_links": count(&with_links)})
     }
 }
 
@@ -280,6 +338,7 @@ impl Uses {
 /// folder.
 fn uses(
     repository: &Repository,
+    (kept, part): (&mut Kept, &str),
     asked: &[(Option<&str>, &str)],
     line: impl Fn(Option<&str>, &str) -> Value,
 ) -> Result<Uses> {
@@ -293,84 +352,100 @@ fn uses(
         request
     };
     let requests: Vec<Value> = asked.iter().map(request).collect();
-    let mut uses = Uses::default();
-    for ((file, name), result) in asked.iter().zip(repository.ask_all(&requests)?) {
-        let Some(Answer::References { subjects, sites }) = &result.answer else {
-            return Err("an answer is not about references".into());
+    let answers = kept.all(part, asked.len(), |block| {
+        let results = repository.ask_some(&requests, block.clone())?;
+        let answer = |((file, name), result): (&(Option<&str>, &str), &QueryResult)| {
+            found_uses(line(*file, name), file.is_some(), result)
         };
-        let complete = result.status == Status::Complete;
-        let mut line = line(*file, name);
-        line["operation"] = json!("references");
-        line["complete"] = json!(complete);
-        if file.is_some() {
-            line["symbols"] = json!(subjects.len());
-        }
-        let mut found = Vec::new();
-        for site in sites {
-            let target = subjects.get(site.to).ok_or("a use has no target")?;
-            let at = target.name_at;
-            let pair = json!({
-                "site": place(&site.citation.path, site.at),
-                "target": place(&target.citation.path, at),
-                // The whole file, and not a namespace, which has a name.
-                "module": target.kind == SymbolKind::Module && (at.line, at.column) == (1, 1),
-                "evidence": site.evidence.class,
-            });
-            found.push(pair["site"].clone());
-            if uses.reported.insert(pair.to_string()) {
-                repository.sources.count(&pair, &mut uses.in_reported);
-            }
-        }
-        if complete {
-            // To grade the claim, one has to know what it was about and what it held.
-            let [subject] = &subjects[..] else {
-                return Err("a complete answer is about several symbols, or about none".into());
-            };
-            line["definition"] = place(&subject.citation.path, subject.name_at);
-            line["uses"] = json!(found);
-        }
-        let gaps = result.completeness.iter().flat_map(|c| &c.reasons);
-        let gaps: Vec<&Gap> = gaps.collect();
-        line["reasons"] = gaps.iter().map(|gap| json!(gap)["code"].take()).collect();
-        for gap in &gaps {
-            // A missed use is disclosed only if the answer about its symbol names it here. The
-            // engine lists the first ones only, so the number of all of them says what is unknown.
-            if let Gap::UnresolvedSites { sites, total } = gap {
-                let sites = sites.iter().map(|s| place(&s.citation.path, s.at));
-                line["unresolved"] = json!({"sites": sites.collect::<Value>(), "total": total});
-            }
-        }
-        repository.sources.count(&line, &mut uses.places);
-        uses.lines.push(line.to_string());
-        uses.complete += usize::from(complete);
-        let skipped = |gap: &&Gap| matches!(gap, Gap::SkippedFiles { .. });
-        uses.with_links += usize::from(gaps.iter().any(skipped));
+        asked[block].iter().zip(&results).map(answer).collect()
+    })?;
+    let mut uses = Uses {
+        reported: BTreeSet::new(),
+        lines: Vec::with_capacity(answers.len()),
+    };
+    for mut answer in answers {
+        let pairs = answer["reported"].as_array().into_iter().flatten();
+        uses.reported.extend(pairs.map(Value::to_string));
+        uses.lines.push(answer["line"].take());
     }
     Ok(uses)
+}
+
+/// One answer: what it reports, and its line in a list.
+fn found_uses(mut line: Value, in_folder: bool, result: &QueryResult) -> Result<Value> {
+    let Some(Answer::References { subjects, sites }) = &result.answer else {
+        return Err("an answer is not about references".into());
+    };
+    let complete = result.status == Status::Complete;
+    line["operation"] = json!("references");
+    line["complete"] = json!(complete);
+    if in_folder {
+        line["symbols"] = json!(subjects.len());
+    }
+    let (mut reported, mut found) = (Vec::new(), Vec::new());
+    for site in sites {
+        let target = subjects.get(site.to).ok_or("a use has no target")?;
+        let at = target.name_at;
+        let pair = json!({
+            "site": place(&site.citation.path, site.at),
+            "target": place(&target.citation.path, at),
+            // The whole file, and not a namespace, which has a name.
+            "module": target.kind == SymbolKind::Module && (at.line, at.column) == (1, 1),
+            "evidence": site.evidence.class,
+        });
+        found.push(pair["site"].clone());
+        reported.push(pair);
+    }
+    if complete {
+        // To grade the claim, one has to know what it was about and what it held.
+        let [subject] = &subjects[..] else {
+            return Err("a complete answer is about several symbols, or about none".into());
+        };
+        line["definition"] = place(&subject.citation.path, subject.name_at);
+        line["uses"] = json!(found);
+    }
+    let gaps: Vec<&Gap> = result
+        .completeness
+        .iter()
+        .flat_map(|c| &c.reasons)
+        .collect();
+    line["reasons"] = gaps.iter().map(|gap| json!(gap)["code"].take()).collect();
+    for gap in &gaps {
+        // A missed use is disclosed only if the answer about its symbol names it here. The
+        // engine lists the first ones only, so the number of all of them says what is unknown.
+        if let Gap::UnresolvedSites { sites, total } = gap {
+            let sites = sites.iter().map(|s| place(&s.citation.path, s.at));
+            line["unresolved"] = json!({"sites": sites.collect::<Value>(), "total": total});
+        }
+    }
+    Ok(json!({"line": line, "reported": reported}))
 }
 
 /// Every definition that the engine gives for the names, as lines of `definitions.jsonl`.
 fn definitions(
     repository: &Repository,
-    names: &BTreeSet<&str>,
-) -> Result<(BTreeSet<String>, Places)> {
+    kept: &mut Kept,
+    names: &[&str],
+) -> Result<BTreeSet<String>> {
     let request =
         |name: &&str| json!({"version": 1, "operation": "definitions", "target": {"name": name}});
     let requests: Vec<Value> = names.iter().map(request).collect();
-    let (mut found, mut places) = (BTreeSet::new(), Places::default());
-    for (name, result) in names.iter().zip(repository.ask_all(&requests)?) {
-        let Some(Answer::Definitions { symbols }) = &result.answer else {
-            return Err("an answer is not about definitions".into());
+    let answers = kept.all("definitions", names.len(), |block| {
+        let results = repository.ask_some(&requests, block.clone())?;
+        let answer = |(name, result): (&&str, &QueryResult)| {
+            let Some(Answer::Definitions { symbols }) = &result.answer else {
+                return Err("an answer is not about definitions".to_string());
+            };
+            let line = symbols.iter().map(|symbol| {
+                json!({"name": name, "definition": place(&symbol.citation.path, symbol.name_at),
+                    "kind": symbol.kind, "evidence": symbol.evidence.class})
+            });
+            Ok(line.collect())
         };
-        for symbol in symbols {
-            let line = json!({"name": name, "definition": place(&symbol.citation.path, symbol.name_at),
-                "kind": symbol.kind, "evidence": symbol.evidence.class});
-            if found.insert(line.to_string()) {
-                repository.sources.count(&line, &mut places);
-            }
-        }
-    }
-    Ok((found, places))
+        names[block].iter().zip(&results).map(answer).collect()
+    })?;
+    let lines = answers.iter().flat_map(|lines| lines.as_array()).flatten();
+    Ok(lines.map(Value::to_string).collect())
 }
 
 /// The folder that holds a file, or nothing for one at the top of the repository.
@@ -378,16 +453,20 @@ fn folder_of(path: &str) -> Option<&str> {
     path.rsplit_once('/').map(|(folder, _)| folder)
 }
 
-fn text<'l>(lines: impl IntoIterator<Item = &'l String>) -> String {
-    lines
-        .into_iter()
-        .flat_map(|line| [line.as_str(), "\n"])
-        .collect()
+fn text(lines: impl IntoIterator<Item = impl std::fmt::Display>) -> String {
+    let lines = lines.into_iter().map(|line| format!("{line}\n"));
+    lines.collect()
 }
 
 /// Writes the four lists of a repository, and `run.json` about them.
 /// Returns what is in `run.json`, which holds only numbers and digests.
-pub fn sample(repository: &Path, copy: &Path, work: &Path, out: &Path) -> Result<Value> {
+pub fn sample(
+    repository: &Path,
+    copy: &Path,
+    work: &Path,
+    out: &Path,
+    pace: Pace,
+) -> Result<Value> {
     not_there(
         out,
         &[
@@ -398,27 +477,45 @@ pub fn sample(repository: &Path, copy: &Path, work: &Path, out: &Path) -> Result
             "run.json",
         ],
     )?;
-    let whole = Repository::new(repository, work.join("index-whole"))?;
+    let indexes = ["index-whole", "index-copy"];
+    let mut kept = Kept::open(work, &indexes, pace.block)?;
+    let mut whole = Repository::new(repository, work.join(indexes[0]))?;
+    let mut copy = Repository::new(copy, work.join(indexes[1]))?;
+    (whole.threads, copy.threads) = (pace.threads, pace.threads);
     let defined = whole.names();
+    if copy.names() != defined {
+        return Err("the copy defines other names than the repository".into());
+    }
+    kept.belongs_to(&format!("{} {}", whole.digest, copy.digest))?;
+
     let names: BTreeSet<&str> = defined.iter().map(|(_, name)| &**name).collect();
+    let names: Vec<&str> = names.into_iter().collect();
     let everywhere: Vec<_> = names.iter().map(|name| (None, *name)).collect();
     let scope = |scope: &'static str| move |_: Option<&str>, name: &str| json!({"name": name, "scope": scope});
-    let in_whole = uses(&whole, &everywhere, scope("whole"))?;
-    let (found, places) = definitions(&whole, &names)?;
+    let in_whole = uses(&whole, (&mut kept, "whole"), &everywhere, scope("whole"))?;
+    let found = definitions(&whole, &mut kept, &names)?;
     // A file at the top has no folder of its own to ask about.
     let folders = defined.iter().filter(|(file, _)| folder_of(file).is_some());
     let folders: Vec<_> = folders.map(|(f, name)| (Some(&**f), &**name)).collect();
     let in_folders = uses(
         &whole,
+        (&mut kept, "folders"),
         &folders,
         |file, name| json!({"file": file, "name": name}),
     )?;
+    let in_copy = uses(&copy, (&mut kept, "copy"), &everywhere, scope("copy"))?;
 
-    let copy = Repository::new(copy, work.join("index-copy"))?;
-    if copy.names() != defined {
-        return Err("the copy defines other names than the repository".into());
+    let mut places = Places::default();
+    for line in in_whole.reported.iter().chain(&found) {
+        let line: Value = serde_json::from_str(line).map_err(|e| e.to_string())?;
+        whole.sources.count(&line, &mut places);
     }
-    let in_copy = uses(&copy, &everywhere, scope("copy"))?;
+    for line in in_whole.lines.iter().chain(&in_folders.lines) {
+        whole.sources.count(line, &mut places);
+    }
+    for line in &in_copy.lines {
+        copy.sources.count(line, &mut places);
+    }
     let files = [
         ("reported.jsonl", text(&in_whole.reported)),
         (
@@ -428,17 +525,9 @@ pub fn sample(repository: &Path, copy: &Path, work: &Path, out: &Path) -> Result
         ("folders.jsonl", text(&in_folders.lines)),
         ("definitions.jsonl", text(&found)),
     ];
-    let all = [
-        in_whole.in_reported,
-        in_whole.places,
-        places,
-        in_folders.places,
-        in_copy.places,
-    ];
     let counts = json!({"reported": in_whole.reported.len(), "definitions": found.len(), "whole": in_whole.counts(),
         "copy": in_copy.counts(), "folders": in_folders.counts(),
-        "places": all.iter().map(|p| p.written).sum::<usize>(),
-        "places_that_do_not_exist": all.iter().map(|p| p.missing).sum::<usize>()});
+        "places": places.written, "places_that_do_not_exist": places.missing});
     record(out, &files, counts)
 }
 
@@ -539,7 +628,8 @@ mod tests {
     fn exp_acc_001_a_place_that_is_not_in_the_source_is_counted() {
         let source = "# \u{e9}\r\nload()\n".as_bytes().to_vec();
         let files = [("a.py", source), ("empty.py", Vec::new())];
-        let files = files.map(|(path, bytes)| (path.to_string(), (Grammar::Python, bytes)));
+        let files =
+            files.map(|(path, bytes)| (path.to_string(), Source::new(Grammar::Python, bytes)));
         let sources = Sources(files.into());
         let at = |path: &str, line: u64, column: u64| json!({"path": path, "line": line, "column": column});
         let missing = |line: Value| {
