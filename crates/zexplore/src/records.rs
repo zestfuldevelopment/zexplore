@@ -10,7 +10,7 @@ use zexplore_index::store::{DefinitionKey, OpenError, StoredDefinition, StoredEd
 use zexplore_syntax::edges::EdgeKind;
 use zexplore_syntax::evidence::EvidenceClass;
 use zexplore_syntax::facts::{
-    Binding, FileFacts, Import, Position, Qualifier, ScopeKind, Site, SymbolKind,
+    Binding, FileFacts, Import, Language, Position, Qualifier, ScopeKind, Site, SymbolKind,
 };
 use zexplore_syntax::lang::{Grammar, extract};
 use zexplore_syntax::written::{NAMED, What, Written, written};
@@ -104,6 +104,9 @@ pub struct Subject {
     pub is_top_level: bool,
     /// The methods that it overrides, up to the first.
     pub overrides: BTreeSet<DefinitionKey>,
+    /// In TypeScript, what else its file declares under its name: a type beside a value. An
+    /// import of the name brings each of them.
+    pub twins: BTreeSet<DefinitionKey>,
 }
 
 impl Subject {
@@ -117,6 +120,18 @@ impl Subject {
                 }
             }
         }
+        let mut twins = BTreeSet::new();
+        if Grammar::from_path(&of.path).is_some_and(|g| g.language() == Language::TypeScript) {
+            let name = |d: &StoredDefinition| {
+                let name = d.qualified_name.split('~').next();
+                name.unwrap_or_default().to_owned()
+            };
+            for other in view.definitions(&of.name.text)? {
+                if other.path == of.path && other.key != of.key && name(&other) == name(of) {
+                    twins.insert(other.key);
+                }
+            }
+        }
         // A member of an object without a name has no other name before its own.
         let is_member = matches!(
             of.kind,
@@ -126,6 +141,7 @@ impl Subject {
             key: of.key,
             is_top_level: !is_member && !of.qualified_name.contains('.'),
             overrides,
+            twins,
         })
     }
 }
@@ -212,6 +228,14 @@ impl File<'_> {
         }
         if (uses.iter()).any(|edge| edge.to == Some(self.subject.key)) {
             return true;
+        }
+        // An import brings each meaning of the name, and here the subject's is not recorded.
+        let brings_twin = |edge: &&StoredEdge| {
+            matches!(edge.kind, EdgeKind::Imports | EdgeKind::ReExports)
+                && edge.to.is_some_and(|to| self.subject.twins.contains(&to))
+        };
+        if uses.iter().any(brings_twin) {
+            return false;
         }
         let sites = facts.sites.iter().filter(|site| site.name.at == at);
         let sites: Vec<&Site> = sites.collect();
