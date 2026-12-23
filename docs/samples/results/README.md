@@ -12,10 +12,11 @@ zexplore's own types wrote these, and a test compares them with the files.
 | --- | --- | --- |
 | [complete.json](complete.json) | All uses of one Python function, with a correlation ID | Complete |
 | [partial.json](partial.json) | Uses of a Rust function, with the reason `unexpanded_macros`. Every answer about Rust symbols has it for now. | Partial. These uses are valid, and there may be others. |
+| [declarations.json](declarations.json) | Where a Python property is defined, with its setter in `declarations` | Complete. The property is defined at its getter. The setter is a further place of the same symbol. |
 | [denied.json](denied.json) | A request for a path outside the grant | Refused. No work started. |
 | [unsupported.json](unsupported.json) | An operation that this version does not offer | Failed. No work started. |
 
-**They are not a measurement.** The query engine wrote the first two, from two small made-up projects. A person gave the links between the files, although the results name the resolver, as every reference does. The request IDs, the times, the configuration digest and the digest of the rules (`0123456789ab`) are fixed values.
+**They are not a measurement.** The query engine wrote the first three, from three small made-up projects. A person gave the links between the files, although the results name the resolver, as every reference does. The request IDs, the times, the configuration digest and the digest of the rules (`0123456789ab`) are fixed values.
 
 ## Made-up results
 

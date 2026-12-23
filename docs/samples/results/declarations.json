@@ -1,0 +1,63 @@
+{
+  "version": 1,
+  "request_id": "00000000-0000-4000-8000-000000000005",
+  "status": "complete",
+  "snapshot": {
+    "rule": "zexplore-worktree-1",
+    "digest": "574e983c2da16c1556c8f9dd3aee23bb51531985d144213da81ef311cec913f8",
+    "configuration_digest": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+    "uncommitted_changes": null,
+    "content_state": "not_git"
+  },
+  "answer": {
+    "operation": "definitions",
+    "symbols": [
+      {
+        "qualified_name": "Box.size",
+        "kind": "method",
+        "language": "python",
+        "name_at": {
+          "line": 3,
+          "column": 9
+        },
+        "citation": {
+          "path": "box.py",
+          "lines": {
+            "first": 2,
+            "last": 4
+          }
+        },
+        "declarations": [
+          {
+            "name_at": {
+              "line": 10,
+              "column": 9
+            },
+            "citation": {
+              "path": "box.py",
+              "lines": {
+                "first": 9,
+                "last": 11
+              }
+            }
+          }
+        ],
+        "evidence": {
+          "class": "syntactic",
+          "producer": {
+            "name": "tree-sitter-python",
+            "version": "0.25.0 rules 0123456789ab"
+          }
+        }
+      }
+    ]
+  },
+  "completeness": {
+    "complete": true,
+    "reasons": []
+  },
+  "usage": {
+    "bytes_read": null,
+    "wall_ms": 1
+  }
+}

@@ -192,7 +192,9 @@ impl File<'_> {
             What::Member => return self.has_shown_uses(at),
             _ => {}
         }
-        if facts.definitions.iter().any(|d| d.name.at == at) {
+        // An answer lists the other declarations of a symbol with it.
+        let mut declared = facts.definitions.iter();
+        if declared.any(|d| d.name.at == at || d.declarations.iter().any(|o| o.at == at)) {
             return true;
         }
         // A new name in an import or export has its record where the old one stands.
