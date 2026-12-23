@@ -455,7 +455,9 @@ impl<'a> Sample<'a> {
             if counted.iter().all(|n| *n == PAIRS) {
                 break;
             }
+            // A site is a name, so a unit that is a whole line is never its unit.
             let unit = numbers.get(&pair.site).copied();
+            let unit = unit.filter(|unit| !units[unit].line);
             let mut verdict = Verdict {
                 counts: true,
                 wrong: None,
@@ -723,7 +725,8 @@ impl<'a> Sample<'a> {
     }
 
     /// Two lines for a worksheet: the number and place, and the source with the
-    /// place marked. A unit that is a whole line says so.
+    /// place marked. A unit that is a whole line says so. The engine can also give a place that
+    /// does not exist, and then the second line says that.
     pub fn show(&self, number: Option<usize>, place: &Place) -> String {
         self.printed(number, place, "")
     }
@@ -739,8 +742,13 @@ impl<'a> Sample<'a> {
 
     fn printed(&self, number: Option<usize>, place: &Place, name: &str) -> String {
         let text = self.index.line(&place.path, place.line).unwrap_or("");
-        let (at, marked) = if place.column == 0 {
+        // Only a unit can be a whole line, and it has a number.
+        let line = place.column == 0 && number.is_some();
+        let (at, marked) = if line {
             (" (whole line)".to_string(), window(text, 0, 0))
+        } else if !self.index.exists(place) {
+            let nothing = "(there is no text at this place)".to_string();
+            (format!(":{}", place.column), nothing)
         } else {
             let start = place.column - 1;
             let word = self.index.word(place).len();

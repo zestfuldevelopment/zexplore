@@ -841,11 +841,12 @@ fn sealed(name: &str) -> Fixture {
 
 /// Labels it. The engine gives this target for the call in line 2.
 fn seal(f: &Fixture, target: (&str, usize, usize)) {
+    seal_with(f, ("main.py", 2, 14), target);
+}
+
+fn seal_with(f: &Fixture, site: (&str, usize, usize), target: (&str, usize, usize)) {
     f.batches(json!([{"pairs": 385, "names": 99, "lines": 99}]));
-    f.put(
-        "reported.jsonl",
-        &reported(("main.py", 2, 14), target, false),
-    );
+    f.put("reported.jsonl", &reported(site, target, false));
     f.ok(&["units"]);
     let labels: BTreeMap<&str, &str> = [
         ("main.py:1", "defines load"),
@@ -1473,4 +1474,60 @@ fn exp_acc_005_the_sheet_of_a_use_that_proves_an_answer_false_does_not_say_who_m
         "  the target is main.py:2:5",
     ];
     assert_eq!(lines, expected);
+}
+
+#[test]
+fn exp_acc_005_a_place_that_does_not_exist_is_on_the_sheet_and_stops_nothing() {
+    // After the end of the line, after the end of the file, in no file, inside a character, and
+    // a whole line, which the engine never means.
+    let places = [
+        ("main.py", 2, 90),
+        ("main.py", 9, 5),
+        ("gone.py", 1, 5),
+        ("main.py", 4, 4),
+        ("main.py", 1, 0),
+    ];
+    let source = format!("{SOURCE}# \u{e9}\n");
+    for (number, (path, line, column)) in places.into_iter().enumerate() {
+        let f = Fixture::with(
+            &format!("nowhere-{number}"),
+            false,
+            &[("main.py", source.as_bytes())],
+        );
+        seal(&f, (path, line, column));
+        // The complete answer has the same place among its uses.
+        let answer = json!({"name": "load", "scope": "whole", "operation": "references",
+            "complete": true, "reasons": [], "definition": at("main.py", 1, 5),
+            "uses": [at("main.py", 2, 14), at(path, line, column)]});
+        f.engine(&format!("{answer}\n"), "");
+        let twin = f.twin();
+        f.ok(&["again", twin.to_str().unwrap(), "all"]);
+        let shown = format!("{path}:{line}:{column}\n    (there is no text at this place)\n");
+        let sheet = f.get("sheets/again.txt");
+        assert!(
+            sheet.contains(&format!("  the target is {shown}")),
+            "{sheet}"
+        );
+        let sheet = f.get("sheets/again-whole.txt");
+        assert!(
+            sheet.contains(&format!("  in some lists only:\n  {shown}")),
+            "{sheet}"
+        );
+        let report: Value =
+            serde_json::from_str(&f.ok(&["score", twin.to_str().unwrap()])).unwrap();
+        assert_eq!(report["result"]["a"]["result"], "not met");
+    }
+}
+
+#[test]
+fn exp_acc_001_a_site_without_a_column_is_not_the_unit_of_a_line() {
+    let f = Fixture::with("no-column", false, &[("main.py", SOURCE.as_bytes())]);
+    seal_with(&f, ("main.py", 2, 0), ("main.py", 1, 5));
+    let sealed = f.json("sealed.json");
+    let draws = sealed["a"]["draws"].as_array().unwrap();
+    assert_eq!(draws.len(), 77);
+    for draw in draws {
+        assert_eq!(draw["unit"], Value::Null);
+        assert_eq!(draw["strict"]["wrong"], "a place that does not exist");
+    }
 }
