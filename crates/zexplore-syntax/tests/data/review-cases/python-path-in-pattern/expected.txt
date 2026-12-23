@@ -1,0 +1,5 @@
+# A dotted name in a pattern is a use of each part. Two classes have RED.
+a.py:9 RED references Syntactic -> a.py#Color.RED
+a.py:11 RED references Syntactic -> a.py#Other.RED
+a.py:13 GREEN references Syntactic -> a.py#Color.GREEN
+a.py:15 Point references Syntactic -> shapes.py#Point

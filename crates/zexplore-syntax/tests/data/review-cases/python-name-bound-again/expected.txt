@@ -1,0 +1,5 @@
+# A later assignment and a `global` statement write the name of a symbol, and each has a
+# record. Two names are similar.
+a.py:3 limit references Syntactic -> a.py#limit
+a.py:5 limits references Syntactic -> a.py#limits
+a.py:6 limits references Syntactic -> a.py#limits

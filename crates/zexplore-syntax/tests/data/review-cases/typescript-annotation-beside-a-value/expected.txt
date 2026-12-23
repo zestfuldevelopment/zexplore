@@ -1,0 +1,9 @@
+# A value does not hide a type of the same name in an annotation, nor a namespace before a
+# dot in a type. Config is a parameter, a constant and a function beside interface Config.
+a.ts:3 port references Inferred -> a.ts#Config.port
+a.ts:4 port references Inferred -> a.ts#Config.port
+a.ts:5 port references Inferred -> a.ts#Config.port
+a.ts:7 ns references Syntactic -> a.ts#ns
+a.ts:7 Part references Syntactic -> a.ts#ns.Part
+a.ts:8 ns references Syntactic -> a.ts#ns
+a.ts:8 Part implements Syntactic -> a.ts#ns.Part
