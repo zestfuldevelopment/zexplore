@@ -179,7 +179,7 @@ explore-corpus runs every command, in the one sealed folder of each repository: 
 | 1 | `units` | explore-corpus labels `sheets/units-1.txt` as `first.txt`. explore-research labels `sheets/second-1.txt` as `second.txt`. |
 | 2 | `check first`, `check second` | Each labeller corrects the errors in their own file. |
 | 3 | `compare units` | explore-review settles `sheets/differences.txt` and checks `sheets/check.txt`. |
-| 4 | `check settled` | explore-corpus copies `first.txt` to `settled.txt` and enters what explore-review decided. |
+| 4 | `check settled` | explore-corpus copies `first.txt` to `settled.txt` and enters what explore-review decided. For a later batch, they add only the entries of the new units, so that earlier decisions stay. |
 | 5 | `next` | If places are to be looked at, explore-review alone opens `sheets/targets.txt` and answers in `targets.txt`. If more names or lines are needed, add a batch to `draw.json` and go back to step 1 with the new sheets. Repeat until it asks for whole answers. |
 | 6 | `check whole-first`, `check whole-second` | explore-corpus answers `sheets/whole.txt` as `whole-first.txt`, and explore-research `sheets/whole-second.txt` as `whole-second.txt`. |
 | 7 | `compare whole` | explore-review settles and checks `sheets/whole-differences.txt`. The result is `whole-settled.txt`. |
@@ -188,6 +188,7 @@ explore-corpus runs every command, in the one sealed folder of each repository: 
 **Files that must stay closed,** until the labels are sealed:
 
 - **For both labellers:** `reported.jsonl`, `sheets/targets.txt` and `targets.txt`. They show what the engine said. explore-corpus puts them in place without opening them.
+- **For explore-corpus also:** `second.txt` until their own `first.txt` passes its check, and `whole-second.txt` until `whole-first.txt` does. explore-research puts both in place, and `check` shows only unit numbers and causes.
 - **For explore-research also:** everything that comes from the first labels, until both are finished. That is `first.txt`, `settled.txt`, `fixed.txt`, `whole-first.txt`, `whole-settled.txt`, and the sheets for differences and checks.
 
 **In the trial** nobody settles anything, but `next` still reads `settled.txt`. So explore-corpus copies `first.txt` to it. There are no quotas, no `reported.jsonl`, and only 2 whole answers.
