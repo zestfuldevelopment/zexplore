@@ -1,0 +1,438 @@
+//! Takes facts from the bytes of one file with Tree-sitter, one walker per language.
+//!
+//! Nothing here opens a file or runs anything from the source (EXP-PRIV-001). Broken or hostile
+//! input gives fewer facts and says so in [`Gaps`] (EXP-COV-002).
+
+mod python;
+mod rust;
+mod typescript;
+
+use std::collections::HashSet;
+use std::collections::{BTreeMap, HashMap};
+
+use tree_sitter::{Node, Parser, Tree};
+
+use crate::evidence::Producer;
+use crate::facts::{
+    Binding, Definition, DefinitionId, FileFacts, Gaps, Import, Language, Lines, Position,
+    Qualifier, Scope, ScopeId, ScopeKind, Site, SiteKind, SymbolKind, Token,
+};
+
+/// How deep the walkers follow the parse tree. Parts below this are counted and left out.
+const MAX_DEPTH: u32 = 1000;
+
+/// The walkers recurse, and a debug build needs some 6 KiB a level. A main thread on Windows has
+/// 1 MiB, so they run on a thread with a stack that holds [`MAX_DEPTH`] levels.
+const WALKER_STACK: usize = 16 << 20;
+
+/// The grammar that reads a file.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Grammar {
+    Rust,
+    TypeScript,
+    Tsx,
+    Python,
+}
+
+impl Grammar {
+    /// The grammar for a path, by its extension, or `None` if no grammar reads it.
+    pub fn from_path(path: &str) -> Option<Grammar> {
+        match path.rsplit_once('.')?.1 {
+            "rs" => Some(Grammar::Rust),
+            "ts" | "mts" | "cts" => Some(Grammar::TypeScript),
+            "tsx" => Some(Grammar::Tsx),
+            "py" | "pyi" => Some(Grammar::Python),
+            _ => None,
+        }
+    }
+
+    pub fn language(self) -> Language {
+        match self {
+            Grammar::Rust => Language::Rust,
+            Grammar::TypeScript | Grammar::Tsx => Language::TypeScript,
+            Grammar::Python => Language::Python,
+        }
+    }
+
+    /// The grammar's name and version, for the evidence that rests on its facts.
+    pub fn producer(self) -> Producer {
+        let (name, version) = match self {
+            Grammar::Rust => ("tree-sitter-rust", "0.24.2"),
+            Grammar::TypeScript | Grammar::Tsx => ("tree-sitter-typescript", "0.23.2"),
+            Grammar::Python => ("tree-sitter-python", "0.25.0"),
+        };
+        Producer {
+            name: name.into(),
+            version: version.into(),
+        }
+    }
+
+    fn parser(self) -> Parser {
+        let grammar = match self {
+            Grammar::Rust => tree_sitter_rust::LANGUAGE,
+            Grammar::TypeScript => tree_sitter_typescript::LANGUAGE_TYPESCRIPT,
+            Grammar::Tsx => tree_sitter_typescript::LANGUAGE_TSX,
+            Grammar::Python => tree_sitter_python::LANGUAGE,
+        };
+        let mut parser = Parser::new();
+        parser
+            .set_language(&grammar.into())
+            .expect("the pinned grammar fits the pinned parser");
+        parser
+    }
+}
+
+/// The facts of one file. The same bytes always give the same facts.
+pub fn extract(grammar: Grammar, source: &[u8]) -> FileFacts {
+    on_walker_thread(|| on_this_thread(grammar, source))
+}
+
+/// [`extract`] for many files, in their order, on one thread. Starting a thread for each file
+/// costs seconds on a large repository.
+pub fn extract_all(files: &[(Grammar, &[u8])]) -> Vec<FileFacts> {
+    on_walker_thread(|| {
+        files
+            .iter()
+            .map(|(grammar, source)| on_this_thread(*grammar, source))
+            .collect()
+    })
+}
+
+fn on_walker_thread<T: Send>(work: impl FnOnce() -> T + Send) -> T {
+    std::thread::scope(|threads| {
+        std::thread::Builder::new()
+            .stack_size(WALKER_STACK)
+            .spawn_scoped(threads, work)
+            .expect("a thread can be started")
+            .join()
+            .expect("extraction does not panic")
+    })
+}
+
+fn on_this_thread(grammar: Grammar, source: &[u8]) -> FileFacts {
+    let tree = grammar
+        .parser()
+        .parse(source, None)
+        .expect("a parser with a language and no time limit returns a tree");
+    let newlines = source.iter().filter(|&&b| b == b'\n').count();
+    let unfinished = usize::from(source.last().is_some_and(|&b| b != b'\n'));
+    let mut b = Builder {
+        src: source,
+        qualified: HashMap::new(),
+        object: None,
+        walrus: None,
+        elsewhere: HashSet::new(),
+        bare: Vec::new(),
+        facts: FileFacts {
+            language: grammar.language(),
+            lines: (newlines + unfinished).max(1) as u32,
+            definitions: Vec::new(),
+            scopes: vec![new_scope(None, ScopeKind::Module)],
+            sites: Vec::new(),
+            imports: Vec::new(),
+            gaps: Gaps {
+                parse_errors: count_errors(&tree),
+                ..Gaps::default()
+            },
+        },
+    };
+    let root = tree.root_node();
+    match grammar {
+        Grammar::Rust => {
+            rust::walk(&mut b, root, 0, 0);
+            rust::settle(&mut b);
+        }
+        Grammar::TypeScript | Grammar::Tsx => typescript::walk(&mut b, root, 0, 0),
+        Grammar::Python => python::walk(&mut b, root, 0, 0),
+    }
+    drop_nameless(&mut b.facts);
+    b.facts
+}
+
+/// Error recovery can invent a name that has no text. Nothing can mean it, and a definition of
+/// it would pass for the file's own module. The builder records no binding, site or import of
+/// one; this takes out its definitions. The parse error that made it is still counted
+/// (EXP-COV-002).
+fn drop_nameless(facts: &mut FileFacts) {
+    // The new id of each definition that stays.
+    let mut kept = 0;
+    let ids: Vec<Option<DefinitionId>> = facts
+        .definitions
+        .iter()
+        .map(|d| {
+            (!d.name.text.is_empty()).then(|| {
+                kept += 1;
+                kept - 1
+            })
+        })
+        .collect();
+    facts.definitions.retain(|d| !d.name.text.is_empty());
+    for scope in &mut facts.scopes {
+        scope.definition = scope.definition.and_then(|d| ids[d]);
+        scope.type_name.take_if(|t| t.is_empty());
+        scope.bases.retain(|t| !t.is_empty());
+        for bound in scope.names.values_mut() {
+            bound.retain_mut(|binding| match binding {
+                // `export default` can point to a definition that goes.
+                Binding::Definition(d) => ids[*d].map(|id| *d = id).is_some(),
+                Binding::Local { written_type, .. } => {
+                    written_type.take_if(|t| t.is_empty());
+                    true
+                }
+                Binding::Import(_) => true,
+            });
+        }
+        scope.names.retain(|_, bound| !bound.is_empty());
+    }
+}
+
+fn count_errors(tree: &Tree) -> u32 {
+    let mut n = 0;
+    let mut stack = vec![tree.root_node()];
+    while let Some(node) = stack.pop() {
+        if node.is_error() || node.is_missing() {
+            n += 1;
+        }
+        if node.has_error() {
+            stack.extend(all_children(node));
+        }
+    }
+    n
+}
+
+fn new_scope(parent: Option<ScopeId>, kind: ScopeKind) -> Scope {
+    Scope {
+        kind,
+        parent,
+        definition: None,
+        type_name: None,
+        bases: Vec::new(),
+        names: BTreeMap::new(),
+    }
+}
+
+fn all_children(node: Node) -> Vec<Node> {
+    let mut cursor = node.walk();
+    node.children(&mut cursor).collect()
+}
+
+/// The named children. Walkers go over this list to look at siblings, because asking a node for
+/// its sibling or parent costs time in proportion to the file.
+fn children(node: Node) -> Vec<Node> {
+    let mut cursor = node.walk();
+    node.named_children(&mut cursor).collect()
+}
+
+fn line_of(node: Node) -> u32 {
+    node.start_position().row as u32 + 1
+}
+
+struct Builder<'a> {
+    src: &'a [u8],
+    /// How many definitions have had each qualified name, for the `~2` suffix.
+    qualified: HashMap<String, u32>,
+    /// The variable whose object literal is being read, for its methods' names.
+    object: Option<String>,
+    /// Where Python's `:=` binds while a comprehension is being read.
+    walrus: Option<ScopeId>,
+    /// Names that a Python `global` or `nonlocal` keeps out of a function's scope.
+    elsewhere: HashSet<(ScopeId, String)>,
+    /// Bare names in Rust patterns that cannot fail, to judge when the whole file is read.
+    /// The last number is the place of the binding among those of its name.
+    bare: Vec<(ScopeId, Token, usize)>,
+    facts: FileFacts,
+}
+
+impl Builder<'_> {
+    /// The node's text with LF line ends, so that a CRLF copy of a file gives the same facts.
+    fn text(&self, node: Node) -> String {
+        let text = String::from_utf8_lossy(&self.src[node.byte_range()]);
+        match text.contains('\r') {
+            true => text.replace("\r\n", "\n"),
+            false => text.into_owned(),
+        }
+    }
+
+    fn position(node: Node) -> Position {
+        Position {
+            line: line_of(node),
+            column: node.start_position().column as u32 + 1,
+        }
+    }
+
+    fn token(&self, node: Node) -> Token {
+        Token {
+            text: self.text(node),
+            at: Self::position(node),
+        }
+    }
+
+    fn scope(&mut self, parent: ScopeId, kind: ScopeKind) -> ScopeId {
+        self.facts.scopes.push(new_scope(Some(parent), kind));
+        self.facts.scopes.len() - 1
+    }
+
+    /// The name of `name` declared in `scope`, with its containers, as in the label IDs.
+    fn qualify(&mut self, scope: ScopeId, name: &str) -> String {
+        let mut parts = vec![name.to_string()];
+        parts.extend(self.object.take().filter(|o| !o.is_empty()));
+        let mut at = Some(scope);
+        while let Some(s) = at {
+            let scope = &self.facts.scopes[s];
+            // A container without a name adds nothing: it will not be there.
+            let named = |d: &DefinitionId| !self.facts.definitions[*d].name.text.is_empty();
+            if let Some(d) = scope.definition.filter(named) {
+                // This already carries the containers above it.
+                parts.push(self.facts.definitions[d].qualified_name.clone());
+                break;
+            }
+            if let Some(ty) = scope.type_name.as_ref().filter(|t| !t.is_empty()) {
+                parts.push(match scope.bases.first().filter(|of| !of.is_empty()) {
+                    Some(of) => format!("<{ty} as {of}>"),
+                    None => ty.clone(),
+                });
+            }
+            at = scope.parent;
+        }
+        parts.reverse();
+        let base = parts.join(".");
+        let seen = self.qualified.entry(base.clone()).or_default();
+        *seen += 1;
+        match *seen {
+            1 => base,
+            n => format!("{base}~{n}"),
+        }
+    }
+
+    /// Records a definition of `name` in `scope` that runs from line `first` to the end of `whole`.
+    /// It does not bind the name: see [`Self::define`].
+    fn declare(
+        &mut self,
+        kind: SymbolKind,
+        name: Node,
+        first: u32,
+        whole: Node,
+        scope: ScopeId,
+    ) -> DefinitionId {
+        let name = self.token(name);
+        let qualified_name = self.qualify(scope, &name.text);
+        let end = whole.end_position();
+        // A node that ends at the start of a line does not reach into it.
+        let last = end.row as u32 + u32::from(end.column > 0);
+        self.facts.definitions.push(Definition {
+            kind,
+            extent: Lines {
+                first,
+                last: last.max(name.at.line),
+            },
+            name,
+            qualified_name,
+            scope,
+            body: None,
+        });
+        self.facts.definitions.len() - 1
+    }
+
+    /// [`Self::declare`], and the name means this definition in `scope`.
+    fn define(
+        &mut self,
+        kind: SymbolKind,
+        name: Node,
+        first: u32,
+        whole: Node,
+        scope: ScopeId,
+    ) -> DefinitionId {
+        let id = self.declare(kind, name, first, whole, scope);
+        let text = self.text(name);
+        self.bind_name(scope, text, Binding::Definition(id));
+        id
+    }
+
+    fn bind_name(&mut self, scope: ScopeId, name: String, binding: Binding) {
+        if name.is_empty() {
+            return;
+        }
+        self.facts.scopes[scope]
+            .names
+            .entry(name)
+            .or_default()
+            .push(binding);
+    }
+
+    /// Gives definition `def` its own member scope.
+    fn body(&mut self, def: DefinitionId, kind: ScopeKind) -> ScopeId {
+        let scope = self.scope(self.facts.definitions[def].scope, kind);
+        self.facts.scopes[scope].definition = Some(def);
+        self.facts.definitions[def].body = Some(scope);
+        scope
+    }
+
+    fn local(&mut self, scope: ScopeId, name: Node, written_type: Option<String>) {
+        self.local_from(scope, name, written_type, None, None);
+    }
+
+    fn local_from(
+        &mut self,
+        scope: ScopeId,
+        name: Node,
+        written_type: Option<String>,
+        from: Option<Position>,
+        or_constant: Option<Position>,
+    ) {
+        let text = self.text(name);
+        if !self.elsewhere.contains(&(scope, text.clone())) {
+            let binding = Binding::Local {
+                written_type,
+                from,
+                or_constant,
+            };
+            self.bind_name(scope, text, binding);
+        }
+    }
+
+    fn site(&mut self, kind: SiteKind, name: Node, qualifier: Qualifier, scope: ScopeId) {
+        let name = self.token(name);
+        if name.text.is_empty() {
+            return;
+        }
+        self.facts.sites.push(Site {
+            kind,
+            name,
+            qualifier,
+            scope,
+        });
+    }
+
+    /// `at` is where the imported path starts. `member` and `local_name` are the tokens that
+    /// name them.
+    fn import(
+        &mut self,
+        at: Node,
+        module: String,
+        member: Option<Token>,
+        local_name: Option<Token>,
+        scope: ScopeId,
+        re_export: bool,
+    ) {
+        if member.as_ref().is_some_and(|m| m.text.is_empty()) {
+            return;
+        }
+        let local_name = local_name.filter(|n| !n.text.is_empty());
+        let id = self.facts.imports.len();
+        if let Some(name) = &local_name {
+            self.bind_name(scope, name.text.clone(), Binding::Import(id));
+        }
+        self.facts.imports.push(Import {
+            at: Self::position(at),
+            module,
+            member,
+            local_name,
+            scope,
+            re_export,
+        });
+    }
+
+    fn cut_off(&mut self) {
+        self.facts.gaps.depth_cutoffs += 1;
+    }
+}
