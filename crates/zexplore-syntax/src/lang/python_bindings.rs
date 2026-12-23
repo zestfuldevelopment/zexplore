@@ -104,11 +104,13 @@ pub(super) fn record(facts: &mut FileFacts, src: &[u8], root: Node) {
     }
 }
 
-/// Whether more than one thing is bound, a definition or an import among them. A name that is
-/// only ever assigned is one variable.
+/// Whether it is not plain what the name means: more than one thing is bound, or one in a
+/// function through `global`, and a definition or an import is among them. A name that is only
+/// ever assigned is one variable.
 fn is_in_doubt(bound: &[Bound]) -> bool {
     let named = |b: &Bound| matches!(b.means, Means::Definition(_) | Means::Import(_));
-    let differs = |b: &Bound| b.means != bound[0].means || b.means == Means::Other;
+    let differs =
+        |b: &Bound| b.means != bound[0].means || b.means == Means::Other || b.through_global;
     bound.iter().any(named) && bound.iter().any(differs)
 }
 

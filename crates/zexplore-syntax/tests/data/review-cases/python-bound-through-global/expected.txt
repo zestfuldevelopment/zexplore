@@ -19,3 +19,9 @@ g_import.py:2 pick calls Syntactic -> g_import.py#pick
 g_import.py:6 pick calls Unresolved unresolved Ambiguous [a.py#other, g_import.py#pick]
 g_nested.py:2 pick calls Syntactic -> g_nested.py#pick
 g_nested.py:7 pick calls Unresolved unresolved Ambiguous [g_nested.py#pick]
+# Only a function binds it, so nobody can tell whether it is bound by then.
+g_only.py:3 other imports Syntactic -> a.py#other
+g_only.py:4 other imports Syntactic -> a.py#
+g_only.py:6 pick calls Unresolved unresolved Ambiguous [a.py#other]
+g_only.py:7 other references Unresolved unresolved Ambiguous [a.py#]
+g_only.py:8 pick calls Unresolved unresolved Ambiguous [a.py#other]
