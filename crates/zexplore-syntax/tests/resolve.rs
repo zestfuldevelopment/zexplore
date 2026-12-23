@@ -38,20 +38,8 @@ const FIXTURES: [&str; 16] = [
 /// Labels that the resolver does not find yet, and the ticket that changes that. The engine
 /// changes and not the label, so this list only gets shorter. It is empty before the engine is
 /// frozen for the accuracy sample.
-const KNOWN_FAILURES: [(&str, &str); 14] = [
+const KNOWN_FAILURES: [(&str, &str); 2] = [
     ("python-bindings-and-mentions e5", "ZEXP-109"),
-    ("rust-paths-and-patterns e6", "ZEXP-99"),
-    ("rust-paths-and-patterns e9", "ZEXP-99"),
-    ("rust-paths-and-patterns e20", "ZEXP-99"),
-    ("rust-paths-and-patterns e21", "ZEXP-99"),
-    ("rust-paths-and-patterns e22", "ZEXP-99"),
-    ("rust-paths-and-patterns e23", "ZEXP-99"),
-    ("rust-paths-and-patterns e24", "ZEXP-99"),
-    ("rust-paths-and-patterns e25", "ZEXP-99"),
-    ("rust-paths-and-patterns e28", "ZEXP-99"),
-    ("rust-paths-and-patterns e31", "ZEXP-99"),
-    ("rust-paths-and-patterns e33", "ZEXP-99"),
-    ("rust-paths-and-patterns e36", "ZEXP-99"),
     ("typescript-access-forms e12", "ZEXP-102"),
 ];
 
