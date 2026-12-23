@@ -42,7 +42,7 @@ fn answer(name: &str, complete: bool) -> Value {
         "symbols": 1, "complete": complete});
     if complete {
         value["definition"] = place("pkg/m.py", number * 2 + 1 + all, 5);
-        value["uses"] = json!([place("pkg/m.py", number * 2 + 2, 20 + number / 10)]);
+        value["uses"] = json!([place("pkg/m.py", number * 2 + 2, 19 + number / 10)]);
     }
     value
 }
@@ -374,12 +374,29 @@ fn exp_acc_005_folder_answers_from_two_labellers_to_the_sealed_file() {
         assert_eq!(answer["files"], json!(3));
         assert_eq!(
             answer["reported"],
-            json!([place("pkg/m.py", line + 1, 20 + i / 10)])
+            json!([place("pkg/m.py", line + 1, 19 + i / 10)])
         );
         assert_eq!(answer["uses"].as_array().unwrap().len(), 3);
         let disputed = answer.get("disputed");
         assert_eq!(disputed, (*number == alone.0).then_some(&Value::Null));
     }
+
+    // Scored, every one of them left out the import and the call in the other file.
+    f.engine("", "");
+    let twin = f.twin();
+    let twin = twin.to_str().unwrap();
+    let score = |which: &str, reading: &str| {
+        let report: Value = serde_json::from_str(&f.ok(&["score", twin])).unwrap();
+        let own = &report[which]["e"]["readings"][reading]["repositories"];
+        own[0]["left_something_out"].clone()
+    };
+    assert_eq!(score("result", "strict"), 10);
+    assert_eq!(score("result", "reader_2"), 9);
+    // The check after scoring finds that one label was wrong.
+    let (number, i) = drawn[2];
+    let short = format!("{number} site pkg/m.py:{} calls\n{number} end\n", i * 2 + 2);
+    f.put("folder-corrected.txt", &short);
+    assert_eq!(score("result_after_corrections", "strict"), 9);
 }
 
 /// No Rust answer is complete, so there is nothing to ask.
