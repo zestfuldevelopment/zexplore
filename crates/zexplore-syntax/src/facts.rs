@@ -85,7 +85,8 @@ pub enum ScopeKind {
     /// own scope.
     /// It sees what the scope around it declares, also in a class body.
     TypeParameters,
-    /// The annotations of a Python function, which are read outside its body and belong to it.
+    /// The annotations and default values of a Python function, which are read outside its body
+    /// and belong to it.
     /// It sees what the scope around the `def` sees.
     Annotations,
 }
@@ -195,6 +196,14 @@ pub enum Qualifier {
     Typed(String),
     /// A name written as a type in TypeScript. A value of the same name does not hide it.
     Type,
+    /// A write to a name that is already declared: a later assignment in a Python module or
+    /// class body, or one through `nonlocal`. It is a use of the variable or field only.
+    Write,
+    /// A name that a Python function declares `global`. It is looked up in the module, past
+    /// the locals around the function. A `write` is a use of the module's variable only.
+    Global {
+        write: bool,
+    },
 }
 
 /// A use of a name that is neither a definition nor an import.

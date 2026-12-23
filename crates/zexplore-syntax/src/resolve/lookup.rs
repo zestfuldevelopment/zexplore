@@ -452,11 +452,7 @@ impl World<'_> {
                 for path in self.module_files(file, id, root).into_iter().flatten() {
                     self.note(Key::File(path));
                 }
-                let path: Vec<&str> = import
-                    .module
-                    .split("::")
-                    .filter(|p| !p.is_empty())
-                    .collect();
+                let path = rust_segments(&import.module);
                 let container = self.rust_path(file, import.scope, &path, import.at, trail);
                 return match member {
                     // `use a::{self}`, `use a::*`
@@ -530,7 +526,17 @@ impl World<'_> {
                 Some(parent) => Found::Items(vec![parent]),
                 None => Found::Missing,
             },
-            "" => Found::External,
+            // `::name` is a crate, of this repository or outside it.
+            "" => match rest.split_first() {
+                Some((next, after)) => match self.crate_named(next) {
+                    Some(root) => {
+                        rest = after;
+                        Found::Items(vec![Item::File(root)])
+                    }
+                    None => Found::External,
+                },
+                None => Found::External,
+            },
             name => {
                 let lexical = self.lexical(file, scope, name, at, Want::Container, trail);
                 match lexical {
@@ -1008,7 +1014,7 @@ impl World<'_> {
             .unwrap_or_default();
         let rust = self.files[file].facts.language == Language::Rust;
         let parts: Vec<&str> = match rust {
-            true => written.split("::").filter(|p| !p.is_empty()).collect(),
+            true => rust_segments(written),
             false => written.split('.').collect(),
         };
         let Some((last, front)) = parts.split_last() else {
@@ -1105,4 +1111,14 @@ impl Found {
             found => found,
         }
     }
+}
+
+/// The names of a Rust path. A leading `::` stays, as an empty first name.
+fn rust_segments(path: &str) -> Vec<&str> {
+    let rooted = path.starts_with("::");
+    path.split("::")
+        .enumerate()
+        .filter(|(i, p)| !p.is_empty() || rooted && *i == 0)
+        .map(|(_, p)| p)
+        .collect()
 }

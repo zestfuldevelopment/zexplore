@@ -1,0 +1,15 @@
+# A write through `global` is a use of the module's own variable. It is no use of what was
+# imported, or of a function, under the same name. A local around the function does not hide
+# a name that is declared global.
+a.py:1 run imports Syntactic -> b.py#run
+a.py:1 limit imports Syntactic -> b.py#limit
+a.py:5 limit references Syntactic -> a.py#limit
+a.py:7 run none
+a.py:7 ran none
+a.py:8 run none
+a.py:9 ran none
+a.py:13 limits references Syntactic -> a.py#limits
+a.py:14 limits references Syntactic -> a.py#limits
+a.py:15 limits references Syntactic -> a.py#limits
+a.py:17 run none
+a.py:18 run calls Inferred -> b.py#run

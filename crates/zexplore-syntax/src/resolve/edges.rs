@@ -319,6 +319,16 @@ impl World<'_> {
                     Found::Missing => self.unknown(file, site.scope, &site.name),
                 }
             }
+            Qualifier::Write => self.written(file, site.scope, name),
+            Qualifier::Global { write: true } => self.written(file, 0, name),
+            Qualifier::Global { write: false } => {
+                let module = Site {
+                    qualifier: Qualifier::None,
+                    scope: 0,
+                    ..site.clone()
+                };
+                self.answer(file, &module, call, trail)
+            }
             Qualifier::Segment(before) => {
                 // A generic parameter is no symbol.
                 if before.is_empty()
@@ -482,6 +492,40 @@ impl World<'_> {
                 !all.is_empty() && all.into_iter().all(harmless)
             }
         }
+    }
+
+    /// What a write to the declared `name` uses: the variable or field of this file that
+    /// declares it, from `scope` outwards. A function, a class or an import under the name is
+    /// not used by giving the name another value.
+    fn written(&self, file: usize, scope: ScopeId, name: &str) -> Answer {
+        let facts = self.files[file].facts;
+        let mut at = Some(scope);
+        while let Some(s) = at {
+            // A function sees no names of a class around it.
+            let seen = s == scope || facts.scopes[s].kind != ScopeKind::Type;
+            if seen && let Some(bound) = facts.scopes[s].names.get(name) {
+                let own: Vec<Item> = bound
+                    .iter()
+                    .filter_map(|binding| match binding {
+                        Binding::Definition(d) => Some(*d),
+                        _ => None,
+                    })
+                    .filter(|d| {
+                        matches!(
+                            facts.definitions[*d].kind,
+                            SymbolKind::Variable | SymbolKind::Field
+                        )
+                    })
+                    .map(|d| Item::Def(file, d))
+                    .collect();
+                return match own.is_empty() {
+                    true => Answer::Nothing,
+                    false => Answer::To(own, Syntactic),
+                };
+            }
+            at = facts.scopes[s].parent;
+        }
+        Answer::Nothing
     }
 
     /// Whether the item has instances with members.

@@ -103,7 +103,7 @@ fn unrecorded(root: &Path) -> Vec<String> {
             let parent = node.parent().map_or("", |p| p.kind());
             let allowed = WITHOUT_RECORD.iter().any(|(language, kind, of, _)| {
                 *language == facts.language && *kind == node.kind() && *of == parent
-            });
+            }) && stands_so(node);
             let allowed = allowed || facts.language == Language::Python && overload(node, source);
             if !allowed && !recorded.contains(&at) {
                 let kind = node.kind();
@@ -115,6 +115,21 @@ fn unrecorded(root: &Path) -> Vec<String> {
         }
     }
     found
+}
+
+/// Whether a listed pair of node and parent stands where its reason holds: a dotted name only
+/// in an import, and a property signature only in a type written in place, not in an
+/// interface.
+fn stands_so(node: tree_sitter::Node) -> bool {
+    let Some(parent) = node.parent() else {
+        return false;
+    };
+    let mut above = std::iter::successors(parent.parent(), |p| p.parent());
+    match parent.kind() {
+        "dotted_name" => above.any(|p| p.kind().starts_with("import_")),
+        "property_signature" => above.next().is_some_and(|p| p.kind() == "object_type"),
+        _ => true,
+    }
 }
 
 /// The name of a Python `@overload` signature: like a TypeScript one, an overload of the
