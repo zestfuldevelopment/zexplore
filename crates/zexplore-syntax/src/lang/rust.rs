@@ -82,10 +82,18 @@ fn visit(b: &mut Builder, node: Node, scope: ScopeId, depth: u32, attribute: Opt
         }
         "mod_item" => {
             let Some(name) = name else { return };
-            let def = b.define(SymbolKind::Module, name, first, node, scope);
             if let Some(body) = node.child_by_field_name("body") {
+                let def = b.define(SymbolKind::Module, name, first, node, scope);
                 let inner = b.body(def, ScopeKind::Module);
                 walk(b, body, inner, d);
+            } else {
+                // `mod x;` names the module that another file is. Its symbol is that file's.
+                let public = children(node)
+                    .iter()
+                    .any(|c| c.kind() == "visibility_modifier");
+                let module = format!("self::{}", b.text(name));
+                let local = b.token(name);
+                b.import(name, module, None, Some(local), scope, public);
             }
         }
         "const_item" | "static_item" | "field_declaration" | "enum_variant" => {
@@ -133,30 +141,80 @@ fn visit(b: &mut Builder, node: Node, scope: ScopeId, depth: u32, attribute: Opt
                 bind(b, pattern, scope, ty, d);
             }
         }
-        "closure_expression" | "block" | "match_arm" | "for_expression" => {
+        "block" => {
+            let inner = b.scope(scope, ScopeKind::Block);
+            walk_children(b, node, inner, d);
+        }
+        "closure_expression" | "match_arm" | "for_expression" => {
             let inner = b.scope(scope, ScopeKind::Block);
             let pattern = node.child_by_field_name("pattern");
             let parameters = node.child_by_field_name("parameters");
+            // A loop's iterable is evaluated before its pattern binds anything.
+            let outside = node
+                .child_by_field_name("value")
+                .filter(|_| node.kind() == "for_expression");
+            if let Some(v) = outside {
+                walk(b, v, scope, d);
+            }
             if let Some(p) = pattern {
-                bind(b, p, inner, None, d);
+                // A match guard reads names and binds none.
+                let guard = p.child_by_field_name("condition");
+                if p.kind() == "match_pattern" {
+                    for part in children(p) {
+                        if Some(part) != guard {
+                            bind(b, part, inner, None, d);
+                        }
+                    }
+                    if let Some(g) = guard {
+                        walk(b, g, inner, d);
+                    }
+                } else {
+                    bind(b, p, inner, None, d);
+                }
             }
             if let Some(p) = parameters {
                 for param in children(p) {
-                    if param.kind() == "identifier" {
-                        b.local(inner, param, None);
-                    } else {
+                    if param.kind() == "parameter" {
                         walk(b, param, inner, d);
+                    } else {
+                        bind(b, param, inner, None, d);
                     }
                 }
             }
-            if node.kind() == "block" {
-                walk_children(b, node, inner, d);
-            } else {
-                for child in children(node) {
-                    if Some(child) != pattern && Some(child) != parameters {
-                        walk(b, child, inner, d);
+            for child in children(node) {
+                if Some(child) != pattern && Some(child) != parameters && Some(child) != outside {
+                    walk(b, child, inner, d);
+                }
+            }
+        }
+        "if_expression" | "while_expression" => {
+            // What `let` binds here is seen in the condition and the body only.
+            let inner = b.scope(scope, ScopeKind::Block);
+            if let Some(condition) = node.child_by_field_name("condition") {
+                let parts = match condition.kind() {
+                    "let_chain" => children(condition),
+                    _ => vec![condition],
+                };
+                for (i, part) in parts.into_iter().enumerate() {
+                    if part.kind() != "let_condition" {
+                        walk(b, part, inner, d);
+                        continue;
+                    }
+                    if let Some(v) = part.child_by_field_name("value") {
+                        walk(b, v, if i == 0 { scope } else { inner }, d);
+                    }
+                    if let Some(p) = part.child_by_field_name("pattern") {
+                        bind(b, p, inner, None, d);
                     }
                 }
+            }
+            for field in ["consequence", "body"] {
+                if let Some(child) = node.child_by_field_name(field) {
+                    walk(b, child, inner, d);
+                }
+            }
+            if let Some(other) = node.child_by_field_name("alternative") {
+                walk(b, other, scope, d);
             }
         }
         "call_expression" => {
@@ -282,7 +340,12 @@ fn bind(b: &mut Builder, pattern: Node, scope: ScopeId, ty: Option<String>, dept
         return;
     }
     match pattern.kind() {
-        "identifier" | "shorthand_field_identifier" => b.local(scope, pattern, ty),
+        // By Rust's naming rules a capitalised name in a pattern is a constant or a variant.
+        "identifier" | "shorthand_field_identifier" => {
+            if !b.text(pattern).starts_with(char::is_uppercase) {
+                b.local(scope, pattern, ty);
+            }
+        }
         "scoped_identifier" | "type_identifier" => {}
         _ => {
             let skip = pattern.child_by_field_name("type");

@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 
 use serde_json::Value;
 use zexplore_syntax::facts::{Binding, FileFacts, SiteKind};
-use zexplore_syntax::lang::{Grammar, extract};
+use zexplore_syntax::lang::{Grammar, extract, extract_all};
 
 fn fixtures() -> Vec<PathBuf> {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../corpus/fixtures");
@@ -105,6 +105,27 @@ fn exp_acc_001_every_labelled_definition_is_found_where_it_is_labelled() {
         }
     }
     assert!(checked > 90, "{checked}");
+    // And nothing else: a local taken for a definition would pass every check above.
+    for fixture in fixtures() {
+        let labels: Value =
+            serde_json::from_slice(&std::fs::read(fixture.join("labels.json")).unwrap()).unwrap();
+        let labelled: Vec<_> = labels["symbols"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|s| s["id"].as_str().unwrap())
+            .collect();
+        for (path, grammar, bytes) in sources() {
+            let Ok(file) = path.strip_prefix(fixture.join("files")) else {
+                continue;
+            };
+            let file = file.to_str().unwrap().replace('\\', "/");
+            for d in extract(grammar, &bytes).definitions {
+                let id = format!("{file}#{}", d.qualified_name);
+                assert!(labelled.contains(&id.as_str()), "not labelled: {id}");
+            }
+        }
+    }
     assert_eq!(beyond_syntax, ["src/generated.rs#parse_config_fast"]);
 }
 
@@ -201,6 +222,14 @@ fn exp_cov_002_very_deep_nesting_ends_and_reports_the_cut_off() {
         .unwrap()
         .join()
         .unwrap();
+}
+
+#[test]
+fn exp_det_001_many_files_on_one_thread_give_what_one_at_a_time_gives() {
+    let all = sources();
+    let files: Vec<_> = all.iter().map(|(_, g, b)| (*g, b.as_slice())).collect();
+    let one_by_one: Vec<_> = files.iter().map(|(g, b)| extract(*g, b)).collect();
+    assert_eq!(extract_all(&files), one_by_one);
 }
 
 #[test]

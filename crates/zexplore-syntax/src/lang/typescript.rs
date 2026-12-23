@@ -165,12 +165,23 @@ fn visit(b: &mut Builder, node: Node, scope: ScopeId, depth: u32, start: Option<
         "arrow_function"
         | "function_expression"
         | "statement_block"
+        | "for_statement"
+        | "switch_body"
         | "for_in_statement"
         | "catch_clause" => {
             let inner = b.scope(scope, ScopeKind::Block);
+            // A function expression's own name is seen inside it only.
+            let own = name.filter(|_| node.kind() == "function_expression");
+            if let Some(n) = own {
+                b.local(inner, n, None);
+            }
+            // `for (x of xs)` without `const` or `let` assigns to an `x` that exists.
+            let assigns =
+                node.kind() == "for_in_statement" && node.child_by_field_name("kind").is_none();
             let param = node
                 .child_by_field_name("parameter")
-                .or_else(|| node.child_by_field_name("left"));
+                .or_else(|| node.child_by_field_name("left"))
+                .filter(|_| !assigns);
             if let Some(p) = param {
                 bind(b, p, inner, None, d);
                 for child in children(node) {
@@ -179,7 +190,26 @@ fn visit(b: &mut Builder, node: Node, scope: ScopeId, depth: u32, start: Option<
                     }
                 }
             } else {
-                walk_children(b, node, inner, d, None);
+                if own.is_some() {
+                    for child in children(node) {
+                        if Some(child) != own {
+                            walk(b, child, inner, d);
+                        }
+                    }
+                } else {
+                    walk_children(b, node, inner, d, None);
+                }
+            }
+        }
+        "class" => {
+            let inner = b.scope(scope, ScopeKind::Type);
+            class_value(b, node, inner, d);
+        }
+        "internal_module" | "module" => {
+            // A namespace's constants are definitions, as a file's are.
+            let inner = b.scope(scope, ScopeKind::Module);
+            if let Some(body) = node.child_by_field_name("body") {
+                walk_children(b, body, inner, d, None);
             }
         }
         "import_statement" => import(b, node, scope),
@@ -242,7 +272,11 @@ fn variable(b: &mut Builder, node: Node, scope: ScopeId, depth: u32, first: u32)
     let Some(name) = node.child_by_field_name("name") else {
         return;
     };
-    let function = value.filter(|v| matches!(v.kind(), "arrow_function" | "function_expression"));
+    // A function held by a variable is a definition at module level only. Inside a function
+    // it is a local that shadows.
+    let top = b.facts.scopes[scope].kind == ScopeKind::Module;
+    let function =
+        value.filter(|v| top && matches!(v.kind(), "arrow_function" | "function_expression"));
     let ty = annotation(b, node).or_else(|| value.and_then(|v| constructed(b, v)));
     if name.kind() != "identifier" {
         bind(b, name, scope, None, depth);
@@ -251,8 +285,13 @@ fn variable(b: &mut Builder, node: Node, scope: ScopeId, depth: u32, first: u32)
         let inner = b.body(def, ScopeKind::Function);
         walk(b, f, inner, depth);
         return;
-    } else if b.facts.scopes[scope].kind == ScopeKind::Module {
-        b.define(SymbolKind::Constant, name, first, node, scope);
+    } else if top {
+        let def = b.define(SymbolKind::Constant, name, first, node, scope);
+        if let Some(class) = value.filter(|v| v.kind() == "class") {
+            let inner = b.body(def, ScopeKind::Type);
+            class_value(b, class, inner, depth);
+            return;
+        }
     } else {
         b.local(scope, name, ty);
     }
@@ -263,6 +302,17 @@ fn variable(b: &mut Builder, node: Node, scope: ScopeId, depth: u32, first: u32)
             object(b, child, scope, depth, variable.as_deref());
         } else {
             walk(b, child, scope, depth);
+        }
+    }
+}
+
+/// A class written as a value. Its methods are reached through it, not by their bare names.
+fn class_value(b: &mut Builder, class: Node, inner: ScopeId, depth: u32) {
+    let name = class.child_by_field_name("name");
+    b.facts.scopes[inner].type_name = name.map(|n| b.text(n));
+    for child in children(class) {
+        if Some(child) != name {
+            walk(b, child, inner, depth + 1);
         }
     }
 }

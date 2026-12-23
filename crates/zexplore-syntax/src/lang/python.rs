@@ -111,9 +111,11 @@ fn visit(b: &mut Builder, node: Node, scope: ScopeId, depth: u32, start: Option<
         "typed_parameter" | "default_parameter" | "typed_default_parameter" => {
             let ty = node.child_by_field_name("type").map(|t| b.text(t));
             let id = name.or_else(|| node.named_child(0));
+            // Defaults and annotations are evaluated outside the function.
+            let outside = b.facts.scopes[scope].parent.unwrap_or(scope);
             for field in ["type", "value"] {
                 if let Some(c) = node.child_by_field_name(field) {
-                    walk(b, c, scope, d);
+                    walk(b, c, outside, d);
                 }
             }
             if let Some(id) = id {
@@ -122,14 +124,55 @@ fn visit(b: &mut Builder, node: Node, scope: ScopeId, depth: u32, start: Option<
         }
         "parameters" | "lambda_parameters" => {
             for child in children(node) {
-                if child.kind() == "identifier" {
-                    b.local(scope, child, None);
-                } else {
-                    walk(b, child, scope, d);
+                match child.kind() {
+                    "identifier" => b.local(scope, child, None),
+                    "list_splat_pattern" | "dictionary_splat_pattern" => {
+                        bind(b, child, scope, None, d)
+                    }
+                    _ => walk(b, child, scope, d),
                 }
             }
         }
         "assignment" | "for_statement" | "for_in_clause" => assignment(b, node, scope, d, first),
+        "lambda" => {
+            let inner = b.scope(scope, ScopeKind::Function);
+            let walrus = b.walrus.take();
+            for child in children(node) {
+                walk(b, child, inner, d);
+            }
+            b.walrus = walrus;
+        }
+        "list_comprehension"
+        | "set_comprehension"
+        | "dictionary_comprehension"
+        | "generator_expression" => comprehension(b, node, scope, d),
+        "named_expression" => {
+            if let Some(v) = node.child_by_field_name("value") {
+                walk(b, v, scope, d);
+            }
+            if let Some(n) = name {
+                b.local(b.walrus.unwrap_or(scope), n, None);
+            }
+        }
+        "global_statement" | "nonlocal_statement" => {
+            for child in children(node) {
+                let text = b.text(child);
+                b.elsewhere.insert((scope, text));
+            }
+        }
+        // `with a as x` and `except E as x`. A `match` pattern's `as` has no alias field.
+        "as_pattern" => {
+            let alias = node.child_by_field_name("alias");
+            for child in children(node) {
+                if Some(child) != alias {
+                    walk(b, child, scope, d);
+                }
+            }
+            if let Some(a) = alias {
+                bind(b, a, scope, None, d);
+            }
+        }
+        "case_pattern" => pattern(b, node, scope, d),
         "import_statement" => import(b, node, scope),
         "import_from_statement" => import_from(b, node, scope),
         "call" => {
@@ -168,6 +211,83 @@ fn visit(b: &mut Builder, node: Node, scope: ScopeId, depth: u32, start: Option<
         "identifier" => b.site(SiteKind::Reference, node, Qualifier::None, scope),
         "comment" => {}
         _ => walk_children(b, node, scope, d),
+    }
+}
+
+/// A comprehension has a scope for its targets. Its first iterable is evaluated outside it,
+/// and `:=` inside it binds outside it.
+fn comprehension(b: &mut Builder, node: Node, scope: ScopeId, depth: u32) {
+    let inner = b.scope(scope, ScopeKind::Block);
+    let walrus = b.walrus;
+    b.walrus = walrus.or(Some(scope));
+    let mut first = true;
+    for child in children(node) {
+        if child.kind() == "for_in_clause" && first {
+            first = false;
+            let left = child.child_by_field_name("left");
+            for part in children(child) {
+                if Some(part) != left {
+                    walk(b, part, scope, depth);
+                }
+            }
+            if let Some(target) = left {
+                bind(b, target, inner, None, depth);
+            }
+        } else {
+            walk(b, child, inner, depth);
+        }
+    }
+    b.walrus = walrus;
+}
+
+/// A `match` pattern. A bare name in it is captured, into the scope around the `match`.
+fn pattern(b: &mut Builder, node: Node, scope: ScopeId, depth: u32) {
+    if depth > MAX_DEPTH {
+        b.cut_off();
+        return;
+    }
+    let d = depth + 1;
+    match node.kind() {
+        "dotted_name" => match (node.named_child_count(), node.named_child(0)) {
+            (1, Some(id)) => b.local(scope, id, None),
+            // `a.b` is a value to compare with, not a capture.
+            (_, Some(id)) => b.site(SiteKind::Reference, id, Qualifier::None, scope),
+            _ => {}
+        },
+        "identifier" => b.local(scope, node, None),
+        "class_pattern" => {
+            for (i, child) in children(node).into_iter().enumerate() {
+                if i == 0 {
+                    walk(b, child, scope, d);
+                } else {
+                    pattern(b, child, scope, d);
+                }
+            }
+        }
+        // `name=pattern`: the name is the attribute's.
+        "keyword_pattern" => {
+            for child in children(node).into_iter().skip(1) {
+                pattern(b, child, scope, d);
+            }
+        }
+        "dict_pattern" => {
+            let mut cursor = node.walk();
+            let keys: Vec<_> = node.children_by_field_name("key", &mut cursor).collect();
+            for child in children(node) {
+                if keys.contains(&child) {
+                    walk(b, child, scope, d);
+                } else {
+                    pattern(b, child, scope, d);
+                }
+            }
+        }
+        "case_pattern" | "as_pattern" | "list_pattern" | "tuple_pattern" | "union_pattern"
+        | "splat_pattern" => {
+            for child in children(node) {
+                pattern(b, child, scope, d);
+            }
+        }
+        _ => walk(b, node, scope, d),
     }
 }
 

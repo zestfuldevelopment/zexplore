@@ -7,6 +7,7 @@ mod python;
 mod rust;
 mod typescript;
 
+use std::collections::HashSet;
 use std::collections::{BTreeMap, HashMap};
 
 use tree_sitter::{Node, Parser, Tree};
@@ -83,10 +84,25 @@ impl Grammar {
 
 /// The facts of one file. The same bytes always give the same facts.
 pub fn extract(grammar: Grammar, source: &[u8]) -> FileFacts {
+    on_walker_thread(|| on_this_thread(grammar, source))
+}
+
+/// [`extract`] for many files, in their order, on one thread. Starting a thread for each file
+/// costs seconds on a large repository.
+pub fn extract_all(files: &[(Grammar, &[u8])]) -> Vec<FileFacts> {
+    on_walker_thread(|| {
+        files
+            .iter()
+            .map(|(grammar, source)| on_this_thread(*grammar, source))
+            .collect()
+    })
+}
+
+fn on_walker_thread<T: Send>(work: impl FnOnce() -> T + Send) -> T {
     std::thread::scope(|threads| {
         std::thread::Builder::new()
             .stack_size(WALKER_STACK)
-            .spawn_scoped(threads, || on_this_thread(grammar, source))
+            .spawn_scoped(threads, work)
             .expect("a thread can be started")
             .join()
             .expect("extraction does not panic")
@@ -104,6 +120,8 @@ fn on_this_thread(grammar: Grammar, source: &[u8]) -> FileFacts {
         src: source,
         qualified: HashMap::new(),
         object: None,
+        walrus: None,
+        elsewhere: HashSet::new(),
         facts: FileFacts {
             language: grammar.language(),
             lines: (newlines + unfinished).max(1) as u32,
@@ -173,6 +191,10 @@ struct Builder<'a> {
     qualified: HashMap<String, u32>,
     /// The variable whose object literal is being read, for its methods' names.
     object: Option<String>,
+    /// Where Python's `:=` binds while a comprehension is being read.
+    walrus: Option<ScopeId>,
+    /// Names that a Python `global` or `nonlocal` keeps out of a function's scope.
+    elsewhere: HashSet<(ScopeId, String)>,
     facts: FileFacts,
 }
 
@@ -297,7 +319,9 @@ impl Builder<'_> {
 
     fn local(&mut self, scope: ScopeId, name: Node, written_type: Option<String>) {
         let text = self.text(name);
-        self.bind_name(scope, text, Binding::Local { written_type });
+        if !self.elsewhere.contains(&(scope, text.clone())) {
+            self.bind_name(scope, text, Binding::Local { written_type });
+        }
     }
 
     fn site(&mut self, kind: SiteKind, name: Node, qualifier: Qualifier, scope: ScopeId) {

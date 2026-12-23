@@ -146,7 +146,8 @@ pub struct Import {
     /// Where the imported path starts. A glob has no other position.
     pub at: Position,
     /// The module as written: `crate::a`, `./a` or `.a`.
-    /// Python `import a.b` has module `a.b` and local name `a`, which stands for the package `a`.
+    /// Python `import a.b` has module `a.b` and local name `a`, which stands for the package `a`. A
+    /// Rust `mod x;` is an import of `self::x`: the module's symbol is its file's.
     pub module: String,
     /// The member taken from it, or `None` for the module itself or a glob.
     pub member: Option<Token>,
