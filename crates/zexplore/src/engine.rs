@@ -17,7 +17,9 @@ use std::path::PathBuf;
 use std::time::Instant;
 use zexplore_index::data::identifiers;
 use zexplore_index::snapshot::{ContentState, Sha256, Snapshot, WORKTREE_RULE};
-use zexplore_index::store::{Open, OpenError, Problem, Reader, StoredDefinition, StoredSite, View};
+use zexplore_index::store::{
+    First, Open, OpenError, Problem, Reader, StoredDefinition, StoredSite, View,
+};
 use zexplore_index::worktree::{
     Entry, Known, ListError, Listing, Scope, Worktree, changes, digest,
 };
@@ -233,10 +235,10 @@ impl Work<'_> {
                 gaps.extend(self.uses_that_are_not_known(&definitions)?);
             }
         } else {
-            let evaluated = self.view.open_sites(Open::ForAnySubject, u32::MAX)?.rows;
+            let evaluated = self.open_sites(Open::ForAnySubject, u32::MAX)?.rows;
             let evaluated = evaluated.into_iter();
             let evaluated = evaluated.filter(|s| s.reason == Some(Reason::EvaluatedCode));
-            gaps.extend(self.unresolved(evaluated));
+            gaps.extend(unresolved(evaluated, None));
         }
 
         let most = self.limits.results.unwrap_or(u64::MAX);
@@ -349,10 +351,8 @@ impl Work<'_> {
             }
         }
         let (mut badly_parsed, mut unsupported) = (vec![], vec![]);
-        for (path, problem) in self.view.problem_files(u32::MAX)?.rows {
-            if !self.is_current(&path) {
-                continue;
-            }
+        let current = |path: &str| self.is_current(path);
+        for (path, problem) in self.view.problem_files(u32::MAX, current)?.rows {
             match problem {
                 Problem::Unread => _ = skipped.insert(path),
                 Problem::Unsupported => unsupported.push(path),
@@ -437,12 +437,18 @@ impl Work<'_> {
                 });
             }
             in_data.extend(files.unwrap_or_default());
-            open.extend(self.view.open_sites(Open::Named(name), u32::MAX)?.rows);
+            open.extend(self.open_sites(Open::Named(name), u32::MAX)?.rows);
         }
         open.sort_by(|a, b| (&a.path, a.name.at).cmp(&(&b.path, b.name.at)));
-        open.extend(self.view.open_sites(Open::ForAnySubject, u32::MAX)?.rows);
+        open.extend(self.open_sites(Open::ForAnySubject, u32::MAX)?.rows);
+        let mut total = None;
         if escapes {
-            open.extend(self.view.open_sites(Open::All, u32::MAX)?.rows);
+            // This list has the others in it and can be very long. So many rows are enough to
+            // fill the list even if all of the others come first.
+            let enough = u32::try_from(open.len() + LISTED).unwrap_or(u32::MAX);
+            let all = self.open_sites(Open::All, enough)?;
+            total = Some(all.total);
+            open.extend(all.rows);
         }
 
         let mut gaps = vec![];
@@ -451,24 +457,14 @@ impl Work<'_> {
             let (paths, total) = first(in_data);
             gaps.push(Gap::NameInDataFile { paths, total });
         }
-        gaps.extend(self.unresolved(open));
+        gaps.extend(unresolved(open, total));
         Ok(gaps)
     }
 
-    /// The sites in scope, in the order given and each one once.
-    fn unresolved(&self, sites: impl IntoIterator<Item = StoredSite>) -> Option<Gap> {
-        let mut seen = BTreeSet::new();
-        let current = sites.into_iter().filter(|site| self.is_current(&site.path));
-        let (sites, total) = first(
-            current
-                .map(|site| TextMatch {
-                    at: site.name.at,
-                    citation: line_of(site),
-                })
-                .filter(|site| seen.insert(site.clone()))
-                .collect(),
-        );
-        (total > 0).then_some(Gap::UnresolvedSites { sites, total })
+    /// Open sites in the files that the caller may ask about, and their number there.
+    fn open_sites(&self, which: Open, limit: u32) -> Result<First<StoredSite>, Stop> {
+        let current = |path: &str| self.is_current(path);
+        Ok(self.view.open_sites(which, limit, current)?)
     }
 
     /// Whether the symbol is used as a value, so that a call under any name may reach it.
@@ -516,6 +512,18 @@ impl Work<'_> {
                 .filter(|_| is_whole),
         }
     }
+}
+
+/// The sites in the order given, each place once. `total` is their number if not all are given.
+fn unresolved(sites: impl IntoIterator<Item = StoredSite>, total: Option<u64>) -> Option<Gap> {
+    let mut seen = BTreeSet::new();
+    let places = sites.into_iter().map(|site| TextMatch {
+        at: site.name.at,
+        citation: line_of(site),
+    });
+    let (sites, given) = first(places.filter(|site| seen.insert(site.clone())).collect());
+    let total = total.unwrap_or(given);
+    (total > 0).then_some(Gap::UnresolvedSites { sites, total })
 }
 
 fn limit(name: &str) -> Gap {

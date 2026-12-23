@@ -709,6 +709,21 @@ fn exp_cov_002_unresolved_sites_are_listed_by_how_close_they_are() {
         (again.answer, again.completeness),
         (result.answer, result.completeness)
     );
+    // As a value it can be reached under any name, so `other` counts too. The near ones stay first.
+    let value = ("zz.py", 4, 6, "read");
+    edges.push(edge(
+        "references",
+        "zz.py#",
+        value,
+        exact("config.py#parse_config"),
+    ));
+    project.write(
+        "zz.py",
+        "from config import parse_config as read\nx.read(1)\nx.other(1)\nkeep(read)\n",
+    );
+    project.index(&edges);
+    let escaped = project.ask(references("parse_config"));
+    assert_eq!(unresolved(&escaped), (listed, 22));
     // Evaluated code can define a name, and a computed name cannot.
     let result = project.ask(definitions("absent"));
     assert_eq!(unresolved(&result), (vec!["a.py:1:1".into()], 1));
