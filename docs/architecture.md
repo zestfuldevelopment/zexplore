@@ -253,7 +253,10 @@ An index is built only from the files in one grant (EXP-ISO-001). Filtering a wi
 | In the file name | What makes an index unusable as a whole: parser versions, launch settings and the grant | zexplore uses another index |
 | The configuration digest in an answer | All of that, and the contents of the configuration and ignore files inside the grant, such as `.gitignore` and `tsconfig.json`. It is stored with each generation. | An ordinary update of the same index. Unchanged files are not parsed again. The updater resolves again whatever the change can reach, and everything if it cannot tell. |
 
-Until that update, the edited file is stale. Every answer whose scope contains it is partial and names it. If the request leaves that file out of its scope, the answer is partial too, because the change can reach files that did not change. It then has the reason `stale_files` with an incomplete list, and does not name the file.
+Until that update, the edited file is stale. Every answer whose scope contains it is partial and names it. If the request leaves that file out of its scope, it depends on the question:
+
+- **An answer about uses is partial.** The change can give a use in an unchanged file another target. The reason is `stale_files` with an incomplete list, and the file is not named.
+- **`definitions` and `search` depend only on the files in scope.** An edited ignore file can add or remove such a file, also from outside the scope. The answer is then partial and names the file that was added or removed. If nothing in scope changed, the answer can be complete.
 
 Another version of zexplore may be using an index in the same directory, so a version that cannot read an index leaves it alone (EXP-RES-008). A first release without this rule could not be fixed later, because the older program is the one that has to refuse.
 
