@@ -6,6 +6,7 @@ use crate::result::{Empty, NoteCode, Status};
 use serde_json::{Value, json};
 use std::fs;
 use std::path::Path;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use zexplore_index::data;
 use zexplore_index::store::{Content, StoredFile, Writer};
 use zexplore_syntax::edges::{Edge, Outcome, Target};
@@ -49,7 +50,10 @@ fn unknown(reason: &str) -> Value {
 
 impl Project {
     fn empty(name: &str) -> Project {
-        let dir = std::env::temp_dir().join(format!("zx-engine-{}-{name}", std::process::id()));
+        // Tests run at the same time, and two may choose the same name.
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        let (process, number) = (std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed));
+        let dir = std::env::temp_dir().join(format!("zx-engine-{process}-{number}-{name}"));
         fs::create_dir_all(dir.join("files")).unwrap();
         fs::create_dir(dir.join("index")).unwrap();
         let engine = Engine {

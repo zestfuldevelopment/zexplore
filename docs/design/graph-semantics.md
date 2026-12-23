@@ -95,7 +95,7 @@ Two definitions with the same qualified name in one file get `~2`, `~3` and so o
 | `self.x = …` in a Python method, with or without a type | Not a symbol. Several methods can assign it, so no single place defines it. |
 | Method with a body in an object literal, `{ m() { … } }` | A `method`, named `o.m` if the object is the value of `o`. |
 | Key with a value in an object literal, `{ m: f }` or `{ m: () => … }` | Not a symbol. |
-| Member with a computed key, as in `[KEY]?: number` or `[Flag.Raw] = true` | Not a symbol, because no token is its name. The names in the key are ordinary uses, so `KEY`, `Flag` and `Raw` get edges. |
+| Member with a computed key, as in `[KEY]?: number` or `[Flag.Raw] = true` | Not a symbol, because no token is its name. The names in the key are ordinary uses, so `KEY`, `Flag` and `Raw` get edges, and an answer about one of them needs a record of that place to be `complete`. |
 | Locals and parameters | Not labelled. This includes a variable in a function that holds a closure, and the own name of a function expression. A local that hides a labelled name is a text match with the reason `local_binding`. |
 
 ## Edges
