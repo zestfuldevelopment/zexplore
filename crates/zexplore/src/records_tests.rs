@@ -715,3 +715,45 @@ fn exp_cov_003_a_call_outside_the_folder_gives_no_other_name() {
         assert_eq!(unresolved(&result).0, expected, "{outside}");
     }
 }
+
+/// EXP-ISO-001: a file outside the grant changes nothing, not even that something is open.
+#[test]
+fn exp_iso_001_a_new_name_outside_the_grant_leaves_no_trace() {
+    let turn = ("app/turn.ts", "export interface Turn { size: number }\n");
+    let app = "import Any from \"../lib/missing\";\nexport const f = (o: Any) => o;\n";
+    let hidden = "import { Turn } from \"../app/turn\";\nexport = Turn;\nexport default Turn;\n";
+    let answer = |files: &[(&str, &str)], grant: &[&str], scope: &[&str]| {
+        let mut project = resolved("outside-grant", files);
+        let paths: Vec<String> = grant.iter().map(|path| path.to_string()).collect();
+        let grant = Scope::paths(&paths).unwrap();
+        project.engine.worktree.grant = grant.clone();
+        let updater = zexplore_index::update::Updater {
+            worktree: Worktree {
+                root: project.engine.worktree.root.clone(),
+                grant,
+                outer_ignore_rules: String::new(),
+            },
+            index: project.engine.index.with_extension("granted"),
+        };
+        updater.update(Default::default()).unwrap();
+        project.engine.index = updater.index.clone();
+        project.engine.configuration = updater.configuration();
+        let result = project.ask(with(references("Turn"), "scope", json!(scope)));
+        let mut result = serde_json::to_value(result).unwrap();
+        for part in ["request_id", "correlation_id", "usage"] {
+            result.as_object_mut().unwrap().remove(part);
+        }
+        result
+    };
+    let without = [turn, ("app/use.ts", app), ("web/w.ts", "export {};\n")];
+    let with_hidden = [&without[..], &[("lib/b.ts", hidden)]].concat();
+    for grant in [&["app"][..], &["app", "web"]] {
+        let hidden = answer(&with_hidden, grant, &["app"]);
+        assert_eq!(hidden, answer(&without, grant, &["app"]), "{grant:?}");
+        assert_eq!(hidden["status"], "complete", "{hidden}");
+    }
+    // The same file counts once the caller may read it.
+    let seen = answer(&with_hidden, &["app", "lib"], &["app"]);
+    assert_eq!(seen["status"], "partial");
+    assert!(!seen.to_string().contains("lib/b"), "{seen}");
+}
