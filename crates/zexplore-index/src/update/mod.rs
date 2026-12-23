@@ -188,8 +188,8 @@ impl Updater {
     /// Names the index: all that makes one useless as a whole. Contents of files are not in it,
     /// because an edit is an ordinary update of the same index (EXP-FRESH-002).
     ///
-    /// The first digits stand for what decides which files are read. An index that differs only in
-    /// the others may serve until this one is built.
+    /// The first digits stand for what decides which files are read, and the others for the code
+    /// that reads them.
     pub fn configuration(&self) -> Sha256 {
         let mut access = match self.worktree.grant.starts() {
             None => "whole repository\n".to_owned(),
