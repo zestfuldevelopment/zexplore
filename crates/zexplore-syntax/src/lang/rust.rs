@@ -384,10 +384,14 @@ fn visit(b: &mut Builder, node: Node, scope: ScopeId, depth: u32, attribute: Opt
     }
 }
 
+/// The names of a path. A leading `::` stays, as an empty first name.
 fn segments(path: &str) -> Vec<String> {
+    let rooted = path.trim_start().starts_with("::");
     path.split("::")
         .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty())
+        .enumerate()
+        .filter(|(i, s)| !s.is_empty() || rooted && *i == 0)
+        .map(|(_, s)| s)
         .collect()
 }
 
@@ -616,7 +620,8 @@ fn bind(b: &mut Builder, pattern: Node, scope: ScopeId, ty: Option<String>, how:
         }
         "shorthand_field_identifier" => b.local_from(scope, pattern, ty, how.from, None),
         // A path names what is matched: a variant, a constant or a type.
-        "scoped_identifier" => walk(b, pattern, scope, depth + 1),
+        // So does `None::<T>`, whose arguments are uses of their types.
+        "scoped_identifier" | "generic_pattern" => walk(b, pattern, scope, depth + 1),
         "type_identifier" => {}
         // The bounds of `A..=B` are values to compare with.
         "range_pattern" => {
@@ -766,6 +771,8 @@ fn use_tree(
             }
             let module = match node.child_by_field_name("path") {
                 Some(p) => join(path, &b.text(p)),
+                // `use ::name;`
+                None if path.is_none() && b.text(node).starts_with("::") => "::".to_string(),
                 None => path.unwrap_or_default().to_string(),
             };
             let at = start.unwrap_or(node);
@@ -779,6 +786,14 @@ fn use_tree(
             ) else {
                 return;
             };
+            // `a::b::{self as c}` brings in `b` under another name.
+            if target.kind() == "self" {
+                if let Some((module, at)) = prefix {
+                    let alias = b.token(alias);
+                    b.import(at, module.to_string(), None, Some(alias), scope, public);
+                }
+                return;
+            }
             let full = join(path, &b.text(target));
             let module = full.rsplit_once("::").map_or("", |(m, _)| m).to_string();
             if let Some(p) = target.child_by_field_name("path") {

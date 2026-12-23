@@ -199,11 +199,20 @@ fn visit(b: &mut Builder, node: Node, scope: ScopeId, depth: u32, start: Option<
             }
         }
         "global_statement" | "nonlocal_statement" => {
+            let global = node.kind() == "global_statement";
             for child in children(node) {
                 let text = b.text(child);
-                b.elsewhere.insert((scope, text));
-                // The name of what another scope binds.
-                b.site(SiteKind::Reference, child, Qualifier::None, scope);
+                b.elsewhere.insert((scope, text.clone()));
+                // The statement names what another scope binds. For `global` that is the
+                // module's variable, if it has one.
+                let q = match global {
+                    true => {
+                        b.globals.insert((scope, text));
+                        Qualifier::Global { write: true }
+                    }
+                    false => Qualifier::None,
+                };
+                b.site(SiteKind::Reference, child, q, scope);
             }
         }
         // `with a as x` and `except E as x`. A `match` pattern's `as` has no alias field.
@@ -503,7 +512,7 @@ fn assignment(b: &mut Builder, node: Node, scope: ScopeId, depth: u32, first: u3
             });
         match again {
             // The symbol is the first assignment. A later one writes to it.
-            true => b.site(SiteKind::Reference, name, Qualifier::None, scope),
+            true => b.site(SiteKind::Reference, name, Qualifier::Write, scope),
             false => {
                 b.define(kind, name, first, node, scope);
             }

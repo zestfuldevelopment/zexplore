@@ -1,0 +1,12 @@
+# A path that starts with `::` begins with a crate, never with a module of the file. A
+# turbofish in a pattern is a use of its types, and `{self as d}` brings in the module.
+src/lib.rs:5 State imports Syntactic external
+src/lib.rs:6 State references Syntactic external
+src/lib.rs:6 On imports Syntactic external
+src/lib.rs:7 kinds references Syntactic -> src/lib.rs#kinds
+src/lib.rs:7 deep references Syntactic -> src/lib.rs#kinds.deep
+src/lib.rs:7 d imports Syntactic -> src/lib.rs#kinds.deep
+src/lib.rs:9 d references Syntactic -> src/lib.rs#kinds.deep
+src/lib.rs:9 Query references Syntactic -> src/lib.rs#kinds.deep.Query
+src/lib.rs:10 d references Syntactic -> src/lib.rs#kinds.deep
+src/lib.rs:10 Quern references Syntactic -> src/lib.rs#kinds.deep.Quern

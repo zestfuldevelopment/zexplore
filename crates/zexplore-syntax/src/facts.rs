@@ -185,6 +185,14 @@ pub enum Qualifier {
     /// A field named without a dot: a key of a literal or pattern, or a keyword argument. The
     /// text is the type, or for a Python keyword the callee, if the source shows it.
     Field(Option<String>),
+    /// A write to a name that is already declared: a later assignment in a Python module or
+    /// class body, or one through `nonlocal`. It is a use of the variable or field only.
+    Write,
+    /// A name that a Python function declares `global`. It is looked up in the module, past
+    /// the locals around the function. A `write` is a use of the module's variable only.
+    Global {
+        write: bool,
+    },
 }
 
 /// A use of a name that is neither a definition nor an import.

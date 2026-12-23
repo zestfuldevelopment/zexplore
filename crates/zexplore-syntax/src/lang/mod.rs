@@ -122,6 +122,7 @@ fn on_this_thread(grammar: Grammar, source: &[u8]) -> FileFacts {
         object: None,
         walrus: None,
         elsewhere: HashSet::new(),
+        globals: HashSet::new(),
         bare: Vec::new(),
         is_static: false,
         own_this: HashSet::new(),
@@ -260,6 +261,8 @@ struct Builder<'a> {
     walrus: Option<ScopeId>,
     /// Names that a Python `global` or `nonlocal` keeps out of a function's scope.
     elsewhere: HashSet<(ScopeId, String)>,
+    /// Those of them that are declared `global`.
+    globals: HashSet<(ScopeId, String)>,
     /// Bare names in Rust patterns that cannot fail, to judge when the whole file is read.
     /// The last number is the place of the binding among those of its name.
     bare: Vec<(ScopeId, Token, usize)>,
@@ -417,9 +420,13 @@ impl Builder<'_> {
             // `nonlocal x` and then `x = ..` changes what an outer function's `x` is, and
             // `global x` can put something else in a function's or a class's place.
             self.facts.assigned_members.insert(text.clone());
-            self.assigned.push((scope, text, Holds::Unknown));
+            self.assigned.push((scope, text.clone(), Holds::Unknown));
             // The write is a use of that name.
-            self.site(SiteKind::Reference, name, Qualifier::None, scope);
+            let q = match self.globals.contains(&(scope, text)) {
+                true => Qualifier::Global { write: true },
+                false => Qualifier::Write,
+            };
+            self.site(SiteKind::Reference, name, q, scope);
         } else {
             let binding = Binding::Local {
                 written_type,
@@ -503,10 +510,13 @@ impl Builder<'_> {
         }
     }
 
-    fn site(&mut self, kind: SiteKind, name: Node, qualifier: Qualifier, scope: ScopeId) {
+    fn site(&mut self, kind: SiteKind, name: Node, mut qualifier: Qualifier, scope: ScopeId) {
         let name = self.token(name);
         if name.text.is_empty() {
             return;
+        }
+        if qualifier == Qualifier::None && self.globals.contains(&(scope, name.text.clone())) {
+            qualifier = Qualifier::Global { write: false };
         }
         self.facts.sites.push(Site {
             kind,
