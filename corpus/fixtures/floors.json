@@ -1,21 +1,23 @@
 {
   "schema_version": 1,
-  "version": 1,
+  "version": 2,
   "requirement": "EXP-ACC-005",
   "milestone": "ZE-M1",
-  "declared": "2026-12-22",
+  "declared": "2026-12-23",
+  "changes": "Version 2 adds eleven fixtures and lowers nothing: every fact and every limit of version 1 stays. The new fixtures cover forms that version 1 had none of, and a `complete` answer was found to be false on some of them. False completeness now counts in every question, and no longer only in the labelled ones. A second floor for complete answers makes an engine that is never complete fail. No engine was scored on the new fixtures before this version was approved. The tests of one unfinished engine ran on them once before the labels were reviewed. No score was made, and no label or floor changed after it.",
   "basis": "Each label's `requires` field. ZE-M1 has no type checker and no macro expansion, so it must settle every fact labelled `syntax`. The parser spike's scores were known when this was written, and are not the basis.",
   "limits_of_use": "A check against known errors on small fixtures that the spike was tuned on. It does not estimate accuracy on other code.",
   "rules": [
     "Grade by docs/design/graph-semantics.md, including its rule for alias tokens.",
     "Compare whole numbers, per label. Rounded rates are for display only.",
     "Every fact labelled `syntax` must be found: the right target at the labelled site, as `syntactic` or `compiler_confirmed`. One returned only as `inferred` is not found. Only the facts in `may_be_missed` may be missing, and finding one of them does not make up for missing another fact.",
-    "Definitions leave out modules, which `modules_left_out` counts.",
+    "Definitions leave out modules, which `modules_left_out` counts. References leave out the uses of modules, named ones included.",
     "References are the labelled edges with a target, except `overrides`. A `dispatch` edge is found if the declared method is the target. A call site counts as a reference. Calls get their own floors in ZE-M2.",
     "Wrong counts every definition or reference that the grading table calls wrong, in any evidence class. Labelled candidates of an unresolvable site may be given as `inferred` candidates. Returning that site as a reference to one of them is wrong in any class.",
     "Overclaimed counts right targets returned with stronger evidence than the label allows.",
-    "False completeness counts the labelled definitions and references queries that are answered `complete` when the label is `partial`, or while results are missing.",
-    "Always publish, without a floor: correct `complete` claims out of `queries.complete`, because an engine that never claims `complete` would pass the rule above; facts returned as `inferred`; disclosed and silent misses, apart; and scores by edge kind and evidence class, with counts. An empty class has no precision.",
+    "False completeness counts every definitions or references question that is answered `complete` when the labels allow only `partial`, or while results are missing. The score asks both questions for every labelled name, so this also covers questions that no label asks.",
+    "`complete_answers` is the other side of false completeness, so that an engine that never claims `complete` fails. `of` lists the labelled queries that graph-semantics.md lets an engine without types answer `complete`, worked out from the rules and the source and not from a run. At least nine in ten of them, rounded up, must be answered `complete` and be right. `may_be_partial` gives the reason for each other one. One false `complete` fails, whatever this floor says. If the rules become narrower, the list grows and never shrinks.",
+    "Always publish, without a floor: correct `complete` claims out of `queries.complete`, for definitions and references apart; facts returned as `inferred`; disclosed and silent misses, apart; and scores by edge kind and evidence class, with counts. An empty class has no precision.",
     "A changed label or a new fixture needs a new version of this file, with a reason and explore-lead's approval, before the affected score is run. No floor is lowered to pass."
   ],
   "at_most": {
@@ -26,73 +28,186 @@
   "languages": {
     "python": {
       "definitions": {
-        "labelled": 32,
-        "required": 32,
+        "labelled": 83,
+        "required": 83,
         "may_be_missed": [],
-        "modules_left_out": 8
+        "modules_left_out": 19
       },
       "references": {
-        "labelled": 25,
-        "required": 24,
+        "labelled": 67,
+        "required": 64,
         "may_be_missed": [
+          "python-bindings-and-mentions: e7",
+          "python-members: e15",
           "python-similar-names: e24"
         ],
-        "dispatch": 0
+        "dispatch": 1
       },
       "queries": {
-        "complete": 3,
-        "partial": 1
+        "complete": 21,
+        "partial": 19
       }
     },
     "rust": {
       "definitions": {
-        "labelled": 27,
-        "required": 26,
+        "labelled": 52,
+        "required": 51,
         "may_be_missed": [
           "rust-similar-names: src/generated.rs#parse_config_fast"
         ],
-        "modules_left_out": 6
+        "modules_left_out": 10
       },
       "references": {
-        "labelled": 30,
-        "required": 25,
+        "labelled": 74,
+        "required": 68,
         "may_be_missed": [
+          "rust-paths-and-patterns: e39",
           "rust-similar-names: e4",
           "rust-similar-names: e6",
           "rust-similar-names: e7",
           "rust-similar-names: e31",
           "rust-similar-names: e33"
         ],
-        "dispatch": 1
+        "dispatch": 2
       },
       "queries": {
-        "complete": 2,
-        "partial": 1
+        "complete": 12,
+        "partial": 2
       }
     },
     "typescript": {
       "definitions": {
-        "labelled": 23,
-        "required": 23,
+        "labelled": 85,
+        "required": 85,
         "may_be_missed": [],
-        "modules_left_out": 5
+        "modules_left_out": 24
       },
       "references": {
-        "labelled": 24,
-        "required": 22,
+        "labelled": 102,
+        "required": 97,
         "may_be_missed": [
+          "typescript-access-forms: e6",
+          "typescript-access-forms: e11",
+          "typescript-members: e24",
           "typescript-similar-names: e26",
           "typescript-similar-names: e28"
         ],
-        "dispatch": 1
+        "dispatch": 3
       },
       "queries": {
-        "complete": 3,
-        "partial": 0
+        "complete": 32,
+        "partial": 6
+      }
+    }
+  },
+  "complete_answers": {
+    "python": {
+      "at_least": 15,
+      "of": [
+        "python-bindings-and-mentions: define-parse-config",
+        "python-bindings-and-mentions: define-start",
+        "python-bindings-and-mentions: references-width",
+        "python-lines-crlf: define-parse-config",
+        "python-lines-crlf: references-parse-config",
+        "python-lines-crlf: references-unused",
+        "python-lines-lf: define-parse-config",
+        "python-lines-lf: references-parse-config",
+        "python-lines-lf: references-unused",
+        "python-members: define-area",
+        "python-members: define-perimeter",
+        "python-members: references-unused-member",
+        "python-members: references-describe",
+        "python-similar-names: define-parse-config",
+        "python-similar-names: define-absent",
+        "python-similar-names: references-line-parser"
+      ],
+      "may_be_partial": {
+        "python-bindings-and-mentions: references-depth": "A use of it needs types",
+        "python-bindings-and-mentions: references-class": "The class is decorated",
+        "python-members: references-field": "It is used other than by a direct call or an import, so an open call counts against it",
+        "python-members: references-member": "It is used other than by a direct call or an import, so an open call counts against it",
+        "python-members: references-class": "It is used other than by a direct call or an import, so an open call counts against it"
+      }
+    },
+    "rust": {
+      "at_least": 0,
+      "of": [],
+      "may_be_partial": {
+        "rust-paths-and-patterns: define-level": "Without compiler data no answer about Rust is complete",
+        "rust-paths-and-patterns: define-absent": "Without compiler data no answer about Rust is complete",
+        "rust-paths-and-patterns: references-type": "Without compiler data no answer about Rust is complete",
+        "rust-paths-and-patterns: references-similar-type": "Without compiler data no answer about Rust is complete",
+        "rust-paths-and-patterns: references-trait": "Without compiler data no answer about Rust is complete",
+        "rust-paths-and-patterns: references-variant": "Without compiler data no answer about Rust is complete",
+        "rust-paths-and-patterns: references-tuple-variant": "Without compiler data no answer about Rust is complete",
+        "rust-paths-and-patterns: references-field": "Without compiler data no answer about Rust is complete",
+        "rust-paths-and-patterns: references-struct-pattern": "Without compiler data no answer about Rust is complete",
+        "rust-paths-and-patterns: references-function-level": "Without compiler data no answer about Rust is complete",
+        "rust-similar-names: define-parse-config": "Without compiler data no answer about Rust is complete",
+        "rust-similar-names: define-absent": "Without compiler data no answer about Rust is complete"
+      }
+    },
+    "typescript": {
+      "at_least": 15,
+      "of": [
+        "typescript-access-forms: define-parse-config",
+        "typescript-access-forms: define-value",
+        "typescript-members: define-area",
+        "typescript-members: define-perimeter",
+        "typescript-members: references-member",
+        "typescript-members: references-unused-member",
+        "typescript-members: references-describe",
+        "typescript-similar-names: define-parse-config",
+        "typescript-similar-names: define-absent",
+        "typescript-similar-names: references-line-parser",
+        "typescript-star-exports: define-parse-config",
+        "typescript-star-exports: define-absent",
+        "typescript-star-exports: references-legacy",
+        "typescript-star-exports: references-unused",
+        "typescript-typed-values: define-transform",
+        "typescript-typed-values: define-absent"
+      ],
+      "may_be_partial": {
+        "typescript-access-forms: references-current": "An open call uses its name",
+        "typescript-access-forms: references-legacy": "A use of it needs types",
+        "typescript-access-forms: references-accessor": "It is used other than by a direct call or an import, so an open call counts against it",
+        "typescript-access-forms: references-field": "It is used other than by a direct call or an import, so an open call counts against it",
+        "typescript-access-forms: references-base-method": "A use of it needs types",
+        "typescript-access-forms: references-subclass-method": "An open call uses its name",
+        "typescript-members: references-class": "It is used other than by a direct call or an import, so an open call counts against it",
+        "typescript-typed-values: references-type": "slots[SLOT] reads an object by a computed name, which counts against every symbol in this fixture",
+        "typescript-typed-values: references-type-all": "slots[SLOT] reads an object by a computed name, which counts against every symbol in this fixture",
+        "typescript-typed-values: references-key": "slots[SLOT] reads an object by a computed name, which counts against every symbol in this fixture",
+        "typescript-typed-values: references-key-name": "slots[SLOT] reads an object by a computed name, which counts against every symbol in this fixture",
+        "typescript-typed-values: references-enum": "slots[SLOT] reads an object by a computed name, which counts against every symbol in this fixture",
+        "typescript-typed-values: references-member-in-interface": "slots[SLOT] reads an object by a computed name, which counts against every symbol in this fixture",
+        "typescript-typed-values: references-member-in-class": "slots[SLOT] reads an object by a computed name, which counts against every symbol in this fixture",
+        "typescript-typed-values: references-variable": "slots[SLOT] reads an object by a computed name, which counts against every symbol in this fixture",
+        "typescript-typed-values: references-traced": "slots[SLOT] reads an object by a computed name, which counts against every symbol in this fixture"
       }
     }
   },
   "fixtures": {
+    "python-bindings-and-mentions": {
+      "manifest_sha256": "c6e6060f32343c4d3502ebfe5336aa5f61d8e2fe59134f053254691e6d86ed0a",
+      "labels_sha256": "43738991afb280de844b4db88ab4ae7d8fa714e335966963b1241880d23f4c6e"
+    },
+    "python-broken-file": {
+      "manifest_sha256": "acf6b5e76fb9c21bc4f5eb24e48beef989b89050d7ecb66afaa5d29803175436",
+      "labels_sha256": "e19565a7e6d55ad7380491a44f0d659d7ab26211359fdb4741f7e5c13a225cd8"
+    },
+    "python-lines-crlf": {
+      "manifest_sha256": "be19c9f6f587f61ab64ebc0cb9fcc45fd6e6d765fa275596d55316d3939e59a3",
+      "labels_sha256": "a7d8cf5b38dff47d8d0fbf5323f1382725588976ffaf19185360680bc0780860"
+    },
+    "python-lines-lf": {
+      "manifest_sha256": "936d1c1656fe2f39bf27cedf3ed0ccf6970eb63cb8c7ae2a3e58323bd5aaf442",
+      "labels_sha256": "8e5c371e5d261aaae969b03570eb9343d8b521f6b4562a52e8586a47f2efc956"
+    },
+    "python-members": {
+      "manifest_sha256": "b222519225f69909e3fb571f0dcd8861c3842d2ce9180f59c6e0c038c58d2f00",
+      "labels_sha256": "20f4704502aa1bcca675f8d0ebb3ae3a3dcd311e1214a7d813bcb911410af505"
+    },
     "python-renamed-value": {
       "manifest_sha256": "fea093bbd066c03287efb59622289661da5fdeffdcd9f123f627c869fb40ca42",
       "labels_sha256": "0309c1daede837279a87c8c94b33f051260abf33bb1eb10c189de3997e9d13a2"
@@ -105,13 +220,37 @@
       "manifest_sha256": "d7bf2caefaa9d93eec0c5bebb21480b966d4f6afb203909e4eb384d7d03a4508",
       "labels_sha256": "c9846647320012af85a4874d6d121e12a40f96a369e7cec3e2819b0248c1a95c"
     },
+    "python-unsupported-file": {
+      "manifest_sha256": "190376668ffa76003f45e360f5a62040eb2bf7d96f32086e583dfa0589072ad2",
+      "labels_sha256": "d2b99c432d986b2db96b553aa25997a042c982f1d493fca1709716d147cceb69"
+    },
+    "rust-paths-and-patterns": {
+      "manifest_sha256": "df70694908928ce57eb1748d8f2cf5f9abaf40f39f02b4bb8df56cdda19a60a5",
+      "labels_sha256": "27db2cfc3d150c8b44365158e95200a8281d364e3fa648acc59b75eb829f556b"
+    },
     "rust-similar-names": {
       "manifest_sha256": "21d13ab74c5f034b4dfbf484b3df3224e0a1fd168029061d3f992968181d5995",
       "labels_sha256": "295c4f8be77a1e39ac5644369b52a8836aaa03c8117e6929bf146d3e6793290a"
     },
+    "typescript-access-forms": {
+      "manifest_sha256": "0525e653f72d40089915f494103e8088c0faef5b17ab06ac57339d83a8a357b4",
+      "labels_sha256": "b39fa4630d402a368d31c7dcdec0715d0494e6e07bfc6bd45ff9fb3dd28636ca"
+    },
+    "typescript-members": {
+      "manifest_sha256": "2c090ea030d3ba7ba681b2884be46df4c8647006182f7f7e74e0052ae2f0bffd",
+      "labels_sha256": "4134930a99b43308fff5e43d2a5f135a6faad2ec61d134d72062cc422cd21af6"
+    },
     "typescript-similar-names": {
       "manifest_sha256": "fadf79d610bc25f7735bf28724ce6283ded4afb008165189e4a97c2431e13879",
       "labels_sha256": "c9dc631ba3edf46b061babccdee35e4232f1fcaaa2fc5e89dc38cb726b99c862"
+    },
+    "typescript-star-exports": {
+      "manifest_sha256": "79d4fa20100ac254d0464905925ff5dc370aabf129872351bdabb958e39617f3",
+      "labels_sha256": "a970f4d76caa94a6f6b649733a7f87b86bd8610265bdba97d63e7cf7901fa390"
+    },
+    "typescript-typed-values": {
+      "manifest_sha256": "2575dcbd6f1c531aab7bef53afd98c4f4cc86263fd738a7e2bde7c06fe14d5ff",
+      "labels_sha256": "e4f005530e69fac1e8afec49d607956890f1abee4eb5c3a7e9f44ddd41b99855"
     }
   }
 }
