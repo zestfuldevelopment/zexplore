@@ -1,0 +1,5 @@
+# The written type of a variable is a use also when the variable holds a function or a
+# class. Two interfaces have similar names.
+a.ts:3 Transform references Syntactic -> a.ts#Transform
+a.ts:4 Transforms references Syntactic -> a.ts#Transforms
+a.ts:6 Shape references Syntactic -> a.ts#Shape

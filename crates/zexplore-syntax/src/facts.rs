@@ -81,6 +81,13 @@ pub enum ScopeKind {
     Type,
     Function,
     Block,
+    /// The names of `def f[T]`, `class C[T]` and `type A[T]` in Python, around the definition's
+    /// own scope.
+    /// It sees what the scope around it declares, also in a class body.
+    TypeParameters,
+    /// The annotations of a Python function, which are read outside its body and belong to it.
+    /// It sees what the scope around the `def` sees.
+    Annotations,
 }
 
 /// What a name means in one scope.

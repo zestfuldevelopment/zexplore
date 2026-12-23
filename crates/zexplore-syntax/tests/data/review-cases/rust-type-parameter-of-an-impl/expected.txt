@@ -1,0 +1,4 @@
+# A type parameter of an impl or a struct hides a type of the same name, also in methods.
+src/lib.rs:5 Item none
+src/lib.rs:5 Items references Syntactic -> src/lib.rs#Items
+src/lib.rs:7 Item references Syntactic -> src/lib.rs#Item

@@ -48,12 +48,7 @@ fn walk_children(b: &mut Builder, node: Node, scope: ScopeId, depth: u32) {
                 if part.kind() == "decorator" {
                     walk(b, part, scope, depth);
                 } else {
-                    let name = part.child_by_field_name("name");
-                    for piece in children(part) {
-                        if Some(piece) != name {
-                            walk(b, piece, inner, depth);
-                        }
-                    }
+                    function_parts(b, part, inner, depth);
                 }
             }
         } else {
@@ -95,10 +90,34 @@ fn visit(b: &mut Builder, node: Node, scope: ScopeId, depth: u32, start: Option<
             if std::mem::take(&mut b.is_static) {
                 b.own_this.insert(inner);
             }
-            for child in children(node) {
-                if child != name {
-                    walk(b, child, inner, d);
-                }
+            function_parts(b, node, inner, d);
+        }
+        // `type A = ...` and `type A[T] = ...` define `A`, and name `T` in their two sides.
+        "type_alias_statement" => {
+            let left = node
+                .child_by_field_name("left")
+                .and_then(|left| left.named_child(0));
+            let generic = left.filter(|t| t.kind() == "generic_type");
+            let declared = match generic {
+                Some(g) => g.named_child(0),
+                None => left,
+            };
+            let Some(declared) = declared.filter(|n| n.kind() == "identifier") else {
+                walk_children(b, node, scope, d);
+                return;
+            };
+            b.define(SymbolKind::TypeAlias, declared, first, node, scope);
+            let parameters = generic.and_then(|g| {
+                let parts = children(g);
+                parts.into_iter().find(|c| c.kind() == "type_parameter")
+            });
+            let mut inner = scope;
+            if let Some(parameters) = parameters {
+                inner = b.scope(scope, ScopeKind::TypeParameters);
+                type_parameter_names(b, parameters, inner, d);
+            }
+            if let Some(value) = node.child_by_field_name("right") {
+                walk(b, value, inner, d);
             }
         }
         "class_definition" => {
@@ -106,6 +125,7 @@ fn visit(b: &mut Builder, node: Node, scope: ScopeId, depth: u32, start: Option<
             let def = b.define(SymbolKind::Class, name, first, node, scope);
             let inner = b.body(def, ScopeKind::Type);
             b.facts.scopes[inner].type_name = Some(b.text(name));
+            type_parameters(b, node, inner, d);
             if let Some(bases) = node.child_by_field_name("superclasses") {
                 for base in children(bases) {
                     let text = b.text(base);
@@ -120,12 +140,18 @@ fn visit(b: &mut Builder, node: Node, scope: ScopeId, depth: u32, start: Option<
         "typed_parameter" | "default_parameter" | "typed_default_parameter" => {
             let ty = node.child_by_field_name("type").map(|t| b.text(t));
             let id = name.or_else(|| node.named_child(0));
-            // Defaults and annotations are evaluated outside the function.
-            let outside = b.facts.scopes[scope].parent.unwrap_or(scope);
-            for field in ["type", "value"] {
-                if let Some(c) = node.child_by_field_name(field) {
-                    walk(b, c, outside, d);
+            if let Some(annotation) = node.child_by_field_name("type") {
+                let around = annotations(b, scope);
+                walk(b, annotation, around, d);
+            }
+            // A default is evaluated outside the function and outside its type parameters.
+            if let Some(value) = node.child_by_field_name("value") {
+                let mut outside = b.facts.scopes[scope].parent.unwrap_or(scope);
+                let function = node.parent().and_then(|list| list.parent());
+                if function.is_some_and(|f| f.child_by_field_name("type_parameters").is_some()) {
+                    outside = b.facts.scopes[outside].parent.unwrap_or(outside);
                 }
+                walk(b, value, outside, d);
             }
             if let Some(id) = id {
                 bind(b, id, scope, ty, d);
@@ -222,6 +248,66 @@ fn visit(b: &mut Builder, node: Node, scope: ScopeId, depth: u32, start: Option<
         "identifier" => b.site(SiteKind::Reference, node, Qualifier::None, scope),
         "comment" => {}
         _ => walk_children(b, node, scope, d),
+    }
+}
+
+/// Reads all of a function but its name.
+fn function_parts(b: &mut Builder, node: Node, inner: ScopeId, depth: u32) {
+    type_parameters(b, node, inner, depth);
+    let read = ["name", "type_parameters"].map(|field| node.child_by_field_name(field));
+    let returns = node.child_by_field_name("return_type");
+    for child in children(node) {
+        if Some(child) == returns {
+            let around = annotations(b, inner);
+            walk(b, child, around, depth);
+        } else if !read.contains(&Some(child)) {
+            walk(b, child, inner, depth);
+        }
+    }
+}
+
+/// A scope for the annotations of the function whose scope is `inner`. The body's locals are
+/// not seen there.
+fn annotations(b: &mut Builder, inner: ScopeId) -> ScopeId {
+    let around = b.facts.scopes[inner].parent.unwrap_or(inner);
+    let scope = b.scope(around, ScopeKind::Annotations);
+    b.facts.scopes[scope].definition = b.facts.scopes[inner].definition;
+    scope
+}
+
+/// Puts the names of `def f[T]` or `class C[T]` between the scope `inner` of the definition
+/// and the scope around it.
+fn type_parameters(b: &mut Builder, node: Node, inner: ScopeId, depth: u32) {
+    let Some(parameters) = node.child_by_field_name("type_parameters") else {
+        return;
+    };
+    let around = b.facts.scopes[inner].parent.unwrap_or(inner);
+    let names = b.scope(around, ScopeKind::TypeParameters);
+    b.facts.scopes[inner].parent = Some(names);
+    type_parameter_names(b, parameters, names, depth);
+}
+
+/// Binds the names in `[..]` in the scope `names`, and reads their bounds there.
+fn type_parameter_names(b: &mut Builder, parameters: Node, names: ScopeId, depth: u32) {
+    for parameter in children(parameters) {
+        // `T`, `T: Bound`, `*Ts` or `**P`.
+        let mut name = parameter;
+        let mut bound = None;
+        while name.kind() != "identifier" {
+            if name.kind() == "constrained_type" {
+                bound = name.named_child(1);
+            }
+            match name.named_child(0) {
+                Some(first) => name = first,
+                None => break,
+            }
+        }
+        if name.kind() == "identifier" {
+            b.local(names, name, None);
+        }
+        if let Some(bound) = bound {
+            walk(b, bound, names, depth);
+        }
     }
 }
 
