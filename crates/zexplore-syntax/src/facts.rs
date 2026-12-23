@@ -96,12 +96,15 @@ pub enum Binding {
         /// this, in this scope or one inside it, does not see the binding. None: the whole
         /// scope sees it.
         from: Option<Position>,
-        /// A bare name in a Rust pattern that may instead name a constant, unit struct or
-        /// variant: it does if one of that name is visible outside this binding, and binds a
-        /// local only if not. Marked in every pattern that can fail to match, and in others
-        /// where the file declares or imports the name or imports by glob. One file cannot tell,
-        /// so a marked name has a site too.
-        or_constant: bool,
+        /// Set for a bare name in a Rust pattern that may instead name a constant, unit struct
+        /// or variant: it does if one of that name is visible outside this binding, and binds a
+        /// local only if not. Set in every pattern that can fail to match, and in others where
+        /// the file declares or imports the name or imports by glob. Never set after `mut` or
+        /// `ref`, or before `@`, which can only bind.
+        ///
+        /// It is the position of the name in the pattern, where there is also a [`Site`]. That
+        /// site is a use only if the name turns out to be a constant's. Drop it otherwise.
+        or_constant: Option<Position>,
     },
 }
 

@@ -199,7 +199,7 @@ fn exp_acc_002_a_bare_rust_pattern_may_name_a_constant() {
             .filter_map(|s| s.names.get(name))
             .flatten()
             .find_map(|b| match b {
-                Binding::Local { or_constant, .. } => Some(*or_constant),
+                Binding::Local { or_constant, .. } => Some(or_constant.is_some()),
                 _ => None,
             })
             .unwrap()
@@ -235,7 +235,7 @@ fn exp_acc_002_a_rust_pattern_that_cannot_fail_may_name_a_constant_too() {
             .filter_map(|s| s.names.get("Ready"))
             .flatten()
             .filter_map(|b| match b {
-                Binding::Local { or_constant, .. } => Some(*or_constant),
+                Binding::Local { or_constant, .. } => Some(or_constant.is_some()),
                 _ => None,
             })
             .collect();
@@ -262,6 +262,74 @@ fn exp_acc_002_a_rust_pattern_that_cannot_fail_may_name_a_constant_too() {
     assert_eq!(marked(&outside), (vec![false; 3], 2));
     let inside = "fn f(x: S) { use a::Ready; let Ready = x; }";
     assert_eq!(marked(inside), (vec![true], 1));
+}
+
+/// `mut`, `ref` and `@` make a binding, whatever else has the name.
+#[test]
+fn exp_acc_002_an_explicit_rust_binding_is_never_a_constant() {
+    for import in ["use helpers::read;\n", "use helpers::*;\n"] {
+        for body in [
+            "fn f() { let mut read = x(); }",
+            "fn f() { let ref read = x(); }",
+            "fn f() { let ref mut read = x(); }",
+            "fn f() { let read @ _ = x(); }",
+            "fn f() { let mut read @ _ = x(); }",
+            "fn f(mut read: u8) {}",
+            "fn f() { |mut read: u8| 1; }",
+            "fn f() { |mut read| 1; }",
+            "fn f() { for mut read in y {} }",
+            "fn f() { if let Some(mut read) = y {} }",
+            "fn f() { let mut read = x() else { return }; }",
+            "fn f() { match y { mut read => {} } }",
+            "fn f() { match y { read @ 1 => {} } }",
+        ] {
+            let source = format!("{import}{body}");
+            let f = extract(Grammar::Rust, source.as_bytes());
+            assert_eq!(f.gaps.parse_errors, 0, "{source}");
+            let flags: Vec<_> = f
+                .scopes
+                .iter()
+                .filter_map(|s| s.names.get("read"))
+                .flatten()
+                .filter_map(|b| match b {
+                    Binding::Local { or_constant, .. } => Some(*or_constant),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(flags, [None], "{source}");
+            assert!(f.sites.iter().all(|s| s.name.text != "read"), "{source}");
+        }
+    }
+}
+
+/// In `let read = read;` one token may be no use at all, and the other one is. The stored facts
+/// tell them apart.
+#[test]
+fn exp_acc_002_the_site_of_a_pattern_is_named_by_its_binding() {
+    let source = "use helpers::read;\nfn f() { let read = read; let mut read = read; read(); }\n";
+    let stored = serde_json::to_vec(&extract(Grammar::Rust, source.as_bytes())).unwrap();
+    let f: FileFacts = serde_json::from_slice(&stored).unwrap();
+    let marked: Vec<_> = f
+        .scopes
+        .iter()
+        .filter_map(|s| s.names.get("read"))
+        .flatten()
+        .filter_map(|b| match b {
+            Binding::Local { or_constant, .. } => *or_constant,
+            _ => None,
+        })
+        .map(|at| (at.line, at.column))
+        .collect();
+    let mut sites: Vec<_> = f
+        .sites
+        .iter()
+        .filter(|s| s.name.text == "read")
+        .map(|s| (s.name.at.line, s.name.at.column))
+        .collect();
+    sites.sort();
+    // The first pattern, its initializer, the second initializer and the call.
+    assert_eq!(sites, [(2, 14), (2, 21), (2, 42), (2, 48)]);
+    assert_eq!(marked, [(2, 14)]);
 }
 
 #[test]

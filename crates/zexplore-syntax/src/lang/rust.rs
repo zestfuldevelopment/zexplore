@@ -157,14 +157,17 @@ fn visit(b: &mut Builder, node: Node, scope: ScopeId, depth: u32, attribute: Opt
             }
             if let Some(pattern) = node.child_by_field_name("pattern") {
                 // A `let` binds from its end. With `else` the pattern can fail to match.
-                let how = if node.kind() == "let_declaration" {
-                    How {
-                        from: Some(end_of(node)),
-                        refutable: node.child_by_field_name("alternative").is_some(),
-                    }
-                } else {
-                    How::default()
+                let mut how = How {
+                    // `mut` stands beside the pattern here, not around it.
+                    binds: children(node)
+                        .iter()
+                        .any(|c| c.kind() == "mutable_specifier"),
+                    ..How::default()
                 };
+                if node.kind() == "let_declaration" {
+                    how.from = Some(end_of(node));
+                    how.refutable = node.child_by_field_name("alternative").is_some();
+                }
                 bind(b, pattern, scope, ty, how, d);
             }
         }
@@ -190,8 +193,8 @@ fn visit(b: &mut Builder, node: Node, scope: ScopeId, depth: u32, attribute: Opt
                     for part in children(p) {
                         if Some(part) != guard {
                             let how = How {
-                                from: None,
                                 refutable: true,
+                                ..How::default()
                             };
                             bind(b, part, inner, None, how, d);
                         }
@@ -239,6 +242,7 @@ fn visit(b: &mut Builder, node: Node, scope: ScopeId, depth: u32, attribute: Opt
                         let how = How {
                             from: Some(end_of(part)),
                             refutable: true,
+                            ..How::default()
                         };
                         bind(b, p, inner, None, how, d);
                     }
@@ -375,6 +379,8 @@ fn constructor(b: &Builder, v: Node) -> Option<String> {
 struct How {
     from: Option<Position>,
     refutable: bool,
+    /// After `mut` or `ref`, or before `@`, a name can only bind.
+    binds: bool,
 }
 
 fn end_of(node: Node) -> Position {
@@ -392,28 +398,30 @@ fn bind(b: &mut Builder, pattern: Node, scope: ScopeId, ty: Option<String>, how:
     }
     match pattern.kind() {
         "identifier" => {
-            // The name may be a constant's, so it is a use of it as well.
-            if how.refutable {
+            let name = b.token(pattern);
+            if how.refutable && !how.binds {
+                // The name may be a constant's, so it is a use of it as well.
                 b.site(SiteKind::Reference, pattern, Qualifier::None, scope);
+                b.local_from(scope, pattern, ty, how.from, Some(name.at));
             } else {
-                let name = b.token(pattern);
-                b.bare.push((scope, name));
+                b.local_from(scope, pattern, ty, how.from, None);
+                if !how.binds {
+                    let index = b.facts.scopes[scope].names[&name.text].len() - 1;
+                    b.bare.push((scope, name, index));
+                }
             }
-            b.local_from(scope, pattern, ty, how.from, how.refutable);
         }
-        "shorthand_field_identifier" => b.local_from(scope, pattern, ty, how.from, false),
+        "shorthand_field_identifier" => b.local_from(scope, pattern, ty, how.from, None),
         "scoped_identifier" | "type_identifier" => {}
         kind => {
             let skip = pattern.child_by_field_name("type");
-            // After `mut`, `ref` or before `@` a name can only bind.
             for (i, child) in children(pattern).into_iter().enumerate() {
                 if Some(child) != skip {
                     let how = How {
-                        refutable: how.refutable
-                            && !matches!(
-                                (kind, i),
-                                ("mut_pattern" | "ref_pattern", _) | ("captured_pattern", 0)
-                            ),
+                        binds: matches!(
+                            (kind, i),
+                            ("mut_pattern" | "ref_pattern", _) | ("captured_pattern", 0)
+                        ),
                         ..how
                     };
                     bind(b, child, scope, ty.clone(), how, depth + 1);
@@ -429,18 +437,13 @@ fn bind(b: &mut Builder, pattern: Node, scope: ScopeId, ty: Option<String>, how:
 pub(super) fn settle(b: &mut Builder) {
     let bare = std::mem::take(&mut b.bare);
     let open = open_names(&b.facts, &bare);
-    let mut marked = HashSet::new();
-    for ((scope, name), open) in bare.into_iter().zip(open) {
+    for ((scope, name, index), open) in bare.into_iter().zip(open) {
         if !open {
             continue;
         }
-        if marked.insert((scope, name.text.clone())) {
-            let bound = b.facts.scopes[scope].names.get_mut(&name.text);
-            for binding in bound.into_iter().flatten() {
-                if let Binding::Local { or_constant, .. } = binding {
-                    *or_constant = true;
-                }
-            }
+        let bound = b.facts.scopes[scope].names.get_mut(&name.text);
+        if let Some(Binding::Local { or_constant, .. }) = bound.and_then(|x| x.get_mut(index)) {
+            *or_constant = Some(name.at);
         }
         b.facts.sites.push(Site {
             kind: SiteKind::Reference,
@@ -452,7 +455,7 @@ pub(super) fn settle(b: &mut Builder) {
 }
 
 /// For each bare name, whether the file leaves open that it is a constant.
-fn open_names(facts: &FileFacts, bare: &[(ScopeId, Token)]) -> Vec<bool> {
+fn open_names(facts: &FileFacts, bare: &[(ScopeId, Token, usize)]) -> Vec<bool> {
     let globs: HashSet<ScopeId> = facts
         .imports
         .iter()
@@ -476,7 +479,7 @@ fn open_names(facts: &FileFacts, bare: &[(ScopeId, Token)]) -> Vec<bool> {
         }
     }
     bare.iter()
-        .map(|(scope, name)| {
+        .map(|(scope, name, _)| {
             let mut at = Some(*scope);
             while let Some(s) = at {
                 if globs.contains(&s) || declared.contains(&(s, name.text.as_str())) {

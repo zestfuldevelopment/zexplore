@@ -200,7 +200,8 @@ struct Builder<'a> {
     /// Names that a Python `global` or `nonlocal` keeps out of a function's scope.
     elsewhere: HashSet<(ScopeId, String)>,
     /// Bare names in Rust patterns that cannot fail, to judge when the whole file is read.
-    bare: Vec<(ScopeId, Token)>,
+    /// The last number is the place of the binding among those of its name.
+    bare: Vec<(ScopeId, Token, usize)>,
     facts: FileFacts,
 }
 
@@ -324,7 +325,7 @@ impl Builder<'_> {
     }
 
     fn local(&mut self, scope: ScopeId, name: Node, written_type: Option<String>) {
-        self.local_from(scope, name, written_type, None, false);
+        self.local_from(scope, name, written_type, None, None);
     }
 
     fn local_from(
@@ -333,7 +334,7 @@ impl Builder<'_> {
         name: Node,
         written_type: Option<String>,
         from: Option<Position>,
-        or_constant: bool,
+        or_constant: Option<Position>,
     ) {
         let text = self.text(name);
         if !self.elsewhere.contains(&(scope, text.clone())) {
