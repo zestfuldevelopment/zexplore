@@ -632,7 +632,10 @@ fn exp_acc_001_kept_answers_of_another_engine_or_other_files_are_refused() {
 
     // Another run holds the folder.
     fs::write(&path, &kept).unwrap();
-    let held = fs::File::open(&path).unwrap();
+    let held = fs::File::options()
+        .write(true)
+        .open(f.0.join("work/answers.lock"));
+    let held = held.unwrap();
     held.lock().unwrap();
     refused("another run is using this work folder");
     // One that is about to end is only waited for.

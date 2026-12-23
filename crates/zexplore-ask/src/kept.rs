@@ -12,10 +12,14 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 
 const NAME: &str = "answers.jsonl";
+/// Is locked while a run uses the folder. A file of its own, because on Windows nobody else can read
+/// a locked one.
+const LOCK: &str = "answers.lock";
 const PATIENCE: Duration = Duration::from_secs(2);
 
 pub struct Kept {
     file: File,
+    lock: File,
     /// The first line of the file, if it has one.
     from: Option<Value>,
     blocks: BTreeMap<(String, u64), Vec<Value>>,
@@ -28,7 +32,7 @@ pub struct Kept {
 impl Drop for Kept {
     fn drop(&mut self) {
         // If this fails, the end of the process frees it.
-        _ = self.file.unlock();
+        _ = self.lock.unlock();
     }
 }
 
@@ -43,16 +47,17 @@ impl Kept {
         let failed = |e: std::io::Error| format!("the kept answers: {e}");
         let mut options = File::options();
         let options = options.read(true).write(true).create(true);
-        let mut file = options.open(&path).map_err(failed)?;
+        let lock = options.open(work.join(LOCK)).map_err(failed)?;
         // A run that was just killed, or a program that it was starting, can be there a little
         // longer.
         let start = Instant::now();
-        while file.try_lock().is_err() {
+        while lock.try_lock().is_err() {
             if start.elapsed() > PATIENCE {
                 return Err("another run is using this work folder".into());
             }
             std::thread::sleep(PATIENCE / 40);
         }
+        let mut file = options.open(&path).map_err(failed)?;
         // An index takes seconds, and the last one may be half written.
         for index in indexes.iter().map(|index| work.join(index)) {
             if index.exists() {
@@ -84,6 +89,7 @@ impl Kept {
         }
         Ok(Kept {
             file,
+            lock,
             from,
             blocks,
             size,
