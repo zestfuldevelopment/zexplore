@@ -86,6 +86,12 @@ const NAMES: &[(Format, &[&str])] = &[
     (Format::Yaml, &[".prettierrc"]),
 ];
 
+/// The document types of SVG 1.0 and 1.1, which add no name of a program.
+const SVG_TYPES: &[&str] = &[
+    r#"<!DOCTYPE svg PUBLIC "-//W3C//DTD SVG 1.0//EN" "http://www.w3.org/TR/2001/REC-SVG-20010904/DTD/svg10.dtd">"#,
+    r#"<!DOCTYPE svg PUBLIC "-//W3C//DTD SVG 1.1//EN" "http://www.w3.org/Graphics/SVG/1.1/DTD/svg11.dtd">"#,
+];
+
 /// A licence often has a suffix and no extension, as in `LICENSE-MIT`.
 const LICENCES: &[&str] = &["copying", "licence", "license", "notice"];
 
@@ -420,13 +426,13 @@ fn tag_end(text: &str) -> Option<usize> {
 }
 
 /// Whether a tag runs a script, embeds HTML, handles an event or refers to another file. In doubt it
-/// does. The document type of SVG is well known. Any other one outside the file can add values.
+/// does. So does a document type outside the file, because it can add values, except for the two
+/// that are known.
 fn runs_code(tag: &str) -> bool {
     if tag.starts_with("<!") {
         let outside = tag.contains("SYSTEM") || tag.contains("PUBLIC");
-        return outside
-            && !tag.contains("\"-//W3C//DTD SVG ")
-            && !tag.contains("'-//W3C//DTD SVG ");
+        let words: Vec<&str> = tag.split_ascii_whitespace().collect();
+        return outside && !SVG_TYPES.contains(&words.join(" ").replace('\'', "\"").as_str());
     }
     let local = |name: &str| name.rsplit(':').next().unwrap_or(name).to_lowercase();
     let mut rest = tag.trim_start_matches(['<', '/']);

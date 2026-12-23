@@ -85,7 +85,9 @@ fn exp_cov_003_a_picture_that_runs_or_loads_something_is_not_data() {
         r##"<svg><use xlink:href="#a"/><rect fill="url(#b)" style="fill:url('#b')"/></svg>"##,
         "<svg><style>.a { fill: url(#b); }</style><!-- <script> --></svg>",
         "<svg><image href='data:image/png;base64,AAAA'/></svg>",
-        "<!DOCTYPE svg PUBLIC '-//W3C//DTD SVG 1.1//EN' 'http://www.w3.org/svg11.dtd'><svg/>",
+        "<!DOCTYPE svg PUBLIC \"-//W3C//DTD SVG 1.1//EN\"\n  \"http://www.w3.org/Graphics/SVG/1.1/DTD/svg11.dtd\"><svg/>",
+        "<!DOCTYPE svg PUBLIC '-//W3C//DTD SVG 1.0//EN' 'http://www.w3.org/TR/2001/REC-SVG-20010904/DTD/svg10.dtd'><svg/>",
+        "<!DOCTYPE svg><svg/>",
     ] {
         assert!(names("a.svg", plain.as_bytes()).is_some(), "{plain}");
     }
@@ -105,6 +107,10 @@ fn exp_cov_003_a_picture_that_runs_or_loads_something_is_not_data() {
         "<svg><xi:include href='#a'/></svg>",
         "<?xml-stylesheet href='a.xsl'?><svg/>",
         "<!DOCTYPE svg SYSTEM 'a.dtd'><svg/>",
+        // The public name says SVG, and the file that is read is another one.
+        "<!DOCTYPE svg PUBLIC '-//W3C//DTD SVG 1.1//EN' 'local.dtd'><svg/>",
+        "<!DOCTYPE svg PUBLIC '-//W3C//DTD SVG 1.0//EN' 'http://www.w3.org/Graphics/SVG/1.1/DTD/svg11.dtd'><svg/>",
+        "<!DOCTYPE svg PUBLIC '-//W3C//DTD SVG 1.1//EN' 'http://www.w3.org/Graphics/SVG/1.1/DTD/svg11.dtd' [<!ATTLIST a b CDATA 'c'>]><svg/>",
         "<r xmlns:xsi='x' xsi:noNamespaceSchemaLocation='local.xsd'/>",
         "<r xmlns:xsi='x' xsi:schemaLocation='x local.xsd'/>",
         "<?php main(); ?>",
