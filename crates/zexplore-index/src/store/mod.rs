@@ -7,7 +7,7 @@ mod place;
 mod tables;
 
 use crate::snapshot::{Sha256, Snapshot};
-pub use place::{FORMAT, WAIT};
+pub use place::{ACCESS_DIGITS, FORMAT, WAIT};
 use place::{InUse, Place, Purpose};
 use rusqlite::{Connection, ErrorCode, FileControl, OpenFlags, Transaction, TransactionBehavior};
 use std::path::Path;
@@ -104,8 +104,32 @@ pub struct Reader {
 }
 
 impl Reader {
+    /// The index for this configuration, which includes the code that built it. One that another
+    /// build of zexplore made never serves: its claims would pass for those of this one
+    /// (EXP-ACC-006). If two builds started at the same moment left two indexes, the first one that
+    /// was published serves.
     pub fn open(dir: &Path, configuration: &Sha256) -> Result<Reader, OpenError> {
-        let Place { path, in_use } = place::find(dir, configuration, Purpose::Read, WAIT)?;
+        let own = place::find(dir, configuration, Purpose::Read, WAIT).and_then(Reader::at);
+        match &own {
+            Ok(reader) if generation(&reader.db)?.is_some() => return own,
+            Ok(_) | Err(OpenError::NoIndex | OpenError::Unusable { .. }) => {}
+            Err(_) => return own,
+        }
+        for path in place::names(dir, configuration) {
+            // One that cannot be read now is no reason to refuse: it is only a stand-in.
+            let Ok(Some(place)) = place::enter(&path) else {
+                continue;
+            };
+            if let Ok(reader) = Reader::at(place)
+                && let Ok(Some(_)) = generation(&reader.db)
+            {
+                return Ok(reader);
+            }
+        }
+        own
+    }
+
+    fn at(Place { path, in_use }: Place) -> Result<Reader, OpenError> {
         let db = connect(&path, OpenFlags::SQLITE_OPEN_READ_ONLY, WAIT)?;
         Ok(Reader {
             db,
@@ -266,6 +290,16 @@ impl Writer {
         })
     }
 
+    /// The published generation in the file that this writes to, or `None` before the first one.
+    pub fn view(&mut self) -> Result<Option<View<'_>>, OpenError> {
+        let tx = self.db.transaction()?;
+        Ok(generation(&tx)?.map(|(number, snapshot)| View {
+            tx,
+            number,
+            snapshot,
+        }))
+    }
+
     /// Runs `change` and publishes the result as the next generation, or changes nothing.
     pub fn publish<E: From<OpenError>>(
         &mut self,
@@ -286,9 +320,10 @@ impl Writer {
                 return Err(OpenError::Unusable { version }.into());
             }
         }
-        let number = generation(&tx)?.map_or(1, |(number, _)| number + 1);
+        let replaced = generation(&tx)?.map_or(0, |(number, _)| number);
+        let number = replaced + 1;
         tx.execute_batch(tables::TABLES).map_err(sql)?;
-        change(&Update(&tx))?;
+        change(&Update(&tx, replaced))?;
         let text = serde_json::to_string(snapshot).expect("a snapshot is plain data");
         tx.execute(
             "INSERT OR REPLACE INTO generation VALUES (1, ?, ?, ?)",

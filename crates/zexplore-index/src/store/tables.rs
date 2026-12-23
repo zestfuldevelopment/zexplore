@@ -216,7 +216,7 @@ pub enum Open<'a> {
 }
 
 /// Changes to the rows, published together or not at all.
-pub struct Update<'a>(pub(super) &'a Transaction<'a>);
+pub struct Update<'a>(pub(super) &'a Transaction<'a>, pub(super) u64);
 
 /// Line, column, kind and a number from 0, because one token can name two symbols in the same way:
 /// `{ name }` in a literal is a use of the variable and of the field.
@@ -253,6 +253,21 @@ impl EdgeRow {
 }
 
 impl Update<'_> {
+    /// The number of the generation that this one replaces, or 0. Another process may have
+    /// published since the caller looked, and then changes made for the older one do not fit.
+    pub fn replaces(&self) -> u64 {
+        self.1
+    }
+
+    /// Replaces what the change check wants back for a file whose content is the same.
+    pub fn put_check_record(&self, path: &str, record: &str) -> Result<(), OpenError> {
+        let id = self.file_id(path)?;
+        self.0
+            .prepare_cached("UPDATE file SET check_record = ? WHERE id = ?")?
+            .execute(params![record, id])?;
+        Ok(())
+    }
+
     fn file_id(&self, path: &str) -> Result<i64, OpenError> {
         let mut find = self
             .0
