@@ -69,9 +69,47 @@ pub struct Study {
     /// For each CLI, the report `control` printed for this binary.
     #[serde(default)]
     pub controls: BTreeMap<String, PathBuf>,
-    /// Tokens used before this study that the approved limit covers, controls
-    /// left out. The protocol gives the figure. Real sessions need it.
-    pub earlier_tokens: Option<u64>,
+    /// The tokens of each session before this study that the approved limit
+    /// covers, by the ID it is charged under. The protocol lists them. The
+    /// controls above are not among them. Real sessions need it.
+    pub earlier: Option<BTreeMap<String, u64>>,
+}
+
+/// What the report of an isolation control says that it used.
+pub struct ControlUse {
+    /// From the report's own bytes: another control can have the same run ID.
+    pub id: String,
+    pub run_id: String,
+    /// None if the report does not give all of it.
+    pub tokens: Option<u64>,
+    pub at_least: u64,
+}
+
+impl ControlUse {
+    pub fn read(path: &Path) -> Result<Self> {
+        let at = |e: &dyn std::fmt::Display| format!("{}: {e}", path.display());
+        let bytes = std::fs::read(path).map_err(|e| at(&e))?;
+        let report: Value = serde_json::from_slice(&bytes).map_err(|e| at(&e))?;
+        let record = &report["record"];
+        let run_id = record["run_id"]
+            .as_str()
+            .ok_or_else(|| at(&"it is not the report of a control"))?;
+        let usage = &record["usage"];
+        let field = |name: &str| usage["tree"][name].as_u64();
+        let (input, output) = (field("input_total"), field("output"));
+        let at_least = input.unwrap_or(0).saturating_add(output.unwrap_or(0));
+        // Codex leaves out a response that it lost.
+        let whole = usage["basis"] == "final"
+            && usage["retries_seen"].as_u64().unwrap_or(0) == 0
+            && input.is_some()
+            && output.is_some();
+        Ok(Self {
+            id: format!("control-{}", digest::sha256(&bytes)),
+            run_id: run_id.into(),
+            tokens: whole.then_some(at_least),
+            at_least,
+        })
+    }
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -436,7 +474,7 @@ impl Runner {
     }
 
     /// A ledger starts at zero, so real sessions wait until the use before
-    /// them is in it: what the study says was used earlier, and each control
+    /// them is in it: each earlier session the study lists, and each control
     /// it names (protocol section 10, EXP-COST-001).
     fn require_charges(&self) -> Result<()> {
         if !self.study.real() {
@@ -446,39 +484,26 @@ impl Runner {
             Entry::External { id, tokens, .. } => Some((id.as_str(), *tokens)),
             _ => None,
         });
-        let mut charged: BTreeMap<&str, u64> = charges.collect();
-        for path in self.study.controls.values() {
-            let at = |e: &dyn std::fmt::Display| format!("{}: {e}", path.display());
-            let bytes = std::fs::read(path).map_err(|e| at(&e))?;
-            let report: Value = serde_json::from_slice(&bytes).map_err(|e| at(&e))?;
-            let record = &report["record"];
-            let id = record["run_id"].as_str().ok_or_else(|| at(&"no run_id"))?;
-            let tree = &record["usage"]["tree"];
-            let used = tree["input_total"].as_u64().zip(tree["output"].as_u64());
-            let used = used.map(|(input, output)| input.saturating_add(output));
-            match (charged.remove(id), used) {
-                (None, _) => {
-                    return Err(format!(
-                        "the control {id} is not in the ledger: enter it with `study charge`"
-                    ));
-                }
-                (Some(given), Some(used)) if given < used => {
-                    return Err(format!(
-                        "the control {id} is charged with {given} tokens and used {used}"
-                    ));
-                }
-                _ => {}
-            }
-        }
-        let earlier = self.study.earlier_tokens.ok_or(
-            "real sessions need earlier_tokens: what was used before this study, from the protocol",
+        let charged: BTreeMap<&str, u64> = charges.collect();
+        let covers = |id: &str, name: &str, used: u64| match charged.get(id) {
+            None => Err(format!("{name} is not charged to the ledger")),
+            Some(given) if *given < used => Err(format!(
+                "{name} is charged with {given} tokens and used {used}"
+            )),
+            Some(_) => Ok(()),
+        };
+        let earlier = self.study.earlier.as_ref().filter(|e| !e.is_empty());
+        let earlier = earlier.ok_or(
+            "real sessions need `earlier`: each session before this study and its tokens, \
+             from the protocol",
         )?;
-        let given = charged.values().copied().fold(0, u64::saturating_add);
-        if given < earlier {
-            return Err(format!(
-                "{given} tokens of earlier use are in the ledger and the study says {earlier}: \
-                 enter the rest with `study charge`"
-            ));
+        for (id, used) in earlier {
+            covers(id, &format!("the earlier session {id}"), *used)?;
+        }
+        for path in self.study.controls.values() {
+            let control = ControlUse::read(path)?;
+            let name = format!("the control in {}", path.display());
+            covers(&control.id, &name, control.at_least.max(1))?;
         }
         Ok(())
     }
