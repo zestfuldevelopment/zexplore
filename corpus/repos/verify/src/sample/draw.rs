@@ -23,14 +23,15 @@ pub struct Place {
 pub struct Units {
     pub names: Vec<Place>,
     pub lines: Vec<Place>,
-    /// Files of the language that are not UTF-8, so nothing is drawn from them.
-    pub unreadable: Vec<String>,
+    /// Every other word: in a comment or string, or a keyword. A few of them go
+    /// on every list, so that a place like that does not show where it came from.
+    pub words: Vec<Place>,
 }
 
 /// The units in the files of one language, without those in `left_out`, the
 /// files that the repository marks as generated or vendored.
 pub fn units(
-    files: &BTreeMap<String, Vec<u8>>,
+    files: &BTreeMap<String, String>,
     wanted: &str,
     left_out: &BTreeSet<String>,
 ) -> Result<Units> {
@@ -38,7 +39,7 @@ pub fn units(
         return Err(format!("{path:?} is to be left out but does not exist"));
     }
     let mut units = Units::default();
-    for (path, bytes) in files {
+    for (path, source) in files {
         let Some((_, jsx)) = readable::grammar(path).filter(|(language, _)| *language == wanted)
         else {
             continue;
@@ -46,26 +47,31 @@ pub fn units(
         if left_out.contains(path) {
             continue;
         }
-        let Ok(source) = std::str::from_utf8(bytes) else {
-            units.unreadable.push(path.clone());
-            continue;
-        };
         let place = |line, column| Place {
             path: path.clone(),
             line,
             column,
         };
+        let names = lex::names(wanted, jsx, source);
+        let mut known = names.iter().map(|(from, _)| *from).peekable();
         let (mut line, mut start) = (1, 0);
-        for (from, _) in lex::names(wanted, jsx, source) {
-            while let Some(end) = source[start..from].find('\n') {
-                line += 1;
-                start += end + 1;
+        let mut at = 0;
+        while at < source.len() {
+            if source.as_bytes()[at] == b'\n' {
+                at += 1;
+                (line, start) = (line + 1, at);
+                continue;
             }
-            units.names.push(place(line, from - start + 1));
-            let whole = place(line, 0);
-            if units.lines.last() != Some(&whole) {
-                units.lines.push(whole);
+            if known.next_if_eq(&at).is_some() {
+                units.names.push(place(line, at - start + 1));
+                let whole = place(line, 0);
+                if units.lines.last() != Some(&whole) {
+                    units.lines.push(whole);
+                }
+            } else if lex::text_name(wanted, source, at).is_some() {
+                units.words.push(place(line, at - start + 1));
             }
+            at += source[at..].chars().next().map_or(1, char::len_utf8);
         }
     }
     Ok(units)
@@ -104,9 +110,9 @@ mod tests {
 
     const URL: &str = "https://github.com/example/demo";
 
-    fn files(list: &[(&str, &str)]) -> BTreeMap<String, Vec<u8>> {
+    fn files(list: &[(&str, &str)]) -> BTreeMap<String, String> {
         list.iter()
-            .map(|(path, source)| (path.to_string(), source.as_bytes().to_vec()))
+            .map(|(path, source)| (path.to_string(), source.to_string()))
             .collect()
     }
 
@@ -144,12 +150,28 @@ mod tests {
     }
 
     #[test]
-    fn exp_acc_001_what_is_not_drawn_from_is_said() {
-        let mut files = files(&[("a.py", "parse")]);
-        files.insert("b.py".into(), vec![0xff]);
-        let units = units(&files, "python", &BTreeSet::new()).unwrap();
-        assert_eq!(units.unreadable, ["b.py"]);
-        assert_eq!(units.names.len(), 1);
+    fn exp_acc_001_lines_and_other_words_in_each_language() {
+        let of = |path: &str, language: &str, source: &str| {
+            let units = units(&files(&[(path, source)]), language, &BTreeSet::new()).unwrap();
+            let lines: Vec<usize> = units.lines.iter().map(|p| p.line).collect();
+            let words: Vec<_> = units.words.iter().map(|p| (p.line, p.column)).collect();
+            (units.names.len(), lines, words)
+        };
+        let rust =
+            "// parse\nfn parse() {\n    let s = \"a\";\n}\n\nfn parse_config() { parse() }\n";
+        let words = vec![(1, 4), (2, 1), (3, 5), (3, 14), (6, 1)];
+        assert_eq!(of("a.rs", "rust", rust), (4, vec![2, 3, 6], words));
+        let typescript = "/* a\nparse */\nexport const parse = `${parse_config(\n  x)} b`;\n}\n";
+        let words = vec![(1, 4), (2, 1), (3, 1), (3, 8), (4, 7)];
+        assert_eq!(of("a.ts", "typescript", typescript), (3, vec![3, 4], words));
+        let python = "import parse\n\nx = f'a {parse!r:>{width}} b'\n'my-key'\n";
+        let words = vec![(1, 1), (3, 5), (3, 7), (3, 16), (3, 28), (4, 2), (4, 5)];
+        assert_eq!(of("a.py", "python", python), (4, vec![1, 3], words));
+    }
+
+    #[test]
+    fn exp_acc_001_a_missing_file_cannot_be_left_out() {
+        let files = files(&[("a.py", "parse")]);
         let missing = BTreeSet::from(["gone.py".to_string()]);
         assert!(super::units(&files, "python", &missing).is_err());
     }

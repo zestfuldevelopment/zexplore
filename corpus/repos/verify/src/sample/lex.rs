@@ -1,8 +1,8 @@
 //! Finds the names in a source file for the accuracy sample (EXP-ACC-001).
 //!
 //! The rule is in `docs/evaluation/unseen-code.md`: a whole name in code,
-//! outside comments and strings. Code inside an interpolated string is left
-//! out. This is separate from the scan in `perf.rs`, whose output is frozen,
+//! outside comments and strings. Code inside an interpolated string counts.
+//! This is separate from the scan in `perf.rs`, whose output is frozen,
 //! and from the engine's parser, which the sample measures.
 
 /// A name's first byte and the byte after its last.
@@ -70,6 +70,27 @@ pub fn names(language: &str, jsx: bool, source: &str) -> Vec<Span> {
         lexer.code();
     }
     lexer.names
+}
+
+/// The length of the text that could be a name at `at`, whether it is code or
+/// not: a whole word, or a quoted key or path, as in `{ 'my-key': 1 }`.
+pub fn text_name(language: &str, source: &str, at: usize) -> Option<usize> {
+    let dollar = language == "typescript";
+    let in_word = |c: char| c.is_alphanumeric() || c == '_' || (dollar && c == '$');
+    let (before, rest) = (&source[..at], &source[at..]);
+    if rest.starts_with("${") {
+        return None;
+    }
+    let last = before.chars().next_back();
+    if let Some(quote) = last.filter(|c| language != "rust" && "'\"".contains(*c)) {
+        let quoted = rest.find(|c: char| !(in_word(c) || "./@-".contains(c)));
+        if let Some(end) = quoted.filter(|end| *end > 0 && rest[*end..].starts_with(quote)) {
+            return Some(end);
+        }
+    }
+    let end = rest.find(|c| !in_word(c)).unwrap_or(rest.len());
+    let starts = !last.is_some_and(in_word) && !rest.starts_with(|c: char| c.is_numeric());
+    (end > 0 && starts).then_some(end)
 }
 
 struct Lexer<'a> {
@@ -262,34 +283,84 @@ impl Lexer<'_> {
         let close = &[quote; 3][..open];
         let code = letters.contains(&b'f') || letters.contains(&b't');
         self.skip(prefix + open);
-        let mut depth = 0;
         while self.at < self.bytes.len() {
-            if depth == 0 && self.bytes[self.at..].starts_with(close) {
+            if self.bytes[self.at..].starts_with(close) {
                 self.skip(open);
                 break;
             }
             match self.peek(0) {
-                b'\n' if open == 1 && depth == 0 => break,
-                b'{' if code && depth == 0 && self.peek(1) == b'{' => self.skip(2),
+                b'\n' if open == 1 => break,
+                b'{' if code && self.peek(1) == b'{' => self.skip(2),
                 b'{' if code => {
-                    depth += 1;
                     self.skip(1);
+                    self.replacement();
                 }
-                b'}' if depth > 0 => {
-                    depth -= 1;
-                    self.skip(1);
+                // `\N{DASH}` is a character, and `\{` does not escape the brace.
+                b'\\' if code && self.sees("\\N{") && !letters.contains(&b'r') => {
+                    self.quoted(b'}');
                 }
-                // Python 3.12 allows the same quotes again inside the braces.
-                b'"' | b'\'' if depth > 0 => {
-                    self.python_string();
-                }
+                b'\\' if code && self.peek(1) == b'{' => self.skip(1),
                 _ => self.escaped(),
             }
         }
         true
     }
 
-    /// A template string. Its `${}` parts are code, but are left out.
+    /// The code between the braces of a Python f-string, and past the `}`.
+    fn replacement(&mut self) {
+        let mut depth = 0;
+        while self.at < self.bytes.len() {
+            // Python 3.12 allows comments, and the same quotes again.
+            if self.comment() || self.string() {
+                continue;
+            }
+            let length = self.word();
+            if length > 0 {
+                self.keep(length);
+                continue;
+            }
+            match self.peek(0) {
+                b'(' | b'[' | b'{' => depth += 1,
+                b'}' if depth == 0 => {
+                    self.skip(1);
+                    return;
+                }
+                b')' | b']' | b'}' => depth -= 1,
+                // A conversion, as in `{name!r}`.
+                b'!' if depth == 0 && self.peek(1) != b'=' => {
+                    self.skip(1);
+                    self.skip(self.word());
+                    continue;
+                }
+                b':' if depth == 0 => {
+                    self.skip(1);
+                    self.format_spec();
+                    return;
+                }
+                _ => {}
+            }
+            self.skip_char();
+        }
+    }
+
+    /// The format after the `:`, which can hold braces of its own.
+    fn format_spec(&mut self) {
+        while self.at < self.bytes.len() {
+            match self.peek(0) {
+                b'{' => {
+                    self.skip(1);
+                    self.replacement();
+                }
+                b'}' => {
+                    self.skip(1);
+                    return;
+                }
+                _ => self.skip_char(),
+            }
+        }
+    }
+
+    /// A template string. Its `${}` parts are code.
     fn template(&mut self) {
         self.skip(1);
         while self.at < self.bytes.len() {
@@ -299,9 +370,7 @@ impl Lexer<'_> {
             }
             if self.sees("${") {
                 self.skip(2);
-                let before = self.names.len();
                 self.code();
-                self.names.truncate(before);
             } else {
                 self.escaped();
             }
@@ -608,9 +677,21 @@ mod tests {
             ("'no' \"no # no\" # no\nparse", "parse"),
             ("'''no\n'no' ''' + parse", "parse"),
             ("rb'no\\'' + Rb\"no\" + parse", "parse"),
-            ("f'{no} {{no}} {no[\"no\"]:>{no}}' + parse", "parse"),
-            ("f'{no['no']}' + parse", "parse"),
-            ("f\"\"\"{\nno}\n\"\"\" + parse", "parse"),
+            (
+                "f'{a} no {{no}} {b[\"no\"]:>{c}} {d!r:no}' + parse",
+                "a b c d parse",
+            ),
+            (
+                "f'{a:%Y-%m-%d} {x if a != b else y}' + parse",
+                "a x a b y parse",
+            ),
+            (
+                "f'\\N{NO DASH} \\{a} {f(b, k=lambda: {c: 1})}' + parse",
+                "a f b k c parse",
+            ),
+            ("f'{a", "a"),
+            ("f'{a['no']}' + parse", "a parse"),
+            ("f\"\"\"{\na}\nno\"\"\" + parse", "a parse"),
             ("'no\nparse", "parse"),
             ("self.x = foo'no'", "self x foo"),
             ("@parse\nclass A(B): größe = 0x1f", "parse A B größe"),
@@ -628,7 +709,7 @@ mod tests {
                 "parse $x parse_config $x",
             ),
             ("'no' + \"no\" /* no */ + parse // no", "parse"),
-            ("`no ${no + `no ${ {no} }`} no` + parse", "parse"),
+            ("`no ${a + `no ${ {b} }`} no` + parse", "a b parse"),
             ("x = /no[/]no\\/no/gi.test(parse)", "x test parse"),
             ("return /no/", ""),
             ("a / b / c", "a b c"),

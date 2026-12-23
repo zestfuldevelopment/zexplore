@@ -1,11 +1,12 @@
 //! EXP-ACC-001 and EXP-ACC-005: the accuracy sample from the draw to the
 //! sealed labels, on a synthetic repository.
 
+mod sampling;
+
+use sampling::{reported, Fixture};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
-use std::fs;
-use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::path::Path;
 
 // `parse` and `parse_config` are deliberately similar. `parse` has three uses
 // and two calls outside its file, `parse_config` is only used as `pc`.
@@ -13,7 +14,8 @@ const LIB: &str = "def parse(x): return x\ndef parse_config(x): return parse(x)\
 const APP: &str =
     "from lib import parse, parse_config as pc\nimport lib\npc(parse(1))\nlib.parse(2)\n";
 
-/// The label of every name and line in the two files.
+/// The label of every name and line in the two files. Every other unit is a
+/// word that is no name, and gets `none`.
 const LABELS: &[(&str, &str)] = &[
     ("lib.py:1:5", "definition"),
     ("lib.py:1:11", "local"),
@@ -42,130 +44,43 @@ const LABELS: &[(&str, &str)] = &[
     ("app.py:4", "none"),
 ];
 
-fn git(dir: &Path, args: &[&str]) -> String {
-    let out = Command::new("git")
-        .arg("-C")
-        .arg(dir)
-        .args(["-c", "user.name=fixture"])
-        .args(["-c", "user.email=fixture@example.invalid"])
-        .args(["-c", "commit.gpgsign=false", "-c", "core.autocrlf=false"])
-        .args(["-c", "core.hooksPath=no-hooks"])
-        .args(args)
-        .output()
-        .expect("git runs");
-    assert!(out.status.success(), "git {args:?}");
-    String::from_utf8(out.stdout).unwrap().trim().to_string()
-}
-
-/// Outside the worktree, where the tool insists that these files are.
-struct Fixture {
-    base: PathBuf,
-}
-
-impl Drop for Fixture {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.base);
-    }
-}
-
-fn reported(site: (&str, usize, usize), target: (&str, usize, usize), module: bool) -> String {
-    let place = |(path, line, column)| json!({"path": path, "line": line, "column": column});
-    let line = json!({"site": place(site), "target": place(target), "module": module,
-                      "evidence": "syntactic"});
-    format!("{line}\n")
-}
-
-impl Fixture {
-    fn new(name: &str, trial: bool) -> Fixture {
-        let unique = format!("zexplore-sample-{name}-{}", std::process::id());
-        let base = std::env::temp_dir().join(unique);
-        let _ = fs::remove_dir_all(&base);
-        let source = base.join("source");
-        fs::create_dir_all(&source).unwrap();
-        for (path, text) in [
-            ("lib.py", LIB),
-            ("app.py", APP),
-            ("made.py", "from lib import parse\n"),
-            ("glue.js", "parse()\n"),
-            ("README.md", "parse\n"),
-            (
-                ".gitattributes",
-                "made.py linguist-generated\napp.py -linguist-vendored\n",
-            ),
-        ] {
-            fs::write(source.join(path), text).unwrap();
+/// Labels everything on these sheets, with some labels changed.
+fn label(f: &Fixture, sheets: &[&str], changes: &[(&str, &str)]) -> String {
+    let known: BTreeMap<&str, &str> = LABELS.iter().chain(changes).copied().collect();
+    let mut out = String::new();
+    for sheet in sheets {
+        for (place, number) in f.numbers(sheet) {
+            out += &format!(
+                "{number} {}\n",
+                known.get(place.as_str()).unwrap_or(&"none")
+            );
         }
-        git(&source, &["init", "-q"]);
-        git(&source, &["add", "-A"]);
-        git(&source, &["commit", "-qm", "fixture"]);
-        // A fixed URL makes every draw the same on each run. Nothing is fetched,
-        // because the cache already holds the commit.
-        let url = "https://example.invalid/demo";
-        let id = &zexplore_corpus::hex(url.as_bytes())[..16];
-        fs::create_dir_all(base.join("cache")).unwrap();
-        let cached = format!("cache/sample-{id}.git");
-        git(&base, &["clone", "-q", "--bare", "source", &cached]);
-        let fixture = Fixture { base };
-        let commit = git(&source, &["rev-parse", "HEAD"]);
-        let draw = json!({"seed": "00ff", "url": url, "commit": commit,
-            "language": "python", "trial": trial,
-            "batches": [{"pairs": 385, "names": 10, "lines": 3}]});
-        fixture.put("draw.json", &draw.to_string());
-        fixture
     }
+    out
+}
 
-    fn folder(&self) -> PathBuf {
-        self.base.join("sealed")
-    }
-
-    fn put(&self, name: &str, text: &str) {
-        fs::create_dir_all(self.folder()).unwrap();
-        fs::write(self.folder().join(name), text).unwrap();
-    }
-
-    fn get(&self, name: &str) -> String {
-        fs::read_to_string(self.folder().join(name)).unwrap()
-    }
-
-    fn json(&self, name: &str) -> Value {
-        serde_json::from_str(&self.get(name)).unwrap()
-    }
-
-    fn run(&self, command: &[&str]) -> Result<String, String> {
-        let cache = self.base.join("cache");
-        zexplore_corpus::sample::commands::run(&cache, &self.folder(), command)
-    }
-
-    fn ok(&self, command: &[&str]) -> String {
-        self.run(command).unwrap()
-    }
-
-    /// The number of each place on a sheet.
-    fn numbers(&self, sheet: &str) -> BTreeMap<String, String> {
-        let text = self.get(&format!("sheets/{sheet}.txt"));
-        let heads = text.lines().filter(|line| !line.starts_with(' '));
-        heads
-            .map(|line| line.split_once(' ').unwrap())
-            .map(|(number, place)| (place.to_string(), number.to_string()))
-            .collect()
-    }
-
-    /// Labels everything on these sheets, with some labels changed.
-    fn label(&self, sheets: &[&str], changes: &[(&str, &str)]) -> String {
-        let known: BTreeMap<&str, &str> = LABELS.iter().chain(changes).copied().collect();
-        let mut out = String::new();
-        for sheet in sheets {
-            for (place, number) in self.numbers(sheet) {
-                out += &format!("{number} {}\n", known[place.as_str()]);
-            }
-        }
-        out
-    }
+fn new(name: &str, trial: bool) -> Fixture {
+    let files = [
+        ("lib.py", LIB),
+        ("app.py", APP),
+        ("made.py", "from lib import parse\n"),
+        ("glue.js", "parse()\n"),
+        ("README.md", "parse\n"),
+        (
+            ".gitattributes",
+            "made.py linguist-generated\napp.py -linguist-vendored\n",
+        ),
+    ];
+    Fixture::with(
+        name,
+        trial,
+        &files.map(|(path, text)| (path, text.as_bytes())),
+    )
 }
 
 #[test]
 fn exp_acc_001_from_the_draw_to_the_sealed_labels() {
-    let f = Fixture::new("whole", false);
+    let f = new("whole", false);
     assert!(f.run(&["units"]).unwrap_err().starts_with("reported.jsonl"));
     f.put(
         "reported.jsonl",
@@ -179,6 +94,9 @@ fn exp_acc_001_from_the_draw_to_the_sealed_labels() {
             reported(("app.py", 4, 1), ("lib.py", 2, 5), false),
             // A place that does not exist, and a site in a generated file.
             reported(("app.py", 99, 1), ("lib.py", 1, 5), false),
+            // The middle of a word, with a symbol and with a whole file as the target.
+            reported(("app.py", 1, 2), ("lib.py", 1, 5), false),
+            reported(("app.py", 1, 3), ("lib.py", 1, 1), true),
             reported(("made.py", 1, 17), ("lib.py", 1, 5), false),
         ]
         .concat(),
@@ -195,7 +113,7 @@ fn exp_acc_001_from_the_draw_to_the_sealed_labels() {
     assert!(message.starts_with(faults), "{message}");
 
     // The engine's targets are looked at without their sites.
-    f.put("settled.txt", &f.label(&["units-1"], &[]));
+    f.put("settled.txt", &label(&f, &["units-1"], &[]));
     let said = f.ok(&["next"]);
     assert!(
         said.starts_with("2 places are for explore-review only"),
@@ -206,11 +124,11 @@ fn exp_acc_001_from_the_draw_to_the_sealed_labels() {
     assert!(!targets.contains("app.py"), "{targets}");
     let heads: Vec<&str> = targets.lines().step_by(2).collect();
     assert!(heads.contains(&"lib.py:1:11") && heads.contains(&"lib.py:2:5"));
-    let changed = f.label(&["units-1"], &[("app.py:4:1", "external")]);
+    let changed = label(&f, &["units-1"], &[("app.py:4:1", "external")]);
     f.put("settled.txt", &changed);
     let message = f.run(&["next"]).unwrap_err();
     assert!(message.contains("changed after it was fixed"), "{message}");
-    f.put("settled.txt", &f.label(&["units-1"], &[]));
+    f.put("settled.txt", &label(&f, &["units-1"], &[]));
     f.put(
         "targets.txt",
         "lib.py:1:11 nothing # a parameter\nlib.py:2:5 symbol\n",
@@ -226,25 +144,27 @@ fn exp_acc_001_from_the_draw_to_the_sealed_labels() {
     f.ok(&["units"]);
     assert_eq!(before, f.get("sheets/units-1.txt"));
     let sheets = ["units-1", "units-2"];
-    let all = f.label(&sheets, &[]);
-    assert_eq!(all.lines().count(), LABELS.len());
+    let all = label(&f, &sheets, &[]);
+    let drawn: Vec<String> = sheets
+        .iter()
+        .flat_map(|s| f.numbers(s).into_keys())
+        .collect();
+    assert!(LABELS
+        .iter()
+        .all(|(place, _)| drawn.iter().any(|p| p == place)));
     f.put("settled.txt", &all);
 
     f.put("first.txt", &all);
-    // The second labeller calls one use external.
+    // The second labeller disagrees on whether one name is a symbol of the repository.
     let second = ["second-1", "second-2"];
-    let uses = |place: &String| {
-        LABELS
-            .iter()
-            .any(|(at, label)| at == place && label.contains("syntax"))
-    };
     let numbers: Vec<_> = second.iter().flat_map(|sheet| f.numbers(sheet)).collect();
-    let place = numbers
-        .iter()
-        .map(|(place, _)| place)
-        .find(|place| uses(place))
-        .unwrap();
-    f.put("second.txt", &f.label(&second, &[(place, "external")]));
+    let mut places = numbers.iter().map(|(place, _)| place);
+    let place = places.find(|p| p.matches(':').count() == 2).unwrap();
+    let known = LABELS.iter().find(|(at, _)| at == place);
+    let measured =
+        known.is_some_and(|(_, label)| label.contains("lib.py") || *label == "definition");
+    let other = if measured { "external" } else { "definition" };
+    f.put("second.txt", &label(&f, &second, &[(place, other)]));
     assert_eq!(
         f.ok(&["check", "second"]),
         format!("ok: {} units", numbers.len())
@@ -253,8 +173,11 @@ fn exp_acc_001_from_the_draw_to_the_sealed_labels() {
     assert_eq!(counts["labelled_twice"], json!(numbers.len()));
     assert_eq!(counts["agree_on_kind"], json!(numbers.len() - 1));
     assert_eq!(counts["differences"], json!(1));
-    // There are fewer units than a check asks for, so all the others are checked.
-    assert_eq!(counts["checked"], json!(LABELS.len() - 1));
+    // 20 in the first batch, and only a tenth of the second.
+    assert_eq!(
+        (&counts["check_asked_for"], &counts["checked"]),
+        (&json!(21), &json!(21))
+    );
     assert!(f.get("sheets/differences.txt").contains("  or\n"));
 
     // Whole answers. One use of `parse` is hidden behind the module.
@@ -292,10 +215,10 @@ fn exp_acc_001_from_the_draw_to_the_sealed_labels() {
         )
     );
     assert_eq!(sealed["generated_or_vendored"], json!(["made.py"]));
-    assert_eq!(sealed["not_in_the_copy"], json!(["glue.js"]));
+    assert_eq!(sealed["not_in_the_copy"], json!({"glue.js": "file"}));
     assert_eq!(
         (&sealed["reported_pairs"], &sealed["a"]["counted"]),
-        (&json!(6), &json!(77))
+        (&json!(8), &json!(77))
     );
     assert_eq!(sealed["b"].as_array().unwrap().len(), 7);
     assert_eq!(sealed["c"].as_array().unwrap().len(), 2);
@@ -316,6 +239,8 @@ fn exp_acc_001_from_the_draw_to_the_sealed_labels() {
         );
     }
     let expected = [
+        ("1:2", (true, "a site where no name starts")),
+        ("1:3", (false, "")),
         ("1:6", (false, "")),
         ("2:8", (false, "")),
         ("3:1", (true, "")),
@@ -332,28 +257,29 @@ fn exp_acc_001_from_the_draw_to_the_sealed_labels() {
 
 #[test]
 fn exp_acc_005_the_copy_holds_only_what_zexplore_can_read() {
-    let f = Fixture::new("copy", true);
+    let f = new("copy", true);
     let dest = f.base.join("copy");
     let said = f.ok(&["copy", dest.to_str().unwrap()]);
-    assert_eq!(said, "5 files copied. Left out:\n  glue.js");
+    assert_eq!(said, "5 files copied. Left out:\n  glue.js (file)");
     assert!(dest.join("README.md").exists() && !dest.join("glue.js").exists());
 }
 
 #[test]
 fn exp_acc_001_a_trial_has_no_quotas() {
-    let f = Fixture::new("trial", true);
+    let f = new("trial", true);
+    f.batches(json!([{"pairs": 0, "names": 10, "lines": 3}]));
     assert_eq!(
         f.ok(&["units"]),
-        "13 units in 1 batches, 3 of them for the second labeller. See sheets/."
+        "14 units in 1 batches, 3 of them for the second labeller. See sheets/."
     );
-    f.put("settled.txt", &f.label(&["units-1"], &[]));
+    f.put("settled.txt", &label(&f, &["units-1"], &[]));
     assert!(f.ok(&["next"]).starts_with("Whole answers"));
     assert!(f.run(&["seal"]).is_err());
 }
 
 #[test]
 fn exp_acc_001_what_is_reported_stays_out_of_messages() {
-    let f = Fixture::new("quiet", false);
+    let f = new("quiet", false);
     f.put("reported.jsonl", "{\"site\": \"secret.py\"}\n");
     let message = f.run(&["units"]).unwrap_err();
     assert_eq!(message, "reported.jsonl: line 1: not a valid entry");

@@ -40,6 +40,8 @@ fn git(repo: &Path, args: &[&str], stdin: Option<Vec<u8>>) -> Result<Vec<u8>> {
         .arg("-C")
         .arg(repo)
         .args(args)
+        // The machine's own attributes must not change what is left out.
+        .env("GIT_ATTR_NOSYSTEM", "1")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())

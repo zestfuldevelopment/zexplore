@@ -30,7 +30,7 @@ use super::draw::Place;
 use super::labels::{self, Fault, Role, Whole};
 use super::readable;
 use super::session::{Batch, Definitions, Holds, Roles, Sample, Setup, Unit, SYMBOLS};
-use crate::{fetch, git, hex, Result, Tree};
+use crate::{fetch, git, hex, is_binary, Result, Tree};
 
 const TRIAL_SYMBOLS: usize = 2;
 
@@ -127,6 +127,19 @@ fn marked(
         .filter(|entry| ["set", "true"].contains(&entry[2]))
         .map(|entry| entry[0].to_string())
         .collect())
+}
+
+/// The text of a file, with a `?` for every byte that is not valid UTF-8. So
+/// every column stays where it is. Also says if there was such a byte.
+fn text_of(bytes: &[u8]) -> (String, bool) {
+    let mut text = String::with_capacity(bytes.len());
+    let mut replaced = false;
+    for chunk in bytes.utf8_chunks() {
+        text.push_str(chunk.valid());
+        text.extend(chunk.invalid().iter().map(|_| '?'));
+        replaced |= !chunk.invalid().is_empty();
+    }
+    (text, replaced)
 }
 
 fn outside_worktrees(path: &Path) -> Result<()> {
@@ -284,12 +297,6 @@ fn compare_units(
     }
 }
 
-/// Every fifth symbol in the order of D, which is random already.
-fn whole_second(symbols: &BTreeMap<usize, Place>) -> BTreeMap<usize, Place> {
-    let fifth = symbols.iter().step_by(5);
-    fifth.map(|(n, place)| (*n, place.clone())).collect()
-}
-
 /// What has to happen next.
 enum Step {
     Targets(usize),
@@ -373,35 +380,77 @@ impl Session<'_> {
         Ok(format!("{:#}", compared.counts))
     }
 
-    /// The symbols of D, by the best answers there are so far.
-    fn symbols(&self, name: &str) -> Result<(BTreeMap<usize, Place>, bool)> {
+    /// The symbols of D by the answers in `text`, and whether it needs more lines.
+    fn symbols(&self, name: &str, text: &str) -> Result<(BTreeMap<usize, Place>, bool)> {
         let settled = self.labels("settled.txt")?;
         let answers = answers(&load_if_any(self.folder, "targets.txt")?)?;
         let progress =
             self.sample
                 .progress(&self.units, &settled.roles, &settled.definitions, &answers);
-        let text = load_if_any(self.folder, name)?;
         let most = if self.trial { TRIAL_SYMBOLS } else { SYMBOLS };
-        Ok(self.sample.symbols(&progress, &facts(name, &text)?, most))
+        Ok(self.sample.symbols(&progress, &facts(name, text)?, most))
     }
 
-    fn whole(&self, name: &str, wanted: &BTreeMap<usize, Place>) -> Result<BTreeMap<usize, Whole>> {
+    /// The first and the sixth symbol in the order of D, which is random already.
+    fn whole_second(&self) -> Result<BTreeMap<usize, Place>> {
+        let (first, _) = self.symbols("", "")?;
+        let fifth = first.into_iter().step_by(5);
+        Ok(fifth.collect())
+    }
+
+    fn write_whole(&self, symbols: &BTreeMap<usize, Place>) -> Result<()> {
+        let sheet = |symbols: &BTreeMap<usize, Place>| {
+            self.show(symbols.iter().map(|(number, place)| (*number, place)))
+        };
+        self.sheet("whole", &sheet(symbols))?;
+        self.sheet("whole-second", &sheet(&self.whole_second()?))
+    }
+
+    /// Reads the answers of someone who sees every symbol. Each `same` makes room
+    /// for a symbol that was on no sheet yet, so that one is asked for and no fault.
+    fn whole(&self, name: &str) -> Result<BTreeMap<usize, Whole>> {
         let text = load(self.folder, name)?;
-        let (found, faults) = self.sample.whole(wanted, &facts(name, &text)?);
+        let entries = facts(name, &text)?;
+        let (first, _) = self.symbols("", "")?;
+        let (all, _) = self.symbols(name, &text)?;
+        let mut known = all.clone();
+        known.retain(|number, _| first.contains_key(number) || entries.contains_key(number));
+        let (found, faults) = self.sample.whole(&known, &entries, true);
+        told(name, faults)?;
+        if known.len() < all.len() {
+            self.write_whole(&all)?;
+            return Err(format!(
+                "{name}: the answers so far are fine, but {} more are needed in place of \
+                 those that are the same. See sheets/whole.txt.",
+                all.len() - known.len()
+            ));
+        }
+        Ok(found)
+    }
+
+    fn whole_of_second(&self) -> Result<BTreeMap<usize, Whole>> {
+        let name = "whole-second.txt";
+        let text = load(self.folder, name)?;
+        let entries = facts(name, &text)?;
+        let (found, faults) = self.sample.whole(&self.whole_second()?, &entries, false);
         told(name, faults)?;
         Ok(found)
     }
 
     fn compare_whole(&self) -> Result<(Value, String)> {
-        let (symbols, _) = self.symbols("whole-first.txt")?;
-        let one = self.whole("whole-first.txt", &symbols)?;
-        let two = self.whole("whole-second.txt", &whole_second(&symbols))?;
+        let (one, two) = (self.whole("whole-first.txt")?, self.whole_of_second()?);
         let texts = ["whole-first.txt", "whole-second.txt"].map(|name| load(self.folder, name));
         let [first, second] = texts;
         let (first, second) = (first?, second?);
+        let (symbols, _) = self.symbols("whole-first.txt", &first)?;
         let (mut agree, mut sheet) = (0, String::new());
         for (unit, answer) in &two {
-            if one.get(unit) == Some(answer) {
+            // `same` stands for the answer of the unit that it names.
+            let own = match one.get(unit) {
+                Some(Whole::Same(other)) => one.get(other),
+                own => own,
+            };
+            if own == Some(answer) {
                 agree += 1;
                 continue;
             }
@@ -451,25 +500,20 @@ impl Session<'_> {
         if !self.trial && progress.more_lines {
             return Ok(Step::More("lines"));
         }
-        let known = ["whole-settled.txt", "whole-first.txt"]
+        let files = ["whole-settled.txt", "whole-first.txt"];
+        let known = files
             .into_iter()
-            .find(|name| self.folder.join(name).exists())
-            .unwrap_or("whole-settled.txt");
-        let (symbols, more) = self.symbols(known)?;
+            .find(|name| self.folder.join(name).exists());
+        let text = known.map_or(Ok(String::new()), |name| load(self.folder, name))?;
+        let (symbols, more) = self.symbols(known.unwrap_or(""), &text)?;
         if more && !self.trial {
             return Ok(Step::More("lines"));
         }
-        let second = whole_second(&symbols);
-        for (name, symbols) in [("whole", &symbols), ("whole-second", &second)] {
-            self.sheet(
-                name,
-                &self.show(symbols.iter().map(|(n, place)| (*n, place))),
-            )?;
-        }
-        if known != "whole-settled.txt" || !self.folder.join(known).exists() {
+        self.write_whole(&symbols)?;
+        if known != Some("whole-settled.txt") {
             return Ok(Step::Whole);
         }
-        let whole = self.whole(known, &symbols)?;
+        let whole = self.whole("whole-settled.txt")?;
 
         let (one, two) = (self.labels("first.txt")?, self.second_labels()?);
         let compared = compare_units(&self.sample, &self.units, &one, &two);
@@ -502,14 +546,8 @@ impl Session<'_> {
                 self.second_labels()?;
                 self.second_units().len()
             }
-            "whole-first" | "whole-settled" => {
-                let (symbols, _) = self.symbols(&file)?;
-                self.whole(&file, &symbols)?.len()
-            }
-            "whole-second" => {
-                let (symbols, _) = self.symbols("whole-first.txt")?;
-                self.whole(&file, &whole_second(&symbols))?.len()
-            }
+            "whole-first" | "whole-settled" => self.whole(&file)?.len(),
+            "whole-second" => self.whole_of_second()?.len(),
             _ => return Err("check first, second or settled, or one of them after whole-".into()),
         };
         Ok(format!("ok: {count} units"))
@@ -523,36 +561,57 @@ pub fn run(cache: &Path, folder: &Path, command: &[&str]) -> Result<String> {
     let id = format!("sample-{}", &hex(config.url.as_bytes())[..16]);
     let repo = fetch(cache, &id, &config.url, &config.commit)?;
     let mut tree = Tree::read(&repo, &config.commit)?;
-    let outside_copy: Vec<String> = tree
-        .files
-        .keys()
-        .filter(|path| !readable::readable(path))
-        .cloned()
-        .collect();
+    // Everything that the copy lacks, and what it is.
+    let unreadable = tree.files.keys().filter(|path| !readable::readable(path));
+    let mut missing: BTreeMap<String, &str> = unreadable.map(|p| (p.clone(), "file")).collect();
+    missing.extend(
+        tree.excluded
+            .iter()
+            .map(|(path, kind)| (path.clone(), *kind)),
+    );
 
     if let ["copy", dest] = command {
         let dest = Path::new(dest);
         outside_worktrees(dest)?;
-        for path in &outside_copy {
-            tree.files.remove(path);
-        }
+        tree.files.retain(|path, _| !missing.contains_key(path));
         tree.export(dest)?;
         let mut text = format!("{} files copied. Left out:", tree.files.len());
-        for path in outside_copy.iter().chain(tree.excluded.keys()) {
-            let _ = write!(text, "\n  {path}");
+        for (path, kind) in &missing {
+            let _ = write!(text, "\n  {path} ({kind})");
         }
         return Ok(text);
     }
 
-    let left_out = marked(&repo, &config.commit, &tree.files)?;
+    let marked = marked(&repo, &config.commit, &tree.files)?;
+    let own = |path: &str| {
+        let language = readable::grammar(path).map(|(language, _)| language);
+        language == Some(config.language.as_str())
+    };
+    // By Git's rule for a binary file.
+    let binary = tree
+        .files
+        .iter()
+        .filter(|(p, bytes)| own(p) && is_binary(bytes));
+    let binary: BTreeSet<String> = binary.map(|(path, _)| path.clone()).collect();
+    let left_out: BTreeSet<String> = marked.union(&binary).cloned().collect();
+    let (mut texts, mut not_utf8) = (BTreeMap::new(), Vec::new());
+    for (path, bytes) in &tree.files {
+        let (text, replaced) = text_of(bytes);
+        if replaced && own(path) && !left_out.contains(path) {
+            not_utf8.push(path.clone());
+        }
+        texts.insert(path.clone(), text);
+    }
+    let missing_paths: BTreeSet<String> = missing.keys().cloned().collect();
     let reported = if config.trial {
         load_if_any(folder, "reported.jsonl")?
     } else {
         load(folder, "reported.jsonl")?
     };
     let sample = Sample::new(
-        &tree.files,
+        &texts,
         Setup {
+            missing: &missing_paths,
             seed: &config.seed,
             url: &config.url,
             language: &config.language,
@@ -598,8 +657,10 @@ pub fn run(cache: &Path, folder: &Path, command: &[&str]) -> Result<String> {
             };
             sealed["commit"] = json!(config.commit);
             sealed["language"] = json!(config.language);
-            sealed["generated_or_vendored"] = json!(left_out);
-            sealed["not_in_the_copy"] = json!(outside_copy);
+            sealed["generated_or_vendored"] = json!(marked);
+            sealed["binary"] = json!(binary);
+            sealed["not_utf8"] = json!(not_utf8);
+            sealed["not_in_the_copy"] = json!(missing);
             let text = format!("{sealed:#}\n");
             save(folder, "sealed.json", &text)?;
             Ok(format!("sealed.json {}", hex(text.as_bytes())))

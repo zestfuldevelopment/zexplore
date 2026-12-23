@@ -82,9 +82,11 @@ A name is **unmeasured** only if the labeller finds no measured symbol that it r
 
 ## What is drawn
 
-The draws cover files of the repository's language, tests included. Files that the repository's `.gitattributes` marks as `linguist-generated` or `linguist-vendored` are left out and listed. Nothing else decides that, so nobody has to judge it.
+The draws cover files of the repository's language, tests included. Files that the repository's `.gitattributes` marks as `linguist-generated` or `linguist-vendored` are left out and listed. Nothing else decides that, so nobody has to judge it. Files that Git takes for binary, because one of their first 8,000 bytes is zero, are left out and listed too.
 
-- An **identifier** is a whole name in code, outside comments and strings. Reserved words do not count, and neither does code inside an interpolated string.
+**A file that is not valid UTF-8 is read like any other,** with a `?` for each invalid byte. Columns count bytes, so they stay right. This holds for sites, targets and labels alike, and the sealed file lists these files.
+
+- An **identifier** is a whole name in code, outside comments and strings. Reserved words do not count. Code inside an interpolated string, such as `f"{parse(x)}"`, does.
 - A **line** is a physical line that holds at least one identifier.
 - The draw tool finds both with its own small lexer, not with the engine's parser. It keeps words that are keywords only in some places, such as `type` or `async`. Where one is a keyword, the labeller writes `none`.
 - **Order of B and C:** sort by the SHA-256 of `<seed>:<draw>:<URL>:<path>:<line>:<column>`, with column 0 for a line. Break ties by path, line and column.
@@ -96,7 +98,7 @@ The draws cover files of the repository's language, tests included. Files that t
 | **C. Definitions in the source** | Lines, in order | Until 20 hold a definition | 40 |
 | **D. Whole answers** | The lines from C that hold a definition, in order | 10 symbols | 20 |
 
-- **A has its own order.** List every distinct pair of site and target once, sorted by the path, line and column of the site and then of the target. Draw number `i`, from 1, takes the pair at position `h mod N`, counted from 0. `h` is the SHA-256 of `<seed>:A:<URL>:<i>` read as one big-endian number, and `N` is the number of pairs. If the engine reports a pair more than once, its strongest evidence class is graded.
+- **A has its own order.** List every distinct pair of site and target once, sorted by the path, line and column of the site and then of the target. Draw number `i`, from 1, takes the pair at position `h mod N`, counted from 0. `h` is the SHA-256 of `<seed>:A:<URL>:<i>` read as one big-endian number, and `N` is the number of pairs. If the engine reports a pair more than once, its strongest evidence class is graded. If it names both a file and a symbol at line 1, column 1, that counts as naming the symbol, and explore-review looks at the place.
 - **A is drawn with replacement,** each time from all of the repository's reported references. One that is drawn twice is labelled once and counted twice. Candidates that the engine offers for an unresolved site are not reported references. This keeps the draws independent, which the floor needs.
 - **A leaves a draw out only if both are true:** the name at the site is unmeasured, and the place the engine points to holds no measured symbol. If only the first is true, the engine has named a wrong target, and the draw counts as wrong. The draws go on in order until 77 count. The report gives the number left out, and says that the floor speaks only for the reported references that count.
 - **That does not favour the engine.** Whether a draw is left out depends only on that reported reference, not on the draws before it. So the first 77 that count are still independent draws from all reported references that count. A draw that is wrong because it names a measured symbol is never left out.
@@ -104,8 +106,14 @@ The draws cover files of the repository's language, tests included. Files that t
 - **B and C skip nothing.** Every unit up to the last one gets a label, if only "local", "external" or "no definition". B says nothing about wrong reports: stopping at the 50th true reference would make them look rarer than they are.
 - **In C the unit is the line.** It counts as found only if the engine finds every definition on it. The report says how many lines hold more than one.
 - **D takes the first definition on each line** and asks for all its references. A symbol whose name appears more than 60 times in the repository's code is passed over, so common names are under-represented. If fewer than 10 are left, C's draw continues for D only.
-- **D asks about each symbol twice:** in the whole repository, and in a copy that holds only the files zexplore can read, which are those in a supported language and the listed [data files](../design/graph-semantics.md#data-files). One other file anywhere makes the answer for the whole repository partial, so without the copy there might be no complete claim to test. The tool makes the copy by file name alone, in the same way for every repository, and lists what it left out. It needs no further labels: the right answer is the same list, without uses in the files left out.
+- **D asks about each symbol twice:** in the whole repository, and in a copy that holds only the files zexplore can read, which are those in a supported language and the listed [data files](../design/graph-semantics.md#data-files). One other file anywhere makes the answer for the whole repository partial, so without the copy there might be no complete claim to test. The tool makes the copy by file name alone, in the same way for every repository, and lists what it left out. Symlinks and submodules are left out as well. It needs no further labels: the right answer is the same list, without uses in the files left out.
 - **A use can depend on a file that was left out,** for example when a TypeScript file imports the symbol through a JavaScript file. In the copy, nothing says any more what that name refers to. So the labeller adds `via` and the path of the file to every such use, and in the copy it is neither expected nor wrong. The report gives their number. In the whole repository they count like any other use.
+
+**The engine can also report a site that is no name.** B never draws one, so on the list it would show where it came from. Therefore:
+
+- **Every list also gets some other words,** one for every ten draws of A and B, taken by hash from comments, strings and keywords. They are labelled like the rest and count for nothing.
+- **A site where no name or word starts** is on no list, because it can name no measured symbol. If the engine points to a whole file from there, the draw is left out. Otherwise it is wrong.
+- **`r#`, `#` and an opening quote** are not part of a name. A position that includes one is moved to the name behind it.
 
 The labellers get A and B as one mixed list of positions. They are not told which draw a position came from, or what the engine said. The draw tool writes only positions. Its messages and errors never show engine output or name the draw. It hands out positions in batches, reads the labels, and says only whether more are needed. The first batch is made large enough, from the trial, that A and B rarely need another.
 
@@ -114,7 +122,7 @@ The labellers get A and B as one mixed list of positions. They are not told whic
 - Follow [graph semantics](../design/graph-semantics.md): kind, target, resolution and `requires`. Labels come from reading the source. A text search may find places to read. The output of zexplore, the spike, SCIP, a compiler or a language server may not be used.
 - **Unresolvable and `dispatch` sites** are labelled as such, without a list of candidates. If the engine offered candidates there, explore-review judges those after scoring.
 - **Whole answers** list every site that names the symbol, including uses through import aliases and re-exports, which a search for the name misses.
-- **The second labeller** labels one unit in five again, the first in a new hash order, without seeing the first labels. That covers every kind of unit, including "local" and "no definition". Of the whole answers, it is every fifth in the order of D, from the first.
+- **The second labeller** labels one unit in five again, the first in a new hash order, without seeing the first labels. That covers every kind of unit, including "local" and "no definition". Of the whole answers, it is the first and the sixth in the order of D.
 
 **Each unit gets a short entry.** The tool numbers the units and shows each with its source line and the place marked. It reads a plain text file with one line for each fact:
 
@@ -139,15 +147,15 @@ The labellers get A and B as one mixed list of positions. They are not told whic
 51 same 50
 ```
 
-- **17 to 26 are identifiers.** `definition` is the name in a definition, and `none` is a keyword. 25 refers to two symbols. 26 is a call through a field. **40 and 41 are lines.** A line that holds two definitions has two entries. **50 is a whole answer,** closed by `end`. **51 is another declaration of the symbol in 50,** such as an overload. It does not count, and the next symbol takes its place.
+- **17 to 26 are identifiers.** `definition` is the name in a definition. `none` is a keyword, or a word in a comment or string that the program does not use as a name. Such a word is never `unmeasured`, so a reported reference there always counts. A quoted key or path that does name something is labelled like any other name. 25 refers to two symbols. 26 is a call through a field. **40 and 41 are lines.** A line that holds two definitions has two entries. **50 is a whole answer,** closed by `end`. **51 is another declaration of the symbol in 50,** such as an overload. It does not count, and the next symbol takes its place. Only the first labeller writes this. The second one does not see the other symbols and always answers in full, and that is compared with the answer for 50.
 - **A definition** is `defines name`, or `defines name:column` if the name occurs more than once on the line.
-- **A place** is `path:line` if the name occurs once on that line, `path:line name` if the name there differs from the one at the site, and `path:line:column` if that is still ambiguous. The tool works out the column.
+- **A place** is `path:line` if the name occurs once in the code on that line, or once in its text if it is not in the code, `path:line name` if the name there differs from the one at the site, and `path:line:column` if that is still ambiguous. The tool works out the column.
 - **A note** after `#` is not scored. explore-review sees it when settling.
 - **An error** gives the unit number and one of five causes: no entry, not a valid entry, no such place, ambiguous, or changed after it was fixed.
 
 **Agreement** is published for each language in two parts: whether a unit is a reference or definition in the repository, over all units labelled twice, and which target it has, over those that at least one labeller called a reference or definition. A unit that only one of them called that is a disagreement in both.
 
-**explore-review settles the differences** from the source. Both labellers run on the same model, so they can share a mistake that their agreement hides. explore-review runs on a different one, and also checks a random 10% of the labels nobody disagreed on, at least 40 for each language, which is 20 for each repository. Half of those are labelled references or definitions. Of the whole answers that only one labeller gave, they check one in ten.
+**explore-review settles the differences** from the source. Both labellers run on the same model, so they can share a mistake that their agreement hides. explore-review runs on a different one, and also checks a random 10% of the labels nobody disagreed on, at least 40 for each language, which is 20 for each repository over all batches. Half of those are labelled references or definitions. Of the whole answers that only one labeller gave, they check one in ten.
 
 **Only the settled labels fill the quotas.** After the differences are settled and the check is done, the draw tool counts again from the start of the order. A is the first 77 draws that count, B the first 50 identifiers that qualify, C the first 20 lines, and D the first 10 symbols from those lines. If too few qualify, the next units in order go through both labelling steps, the settling and the check, until the quota is full. If more qualify, the later ones are published but not counted. If a repository runs out of units, take all it has and use the interval for unequal numbers below. Then the labels are sealed. Nothing is added or dropped after that.
 
@@ -181,7 +189,7 @@ explore-corpus runs every command, in the one sealed folder of each repository: 
 | 3 | `compare units` | explore-review settles `sheets/differences.txt` and checks `sheets/check.txt`. |
 | 4 | `check settled` | explore-corpus copies `first.txt` to `settled.txt` and enters what explore-review decided. For a later batch, they add only the entries of the new units, so that earlier decisions stay. |
 | 5 | `next` | If places are to be looked at, explore-review alone opens `sheets/targets.txt` and answers in `targets.txt`. If more names or lines are needed, add a batch to `draw.json` and go back to step 1 with the new sheets. Repeat until it asks for whole answers. |
-| 6 | `check whole-first`, `check whole-second` | explore-corpus answers `sheets/whole.txt` as `whole-first.txt`, and explore-research `sheets/whole-second.txt` as `whole-second.txt`. |
+| 6 | `check whole-first`, `check whole-second` | explore-corpus answers `sheets/whole.txt` as `whole-first.txt`, and explore-research `sheets/whole-second.txt` as `whole-second.txt`. For each `same`, the check asks explore-corpus for one more symbol and adds it to the sheet. |
 | 7 | `compare whole` | explore-review settles and checks `sheets/whole-differences.txt`. The result is `whole-settled.txt`. |
 | 8 | `next`, then `seal` | `next` says whether anything is missing. `seal` prints the digest to record here. |
 
@@ -277,7 +285,8 @@ These are the intervals for figures with a full quota:
 
 - The results describe these six repositories. Two for each language are too few to say how much repositories differ, or to speak for all code in a language.
 - The labels are readings by language models. The check by a different model makes a shared mistake less likely, but does not rule it out.
-- Wrong reports of definitions are not sampled. References inside comments, strings and interpolated strings are missing from B. If the engine reports one, A can draw it.
+- Wrong reports of definitions are not sampled. References inside comments, plain strings and Rust format strings are missing from B. If the engine reports one, A can draw it.
+- The few words from comments and strings make it uncertain where such a place came from. They do not hide it perfectly, because the engine may report them in other proportions.
 - Modules, attributes that only a method assigns, and object keys without a declared field are not measured. An engine could be poor at them without any figure here showing it.
 - For the places that unmeasured sites point to, explore-review sees part of the engine's output before the labels are sealed. They do not see the sites, but could guess some.
 - The secrecy rests on trust.

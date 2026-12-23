@@ -68,10 +68,11 @@ pub struct Sample<'a> {
     pairs: Vec<(Pair, Report)>,
     names: Vec<Place>,
     lines: Vec<Place>,
+    /// Words that are no names, for a few units that count for nothing.
+    words: Vec<Place>,
     batches: Vec<Batch>,
     /// How often each name appears in the language's files.
     counts: BTreeMap<&'a str, usize>,
-    pub unreadable: Vec<String>,
 }
 
 fn place(value: &Value) -> Option<Place> {
@@ -88,6 +89,17 @@ fn shown(place: &Place) -> Value {
 }
 
 const EVIDENCE: [&str; 3] = ["inferred", "syntactic", "compiler_confirmed"];
+
+/// Adds a reference. A pair that is reported twice keeps its strongest evidence.
+fn merge(pairs: &mut BTreeMap<Pair, Report>, pair: Pair, report: Report) {
+    let rank = |r: &Report| EVIDENCE.iter().position(|e| *e == r.evidence);
+    let known = pairs.entry(pair).or_insert_with(|| report.clone());
+    // If the engine also names a symbol there, that claim has to be looked at.
+    known.module &= report.module;
+    if rank(&report) > rank(known) {
+        known.evidence = report.evidence;
+    }
+}
 
 /// Reads the references that the engine reported, one JSON object on a line.
 /// A message gives the line only, because the content is sealed.
@@ -113,22 +125,18 @@ fn reported(text: &str) -> Result<BTreeMap<Pair, Report>> {
         };
         let (pair, report) =
             read().ok_or_else(|| format!("reported.jsonl: line {}: not a valid entry", at + 1))?;
-        let rank = |r: &Report| EVIDENCE.iter().position(|e| *e == r.evidence);
-        let known = pairs.entry(pair).or_insert_with(|| report.clone());
-        known.module |= report.module;
-        if rank(&report) > rank(known) {
-            known.evidence = report.evidence;
-        }
+        merge(&mut pairs, pair, report);
     }
     Ok(pairs)
 }
 
 /// Everything that decides which units are drawn.
-pub struct Setup<'t> {
+pub struct Setup<'a, 't> {
     pub seed: &'t str,
     pub url: &'t str,
     pub language: &'t str,
     pub left_out: &'t BTreeSet<String>,
+    pub missing: &'a BTreeSet<String>,
     pub reported: &'t str,
     pub batches: Vec<Batch>,
 }
@@ -161,9 +169,9 @@ pub type Roles = BTreeMap<usize, Vec<Role>>;
 pub type Definitions = BTreeMap<usize, Vec<Place>>;
 
 impl<'a> Sample<'a> {
-    pub fn new(files: &'a BTreeMap<String, Vec<u8>>, setup: Setup) -> Result<Sample<'a>> {
+    pub fn new(files: &'a BTreeMap<String, String>, setup: Setup<'a, '_>) -> Result<Sample<'a>> {
         let units = draw::units(files, setup.language, setup.left_out)?;
-        let index = Index::new(files);
+        let index = Index::new(files, setup.missing);
         let mut counts = BTreeMap::new();
         for (_, word) in index.all(setup.language) {
             *counts.entry(word).or_default() += 1;
@@ -173,20 +181,27 @@ impl<'a> Sample<'a> {
             let language = super::readable::grammar(path).map(|(language, _)| language);
             language == Some(setup.language) && !setup.left_out.contains(path)
         };
-        let pairs = reported(setup.reported)?
-            .into_iter()
-            .filter(|(pair, _)| drawn_from(&pair.site.path))
-            .collect();
+        let mut pairs: BTreeMap<Pair, Report> = BTreeMap::new();
+        for (mut pair, report) in reported(setup.reported)? {
+            if !drawn_from(&pair.site.path) {
+                continue;
+            }
+            pair.site = index.normal(&pair.site);
+            if !report.module {
+                pair.target = index.normal(&pair.target);
+            }
+            merge(&mut pairs, pair, report);
+        }
         Ok(Sample {
             index,
-            pairs,
+            pairs: pairs.into_iter().collect(),
+            words: draw::ordered(setup.seed, "words", setup.url, units.words),
             names: draw::ordered(setup.seed, "B", setup.url, units.names),
             lines: draw::ordered(setup.seed, "C", setup.url, units.lines),
             seed: setup.seed.to_string(),
             url: setup.url.to_string(),
             batches: setup.batches,
             counts,
-            unreadable: units.unreadable,
         })
     }
 
@@ -210,6 +225,12 @@ impl<'a> Sample<'a> {
         Self::first(&self.names, self.batches[..batches].iter().map(|b| b.names))
     }
 
+    /// One word for every ten draws of A and B.
+    fn drawn_words(&self, batches: usize) -> &[Place] {
+        let sizes = self.batches[..batches].iter();
+        Self::first(&self.words, sizes.map(|b| (b.pairs + b.names).div_ceil(10)))
+    }
+
     fn drawn_lines(&self, batches: usize) -> &[Place] {
         Self::first(&self.lines, self.batches[..batches].iter().map(|b| b.lines))
     }
@@ -225,8 +246,9 @@ impl<'a> Sample<'a> {
                 .into_iter()
                 .map(|(_, (pair, _))| &pair.site);
             let names: BTreeSet<Place> = sites
-                .filter(|site| self.index.exists(site))
+                .filter(|site| !self.index.word(site).is_empty())
                 .chain(self.drawn_names(batch))
+                .chain(self.drawn_words(batch))
                 .filter(|place| !seen.contains(*place))
                 .cloned()
                 .collect();
@@ -266,7 +288,7 @@ impl<'a> Sample<'a> {
     }
 
     /// The labels that explore-review checks although nobody disagreed: a tenth
-    /// of each batch and at least 20, which makes 40 for a language. Half of
+    /// of each batch and at least 20 in all, which makes 40 for a language. Half of
     /// them are in `positive`, and either half fills a gap in the other. Also
     /// returns how many were asked for.
     pub fn check(
@@ -285,13 +307,14 @@ impl<'a> Sample<'a> {
                 .shuffled("check", agreed)
                 .into_iter()
                 .partition(|number| positive.contains(number));
-            let want = CHECKED.max((yes.len() + no.len()).div_ceil(10));
+            let tenth = (yes.len() + no.len()).div_ceil(10);
+            let want = tenth.max(CHECKED.saturating_sub(out.len()));
             let from_no = (want / 2).min(no.len());
             let from_yes = (want - from_no).min(yes.len());
             let from_no = (want - from_yes).min(no.len());
+            asked = out.len() + want;
             out.extend(yes.into_iter().take(from_yes));
             out.extend(no.into_iter().take(from_no));
-            asked += want;
         }
         (out, asked)
     }
@@ -351,6 +374,10 @@ impl<'a> Sample<'a> {
                     || self.index.exists(&pair.target))
             {
                 draw.wrong = Some("a place that does not exist");
+            } else if self.index.word(&pair.site).is_empty() {
+                // No name starts there, so the site can name no measured symbol.
+                draw.counts = !whole_file;
+                draw.wrong = (!whole_file).then_some("a site where no name starts");
             } else if own.is_some_and(|roles| unmeasured(roles)) {
                 let holds = if whole_file {
                     Some(Holds::Nothing)
@@ -436,9 +463,10 @@ impl<'a> Sample<'a> {
         &self,
         symbols: &BTreeMap<usize, Place>,
         facts: &labels::Facts,
+        sees_all: bool,
     ) -> (BTreeMap<usize, Whole>, Vec<Fault>) {
         let (found, mut faults) = labels::read(facts, symbols, |place, e| {
-            labels::whole(&self.index, place, e)
+            labels::whole(&self.index, place, e, sees_all)
         });
         for (number, answer) in &found {
             // It must name another unit that has an answer of its own.
@@ -531,7 +559,7 @@ impl<'a> Sample<'a> {
             "a": {"counted": counted, "left_out": progress.draws.len() - counted,
                   "undetermined": counted < PAIRS, "draws": draws},
             "b": progress.names, "c": progress.lines, "d": answers,
-            "units": labels, "not_utf8": self.unreadable,
+            "units": labels,
         })
     }
 
@@ -593,11 +621,11 @@ mod tests {
     use super::*;
 
     /// 200 lines `def f7(): return g7`, where every `g` is a use of `f0`.
-    fn files() -> BTreeMap<String, Vec<u8>> {
+    fn files() -> BTreeMap<String, String> {
         let text: String = (0..200)
             .map(|i| format!("def f{i}(): return g{i}\n"))
             .collect();
-        [("m.py".to_string(), text.into_bytes())].into()
+        [("m.py".to_string(), text)].into()
     }
 
     fn at(line: usize, column: usize) -> Place {
@@ -608,7 +636,8 @@ mod tests {
     #[test]
     fn exp_acc_001_quotas_refill_from_the_settled_labels() {
         let files = files();
-        let index = Index::new(&files);
+        let nothing_missing = BTreeSet::new();
+        let index = Index::new(&files, &nothing_missing);
         let uses = index
             .all("python")
             .filter(|(_, word)| word.starts_with('g'));
@@ -633,6 +662,7 @@ mod tests {
                     url: "https://example.invalid/demo",
                     language: "python",
                     left_out: &left_out,
+                    missing: &nothing_missing,
                     reported: &reported,
                     batches: vec![batch],
                 },

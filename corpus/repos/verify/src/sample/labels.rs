@@ -4,7 +4,7 @@
 //! A fault names a unit and one of a few causes. It never says what the tool
 //! expected there, because that could show what the engine said.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
 use super::draw::Place;
@@ -15,17 +15,18 @@ type Lines<'a> = BTreeMap<usize, Vec<(usize, &'a str)>>;
 
 /// The source, with every name in it by file and line.
 pub struct Index<'a> {
-    pub files: &'a BTreeMap<String, Vec<u8>>,
+    pub files: &'a BTreeMap<String, String>,
+    /// What the copy for D does not hold: files that zexplore cannot read,
+    /// symlinks and submodules.
+    missing: &'a BTreeSet<String>,
     names: BTreeMap<&'a str, Lines<'a>>,
 }
 
 impl<'a> Index<'a> {
-    pub fn new(files: &'a BTreeMap<String, Vec<u8>>) -> Index<'a> {
+    pub fn new(files: &'a BTreeMap<String, String>, missing: &'a BTreeSet<String>) -> Index<'a> {
         let mut names: BTreeMap<&str, Lines> = BTreeMap::new();
-        for (path, bytes) in files {
-            let (Some((language, jsx)), Ok(source)) =
-                (readable::grammar(path), std::str::from_utf8(bytes))
-            else {
+        for (path, source) in files {
+            let Some((language, jsx)) = readable::grammar(path) else {
                 continue;
             };
             let (mut line, mut start) = (1, 0);
@@ -41,7 +42,11 @@ impl<'a> Index<'a> {
                     .push((from - start + 1, &source[from..to]));
             }
         }
-        Index { files, names }
+        Index {
+            files,
+            missing,
+            names,
+        }
     }
 
     /// The names on one line, with their columns.
@@ -71,8 +76,11 @@ impl<'a> Index<'a> {
     }
 
     pub fn line(&self, path: &str, line: usize) -> Option<&'a str> {
-        let lines = crate::lines(self.files.get(path)?);
-        let text = std::str::from_utf8(lines.get(line.checked_sub(1)?)?).ok()?;
+        let text = self
+            .files
+            .get(path)?
+            .split('\n')
+            .nth(line.checked_sub(1)?)?;
         Some(text.trim_end_matches('\r'))
     }
 
@@ -83,25 +91,75 @@ impl<'a> Index<'a> {
         })
     }
 
-    /// The name at a place, or an empty text if none starts there.
+    /// The name at a place, or an empty text if none starts there. In a string
+    /// or a comment, or where the lexer missed a name, it is the word there.
     pub fn word(&self, place: &Place) -> &'a str {
         let names = self.on_line(&place.path, place.line);
-        let found = names.iter().find(|(column, _)| *column == place.column);
-        found.map_or("", |(_, word)| word)
+        if let Some((_, word)) = names.iter().find(|(column, _)| *column == place.column) {
+            return word;
+        }
+        if !self.exists(place) {
+            return "";
+        }
+        let text = self.line(&place.path, place.line).unwrap_or("");
+        let language = readable::grammar(&place.path).map_or("", |(language, _)| language);
+        let at = place.column - 1;
+        lex::text_name(language, text, at).map_or("", |length| &text[at..at + length])
+    }
+
+    /// Where the name itself starts, if a tool counts `r#`, `#` or a quote as
+    /// a part of it.
+    pub fn normal(&self, place: &Place) -> Place {
+        let text = self.line(&place.path, place.line).unwrap_or("");
+        let rest = text.get(place.column.saturating_sub(1)..).unwrap_or("");
+        let language = readable::grammar(&place.path).map(|(language, _)| language);
+        let shift = match language {
+            Some("rust") if rest.starts_with("r#") => 2,
+            Some("typescript") if rest.starts_with(['#', '\'', '"']) => 1,
+            Some("python") if rest.starts_with(['\'', '"']) => 1,
+            _ => 0,
+        };
+        let inside = Place {
+            column: place.column + shift,
+            ..place.clone()
+        };
+        if self.word(&inside).is_empty() {
+            place.clone()
+        } else {
+            inside
+        }
     }
 
     fn named(&self, path: &str, line: usize, name: &str) -> Result<Place, Cause> {
+        let at = |column| Place {
+            path: path.to_string(),
+            line,
+            column,
+        };
         let names = self.on_line(path, line);
-        let mut columns = names.iter().filter(|(_, word)| *word == name);
-        match (columns.next(), columns.next()) {
-            (None, _) => Err(Cause::NoPlace),
-            (Some(_), Some(_)) => Err(Cause::Ambiguous),
-            (Some((column, _)), None) => Ok(Place {
-                path: path.to_string(),
-                line,
-                column: *column,
-            }),
+        let known = names.iter().filter(|(_, word)| *word == name);
+        let mut columns: Vec<usize> = known.map(|(column, _)| *column).collect();
+        if columns.is_empty() && !name.is_empty() {
+            // Not in code that the lexer knows, so look at the text.
+            let length = self.line(path, line).map_or(0, str::len);
+            columns = (1..=length)
+                .filter(|column| self.word(&at(*column)) == name)
+                .collect();
         }
+        match columns.as_slice() {
+            [] => Err(Cause::NoPlace),
+            [column] => Ok(at(*column)),
+            _ => Err(Cause::Ambiguous),
+        }
+    }
+
+    /// Whether the copy for D lacks this path, or a submodule that holds it.
+    fn is_missing(&self, path: &str) -> bool {
+        let mut ancestors = std::path::Path::new(path).ancestors();
+        ancestors.any(|part| {
+            part.to_str()
+                .is_some_and(|part| self.missing.contains(part))
+        })
     }
 
     /// Reads a place from the front of `words` and says how many it used.
@@ -324,10 +382,19 @@ pub enum Whole {
     Same(usize),
 }
 
-/// Every use of the symbol defined at `symbol`.
-pub fn whole(index: &Index, symbol: &Place, entries: &[Vec<&str>]) -> Result<Whole, Cause> {
+/// Every use of the symbol defined at `symbol`. Someone who does not see the
+/// other symbols cannot say that this is the `same` as one of them.
+pub fn whole(
+    index: &Index,
+    symbol: &Place,
+    entries: &[Vec<&str>],
+    sees_all: bool,
+) -> Result<Whole, Cause> {
     if let [words] = entries {
         if let ["same", unit] = words.as_slice() {
+            if !sees_all {
+                return Err(Cause::Invalid);
+            }
             return unit.parse().map(Whole::Same).map_err(|_| Cause::Invalid);
         }
     }
@@ -352,11 +419,13 @@ pub fn whole(index: &Index, symbol: &Place, entries: &[Vec<&str>]) -> Result<Who
             return Err(Cause::Invalid);
         }
         if let Some(path) = &via {
-            if !index.files.contains_key(path) {
-                return Err(Cause::NoPlace);
-            }
-            if readable::readable(path) {
-                return Err(Cause::Invalid);
+            if !index.is_missing(path) {
+                let known = index.files.contains_key(path);
+                return Err(if known {
+                    Cause::Invalid
+                } else {
+                    Cause::NoPlace
+                });
             }
         }
         let kind = kind.to_string();
@@ -414,9 +483,13 @@ mod tests {
     const APP: &str =
         "from lib import parse, parse_config as pc\npc(parse(1)); parse(2)\nclass A: b = b\n";
 
-    fn files() -> BTreeMap<String, Vec<u8>> {
+    fn missing() -> BTreeSet<String> {
+        ["glue.js", "sub"].map(str::to_string).into()
+    }
+
+    fn files() -> BTreeMap<String, String> {
         [("lib.py", LIB), ("my app.py", APP), ("glue.js", "x\n")]
-            .map(|(path, text)| (path.to_string(), text.as_bytes().to_vec()))
+            .map(|(path, text)| (path.to_string(), text.to_string()))
             .into()
     }
 
@@ -433,7 +506,8 @@ mod tests {
     #[test]
     fn exp_acc_001_a_place_needs_a_column_only_when_it_is_ambiguous() {
         let files = files();
-        let index = Index::new(&files);
+        let missing = missing();
+        let index = Index::new(&files, &missing);
         let target = |site: &Place, text: &str| {
             let roles = roles(&index, site, &entries(text))?;
             match &roles[0] {
@@ -477,7 +551,8 @@ mod tests {
     #[test]
     fn exp_acc_001_a_name_can_have_several_roles() {
         let files = files();
-        let index = Index::new(&files);
+        let missing = missing();
+        let index = Index::new(&files, &missing);
         let read = |text: &str| roles(&index, &at("my app.py", 2, 4), &entries(text));
         let field = "1 references lib.py:1 types\n1 unresolvable";
         assert_eq!(read(field).unwrap().len(), 2);
@@ -506,16 +581,41 @@ mod tests {
     #[test]
     fn exp_acc_001_an_unknown_word_after_a_place_is_a_name() {
         let files = files();
-        let index = Index::new(&files);
+        let missing = missing();
+        let index = Index::new(&files, &missing);
         let entries = entries("1 calls lib.py:1 runtime");
         let read = roles(&index, &at("my app.py", 2, 4), &entries);
         assert_eq!(read, Err(Cause::NoPlace));
     }
 
     #[test]
+    fn exp_acc_001_a_name_starts_after_its_marks() {
+        let files: BTreeMap<String, String> = [
+            ("a.rs", "r#type; r"),
+            ("a.ts", "this.#parse; { 'my-key': 1 }; catch() {}"),
+        ]
+        .map(|(path, text)| (path.to_string(), text.to_string()))
+        .into();
+        let missing = BTreeSet::new();
+        let index = Index::new(&files, &missing);
+        let normal = |path, column| index.normal(&at(path, 1, column)).column;
+        assert_eq!([1, 3, 9].map(|column| normal("a.rs", column)), [3, 3, 9]);
+        assert_eq!(
+            [6, 7, 16, 12].map(|column| normal("a.ts", column)),
+            [7, 7, 17, 12]
+        );
+        let word = |column| index.word(&at("a.ts", 1, column));
+        assert_eq!(
+            [7, 17, 31, 8, 12].map(word),
+            ["parse", "my-key", "catch", "", ""]
+        );
+    }
+
+    #[test]
     fn exp_acc_001_definitions_on_a_line() {
         let files = files();
-        let index = Index::new(&files);
+        let missing = missing();
+        let index = Index::new(&files, &missing);
         let read = |line, text: &str| {
             let place = at("my app.py", line, 0);
             definitions(&index, &place, &entries(text))
@@ -538,8 +638,9 @@ mod tests {
     #[test]
     fn exp_acc_005_whole_answers() {
         let files = files();
-        let index = Index::new(&files);
-        let read = |text: &str| whole(&index, &at("lib.py", 2, 5), &entries(text));
+        let missing = missing();
+        let index = Index::new(&files, &missing);
+        let read = |text: &str| whole(&index, &at("lib.py", 2, 5), &entries(text), true);
         let text = "1 site my app.py:2 pc calls via glue.js\n1 site my app.py:1 imports\n1 end";
         let Whole::Uses(uses) = read(text).unwrap() else {
             panic!()
@@ -558,6 +659,10 @@ mod tests {
             read("1 site my app.py:1 imports via gone.js\n1 end"),
             Err(Cause::NoPlace)
         );
+        let inside = "1 site my app.py:1 imports via sub/lib.py\n1 end";
+        assert!(read(inside).is_ok());
+        let alone = whole(&index, &at("lib.py", 2, 5), &entries("1 same 7"), false);
+        assert_eq!(alone, Err(Cause::Invalid));
         // zexplore can read this file, so nothing depends on its absence.
         assert_eq!(
             read("1 site my app.py:1 imports via lib.py\n1 end"),
@@ -570,7 +675,8 @@ mod tests {
     #[test]
     fn exp_acc_001_faults_name_a_unit_and_a_cause_only() {
         let files = files();
-        let index = Index::new(&files);
+        let missing = missing();
+        let index = Index::new(&files, &missing);
         assert_eq!(facts("x local\n\n# note\n3").unwrap_err().len(), 2);
         let facts = facts("1 local # sure\n2 calls secret.py:3 syntax\n9 local").unwrap();
         let wanted: BTreeMap<usize, Place> =
