@@ -402,6 +402,8 @@ impl Config {
                     "in_app_browser",
                     "computer_use",
                     "image_generation",
+                    // Runs the shell's profile files outside Codex's sandbox.
+                    "shell_snapshot",
                 ] {
                     add(&["--disable", feature]);
                 }
@@ -424,11 +426,15 @@ impl Config {
                         .collect();
                     args.extend([CODEX_HOME, CODEX_HOME, "--", &server.command]);
                     args.extend(server.args.iter().map(String::as_str));
+                    // Codex does not report a server that failed to start, and
+                    // goes on without its tools unless the server is required.
                     // JSON strings and arrays of strings are also valid TOML.
                     let (command, args) = (serde_json::json!("bwrap"), serde_json::json!(args));
                     add(&[
                         "-c",
-                        &format!("mcp_servers.{name}={{command={command},args={args}}}"),
+                        &format!(
+                            "mcp_servers.{name}={{command={command},args={args},required=true}}"
+                        ),
                     ]);
                 }
                 add(&["-"]);
@@ -468,7 +474,7 @@ pub fn run(_config: &Config, _out: &Path) -> Result<Record> {
 }
 
 #[cfg(target_os = "linux")]
-pub use linux::{captured, run};
+pub use linux::{captured, run, version};
 
 #[cfg(target_os = "linux")]
 mod linux {
@@ -907,7 +913,8 @@ mod linux {
         Ok(found)
     }
 
-    fn version(binary: &Path) -> Option<String> {
+    /// What the CLI says its version is, without a login or the caller's settings.
+    pub fn version(binary: &Path) -> Option<String> {
         let home = host::TempDir::new().ok()?;
         let out = Command::new(binary)
             .arg("--version")

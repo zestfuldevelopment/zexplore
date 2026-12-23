@@ -169,7 +169,9 @@ fn x86() -> Result<String, String> {
 fn server() -> Result<String, String> {
     let given = std::env::args().find_map(|a| {
         let (_, server) = a.strip_prefix("mcp_servers.")?.split_once("={command=")?;
-        let (command, args) = server.strip_suffix('}')?.split_once(",args=")?;
+        let (command, args) = server
+            .strip_suffix(",required=true}")?
+            .split_once(",args=")?;
         let mut argv: Vec<String> = serde_json::from_str(args).ok()?;
         argv.insert(0, serde_json::from_str(command).ok()?);
         Some(argv)
