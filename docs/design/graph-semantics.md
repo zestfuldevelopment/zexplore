@@ -74,6 +74,8 @@ Two definitions with the same qualified name in one file get `~2`, `~3` and so o
 | Overloads that share one body (TypeScript, Python `typing.overload`) | One symbol at the implementation. The signatures are listed in `declarations`, and a match on any of them counts. |
 | Overloads with separate bodies (Swift, Kotlin) | One symbol each. |
 | Getter and setter of one property: `get value()` and `set value(n)` in TypeScript, `@property` with `@value.setter` or `@value.deleter` in Python | One symbol, a `method`, at the first of them. The others are listed in `declarations`, and a match on any of them counts. Reading and assigning the property both refer to it. In TypeScript a static property and one of the instance are two symbols. |
+| TypeScript declarations of one name that [merge](#typescript-types-and-values) | One symbol. The others are listed in `declarations`, and a match on any of them counts. |
+| TypeScript type and value of one name that do not merge, such as `interface Config` and `function Config` | [Two symbols](#typescript-types-and-values). |
 | Re-export or import alias | Not a symbol. It is another name for the same symbol. |
 | Decorated definition | One symbol: the function as written. A use of the name refers to it even if the decorator returns a wrapper. |
 | Definition produced by a macro | A symbol at the token that supplies its name, with `requires: expansion`. |
@@ -158,6 +160,29 @@ If a file defines `pick` and `pick~2`, a use of `pick` is `exact` only where the
 | Rust: definitions under different `#[cfg]` conditions | `unresolvable`, unless the use stands under a condition that only one of them meets |
 
 An `unresolvable` use lists every definition that it can reach in `candidates`. A tool that names one of them as certain is wrong, also when it happens to be the one that runs, because the source does not show that.
+
+#### TypeScript types and values
+
+**These merge into one symbol** if they are in the same file and the same scope:
+
+| Declarations | The symbol stands at |
+| --- | --- |
+| A class with interfaces, namespaces or both | The class |
+| A function or an enum with namespaces | The function or the first enum |
+| Several interfaces, several enums or several namespaces | The first |
+
+The members of all of them belong to that symbol.
+
+**Everything else that TypeScript allows is separate symbols:** an interface or type alias beside a function, a constant or a namespace, and a constant beside a namespace that holds only types. The later ones get `~2` and `~3`. The place of a use shows which one it means, so the use is `exact`:
+
+| Place | Means |
+| --- | --- |
+| A type: `x: Config`, `implements Config`, `interface A extends Config`, a type argument | The interface or type alias |
+| A value: `Config()`, `new Config()`, `class A extends Config`, `typeof Config` | The function or constant, or a namespace that holds values |
+| Before a dot in a type, `Config.Part`, or in `import P = Config.Part` | The namespace |
+| An import, export or re-export of the name, also with `type` | Each of them, with one edge for each |
+
+If the one that is meant has merged with others, the target is their common symbol. A function that has merged with a namespace, for example, can still stand beside an interface of the same name.
 
 ### Least evidence
 
