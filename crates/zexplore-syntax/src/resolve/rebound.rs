@@ -122,6 +122,10 @@ impl World<'_> {
                 .filter(|b| in_function || before(b) || around.iter().any(|l| holds(l, b)))
                 .map(Some),
         );
+        // Nobody can tell whether that function has run by then.
+        if reach.iter().flatten().any(|b| b.through_global) {
+            reach.push(None);
+        }
         // Nothing may have bound it, and then the name is one from further out.
         let in_class = self.files[file].facts.scopes[of.scope].kind == ScopeKind::Type;
         if last.is_none()
