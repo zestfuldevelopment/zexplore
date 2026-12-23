@@ -15,6 +15,10 @@
 //! | `whole-first.txt`, `whole-second.txt`, `whole-settled.txt` | Whole answers |
 //! | `whole-reader-1.txt`, `whole-reader-2.txt` | How each reader settles `sheets/whole-differences.txt` |
 //! | `folder-first.txt`, `folder-second.txt`, `folder-reader-1.txt`, `folder-reader-2.txt`, `folder-settled.txt` | The same for the questions in a folder |
+//! | `definitions.jsonl` | Every definition that the engine gave: `{"name", "definition", "kind", "evidence"}` on each line. Only `score` reads it, and the `reasons` and `unresolved` places in `complete.jsonl` |
+//! | `run.json` | Which engine wrote these files, and the digest of each |
+//! | `failed.txt` | If the engine failed on the repository: why. Then `reported.jsonl` and `folders.jsonl` are empty |
+//! | `corrected.txt`, `whole-corrected.txt`, `folder-corrected.txt` | What the check after scoring changed, in the form of the settled files, with only the changed entries |
 //! | `fixed.txt`, `sealed.json`, `sheets/` | Written by these commands |
 //!
 //! Use a release build. On a large repository a debug build is ten times slower.
@@ -28,7 +32,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use serde_json::{json, Value};
 
@@ -37,6 +41,7 @@ use super::draw::Place;
 use super::folder::Folders;
 use super::labels::{self, Cause, Fault, Role, Whole};
 use super::readable;
+use super::score;
 use super::session::{
     Batch, Definitions, Disputed, Holds, Roles, Sample, Setup, Unit, SYMBOLS, TESTS,
 };
@@ -55,6 +60,13 @@ struct Config {
     /// Why this repository has no whole answers, if it has none.
     no_whole: Option<String>,
     batches: Vec<Batch>,
+}
+
+impl Config {
+    /// Whether the plan draws from files like this one.
+    fn reads(&self, path: &str) -> bool {
+        readable::grammar(path).map(|(language, _)| language) == Some(self.language.as_str())
+    }
 }
 
 pub(super) fn load(folder: &Path, name: &str) -> Result<String> {
@@ -1125,29 +1137,153 @@ fn cost(folder: &Path, others: &[&str]) -> Result<String> {
     cost::total(&ledgers, &limits)
 }
 
-pub fn run(cache: &Path, folder: &Path, command: &[&str]) -> Result<String> {
-    if let ["cost", others @ ..] = command {
-        return cost(folder, others);
-    }
-    outside_worktrees(folder)?;
-    outside_worktrees(cache)?;
-    let config = config(folder)?;
-    let id = format!("sample-{}", &hex(config.url.as_bytes())[..16]);
-    let repo = fetch(cache, &id, &config.url, &config.commit)?;
-    let mut tree = Tree::read(&repo, &config.commit)?;
-    // Everything that the copy lacks, and what it is.
-    let unreadable = tree
-        .files
-        .iter()
-        .filter_map(|(path, bytes)| Some((path.clone(), readable::left_out(path, bytes)?)));
-    let mut missing: BTreeMap<String, &str> = unreadable.collect();
-    missing.extend(
-        tree.excluded
-            .iter()
-            .map(|(path, kind)| (path.clone(), *kind)),
-    );
+/// The repository of a sealed folder, as Git holds it.
+struct Pinned {
+    config: Config,
+    repo: PathBuf,
+    tree: Tree,
+    /// Everything that the copy lacks, and what it is.
+    missing: BTreeMap<String, &'static str>,
+}
 
+impl Pinned {
+    fn open(cache: &Path, folder: &Path) -> Result<Pinned> {
+        outside_worktrees(folder)?;
+        outside_worktrees(cache)?;
+        let config = config(folder)?;
+        let id = format!("sample-{}", &hex(config.url.as_bytes())[..16]);
+        let repo = fetch(cache, &id, &config.url, &config.commit)?;
+        let tree = Tree::read(&repo, &config.commit)?;
+        let unreadable = tree
+            .files
+            .iter()
+            .filter_map(|(path, bytes)| Some((path.clone(), readable::left_out(path, bytes)?)));
+        let mut missing: BTreeMap<String, &str> = unreadable.collect();
+        missing.extend(
+            tree.excluded
+                .iter()
+                .map(|(path, kind)| (path.clone(), *kind)),
+        );
+        Ok(Pinned {
+            config,
+            repo,
+            tree,
+            missing,
+        })
+    }
+}
+
+/// The text of a repository, and what the plan does not draw from.
+pub(super) struct Opened {
+    config: Config,
+    texts: BTreeMap<String, String>,
+    missing: BTreeMap<String, &'static str>,
+    missing_paths: BTreeSet<String>,
+    marked: BTreeSet<String>,
+    binary: BTreeSet<String>,
+    left_out: BTreeSet<String>,
+    not_utf8: Vec<String>,
+    reported: String,
+}
+
+impl Opened {
+    pub(super) fn open(cache: &Path, folder: &Path) -> Result<Opened> {
+        Opened::read(folder, Pinned::open(cache, folder)?)
+    }
+
+    fn read(folder: &Path, pinned: Pinned) -> Result<Opened> {
+        let Pinned {
+            config,
+            repo,
+            tree,
+            missing,
+        } = pinned;
+        let marked = marked(&repo, &config.commit, &tree.files)?;
+        let own = |path: &str| config.reads(path);
+        // By Git's rule for a binary file.
+        let binary = tree
+            .files
+            .iter()
+            .filter(|(p, bytes)| own(p) && is_binary(bytes));
+        let binary: BTreeSet<String> = binary.map(|(path, _)| path.clone()).collect();
+        let left_out: BTreeSet<String> = marked.union(&binary).cloned().collect();
+        let (mut texts, mut not_utf8) = (BTreeMap::new(), Vec::new());
+        for (path, bytes) in &tree.files {
+            let (text, replaced) = text_of(bytes);
+            if replaced && own(path) && !left_out.contains(path) {
+                not_utf8.push(path.clone());
+            }
+            texts.insert(path.clone(), text);
+        }
+        let missing_paths: BTreeSet<String> = missing.keys().cloned().collect();
+        let reported = if config.trial {
+            load_if_any(folder, "reported.jsonl")?
+        } else {
+            load(folder, "reported.jsonl")?
+        };
+        Ok(Opened {
+            config,
+            texts,
+            missing,
+            missing_paths,
+            marked,
+            binary,
+            left_out,
+            not_utf8,
+            reported,
+        })
+    }
+
+    pub(super) fn sample(&self) -> Result<Sample<'_>> {
+        Sample::new(
+            &self.texts,
+            Setup {
+                missing: &self.missing_paths,
+                seed: &self.config.seed,
+                url: &self.config.url,
+                language: &self.config.language,
+                left_out: &self.left_out,
+                reported: &self.reported,
+                batches: self.config.batches.clone(),
+            },
+        )
+    }
+
+    /// The questions in a folder. There are none in Rust, where no answer is complete, and none
+    /// in a trial.
+    pub(super) fn folders(&self, folder: &Path, sample: &Sample) -> Result<Option<Folders>> {
+        let config = &self.config;
+        if config.trial || config.language == "rust" {
+            return Ok(None);
+        }
+        let draw = (&*config.seed, &*config.url, &*config.language);
+        let text = load(folder, "folders.jsonl")?;
+        let drawn_from = |path: &str| config.reads(path) && !self.left_out.contains(path);
+        Folders::draw(&text, sample, draw, drawn_from).map(Some)
+    }
+
+    /// Whether a sealed file belongs to this folder.
+    pub(super) fn sealed_here(&self, sealed: &Value) -> bool {
+        let config = &self.config;
+        !config.trial
+            && sealed["url"] == *config.url
+            && sealed["commit"] == *config.commit
+            && sealed["language"] == *config.language
+            && sealed["seed"] == *config.seed
+    }
+}
+
+pub fn run(cache: &Path, folder: &Path, command: &[&str]) -> Result<String> {
+    match command {
+        ["cost", others @ ..] => return cost(folder, others),
+        ["score", other] => return score::files::score(cache, [folder, Path::new(other)]),
+        _ => {}
+    }
+    let pinned = Pinned::open(cache, folder)?;
     if let ["copy", dest] = command {
+        let Pinned {
+            mut tree, missing, ..
+        } = pinned;
         let dest = Path::new(dest);
         outside_worktrees(dest)?;
         tree.files.retain(|path, _| !missing.contains_key(path));
@@ -1168,57 +1304,15 @@ pub fn run(cache: &Path, folder: &Path, command: &[&str]) -> Result<String> {
         return Ok(text);
     }
 
-    let marked = marked(&repo, &config.commit, &tree.files)?;
-    let own = |path: &str| {
-        let language = readable::grammar(path).map(|(language, _)| language);
-        language == Some(config.language.as_str())
-    };
-    // By Git's rule for a binary file.
-    let binary = tree
-        .files
-        .iter()
-        .filter(|(p, bytes)| own(p) && is_binary(bytes));
-    let binary: BTreeSet<String> = binary.map(|(path, _)| path.clone()).collect();
-    let left_out: BTreeSet<String> = marked.union(&binary).cloned().collect();
-    let (mut texts, mut not_utf8) = (BTreeMap::new(), Vec::new());
-    for (path, bytes) in &tree.files {
-        let (text, replaced) = text_of(bytes);
-        if replaced && own(path) && !left_out.contains(path) {
-            not_utf8.push(path.clone());
-        }
-        texts.insert(path.clone(), text);
-    }
-    let missing_paths: BTreeSet<String> = missing.keys().cloned().collect();
-    let reported = if config.trial {
-        load_if_any(folder, "reported.jsonl")?
-    } else {
-        load(folder, "reported.jsonl")?
-    };
-    let sample = Sample::new(
-        &texts,
-        Setup {
-            missing: &missing_paths,
-            seed: &config.seed,
-            url: &config.url,
-            language: &config.language,
-            left_out: &left_out,
-            reported: &reported,
-            batches: config.batches,
-        },
-    )?;
-    let folders = if config.trial || config.language == "rust" {
-        None
-    } else {
-        let draw = (&*config.seed, &*config.url, &*config.language);
-        let text = load(folder, "folders.jsonl")?;
-        let drawn_from = |path: &str| own(path) && !left_out.contains(path);
-        Some(Folders::draw(&text, &sample, draw, drawn_from)?)
-    };
+    let opened = Opened::read(folder, pinned)?;
+    let sample = opened.sample()?;
+    let folders = opened.folders(folder, &sample)?;
+    let config = &opened.config;
     let session = Session {
         folders,
         folder,
         trial: config.trial,
-        no_whole: config.no_whole,
+        no_whole: config.no_whole.clone(),
         units: sample.units(),
         sample,
     };
@@ -1280,10 +1374,10 @@ pub fn run(cache: &Path, folder: &Path, command: &[&str]) -> Result<String> {
             };
             sealed["commit"] = json!(config.commit);
             sealed["language"] = json!(config.language);
-            sealed["generated_or_vendored"] = json!(marked);
-            sealed["binary"] = json!(binary);
-            sealed["not_utf8"] = json!(not_utf8);
-            sealed["not_in_the_copy"] = json!(missing);
+            sealed["generated_or_vendored"] = json!(opened.marked);
+            sealed["binary"] = json!(opened.binary);
+            sealed["not_utf8"] = json!(opened.not_utf8);
+            sealed["not_in_the_copy"] = json!(opened.missing);
             let text = format!("{sealed:#}\n");
             save(folder, "sealed.json", &text)?;
             Ok(format!("sealed.json {}", hex(text.as_bytes())))

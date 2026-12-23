@@ -1,0 +1,974 @@
+//! The scorer of the sample on examples counted by hand (EXP-ACC-001, EXP-ACC-002, EXP-ACC-005).
+//!
+//! `a.py` defines `load` in line 1 and `loads` in line 2. Every site is in `b.py`, one to a line.
+//! `load` is what the source means there, unless a test says otherwise.
+
+mod sampling;
+
+use std::collections::BTreeMap;
+use std::fmt::Write as _;
+
+use sampling::{reported, Fixture};
+use serde_json::{json, Value};
+use zexplore_corpus::sample::draw::Place;
+use zexplore_corpus::sample::score::{score, Corrected, Input, Output};
+
+const NOT_WORSE: &str = "not shown to be under 5%, which is not the same as shown to be worse";
+
+fn at(path: &str, line: usize, column: usize) -> Value {
+    json!({"path": path, "line": line, "column": column})
+}
+
+fn load() -> Value {
+    at("a.py", 1, 5)
+}
+
+fn loads() -> Value {
+    at("a.py", 2, 5)
+}
+
+fn site(line: usize) -> Value {
+    at("b.py", line, 1)
+}
+
+fn reference(target: Value, requires: &str) -> Value {
+    json!([{"role": "reference", "kind": "calls", "dispatch": false, "target": target, "also": [],
+        "requires": requires}])
+}
+
+fn alias(target: Value) -> Value {
+    json!([{"role": "alias", "target": target, "also": []}])
+}
+
+/// One repository, as `seal` and the engine write it.
+struct Repo {
+    sealed: Value,
+    reported: String,
+    complete: String,
+    definitions: String,
+    failed: bool,
+    corrected: Corrected,
+}
+
+impl Repo {
+    /// 77 draws, all right and found. The units of the draws are 1 to 77.
+    fn new(url: &str) -> Repo {
+        let mut repo = Repo {
+            sealed: json!({"url": url, "language": "python", "a": {"draws": []}, "b": [], "c": [],
+                "d": [], "e": {"asked": 0, "can_be_a_test": 0, "several_symbols": 0,
+                    "complete": 0, "left_out": 0, "answers": null, "agreement": null,
+                    "not_labelled": "not shown: too few complete answers"},
+                "units": {}, "agreement": {}, "generated_or_vendored": [], "binary": [],
+                "not_utf8": [], "not_in_the_copy": {}}),
+            reported: String::new(),
+            complete: String::new(),
+            definitions: String::new(),
+            failed: false,
+            corrected: Corrected::default(),
+        };
+        for reading in ["strict", "reader_1", "reader_2"] {
+            repo.sealed["a"][reading] = json!({"undetermined": false});
+        }
+        for number in 1..=77 {
+            repo.draw(
+                number,
+                load(),
+                "syntactic",
+                json!({"counts": true, "wrong": null}),
+            );
+            repo.unit(number, reference(load(), "syntax"));
+        }
+        repo
+    }
+
+    /// A draw of A at the unit with this number. A second one with it takes the place of the first.
+    fn draw(&mut self, unit: usize, target: Value, evidence: &str, verdict: Value) {
+        let draw = json!({"number": unit, "site": site(unit), "target": target,
+            "evidence": evidence, "unit": unit, "strict": verdict, "reader_1": verdict,
+            "reader_2": verdict});
+        let draws = self.sealed["a"]["draws"].as_array_mut().unwrap();
+        draws.retain(|draw| draw["unit"] != unit);
+        draws.push(draw);
+    }
+
+    fn unit(&mut self, number: usize, roles: Value) {
+        let mut unit = site(number);
+        unit["disputed"] = Value::Null;
+        unit["roles"] = roles;
+        self.sealed["units"][format!("{number:06}")] = unit;
+    }
+
+    fn second_reader(&mut self, number: usize, roles: Value) {
+        self.sealed["units"][format!("{number:06}")]["disputed"] = roles;
+    }
+
+    fn reports(&mut self, line: usize, target: Value, evidence: &str) {
+        let line = json!({"site": site(line), "target": target, "module": false,
+            "evidence": evidence});
+        writeln!(self.reported, "{line}").unwrap();
+    }
+
+    fn b(&mut self, unit: usize, roles: Value) {
+        self.unit(unit, roles);
+        self.sealed["b"].as_array_mut().unwrap().push(json!(unit));
+    }
+
+    fn answers(&mut self, answer: Value) {
+        let mut answer = answer;
+        answer["operation"] = json!("references");
+        writeln!(self.complete, "{answer}").unwrap();
+    }
+
+    /// A symbol of D with its uses, in the lines of `b.py`, and one complete answer that gives
+    /// other lines.
+    fn d(&mut self, number: usize, uses: &[usize], given: &[usize]) {
+        let name = format!("name{number}");
+        let labelled: Vec<Value> = uses.iter().map(|line| used(*line)).collect();
+        self.sealed["d"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"unit": number, "symbol": load(),
+            "name": name, "uses": labelled, "disputed": null}));
+        let given: Vec<Value> = given.iter().map(|line| site(*line)).collect();
+        for scope in ["whole", "copy"] {
+            self.answers(
+                json!({"name": name, "scope": scope, "complete": true, "reasons": [],
+                "definition": load(), "uses": given}),
+            );
+        }
+    }
+
+    /// An answer of E.
+    fn e(&mut self, uses: Value, given: &[usize]) {
+        let given: Vec<Value> = given.iter().map(|line| site(*line)).collect();
+        let e = &mut self.sealed["e"];
+        if e["answers"].is_null() {
+            e["answers"] = json!([]);
+            e.as_object_mut().unwrap().remove("not_labelled");
+        }
+        e["answers"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"folder": "src", "name": "load",
+            "symbol": load(), "files": 3, "reported": given, "uses": uses}));
+    }
+
+    fn input(&self) -> Input<'_> {
+        let output = Output {
+            reported: &self.reported,
+            complete: &self.complete,
+            definitions: &self.definitions,
+        };
+        Input {
+            sealed: &self.sealed,
+            output: (!self.failed).then_some(output),
+            failed: self.failed.then(|| "it ran out of memory".to_string()),
+            corrected: Corrected {
+                units: self.corrected.units.clone(),
+                whole: self.corrected.whole.clone(),
+                folders: self.corrected.folders.clone(),
+            },
+            normal: &|place| place.clone(),
+            word: &word,
+        }
+    }
+}
+
+fn used(line: usize) -> Value {
+    let mut value = site(line);
+    value["kind"] = json!("calls");
+    value["via"] = Value::Null;
+    value
+}
+
+fn word(place: &Place) -> String {
+    ["load", "loads"][usize::from(place.line == 2)].to_string()
+}
+
+fn pair() -> [Repo; 2] {
+    [Repo::new("one"), Repo::new("two")]
+}
+
+fn run(repos: &[Repo; 2]) -> Value {
+    score(repos.each_ref().map(Repo::input)).unwrap()
+}
+
+fn right() -> Value {
+    json!({"counts": true, "wrong": null})
+}
+
+fn left_out() -> Value {
+    json!({"counts": false, "wrong": null})
+}
+
+/// What one reading of B found in the first repository, without the zeros.
+fn found(report: &Value, part: &str, reading: &str, which: &str) -> BTreeMap<String, u64> {
+    let all = &report["result"][part]["readings"][reading]["repositories"][0][which];
+    let all = all.as_object().unwrap().iter();
+    let all = all.map(|(name, count)| (name.clone(), count.as_u64().unwrap()));
+    all.filter(|(_, count)| *count > 0).collect()
+}
+
+fn headline(report: &Value) -> Vec<&str> {
+    let all = report["headline"].as_array().unwrap().iter();
+    all.map(|line| line.as_str().unwrap()).collect()
+}
+
+fn says(report: &Value, part: &str) -> bool {
+    headline(report).iter().any(|line| line.contains(part))
+}
+
+#[test]
+fn exp_acc_001_wrong_references_counted_by_hand() {
+    let mut repos = pair();
+    // The other of the two similar names, and evidence that is too strong.
+    repos[0].draw(5, loads(), "syntactic", right());
+    repos[0].draw(6, load(), "syntactic", right());
+    repos[0].unit(6, reference(load(), "types"));
+    // The right target with weak evidence is right.
+    repos[1].draw(7, load(), "inferred", right());
+    repos[1].unit(7, reference(load(), "types"));
+    let report = run(&repos);
+    let a = &report["result"]["a"];
+    assert_eq!(a["result"], "met");
+    let strict = &a["readings"]["strict"];
+    let all = &strict["wrong_or_overclaimed"];
+    assert_eq!(all["repositories"][0]["count"], 2);
+    assert_eq!(all["repositories"][1]["count"], 0);
+    // (2/77 + 0) / 2, and the interval of 2 in 154.
+    assert_eq!(all["language"]["share"], 0.013);
+    assert_eq!(all["language"]["kind"], "both together");
+    let own = &strict["repositories"];
+    assert_eq!(
+        [&own[0]["wrong"], &own[0]["overclaimed"], &own[0]["right"]],
+        [1, 1, 75]
+    );
+    // Two in 77 do not rule out 5%, and none does.
+    assert_eq!(own[0]["says"], NOT_WORSE);
+    assert_eq!(own[0]["under_with_95_percent"], "8.0%");
+    assert_eq!(own[1]["says"], Value::Null);
+    assert_eq!(own[1]["under_with_95_percent"], "3.9%");
+    let classes = &strict["by_evidence"];
+    assert_eq!(classes["syntactic"]["wrong"]["repositories"][0]["count"], 1);
+    assert_eq!(
+        classes["syntactic"]["overclaimed"]["repositories"][0]["count"],
+        1
+    );
+    // The first repository has none, so there is no figure for the language.
+    assert_eq!(classes["inferred"]["wrong"]["repositories"][1]["of"], 1);
+    assert_eq!(
+        classes["inferred"]["wrong"]["language"]["kind"],
+        "undefined"
+    );
+    assert_eq!(report["result_after_corrections"], Value::Null);
+}
+
+#[test]
+fn exp_acc_001_three_wrong_references_are_allowed_and_four_are_not() {
+    let mut repos = pair();
+    for unit in 1..=3 {
+        repos[0].draw(unit, loads(), "syntactic", right());
+    }
+    assert_eq!(run(&repos)["result"]["a"]["result"], "met");
+    // A place that does not exist has no unit.
+    let mut wrong = json!({"number": 1, "site": site(99), "target": load(),
+        "evidence": "syntactic", "unit": null});
+    for reading in ["strict", "reader_1", "reader_2"] {
+        wrong[reading] = json!({"counts": true, "wrong": "a place that does not exist"});
+    }
+    repos[1].sealed["a"]["draws"][0] = wrong;
+    let report = run(&repos);
+    assert_eq!(report["result"]["a"]["result"], "not met");
+    let line = "Wrong or overclaimed references: not met, 4 of 154, at most 3 allowed.";
+    assert!(headline(&report).contains(&line));
+}
+
+#[test]
+fn exp_acc_001_too_few_draws_for_one_reader_are_undetermined() {
+    let mut repos = pair();
+    repos[1].sealed["a"]["reader_2"]["undetermined"] = json!(true);
+    let report = run(&repos);
+    let a = &report["result"]["a"];
+    assert_eq!(a["readings"]["strict"]["result"], "met");
+    assert_eq!(a["readings"]["reader_2"]["result"], "undetermined");
+    assert_eq!(a["result"], "undetermined");
+    assert!(says(
+        &report,
+        "references: undetermined, because a repository has fewer than 77"
+    ));
+}
+
+#[test]
+fn exp_acc_001_an_engine_that_fails_is_undetermined_and_misses_everything() {
+    let mut repos = pair();
+    repos[0].b(200, reference(load(), "syntax"));
+    repos[0].sealed["a"]["draws"] = json!([]);
+    repos[0].failed = true;
+    let report = run(&repos);
+    assert_eq!(report["result"]["a"]["result"], "undetermined");
+    let expected = BTreeMap::from([("unanswered".to_string(), 1)]);
+    assert_eq!(found(&report, "b", "strict", "all"), expected);
+    assert!(says(
+        &report,
+        "The engine failed on repository 1: it ran out of memory"
+    ));
+}
+
+#[test]
+fn exp_acc_001_a_disagreement_never_improves_the_result() {
+    let mut repos = pair();
+    // Four sites where the readers name different ones of the two symbols. The engine agrees with
+    // the first reader at each, so by that reader alone nothing is wrong.
+    for unit in 1..=4 {
+        repos[0].second_reader(unit, reference(loads(), "syntax"));
+    }
+    // And one where the second reader says that the target needs types.
+    repos[1].second_reader(9, reference(load(), "types"));
+    let report = run(&repos);
+    let a = &report["result"]["a"];
+    assert_eq!(a["readings"]["reader_1"]["result"], "met");
+    assert_eq!(a["readings"]["reader_2"]["result"], "not met");
+    assert_eq!(a["result"], "not met");
+    let strict = &a["readings"]["strict"]["repositories"];
+    assert_eq!([&strict[0]["wrong"], &strict[1]["overclaimed"]], [4, 1]);
+    // Without them, beside the result and never as the result.
+    let without = &a["readings"]["without_disputed"];
+    assert_eq!(without["wrong_or_overclaimed"]["repositories"][0]["of"], 73);
+    assert_eq!(
+        without["wrong_or_overclaimed"]["repositories"][0]["count"],
+        0
+    );
+    assert_eq!(without["result"], Value::Null);
+    assert_eq!(report["readers_did_not_agree"][0]["units"], 4);
+    // A correction does not bring one back there.
+    repos[0]
+        .corrected
+        .units
+        .insert(1, reference(load(), "syntax"));
+    let report = run(&repos);
+    let after = &report["result_after_corrections"]["a"]["readings"];
+    let of = |reading: &str| {
+        let own = &after[reading]["wrong_or_overclaimed"]["repositories"][0];
+        [own["count"].clone(), own["of"].clone()]
+    };
+    assert_eq!(of("strict"), [3, 77]);
+    assert_eq!(of("without_disputed"), [0, 73]);
+}
+
+#[test]
+fn exp_acc_001_a_correction_never_removes_or_replaces_a_draw() {
+    let mut repos = pair();
+    // Left out at first: a new name for `load`, and one more like it.
+    for unit in [101, 102] {
+        repos[0].draw(unit, load(), "syntactic", left_out());
+        repos[0].unit(unit, alias(load()));
+    }
+    // A draw that was right does not count any more, so it is wrong.
+    repos[0].corrected.units.insert(1, alias(load()));
+    // One that was left out counts, and is added as a wrong one although the engine is right.
+    repos[0]
+        .corrected
+        .units
+        .insert(101, reference(load(), "syntax"));
+    let report = run(&repos);
+    let before = &report["result"]["a"]["readings"]["strict"]["repositories"][0];
+    let after = &report["result_after_corrections"]["a"]["readings"]["strict"];
+    assert_eq!(
+        [&before["right"], &before["wrong"], &before["left_out"]],
+        [77, 0, 2]
+    );
+    let own = &after["repositories"][0];
+    assert_eq!([&own["right"], &own["wrong"], &own["left_out"]], [76, 1, 1]);
+    assert_eq!(own["added_by_corrections"], 1);
+    // The 77 stay as they are, with both of them as wrong.
+    let share = &after["wrong_or_overclaimed"]["repositories"][0];
+    assert_eq!([&share["count"], &share["of"]], [2, 77]);
+    // Now an unmeasured site: the target is a symbol, so this counts too.
+    repos[0]
+        .corrected
+        .units
+        .insert(102, json!([{"role": "unmeasured"}]));
+    let report = run(&repos);
+    let after = &report["result_after_corrections"]["a"]["readings"]["strict"];
+    assert_eq!(after["repositories"][0]["added_by_corrections"], 2);
+    // Each corrected label stands beside the sealed one.
+    let listed = &report["corrections"][0];
+    assert_eq!(listed.as_array().unwrap().len(), 3);
+    assert_eq!(listed[0]["was"], reference(load(), "syntax"));
+    assert_eq!(listed[0]["is"], alias(load()));
+}
+
+#[test]
+fn exp_acc_001_a_floor_met_only_because_of_corrections_says_so() {
+    let mut repos = pair();
+    for unit in 1..=4 {
+        repos[0].draw(unit, loads(), "syntactic", right());
+    }
+    repos[0]
+        .corrected
+        .units
+        .insert(4, reference(loads(), "syntax"));
+    let report = run(&repos);
+    assert_eq!(report["result"]["a"]["result"], "not met");
+    assert_eq!(report["result_after_corrections"]["a"]["result"], "met");
+    assert!(says(
+        &report,
+        "Met only because of corrections: wrong references."
+    ));
+    assert!(says(
+        &report,
+        "Before corrections: Wrong or overclaimed references: not met, 4"
+    ));
+    assert!(says(
+        &report,
+        "After corrections: Wrong or overclaimed references: met, 3"
+    ));
+}
+
+#[test]
+fn exp_acc_002_references_that_were_found_or_missed() {
+    let mut repos = pair();
+    let repo = &mut repos[0];
+    // 201 is found, 202 only as a guess, 203 with too much evidence.
+    repo.b(201, reference(load(), "syntax"));
+    repo.reports(201, load(), "syntactic");
+    repo.b(202, reference(load(), "types"));
+    repo.reports(202, load(), "inferred");
+    // The strongest evidence of a pair counts, whichever line comes first.
+    repo.b(208, reference(load(), "syntax"));
+    repo.reports(208, load(), "inferred");
+    repo.reports(208, load(), "syntactic");
+    repo.reports(208, load(), "inferred");
+    repo.b(203, reference(load(), "types"));
+    repo.reports(203, load(), "syntactic");
+    // At 204 the engine names the other symbol. The answer about `load` lists the site, one
+    // in 205 is not on its list, and the list is complete.
+    repo.b(204, reference(load(), "syntax"));
+    repo.reports(204, loads(), "syntactic");
+    repo.b(205, reference(load(), "syntax"));
+    repo.answers(json!({"name": "load", "scope": "whole", "complete": false,
+        "reasons": ["dynamic_dispatch"], "unresolved": {"sites": [site(204)], "total": 1}}));
+    // For `loads` more sites are unresolved than the engine lists.
+    repo.b(206, reference(loads(), "syntax"));
+    repo.answers(json!({"name": "loads", "scope": "whole", "complete": false,
+        "reasons": ["dynamic_dispatch"], "unresolved": {"sites": [site(1)], "total": 40}}));
+    // Another declaration of the symbol is right too.
+    let mut overload = reference(load(), "syntax");
+    overload[0]["also"] = json!([at("a.py", 9, 5)]);
+    repo.b(207, overload);
+    repo.reports(207, at("a.py", 9, 5), "syntactic");
+    let expected = |all: &[(&str, u64)]| -> BTreeMap<String, u64> {
+        all.iter().map(|(name, n)| (name.to_string(), *n)).collect()
+    };
+    let all = [
+        ("found", 3),
+        ("inferred", 1),
+        ("overclaimed", 1),
+        ("missed_disclosed", 1),
+        ("missed_silent", 1),
+        ("missed_not_known", 1),
+    ];
+    let report = run(&repos);
+    assert_eq!(found(&report, "b", "strict", "all"), expected(&all));
+    let syntax = [
+        ("found", 3),
+        ("missed_disclosed", 1),
+        ("missed_silent", 1),
+        ("missed_not_known", 1),
+    ];
+    assert_eq!(
+        found(&report, "b", "strict", "need_only_syntax"),
+        expected(&syntax)
+    );
+    let share = &report["result"]["b"]["readings"]["strict"]["found"];
+    assert_eq!(
+        [
+            &share["repositories"][0]["count"],
+            &share["repositories"][0]["of"]
+        ],
+        [3, 8]
+    );
+
+    // The same misses, but the engine calls its answer about `load` complete.
+    repos[0].complete.clear();
+    repos[0].answers(
+        json!({"name": "load", "scope": "whole", "complete": true, "reasons": [],
+        "definition": load(), "uses": []}),
+    );
+    let report = run(&repos);
+    let found = found(&report, "b", "strict", "all");
+    assert_eq!(found["missed_claimed_complete"], 2);
+    assert!(says(
+        &report,
+        "missing from an answer that claimed to be complete: 2."
+    ));
+    // It has no answer about `loads` at all.
+    assert_eq!(found["missed_silent"], 1);
+}
+
+#[test]
+fn exp_acc_002_a_reference_that_only_one_reader_sees_is_not_found() {
+    let mut repos = pair();
+    let repo = &mut repos[0];
+    repo.b(201, reference(load(), "syntax"));
+    repo.second_reader(201, json!([{"role": "local"}]));
+    repo.reports(201, load(), "syntactic");
+    repo.b(202, json!([{"role": "local"}]));
+    repo.second_reader(202, reference(load(), "syntax"));
+    repo.reports(202, load(), "syntactic");
+    let report = run(&repos);
+    let count = |reading: &str| found(&report, "b", reading, "all");
+    assert_eq!(
+        count("strict"),
+        BTreeMap::from([("disputed".to_string(), 2)])
+    );
+    assert_eq!(
+        count("reader_1"),
+        BTreeMap::from([("found".to_string(), 1)])
+    );
+    assert_eq!(
+        count("reader_2"),
+        BTreeMap::from([("found".to_string(), 1)])
+    );
+    assert!(count("without_disputed").is_empty());
+}
+
+#[test]
+fn exp_acc_002_a_unit_that_no_longer_qualifies_leaves_the_count() {
+    let mut repos = pair();
+    let repo = &mut repos[0];
+    repo.b(201, reference(load(), "syntax"));
+    repo.b(202, reference(load(), "syntax"));
+    repo.corrected.units.insert(202, json!([{"role": "local"}]));
+    let report = run(&repos);
+    let of = |which: &str| report[which]["b"]["readings"]["strict"].clone();
+    assert_eq!(of("result")["found"]["repositories"][0]["of"], 2);
+    let after = of("result_after_corrections");
+    assert_eq!(after["found"]["repositories"][0]["of"], 1);
+    assert_eq!(after["repositories"][0]["taken_out_by_corrections"], 1);
+}
+
+#[test]
+fn exp_acc_001_definitions_that_were_found_or_missed() {
+    let mut repos = pair();
+    let repo = &mut repos[0];
+    let lines = [
+        (301, vec![load()], "syntax"),
+        (302, vec![loads()], "syntax"),
+        (303, vec![at("a.py", 3, 5), at("a.py", 3, 9)], "syntax"),
+        (304, vec![at("a.py", 4, 5)], "expansion"),
+    ];
+    for (unit, places, requires) in lines {
+        let mut defines = Vec::new();
+        for mut place in places {
+            place["requires"] = json!(requires);
+            defines.push(place);
+        }
+        repo.sealed["units"][format!("{unit:06}")] =
+            json!({"path": "a.py", "line": 1, "column": 0, "disputed": null, "defines": defines});
+        repo.sealed["c"].as_array_mut().unwrap().push(json!(unit));
+    }
+    // `loads` is missing, and one of two on a line is not enough.
+    for (place, evidence) in [
+        (load(), "syntactic"),
+        (at("a.py", 3, 5), "syntactic"),
+        (at("a.py", 4, 5), "inferred"),
+    ] {
+        let line =
+            json!({"name": "x", "definition": place, "kind": "function", "evidence": evidence});
+        writeln!(repo.definitions, "{line}").unwrap();
+    }
+    let report = run(&repos);
+    let found = found(&report, "c", "strict", "all");
+    let expected = [("found", 1), ("inferred", 1), ("missed_silent", 2)];
+    assert_eq!(
+        found,
+        expected.map(|(name, n)| (name.to_string(), n)).into()
+    );
+    let own = &report["result"]["c"]["readings"]["strict"]["repositories"][0];
+    assert_eq!(own["with_several"], 1);
+    assert_eq!(own["need_only_syntax"]["inferred"], 0);
+}
+
+#[test]
+fn exp_acc_005_ten_true_complete_claims_are_shown_with_their_bound() {
+    let mut repos = pair();
+    for repo in &mut repos {
+        for number in 1..=5 {
+            repo.d(number, &[10, 11], &[10, 11]);
+        }
+        // Nothing uses it, so the claim cannot be false and is no test.
+        repo.d(6, &[], &[]);
+    }
+    let report = run(&repos);
+    let whole = &report["result"]["d"]["whole"];
+    assert_eq!(whole["result"], "met");
+    let own = &whole["readings"]["strict"]["repositories"][0];
+    assert_eq!(
+        [&own["asked"], &own["a_test"], &own["complete_but_no_test"]],
+        [6, 5, 1]
+    );
+    let sentence = "10 complete claims about references were a test: none of 10 false, up to 26% \
+                    possible. This covers only names with one definition in the repository.";
+    assert!(says(&report, sentence), "{:?}", headline(&report));
+    // One fewer in one of them is not shown.
+    repos[1].sealed["d"].as_array_mut().unwrap().remove(0);
+    let report = run(&repos);
+    assert_eq!(report["result"]["d"]["whole"]["result"], "not shown");
+    assert!(says(&report, "none of 9 false, up to 29% possible"));
+}
+
+#[test]
+fn exp_acc_005_one_use_left_out_fails_the_floor() {
+    let mut repos = pair();
+    for repo in &mut repos {
+        for number in 1..=5 {
+            repo.d(number, &[10, 11], &[10, 11]);
+        }
+    }
+    repos[1].d(6, &[10, 11, 12], &[10, 11, 13]);
+    let report = run(&repos);
+    let whole = &report["result"]["d"]["whole"];
+    assert_eq!(whole["result"], "not met");
+    let strict = &whole["readings"]["strict"];
+    assert_eq!(strict["repositories"][1]["left_something_out"], 1);
+    assert_eq!(strict["repositories"][1]["uses_without_a_label"], 1);
+    let share = &strict["left_something_out_of_complete_claims"];
+    assert_eq!(share["language"]["share"], 0.0833);
+    assert_eq!(share["language"]["kind"], "average of the ends");
+    assert!(says(
+        &report,
+        "1 of 11 complete claims about references left something out."
+    ));
+    assert!(says(
+        &report,
+        "The floor for false completeness is not met."
+    ));
+}
+
+#[test]
+fn exp_acc_005_a_complete_claim_has_to_hold_what_either_reader_lists() {
+    let mut repos = pair();
+    for repo in &mut repos {
+        for number in 1..=5 {
+            repo.d(number, &[10], &[10]);
+        }
+    }
+    // The second reader finds no use of one, so it is no test.
+    repos[0].sealed["d"][0]["disputed"] = json!([]);
+    let report = run(&repos);
+    let whole = &report["result"]["d"]["whole"];
+    assert_eq!(whole["result"], "not shown");
+    assert_eq!(whole["readings"]["reader_1"]["result"], "met");
+    // Here they find one more.
+    repos[0].sealed["d"][0]["disputed"] = json!([used(10), used(12)]);
+    let report = run(&repos);
+    let whole = &report["result"]["d"]["whole"];
+    assert_eq!(whole["result"], "not met");
+    assert_eq!(whole["readings"]["reader_1"]["result"], "met");
+    assert_eq!(
+        whole["readings"]["without_disputed"]["repositories"][0]["asked"],
+        4
+    );
+    // Read again after scoring, the first reader was right.
+    repos[0].corrected.whole.insert(1, json!([used(10)]));
+    let report = run(&repos);
+    let after = &report["result_after_corrections"]["d"]["whole"];
+    assert_eq!(after["result"], "met");
+    let without = &after["readings"]["without_disputed"]["repositories"][0];
+    assert_eq!(without["asked"], 4);
+    assert!(says(
+        &report,
+        "Met only because of corrections: complete answers in whole repositories."
+    ));
+}
+
+#[test]
+fn exp_acc_005_a_copy_does_not_have_to_hold_what_it_lacks() {
+    let mut repos = pair();
+    for repo in &mut repos {
+        repo.sealed["not_in_the_copy"] = json!({"page.html": "file", "x.bin": "file", "l": "link"});
+        for number in 1..=5 {
+            // Two of the uses are in a file that the copy lacks, and behind one.
+            repo.d(number, &[10], &[10]);
+            let uses = repo.sealed["d"][number - 1]["uses"].as_array_mut().unwrap();
+            let mut page = used(1);
+            page["path"] = json!("page.html");
+            let mut via = used(20);
+            via["via"] = json!("page.html");
+            uses.extend([page, via]);
+        }
+        // In the whole repository the engine calls none of them complete.
+        let text = std::mem::take(&mut repo.complete);
+        for line in text.lines() {
+            let mut answer: Value = serde_json::from_str(line).unwrap();
+            if answer["scope"] == "whole" {
+                answer["complete"] = json!(false);
+                answer["reasons"] = json!(["unsupported_language"]);
+            }
+            writeln!(repo.complete, "{answer}").unwrap();
+        }
+    }
+    let report = run(&repos);
+    let d = &report["result"]["d"];
+    assert_eq!(
+        [&d["whole"]["result"], &d["copy"]["result"]],
+        ["not shown", "met"]
+    );
+    let own = &d["whole"]["readings"]["strict"]["repositories"][0];
+    assert_eq!(own["why_partial"], json!({"unsupported_language": 5}));
+    assert_eq!(
+        d["copy"]["readings"]["strict"]["uses_that_the_copy_cannot_link"],
+        json!([5, 5])
+    );
+    assert!(says(&report, "in the whole repository: not shown. Not tested: no answer about references claimed to be complete."));
+    assert!(says(
+        &report,
+        "in a copy with only the files zexplore can read: met."
+    ));
+    assert!(says(&report, "shown only where every file can be read."));
+    assert!(says(
+        &report,
+        "A copy is an easier case than what a user has."
+    ));
+    let files = &report["files_left_out"][0]["not_in_the_copy"];
+    assert_eq!(files, &json!({"file": 2, "link": 1}));
+}
+
+#[test]
+fn exp_acc_005_answers_in_a_folder_have_a_result_of_their_own() {
+    let mut repos = pair();
+    for repo in &mut repos {
+        for _ in 0..5 {
+            repo.e(json!([used(10)]), &[10]);
+        }
+        repo.sealed["e"]["asked"] = json!(20);
+        repo.sealed["e"]["complete"] = json!(8);
+    }
+    let report = run(&repos);
+    let e = &report["result"]["e"];
+    assert_eq!(e["result"], "met");
+    assert_eq!(e["all_questions"][0]["share_complete"], 0.4);
+    let own = &e["readings"]["strict"]["repositories"][0];
+    assert_eq!([&own["a_test"], &own["used_outside_its_file"]], [5, 5]);
+    assert!(says(
+        &report,
+        "in one folder and never in the repository: met. 10 complete claims"
+    ));
+    // The second reader says that no symbol is there, so this one is no test.
+    repos[0].sealed["e"]["answers"][0]["disputed"] = Value::Null;
+    let report = run(&repos);
+    let e = &report["result"]["e"];
+    assert_eq!(e["result"], "not shown");
+    assert_eq!(
+        e["readings"]["strict"]["repositories"][0]["without_a_measured_symbol"],
+        1
+    );
+    // A false one fails the floor, though D has nothing to show.
+    repos[1].e(json!([used(10), used(11)]), &[10]);
+    let report = run(&repos);
+    assert_eq!(report["result"]["e"]["result"], "not met");
+    assert!(says(
+        &report,
+        "The floor for false completeness is not met."
+    ));
+    // Unless the label was wrong. The sixth answer has the number 6.
+    repos[1].corrected.folders.insert(6, json!([used(10)]));
+    let report = run(&repos);
+    assert_eq!(
+        report["result_after_corrections"]["e"]["result"],
+        "not shown"
+    );
+}
+
+#[test]
+fn exp_acc_005_rust_has_a_sentence_and_no_result() {
+    let mut repos = pair();
+    for repo in &mut repos {
+        repo.sealed["language"] = json!("rust");
+        repo.sealed["d"] = Value::Null;
+        repo.sealed["e"] = Value::Null;
+    }
+    let report = run(&repos);
+    let line = "Complete answers about references: not tested, because the engine never gives one.";
+    assert_eq!(headline(&report)[1..], [line]);
+    assert_eq!(
+        [&report["result"]["d"], &report["result"]["e"]],
+        [line, line]
+    );
+}
+
+#[test]
+fn exp_acc_001_two_repositories_of_one_language_are_needed() {
+    let mut repos = pair();
+    repos[1].sealed["language"] = json!("rust");
+    assert!(score(repos.each_ref().map(Repo::input)).is_err());
+    let mut repos = pair();
+    repos[1].sealed["url"] = json!("one");
+    assert!(score(repos.each_ref().map(Repo::input)).is_err());
+    // An error about the engine's files gives the line and nothing from it.
+    let mut repos = pair();
+    repos[0].reported = "{\"site\": \"secret.py\"}\n".into();
+    let error = score(repos.each_ref().map(Repo::input)).unwrap_err();
+    assert_eq!(error, "reported.jsonl: line 1: not a valid entry");
+}
+
+const SOURCE: &str = "def load(): pass\ndef loads(): load()\ndef main(): loads()\n";
+
+/// A sealed repository with one reported reference, drawn 77 times. `load` is called in line 2,
+/// and `loads` in line 3.
+fn sealed(name: &str) -> Fixture {
+    let f = Fixture::with(name, false, &[("main.py", SOURCE.as_bytes())]);
+    f.batches(json!([{"pairs": 385, "names": 99, "lines": 99}]));
+    f.put(
+        "reported.jsonl",
+        &reported(("main.py", 2, 14), ("main.py", 1, 5), false),
+    );
+    f.ok(&["units"]);
+    let labels: BTreeMap<&str, &str> = [
+        ("main.py:1", "defines load"),
+        ("main.py:2", "defines loads"),
+        ("main.py:3", "defines main"),
+        ("main.py:1:5", "definition"),
+        ("main.py:2:5", "definition"),
+        ("main.py:3:5", "definition"),
+        ("main.py:2:14", "calls main.py:1 syntax"),
+        ("main.py:3:13", "calls main.py:2 loads syntax"),
+    ]
+    .into();
+    let units = f.numbers("units-1").into_iter();
+    let label = |place: &str| labels.get(place).copied().unwrap_or("none");
+    let settled = units.map(|(place, number)| format!("{number} {}\n", label(&place)));
+    f.put("settled.txt", &settled.collect::<String>());
+    f.agree();
+    assert!(f.ok(&["next"]).starts_with("Whole answers are needed"));
+    let whole = f.numbers("whole").into_iter().map(|(place, number)| {
+        let number = number.split(' ').next().unwrap();
+        match place.as_str() {
+            "main.py:1:5" => format!("{number} site main.py:2 calls\n{number} end\n"),
+            "main.py:2:5" => format!("{number} site main.py:3 calls\n{number} end\n"),
+            _ => format!("{number} end\n"),
+        }
+    });
+    f.put("whole-first.txt", &whole.collect::<String>());
+    f.finish();
+    f
+}
+
+fn number_of(f: &Fixture, sheet: &str, place: &str) -> String {
+    f.numbers(sheet)[place]
+        .split(' ')
+        .next()
+        .unwrap()
+        .to_string()
+}
+
+#[test]
+fn exp_acc_001_from_the_sealed_labels_to_the_report() {
+    let f = sealed("score");
+    let place = |line: usize, column: usize| at("main.py", line, column);
+    let answer = |name: &str, definition: Value, uses: Value| {
+        let mut line = json!({"name": name, "scope": "whole", "operation": "references",
+            "complete": true, "reasons": [], "definition": definition, "uses": uses});
+        let whole = line.to_string();
+        line["scope"] = json!("copy");
+        format!("{whole}\n{line}\n")
+    };
+    // The answer about `loads` leaves out its only use, and `main` is found nowhere.
+    let complete = [
+        answer("load", place(1, 5), json!([place(2, 14)])),
+        answer("loads", place(2, 5), json!([])),
+        answer("main", place(3, 5), json!([])),
+    ];
+    let definition = |line: usize| {
+        let place = place(line, 5);
+        json!({"name": "x", "definition": place, "kind": "function", "evidence": "syntactic"})
+    };
+    f.engine(
+        &complete.concat(),
+        &format!("{}\n{}\n", definition(1), definition(2)),
+    );
+    let twin = f.twin();
+    let twin = twin.to_str().unwrap();
+    let score = || -> Value { serde_json::from_str(&f.ok(&["score", twin])).unwrap() };
+    let report = score();
+    let a = &report["result"]["a"]["readings"]["strict"]["repositories"][1];
+    assert_eq!([&a["right"], &a["wrong"]], [77, 0]);
+    let b = found(&report, "b", "strict", "all");
+    let expected = [("found", 1), ("missed_claimed_complete", 1)];
+    assert_eq!(b, expected.map(|(name, n)| (name.to_string(), n)).into());
+    let c = found(&report, "c", "strict", "all");
+    let expected = [("found", 2), ("missed_silent", 1)];
+    assert_eq!(c, expected.map(|(name, n)| (name.to_string(), n)).into());
+    let d = &report["result"]["d"]["whole"]["readings"]["strict"]["repositories"][0];
+    assert_eq!(
+        [&d["asked"], &d["a_test"], &d["left_something_out"]],
+        [3, 2, 1]
+    );
+    assert_eq!(report["sources"][0]["engine_commit"], "0123abcd");
+    assert_eq!(report["result"]["d"]["whole"]["result"], "not met");
+
+    // The check after scoring reads two sources again.
+    let site = number_of(&f, "units-1", "main.py:2:14");
+    f.put(
+        "corrected.txt",
+        &format!("{site} load calls main.py:1 types\n"),
+    );
+    let unit = number_of(&f, "whole", "main.py:2:5");
+    f.put("whole-corrected.txt", &format!("{unit} end\n"));
+    let report = score();
+    let after = &report["result_after_corrections"];
+    let a = &after["a"]["readings"]["strict"]["repositories"];
+    assert_eq!([&a[0]["overclaimed"], &a[1]["overclaimed"]], [77, 0]);
+    let d = &after["d"]["whole"]["readings"]["strict"]["repositories"];
+    assert_eq!(
+        [&d[0]["left_something_out"], &d[1]["left_something_out"]],
+        [0, 1]
+    );
+    assert_eq!(report["corrections"][0].as_array().unwrap().len(), 2);
+    // A label for something that was never asked.
+    f.put("whole-corrected.txt", "99 end\n");
+    let refused = f.run(&["score", twin]).unwrap_err();
+    assert_eq!(
+        refused,
+        "repository 1: whole-corrected.txt:\n  unit 99: not a valid entry"
+    );
+}
+
+#[test]
+fn exp_acc_001_only_the_output_that_the_labels_came_from_is_scored() {
+    let f = sealed("score-files");
+    f.engine("", "");
+    let twin = f.twin();
+    let twin_folder = twin.clone();
+    let twin = twin.to_str().unwrap();
+    f.ok(&["score", twin]);
+    // One byte more in a file that the engine wrote.
+    f.put("complete.jsonl", "\n");
+    let refused = f.run(&["score", twin]).unwrap_err();
+    let expected = "repository 1: complete.jsonl is not the file that run.json names";
+    assert_eq!(refused, expected);
+    f.engine("", "");
+    // Another engine for the second repository.
+    let run = f.get("run.json").replace("0123abcd", "ffff");
+    std::fs::write(twin_folder.join("run.json"), run).unwrap();
+    let refused = f.run(&["score", twin]).unwrap_err();
+    assert_eq!(
+        refused,
+        "the two repositories were read by different engines"
+    );
+    // The labels of another draw.
+    let mut draw = f.json("draw.json");
+    draw["seed"] = json!("11");
+    f.put("draw.json", &draw.to_string());
+    let refused = f.run(&["score", twin]).unwrap_err();
+    assert_eq!(refused, "repository 1: sealed.json belongs to another draw");
+    draw["seed"] = json!("00ff");
+    f.put("draw.json", &draw.to_string());
+    // If the engine failed, there is no output to compare.
+    std::fs::remove_file(f.folder().join("run.json")).unwrap();
+    f.put("failed.txt", "it ran out of memory\n");
+    let report: Value = serde_json::from_str(&f.ok(&["score", twin])).unwrap();
+    assert_eq!(report["result"]["a"]["result"], "undetermined");
+    assert_eq!(report["sources"][0]["failed"], "it ran out of memory");
+}
