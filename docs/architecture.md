@@ -41,7 +41,7 @@ From ZE-M3 a request can carry a free-text question instead:
 - **The three ZE-M1 operations** are called `definitions`, `references` and `search`. The first two take `target.name` and an optional `target.path`. `search` takes `target.text` instead, for example `{"version": 1, "operation": "search", "target": {"text": "TODO"}}`. It finds that exact text within one line, with case, and is not a pattern. Text that is empty or contains a line break is `invalid`. None of the three has a depth. A request that gives a depth of 1 or more is `unsupported`, and one that gives 0 or anything else that is not a depth is `invalid`, as for every operation. The CLI and MCP accept these requests from ZE-M2. Before that, a test can pass them straight to the query engine.
 - **Nothing in a request is ignored.** An unknown field, a repeated key, a `null` or a value of the wrong type is `invalid`, at every level. Otherwise a misspelled limit would be dropped without a word. Check the text as it was received, because reading JSON first can lose a repeated key. If `correlation_id` is repeated, the error repeats neither value.
 - **Order of checks.** First JSON that cannot be read, then a malformed or repeated `correlation_id`, then a missing, malformed or repeated `version`: all `invalid`. Next, a version that zexplore does not know is `unsupported`, whatever else the request holds, because a later version can have fields and rules that this one does not know. The rule above applies to the rest of the request only after that. Unknown keys in MCP `_meta` are ignored, because other products put theirs there.
-- **Result.** Return the request ID, status, snapshot identity, answer, evidence, completeness with its reasons, and usage. Each citation has a repository-relative path and an inclusive line range that exists in the selected snapshot. Existence alone cannot establish that the cited code supports the answer.
+- **Result.** Return the result version, the request ID, status, snapshot identity, answer, evidence, completeness with its reasons, and usage. Each citation has a repository-relative path and an inclusive line range that exists in the selected snapshot. Existence alone cannot establish that the cited code supports the answer.
 - **Status.** One of complete, partial, cancelled, denied or failed. An empty answer also says whether it is verified or unknown. An unsupported or invalid request gets an ordinary result with status failed and a [reason code](#reason-codes), not a transport error.
 - **Exhaustion.** Return partial evidence with the reason. Record unknown usage as unknown. Never silently broaden access or switch to a paid provider.
 - **Equivalence.** The two transports may differ only in framing, request ID, JSON-RPC ID, correlation ID and timings. Everything else must match (EXP-EVD-002, EXP-PLAT-005).
@@ -86,6 +86,27 @@ A partial answer lists every reason that applies. A reason with a list of files 
 **Without compiler data, zexplore does not call an answer about Rust symbols complete.** This is a property of the product. A procedural macro can write any name, and zexplore runs no project code to see what it wrote (EXP-PRIV-001). A [count of the macros](https://github.com/zestfuldevelopment/zexplore/tree/d936bbb87997f04c0f1f870847268d933ff7e985/spikes/macros) in the three pinned repositories with Rust files found such macros in each of them, so knowing which files use which macros would not make an answer about a whole repository complete (ZEXP-83). A text search needs no parser and can be complete. It finds the names that are written in a macro, and not those that a macro makes.
 
 **A verified "none" is not proof that a symbol is unused.** Something can run a function without naming it: the language starts Rust's `main`, a test runner finds tests, and Python calls `__enter__` for a `with` block. Every verified empty answer to a question about who uses a symbol therefore has the note `not_proof_of_unused`. Its text claims only what the operation looked for, such as "No callers were found in scope. The symbol may still run." or "No references were found in scope. The symbol may still run." A symbol that is imported and never called has references and no callers. The note is on every such answer, because a list of special cases would miss some. It is not a reason for a partial answer.
+
+### Reading a result
+
+Every result has a `version`, a whole number that is now 1. That includes `denied` and `failed` results, and a result inside a terminal event or a terminal record. It is separate from the version of a request. The [sample results](samples/results/README.md) let a reader test the rules below.
+
+**In doubt, take the weaker meaning:** never complete, never permitted and never "nothing happened".
+
+| Unknown to the reader | What the reader does |
+| --- | --- |
+| Version, or none | Interprets nothing else. The outcome is unknown: work may have run, and data may have been sent. It says which version it found. |
+| Field | Goes on, and keeps or shows the field if it can. The rest of the result is valid. |
+| Status | Treats the outcome as unknown, whatever the other fields say |
+| Reason code of a failure | Treats it as an ordinary failure. Work may have started, unless the status is `denied`. |
+| Reason why an answer is partial | The answer stays partial. What it lists is valid. |
+| Evidence class | Shows it as unknown, and treats it as weaker than every known class |
+| Any other value, such as the kind of a symbol | Shows that value as unknown. An `empty` value it does not know means `unknown`. |
+
+- **If parts of a result disagree, the weaker one counts.** With the status `complete` and a reason why the answer is partial, the answer is partial.
+- **A key that occurs twice in one object makes the result unreadable,** because JSON readers disagree about which one counts. The outcome is unknown.
+- **What zexplore may add without a new version:** a field that a reader can ignore without taking the result for more than it is, a reason code, a reason why an answer is partial, an evidence class, a note, or a kind of symbol or use. Anything else needs a new version, such as a new status or another meaning for something that exists.
+- **Not stable before ZE-M2.** Until the CLI and MCP return results, names can change while the version stays 1.
 
 ### Request IDs and cancellation
 
