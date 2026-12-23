@@ -64,7 +64,7 @@ Objects that outside code could assemble are not considered. For example, a call
 
 A symbol is one definition in one snapshot. Its label ID is `<path>#<qualified name>`, for example `src/legacy.rs#parse_config`. Names are joined with `.`. A Rust trait method names its implementation, as in `src/source.rs#<FileSource as Source>.read`. A path followed by an empty name, `src/legacy.rs#`, is the file's module and owns top-level code.
 
-Two definitions with the same qualified name in one file get `~2`, `~3` and so on in source order. This covers conditional compilation and Python redefinition.
+Two definitions with the same qualified name in one file get `~2`, `~3` and so on in source order. This covers conditional compilation and Python redefinition. [Which one a use means](#several-definitions-with-one-name) depends on what the source shows.
 
 **Match a tool's definition to a label by the position of its name, never by the ID string.** Tools spell identities differently.
 
@@ -73,6 +73,7 @@ Two definitions with the same qualified name in one file get `~2`, `~3` and so o
 | Same name in two modules | Two symbols. |
 | Overloads that share one body (TypeScript, Python `typing.overload`) | One symbol at the implementation. The signatures are listed in `declarations`, and a match on any of them counts. |
 | Overloads with separate bodies (Swift, Kotlin) | One symbol each. |
+| Getter and setter of one property: `get value()` and `set value(n)` in TypeScript, `@property` with `@value.setter` or `@value.deleter` in Python | One symbol, a `method`, at the first of them. The others are listed in `declarations`, and a match on any of them counts. Reading and assigning the property both refer to it. In TypeScript a static property and one of the instance are two symbols. |
 | Re-export or import alias | Not a symbol. It is another name for the same symbol. |
 | Decorated definition | One symbol: the function as written. A use of the name refers to it even if the decorator returns a wrapper. |
 | Definition produced by a macro | A symbol at the token that supplies its name, with `requires: expansion`. |
@@ -143,6 +144,20 @@ A name in a comment, a string or a hidden local is a **text match**, never an ed
 | `unresolvable` | No single target follows from the source. `candidates` lists what the source shows it may reach. |
 
 A `dispatch` label may also have an incomplete list, for example when an implementation is generated and absent. `candidates_complete` is true when the source shows that nothing else labelled can be reached. It is always false for evaluated code and for modules imported by a computed name.
+
+### Several definitions with one name
+
+If a file defines `pick` and `pick~2`, a use of `pick` is `exact` only where the source shows which one it means:
+
+| Use | Target |
+| --- | --- |
+| Python: code outside functions, in the same file | The last definition above it, if both that definition and the use are outside branches and loops |
+| Python: an import from another file | The last definition in the file, if it is outside branches and loops and the two files do not import each other |
+| Python: inside a function | `unresolvable`, because the function can run before or after the name is defined again |
+| Python: anything else, such as a definition in each branch of an `if` | `unresolvable` |
+| Rust: definitions under different `#[cfg]` conditions | `unresolvable`, unless the use stands under a condition that only one of them meets |
+
+An `unresolvable` use lists every definition that it can reach in `candidates`. A tool that names one of them as certain is wrong, also when it happens to be the one that runs, because the source does not show that.
 
 ### Least evidence
 
