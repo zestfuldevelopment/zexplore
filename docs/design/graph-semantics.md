@@ -104,6 +104,14 @@ Containment is the `container` field and is not an edge. File dependencies and s
 
 The site is the token that names the target. For a call whose callee has no name, such as `handlers[name](text)`, it is the first token of the callee expression.
 
+**A use of a field is a `references` edge** where the source shows which declared field it is. That includes:
+
+- a key in a Rust struct literal, or in a TypeScript object whose type is declared
+- a keyword argument that sets a field of a Python dataclass
+- `self.x`, read or assigned, where the class body or a base class declares `x`
+
+**One token can name two symbols, and each gets an edge.** A shorthand `{ name }` names the value and also the field, if the type is declared.
+
 A name in a comment, a string or a hidden local is a **text match**, never an edge (EXP-ACC-002).
 
 ### Resolution
