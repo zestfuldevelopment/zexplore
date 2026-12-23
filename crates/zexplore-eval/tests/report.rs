@@ -978,7 +978,7 @@ fn exp_cost_001_each_start_names_the_limit_reading_it_relied_on() {
         (
             "pilot-b1-r1-CX-0.a1",
             "codex",
-            "taken directly before it, another limit 30%, primary 20%",
+            "taken directly before it, time not recorded, another limit 30%, primary 20%",
         ),
         (
             "pilot-b1-r1-CC-L.a1",
@@ -1025,10 +1025,91 @@ fn exp_cost_001_each_start_names_the_limit_reading_it_relied_on() {
     );
     assert_eq!(
         row(summary, "| codex |"),
-        "| codex | 2 | 1 | 0 | 0 | 1 | directly before the start | 30% |"
+        "| codex | 2 | 1 | 0 | 0 | 1 | directly before the start, time not recorded | 30% |"
     );
     let kept = std::fs::read_to_string(made.metrics()).unwrap();
     assert!(!kept.contains("opaque-name"));
+}
+
+/// Whatever stops the runner makes the last Claude reading an old one, however
+/// soon the next session starts.
+#[test]
+fn exp_cost_001_a_reading_from_before_any_stop_is_not_current() {
+    let halt = || {
+        Some(Halt {
+            why: "a stop".into(),
+            until_unix_s: None,
+        })
+    };
+    let id = "pilot-b1-r1-CX-0.a1";
+    let ended = |halt, problems: &[&str]| {
+        let start = Entry::Start {
+            id: id.into(),
+            run: "pilot-b1-r1-CX-0".into(),
+            kind: Kind::Broad,
+            cli: Cli::Codex,
+            at_ms: BEGAN_MS + 62_000,
+        };
+        let end = Entry::End {
+            id: id.into(),
+            class: "invalid".into(),
+            tokens: Some(1),
+            at_least: 0,
+            estimate: 0,
+            limits: Limits::default(),
+            halt,
+            problems: problems.iter().map(|p| p.to_string()).collect(),
+        };
+        vec![start, end]
+    };
+    let doubted = Entry::Reading {
+        id: id.into(),
+        after: true,
+        credit: None,
+        moved: None,
+        limits: Limits::default(),
+        halt: halt(),
+    };
+    let unhealthy = Entry::Unhealthy {
+        id: "pilot-b1-r1-CC-G.a1".into(),
+        run: "pilot-b1-r1-CC-G".into(),
+        why: "no answer".into(),
+    };
+    let exhausted = Entry::Exhausted { why: "all".into() };
+    for (what, between, paused) in [
+        ("a session that ended well", ended(None, &[]), false),
+        ("a stop after a session", ended(halt(), &[]), true),
+        (
+            "a runner that died",
+            ended(None, &["the runner died"]),
+            true,
+        ),
+        ("a stop after a reading", vec![doubted], true),
+        ("a tool that failed its check", vec![unhealthy], true),
+        ("no extra starts left", vec![exhausted], true),
+    ] {
+        let mut made = Made::new();
+        made.attempts("b1-r1", &[("CC-0", 1, "completed")]);
+        for entry in between {
+            made.ledger.append(entry).unwrap();
+        }
+        made.attempts("b1-r1", &[("CC-L", 1, "completed")]);
+        let (made, result) = made.collect(&["--stopped-early"]);
+        result.unwrap();
+        let text = made.rendered();
+        let every = text.split("## The limit reading of every start").nth(1);
+        let line = row(every.unwrap(), "| pilot-b1-r1-CC-L.a1 |");
+        assert_eq!(
+            line.contains("from before a pause"),
+            paused,
+            "{what}: {line}"
+        );
+        assert_eq!(
+            line.contains("from an earlier session"),
+            !paused,
+            "{what}: {line}"
+        );
+    }
 }
 
 /// The estimate says that no absent-symbol question was measured.

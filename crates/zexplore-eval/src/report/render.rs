@@ -412,7 +412,9 @@ fn readings(out: &mut String, starts: &[Start]) -> std::fmt::Result {
     writeln!(
         out,
         "## Limit readings before the starts\n\n\
-         Codex's limits are read directly before each request. Claude Code reports its own only \
+         Codex's limits are read directly before each request. The time of that reading was not \
+         recorded, and the runner sets no limit on the time between the two. It only saves the \
+         reading in between. Claude Code reports its own limits only \
          while it runs, so a start relies on the last session that did, and other work on the \
          account may have used more since. An age is the most it can be. Grading is included.\n\n\
          | CLI | Starts | Current reading | From before a pause | From before a reset | None | \
@@ -426,7 +428,9 @@ fn readings(out: &mut String, starts: &[Start]) -> std::fmt::Result {
         let relied = || mine.iter().filter(|s| !s.limits.is_empty());
         let oldest = match relied().filter_map(|s| s.age_at_most_ms).max() {
             Some(ms) => age(ms),
-            None if relied().next().is_some() => "directly before the start".into(),
+            None if relied().next().is_some() => {
+                "directly before the start, time not recorded".into()
+            }
             None => String::new(),
         };
         let highest = relied().flat_map(|s| s.limits.values()).copied();
@@ -463,7 +467,7 @@ fn readings(out: &mut String, starts: &[Start]) -> std::fmt::Result {
 /// The reading behind a start, in words.
 fn relied_on(start: &Start) -> String {
     let what = match start.reading {
-        Reading::Own => "taken directly before it",
+        Reading::Own => "taken directly before it, time not recorded",
         Reading::Earlier => "from an earlier session",
         Reading::BeforePause => "from before a pause",
         Reading::BeforeReset => "from before a reset, so not used",
