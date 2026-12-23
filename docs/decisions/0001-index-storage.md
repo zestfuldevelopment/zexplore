@@ -9,7 +9,7 @@ Claims are marked **observed** (this spike), **documented** (by a vendor, not te
 ## Decision
 
 1. **Store the index in SQLite, in WAL mode, one database per worktree.** Publish each generation as one transaction.
-2. **Never replace or rename an index file that has a published name.** A new format, parser or configuration gets a new file name.
+2. **Never replace or rename an index file that has a published name.** A new format, parser, launch setting or grant gets a new file name.
 3. **Export a finished single-file copy for read-only consumers** such as sandboxes, and later for the shared bases in ZE-M4.
 4. **Identify a snapshot by its content**, not by its revision or generation number.
 5. **Keep what a file says apart from what it resolves to**, and rebind by lookup key when a dependency changes.
@@ -92,7 +92,9 @@ The `sqlite-copy` query times above were taken before the spike opened finished 
 A write transaction replaces the facts of the changed files, rebinds the affected references and sets the generation, then commits. A reader opens a read transaction and reads the generation first. Everything in that query then comes from one generation, and other processes see the new one at their next query.
 
 - **First build.** It is one transaction. If it is interrupted, the file has no generation and a query reports "no index". It must not report an empty answer (EXP-COV-003). Report "no index" only after checking that the schema is empty. Any other failure to read is damage or refusal and needs its own error.
-- **New parser version or configuration.** Their digest is part of the file name. The old index keeps serving until the new one commits. ZE-M1 deletes no old file. A later version may delete one of its own format version, but only while it holds the exclusive [lock](#lock-file) and in the [order for cleanup](../architecture.md#cleaning-up-old-indexes).
+- **New parser version, launch setting or grant.** Their digest is part of the file name. **Changed on 2026-12-23, confirmed by the project owner that day:** this first said "configuration", which also covers files such as `.gitignore` and `tsconfig.json`. A change to one of those is an ordinary update of the same index, with a new [configuration digest](../architecture.md#index-format-version) in the new generation.
+  - **Same grant and same ignore rules from the launcher:** the old index keeps serving until the new one commits. ZE-M1 deletes no old file. A later version may delete one of its own format version, but only while it holds the exclusive [lock](#lock-file) and in the [order for cleanup](../architecture.md#cleaning-up-old-indexes).
+  - **Another grant or other ignore rules from the launcher:** the old index [never serves](../architecture.md#one-index-for-each-grant) and is not deleted automatically, in a later version either. Build one for the new grant and rules, or use the fallback.
 - **Two writers.** The second waits up to a limit, then returns a "locked, retry" error. It never waits without limit (EXP-PLAT-004).
 - **Export.** `VACUUM INTO` writes a temporary file, which is synced and renamed to a new name, `gen-<n>.db`. Consumers take the highest number and open it with `immutable=1`, which is safe because nobody writes that file again.
 
@@ -101,7 +103,7 @@ A write transaction replaces the facts of the changed files, rebinds the affecte
 - **Where it is.** The format version is a whole number, raised by any change to the tables or their meaning. It is in the file name, `index-v<format>-<digest>.db`, so two versions normally never open the same file. It is also in the SQLite header: `user_version` holds the number and `application_id` marks the file as zexplore's.
 - **Creating a file.** Set both fields in one transaction, then switch to WAL, then build the index. In that order the main file's header is right even while later commits are only in the WAL file. Stamped after the switch, the header still read 0 (observed). The number never changes afterwards.
 - **Before anything is written.** Read the two fields from the first 100 bytes, without opening the file through SQLite, because opening a database for writing can change it. Reading them changed no file, and `VACUUM INTO` copied both fields to the export (observed). A writer checks again inside its write transaction.
-- **Unknown version or marker.** Leave the file untouched and build beside it. A file that is not empty and has no version counts as unknown, even if an interrupted build made it. If the name itself is taken by such a file, add `-2`, `-3` and so on. Never overwrite, migrate or delete a file with another format version, because another zexplore may be using it. The cost is disk space, so list such files with their `-wal`, `-shm` and `-journal` companions and let the user remove them. Only a caller granted the whole repository gets the list, because the sizes hint at hidden content.
+- **Unknown version or marker.** Leave the file untouched and build beside it. A file that is not empty and has no version counts as unknown, even if an interrupted build made it. If the name itself is taken by such a file, add `-2`, `-3` and so on. Look for the index under all of these names before using a free one, because the file that was in the way may be gone later. Never overwrite, migrate or delete a file with another format version, because another zexplore may be using it. The cost is disk space, so list such files with their `-wal`, `-shm` and `-journal` companions and let the user remove them. Only a caller granted the whole repository gets the list, because the sizes hint at hidden content.
 - **Cannot write.** If there is no file with a known version and none can be built, report the index as unusable and give the version found. Never report an empty answer (EXP-COV-003). The same applies to an exported file in a sandbox.
 
 An empty file with zexplore's own name is a creation that was interrupted, and may be filled. The spike does not implement these rules. ZE-M1 needs a test in which two format versions share a directory.
@@ -131,7 +133,7 @@ Tested on Windows Server 2025 with NTFS, on a hosted x86-64 runner (observed):
 | SQLite or LMDB | **Refused**, access denied | **Refused**, in use |
 | redb, a memory map or `std::fs::File` | Allowed | Allowed |
 
-Linux and macOS allowed all of these. So a design that swaps in a new SQLite file fails on Windows whenever a reader is open. This design never does that: a commit changes the file in place, and an export or a new configuration gets a new name. Deleting an old file may fail while a reader holds it, so ignore the failure and try again later. Since the lock file, whoever deletes one must hold the exclusive lock first.
+Linux and macOS allowed all of these. So a design that swaps in a new SQLite file fails on Windows whenever a reader is open. This design never does that: a commit changes the file in place, and an export, a new launch setting or a new grant gets a new name. Deleting an old file may fail while a reader holds it, so ignore the failure and try again later. Since the lock file, whoever deletes one must hold the exclusive lock first.
 
 All four targets passed the corrected checks, with one known failure: the LMDB reader crash on Windows described [above](#why-sqlite). On each target (observed, [run 51177851379](https://github.com/zestfuldevelopment/zexplore/actions/runs/51177851379)):
 
@@ -161,9 +163,9 @@ A sandbox that loses its scratch storage needs a prepared index. These results a
 **Snapshot identity** is defined in the [architecture](../architecture.md#snapshot-identity) (EXP-FRESH-005). For the store it means:
 
 - Keep one row per path with its kind (file, link, submodule or unread) and its digest. The `zexplore-worktree-1` digest can then be computed for any authorized scope without reading the files again.
-- Compute it for the scope of the caller's grant, not for the whole index. One index can serve callers with different grants, and a digest of the whole tree would reveal changes in withheld files.
+- Compute it for the authorized scope, which a request can narrow. **Changed on 2026-12-23, confirmed by the project owner that day:** this record first said that one index can serve callers with different grants. Now [each grant has its own index](../architecture.md#one-index-for-each-grant), because the resolver would otherwise use withheld files to find targets.
 - Keep the base revision, tree ID and object format apart from the digest, because only a caller granted the whole repository may see them.
-- An export holds only what its consumer's grant covers. Otherwise the withheld rows are readable in the file. `VACUUM INTO` copies the whole index, so a narrower grant needs a filtered build. That is not tested.
+- An export holds only what its consumer's grant covers. Otherwise the withheld rows are readable in the file. `VACUUM INTO` copies the whole index, so export the one that was built for that grant.
 
 The generation number is a local counter and never appears in a citation.
 

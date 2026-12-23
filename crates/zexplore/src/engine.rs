@@ -23,7 +23,7 @@ use std::time::Instant;
 use zexplore_index::data::identifiers;
 use zexplore_index::snapshot::{ContentState, Sha256, Snapshot, WORKTREE_RULE};
 use zexplore_index::store::{
-    First, Open, OpenError, Problem, Reader, StoredDefinition, StoredSite, View,
+    First, Open, OpenError, Problem, Reader, StoredDefinition, StoredFile, StoredSite, View,
 };
 use zexplore_index::worktree::{
     Entry, Known, ListError, Listing, Scope, Worktree, changes, digest,
@@ -142,38 +142,75 @@ impl Engine {
             reader => reader?,
         };
         let view = reader.view()?;
-        let files = view.files()?.into_iter();
-        let files: Vec<_> = files.filter(|file| scope.contains(&file.path)).collect();
-        let indexed: BTreeMap<String, Entry> = files
-            .iter()
-            .map(|file| (file.path.clone(), file.entry.clone()))
-            .collect();
+        let files = view.files()?;
         let context = view.check_context()?.unwrap_or_default();
-        let records = files.into_iter().map(|f| (f.path, f.entry, f.check_record));
-        let mut known = Known::restore(scope.clone(), &context, records);
-        let narrowed = accepted.scope.as_deref();
-        let listing = self
-            .worktree
-            .check(narrowed, &mut known)
-            .map_err(|e| match e {
+        // What was indexed in a scope, and what is there now.
+        let compare = |scope: &Scope, narrowed| {
+            let files = files.iter().filter(|file| scope.contains(&file.path));
+            let entry = |file: &StoredFile| (file.path.clone(), file.entry.clone());
+            let indexed: BTreeMap<String, Entry> = files.clone().map(entry).collect();
+            let record = |f: &StoredFile| (f.path.clone(), f.entry.clone(), f.check_record.clone());
+            let mut known = Known::restore(scope.clone(), &context, files.map(record));
+            let listing = self.worktree.check(narrowed, &mut known);
+            let listing = listing.map_err(|e| match e {
                 ListError::Scope(e) => bad_scope(e),
                 ListError::Moving => {
                     let text = "the repository kept changing, try again";
                     Failed(FailureCode::ReadError, text.into())
                 }
             })?;
+            Ok::<_, Failed>((indexed, listing))
+        };
+        let narrowed = accepted.scope.as_deref();
+        // The target of a use can depend on any file in the grant, such as one that passes the
+        // name on. A definition comes from its own file.
+        let mut elsewhere = Elsewhere::default();
+        if need == Need::References && narrowed.is_some() {
+            let (indexed, listing) = compare(grant, None)?;
+            let outside = |path: &str| grant.contains(path) && !scope.contains(path);
+            let changed = changes(&indexed, &listing.entries);
+            let mut skipped = not_indexed(&listing);
+            // What the index says about a file that changed is about another one.
+            let current = |path: &str| outside(path) && !changed.contains_key(path);
+            for (path, problem) in view.problem_files(u32::MAX, current)?.rows {
+                if let Problem::Unread = problem {
+                    skipped.insert(path);
+                }
+            }
+            skipped.retain(|path| outside(path));
+            elsewhere.skipped = skipped;
+            let unread = |path: &String| listing.entries.get(path) == Some(&Entry::Unread);
+            elsewhere.changed = listing.git_error.is_some()
+                || changed.keys().any(|path| outside(path) && !unread(path));
+        }
+        let (indexed, listing) = compare(&scope, narrowed)?;
 
         checked();
-        let requested = [narrowed, path.map(std::slice::from_ref)];
+        let requested = narrowed.into_iter().flatten().chain(path);
+        let mut missing = BTreeSet::new();
+        for path in requested {
+            let is_there = if scope.contains(path) {
+                is_file_or_directory(&listing, path)
+            } else {
+                // The path of the target. It does not have to lie in the requested scope.
+                let only = std::slice::from_ref(path);
+                let at = grant.narrow(only).map_err(bad_scope)?;
+                is_file_or_directory(&compare(&at, Some(only))?.1, path)
+            };
+            if !is_there {
+                missing.insert(path.clone());
+            }
+        }
         let mut work = Work {
             engine: self,
             view: &view,
             changed: changes(&indexed, &listing.entries).into_keys().collect(),
-            requested: requested.into_iter().flatten().flatten().cloned().collect(),
+            missing,
             scope,
             defined_in,
             indexed,
             listing,
+            elsewhere,
             read: BTreeMap::new(),
             limits: &accepted.limits,
             started,
@@ -188,7 +225,18 @@ impl Engine {
                 Query::Search { text } => work.search(text),
             };
             match answered {
-                Ok((answer, gaps)) => return Ok((Some(work.snapshot()), answer, gaps)),
+                Ok((answer, mut gaps)) => {
+                    let snapshot = work.snapshot();
+                    // Some causes have no path here, such as a recorded submodule that has no
+                    // directory. Nothing is complete if it is not known which files there are.
+                    if gaps.is_empty() && snapshot.content_state == ContentState::Unknown {
+                        gaps.push(Gap::StaleFiles {
+                            paths: vec![],
+                            list_complete: false,
+                        });
+                    }
+                    return Ok((Some(snapshot), answer, gaps));
+                }
                 Err(Stop::Failed(failed)) => return Err(failed),
                 Err(Stop::Changed(path)) => {
                     let text = format!("{path} was cited after it changed");
@@ -212,17 +260,60 @@ fn empty(need: Need) -> Answer {
     }
 }
 
+/// What is known about the files in the grant that the request leaves out. Because of them a use in
+/// a requested file may have another target than the index says.
+#[derive(Default)]
+struct Elsewhere {
+    changed: bool,
+    /// Those that are not in the index.
+    skipped: BTreeSet<String>,
+}
+
+/// What is in the listing and has no content in any index. Of two names that collide, the one that
+/// Git records is not on disk.
+fn not_indexed(listing: &Listing) -> BTreeSet<String> {
+    let skipped = listing.skipped.iter().map(|s| &s.path);
+    let collided = listing.collisions.iter().map(|c| &c.recorded);
+    let entries = listing.entries.iter();
+    let without_content = entries.filter(|(_, entry)| !matches!(entry, Entry::File { .. }));
+    let paths = skipped.chain(collided);
+    paths.chain(without_content.map(|e| e.0)).cloned().collect()
+}
+
+/// Whether the path is a file, or a directory with something in it.
+fn is_file_or_directory(listing: &Listing, path: &str) -> bool {
+    let below = |entry: &String| {
+        let rest = entry.strip_prefix(path);
+        rest.is_some_and(|rest| rest.starts_with('/'))
+    };
+    match listing.entries.get(path) {
+        Some(entry) => matches!(entry, Entry::File { .. }),
+        None => {
+            let mut after = listing.entries.range(path.to_owned()..);
+            after.any(|(entry, _)| below(entry))
+        }
+    }
+}
+
+/// The number of lines, by the rule of `FileFacts::lines`: a line break at the end does not begin
+/// another line, and an empty file has one.
+fn lines_in(bytes: &[u8]) -> u32 {
+    let lines = bytes.split_inclusive(|&b| b == b'\n').count();
+    u32::try_from(lines.max(1)).unwrap_or(u32::MAX)
+}
+
 struct Work<'a> {
     engine: &'a Engine,
     view: &'a View<'a>,
     scope: Scope,
-    /// The paths that the request names.
-    requested: Vec<String>,
+    /// The paths in the request that lead to no file.
+    missing: BTreeSet<String>,
     defined_in: Option<Scope>,
     /// What was indexed in scope.
     indexed: BTreeMap<String, Entry>,
     /// What is there now.
     listing: Listing,
+    elsewhere: Elsewhere,
     /// Paths that differ between the two, or that differed when a citation was opened.
     changed: BTreeSet<String>,
     /// The bytes of the files that were opened.
@@ -408,9 +499,11 @@ impl Work<'_> {
 
     /// Checks that the lines exist in the bytes that were indexed.
     fn open(&mut self, citation: &Citation) -> Result<(), Stop> {
-        let lines = self.bytes(&citation.path)?.split(|&b| b == b'\n').count();
+        let bytes = self.bytes(&citation.path)?;
+        // Only its own module is in an empty file, and no answer cites a file's module yet.
+        let lines = if bytes.is_empty() { 0 } else { lines_in(bytes) };
         let Lines { first, last } = citation.lines;
-        if first == 0 || first > last || last as usize > lines {
+        if first == 0 || first > last || last > lines {
             let text = format!("the index cites line {last} of {}", citation.path);
             return Err(Failed(FailureCode::InternalError, text).into());
         }
@@ -458,25 +551,9 @@ impl Work<'_> {
         // Without Git, a file that is tracked and also ignored is not on the new list.
         let all_listed = self.listing.git_error.is_none();
 
-        let is_missing = |path: &&String| {
-            let below = |entry: &String| {
-                let rest = entry.strip_prefix(path.as_str());
-                rest.is_some_and(|rest| rest.starts_with('/'))
-            };
-            match entries.get(*path) {
-                Some(entry) => !matches!(entry, Entry::File { .. }),
-                None => !entries
-                    .range((*path).clone()..)
-                    .any(|(entry, _)| below(entry)),
-            }
-        };
-        skipped.extend(self.requested.iter().filter(is_missing).cloned());
-        skipped.extend(self.listing.skipped.iter().map(|s| s.path.clone()));
-        for (path, entry) in entries {
-            if matches!(entry, Entry::Unread | Entry::Submodule { .. }) {
-                skipped.insert(path.clone());
-            }
-        }
+        skipped.extend(not_indexed(&self.listing));
+        skipped.retain(|path| self.scope.contains(path));
+        skipped.extend(self.missing.iter().cloned());
         let is_rust = |path: &str| {
             let grammar = Grammar::from_path(path);
             grammar.is_some_and(|grammar| grammar.language() == Language::Rust)
@@ -489,15 +566,18 @@ impl Work<'_> {
         let macros = files.map(|(path, _)| path.clone()).collect();
 
         let mut gaps = vec![];
-        if !stale.is_empty() || !all_listed {
+        if !stale.is_empty() || !all_listed || self.elsewhere.changed {
             let (paths, total) = first(stale);
             gaps.push(Gap::StaleFiles {
-                list_complete: all_listed && paths.len() as u64 == total,
+                list_complete: all_listed && !self.elsewhere.changed && paths.len() as u64 == total,
                 paths,
             });
         }
-        if !skipped.is_empty() {
-            let (paths, total) = first(skipped.into_iter().collect());
+        // Those that the request leaves out are counted and not named.
+        let unnamed = self.elsewhere.skipped.difference(&skipped).count() as u64;
+        let (paths, total) = first(skipped.into_iter().collect());
+        let total = total + unnamed;
+        if total > 0 {
             gaps.push(Gap::SkippedFiles { paths, total });
         }
         gaps.extend(unsupported);
@@ -638,7 +718,7 @@ impl Work<'_> {
         Snapshot {
             rule: WORKTREE_RULE.into(),
             digest: digest(&self.indexed),
-            configuration_digest: self.engine.configuration.clone(),
+            configuration_digest: then.configuration_digest.clone(),
             // These compare the files on disk with the commit, and not the indexed ones.
             uncommitted_changes: now.uncommitted_changes.filter(|_| same),
             content_state: if same {

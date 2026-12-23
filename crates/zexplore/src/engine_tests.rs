@@ -79,7 +79,25 @@ impl Project {
         fs::write(path, text).unwrap();
     }
 
+    fn git(&self, args: &[&str]) -> String {
+        let out = std::process::Command::new("git")
+            .current_dir(&self.engine.worktree.root)
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .args(["-c", "user.name=t", "-c", "user.email=t@example.invalid"])
+            .args(args)
+            .output()
+            .unwrap();
+        let error = String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.success(), "git {args:?}: {error}");
+        String::from_utf8(out.stdout).unwrap().trim().into()
+    }
+
     fn index(&self, edges: &[Value]) {
+        self.index_as(edges, |_, _| ());
+    }
+    /// `alter` can make the index say something about a file that is not so.
+    fn index_as(&self, edges: &[Value], alter: impl Fn(&str, &mut FileFacts)) {
         let mut known = Known::default();
         let worktree = &self.engine.worktree;
         let listing = worktree.check(None, &mut known).unwrap();
@@ -87,13 +105,16 @@ impl Project {
         let mut facts: BTreeMap<&str, FileFacts> = BTreeMap::new();
         for (path, entry) in &listing.entries {
             if let (Entry::File { sha256 }, Some(g)) = (entry, Grammar::from_path(path)) {
-                facts.insert(path, extract(g, &bytes(path, sha256)));
+                let mut of_file = extract(g, &bytes(path, sha256));
+                alter(path, &mut of_file);
+                facts.insert(path, of_file);
             }
         }
         let snapshot = Snapshot {
             rule: WORKTREE_RULE.into(),
             digest: listing.digest.clone(),
-            configuration_digest: self.engine.configuration.clone(),
+            // Not the one that chose the index file: files such as `.gitignore` count here too.
+            configuration_digest: Sha256::try_from("d".repeat(64)).unwrap(),
             uncommitted_changes: listing.uncommitted_changes,
             content_state: listing.content_state,
             base: None,
@@ -117,6 +138,8 @@ impl Project {
                     _ => None,
                 };
                 let content = match (entry, facts.get(path), &names) {
+                    // As an updater may do with a file that is too large.
+                    _ if path.starts_with("huge") => Content::Unread,
                     (Entry::File { .. }, Some(facts), _) => Content::Code(facts),
                     (Entry::File { .. }, None, Some(data)) => Content::Data {
                         names: &data.names,
@@ -152,13 +175,19 @@ impl Project {
     fn ask(&self, request: Value) -> QueryResult {
         let result = self.engine.answer("r1".into(), self.accepted(request));
         self.check_citations(&result);
+        // Nothing can be complete if it is not known which files there are (EXP-COV-003).
+        let state = result.snapshot.as_ref().map(|s| s.content_state);
+        let is_complete = result.status == Status::Complete;
+        assert!(!is_complete || state != Some(ContentState::Unknown));
         result
     }
     /// EXP-EVD-001: every cited name is where the answer says, in the bytes that are on disk.
     fn check_citations(&self, result: &QueryResult) {
         let line = |path: &str, line: u32| {
             let text = fs::read_to_string(self.engine.worktree.root.join(path)).unwrap();
-            text.split('\n').nth(line as usize - 1).unwrap().to_owned()
+            // The end of a last line does not begin another one.
+            let mut lines = text.split_inclusive('\n');
+            lines.nth(line as usize - 1).unwrap().to_owned()
         };
         let symbols = match &result.answer {
             Some(Answer::Definitions { symbols }) => symbols,
@@ -683,6 +712,58 @@ fn exp_iso_001_a_narrowed_scope_limits_results_and_reasons() {
     assert_eq!(codes(&elsewhere), ["subject_not_found"]);
 }
 
+/// EXP-FRESH-004: a target can depend on a file that the request leaves out, such as one that
+/// passes a name on or a `tsconfig.json`. If that file changed, a use may be wrong or missing.
+#[test]
+fn exp_fresh_004_a_change_outside_the_requested_scope_can_move_a_reference() {
+    let main =
+        "from between import parse_config\n\ndef run(text):\n    return parse_config(text)\n";
+    let files = [
+        ("config.py", CONFIG),
+        ("legacy.py", LEGACY),
+        ("between.py", "from config import parse_config\n"),
+        ("main.py", main),
+    ];
+    let use_of_it = edge(
+        "calls",
+        "main.py#run",
+        ("main.py", 4, 12, "parse_config"),
+        exact("config.py#parse_config"),
+    );
+    let project = Project::new("moved", &files, &[use_of_it]);
+    let some = |request| {
+        with(
+            request,
+            "scope",
+            json!(["config.py", "legacy.py", "main.py"]),
+        )
+    };
+    let of = |path| project.ask(some(in_file("parse_config", path)));
+    assert_eq!(of("config.py").status, Status::Complete);
+    assert_eq!(of("legacy.py").status, Status::Complete);
+
+    // Now `main.py` calls the other one, and none of the requested files changed.
+    project.write("between.py", "from legacy import parse_config\n");
+    let elsewhere = [Gap::StaleFiles {
+        paths: vec![],
+        list_complete: false,
+    }];
+    for path in ["config.py", "legacy.py"] {
+        let result = of(path);
+        assert_eq!(gaps(&result), elsewhere, "{path}");
+        assert!(!serde_json::to_string(&result).unwrap().contains("between"));
+    }
+    // A definition comes from its own file only.
+    let defined = project.ask(some(definitions("parse_config")));
+    assert_eq!(defined.status, Status::Complete);
+    // The digest is the one of the generation (EXP-FRESH-002).
+    let of_generation = defined.snapshot.unwrap().configuration_digest;
+    assert_eq!(of_generation, Sha256::try_from("d".repeat(64)).unwrap());
+    // What nobody asked about stays complete once it is indexed again.
+    project.index(&[]);
+    assert_eq!(of("legacy.py").status, Status::Complete);
+}
+
 /// EXP-COV-002: a path that leads nowhere, or through a link, is not a verified "none".
 #[test]
 fn exp_cov_002_a_requested_path_that_was_not_read_is_named() {
@@ -716,6 +797,309 @@ fn exp_cov_002_a_requested_path_that_was_not_read_is_named() {
             );
         }
     }
+}
+
+/// The paths in `skipped_files`, and their number.
+fn skipped(result: &QueryResult) -> (Vec<&str>, u64) {
+    let found = gaps(result).iter().find_map(|gap| match gap {
+        Gap::SkippedFiles { paths, total } => {
+            Some((paths.iter().map(String::as_str).collect(), *total))
+        }
+        _ => None,
+    });
+    found.unwrap_or_default()
+}
+
+/// EXP-EVD-001: a cited line exists in the file. A line break at the end does not begin a line.
+#[test]
+fn exp_evd_001_a_line_after_the_end_is_never_cited() {
+    let two = "def f(x):\n    return x\n";
+    for (text, last, fine) in [
+        (two, 2, true),
+        (two, 3, false),
+        (two.trim_end(), 2, true),
+        (two.trim_end(), 3, false),
+        ("", 1, false),
+    ] {
+        let project = Project::empty("end");
+        project.write("a.py", text);
+        project.index_as(&[], |_, facts| {
+            *facts = extract(Grammar::Python, two.as_bytes());
+            facts.definitions[0].extent.last = last;
+        });
+        let result = project.ask(definitions("f"));
+        let expected = if fine {
+            Status::Complete
+        } else {
+            Status::Failed
+        };
+        assert_eq!(result.status, expected, "{last} of {text:?}");
+    }
+}
+
+/// EXP-EVD-001: the parser and the engine count lines by one rule. An empty file has one line, for
+/// its own module, and nothing else can be cited there.
+#[test]
+fn exp_evd_001_an_empty_file_can_be_imported() {
+    for text in ["", "x", "x\n", "x\ny", "\n", "\n\n", "x\r\ny\r\n"] {
+        let counted = extract(Grammar::Python, text.as_bytes()).lines;
+        assert_eq!(lines_in(text.as_bytes()), counted, "{text:?}");
+    }
+    let main = "import pkg\nfrom pkg.config import parse_config\nparse_config(pkg)\n";
+    let files = [
+        ("pkg/__init__.py", ""),
+        ("pkg/config.py", CONFIG),
+        ("main.py", main),
+    ];
+    let config = || exact("pkg/config.py#parse_config");
+    let edges = [
+        edge(
+            "imports",
+            "main.py#",
+            ("main.py", 1, 8, "pkg"),
+            exact("pkg/__init__.py#"),
+        ),
+        edge(
+            "imports",
+            "main.py#",
+            ("main.py", 2, 24, "parse_config"),
+            config(),
+        ),
+        edge(
+            "calls",
+            "main.py#",
+            ("main.py", 3, 1, "parse_config"),
+            config(),
+        ),
+    ];
+    let project = Project::new("empty-file", &files, &edges);
+    let result = project.ask(references("parse_config"));
+    assert_eq!(result.status, Status::Complete);
+    assert_eq!(
+        sites(&result),
+        ["imports main.py:2:24", "calls main.py:3:1"]
+    );
+    for name in ["pkg", "__init__"] {
+        let result = project.ask(definitions(name));
+        assert_eq!(
+            (result.status, subjects(&result).len()),
+            (Status::Complete, 0)
+        );
+    }
+}
+
+/// EXP-COV-003, EXP-FRESH-005: `complete` never stands beside the content state `unknown`.
+#[test]
+fn exp_cov_003_no_answer_is_complete_if_the_content_state_is_unknown() {
+    let commit = "1".repeat(40);
+    let submodule = |project: &Project| {
+        let record = format!("160000,{commit},vendor/lib");
+        project.git(&["update-index", "--add", "--cacheinfo", &record]);
+        project.git(&["commit", "-q", "-m", "x"]);
+    };
+    type Change<'a> = &'a dyn Fn(&Project);
+    let cases: [(&str, Change); 5] = [
+        ("nothing", &|_| ()),
+        ("a submodule without its directory", &submodule),
+        ("a submodule that is not checked out", &|project| {
+            submodule(project);
+            fs::create_dir_all(project.engine.worktree.root.join("vendor/lib")).unwrap();
+        }),
+        ("a submodule that was taken out of the index", &|project| {
+            submodule(project);
+            project.git(&["update-index", "--force-remove", "vendor/lib"]);
+        }),
+        ("another repository", &|project| {
+            project.write("vendor/lib/a.py", "");
+            let inner = project.engine.worktree.root.join("vendor/lib");
+            project.git(&["init", "-q", inner.to_str().unwrap()]);
+        }),
+    ];
+    for (n, (what, change)) in cases.into_iter().enumerate() {
+        let project = two_parsers(&format!("state-{n}"));
+        project.git(&["init", "-q"]);
+        project.git(&["add", "-A"]);
+        project.git(&["commit", "-q", "-m", "x"]);
+        change(&project);
+        project.index(&uses());
+        for request in [
+            definitions("absent"),
+            in_file("parse_config", "config.py"),
+            json!({"operation": "search", "target": {"text": "absent"}}),
+        ] {
+            let result = project.ask(request);
+            let state = result.snapshot.unwrap().content_state;
+            let is_known = state != ContentState::Unknown;
+            assert_eq!(is_known, n == 0, "{what}");
+            assert_eq!(result.status == Status::Complete, is_known, "{what}");
+        }
+    }
+}
+
+/// EXP-PLAT-002, EXP-COV-003: Git records two spellings of a name, and one of them is on disk.
+#[test]
+fn exp_plat_002_a_collision_is_named_and_nothing_is_complete() {
+    let project = two_parsers("collision");
+    assert_eq!(project.ask(definitions("absent")).status, Status::Complete);
+    project.git(&["init", "-q"]);
+    let blob = project.git(&["hash-object", "-w", "config.py"]);
+    for name in ["Config.py", "config.py"] {
+        let record = format!("100644,{blob},{name}");
+        project.git(&["update-index", "--add", "--cacheinfo", &record]);
+    }
+    project.index(&uses());
+    for request in [definitions("absent"), references("parse_config")] {
+        assert_eq!(skipped(&project.ask(request)), (vec!["Config.py"], 1));
+    }
+    // An import can mean the other spelling, also if the request leaves both out.
+    let narrow = |request| with(request, "scope", json!(["legacy.py", "main.py"]));
+    assert_eq!(
+        skipped(&project.ask(narrow(references("parse_config")))),
+        (vec![], 1)
+    );
+    assert_eq!(
+        project.ask(narrow(definitions("absent"))).status,
+        Status::Complete
+    );
+}
+
+/// EXP-COV-002: the path of the target can lie outside the requested scope. It is there.
+#[test]
+fn exp_cov_002_a_file_outside_the_requested_scope_is_not_called_skipped() {
+    let project = two_parsers("elsewhere");
+    for (path, there) in [("config.py", true), ("typo.py", false)] {
+        for operation in ["definitions", "references"] {
+            let result = project.ask(json!({"operation": operation, "scope": ["main.py"],
+                "target": {"name": "parse_config", "path": path}}));
+            assert_eq!(subjects(&result), [""; 0]);
+            let expected = if there { (vec![], 0) } else { (vec![path], 1) };
+            assert_eq!(skipped(&result), expected, "{operation} {path}");
+        }
+    }
+}
+
+/// EXP-COV-002: a file that the request leaves out counts once, and only if it is missing now.
+#[test]
+fn exp_cov_002_files_outside_the_requested_scope_are_counted_like_those_inside() {
+    let project = two_parsers("counted");
+    let root = &project.engine.worktree.root;
+    let narrow = json!(["config.py", "main.py"]);
+    let ask = || {
+        project.ask(with(
+            in_file("parse_config", "config.py"),
+            "scope",
+            narrow.clone(),
+        ))
+    };
+    let is_stale = |result: &QueryResult| codes(result).contains(&"stale_files".to_owned());
+
+    project.write("huge.py", "from config import parse_config\n");
+    project.index(&uses());
+    assert_eq!((skipped(&ask()), is_stale(&ask())), ((vec![], 1), false));
+    // The index says that it was too large. That was another file.
+    project.write("huge.py", "x = 1\n");
+    assert_eq!((skipped(&ask()), is_stale(&ask())), ((vec![], 0), true));
+    fs::remove_file(root.join("huge.py")).unwrap();
+    assert_eq!((skipped(&ask()), is_stale(&ask())), ((vec![], 0), true));
+
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink("config.py", root.join("linked.py")).unwrap();
+        project.index(&uses());
+        let request = with(
+            in_file("parse_config", "linked.py"),
+            "scope",
+            json!(["main.py"]),
+        );
+        assert_eq!(skipped(&project.ask(request)), (vec!["linked.py"], 1));
+    }
+}
+
+/// EXP-FRESH-004: an ignore file outside the requested scope decides which files are in it.
+#[test]
+fn exp_fresh_004_an_ignore_file_outside_the_requested_scope_counts() {
+    let files = [
+        ("src/a.py", "def a():\n    pass\n"),
+        ("src/b.py", "def b():\n    pass\n"),
+        ("tsconfig.json", "{}\n"),
+        (".gitignore", "b.py\n"),
+    ];
+    let project = Project::empty("ignore");
+    project.git(&["init", "-q"]);
+    for (path, text) in files {
+        project.write(path, text);
+    }
+    project.index(&[]);
+    let in_src = |request| project.ask(with(request, "scope", json!(["src"])));
+    let stale = |result: &QueryResult| {
+        gaps(result).iter().find_map(|gap| match gap {
+            Gap::StaleFiles {
+                paths,
+                list_complete,
+            } => Some((paths.clone(), *list_complete)),
+            _ => None,
+        })
+    };
+    let named = |path: &str, complete| Some((vec![path.to_owned()], complete));
+    assert_eq!(stale(&in_src(definitions("b"))), None);
+
+    for (rules, changed) in [("", "src/b.py"), ("b.py\na.py\n", "src/a.py")] {
+        project.write(".gitignore", rules);
+        assert_eq!(stale(&in_src(definitions("b"))), named(changed, true));
+        assert_eq!(stale(&in_src(references("b"))), named(changed, false));
+    }
+    // These change nothing in the scope. A target may still be another one.
+    project.write(".gitignore", "b.py\n# nothing new\n");
+    project.write("tsconfig.json", "{\"compilerOptions\": {}}\n");
+    assert_eq!(in_src(definitions("a")).status, Status::Complete);
+    assert_eq!(stale(&in_src(references("a"))), Some((vec![], false)));
+}
+
+/// EXP-COV-002, EXP-FRESH-004: a file that the index could not read can pass a name on. That
+/// counts also if the request leaves the file out, and also when the file can be read again.
+#[cfg(unix)]
+#[test]
+fn exp_cov_002_a_file_outside_the_requested_scope_that_was_not_read_counts() {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+    let project = two_parsers("unread");
+    let root = &project.engine.worktree.root;
+    let narrow = |request| with(request, "scope", json!(["config.py", "main.py"]));
+    let ask = || project.ask(narrow(in_file("parse_config", "config.py")));
+    let allow = |mode| {
+        let mode = fs::Permissions::from_mode(mode);
+        fs::set_permissions(root.join("between.py"), mode).unwrap();
+    };
+    assert_eq!(skipped(&ask()), (vec![], 0));
+
+    project.write("between.py", "from config import parse_config\n");
+    allow(0o000);
+    if fs::read(root.join("between.py")).is_ok() {
+        return; // Root can read every file.
+    }
+    project.index(&uses());
+    assert_eq!(skipped(&ask()), (vec![], 1));
+    assert!(!codes(&ask()).contains(&"stale_files".to_owned()));
+    // It is readable now, and the index has not seen it.
+    allow(0o644);
+    assert!(codes(&ask()).contains(&"stale_files".to_owned()));
+
+    project.index(&uses());
+    assert_eq!(skipped(&ask()), (vec![], 0));
+    symlink("config.py", root.join("linked.py")).unwrap();
+    project.write("huge.py", "from config import parse_config\n");
+    project.index(&uses());
+    assert_eq!(skipped(&ask()), (vec![], 2));
+    // One that the request names is counted once.
+    let scope = json!(["config.py", "linked.py", "main.py"]);
+    let result = project.ask(with(references("parse_config"), "scope", scope));
+    assert_eq!(skipped(&result), (vec!["linked.py"], 2));
+    let result = project.ask(references("absent"));
+    assert_eq!(skipped(&result), (vec!["huge.py", "linked.py"], 2));
+    // The index has this one, and it cannot be read any more.
+    allow(0o000);
+    let result = project.ask(references("absent"));
+    let all = vec!["between.py", "huge.py", "linked.py"];
+    assert_eq!(skipped(&result), (all, 3));
 }
 
 /// EXP-COV-003: a symbol that is used as a value can be reached by a call under any name. A

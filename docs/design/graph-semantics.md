@@ -44,6 +44,7 @@ Objects that outside code could assemble are not considered. For example, a call
 - **Path.** Relative, separated by `/`, spelled exactly as stored.
 - **Line.** One plus the number of `0x0A` bytes before the position. A carriage return belongs to the line it ends.
 - **Column.** One plus the number of bytes since the start of the line. Columns count UTF-8 bytes, not characters or UTF-16 units. Convert SCIP and language-server positions before comparing.
+- **Lines.** A line break at the end of a file does not begin another line. An empty file has one line. Only the file's own module is there, so nothing else can be cited in it.
 - **Extent.** The inclusive first and last line of a definition. It includes decorators, attributes and overload signatures and excludes comments above them.
 - **Tree digest.** SHA-256 over one line per file, `<file sha256>  <path>\n`, sorted by the UTF-8 bytes of the path. [What it covers](#what-the-tree-digest-covers) is below.
 
