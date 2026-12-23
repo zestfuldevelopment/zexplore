@@ -989,7 +989,9 @@ fn samples() -> Vec<(&'static str, String)> {
     let number = |n: u32| format!("00000000-0000-4000-8000-{n:012}");
     let text = |n, mut result: QueryResult| {
         result.request_id = number(n);
-        result.usage.wall_ms = result.usage.wall_ms.map(|ms| ms.min(1));
+        // How long it really took differs from run to run.
+        let made_up = u64::from(result.answer.is_some());
+        result.usage.wall_ms = result.usage.wall_ms.map(|_| made_up);
         let text = serde_json::to_string_pretty(&result).unwrap() + "\n";
         // The real ones change with nearly every change of the code.
         text.replace(&RULES[..12], "0123456789ab")
