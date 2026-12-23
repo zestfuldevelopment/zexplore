@@ -1,0 +1,2 @@
+# A static property and one of the instance are two symbols.
+a.ts:8 size references Syntactic -> a.ts#Box.size

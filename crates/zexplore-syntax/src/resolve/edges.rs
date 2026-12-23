@@ -15,6 +15,9 @@ use crate::facts::{
 
 use EvidenceClass::{Inferred, Syntactic};
 
+/// What Python's own `property` offers on the class.
+const PROPERTY_MEMBERS: [&str; 6] = ["getter", "setter", "deleter", "fget", "fset", "fdel"];
+
 /// What the source shows about one use of a name.
 enum Answer {
     /// Not a use of any symbol, such as a local.
@@ -498,6 +501,11 @@ impl World<'_> {
         }
     }
 
+    /// Whether reading the item runs it, so that a call runs what it returns.
+    fn is_property(&self, item: Item) -> bool {
+        matches!(item, Item::Def(f, d) if self.files[f].facts.definitions[d].property)
+    }
+
     /// What a write to the declared `name` uses: the variable or field of this file that
     /// declares it, from `scope` outwards. There is a certain link only if that is all that
     /// binds the name. With an import, a function, a class or a type alias beside it, in
@@ -583,6 +591,7 @@ impl World<'_> {
             return Answer::To(items, evidence);
         };
         if self.kind_of(item) == Some(SymbolKind::Method) {
+            let call = call && !self.is_property(item);
             // `self.name = f` puts something else in the method's place.
             if call && self.replaced(class, name) {
                 return Answer::Among(Reason::FunctionValue, items);
@@ -623,6 +632,16 @@ impl World<'_> {
         }
         self.note(Key::Replaced(name.to_string()));
         let language = self.files[f].facts.language;
+        // Assigning a property on an object runs its setter and leaves it in place.
+        if definition.property {
+            let on_a_class = |class: &Item| self.may_be_metaclass(*class);
+            return self.replaced_properties.contains(&(language, name))
+                || language == Language::Python
+                    && self
+                        .assigns
+                        .get(name)
+                        .is_some_and(|classes| classes.iter().any(on_a_class));
+        }
         let same_language = |class: &Item| matches!(class, Item::Def(f, _) if self.files[*f].facts.language == language);
         self.assigned_outside.contains(&(language, name))
             || !in_module
@@ -630,6 +649,41 @@ impl World<'_> {
                     .assigns
                     .get(name)
                     .is_some_and(|classes| classes.iter().any(same_language))
+    }
+
+    /// Whether `self` in a method of this Python class may be a class itself: one of its bases
+    /// is `type`, or is no known class and may derive from it.
+    fn may_be_metaclass(&self, class: Item) -> bool {
+        self.above(class).iter().any(|item| {
+            let Item::Def(f, d) = *item else { return true };
+            let facts = self.files[f].facts;
+            if facts.language != Language::Python {
+                return false;
+            }
+            // A variable may hold any class.
+            let Some(body) = facts.definitions[d].body else {
+                return true;
+            };
+            let sites = self.bases.get(&(f, body)).map_or(&[][..], Vec::as_slice);
+            // `make()`, `*bases` and `(Base)` are written there and name no base.
+            let is_keyword = |written: &String| {
+                let named = written.split_once('=').map(|(name, _)| name.trim());
+                written.starts_with("**")
+                    || named.is_some_and(|n| n.chars().all(|c| c.is_alphanumeric() || c == '_'))
+            };
+            let written = facts.scopes[body].bases.iter();
+            written.filter(|base| !is_keyword(base)).count() != sites.len()
+                || sites.iter().any(|site| {
+                    let base = &facts.sites[*site];
+                    let name = base.name.text.as_str();
+                    // Every other class of the language itself makes objects.
+                    let makes_objects = name != "type"
+                        && base.qualifier == Qualifier::None
+                        && self.builtin(f, facts.definitions[d].scope, name);
+                    let known = || self.base(f, *site, &mut Trail::new()).one().is_some();
+                    !makes_objects && (base.qualifier == Qualifier::Expression || !known())
+                })
+        })
     }
 
     /// Whether a method of `class`, of a base of it or of a type below it assigns `name`.
@@ -862,6 +916,13 @@ impl World<'_> {
                     }
                     Found::External => Answer::External,
                     _ if module => Answer::Unresolved(Reason::NotFound),
+                    // `@value.setter` calls a method of the property itself.
+                    _ if language == Language::Python
+                        && self.is_property(item)
+                        && PROPERTY_MEMBERS.contains(&name) =>
+                    {
+                        Answer::External
+                    }
                     _ => Answer::Unresolved(Reason::UntypedReceiver),
                 }
             }
@@ -911,10 +972,11 @@ impl World<'_> {
         use SymbolKind::*;
         if let Answer::To(items, evidence) = &answer
             && let [item] = items[..]
-            && !matches!(
-                self.kind_of(item),
-                Some(Function | Method | Class | Struct | EnumMember | Macro)
-            )
+            && (self.is_property(item)
+                || !matches!(
+                    self.kind_of(item),
+                    Some(Function | Method | Class | Struct | EnumMember | Macro)
+                ))
         {
             let answer = Answer::To(items.clone(), *evidence);
             self.emit(EdgeKind::References, name, from, answer, out);

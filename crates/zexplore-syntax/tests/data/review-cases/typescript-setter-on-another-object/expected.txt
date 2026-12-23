@@ -1,0 +1,3 @@
+# An assignment runs the setter on every object. Without a setter it fails or does nothing.
+a.ts:5 value references Syntactic -> a.ts#Box.value
+a.ts:5 size references Syntactic -> a.ts#Box.size

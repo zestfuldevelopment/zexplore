@@ -35,7 +35,17 @@ pub struct Symbol {
     /// Where its name is. Two symbols can share a name, but not this position.
     pub name_at: Position,
     pub citation: Citation,
+    /// The other places that declare it, in source order: overload signatures, and the other
+    /// accessors of a property. Those directly beside it are in `citation` too.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub declarations: Vec<Declaration>,
     pub evidence: Evidence,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Declaration {
+    pub name_at: Position,
+    pub citation: Citation,
 }
 
 /// One site that names the subject.
