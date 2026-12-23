@@ -5,6 +5,7 @@
 use serde::de::{DeserializeOwned, Error as _, MapAccess, SeqAccess, Visitor};
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Map, Value};
+use zexplore_index::worktree::{Scope, ScopeError};
 
 pub const VERSION: u64 = 1;
 
@@ -144,6 +145,13 @@ struct Fields {
         skip_serializing_if = "Option::is_none"
     )]
     limits: Option<Limits>,
+    /// Which providers may receive data, from ZE-M3.
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    destinations: Option<Vec<String>>,
     #[serde(
         default,
         deserialize_with = "present",
@@ -223,7 +231,10 @@ pub enum Part {
     Target,
     Depth,
     Limits,
+    Destinations,
     Version,
+    /// A path outside the grant. Only a denied result has it.
+    Path,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -231,6 +242,8 @@ pub enum Refused {
     Unsupported(Part),
     /// What is wrong, for people.
     Invalid(String),
+    /// The launcher did not allow this part.
+    NotPermitted(Part),
 }
 
 /// Why no work started, with the correlation ID to echo if the caller sent a valid one.
@@ -239,6 +252,8 @@ pub struct Refusal {
     pub refused: Refused,
     pub correlation_id: Option<String>,
 }
+
+const PATHS: &str = "a path is not a plain path relative to the repository, or scope is empty";
 
 fn invalid(what: &str) -> Refused {
     Refused::Invalid(what.into())
@@ -288,10 +303,13 @@ impl Request {
         Err(refuse(refused, correlation_id))
     }
 
-    /// Turns the request into work, or says why this version cannot.
-    pub fn accept(self) -> Result<Accepted, Refusal> {
+    /// Turns the request into work, or says why this version cannot or this caller may not.
+    ///
+    /// It compares the text of each path with the grant and looks nothing up, so a refusal does
+    /// not tell whether the path exists (EXP-ISO-001).
+    pub fn accept(self, grant: &Scope) -> Result<Accepted, Refusal> {
         let fields = self.0;
-        match fields.query() {
+        match fields.query(grant) {
             Ok(query) => Ok(Accepted {
                 query,
                 scope: fields.scope,
@@ -307,7 +325,8 @@ impl Request {
 }
 
 impl Fields {
-    fn query(&self) -> Result<Query, Refused> {
+    fn query(&self, grant: &Scope) -> Result<Query, Refused> {
+        let outside_grant = self.outside(grant)?;
         if self.depth == Some(0) {
             return Err(invalid("depth 0 is not a depth"));
         }
@@ -371,6 +390,26 @@ impl Fields {
         if limits != applied {
             return Err(Refused::Unsupported(Part::Limits));
         }
+        // Even an empty list: a caller must not believe that it was checked.
+        if self.destinations.is_some() {
+            return Err(Refused::Unsupported(Part::Destinations));
+        }
+        if outside_grant {
+            return Err(Refused::NotPermitted(Part::Path));
+        }
         Ok(query)
+    }
+
+    /// Whether a path is outside the grant. A path that is not a plain relative one is invalid.
+    fn outside(&self, grant: &Scope) -> Result<bool, Refused> {
+        let defined_in = self.target.as_ref().and_then(|target| target.path.as_ref());
+        let defined_in = defined_in.map(std::slice::from_ref);
+        let mut outside = false;
+        // Every path is checked, so that a malformed one is found behind one outside the grant.
+        for paths in [self.scope.as_deref(), defined_in].into_iter().flatten() {
+            Scope::paths(paths).map_err(|_| invalid(PATHS))?;
+            outside |= matches!(grant.narrow(paths), Err(ScopeError::Denied(_)));
+        }
+        Ok(outside)
     }
 }
