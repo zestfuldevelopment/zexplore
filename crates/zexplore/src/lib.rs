@@ -2,6 +2,7 @@
 //! See "zexplore request and result contract" in docs/architecture.md.
 
 pub mod engine;
+mod records;
 pub mod request;
 pub mod result;
 mod text;

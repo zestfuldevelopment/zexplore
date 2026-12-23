@@ -13,7 +13,8 @@ use rusqlite::{Connection, ErrorCode, FileControl, OpenFlags, Transaction, Trans
 use std::path::Path;
 use std::time::Duration;
 pub use tables::{
-    Content, DefinitionKey, First, Open, Problem, StoredDefinition, StoredFile, StoredSite, Update,
+    Content, DefinitionKey, First, Open, Problem, StoredDefinition, StoredEdge, StoredFile,
+    StoredSite, Update,
 };
 use zexplore_syntax::facts::FileFacts;
 
@@ -205,6 +206,15 @@ impl View<'_> {
     pub fn data_files(&self, name: &str) -> Result<Vec<String>, OpenError> {
         tables::data_files(&self.tx, name)
     }
+    /// Every edge of one file, in source order. A name in it without one is not known here.
+    pub fn edges(&self, path: &str) -> Result<Vec<StoredEdge>, OpenError> {
+        tables::edges(&self.tx, path)
+    }
+    /// The methods that this one overrides in its nearest supertypes. Ask again with the result
+    /// for those further up.
+    pub fn overridden(&self, by: DefinitionKey) -> Result<Vec<DefinitionKey>, OpenError> {
+        tables::overridden(&self.tx, by)
+    }
     pub fn files(&self) -> Result<Vec<StoredFile>, OpenError> {
         tables::files(&self.tx)
     }
@@ -213,8 +223,9 @@ impl View<'_> {
         let sql = "SELECT check_context FROM generation";
         Ok(self.tx.query_row(sql, [], |r| r.get(0))?)
     }
-    /// The facts of every file, to resolve again after an edit.
-    pub fn facts(&self) -> Result<Vec<(String, FileFacts)>, OpenError> {
+    /// The facts of every file, to resolve again after an edit. Only for the updater, because their
+    /// text can change without a new [`FORMAT`].
+    pub(crate) fn facts(&self) -> Result<Vec<(String, FileFacts)>, OpenError> {
         tables::facts(&self.tx)
     }
 }

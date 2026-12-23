@@ -10,7 +10,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde_json::{json, Value};
 
 use super::draw::{self, Place};
-use super::labels::{self, Cause, Fault, Index, Role, Whole};
+use super::labels::{self, Cause, Defined, Fault, Index, Role, Whole};
 use crate::{hex, Result};
 
 /// The quotas for one repository, from the plan.
@@ -20,7 +20,9 @@ const NAMES: usize = 50;
 const LINES: usize = 20;
 pub const SYMBOLS: usize = 10;
 /// A symbol whose name appears more often is passed over in D.
-const MOST_USES: usize = 60;
+pub const MOST_USES: usize = 60;
+/// Fewer complete claims that are a test, in one repository, show nothing about the others.
+pub const TESTS: usize = 5;
 
 /// Labels to check in each repository, at least.
 const CHECKED: usize = 20;
@@ -75,7 +77,7 @@ pub struct Sample<'a> {
     counts: BTreeMap<&'a str, usize>,
 }
 
-fn place(value: &Value) -> Option<Place> {
+pub(super) fn place(value: &Value) -> Option<Place> {
     let number = |key: &str| usize::try_from(value[key].as_u64()?).ok();
     Some(Place {
         path: value["path"].as_str()?.to_string(),
@@ -84,7 +86,7 @@ fn place(value: &Value) -> Option<Place> {
     })
 }
 
-fn shown(place: &Place) -> Value {
+pub(super) fn shown(place: &Place) -> Value {
     json!({"path": place.path, "line": place.line, "column": place.column})
 }
 
@@ -160,13 +162,35 @@ struct Draw<'s> {
     pair: &'s Pair,
     report: &'s Report,
     unit: Option<usize>,
-    counts: bool,
-    /// Set if the draw is wrong whatever the label says.
-    wrong: Option<&'static str>,
+    /// By reading, in the order of `READINGS`. None once a reading has all its draws.
+    verdicts: [Option<Verdict>; 3],
 }
 
+/// Every result is worked out three times: strictly, where the engine has to match both readers,
+/// and with the decisions of each reader alone. The worst of them is the result, so that a
+/// disagreement never improves it.
+const READINGS: [&str; 3] = ["strict", "reader_1", "reader_2"];
+
 pub type Roles = BTreeMap<usize, Vec<Role>>;
-pub type Definitions = BTreeMap<usize, Vec<Place>>;
+pub type Definitions = BTreeMap<usize, Vec<Defined>>;
+
+/// The decisions of the second reader where the two readers do not agree. The settled labels hold
+/// those of the first. See `READINGS` for how both count.
+#[derive(Default)]
+pub struct Disputed {
+    pub roles: Roles,
+    pub definitions: Definitions,
+}
+
+/// What one label says about a draw of A.
+#[derive(Clone, Copy)]
+struct Verdict {
+    counts: bool,
+    /// Set if the draw is wrong whatever the target is.
+    wrong: Option<&'static str>,
+    /// Whether explore-review has to look at the target first.
+    ask: bool,
+}
 
 impl<'a> Sample<'a> {
     pub fn new(files: &'a BTreeMap<String, String>, setup: Setup<'a, '_>) -> Result<Sample<'a>> {
@@ -319,18 +343,25 @@ impl<'a> Sample<'a> {
         (out, asked)
     }
 
-    /// Reads the labels of every unit.
+    /// Reads the labels of every unit that is not `unsure`.
     pub fn read(
         &self,
         units: &BTreeMap<usize, Unit>,
         facts: &labels::Facts,
+        unsure: &BTreeSet<usize>,
     ) -> (Roles, Definitions, Vec<Fault>) {
         let of = |line: bool| -> BTreeMap<usize, &Place> {
-            let units = units.iter().filter(|(_, unit)| unit.line == line);
+            let units = units.iter();
+            let units =
+                units.filter(|(number, unit)| unit.line == line && !unsure.contains(number));
             units.map(|(number, unit)| (*number, &unit.place)).collect()
         };
         let (roles, mut faults) = labels::read(facts, &of(false), |place, e| {
-            labels::roles(&self.index, place, e)
+            labels::roles(
+                &self.index,
+                place,
+                &labels::repeated(&self.index, place, e)?,
+            )
         });
         let (definitions, more) = labels::read(facts, &of(true), |place, e| {
             labels::definitions(&self.index, place, e)
@@ -340,12 +371,24 @@ impl<'a> Sample<'a> {
         (roles, definitions, faults)
     }
 
+    /// The units that a labeller could not decide. An entry for a name repeats it here too.
+    pub fn unsure(&self, units: &BTreeMap<usize, Unit>, facts: &labels::Facts) -> BTreeSet<usize> {
+        let is = |number: &usize, unit: &Unit| match facts.get(number).map(Vec::as_slice) {
+            Some([words]) if unit.line => words.as_slice() == ["unsure"],
+            Some([words]) => words.as_slice() == [self.index.word(&unit.place), "unsure"],
+            _ => false,
+        };
+        let units = units.iter().filter(|(number, unit)| is(number, unit));
+        units.map(|(number, _)| *number).collect()
+    }
+
     /// Counts what qualifies, from the start of every order.
     pub fn progress(
         &self,
         units: &BTreeMap<usize, Unit>,
         roles: &Roles,
         definitions: &Definitions,
+        disputed: &Disputed,
         answers: &BTreeMap<Place, Holds>,
     ) -> Progress<'_> {
         let numbers: BTreeMap<&Place, usize> = units
@@ -354,46 +397,63 @@ impl<'a> Sample<'a> {
             .collect();
         let batches = self.batches.len();
         let mut unanswered = BTreeSet::new();
-        let (mut draws, mut counted) = (Vec::new(), 0);
+        let (mut draws, mut counted) = (Vec::new(), [0; READINGS.len()]);
         for (number, (pair, report)) in self.draws(batches) {
-            if counted == PAIRS {
+            if counted.iter().all(|n| *n == PAIRS) {
                 break;
             }
-            let mut draw = Draw {
-                number,
-                pair,
-                report,
-                unit: numbers.get(&pair.site).copied(),
+            let unit = numbers.get(&pair.site).copied();
+            let mut verdict = Verdict {
                 counts: true,
                 wrong: None,
+                ask: false,
             };
-            let own = draw.unit.and_then(|unit| roles.get(&unit));
+            let mut verdicts = [verdict; READINGS.len()];
             let whole_file = report.module && (pair.target.line, pair.target.column) == (1, 1);
             if !self.index.exists(&pair.site)
                 || !(whole_file && self.index.files.contains_key(&pair.target.path)
                     || self.index.exists(&pair.target))
             {
-                draw.wrong = Some("a place that does not exist");
+                verdict.wrong = Some("a place that does not exist");
+                verdicts = [verdict; READINGS.len()];
             } else if self.index.word(&pair.site).is_empty() {
                 // No name starts there, so the site can name no measured symbol.
-                draw.counts = !whole_file;
-                draw.wrong = (!whole_file).then_some("a site where no name starts");
-            } else if own.is_some_and(|roles| unmeasured(roles)) {
-                let holds = if whole_file {
-                    Some(Holds::Nothing)
-                } else {
-                    answers.get(&pair.target).copied()
+                verdict.counts = !whole_file;
+                verdict.wrong = (!whole_file).then_some("a site where no name starts");
+                verdicts = [verdict; READINGS.len()];
+            } else {
+                let label = |roles: &Roles| {
+                    let own = unit.and_then(|unit| roles.get(&unit));
+                    own.map(|roles| judged(roles, pair, whole_file, answers))
                 };
-                match holds {
-                    Some(Holds::Nothing) => draw.counts = false,
-                    Some(Holds::Symbol) => {
-                        draw.wrong = Some("a symbol that the name does not mean")
+                let (one, two) = (label(roles), label(&disputed.roles));
+                if one.iter().chain(&two).any(|verdict| verdict.ask) {
+                    unanswered.insert(pair.target.clone());
+                }
+                if let Some(one) = one {
+                    verdicts = [one; READINGS.len()];
+                }
+                if let (Some(one), Some(two)) = (one, two) {
+                    let strict = &mut verdicts[0];
+                    strict.counts = one.counts || two.counts;
+                    strict.wrong = one.wrong.or(two.wrong);
+                    if one.counts != two.counts {
+                        strict.wrong = Some("a site where the readers do not agree that it counts");
                     }
-                    Some(Holds::Unsure) => draw.wrong = Some("a target that could not be settled"),
-                    None => drop(unanswered.insert(pair.target.clone())),
+                    verdicts[2] = two;
                 }
             }
-            counted += usize::from(draw.counts);
+            let mut draw = Draw {
+                number,
+                pair,
+                report,
+                unit,
+                verdicts: verdicts.map(Some),
+            };
+            for (verdict, counted) in draw.verdicts.iter_mut().zip(&mut counted) {
+                verdict.take_if(|_| *counted == PAIRS);
+                *counted += usize::from(verdict.is_some_and(|v| v.counts));
+            }
             draws.push(draw);
         }
         let all_drawn = self.pairs.is_empty() || self.draws(batches).len() == MOST_DRAWS;
@@ -402,27 +462,32 @@ impl<'a> Sample<'a> {
         for place in self.drawn_names(batches) {
             let is = |role: &Role| matches!(role, Role::Reference { .. });
             let number = numbers[place];
-            if names.len() < NAMES && roles.get(&number).is_some_and(|r| r.iter().any(is)) {
+            let labels = [roles.get(&number), disputed.roles.get(&number)];
+            if names.len() < NAMES && labels.into_iter().flatten().flatten().any(is) {
                 names.push(number);
             }
         }
         let (mut lines, mut symbols) = (Vec::new(), Vec::new());
         for place in self.drawn_lines(batches) {
             let number = numbers[place];
-            let Some(symbol) = definitions.get(&number).and_then(|found| found.first()) else {
+            let labels = [definitions.get(&number), disputed.definitions.get(&number)];
+            let Some(Defined { place: symbol, .. }) = labels.into_iter().flatten().flatten().next()
+            else {
                 continue;
             };
             if lines.len() < LINES {
                 lines.push(number);
             }
-            if self.named(symbol) <= MOST_USES {
+            // D asks only about a symbol that is not in doubt.
+            if labels[1].is_none() && self.named(symbol) <= MOST_USES {
                 symbols.push((number, symbol.clone()));
             }
         }
         let names_left = self.drawn_names(batches).len() < self.names.len();
         let lines_left = self.drawn_lines(batches).len() < self.lines.len();
         Progress {
-            more_names: counted < PAIRS && !all_drawn || names.len() < NAMES && names_left,
+            more_names: counted.iter().any(|n| *n < PAIRS) && !all_drawn
+                || names.len() < NAMES && names_left,
             more_lines: lines.len() < LINES && lines_left,
             lines_left,
             draws,
@@ -471,6 +536,15 @@ impl<'a> Sample<'a> {
         (out, own < most && progress.lines_left)
     }
 
+    /// How often each name of `names` appears, for those that D can ask about and that something
+    /// else names. An answer about any other name can leave nothing out, or is not asked for.
+    pub fn testable<'n>(&self, names: impl Iterator<Item = &'n str>) -> BTreeSet<&'n str> {
+        let named = |name: &&str| self.counts.get(name).copied().unwrap_or(0);
+        names
+            .filter(|n| (2..=MOST_USES).contains(&named(n)))
+            .collect()
+    }
+
     /// Reads the whole answers.
     pub fn whole(
         &self,
@@ -503,8 +577,11 @@ impl<'a> Sample<'a> {
         progress: &Progress,
         roles: &Roles,
         definitions: &Definitions,
+        disputed: &Disputed,
         whole: &BTreeMap<usize, Whole>,
+        whole_disputed: &BTreeMap<usize, Whole>,
     ) -> Value {
+        let places = |places: &[Place]| places.iter().map(shown).collect::<Vec<_>>();
         let role = |role: &Role| match role {
             Role::Local => json!({"role": "local"}),
             Role::External => json!({"role": "external"}),
@@ -516,32 +593,66 @@ impl<'a> Sample<'a> {
                 kind,
                 dispatch,
                 target,
+                also,
                 requires,
             } => json!({
                 "role": "reference", "kind": kind, "dispatch": dispatch,
-                "target": shown(target), "requires": requires}),
+                "target": shown(target), "also": places(also), "requires": requires}),
+            Role::Alias { target, also } => json!({
+                "role": "alias", "target": shown(target), "also": places(also)}),
+        };
+        let named = |roles: &[Role]| roles.iter().map(role).collect::<Value>();
+        let defined = |found: &[Defined]| {
+            let found = found.iter().map(|defined| {
+                let needs = ["syntax", "expansion"][usize::from(defined.expansion)];
+                let mut value = shown(&defined.place);
+                value["requires"] = json!(needs);
+                value
+            });
+            found.collect::<Value>()
         };
         let units = self.units();
-        let counted = progress.draws.iter().filter(|draw| draw.counts).count();
-        let draws: Vec<Value> = progress
-            .draws
-            .iter()
-            .map(|draw| {
-                json!({
-            "number": draw.number, "site": shown(&draw.pair.site),
-            "target": shown(&draw.pair.target), "evidence": draw.report.evidence,
-            "unit": draw.unit, "counts": draw.counts, "wrong": draw.wrong})
-            })
-            .collect();
+        let draws = progress.draws.iter().map(|draw| {
+            let mut value = json!({
+                "number": draw.number, "site": shown(&draw.pair.site),
+                "target": shown(&draw.pair.target), "evidence": draw.report.evidence,
+                "unit": draw.unit});
+            for (name, verdict) in READINGS.iter().zip(&draw.verdicts) {
+                value[name] = verdict.map_or(
+                    Value::Null,
+                    |v| json!({"counts": v.counts, "wrong": v.wrong}),
+                );
+            }
+            value
+        });
+        let mut a = json!({"draws": draws.collect::<Value>()});
+        let mut undetermined = false;
+        for (at, name) in READINGS.iter().enumerate() {
+            let own: Vec<Verdict> = progress
+                .draws
+                .iter()
+                .filter_map(|d| d.verdicts[at])
+                .collect();
+            let counted = own.iter().filter(|v| v.counts).count();
+            a[name] = json!({"counted": counted, "left_out": own.len() - counted,
+                "undetermined": counted < PAIRS});
+            undetermined |= counted < PAIRS;
+        }
+        a["undetermined"] = json!(undetermined);
         let labels: BTreeMap<String, Value> = units
             .iter()
             .map(|(number, unit)| {
                 let mut value = shown(&unit.place);
+                // The second reader's decision, if it is another one.
+                let other = [
+                    disputed.definitions.get(number).map(|d| defined(d)),
+                    disputed.roles.get(number).map(|r| named(r)),
+                ];
+                value["disputed"] = other.into_iter().flatten().next().unwrap_or(Value::Null);
                 if unit.line {
-                    let found = definitions.get(number).into_iter().flatten();
-                    value["defines"] = found.map(shown).collect();
+                    value["defines"] = definitions.get(number).map_or(json!([]), |d| defined(d));
                 } else {
-                    value["roles"] = roles.get(number).into_iter().flatten().map(role).collect();
+                    value["roles"] = roles.get(number).map_or(json!([]), |r| named(r));
                 }
                 (format!("{number:06}"), value)
             })
@@ -550,30 +661,37 @@ impl<'a> Sample<'a> {
             .symbols
             .iter()
             .filter_map(|(number, symbol)| {
-                let Whole::Uses(uses) = whole.get(number)? else {
-                    return None;
-                };
-                let uses: Vec<Value> = uses
-                    .iter()
-                    .map(|u| {
+                let list = |whole: &BTreeMap<usize, Whole>| {
+                    let Whole::Uses(uses) = whole.get(number)? else {
+                        return None;
+                    };
+                    let uses = uses.iter().map(|u| {
                         let mut value = shown(&u.place);
                         value["kind"] = json!(u.kind);
                         value["via"] = json!(u.via);
                         value
-                    })
-                    .collect();
+                    });
+                    Some(uses.collect::<Value>())
+                };
                 Some(json!({"unit": number, "symbol": shown(symbol),
-                "name": self.index.word(symbol), "uses": uses}))
+                    "name": self.index.word(symbol), "uses": list(whole)?,
+                    "disputed": list(whole_disputed)}))
             })
             .collect();
         json!({
             "schema_version": 1, "url": self.url, "seed": self.seed,
             "reported_pairs": self.pairs.len(),
-            "a": {"counted": counted, "left_out": progress.draws.len() - counted,
-                  "undetermined": counted < PAIRS, "draws": draws},
+            "a": a,
             "b": progress.names, "c": progress.lines, "d": answers,
             "units": labels,
         })
+    }
+
+    /// Whether the readers see the second labeller's answer first, so that the order does not say
+    /// whose it is.
+    pub fn swapped(&self, unit: usize) -> bool {
+        let text = format!("{}:readers:{}:{unit}", self.seed, self.url);
+        hex(text.as_bytes()).as_bytes()[0] % 2 == 1
     }
 
     /// The places that explore-review looks at, in an order of their own.
@@ -585,6 +703,19 @@ impl<'a> Sample<'a> {
     /// Two lines for a worksheet: the number and place, and the source with the
     /// place marked. A unit that is a whole line says so.
     pub fn show(&self, number: Option<usize>, place: &Place) -> String {
+        self.printed(number, place, "")
+    }
+
+    /// The same for a unit to label. A name stands beside its place, because its entry repeats it.
+    pub fn show_unit(&self, number: usize, place: &Place) -> String {
+        let name = match place.column {
+            0 => String::new(),
+            _ => format!(" {}", self.index.word(place)),
+        };
+        self.printed(Some(number), place, &name)
+    }
+
+    fn printed(&self, number: Option<usize>, place: &Place, name: &str) -> String {
         let text = self.index.line(&place.path, place.line).unwrap_or("");
         let (at, marked) = if place.column == 0 {
             (" (whole line)".to_string(), window(text, 0, 0))
@@ -597,8 +728,52 @@ impl<'a> Sample<'a> {
             )
         };
         let number = number.map_or(String::new(), |number| format!("{number} "));
-        format!("{number}{}:{}{at}\n    {marked}\n", place.path, place.line)
+        format!(
+            "{number}{}:{}{at}{name}\n    {marked}\n",
+            place.path, place.line
+        )
     }
+}
+
+/// The declarations of the symbols that a new name in an import stands for, if it is one.
+fn new_name(roles: &[Role]) -> Option<Vec<&Place>> {
+    let mut named = Vec::new();
+    for role in roles {
+        let Role::Alias { target, also } = role else {
+            return None;
+        };
+        named.push(target);
+        named.extend(also);
+    }
+    (!named.is_empty()).then_some(named)
+}
+
+/// Judges a draw of A by the label of its site.
+fn judged(
+    roles: &[Role],
+    pair: &Pair,
+    whole_file: bool,
+    answers: &BTreeMap<Place, Holds>,
+) -> Verdict {
+    let (mut counts, mut wrong, mut ask) = (true, None, false);
+    if unmeasured(roles) {
+        let holds = if whole_file {
+            Some(Holds::Nothing)
+        } else {
+            answers.get(&pair.target).copied()
+        };
+        match holds {
+            Some(Holds::Nothing) => counts = false,
+            Some(Holds::Symbol) => wrong = Some("a symbol that the name does not mean"),
+            Some(Holds::Unsure) => wrong = Some("a target that could not be settled"),
+            None => ask = true,
+        }
+    } else if let Some(named) = new_name(roles) {
+        // As in the fixtures: the target is ignored here, and anything else is wrong.
+        counts = !named.contains(&&pair.target);
+        wrong = counts.then_some("another symbol at a new name");
+    }
+    Verdict { counts, wrong, ask }
 }
 
 fn unmeasured(roles: &[Role]) -> bool {
@@ -690,10 +865,13 @@ mod tests {
                     kind: "calls".into(),
                     dispatch: false,
                     target: at(1, 5),
+                    also: vec![],
                     requires: "syntax".into(),
                 };
                 if unit.line {
-                    definitions.insert(*number, vec![at(unit.place.line, 5)]);
+                    let place = at(unit.place.line, 5);
+                    let expansion = false;
+                    definitions.insert(*number, vec![Defined { place, expansion }]);
                 } else if unit.place.column == 5 {
                     roles.insert(*number, vec![Role::Definition]);
                 } else {
@@ -702,12 +880,14 @@ mod tests {
             }
             (units, roles, definitions)
         };
-        let none = BTreeMap::new();
+        let (none, sure) = (BTreeMap::new(), Disputed::default());
+        let none_whole = BTreeMap::new();
 
         let small = sample(20);
         let (units, mut roles, mut definitions) = labels(&small);
-        let before = small.progress(&units, &roles, &definitions, &none);
-        let counted = |p: &Progress| p.draws.iter().filter(|draw| draw.counts).count();
+        let before = small.progress(&units, &roles, &definitions, &sure, &none);
+        let strict_of = |draw: &Draw| draw.verdicts[0].unwrap();
+        let counted = |p: &Progress| p.draws.iter().filter(|draw| strict_of(draw).counts).count();
         assert_eq!((before.names.len(), before.lines.len()), (NAMES, LINES));
         assert_eq!((counted(&before), before.draws.len()), (PAIRS, PAIRS));
         assert!(!before.more_names && !before.more_lines);
@@ -721,20 +901,308 @@ mod tests {
         definitions.insert(line, vec![]);
         let nothing = [(at(1, 5), Holds::Nothing)].into();
         assert_ne!(site, name);
-        let after = small.progress(&units, &roles, &definitions, &nothing);
+        let after = small.progress(&units, &roles, &definitions, &sure, &nothing);
         assert!(!after.names.contains(&name) && after.names.len() == NAMES);
         assert_eq!(counted(&after), PAIRS);
         assert!(after.draws.len() > PAIRS && !after.more_names);
         // All 20 lines were handed out, so the missing one needs another batch.
         assert!(after.lines.len() == LINES - 1 && after.more_lines);
 
+        // The two readers do not agree on the same three. The first still says what the settled
+        // labels say, and the second what they said before. Each one counts, against the engine.
+        let place = units[&line].place.clone();
+        let use_of = roles[&after.names[0]].clone();
+        let doubt = Disputed {
+            roles: [(site, use_of.clone()), (name, use_of)].into(),
+            definitions: [(
+                line,
+                vec![Defined {
+                    place,
+                    expansion: false,
+                }],
+            )]
+            .into(),
+        };
+        let strict = small.progress(&units, &roles, &definitions, &doubt, &nothing);
+        assert_eq!(
+            (&strict.names, &strict.lines),
+            (&before.names, &before.lines)
+        );
+        assert!(before.symbols.iter().any(|(number, _)| *number == line));
+        assert!(strict.symbols.iter().all(|(number, _)| *number != line));
+        // One more draw than the strict result needs, because the first reader leaves one out.
+        assert_eq!(strict.draws.len(), PAIRS + 1);
+        let last = strict.draws.last().unwrap();
+        assert!(last.verdicts[0].is_none() && last.verdicts[1].is_some());
+        for draw in &strict.draws[..PAIRS] {
+            assert_eq!(strict_of(draw).wrong.is_some(), draw.unit == Some(site));
+        }
+        let sealed = small.sealed(
+            &strict,
+            &roles,
+            &definitions,
+            &doubt,
+            &none_whole,
+            &none_whole,
+        );
+        let unit = |number: usize| &sealed["units"][format!("{number:06}")];
+        assert_eq!(unit(name)["roles"][0]["role"], "local");
+        assert_eq!(unit(name)["disputed"][0]["role"], "reference");
+        assert_eq!(unit(line)["disputed"][0]["line"], units[&line].place.line);
+        assert_eq!(unit(after.names[0])["disputed"], Value::Null);
+
+        // The first reader's label fits what the engine said, and the second one's does not.
+        let site = before.draws[1].unit.unwrap();
+        let other = Role::Alias {
+            target: at(9, 5),
+            also: vec![],
+        };
+        let doubt = Disputed {
+            roles: [(site, vec![other])].into(),
+            definitions: Definitions::new(),
+        };
+        let strict = small.progress(&units, &roles, &definitions, &doubt, &nothing);
+        let draw = strict.draws.iter().find(|d| d.unit == Some(site)).unwrap();
+        let wrong = Some("another symbol at a new name");
+        assert_eq!(
+            draw.verdicts.map(|v| v.unwrap().wrong),
+            [wrong, None, wrong]
+        );
+
+        // The order in which the readers see two answers does not say whose they are.
+        let swapped = (1..=40).filter(|unit| small.swapped(*unit)).count();
+        assert!((10..=30).contains(&swapped), "{swapped}");
+
         // With more lines at hand, the next one in order takes the place.
         let large = sample(30);
         let (units, roles, mut definitions) = labels(&large);
-        let before = large.progress(&units, &roles, &definitions, &none).lines;
+        let before = large
+            .progress(&units, &roles, &definitions, &sure, &none)
+            .lines;
         definitions.insert(before[0], vec![]);
-        let after = large.progress(&units, &roles, &definitions, &none);
+        let after = large.progress(&units, &roles, &definitions, &sure, &none);
         assert_eq!(after.lines[..LINES - 1], before[1..]);
         assert!(after.lines.len() == LINES && !after.more_lines);
+    }
+
+    /// What one label alone would give, and what both give together, for labels made at random. A
+    /// result is worse with fewer draws than needed, or with more wrong ones.
+    #[test]
+    fn exp_acc_005_a_disagreement_never_improves_the_result() {
+        let files = files();
+        let none = BTreeSet::new();
+        let index = Index::new(&files, &none);
+        let uses = index
+            .all("python")
+            .filter(|(_, word)| word.starts_with('g'));
+        let reported: String = uses
+            .map(|(site, _)| {
+                let pair = json!({"site": shown(&site), "target": shown(&at(1, 5)),
+                    "module": false, "evidence": "syntactic"});
+                format!("{pair}\n")
+            })
+            .collect();
+        let setup = Setup {
+            seed: "00ff",
+            url: "https://example.invalid/demo",
+            language: "python",
+            left_out: &none,
+            missing: &none,
+            reported: &reported,
+            batches: vec![Batch {
+                pairs: 100,
+                names: 0,
+                lines: 0,
+            }],
+        };
+        let sample = Sample::new(&files, setup).unwrap();
+        let units = sample.units();
+        let nothing = [(at(1, 5), Holds::Nothing)].into();
+        let use_of = |line: usize| Role::Reference {
+            kind: "calls".into(),
+            dispatch: false,
+            target: at(line, 5),
+            also: vec![],
+            requires: "syntax".into(),
+        };
+        // Whether too few draws count, and how many are wrong, in one reading.
+        let result = |progress: &Progress, labels: &[&Roles], reading: usize| {
+            let own = progress.draws.iter();
+            let own = own.filter_map(|d| Some((d, d.verdicts[reading]?)));
+            let counted = own.filter(|(_, verdict)| verdict.counts);
+            let (mut count, mut wrong) = (0, 0);
+            for (draw, verdict) in counted {
+                let right = |roles: &&Roles| match &roles[&draw.unit.unwrap()][0] {
+                    Role::Reference { target, .. } => *target == draw.pair.target,
+                    _ => false,
+                };
+                count += 1;
+                wrong += usize::from(verdict.wrong.is_some() || !labels.iter().all(right));
+            }
+            (count < PAIRS, wrong)
+        };
+        let mut state: u64 = 7;
+        let mut random = |below: u64| {
+            state = state
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1);
+            (state >> 33) % below
+        };
+        let definitions = Definitions::new();
+        let mut undetermined = BTreeMap::new();
+        for round in 0..300 {
+            let one: Roles = units
+                .keys()
+                .map(|unit| {
+                    let role = match random(20) {
+                        0..4 => Role::Unmeasured,
+                        4 => use_of(9),
+                        _ => use_of(1),
+                    };
+                    (*unit, vec![role])
+                })
+                .collect();
+            // In the first rounds the second reader changes one label only.
+            let mut two = one.clone();
+            for unit in units.keys() {
+                if round >= 100 && random(8) == 0 || round as usize % units.len() + 1 == *unit {
+                    let role = [use_of(1), use_of(9), Role::Unmeasured][random(3) as usize].clone();
+                    two.insert(*unit, vec![role]);
+                }
+            }
+            let mut disputed = Disputed {
+                roles: two.clone(),
+                definitions: Definitions::new(),
+            };
+            disputed.roles.retain(|unit, roles| one[unit] != *roles);
+            let sure = Disputed::default();
+            let run = |roles: &Roles, disputed: &Disputed| {
+                sample.progress(&units, roles, &definitions, disputed, &nothing)
+            };
+            let alone = [&one, &two].map(|roles| result(&run(roles, &sure), &[roles], 0));
+            let both = run(&one, &disputed);
+            let readings = [
+                result(&both, &[&one, &two], 0),
+                result(&both, &[&one], 1),
+                result(&both, &[&two], 2),
+            ];
+            assert_eq!(readings[1..], alone, "round {round}");
+            let sealed = sample.sealed(
+                &both,
+                &one,
+                &definitions,
+                &disputed,
+                &BTreeMap::new(),
+                &BTreeMap::new(),
+            );
+            let too_few = sealed["a"]["undetermined"].as_bool().unwrap();
+            assert_eq!(too_few, readings.iter().any(|r| r.0), "round {round}");
+            // The case that the strict reading alone would miss.
+            let case = (readings[0].0, alone[0].0 || alone[1].0);
+            *undetermined.entry(case).or_insert(0) += 1;
+        }
+        assert!(
+            undetermined.contains_key(&(false, true)),
+            "{undetermined:?}"
+        );
+        assert!(
+            undetermined.contains_key(&(false, false)),
+            "{undetermined:?}"
+        );
+    }
+
+    /// `p` is a new name for `parse`, which has two signatures and a body. `parse_config` is a
+    /// similar name.
+    #[test]
+    fn exp_acc_005_a_new_name_in_an_import_counts_for_nothing() {
+        let config = "export function parse(a: string): void;\n\
+                      export function parse(a: number): void;\n\
+                      export function parse(a: any) {}\n\
+                      export function parse_config() {}\n";
+        let app = "import { parse as p } from './config';\n";
+        let files: BTreeMap<String, String> = [("config.ts", config), ("app.ts", app)]
+            .map(|(path, text)| (path.to_string(), text.to_string()))
+            .into();
+        let (site, new_name) = (10, 19);
+        // From the new name to the body, a signature, the similar name and the whole file.
+        let pairs = [
+            (site, 3, 17, false),
+            (new_name, 3, 17, false),
+            (new_name, 1, 17, false),
+            (new_name, 4, 17, false),
+            (new_name, 1, 1, true),
+        ];
+        let reported = pairs.map(|(from, line, column, module)| {
+            let site = json!({"path": "app.ts", "line": 1, "column": from});
+            let target = json!({"path": "config.ts", "line": line, "column": column});
+            let pair = json!({"site": site, "target": target, "module": module,
+                "evidence": "syntactic"});
+            format!("{pair}\n")
+        });
+        let none = BTreeSet::new();
+        let setup = Setup {
+            seed: "00ff",
+            url: "https://example.invalid/demo",
+            language: "typescript",
+            left_out: &none,
+            missing: &none,
+            reported: &reported.concat(),
+            batches: vec![Batch {
+                pairs: 60,
+                names: 99,
+                lines: 0,
+            }],
+        };
+        let sample = Sample::new(&files, setup).unwrap();
+        let units = sample.units();
+        let label = |unit: &Unit| match (&*unit.place.path, unit.place.column) {
+            ("app.ts", 10) => "imports config.ts:3 syntax also config.ts:1 also config.ts:2",
+            ("app.ts", 19) => "alias config.ts:3 parse also config.ts:1 also config.ts:2",
+            _ => "none",
+        };
+        let text = units.iter().map(|(n, unit)| {
+            let word = sample.index.word(&unit.place);
+            format!("{n} {word} {}\n", label(unit))
+        });
+        let text: String = text.collect();
+        let (roles, definitions, faults) = {
+            let facts = labels::facts(&text).unwrap();
+            sample.read(&units, &facts, &BTreeSet::new())
+        };
+        assert_eq!(faults, []);
+        let sure = Disputed::default();
+        let progress = sample.progress(&units, &roles, &definitions, &sure, &BTreeMap::new());
+
+        let mut seen = BTreeMap::new();
+        for draw in &progress.draws {
+            let (site, target) = (draw.pair.site.column, draw.pair.target.line);
+            let key = (site, target, draw.report.module);
+            let verdict = draw.verdicts[0].unwrap();
+            seen.insert(key, (verdict.counts, verdict.wrong));
+        }
+        let wrong = (true, Some("another symbol at a new name"));
+        let expected = [
+            ((site, 3, false), (true, None)),
+            ((new_name, 3, false), (false, None)),
+            ((new_name, 1, false), (false, None)),
+            ((new_name, 4, false), wrong),
+            ((new_name, 1, true), wrong),
+        ];
+        assert_eq!(seen, expected.into());
+        // Only the old name is a reference in B.
+        let names = progress.names.iter().map(|n| units[n].place.column);
+        assert_eq!(names.collect::<Vec<_>>(), [site]);
+
+        let none = BTreeMap::new();
+        let sealed = sample.sealed(&progress, &roles, &definitions, &sure, &none, &none);
+        let labels = sealed["units"].as_object().unwrap().values();
+        let role = |column: usize| {
+            let mut labels = labels.clone();
+            let here = |l: &&Value| l["path"] == "app.ts" && l["column"] == column;
+            labels.find(here).unwrap()["roles"][0].clone()
+        };
+        assert_eq!(role(new_name)["role"], "alias");
+        assert_eq!(role(site)["also"][0]["line"], 1);
+        assert_eq!(role(site)["also"][1]["line"], 2);
     }
 }

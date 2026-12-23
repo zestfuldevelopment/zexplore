@@ -33,7 +33,7 @@ The declared corpus and host for [EXP-PERF-001](requirements.md#exp-perf-001).
 | Wrong | It differs from a label, or a `search` answer differs, up to its `results` limit, from an independent exact search of the same files. From the second published run, also an answer with fewer results, more unresolved references or more parse failures than in the first, until the change is reviewed and a new reference is recorded. |
 | Cut short | A time or byte limit, a lock, a stale index, the fallback search, or a file skipped for its size or to save time |
 | Partial | The engine finished, but several symbols match, no symbol has the name that the query starts from, a data file contains the name, the fixed `results` limit was reached, a reference is unresolved or a file really could not be parsed |
-| Timing | Complete and partial answers count with their time. The other three count as slower than every timed answer. |
+| Timing | Complete and partial answers count with their time. The other three count as slower than every timed answer. A request for a name that the list marks as absent is shown beside the others and does not count. Nor does one whose name is no symbol in the source, with the line and the reason in the report. An empty answer is never the reason. |
 | Median and 95th percentile | Use the positions in protocol section 4.8. If a position falls on an untimed answer, publish "none" and not a number. The median of an even count uses two positions, and if either is untimed the target is missed. |
 | Report | For each repository: median, 95th percentile, sample count, the number of answers in each group and for each reason, and the number of unresolved references and parse failures |
 
@@ -133,7 +133,7 @@ The declared corpus and host for [EXP-PERF-001](requirements.md#exp-perf-001).
 
 Each record belongs to one row above and holds for the revision it names.
 
-Both records below use [run 51194283559](https://github.com/zestfuldevelopment/zexplore/actions/runs/51194283559), a push to main at `94dd8c2a37b8ed9556e414b72d98ee3518cd6f7a` on 2026-12-22, in which all seven jobs passed. explore-review checked its four native logs and accepts the run for both rows. explore-graph checked its logs and artifacts. All jobs used rustc 1.100.1.
+The first two records below use [run 51194283559](https://github.com/zestfuldevelopment/zexplore/actions/runs/51194283559), a push to main at `94dd8c2a37b8ed9556e414b72d98ee3518cd6f7a` on 2026-12-22, in which all seven jobs passed. explore-review checked its four native logs and accepts the run for both rows. explore-graph checked its logs and artifacts. All jobs used rustc 1.100.1.
 
 | Host | Filesystem | Case-sensitive | Unicode spellings stay apart | Reader without a network, median of 5 |
 | --- | --- | --- | --- | ---: |
@@ -160,6 +160,19 @@ Both records below use [run 51194283559](https://github.com/zestfuldevelopment/z
 - **How the network was removed:** an empty network namespace on Linux and a sandbox profile on macOS. On Windows a firewall rule blocks the reader's program path only. That is enough for this reader, which starts no other process. It is not isolation of a process tree, so judge it again if the reader changes.
 - **Times** are a baseline for each host, from a debug build and including process start. They are not a claim about speed. Of the five outputs, only the last was compared with the ordinary run.
 - **Reviewer:** explore-review, 2026-12-22.
+
+### Evidence for EXP-PRIV-001
+
+Not reviewed yet, so the row stays Pending.
+
+- **Run:** [51419070936](https://github.com/zestfuldevelopment/zexplore/actions/runs/51419070936) of pull request 86 at `eab0786ab223313034bd39e311171b8e44161a86` on 2026-12-23, in which all seven jobs passed.
+- **Component:** the query engine in `crates/zexplore`, with definitions, references and literal search. The tests inside the crate were built with a network and then run without one, natively on each host by [checks.yml](https://github.com/zestfuldevelopment/zexplore/blob/eab0786ab223313034bd39e311171b8e44161a86/.github/workflows/checks.yml).
+- **Fixture:** a repository that the test [`exp_priv_001_a_query_runs_and_writes_nothing`](https://github.com/zestfuldevelopment/zexplore/blob/eab0786ab223313034bd39e311171b8e44161a86/crates/zexplore/src/search_tests.rs) writes. Its `build.rs`, `conftest.py` and `package.json` script would each create the file `ran` if anything ran them.
+- **Expected:** after one request of each operation, the folder holds the same files with the same content and modification time, and no file `ran`.
+- **Observed:** as expected on all four hosts. All tests of the crate passed without a network: 38 on Linux ARM64, Linux x86-64 and macOS ARM64, and 37 on Windows x86-64, where one test is left out because it needs Unix.
+- **How the network was removed:** an empty network namespace on Linux and a sandbox profile on macOS, both for the whole process tree. On each host, a connection that worked before was first shown to fail.
+- **Limit on Windows:** a firewall rule blocks the path of the test program only. The engine also starts `git`, and that process is not covered there. So this run does not show that `git` uses no network on Windows.
+- **Not covered:** callers and callees, which do not exist yet, and an index that the updater builds. These tests write the references in their index by hand.
 
 ## Retired
 

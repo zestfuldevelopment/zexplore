@@ -1,0 +1,6 @@
+# read and close are methods of A. Other code assigns read on an object and on the class,
+# so a call of read is not certain. close and open are not assigned by those names.
+# setattr with a computed name is not seen.
+a.py:6 read calls Inferred -> a.py#A.read
+a.py:7 close calls Syntactic -> a.py#A.close
+a.py:8 seek calls Inferred -> a.py#A.seek

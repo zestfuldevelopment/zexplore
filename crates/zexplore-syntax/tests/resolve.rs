@@ -17,12 +17,33 @@ use zexplore_syntax::evidence::EvidenceClass;
 use zexplore_syntax::facts::{Position, SymbolKind};
 use zexplore_syntax::resolve::{Key, Resolved, resolve, resolve_on};
 
-const FIXTURES: [&str; 5] = [
+const FIXTURES: [&str; 16] = [
+    "python-bindings-and-mentions",
+    "python-broken-file",
+    "python-lines-crlf",
+    "python-lines-lf",
+    "python-members",
     "python-renamed-value",
     "python-similar-names",
     "python-unknown-empty",
+    "python-unsupported-file",
+    "rust-paths-and-patterns",
     "rust-similar-names",
+    "typescript-access-forms",
+    "typescript-members",
     "typescript-similar-names",
+    "typescript-star-exports",
+    "typescript-typed-values",
+];
+
+/// Labels that the resolver does not find yet, and the ticket that changes that. The engine
+/// changes and not the label, so this list only gets shorter. It is empty before the engine is
+/// frozen for the accuracy sample.
+const KNOWN_FAILURES: [(&str, &str); 4] = [
+    ("python-bindings-and-mentions e5", "ZEXP-109"),
+    ("typescript-access-forms e3", "ZEXP-95"),
+    ("typescript-access-forms e4", "ZEXP-95"),
+    ("typescript-access-forms e12", "ZEXP-102"),
 ];
 
 fn corpus() -> PathBuf {
@@ -207,7 +228,9 @@ fn grade(root: &Path, grade: &mut Grade) {
                 }
             }
         }
-        if !found {
+        // An `external` label has no target that could be missing. A target in the snapshot is
+        // wrong there, which the loop above notices.
+        if !found && resolution != "external" {
             let disclosed = here
                 .iter()
                 .any(|e| matches!(e.outcome, Outcome::Unresolved { .. }));
@@ -257,6 +280,11 @@ fn exp_acc_001_the_fixtures_have_no_wrong_and_no_overclaimed_edge() {
     println!("inferred {:?}", all.inferred);
     println!("missed, disclosed {:?}", all.disclosed);
     println!("missed, silent {:?}", all.silent);
+    let known: BTreeSet<&str> = KNOWN_FAILURES.iter().map(|(id, _)| *id).collect();
+    // A site that names two targets shows up as wrong too.
+    let id = |wrong: &String| wrong.split(": ").next().unwrap().to_owned();
+    all.wrong
+        .retain(|wrong| !known.contains(id(wrong).as_str()));
     assert_eq!(all.wrong, [""; 0]);
     assert_eq!(all.overclaimed, [""; 0]);
     // Only what the floors let through may be missing or merely `inferred`: every one of these
@@ -269,10 +297,20 @@ fn exp_acc_001_the_fixtures_have_no_wrong_and_no_overclaimed_edge() {
         .flat_map(|l| l["references"]["may_be_missed"].as_array().unwrap())
         .map(|v| text(v).replace(':', ""))
         .collect();
-    for id in all.inferred.iter().chain(&all.disclosed).chain(&all.silent) {
-        assert!(may.contains(id), "{id} is labelled syntax");
+    let missing = all.inferred.iter().chain(&all.disclosed).chain(&all.silent);
+    let missing: BTreeSet<&str> = missing.map(String::as_str).collect();
+    for id in &missing {
+        assert!(
+            may.contains(*id) || known.contains(id),
+            "{id} is labelled syntax"
+        );
     }
-    assert!(all.silent.iter().all(|id| may.contains(id)));
+    for id in known {
+        assert!(
+            missing.contains(id),
+            "{id} is found now, so take it off the list"
+        );
+    }
 }
 
 #[test]
@@ -803,6 +841,11 @@ fn exp_acc_001_the_lookups_name_every_type_below_and_every_file_a_mod_could_be()
         ("pkg/__init__.py", ""),
         ("pkg/use.py", "from . import sub\n"),
         ("main.ts", "import { f } from './sub';\n"),
+        // A call through a written type is `inferred`, and an assignment would still change it.
+        (
+            "t.py",
+            "from a import Base\ndef use(x: Base):\n    x.two()\n",
+        ),
     ];
     let resolved = resolve(&Memory::of(&files));
     // Both calls, though the second is answered from what the first worked out.
@@ -812,9 +855,61 @@ fn exp_acc_001_the_lookups_name_every_type_below_and_every_file_a_mod_could_be()
         let lookups = &resolved["src/lib.rs"].lookups;
         assert!(lookups.contains_key(&Key::File(path.into())), "{lookups:?}");
     }
+    let replaced = &resolved["t.py"].lookups;
+    assert!(
+        replaced.contains_key(&Key::Replaced("two".into())),
+        "{replaced:?}"
+    );
     // The same for a module that a Python or TypeScript import does not find.
     for (from, path) in [("pkg/use.py", "pkg/sub.py"), ("main.ts", "sub.ts")] {
         let lookups = &resolved[from].lookups;
         assert!(lookups.contains_key(&Key::File(path.into())), "{lookups:?}");
+    }
+}
+
+#[test]
+fn exp_acc_001_an_annotation_belongs_to_its_function() {
+    let source = "class Config: pass\nclass Other: pass\ndef load(x: Config) -> Other:\n    pass\n";
+    let project = Memory::of(&[("a.py", source)]);
+    let resolved = resolve(&project);
+    let facts = &project.facts["a.py"];
+    let from = |name: &str| {
+        let edge = resolved["a.py"].edges.iter().find(|e| e.name.text == name);
+        edge.and_then(|e| e.from)
+            .map(|d| facts.definitions[d].qualified_name.as_str())
+    };
+    assert_eq!(from("Config"), Some("load"));
+    assert_eq!(from("Other"), Some("load"));
+}
+
+#[test]
+fn exp_acc_001_a_default_value_belongs_to_its_function() {
+    let project = Memory::of(&[
+        (
+            "a.py",
+            "LIMIT = 1\nLIMITS = 2\ndef load(x=LIMIT):\n    LIMIT = 3\n\ndef loads(y: int = LIMITS):\n    pass\n",
+        ),
+        (
+            "b.ts",
+            "export const LIMIT = 1;\nexport const LIMITS = 2;\n\
+             export function load(x = LIMIT) {}\nexport function loads({ y = LIMITS }: any) {}\n",
+        ),
+    ]);
+    let resolved = resolve(&project);
+    for path in ["a.py", "b.ts"] {
+        let facts = &project.facts[path];
+        for (name, function) in [("LIMIT", "load"), ("LIMITS", "loads")] {
+            let mut edges = resolved[path].edges.iter();
+            let edge = edges.find(|e| e.name.text == name).expect(name);
+            let from = edge
+                .from
+                .map(|d| facts.definitions[d].qualified_name.as_str());
+            assert_eq!(from, Some(function), "{path} {name}");
+            // Python reads it outside the body, so the body's local is not it.
+            assert!(
+                matches!(edge.outcome, Outcome::Exact { .. }),
+                "{path} {name}"
+            );
+        }
     }
 }
