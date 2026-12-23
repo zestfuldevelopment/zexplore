@@ -1,6 +1,7 @@
 //! Searching files for text as it is written. Nothing here knows a language, so a match is not
 //! evidence of an edge (EXP-ACC-002).
 use memchr::{memchr_iter, memmem, memrchr};
+use std::collections::BTreeSet;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use zexplore_index::data::{identifiers, is_in_name};
 use zexplore_index::snapshot::Sha256;
@@ -49,13 +50,15 @@ impl Encoding {
 
 /// Where the text is, from the start of the file, at most `most` times. Matches do not overlap.
 pub fn places(bytes: &[u8], text: &memmem::Finder, most: usize) -> Vec<Position> {
-    let (mut line, mut start) = (1, 0);
+    // `start` is where the line begins. What is before `seen` was looked at already.
+    let (mut line, mut start, mut seen) = (1, 0, 0);
     let matches = text.find_iter(bytes).take(most);
     let place = matches.map(|at| {
-        line += memchr_iter(b'\n', &bytes[start..at]).count() as u32;
-        if let Some(end) = memrchr(b'\n', &bytes[start..at]) {
-            start += end + 1;
+        line += memchr_iter(b'\n', &bytes[seen..at]).count() as u32;
+        if let Some(end) = memrchr(b'\n', &bytes[seen..at]) {
+            start = seen + end + 1;
         }
+        seen = at;
         Position {
             line,
             column: (at - start) as u32 + 1,
@@ -65,28 +68,32 @@ pub fn places(bytes: &[u8], text: &memmem::Finder, most: usize) -> Vec<Position>
 }
 
 /// Names to look for as whole words. A name such as `foo-bar` has two, and a file has to have both.
-pub struct Names(Vec<Vec<memmem::Finder<'static>>>);
+#[derive(Default)]
+pub struct Names {
+    ascii: Vec<Vec<memmem::Finder<'static>>>,
+    /// Python takes several spellings for one name, so these are compared in one form.
+    other: Vec<BTreeSet<String>>,
+}
 
 impl Names {
     pub fn new<'a>(names: impl IntoIterator<Item = &'a String>) -> Names {
-        let words = |name: &'a String| {
-            let words = identifiers(name).into_iter();
-            words
-                .map(|word| memmem::Finder::new(&word).into_owned())
-                .collect()
-        };
-        Names(names.into_iter().map(words).collect())
+        let mut found = Names::default();
+        for name in names {
+            let words = identifiers(name);
+            if name.is_ascii() {
+                let finder = |word: &String| memmem::Finder::new(word).into_owned();
+                found.ascii.push(words.iter().map(finder).collect());
+            } else {
+                found.other.push(words);
+            }
+        }
+        found
     }
 
     /// Whether the text has one of them. `None` if it could have one that would not be found.
     pub fn are_in(&self, bytes: &[u8]) -> Option<bool> {
         let encoding = Encoding::of(bytes, false);
-        let mut words = self.0.iter().flatten();
-        let can_find = |word: &memmem::Finder| {
-            let word = std::str::from_utf8(word.needle()).expect("it was made from text");
-            encoding.can_find(word)
-        };
-        if !words.all(can_find) {
+        if matches!(encoding, Encoding::Wide | Encoding::Binary) {
             return None;
         }
         let has = |word: &memmem::Finder| {
@@ -94,7 +101,15 @@ impl Names {
             matches.any(|at| is_word(bytes, at, at + word.needle().len()))
         };
         let has_all = |name: &Vec<_>| !name.is_empty() && name.iter().all(has);
-        Some(self.0.iter().any(has_all))
+        if self.ascii.iter().any(has_all) {
+            return Some(true);
+        }
+        if self.other.is_empty() {
+            return Some(false);
+        }
+        let in_text = identifiers(std::str::from_utf8(bytes).ok()?);
+        let has_all = |name: &BTreeSet<_>| !name.is_empty() && name.is_subset(&in_text);
+        Some(self.other.iter().any(has_all))
     }
 }
 
@@ -178,6 +193,49 @@ mod tests {
         assert_eq!(at(b"A\na", "a"), [(2, 1)]);
         assert_eq!(at("x\n\u{4e2d}\u{e9}".as_bytes(), "\u{e9}"), [(2, 4)]);
         assert_eq!(at(b"", "a"), []);
+    }
+
+    /// No limit can end the search of a file, so it must not look at the whole line again for each
+    /// match.
+    #[test]
+    fn exp_res_004_many_matches_on_one_long_line_take_little_time() {
+        let started = std::time::Instant::now();
+        let line = vec![b'a'; 1 << 19];
+        let found = places(&line, &memmem::Finder::new("a"), usize::MAX);
+        assert_eq!(found.len(), line.len());
+        let last = found.last().unwrap();
+        assert_eq!((last.line, last.column), (1, 1 << 19));
+        assert!(started.elapsed().as_secs() < 5, "{:?}", started.elapsed());
+    }
+
+    /// Python takes these spellings for one name.
+    #[test]
+    fn exp_cov_003_a_name_is_found_in_every_unicode_spelling() {
+        let has = |name: &str, text: &str| Names::new([&name.to_string()]).are_in(text.as_bytes());
+        let (micro, mu) = ("\u{b5}s", "\u{3bc}s");
+        let (composed, combining) = ("\u{e9}t\u{e9}", "e\u{301}te\u{301}");
+        for (a, b) in [(micro, mu), (composed, combining), ("\u{211d}", "R")] {
+            assert_eq!(has(a, &format!("x {a}.y")), Some(true), "{a}");
+            assert_eq!(has(a, &format!("x {b}.y")), Some(true), "{a} as {b}");
+            assert_eq!(has(a, &format!("x{a} {b}2")), Some(false), "{a}");
+        }
+        assert_eq!(has("a-\u{b5}s", "\u{b5}s and a"), Some(true));
+        assert_eq!(has("a-\u{b5}s", "\u{b5}s"), Some(false));
+    }
+
+    #[test]
+    fn exp_cov_002_a_file_that_cannot_be_read_as_text_was_not_searched() {
+        let names =
+            |names: &[&str]| Names::new(&names.iter().map(|n| n.to_string()).collect::<Vec<_>>());
+        for bytes in [&b"\0run"[..], b"\xff\xfer\0u\0n\0"] {
+            for name in ["+", "run", "\u{e9}"] {
+                assert_eq!(names(&[name]).are_in(bytes), None, "{name}");
+            }
+        }
+        assert_eq!(names(&["+"]).are_in(b"a + b"), Some(false));
+        // In Latin-1 one of the names can be found and the other cannot.
+        assert_eq!(names(&["run", "\u{e9}"]).are_in(b"\xe9 run"), Some(true));
+        assert_eq!(names(&["run", "\u{e9}"]).are_in(b"\xe9 runs"), None);
     }
 
     #[test]
