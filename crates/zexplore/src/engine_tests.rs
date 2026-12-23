@@ -536,65 +536,135 @@ fn exp_fresh_004_a_file_that_changes_during_the_query_is_not_cited() {
     assert_eq!(gaps, [stale]);
 }
 
-/// EXP-ISO-001: an index over more than the grant gives the same answer as one over the grant.
+/// EXP-ISO-001: whatever a hidden file holds, the whole answer is the same as without that file.
+/// The edges are written here, so this does not show that a resolver gives the visible files the
+/// same edges in both cases.
 #[test]
 fn exp_iso_001_an_answer_tells_nothing_from_outside_the_grant() {
-    let secret = "from src.config import parse_config\nparse_config(1)\neval(x)\n";
+    const HIDDEN: &str = "from src.config import parse_config\nparse_config(1)\neval(x)\n";
+    let to = || exact("src/config.py#parse_config");
+    let main = |line, column| ("src/main.py", line, column, "parse_config");
+    let visible = [
+        edge("imports", "src/main.py#", main(1, 20), to()),
+        edge("calls", "src/main.py#run", main(4, 12), to()),
+    ];
     let shown = [
         ("src/config.py", CONFIG),
         ("src/main.py", MAIN),
-        ("src/notes.md", "load it first\n"),
+        (
+            "src/tree.py",
+            "class Base:\n    def visit(self):\n        pass\n",
+        ),
+        // Each of these words is a name that only a hidden file gives the symbol.
+        ("src/notes.md", "load it first, then store it\n"),
+        ("src/calls.py", "load(1)\nstore(2)\nother(3)\n"),
     ];
-    let hidden = [
-        ("secret/use.py", secret),
-        ("secret/config.py", CONFIG),
-        ("secret/run.sh", "parse_config\n"),
-        ("secret/names.toml", "name = 'parse_config'\n"),
-        ("secret/broken.py", "def parse_config(\n"),
-    ];
-    let to = || exact("src/config.py#parse_config");
-    let inside = edge(
-        "calls",
-        "src/main.py#run",
-        ("src/main.py", 4, 12, "parse_config"),
-        to(),
+    let open = [(1, "load"), (2, "store"), (3, "other")].map(|(line, name)| {
+        let at = ("src/calls.py", line, 1, name);
+        edge("calls", "src/calls.py#", at, unknown("not_found"))
+    });
+    let visible = [&visible[..], &open[..]].concat();
+
+    let in_hidden = |kind: &str, line, column, name, rest| {
+        let at = ("secret/use.py", line, column, name);
+        edge(kind, "secret/use.py#", at, rest)
+    };
+    let hidden_use = |kind: &str| in_hidden(kind, 1, 24, "parse_config", to());
+    let renamed = |kind: &str, name: &str| with(hidden_use(kind), "alias", json!(name));
+    let child =
+        "from src.tree import Base\n\nclass Child(Base):\n    def visit(self):\n        pass\n";
+    let overrides = edge(
+        "overrides",
+        "secret/child.py#Child.visit",
+        ("secret/child.py", 4, 9, "visit"),
+        exact("src/tree.py#Base.visit"),
     );
-    let outside = [
-        inside.clone(),
-        // The new name is in a file that the caller may see, and must not explain anything there.
-        edge(
-            "imports",
-            "secret/use.py#",
-            ("secret/use.py", 1, 24, "parse_config"),
-            with(to(), "alias", json!("load")),
+    let of_eval = in_hidden("calls", 3, 1, "eval", unknown("evaluated_code"));
+    let of_name = in_hidden("calls", 2, 1, "parse_config", unknown("not_found"));
+    type Case<'a> = (&'a str, (&'a str, &'a str), Vec<Value>);
+    let hidden: [Case; 14] = [
+        ("import", ("use.py", HIDDEN), vec![hidden_use("imports")]),
+        (
+            "renamed import",
+            ("use.py", HIDDEN),
+            vec![renamed("imports", "load")],
         ),
-        edge(
-            "calls",
-            "secret/use.py#",
-            ("secret/use.py", 3, 1, "eval"),
-            unknown("evaluated_code"),
+        (
+            "renamed re-export",
+            ("use.py", HIDDEN),
+            vec![renamed("re_exports", "store")],
+        ),
+        (
+            "use as a value",
+            ("use.py", HIDDEN),
+            vec![hidden_use("references")],
+        ),
+        ("second definition", ("config.py", CONFIG), vec![]),
+        ("override", ("child.py", child), vec![overrides]),
+        ("evaluated code", ("use.py", HIDDEN), vec![of_eval]),
+        ("unresolved call", ("use.py", HIDDEN), vec![of_name]),
+        ("parse error", ("broken.py", "def parse_config(\n"), vec![]),
+        ("unsupported file", ("run.sh", "parse_config\n"), vec![]),
+        (
+            "data file",
+            ("names.toml", "name = 'parse_config'\n"),
+            vec![],
+        ),
+        ("undecoded data file", ("bad.toml", "name = '\\\n"), vec![]),
+        ("macros", ("lib.rs", "make!(parse_config);\n"), vec![]),
+        (
+            "other definition",
+            ("other.py", "def absent():\n    pass\n"),
+            vec![],
         ),
     ];
-    let mut less = Project::new("iso-less", &shown, &[inside]);
-    let mut more = Project::new("iso-more", &[&shown[..], &hidden[..]].concat(), &outside);
-    assert_eq!(subjects(&more.ask(definitions("parse_config"))).len(), 2);
-    for project in [&mut less, &mut more] {
-        project.engine.worktree.grant = Scope::paths(&["src"]).unwrap();
-    }
-    for request in [
+    let requests = [
         definitions("parse_config"),
+        definitions("absent"),
+        definitions("visit"),
         references("parse_config"),
-        definitions("no"),
+        references("absent"),
+        references("visit"),
+        // The hidden file is in the index, and the request does not narrow the scope.
+        in_file("parse_config", "src/config.py"),
+        with(
+            references("parse_config"),
+            "scope",
+            json!(["src/config.py"]),
+        ),
+        with(references("parse_config"), "limits", json!({"results": 1})),
         search("parse_config"),
+        // Only hidden files have this text.
         search("eval"),
-    ] {
-        let [a, b] = [&less, &more].map(|project| {
-            let mut result = project.ask(request.clone());
+    ];
+    let answers = |project: &mut Project| {
+        project.engine.worktree.grant = Scope::paths(&["src"]).unwrap();
+        requests.clone().map(|request| {
+            let mut result = project.ask(request);
             result.usage.wall_ms = None;
             serde_json::to_string(&result).unwrap()
-        });
-        assert_eq!(a, b);
-        assert!(!a.contains("secret") && a.contains("\"complete\""), "{a}");
+        })
+    };
+    // An unsupported file with one of the hidden names keeps every answer but a search partial.
+    let script = [("src/run.sh", "load\nstore\n")];
+    for (round, shown) in [shown.to_vec(), [&shown[..], &script].concat()]
+        .into_iter()
+        .enumerate()
+    {
+        let expected = answers(&mut Project::new("iso", &shown, &visible));
+        for i in [0, 6, 9, 10] {
+            let complete = expected[i].contains("\"status\":\"complete\"");
+            assert_eq!(complete, round == 0 || i > 8, "{}", expected[i]);
+        }
+        for (i, (what, (name, text), edges)) in hidden.iter().enumerate() {
+            let path = format!("secret/{name}");
+            let files = [&shown[..], &[(&path[..], *text)]].concat();
+            let edges = [&visible[..], &edges[..]].concat();
+            let found = answers(&mut Project::new(&format!("iso-{i}"), &files, &edges));
+            for (found, expected) in found.iter().zip(&expected) {
+                assert_eq!(found, expected, "{what}");
+            }
+        }
     }
 }
 

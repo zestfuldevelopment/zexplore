@@ -4,7 +4,7 @@ use crate::snapshot::{ContentState, WORKTREE_RULE};
 use std::collections::BTreeMap;
 use std::fs::{self, File, TryLockError};
 use std::path::PathBuf;
-use std::time::SystemTime;
+use std::time::{Instant, SystemTime};
 
 /// A new directory that is removed again.
 pub(super) struct Dir(pub(super) PathBuf);
@@ -33,6 +33,16 @@ impl Dir {
 impl Drop for Dir {
     fn drop(&mut self) {
         let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+/// Takes the lock alone, soon after its last user closed it. A process that another test starts
+/// has a copy of every open file until its program runs, and so keeps the lock a moment longer.
+pub(super) fn lock_alone(lock: &File) {
+    let end = Instant::now() + Duration::from_secs(5);
+    while let Err(e) = lock.try_lock() {
+        assert!(Instant::now() < end, "the lock is still held: {e}");
+        std::thread::sleep(Duration::from_millis(1));
     }
 }
 
@@ -194,7 +204,7 @@ fn exp_res_006_the_lock_shows_use_until_the_index_is_closed() {
     drop(w);
     assert!(busy(), "a reader counts too");
     drop(reader);
-    lock.try_lock().unwrap();
+    lock_alone(&lock);
 
     // Whoever holds it exclusively is removing the index: a bounded wait, and then an error.
     let blocked = Writer::open_within(&dir.0, &configuration(), Duration::from_millis(50));
@@ -207,7 +217,7 @@ fn exp_res_006_an_index_removed_during_the_wait_is_gone() {
     writer(&dir).publish(&snapshot("1"), None, nothing).unwrap();
     let index = dir.index("");
     let lock = File::open(lock_path(&index)).unwrap();
-    lock.try_lock().unwrap();
+    lock_alone(&lock);
     std::thread::scope(|s| {
         let waiting = s.spawn(|| read(&dir));
         std::thread::sleep(Duration::from_millis(200));

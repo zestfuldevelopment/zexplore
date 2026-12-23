@@ -2,7 +2,7 @@
 //! to run and its role in the environment. It talks in lines on its standard streams.
 use super::place::{APPLICATION_ID, lock_path};
 use super::tables_tests::{publish_stamped, stamp_of};
-use super::tests::{Dir, configuration, sqlite_file, writer};
+use super::tests::{Dir, configuration, lock_alone, sqlite_file, writer};
 use super::*;
 use std::fs::{self, File};
 use std::io::{BufRead, BufReader, Write};
@@ -237,7 +237,7 @@ fn exp_res_001_a_view_in_another_process_does_not_change() {
     let lock = File::open(lock_path(&dir.index(""))).unwrap();
     assert!(lock.try_lock().is_err());
     other.kill();
-    lock.try_lock().unwrap();
+    lock_alone(&lock);
 }
 
 #[test]
