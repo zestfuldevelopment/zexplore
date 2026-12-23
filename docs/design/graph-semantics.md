@@ -77,7 +77,15 @@ Two definitions with the same qualified name in one file get `~2`, `~3` and so o
 | Definition produced by a macro | A symbol at the token that supplies its name, with `requires: expansion`. |
 | Checked-in generated file | Ordinary symbols. The manifest gives the file the role `generated`. |
 | Generated file that is absent | Not in the snapshot. Uses of it are `external`. |
-| Locals and parameters | Not labelled. A local that hides a labelled name is a text match with the reason `local_binding`. |
+| Named function, class or type inside a function | A symbol, as in `app/registry.py#traced.wrapper`. So is a Rust `const` or `static` there. |
+| Constant in a Rust `impl` or trait, or in a TypeScript namespace | A symbol of kind `constant`. |
+| Module variable that is assigned again | One symbol, at the first assignment. |
+| Attribute in a Python class body, with or without a value | A `field`. This includes the members of an `Enum` class. |
+| TypeScript property in a class or interface, or a constructor parameter with `public`, `private`, `protected` or `readonly` | A `field`. |
+| Rust enum variant, TypeScript enum member | An `enum_member`. |
+| `self.x = …` in a Python method, with or without a type | Not a symbol. Several methods can assign it, so no single place defines it. |
+| Key in an object literal | Not a symbol. |
+| Locals and parameters | Not labelled. This includes a variable in a function that holds a closure, and the own name of a function expression. A local that hides a labelled name is a text match with the reason `local_binding`. |
 
 ## Edges
 
@@ -306,7 +314,8 @@ The fixtures need no case-sensitive filesystem, no Unicode paths and no symlinks
 
 ## Not covered yet
 
-- Imports of modules, and modules named in a path such as `config::parse_config`, are not labelled.
+- Imports of modules, and modules named in a path such as `config::parse_config`, are not labelled. They are references all the same, so a score that leaves them out must say so.
+- No fixture has an enum, a field or a repeated assignment to a module variable. The rules for them are untested.
 - No fixture has a broken or unsupported file (EXP-COV-002), an excluded scope (EXP-ISO-001) or paired LF and CRLF copies (EXP-PLAT-003).
 - No fixture exercises conditional compilation, checked-in generated files, Rust procedural macros, inherited methods without an override, or TypeScript decorators. The rules above are untested for those.
 - Swift, Kotlin and Dart arrive in ZE-M4. The overload rule is a proposal until then.
