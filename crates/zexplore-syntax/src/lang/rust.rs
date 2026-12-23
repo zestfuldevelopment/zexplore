@@ -61,8 +61,15 @@ fn visit(b: &mut Builder, node: Node, scope: ScopeId, depth: u32, attribute: Opt
             let def = b.define(kind, name, first, node, scope);
             let inner = b.body(def, ScopeKind::Type);
             b.facts.scopes[inner].type_name = Some(b.text(name));
+            let bounds = node
+                .child_by_field_name("bounds")
+                .filter(|_| node.kind() == "trait_item");
             for child in children(node) {
-                if child != name {
+                if Some(child) == bounds {
+                    for bound in children(child) {
+                        base_site(b, bound, inner, d);
+                    }
+                } else if child != name {
                     walk(b, child, inner, d);
                 }
             }
@@ -75,7 +82,7 @@ fn visit(b: &mut Builder, node: Node, scope: ScopeId, depth: u32, attribute: Opt
             if let Some(t) = of {
                 let name = base_type(b, t);
                 b.facts.scopes[inner].bases.push(name);
-                walk(b, t, scope, d);
+                base_site(b, t, inner, d);
             }
             if let Some(t) = ty {
                 walk(b, t, scope, d);
@@ -169,6 +176,11 @@ fn visit(b: &mut Builder, node: Node, scope: ScopeId, depth: u32, attribute: Opt
                     how.refutable = node.child_by_field_name("alternative").is_some();
                 }
                 bind(b, pattern, scope, ty, how, d);
+                if pattern.kind() == "identifier"
+                    && let Some(value) = node.child_by_field_name("value")
+                {
+                    b.holds(scope, pattern, value);
+                }
             }
         }
         "block" => {
@@ -278,9 +290,35 @@ fn visit(b: &mut Builder, node: Node, scope: ScopeId, depth: u32, attribute: Opt
         "identifier" | "type_identifier" | "scoped_identifier" | "scoped_type_identifier" => {
             use_of(b, SiteKind::Reference, node, scope);
         }
-        "field_expression" => {
-            if let Some(v) = node.child_by_field_name("value") {
-                walk(b, v, scope, d);
+        "field_expression" => member(b, node, SiteKind::Reference, scope, d),
+        "struct_expression" => {
+            let written = node.child_by_field_name("name");
+            if let Some(t) = written {
+                walk(b, t, scope, d);
+            }
+            let ty = written.map(|t| base_type(b, t));
+            let Some(body) = node.child_by_field_name("body") else {
+                return;
+            };
+            for field in children(body) {
+                let key = match field.kind() {
+                    "field_initializer" => field.child_by_field_name("field"),
+                    // `{ name }` uses the value of that name as well.
+                    "shorthand_field_initializer" => field.named_child(0),
+                    _ => None,
+                };
+                if let Some(key) = key.filter(|k| k.kind() != "integer_literal") {
+                    let q = Qualifier::Field(ty.clone());
+                    b.site(SiteKind::Reference, key, q, scope);
+                }
+                match field.kind() {
+                    "field_initializer" => {
+                        if let Some(v) = field.child_by_field_name("value") {
+                            walk(b, v, scope, d);
+                        }
+                    }
+                    _ => walk(b, field, scope, d),
+                }
             }
         }
         "line_comment"
@@ -316,6 +354,45 @@ fn use_of(b: &mut Builder, kind: SiteKind, node: Node, scope: ScopeId) {
     }
 }
 
+/// `value.name`: a use of a member of the value.
+fn member(b: &mut Builder, node: Node, kind: SiteKind, scope: ScopeId, depth: u32) {
+    let (Some(value), Some(field)) = (
+        node.child_by_field_name("value"),
+        node.child_by_field_name("field"),
+    ) else {
+        return;
+    };
+    let q = match value.kind() {
+        "self" => Qualifier::SelfReceiver,
+        "identifier" => Qualifier::Name(b.text(value)),
+        _ => constructor(b, value).map_or(Qualifier::Expression, Qualifier::New),
+    };
+    // `x.0` names no declared field.
+    if field.kind() == "field_identifier" {
+        b.site(kind, field, q, scope);
+    }
+    walk(b, value, scope, depth);
+}
+
+/// A supertype in the member scope `inner`.
+fn base_site(b: &mut Builder, t: Node, inner: ScopeId, depth: u32) {
+    let mut named = t;
+    while named.kind() == "generic_type" {
+        if let Some(args) = named.child_by_field_name("type_arguments") {
+            let outside = b.facts.scopes[inner].parent.unwrap_or(inner);
+            walk(b, args, outside, depth);
+        }
+        match named.child_by_field_name("type") {
+            Some(next) => named = next,
+            None => return,
+        }
+    }
+    match named.kind() {
+        "type_identifier" | "scoped_type_identifier" => use_of(b, SiteKind::Base, named, inner),
+        _ => {}
+    }
+}
+
 fn callee(b: &mut Builder, f: Node, scope: ScopeId, depth: u32) {
     if depth > MAX_DEPTH {
         b.cut_off();
@@ -323,27 +400,20 @@ fn callee(b: &mut Builder, f: Node, scope: ScopeId, depth: u32) {
     }
     match f.kind() {
         "identifier" | "scoped_identifier" => use_of(b, SiteKind::Call, f, scope),
-        "field_expression" => {
-            let (Some(value), Some(field)) = (
-                f.child_by_field_name("value"),
-                f.child_by_field_name("field"),
-            ) else {
-                return;
-            };
-            let q = match value.kind() {
-                "self" => Qualifier::SelfReceiver,
-                "identifier" => Qualifier::Name(b.text(value)),
-                _ => Qualifier::Expression,
-            };
-            b.site(SiteKind::Call, field, q, scope);
-            walk(b, value, scope, depth + 1);
-        }
+        "field_expression" => member(b, f, SiteKind::Call, scope, depth + 1),
         "generic_function" => {
             if let Some(inner) = f.child_by_field_name("function") {
                 callee(b, inner, scope, depth + 1);
             }
         }
-        _ => walk(b, f, scope, depth + 1),
+        _ => {
+            let kind = match f.kind() {
+                "index_expression" => SiteKind::ComputedCall,
+                _ => SiteKind::ValueCall,
+            };
+            b.indirect(kind, f, scope);
+            walk(b, f, scope, depth + 1);
+        }
     }
 }
 
@@ -418,6 +488,17 @@ fn bind(b: &mut Builder, pattern: Node, scope: ScopeId, ty: Option<String>, how:
         "scoped_identifier" | "type_identifier" => {}
         kind => {
             let skip = pattern.child_by_field_name("type");
+            if kind == "struct_pattern" {
+                let ty = skip.map(|t| base_type(b, t));
+                for field in children(pattern) {
+                    if field.kind() == "field_pattern"
+                        && let Some(name) = field.child_by_field_name("name")
+                    {
+                        let q = Qualifier::Field(ty.clone());
+                        b.site(SiteKind::Reference, name, q, scope);
+                    }
+                }
+            }
             for (i, child) in children(pattern).into_iter().enumerate() {
                 if Some(child) != skip {
                     let how = How {

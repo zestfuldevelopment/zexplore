@@ -101,8 +101,8 @@ fn visit(b: &mut Builder, node: Node, scope: ScopeId, depth: u32, start: Option<
                 for base in children(bases) {
                     let text = b.text(base);
                     b.facts.scopes[inner].bases.push(text);
+                    supertype(b, base, inner, d);
                 }
-                walk(b, bases, scope, d);
             }
             if let Some(body) = node.child_by_field_name("body") {
                 walk(b, body, inner, d);
@@ -180,6 +180,7 @@ fn visit(b: &mut Builder, node: Node, scope: ScopeId, depth: u32, start: Option<
                 callee(b, f, scope, d);
             }
             if let Some(args) = node.child_by_field_name("arguments") {
+                keywords(b, node, args, scope);
                 walk(b, args, scope, d);
             }
         }
@@ -188,18 +189,7 @@ fn visit(b: &mut Builder, node: Node, scope: ScopeId, depth: u32, start: Option<
                 walk(b, v, scope, d);
             }
         }
-        "attribute" => {
-            let object = node.child_by_field_name("object");
-            if let (Some(o), Some(attr)) = (object, node.child_by_field_name("attribute"))
-                && o.kind() == "identifier"
-            {
-                let qualifier = Qualifier::Name(b.text(o));
-                b.site(SiteKind::Reference, attr, qualifier, scope);
-            }
-            if let Some(o) = object {
-                walk(b, o, scope, d);
-            }
-        }
+        "attribute" => member(b, node, SiteKind::Reference, scope, d),
         "decorator" => {
             // A bare decorator is applied to the definition, which is a call.
             match node.named_child(0) {
@@ -211,6 +201,38 @@ fn visit(b: &mut Builder, node: Node, scope: ScopeId, depth: u32, start: Option<
         "identifier" => b.site(SiteKind::Reference, node, Qualifier::None, scope),
         "comment" => {}
         _ => walk_children(b, node, scope, d),
+    }
+}
+
+/// A base class of the class whose member scope is `inner`.
+fn supertype(b: &mut Builder, base: Node, inner: ScopeId, depth: u32) {
+    let outside = b.facts.scopes[inner].parent.unwrap_or(inner);
+    match base.kind() {
+        "identifier" => b.site(SiteKind::Base, base, Qualifier::None, inner),
+        "attribute" => {
+            let (Some(object), Some(attr)) = (
+                base.child_by_field_name("object"),
+                base.child_by_field_name("attribute"),
+            ) else {
+                return;
+            };
+            let q = b
+                .chain(object, "attribute", "object", "attribute")
+                .map_or(Qualifier::Expression, Qualifier::Name);
+            b.site(SiteKind::Base, attr, q, inner);
+            walk(b, object, outside, depth);
+        }
+        // `Base[T]`
+        "subscript" => {
+            if let Some(value) = base.child_by_field_name("value") {
+                supertype(b, value, inner, depth);
+                let mut cursor = base.walk();
+                for part in base.children_by_field_name("subscript", &mut cursor) {
+                    walk(b, part, outside, depth);
+                }
+            }
+        }
+        _ => walk(b, base, outside, depth),
     }
 }
 
@@ -261,6 +283,21 @@ fn pattern(b: &mut Builder, node: Node, scope: ScopeId, depth: u32) {
                     walk(b, child, scope, d);
                 } else {
                     pattern(b, child, scope, d);
+                }
+            }
+            // `case C(name=n)` names the field `name` of `C`.
+            let parts = children(node);
+            let class = parts.first().map(|c| b.text(*c));
+            for part in parts.iter().skip(1) {
+                let inner = match part.kind() {
+                    "case_pattern" => part.named_child(0),
+                    _ => Some(*part),
+                };
+                if let Some(keyword) = inner.filter(|i| i.kind() == "keyword_pattern")
+                    && let Some(name) = keyword.named_child(0)
+                {
+                    let q = Qualifier::Field(class.clone());
+                    b.site(SiteKind::Reference, name, q, scope);
                 }
             }
         }
@@ -319,6 +356,12 @@ fn assignment(b: &mut Builder, node: Node, scope: ScopeId, depth: u32, first: u3
             walk(b, left, scope, depth);
         } else {
             bind(b, left, scope, ty, depth);
+            if left.kind() == "identifier"
+                && node.kind() == "assignment"
+                && let Some(value) = node.child_by_field_name("right")
+            {
+                b.holds(scope, left, value);
+            }
         }
         return;
     };
@@ -399,24 +442,63 @@ fn callee(b: &mut Builder, f: Node, scope: ScopeId, depth: u32) {
     }
     match f.kind() {
         "identifier" => b.site(SiteKind::Call, f, Qualifier::None, scope),
-        "attribute" => {
-            let (Some(object), Some(attr)) = (
-                f.child_by_field_name("object"),
-                f.child_by_field_name("attribute"),
-            ) else {
-                return;
+        "attribute" => member(b, f, SiteKind::Call, scope, depth + 1),
+        _ => {
+            let computed = match f.kind() {
+                "subscript" => true,
+                // `getattr(x, name)(..)` picks its callee by name.
+                "call" => f
+                    .child_by_field_name("function")
+                    .is_some_and(|inner| b.text(inner) == "getattr"),
+                _ => false,
             };
-            let q = match object.kind() {
-                "identifier" if matches!(b.text(object).as_str(), "self" | "cls") => {
-                    Qualifier::SelfReceiver
-                }
-                "identifier" => Qualifier::Name(b.text(object)),
-                _ => Qualifier::Expression,
+            let kind = match computed {
+                true => SiteKind::ComputedCall,
+                false => SiteKind::ValueCall,
             };
-            b.site(SiteKind::Call, attr, q, scope);
-            walk(b, object, scope, depth + 1);
+            b.indirect(kind, f, scope);
+            walk(b, f, scope, depth + 1);
         }
-        _ => walk(b, f, scope, depth + 1),
+    }
+}
+
+/// `object.name`: a use of a member of the object.
+fn member(b: &mut Builder, node: Node, kind: SiteKind, scope: ScopeId, depth: u32) {
+    let object = node.child_by_field_name("object");
+    let attribute = node.child_by_field_name("attribute");
+    if let (Some(o), Some(attr)) = (object, attribute) {
+        let q = match o.kind() {
+            "identifier" if matches!(b.text(o).as_str(), "self" | "cls") => Qualifier::SelfReceiver,
+            "call" => o
+                .child_by_field_name("function")
+                .and_then(|f| b.chain(f, "attribute", "object", "attribute"))
+                .map_or(Qualifier::Expression, Qualifier::New),
+            _ => b
+                .chain(o, "attribute", "object", "attribute")
+                .map_or(Qualifier::Expression, Qualifier::Name),
+        };
+        b.site(kind, attr, q, scope);
+    }
+    if let Some(o) = object {
+        walk(b, o, scope, depth);
+    }
+}
+
+/// The keywords of a call, which may name fields of the class that is called.
+fn keywords(b: &mut Builder, call: Node, arguments: Node, scope: ScopeId) {
+    let Some(callee) = call
+        .child_by_field_name("function")
+        .and_then(|f| b.chain(f, "attribute", "object", "attribute"))
+    else {
+        return;
+    };
+    for argument in children(arguments) {
+        if argument.kind() == "keyword_argument"
+            && let Some(name) = argument.child_by_field_name("name")
+        {
+            let q = Qualifier::Field(Some(callee.clone()));
+            b.site(SiteKind::Reference, name, q, scope);
+        }
     }
 }
 

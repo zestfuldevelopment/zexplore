@@ -14,7 +14,7 @@ use tree_sitter::{Node, Parser, Tree};
 
 use crate::evidence::Producer;
 use crate::facts::{
-    Binding, Definition, DefinitionId, FileFacts, Gaps, Import, Language, Lines, Position,
+    Binding, Definition, DefinitionId, FileFacts, Gaps, Holds, Import, Language, Lines, Position,
     Qualifier, Scope, ScopeId, ScopeKind, Site, SiteKind, SymbolKind, Token,
 };
 
@@ -130,6 +130,7 @@ fn on_this_thread(grammar: Grammar, source: &[u8]) -> FileFacts {
             scopes: vec![new_scope(None, ScopeKind::Module)],
             sites: Vec::new(),
             imports: Vec::new(),
+            exports: Vec::new(),
             gaps: Gaps {
                 parse_errors: count_errors(&tree),
                 ..Gaps::default()
@@ -167,6 +168,9 @@ fn drop_nameless(facts: &mut FileFacts) {
         })
         .collect();
     facts.definitions.retain(|d| !d.name.text.is_empty());
+    facts
+        .exports
+        .retain(|e| !e.exported.text.is_empty() && !e.local.text.is_empty());
     for scope in &mut facts.scopes {
         scope.definition = scope.definition.and_then(|d| ids[d]);
         scope.type_name.take_if(|t| t.is_empty());
@@ -385,8 +389,25 @@ impl Builder<'_> {
                 written_type,
                 from,
                 or_constant,
+                holds: Holds::Unknown,
             };
             self.bind_name(scope, text, binding);
+        }
+    }
+
+    /// Records what the local that was just bound as `name` is given.
+    fn holds(&mut self, scope: ScopeId, name: Node, value: Node) {
+        let holds = match value.kind() {
+            "closure_expression" | "arrow_function" | "function_expression" | "lambda" => {
+                Holds::Function
+            }
+            "identifier" => Holds::Name(self.text(value)),
+            _ => return,
+        };
+        let text = self.text(name);
+        let bound = self.facts.scopes[scope].names.get_mut(&text);
+        if let Some(Binding::Local { holds: of, .. }) = bound.and_then(|b| b.last_mut()) {
+            *of = holds;
         }
     }
 
@@ -430,6 +451,33 @@ impl Builder<'_> {
             scope,
             re_export,
         });
+    }
+
+    /// A call whose callee is not a name. It is marked at the callee's first token.
+    fn indirect(&mut self, kind: SiteKind, callee: Node, scope: ScopeId) {
+        let mut first = callee;
+        while let Some(child) = first.child(0) {
+            first = child;
+        }
+        self.site(kind, first, Qualifier::Expression, scope);
+    }
+
+    /// The dotted text of a chain of names, `a.b.c`, or `None` if it holds anything else.
+    /// `object` and `member` are the grammar's field names for the two sides.
+    fn chain(&self, node: Node, access: &str, object: &str, member: &str) -> Option<String> {
+        let mut parts = Vec::new();
+        let mut at = node;
+        // A loop, not recursion: a chain can be arbitrarily long.
+        while at.kind() == access && parts.len() < MAX_DEPTH as usize {
+            parts.push(self.text(at.child_by_field_name(member)?));
+            at = at.child_by_field_name(object)?;
+        }
+        if at.kind() != "identifier" {
+            return None;
+        }
+        parts.push(self.text(at));
+        parts.reverse();
+        Some(parts.join("."))
     }
 
     fn cut_off(&mut self) {
