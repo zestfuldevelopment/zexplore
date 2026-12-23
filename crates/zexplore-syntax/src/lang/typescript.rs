@@ -97,6 +97,7 @@ fn visit(b: &mut Builder, node: Node, scope: ScopeId, depth: u32, start: Option<
             if kind == SymbolKind::Function {
                 b.own_this.insert(inner);
             }
+            computed_name(b, name, scope, d);
             for child in children(node) {
                 if child != name {
                     walk(b, child, inner, d);
@@ -242,7 +243,8 @@ fn visit(b: &mut Builder, node: Node, scope: ScopeId, depth: u32, start: Option<
         // A type written in place. Its members are not symbols.
         "object_type" => {
             for member in children(node) {
-                let own = member.child_by_field_name("name");
+                // A computed name, as `[Flags.A]`, is a use of what it names.
+                let own = member.child_by_field_name("name").filter(|n| is_static(*n));
                 if matches!(member.kind(), "property_signature" | "method_signature") {
                     for child in children(member) {
                         if Some(child) != own {
@@ -271,6 +273,7 @@ fn visit(b: &mut Builder, node: Node, scope: ScopeId, depth: u32, start: Option<
         "public_field_definition" => {
             if let Some(name) = name {
                 b.define(SymbolKind::Field, written(name), first, node, scope);
+                computed_name(b, name, scope, d);
                 for child in children(node) {
                     if child != name {
                         walk(b, child, scope, d);
@@ -452,6 +455,7 @@ fn object(
                 let def = b.declare(SymbolKind::Method, method, line_of(child), child, scope);
                 let inner = b.body(def, ScopeKind::Function);
                 b.own_this.insert(inner);
+                computed_name(b, name, scope, depth + 1);
                 for part in children(child) {
                     if part != name {
                         walk(b, part, inner, depth + 1);
@@ -474,6 +478,15 @@ fn variable(b: &mut Builder, node: Node, scope: ScopeId, depth: u32, first: u32)
     let function =
         value.filter(|v| top && matches!(v.kind(), "arrow_function" | "function_expression"));
     let ty = annotation(b, node).or_else(|| value.and_then(|v| constructed(b, v)));
+    // A function's or a class's definition is all that is read below, so its variable's
+    // written type is read here.
+    let holds_definition = function.is_some() || value.is_some_and(|v| v.kind() == "class");
+    if top
+        && holds_definition
+        && let Some(written_type) = node.child_by_field_name("type")
+    {
+        walk(b, written_type, scope, depth);
+    }
     if name.kind() != "identifier" {
         if top {
             let mut names = Vec::new();
@@ -873,6 +886,13 @@ fn targets<'t>(
                 targets(b, child, scope, depth + 1, names);
             }
         }
+    }
+}
+
+/// Reads the expression in a member's name that is computed, as in `[Flags.A]() {}`.
+fn computed_name(b: &mut Builder, name: Node, scope: ScopeId, depth: u32) {
+    if name.kind() == "computed_property_name" {
+        walk(b, name, scope, depth);
     }
 }
 
