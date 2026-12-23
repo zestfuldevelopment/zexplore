@@ -375,3 +375,86 @@ fn exp_acc_006_the_producer_names_the_grammar_that_is_locked() {
         assert!(lock.contains(&entry), "{entry}");
     }
 }
+
+/// The table of symbols in docs/design/graph-semantics.md.
+#[test]
+fn exp_acc_001_each_kind_of_declaration_is_a_symbol_or_not() {
+    let cases: [(Grammar, &str, &[&str]); 3] = [
+        (
+            Grammar::Python,
+            "X = 1\nX = 2\nclass C:\n    a = 1\n    b: int\n    c, d = 1, 2\n    a = 3\n\
+             \x20   def f(self):\n        self.e = 1\ndef g():\n    h = 1\n    class I:\n        pass\n",
+            &[
+                "X variable",
+                "C class",
+                "C.a field",
+                "C.b field",
+                "C.c field",
+                "C.d field",
+                "C.f method",
+                "g function",
+                "g.I class",
+            ],
+        ),
+        (
+            Grammar::TypeScript,
+            "interface I { a: { b: string }; m(): void }\ntype T = { c: string; n(): void };\n\
+             enum U { A, B = 2 }\n\
+             class C { d = 1; constructor(private e: number, readonly f: string, g: number) {} }\n\
+             namespace N { const h = 1; }\nconst o = { k: 1, l: () => 1 };\n\
+             function p() { const x = () => 1; const y = function z() {}; interface J { q: A } }\n",
+            &[
+                "I interface",
+                "I.a field",
+                "I.m method",
+                "T type_alias",
+                "U enum",
+                "U.A enum_member",
+                "U.B enum_member",
+                "C class",
+                "C.d field",
+                "C.constructor method",
+                "C.e field",
+                "C.f field",
+                "h constant",
+                "o constant",
+                "p function",
+                "p.J interface",
+                "p.J.q field",
+            ],
+        ),
+        (
+            Grammar::Rust,
+            "struct S { a: u32 }\nenum E { V, W(u32) }\ntrait T { const K: u32; }\n\
+             impl T for S { const K: u32 = 1; }\n\
+             fn f() { const L: u32 = 1; static M: u32 = 2; struct Inner; let n = || 1; }\n",
+            &[
+                "S struct",
+                "S.a field",
+                "E enum",
+                "E.V enum_member",
+                "E.W enum_member",
+                "T interface",
+                "T.K constant",
+                "<S as T>.K constant",
+                "f function",
+                "f.L constant",
+                "f.M constant",
+                "f.Inner struct",
+            ],
+        ),
+    ];
+    for (grammar, source, expected) in cases {
+        let f = facts(grammar, source);
+        assert_eq!(f.gaps.parse_errors, 0, "{grammar:?}");
+        let found: Vec<_> = f
+            .definitions
+            .iter()
+            .map(|d| {
+                let kind = serde_json::to_value(d.kind).unwrap();
+                format!("{} {}", d.qualified_name, kind.as_str().unwrap())
+            })
+            .collect();
+        assert_eq!(found, expected, "{grammar:?}");
+    }
+}

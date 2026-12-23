@@ -1,7 +1,7 @@
 use tree_sitter::Node;
 
 use super::{Builder, MAX_DEPTH, children, line_of};
-use crate::facts::{Qualifier, ScopeId, ScopeKind, SiteKind, SymbolKind};
+use crate::facts::{Position, Qualifier, ScopeId, ScopeKind, SiteKind, SymbolKind};
 
 pub(super) fn walk(b: &mut Builder, node: Node, scope: ScopeId, depth: u32) {
     visit(b, node, scope, depth, None);
@@ -102,7 +102,11 @@ fn visit(b: &mut Builder, node: Node, scope: ScopeId, depth: u32, attribute: Opt
                 // `x.f()` calls a method, so a field is not found by name.
                 b.declare(SymbolKind::Field, name, first, node, scope);
             } else {
-                b.define(SymbolKind::Constant, name, first, node, scope);
+                let kind = match node.kind() {
+                    "enum_variant" => SymbolKind::EnumMember,
+                    _ => SymbolKind::Constant,
+                };
+                b.define(kind, name, first, node, scope);
             }
             for child in children(node) {
                 if child != name {
@@ -138,7 +142,16 @@ fn visit(b: &mut Builder, node: Node, scope: ScopeId, depth: u32, attribute: Opt
                 }
             }
             if let Some(pattern) = node.child_by_field_name("pattern") {
-                bind(b, pattern, scope, ty, d);
+                // A `let` binds from its end. With `else` the pattern can fail to match.
+                let how = if node.kind() == "let_declaration" {
+                    How {
+                        from: Some(end_of(node)),
+                        refutable: node.child_by_field_name("alternative").is_some(),
+                    }
+                } else {
+                    How::default()
+                };
+                bind(b, pattern, scope, ty, how, d);
             }
         }
         "block" => {
@@ -162,14 +175,18 @@ fn visit(b: &mut Builder, node: Node, scope: ScopeId, depth: u32, attribute: Opt
                 if p.kind() == "match_pattern" {
                     for part in children(p) {
                         if Some(part) != guard {
-                            bind(b, part, inner, None, d);
+                            let how = How {
+                                from: None,
+                                refutable: true,
+                            };
+                            bind(b, part, inner, None, how, d);
                         }
                     }
                     if let Some(g) = guard {
                         walk(b, g, inner, d);
                     }
                 } else {
-                    bind(b, p, inner, None, d);
+                    bind(b, p, inner, None, How::default(), d);
                 }
             }
             if let Some(p) = parameters {
@@ -177,7 +194,7 @@ fn visit(b: &mut Builder, node: Node, scope: ScopeId, depth: u32, attribute: Opt
                     if param.kind() == "parameter" {
                         walk(b, param, inner, d);
                     } else {
-                        bind(b, param, inner, None, d);
+                        bind(b, param, inner, None, How::default(), d);
                     }
                 }
             }
@@ -195,16 +212,21 @@ fn visit(b: &mut Builder, node: Node, scope: ScopeId, depth: u32, attribute: Opt
                     "let_chain" => children(condition),
                     _ => vec![condition],
                 };
-                for (i, part) in parts.into_iter().enumerate() {
+                for part in parts {
                     if part.kind() != "let_condition" {
                         walk(b, part, inner, d);
                         continue;
                     }
                     if let Some(v) = part.child_by_field_name("value") {
-                        walk(b, v, if i == 0 { scope } else { inner }, d);
+                        walk(b, v, inner, d);
                     }
                     if let Some(p) = part.child_by_field_name("pattern") {
-                        bind(b, p, inner, None, d);
+                        // Later conditions and the body see it, this value does not.
+                        let how = How {
+                            from: Some(end_of(part)),
+                            refutable: true,
+                        };
+                        bind(b, p, inner, None, how, d);
                     }
                 }
             }
@@ -334,24 +356,50 @@ fn constructor(b: &Builder, v: Node) -> Option<String> {
     }
 }
 
-fn bind(b: &mut Builder, pattern: Node, scope: ScopeId, ty: Option<String>, depth: u32) {
+/// How a pattern binds.
+#[derive(Clone, Copy, Default)]
+struct How {
+    from: Option<Position>,
+    refutable: bool,
+}
+
+fn end_of(node: Node) -> Position {
+    let end = node.end_position();
+    Position {
+        line: end.row as u32 + 1,
+        column: end.column as u32 + 1,
+    }
+}
+
+fn bind(b: &mut Builder, pattern: Node, scope: ScopeId, ty: Option<String>, how: How, depth: u32) {
     if depth > MAX_DEPTH {
         b.cut_off();
         return;
     }
     match pattern.kind() {
-        // By Rust's naming rules a capitalised name in a pattern is a constant or a variant.
-        "identifier" | "shorthand_field_identifier" => {
-            if !b.text(pattern).starts_with(char::is_uppercase) {
-                b.local(scope, pattern, ty);
+        "identifier" => {
+            // The name may be a constant's, so it is a use of it as well.
+            if how.refutable {
+                b.site(SiteKind::Reference, pattern, Qualifier::None, scope);
             }
+            b.local_from(scope, pattern, ty, how.from, how.refutable);
         }
+        "shorthand_field_identifier" => b.local_from(scope, pattern, ty, how.from, false),
         "scoped_identifier" | "type_identifier" => {}
-        _ => {
+        kind => {
             let skip = pattern.child_by_field_name("type");
-            for child in children(pattern) {
+            // After `mut`, `ref` or before `@` a name can only bind.
+            for (i, child) in children(pattern).into_iter().enumerate() {
                 if Some(child) != skip {
-                    bind(b, child, scope, ty.clone(), depth + 1);
+                    let how = How {
+                        refutable: how.refutable
+                            && !matches!(
+                                (kind, i),
+                                ("mut_pattern" | "ref_pattern", _) | ("captured_pattern", 0)
+                            ),
+                        ..how
+                    };
+                    bind(b, child, scope, ty.clone(), how, depth + 1);
                 }
             }
         }

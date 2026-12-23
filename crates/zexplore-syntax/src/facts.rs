@@ -50,6 +50,7 @@ pub enum SymbolKind {
     Constant,
     Variable,
     Field,
+    EnumMember,
     Macro,
 }
 
@@ -91,6 +92,14 @@ pub enum Binding {
     /// A parameter or local, with its written type if it has one. It hides outer names.
     Local {
         written_type: Option<String>,
+        /// Where it starts to be seen, for a Rust `let`: after its initializer. A site before
+        /// this, in this scope or one inside it, does not see the binding. None: the whole
+        /// scope sees it.
+        from: Option<Position>,
+        /// A bare name in a Rust pattern that can fail to match. It names the constant, unit
+        /// struct or variant of that name if one is visible outside this binding, and binds a
+        /// local only if not. One file cannot tell, so the name has a site too.
+        or_constant: bool,
     },
 }
 

@@ -291,8 +291,8 @@ fn pattern(b: &mut Builder, node: Node, scope: ScopeId, depth: u32) {
     }
 }
 
-/// `left = right` and the targets of `for`. At module level an assignment to a new name
-/// declares a variable. Assigning to it again does not declare another.
+/// `left = right` and the targets of `for`. An assignment to a new name declares a variable
+/// at module level and a field in a class body. Assigning to it again does not declare another.
 fn assignment(b: &mut Builder, node: Node, scope: ScopeId, depth: u32, first: u32) {
     let left = node.child_by_field_name("left");
     let ty = node
@@ -308,19 +308,31 @@ fn assignment(b: &mut Builder, node: Node, scope: ScopeId, depth: u32, first: u3
         }
     }
     let Some(left) = left else { return };
-    let top = b.facts.scopes[scope].kind == ScopeKind::Module;
-    if left.kind() == "identifier" && top && node.kind() == "assignment" {
+    let declares = match b.facts.scopes[scope].kind {
+        _ if node.kind() != "assignment" => None,
+        ScopeKind::Module if left.kind() == "identifier" => Some(SymbolKind::Variable),
+        ScopeKind::Type if left.kind() == "identifier" => Some(SymbolKind::Field),
+        ScopeKind::Type if matches!(left.kind(), "pattern_list" | "tuple_pattern") => {
+            for target in children(left) {
+                if target.kind() == "identifier" {
+                    b.define(SymbolKind::Field, target, first, node, scope);
+                }
+            }
+            return;
+        }
+        _ => None,
+    };
+    if let Some(kind) = declares {
         let again = b.facts.scopes[scope]
             .names
             .get(&b.text(left))
             .is_some_and(|bound| {
                 bound.iter().any(|binding| {
-                    matches!(binding, Binding::Definition(d)
-                        if b.facts.definitions[*d].kind == SymbolKind::Variable)
+                    matches!(binding, Binding::Definition(d) if b.facts.definitions[*d].kind == kind)
                 })
             });
         if !again {
-            b.define(SymbolKind::Variable, left, first, node, scope);
+            b.define(kind, left, first, node, scope);
         }
     } else if left.kind() == "attribute" {
         walk(b, left, scope, depth);

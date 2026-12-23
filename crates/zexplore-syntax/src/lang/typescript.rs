@@ -125,17 +125,61 @@ fn visit(b: &mut Builder, node: Node, scope: ScopeId, depth: u32, start: Option<
                 }
             }
         }
-        "enum_declaration" | "type_alias_declaration" => {
+        "type_alias_declaration" => {
             let Some(name) = name else { return };
-            let kind = if node.kind() == "enum_declaration" {
-                SymbolKind::Enum
-            } else {
-                SymbolKind::TypeAlias
-            };
-            b.define(kind, name, first, node, scope);
+            b.define(SymbolKind::TypeAlias, name, first, node, scope);
             for child in children(node) {
                 if child != name {
                     walk(b, child, scope, d);
+                }
+            }
+        }
+        "enum_declaration" => {
+            let Some(name) = name else { return };
+            let def = b.define(SymbolKind::Enum, name, first, node, scope);
+            let inner = b.body(def, ScopeKind::Type);
+            let Some(body) = node.child_by_field_name("body") else {
+                return;
+            };
+            for member in children(body) {
+                let (id, value) = match member.kind() {
+                    "enum_assignment" => (
+                        member.child_by_field_name("name"),
+                        member.child_by_field_name("value"),
+                    ),
+                    _ => (Some(member), None),
+                };
+                if let Some(id) = id.filter(|id| id.kind() == "property_identifier") {
+                    b.define(SymbolKind::EnumMember, id, line_of(member), member, inner);
+                }
+                if let Some(v) = value {
+                    walk(b, v, inner, d);
+                }
+            }
+        }
+        // Reached in an interface's body only: a type literal's members are read below.
+        "property_signature" => {
+            if let Some(n) = name.filter(|n| n.kind() == "property_identifier") {
+                b.define(SymbolKind::Field, n, first, node, scope);
+            }
+            for child in children(node) {
+                if Some(child) != name {
+                    walk(b, child, scope, d);
+                }
+            }
+        }
+        // A type written in place. Its members are not symbols.
+        "object_type" => {
+            for member in children(node) {
+                let own = member.child_by_field_name("name");
+                if matches!(member.kind(), "property_signature" | "method_signature") {
+                    for child in children(member) {
+                        if Some(child) != own {
+                            walk(b, child, scope, d);
+                        }
+                    }
+                } else {
+                    walk(b, member, scope, d);
                 }
             }
         }
@@ -159,6 +203,18 @@ fn visit(b: &mut Builder, node: Node, scope: ScopeId, depth: u32, start: Option<
                 }
             }
             if let Some(p) = pattern {
+                // `constructor(private x: T)` declares a field of the class as well.
+                let mut cursor = node.walk();
+                let declares = node
+                    .children(&mut cursor)
+                    .any(|c| matches!(c.kind(), "accessibility_modifier" | "readonly"));
+                if let Some(class) = b.facts.scopes[scope].parent
+                    && declares
+                    && p.kind() == "identifier"
+                    && b.facts.scopes[class].kind == ScopeKind::Type
+                {
+                    b.define(SymbolKind::Field, p, first, node, class);
+                }
                 bind(b, p, scope, ty, d);
             }
         }

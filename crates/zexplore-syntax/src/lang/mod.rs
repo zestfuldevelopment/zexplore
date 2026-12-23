@@ -318,9 +318,25 @@ impl Builder<'_> {
     }
 
     fn local(&mut self, scope: ScopeId, name: Node, written_type: Option<String>) {
+        self.local_from(scope, name, written_type, None, false);
+    }
+
+    fn local_from(
+        &mut self,
+        scope: ScopeId,
+        name: Node,
+        written_type: Option<String>,
+        from: Option<Position>,
+        or_constant: bool,
+    ) {
         let text = self.text(name);
         if !self.elsewhere.contains(&(scope, text.clone())) {
-            self.bind_name(scope, text, Binding::Local { written_type });
+            let binding = Binding::Local {
+                written_type,
+                from,
+                or_constant,
+            };
+            self.bind_name(scope, text, binding);
         }
     }
 
