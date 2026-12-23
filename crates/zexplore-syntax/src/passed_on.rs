@@ -60,6 +60,17 @@ pub(crate) fn modules(
             }
             // What gives any module counts, however it is used.
             Some(Load::Loader) => found.computed_loads.push(position(node)),
+            // `globals()` gives the module's own names, as `sys.modules[__name__]` does.
+            Some(Load::Own(at)) => {
+                let at = position(at);
+                if gives_own_names(here, source) {
+                    found.whole.insert(at);
+                }
+                found.required.push(Token {
+                    text: "__name__".to_owned(),
+                    at,
+                });
+            }
             _ => {}
         }
         // An import says what a name stands for and passes nothing on. `import a = b.c` does
@@ -136,17 +147,6 @@ struct PythonNames<'s> {
     globals: BTreeSet<&'s [u8]>,
 }
 
-/// The name that one entry of an import statement takes, and the one it gets.
-fn taken_and_bound(entry: Node) -> (Option<Node>, Option<Node>) {
-    match entry.kind() {
-        "aliased_import" => (
-            entry.child_by_field_name("name"),
-            entry.child_by_field_name("alias"),
-        ),
-        _ => (Some(entry), Some(entry)),
-    }
-}
-
 fn python_names<'s>(root: Node, source: &'s [u8]) -> PythonNames<'s> {
     let mut found = PythonNames {
         has_builtins: true,
@@ -156,7 +156,6 @@ fn python_names<'s>(root: Node, source: &'s [u8]) -> PythonNames<'s> {
     each_node(root, |here| {
         let node = here.node;
         let text = |n: Node| &source[n.byte_range()];
-        let lossy = |n: Node| String::from_utf8_lossy(&source[n.byte_range()]).into_owned();
         let mut cursor = node.walk();
         match node.kind() {
             "identifier" if matches!(text(node), b"getattr" | b"hasattr") => {
@@ -168,24 +167,12 @@ fn python_names<'s>(root: Node, source: &'s [u8]) -> PythonNames<'s> {
                 let listed = node.named_children(&mut cursor);
                 found.globals.extend(listed.map(text));
             }
-            "import_statement" => {
-                for name in node.children_by_field_name("name", &mut cursor) {
-                    if let (Some(of), Some(to)) = taken_and_bound(name)
-                        && text(of) == b"sys"
-                    {
-                        found.tables.push(format!("{}.modules", lossy(to)));
-                    }
-                }
-            }
             "import_from_statement" => {
                 let of_sys = node.child_by_field_name("module_name");
                 if of_sys.is_some_and(|m| text(m) == b"sys") {
-                    for name in node.children_by_field_name("name", &mut cursor) {
-                        if let (Some(of), Some(to)) = taken_and_bound(name)
-                            && text(of) == b"modules"
-                        {
-                            found.tables.push(lossy(to));
-                        }
+                    let mut listed = node.children_by_field_name("name", &mut cursor);
+                    if listed.any(|n| text(n) == b"modules") {
+                        found.tables.push("modules".to_owned());
                     }
                 }
             }
@@ -333,14 +320,16 @@ enum Load<'t> {
     Written(String, Node<'t>),
     /// A path that is put together at run time, so it may lead to any module.
     Computed,
-    /// Something that gives any module to whoever has it: the table of all modules, or a maker
-    /// of `require`.
+    /// Something that gives any module to whoever has it: the table of all modules, a loader
+    /// that is renamed or taken as a value, `runpy`, or a maker of `require`.
     Loader,
+    /// The module's own names as a mapping, with the node where the edge to it stands.
+    Own(Node<'t>),
 }
 
 /// The module that `node` loads: `require(..)`, `import(..)`, `import x = require(..)`,
-/// `importlib.import_module(..)`, `__import__(..)`, `sys.modules` by one of `tables`, or
-/// `createRequire`.
+/// `importlib.import_module(..)`, `__import__(..)`, `sys.modules` by one of `tables`, a loader
+/// by itself, or the module's own names.
 fn loaded<'t>(
     here: At<'_, 't>,
     language: Language,
@@ -372,6 +361,12 @@ fn loaded<'t>(
                 .find(|c| c.kind() == "import_require_clause")?;
             clause.child_by_field_name("source").map(load)
         }
+        (Language::TypeScript, "identifier") if text(node) == "require" => {
+            is_taken_as_value(here, source).then_some(Load::Loader)
+        }
+        (Language::Python, "import_statement" | "import_from_statement") => {
+            imports_a_loader(node, source).then_some(Load::Loader)
+        }
         (Language::TypeScript, "call_expression") => {
             let function = node.child_by_field_name("function")?;
             if text(function).ends_with("createRequire") {
@@ -382,6 +377,23 @@ fn loaded<'t>(
         }
         (Language::Python, "call") => {
             let function = node.child_by_field_name("function")?;
+            // Without an argument, `vars` and `locals` give the module's names only outside of a
+            // function and a class.
+            let arguments = node.child_by_field_name("arguments")?;
+            let at_top = !here.above.iter().any(|n| {
+                matches!(
+                    n.kind(),
+                    "function_definition" | "class_definition" | "lambda"
+                )
+            });
+            let is_own = match text(function) {
+                "globals" => true,
+                "vars" | "locals" => at_top,
+                _ => false,
+            };
+            if is_own && arguments.named_child_count() == 0 {
+                return Some(Load::Own(arguments));
+            }
             let (name, of) = match function.kind() {
                 "attribute" => (
                     function.child_by_field_name("attribute").map(text),
@@ -432,10 +444,93 @@ fn loaded<'t>(
             }
             Some(load(key))
         }
+        (Language::Python, "attribute" | "identifier")
+            if matches!(
+                text(node),
+                "import_module" | "importlib.import_module" | "__import__"
+            ) =>
+        {
+            is_taken_as_value(here, source).then_some(Load::Loader)
+        }
         (Language::Python, "attribute" | "identifier") if is_table(node) => {
             keeps_the_table(here, source).then_some(Load::Loader)
         }
         _ => None,
+    }
+}
+
+/// Whether a Python import brings in a loader that no other rule follows: `runpy`, or
+/// `importlib`, `import_module`, `sys` or `sys.modules` under another name.
+fn imports_a_loader(node: Node, source: &[u8]) -> bool {
+    let text = |n: Node| &source[n.byte_range()];
+    let from = node.child_by_field_name("module_name").map(text);
+    if from == Some(b"runpy") {
+        return true;
+    }
+    let mut cursor = node.walk();
+    (node.children_by_field_name("name", &mut cursor)).any(|entry| {
+        let renamed = entry.kind() == "aliased_import";
+        let name = match renamed {
+            true => entry.child_by_field_name("name").map(text),
+            false => Some(text(entry)),
+        };
+        match (from, name) {
+            (None, Some(b"runpy")) => true,
+            (None, Some(b"importlib" | b"sys")) => renamed,
+            (Some(b"importlib"), Some(b"import_module")) | (Some(b"sys"), Some(b"modules")) => {
+                renamed
+            }
+            _ => false,
+        }
+    })
+}
+
+/// Whether a loader is used other than to call it or to read a member of it, where it is not
+/// being declared.
+fn is_taken_as_value(here: At, source: &[u8]) -> bool {
+    let Some(parent) = here.parent() else {
+        return false;
+    };
+    let (node, parent) = (here.node, parent.node);
+    let is = |field: &str| parent.child_by_field_name(field) == Some(node);
+    match parent.kind() {
+        "call" | "call_expression" => !is("function"),
+        // Also the last name of a longer one, which is taken with that.
+        "attribute" | "member_expression" => false,
+        "function_definition"
+        | "function_declaration"
+        | "variable_declarator"
+        | "keyword_argument" => !is("name"),
+        "parameters" | "required_parameter" => false,
+        "unary_expression" => {
+            let operator = parent.child_by_field_name("operator");
+            operator.is_none_or(|o| &source[o.byte_range()] != b"typeof")
+        }
+        _ => true,
+    }
+}
+
+/// Whether the mapping of a module's own names is used other than to take, set or ask for one.
+fn gives_own_names(here: At, source: &[u8]) -> bool {
+    let Some(parent) = here.parent() else {
+        return false;
+    };
+    let (node, parent) = (here.node, parent.node);
+    match parent.kind() {
+        "expression_statement" => false,
+        "subscript" => parent.child_by_field_name("value") != Some(node),
+        // `"x" in globals()`
+        "comparison_operator" => {
+            let mut cursor = parent.walk();
+            !(parent.children(&mut cursor))
+                .any(|c| matches!(&source[c.byte_range()], b"in" | b"not in"))
+        }
+        // `globals().update(..)` only writes.
+        "attribute" => {
+            let taken = parent.child_by_field_name("attribute");
+            taken.is_none_or(|t| &source[t.byte_range()] != b"update")
+        }
+        _ => true,
     }
 }
 
