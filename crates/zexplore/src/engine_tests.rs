@@ -940,6 +940,83 @@ fn exp_cov_002_a_file_outside_the_requested_scope_is_not_called_skipped() {
     }
 }
 
+/// EXP-COV-002: a file that the request leaves out counts once, and only if it is missing now.
+#[test]
+fn exp_cov_002_files_outside_the_requested_scope_are_counted_like_those_inside() {
+    let project = two_parsers("counted");
+    let root = &project.engine.worktree.root;
+    let narrow = json!(["config.py", "main.py"]);
+    let ask = || {
+        project.ask(with(
+            in_file("parse_config", "config.py"),
+            "scope",
+            narrow.clone(),
+        ))
+    };
+    let is_stale = |result: &QueryResult| codes(result).contains(&"stale_files".to_owned());
+
+    project.write("huge.py", "from config import parse_config\n");
+    project.index(&uses());
+    assert_eq!((skipped(&ask()), is_stale(&ask())), ((vec![], 1), false));
+    // The index says that it was too large. That was another file.
+    project.write("huge.py", "x = 1\n");
+    assert_eq!((skipped(&ask()), is_stale(&ask())), ((vec![], 0), true));
+    fs::remove_file(root.join("huge.py")).unwrap();
+    assert_eq!((skipped(&ask()), is_stale(&ask())), ((vec![], 0), true));
+
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink("config.py", root.join("linked.py")).unwrap();
+        project.index(&uses());
+        let request = with(
+            in_file("parse_config", "linked.py"),
+            "scope",
+            json!(["main.py"]),
+        );
+        assert_eq!(skipped(&project.ask(request)), (vec!["linked.py"], 1));
+    }
+}
+
+/// EXP-FRESH-004: an ignore file outside the requested scope decides which files are in it.
+#[test]
+fn exp_fresh_004_an_ignore_file_outside_the_requested_scope_counts() {
+    let files = [
+        ("src/a.py", "def a():\n    pass\n"),
+        ("src/b.py", "def b():\n    pass\n"),
+        ("tsconfig.json", "{}\n"),
+        (".gitignore", "b.py\n"),
+    ];
+    let project = Project::empty("ignore");
+    project.git(&["init", "-q"]);
+    for (path, text) in files {
+        project.write(path, text);
+    }
+    project.index(&[]);
+    let in_src = |request| project.ask(with(request, "scope", json!(["src"])));
+    let stale = |result: &QueryResult| {
+        gaps(result).iter().find_map(|gap| match gap {
+            Gap::StaleFiles {
+                paths,
+                list_complete,
+            } => Some((paths.clone(), *list_complete)),
+            _ => None,
+        })
+    };
+    let named = |path: &str, complete| Some((vec![path.to_owned()], complete));
+    assert_eq!(stale(&in_src(definitions("b"))), None);
+
+    for (rules, changed) in [("", "src/b.py"), ("b.py\na.py\n", "src/a.py")] {
+        project.write(".gitignore", rules);
+        assert_eq!(stale(&in_src(definitions("b"))), named(changed, true));
+        assert_eq!(stale(&in_src(references("b"))), named(changed, false));
+    }
+    // These change nothing in the scope. A target may still be another one.
+    project.write(".gitignore", "b.py\n# nothing new\n");
+    project.write("tsconfig.json", "{\"compilerOptions\": {}}\n");
+    assert_eq!(in_src(definitions("a")).status, Status::Complete);
+    assert_eq!(stale(&in_src(references("a"))), Some((vec![], false)));
+}
+
 /// EXP-COV-002, EXP-FRESH-004: a file that the index could not read can pass a name on. That
 /// counts also if the request leaves the file out, and also when the file can be read again.
 #[cfg(unix)]

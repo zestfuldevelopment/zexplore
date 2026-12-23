@@ -151,18 +151,20 @@ impl Engine {
         if references && narrowed.is_some() {
             let (indexed, listing) = compare(grant, None)?;
             let outside = |path: &str| grant.contains(path) && !scope.contains(path);
+            let changed = changes(&indexed, &listing.entries);
             let mut skipped = not_indexed(&listing);
-            for (path, problem) in view.problem_files(u32::MAX, outside)?.rows {
+            // What the index says about a file that changed is about another one.
+            let current = |path: &str| outside(path) && !changed.contains_key(path);
+            for (path, problem) in view.problem_files(u32::MAX, current)?.rows {
                 if let Problem::Unread = problem {
                     skipped.insert(path);
                 }
             }
             skipped.retain(|path| outside(path));
-            elsewhere.skipped = skipped.len() as u64;
+            elsewhere.skipped = skipped;
             let unread = |path: &String| listing.entries.get(path) == Some(&Entry::Unread);
-            let mut changed = changes(&indexed, &listing.entries).into_keys();
-            elsewhere.changed =
-                listing.git_error.is_some() || changed.any(|path| outside(&path) && !unread(&path));
+            elsewhere.changed = listing.git_error.is_some()
+                || changed.keys().any(|path| outside(path) && !unread(path));
         }
         let (indexed, listing) = compare(&scope, narrowed)?;
 
@@ -239,8 +241,8 @@ fn empty(references: bool) -> Answer {
 #[derive(Default)]
 struct Elsewhere {
     changed: bool,
-    /// How many are not in the index.
-    skipped: u64,
+    /// Those that are not in the index.
+    skipped: BTreeSet<String>,
 }
 
 /// What is in the listing and has no content in any index. Of two names that collide, the one that
@@ -460,8 +462,9 @@ impl Work<'_> {
             });
         }
         // Those that the request leaves out are counted and not named.
+        let unnamed = self.elsewhere.skipped.difference(&skipped).count() as u64;
         let (paths, total) = first(skipped.into_iter().collect());
-        let total = total + self.elsewhere.skipped;
+        let total = total + unnamed;
         if total > 0 {
             gaps.push(Gap::SkippedFiles { paths, total });
         }
