@@ -75,6 +75,7 @@ impl Project {
             .current_dir(&self.engine.worktree.root)
             .env("GIT_CONFIG_GLOBAL", "/dev/null")
             .env("GIT_CONFIG_NOSYSTEM", "1")
+            .args(["-c", "user.name=t", "-c", "user.email=t@example.invalid"])
             .args(args)
             .output()
             .unwrap();
@@ -156,6 +157,10 @@ impl Project {
     fn ask(&self, request: Value) -> QueryResult {
         let result = self.engine.answer("r1".into(), self.accepted(request));
         self.check_citations(&result);
+        // Nothing can be complete if it is not known which files there are (EXP-COV-003).
+        let state = result.snapshot.as_ref().map(|s| s.content_state);
+        let is_complete = result.status == Status::Complete;
+        assert!(!is_complete || state != Some(ContentState::Unknown));
         result
     }
     /// EXP-EVD-001: every cited name is where the answer says, in the bytes that are on disk.
@@ -795,6 +800,101 @@ fn exp_evd_001_a_line_after_the_end_is_never_cited() {
             Status::Failed
         };
         assert_eq!(result.status, expected, "{last} of {text:?}");
+    }
+}
+
+/// EXP-EVD-001: the parser and the engine count lines by one rule. An empty file has one line, for
+/// its own module, and nothing else can be cited there.
+#[test]
+fn exp_evd_001_an_empty_file_can_be_imported() {
+    for text in ["", "x", "x\n", "x\ny", "\n", "\n\n", "x\r\ny\r\n"] {
+        let counted = extract(Grammar::Python, text.as_bytes()).lines;
+        assert_eq!(lines_in(text.as_bytes()), counted, "{text:?}");
+    }
+    let main = "import pkg\nfrom pkg.config import parse_config\nparse_config(pkg)\n";
+    let files = [
+        ("pkg/__init__.py", ""),
+        ("pkg/config.py", CONFIG),
+        ("main.py", main),
+    ];
+    let config = || exact("pkg/config.py#parse_config");
+    let edges = [
+        edge(
+            "imports",
+            "main.py#",
+            ("main.py", 1, 8, "pkg"),
+            exact("pkg/__init__.py#"),
+        ),
+        edge(
+            "imports",
+            "main.py#",
+            ("main.py", 2, 24, "parse_config"),
+            config(),
+        ),
+        edge(
+            "calls",
+            "main.py#",
+            ("main.py", 3, 1, "parse_config"),
+            config(),
+        ),
+    ];
+    let project = Project::new("empty-file", &files, &edges);
+    let result = project.ask(references("parse_config"));
+    assert_eq!(result.status, Status::Complete);
+    assert_eq!(
+        sites(&result),
+        ["imports main.py:2:24", "calls main.py:3:1"]
+    );
+    for name in ["pkg", "__init__"] {
+        let result = project.ask(definitions(name));
+        assert_eq!(
+            (result.status, subjects(&result).len()),
+            (Status::Complete, 0)
+        );
+    }
+}
+
+/// EXP-COV-003, EXP-FRESH-005: `complete` never stands beside the content state `unknown`.
+#[test]
+fn exp_cov_003_no_answer_is_complete_if_the_content_state_is_unknown() {
+    let commit = "1".repeat(40);
+    let submodule = |project: &Project| {
+        let record = format!("160000,{commit},vendor/lib");
+        project.git(&["update-index", "--add", "--cacheinfo", &record]);
+        project.git(&["commit", "-q", "-m", "x"]);
+    };
+    type Change<'a> = &'a dyn Fn(&Project);
+    let cases: [(&str, Change); 5] = [
+        ("nothing", &|_| ()),
+        ("a submodule without its directory", &submodule),
+        ("a submodule that is not checked out", &|project| {
+            submodule(project);
+            fs::create_dir_all(project.engine.worktree.root.join("vendor/lib")).unwrap();
+        }),
+        ("a submodule that was taken out of the index", &|project| {
+            submodule(project);
+            project.git(&["update-index", "--force-remove", "vendor/lib"]);
+        }),
+        ("another repository", &|project| {
+            project.write("vendor/lib/a.py", "");
+            let inner = project.engine.worktree.root.join("vendor/lib");
+            project.git(&["init", "-q", inner.to_str().unwrap()]);
+        }),
+    ];
+    for (n, (what, change)) in cases.into_iter().enumerate() {
+        let project = two_parsers(&format!("state-{n}"));
+        project.git(&["init", "-q"]);
+        project.git(&["add", "-A"]);
+        project.git(&["commit", "-q", "-m", "x"]);
+        change(&project);
+        project.index(&uses());
+        for request in [definitions("absent"), in_file("parse_config", "config.py")] {
+            let result = project.ask(request);
+            let state = result.snapshot.unwrap().content_state;
+            let is_known = state != ContentState::Unknown;
+            assert_eq!(is_known, n == 0, "{what}");
+            assert_eq!(result.status == Status::Complete, is_known, "{what}");
+        }
     }
 }
 

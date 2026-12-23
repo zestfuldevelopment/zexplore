@@ -199,7 +199,18 @@ impl Engine {
         // Each round that ends early has to add one changed file, so this ends.
         loop {
             match work.answer(name, references) {
-                Ok((answer, gaps)) => return Ok((Some(work.snapshot()), answer, gaps)),
+                Ok((answer, mut gaps)) => {
+                    let snapshot = work.snapshot();
+                    // Some causes have no path here, such as a recorded submodule that has no
+                    // directory. Nothing is complete if it is not known which files there are.
+                    if gaps.is_empty() && snapshot.content_state == ContentState::Unknown {
+                        gaps.push(Gap::StaleFiles {
+                            paths: vec![],
+                            list_complete: false,
+                        });
+                    }
+                    return Ok((Some(snapshot), answer, gaps));
+                }
                 Err(Stop::Failed(failed)) => return Err(failed),
                 Err(Stop::Changed(path)) => {
                     let text = format!("{path} was cited after it changed");
@@ -256,6 +267,13 @@ fn is_file_or_directory(listing: &Listing, path: &str) -> bool {
             after.any(|(entry, _)| below(entry))
         }
     }
+}
+
+/// The number of lines, by the rule of `FileFacts::lines`: a line break at the end does not begin
+/// another line, and an empty file has one.
+fn lines_in(bytes: &[u8]) -> u32 {
+    let lines = bytes.split_inclusive(|&b| b == b'\n').count();
+    u32::try_from(lines.max(1)).unwrap_or(u32::MAX)
 }
 
 struct Work<'a> {
@@ -379,11 +397,11 @@ impl Work<'_> {
 
     /// Checks that the lines exist in the bytes that were indexed.
     fn open(&mut self, citation: &Citation) -> Result<(), Stop> {
-        // A line break at the end does not begin another line, and an empty file has none.
-        let lines = self.bytes(&citation.path)?.split_inclusive(|&b| b == b'\n');
-        let lines = lines.count();
+        let bytes = self.bytes(&citation.path)?;
+        // Only its own module is in an empty file, and no answer cites a file's module yet.
+        let lines = if bytes.is_empty() { 0 } else { lines_in(bytes) };
         let Lines { first, last } = citation.lines;
-        if first == 0 || first > last || last as usize > lines {
+        if first == 0 || first > last || last > lines {
             let text = format!("the index cites line {last} of {}", citation.path);
             return Err(Failed(FailureCode::InternalError, text).into());
         }
