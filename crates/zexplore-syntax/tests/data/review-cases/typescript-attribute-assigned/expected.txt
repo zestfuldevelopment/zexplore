@@ -1,0 +1,3 @@
+# read is assigned in the constructor. close is only bound to the object, which keeps it.
+a.ts:8 read calls Unresolved unresolved FunctionValue [a.ts#A.read]
+a.ts:8 close calls Syntactic -> a.ts#A.close

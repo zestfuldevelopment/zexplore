@@ -1,7 +1,7 @@
 use tree_sitter::Node;
 
 use super::{Builder, MAX_DEPTH, children, line_of};
-use crate::facts::{Binding, Qualifier, ScopeId, ScopeKind, SiteKind, SymbolKind};
+use crate::facts::{Binding, Holds, Qualifier, ScopeId, ScopeKind, SiteKind, SymbolKind};
 
 pub(super) fn walk(b: &mut Builder, node: Node, scope: ScopeId, depth: u32) {
     visit(b, node, scope, depth, None);
@@ -143,6 +143,15 @@ fn visit(b: &mut Builder, node: Node, scope: ScopeId, depth: u32, start: Option<
             }
         }
         "assignment" | "for_statement" | "for_in_clause" => assignment(b, node, scope, d, first),
+        "augmented_assignment" => {
+            if let Some(left) = node.child_by_field_name("left")
+                && left.kind() == "identifier"
+            {
+                let name = b.text(left);
+                b.assigned.push((scope, name, Holds::Unknown));
+            }
+            walk_children(b, node, scope, d);
+        }
         "lambda" => {
             let inner = b.scope(scope, ScopeKind::Function);
             let walrus = b.walrus.take();
@@ -362,6 +371,7 @@ fn assignment(b: &mut Builder, node: Node, scope: ScopeId, depth: u32, first: u3
     };
     let Some(kind) = declares else {
         if left.kind() == "attribute" {
+            on_own_object(b, left, scope);
             walk(b, left, scope, depth);
         } else {
             bind(b, left, scope, ty, depth);
@@ -521,6 +531,21 @@ fn is_receiver(b: &Builder, scope: ScopeId, name: &str) -> bool {
     false
 }
 
+/// Records `self.name` as assigned, where `target` is that.
+fn on_own_object(b: &mut Builder, target: Node, scope: ScopeId) {
+    let (Some(object), Some(attribute)) = (
+        target.child_by_field_name("object"),
+        target.child_by_field_name("attribute"),
+    ) else {
+        return;
+    };
+    let name = b.text(object);
+    if matches!(name.as_str(), "self" | "cls") && is_receiver(b, scope, &name) {
+        let member = b.text(attribute);
+        b.replaces(scope, member);
+    }
+}
+
 /// The keywords of a call, which may name fields of the class that is called.
 fn keywords(b: &mut Builder, call: Node, arguments: Node, scope: ScopeId) {
     let Some(callee) = call
@@ -569,7 +594,10 @@ fn targets<'t>(
     }
     match pattern.kind() {
         "identifier" => names.push(pattern),
-        "attribute" | "subscript" => walk(b, pattern, scope, depth + 1),
+        "attribute" | "subscript" => {
+            on_own_object(b, pattern, scope);
+            walk(b, pattern, scope, depth + 1);
+        }
         _ => {
             for child in children(pattern) {
                 targets(b, child, scope, depth + 1, names);

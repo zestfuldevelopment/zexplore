@@ -157,7 +157,7 @@ struct File<'a> {
 type Memo = HashMap<(Item, String), (Found, Vec<Key>, bool)>;
 
 /// The methods of one name below a type, and the keys of the types that were looked through.
-type Below = HashMap<(Item, String), (Rc<[Item]>, Rc<[Key]>)>;
+type Below = HashMap<(Item, String, bool), (Rc<[Item]>, Rc<[Key]>)>;
 
 /// The method resolution order of a class, the keys that gave it, and whether a guess did.
 type Orders = HashMap<Item, (Option<Rc<[Ancestor]>>, Vec<Key>, bool)>;
@@ -182,6 +182,8 @@ struct World<'a> {
     field_names: HashSet<&'a str>,
     methods_named: HashMap<(usize, String), Vec<Item>>,
     macros: HashMap<&'a str, Vec<Item>>,
+    /// The classes whose methods assign each member on their own object.
+    assigns: HashMap<&'a str, Vec<Item>>,
     /// Every name that a definition, an import or an export introduces.
     declared: HashSet<&'a str>,
     impls: HashMap<Item, Vec<Impl>>,
@@ -225,6 +227,7 @@ impl<'a> World<'a> {
             field_names: HashSet::new(),
             methods_named: HashMap::new(),
             macros: HashMap::new(),
+            assigns: HashMap::new(),
             declared: HashSet::new(),
             impls: HashMap::new(),
             trait_impls: HashMap::new(),
@@ -263,6 +266,15 @@ impl<'a> World<'a> {
             for (i, site) in facts.sites.iter().enumerate() {
                 if site.kind == SiteKind::Base {
                     self.bases.entry((f, site.scope)).or_default().push(i);
+                }
+            }
+            for scope in &facts.scopes {
+                let Some(class) = scope.definition else {
+                    continue;
+                };
+                for member in &scope.reassigned {
+                    let classes = self.assigns.entry(member).or_default();
+                    classes.push(Item::Def(f, class));
                 }
             }
             for (d, definition) in facts.definitions.iter().enumerate() {

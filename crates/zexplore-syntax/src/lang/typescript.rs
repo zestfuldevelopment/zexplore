@@ -255,6 +255,19 @@ fn visit(b: &mut Builder, node: Node, scope: ScopeId, depth: u32, start: Option<
             }
         }
         "variable_declarator" => variable(b, node, scope, d, first),
+        // `var` in a block also assigns to a `var` of the same name around the block.
+        "variable_declaration" => {
+            if let Some(outer) = b.facts.scopes[scope].parent {
+                for declarator in children(node) {
+                    if let Some(name) = declarator.child_by_field_name("name")
+                        && declarator.child_by_field_name("value").is_some()
+                    {
+                        assigned(b, name, outer, Holds::Unknown);
+                    }
+                }
+            }
+            walk_children(b, node, scope, d, start);
+        }
         "public_field_definition" => {
             if let Some(name) = name {
                 b.define(SymbolKind::Field, written(name), first, node, scope);
@@ -314,7 +327,7 @@ fn visit(b: &mut Builder, node: Node, scope: ScopeId, depth: u32, start: Option<
             let assigns =
                 node.kind() == "for_in_statement" && node.child_by_field_name("kind").is_none();
             if assigns && let Some(left) = node.child_by_field_name("left") {
-                assigned(b, left, scope, None, Holds::Unknown);
+                assigned(b, left, scope, Holds::Unknown);
             }
             let param = node
                 .child_by_field_name("parameter")
@@ -371,12 +384,14 @@ fn visit(b: &mut Builder, node: Node, scope: ScopeId, depth: u32, start: Option<
                     .child_by_field_name("right")
                     .filter(|_| node.kind() == "assignment_expression");
                 let plain = value.filter(|_| left.kind() == "identifier");
-                let ty = plain.and_then(|v| constructed(b, v));
                 let holds = match plain.is_some_and(is_function) {
                     true => Holds::Function,
                     false => Holds::Unknown,
                 };
-                assigned(b, left, scope, ty, holds);
+                // `this.f = this.f.bind(this)` leaves the same function there.
+                if !value.is_some_and(|v| is_bound_self(b, left, v)) {
+                    assigned(b, left, scope, holds);
+                }
             }
             walk_children(b, node, scope, d, start);
         }
@@ -660,16 +675,37 @@ fn is_class_this(b: &Builder, scope: ScopeId) -> bool {
     true
 }
 
-/// The names that the left side of an assignment changes. A member is not a name.
-fn assigned(b: &mut Builder, left: Node, scope: ScopeId, ty: Option<String>, holds: Holds) {
+/// Whether `value` is `left.bind(..)`.
+fn is_bound_self(b: &Builder, left: Node, value: Node) -> bool {
+    let callee = value.child_by_field_name("function");
+    callee.is_some_and(|f| {
+        let bind = f.child_by_field_name("property");
+        let object = f.child_by_field_name("object");
+        bind.is_some_and(|p| b.text(p) == "bind")
+            && object.is_some_and(|o| b.text(o) == b.text(left))
+    })
+}
+
+/// The names that the left side of an assignment changes, and the members of `this`.
+fn assigned(b: &mut Builder, left: Node, scope: ScopeId, holds: Holds) {
     let mut stack = vec![left];
     while let Some(node) = stack.pop() {
         match node.kind() {
             "identifier" | "shorthand_property_identifier_pattern" => {
                 let name = b.text(node);
-                b.assigned.push((scope, name, ty.clone(), holds.clone()));
+                b.assigned.push((scope, name, holds.clone()));
             }
-            "member_expression" | "subscript_expression" => {}
+            "member_expression" => {
+                let object = node.child_by_field_name("object");
+                if let Some(property) = node.child_by_field_name("property")
+                    && object.is_some_and(|o| o.kind() == "this")
+                    && is_class_this(b, scope)
+                {
+                    let member = b.text(property);
+                    b.replaces(scope, member);
+                }
+            }
+            "subscript_expression" => {}
             _ => stack.extend(children(node)),
         }
     }

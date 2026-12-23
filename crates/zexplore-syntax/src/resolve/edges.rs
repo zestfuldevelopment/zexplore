@@ -3,6 +3,7 @@
 use std::collections::BTreeSet;
 use std::rc::Rc;
 
+use super::builtins::is_builtin;
 use super::lookup::{Ancestor, Found, Trail, Want};
 use super::{Item, Key, World};
 use crate::edges::{Edge, EdgeKind, Outcome, Reason, Target};
@@ -25,7 +26,7 @@ enum Answer {
     External,
     Unresolved(Reason),
     /// The source does not say whether these are meant at all.
-    Either(Vec<Item>),
+    Among(Reason, Vec<Item>),
 }
 
 /// Takes back `syntactic` from edges that a guess about modules led to.
@@ -218,9 +219,12 @@ impl World<'_> {
         while let Some(s) = scope {
             match self.bound(file, s, name, None, trail) {
                 Some(Found::Items(items)) => {
+                    let bound = facts.scopes[s].names.get(name).into_iter().flatten();
+                    let used = { bound }.any(|b| matches!(b, Binding::Import(_)));
                     let macros: Vec<_> = items
                         .into_iter()
                         .filter(|i| self.kind_of(*i) == Some(SymbolKind::Macro))
+                        .filter(|i| used || !self.written_after(*i, file, site.name.at))
                         .collect();
                     if !macros.is_empty() {
                         return Answer::To(macros, Syntactic);
@@ -240,13 +244,28 @@ impl World<'_> {
         }
         // Elsewhere it is reached by `#[macro_use]` or `#[macro_export]`, which are not read.
         self.note(Key::Declared(name.clone()));
-        let elsewhere = self.macros.get(name.as_str());
-        match elsewhere {
-            // Nor is it known whether one of these hides the language's own.
-            Some(items) if self.builtin(file, site.scope, name) => Answer::Either(items.clone()),
-            Some(items) => Answer::To(items.clone(), Inferred),
-            None => self.unknown(file, site.scope, &site.name),
+        let elsewhere: Vec<Item> = self
+            .macros
+            .get(name.as_str())
+            .into_iter()
+            .flatten()
+            .copied()
+            .filter(|i| !self.written_after(*i, file, site.name.at))
+            .collect();
+        // A function or module of the name does not hide a macro of the language.
+        match (elsewhere.is_empty(), is_builtin(Language::Rust, name)) {
+            // Nor is it known whether one of these does.
+            (false, true) => Answer::Among(Reason::Ambiguous, elsewhere),
+            (false, false) => Answer::To(elsewhere, Inferred),
+            (true, true) => Answer::External,
+            (true, false) => Answer::Unresolved(Reason::NotFound),
         }
+    }
+
+    /// Whether the item is declared in `file` below `at`, where its text does not reach.
+    fn written_after(&self, item: Item, file: usize, at: Position) -> bool {
+        matches!(item, Item::Def(f, d)
+            if f == file && self.files[f].facts.definitions[d].name.at > at)
     }
 
     fn answer(&self, file: usize, site: &Site, call: bool, trail: &mut Trail) -> Answer {
@@ -299,7 +318,7 @@ impl World<'_> {
                 let through_trait = self.kind_of(item) == Some(SymbolKind::Interface);
                 match found {
                     Found::Items(items) if call && through_trait && items.len() == 1 => {
-                        let others = self.overriders(item, name).to_vec();
+                        let others = self.reached_below(item, name, false).to_vec();
                         Answer::Dispatch(items[0], others, Syntactic)
                     }
                     Found::Items(items) => Answer::To(items, Syntactic),
@@ -461,8 +480,12 @@ impl World<'_> {
             return Answer::To(items, evidence);
         };
         if call && self.kind_of(item) == Some(SymbolKind::Method) {
+            // `self.name = f` puts something else in the method's place.
+            if self.replaced(class, name) {
+                return Answer::Among(Reason::FunctionValue, items);
+            }
             // A subtype may only inherit the same method.
-            let below = self.overriders(class, name);
+            let below = self.reached_below(class, name, false);
             let others: Vec<Item> = below.iter().copied().filter(|o| *o != item).collect();
             let declared_only = self.kind_of(class) == Some(SymbolKind::Interface);
             if declared_only || !others.is_empty() {
@@ -472,20 +495,53 @@ impl World<'_> {
         Answer::To(items, evidence)
     }
 
-    /// The methods called `name` of the types below `class`.
-    fn overriders(&self, class: Item, name: &str) -> Rc<[Item]> {
+    /// Whether a method of `class`, of a base of it or of a type below it assigns `name`.
+    fn replaced(&self, class: Item, name: &str) -> bool {
+        let Some(assigners) = self.assigns.get(name) else {
+            return false;
+        };
+        let above = self.above(class);
+        assigners
+            .iter()
+            .any(|a| above.contains(a) || self.above(*a).contains(&class))
+    }
+
+    /// The type and every base of it.
+    fn above(&self, class: Item) -> BTreeSet<Item> {
+        let mut seen = BTreeSet::from([class]);
+        let mut queue = vec![class];
+        while let Some(ty) = queue.pop() {
+            if let Item::Def(f, d) = ty {
+                let written = &self.files[f].facts.definitions[d].name.text;
+                self.note(Key::Members(written.clone()));
+            }
+            for base in self.supertypes(ty, &mut Trail::new()) {
+                if let Some(base) = base.one()
+                    && seen.insert(base)
+                {
+                    queue.push(base);
+                }
+            }
+        }
+        seen
+    }
+
+    /// The methods called `name` that the types below `class` run: from the object, or
+    /// with `after`, from `super()` in a method of a Python class.
+    fn reached_below(&self, class: Item, name: &str, after: bool) -> Rc<[Item]> {
         if let Item::Def(f, d) = class {
             let written = &self.files[f].facts.definitions[d].name.text;
             self.note(Key::Members(written.clone()));
         }
-        let key = (class, name.to_string());
+        let key = (class, name.to_string(), after);
         if let Some((found, types)) = self.below.borrow().get(&key) {
             self.keys.borrow_mut().extend(types.iter().cloned());
             return found.clone();
         }
         let mut found = Vec::new();
         // For a trait, what each `impl` of it has, whatever type that is for.
-        for &(file, scope) in self.trait_impls.get(&class).into_iter().flatten() {
+        let impls = self.trait_impls.get(&class).filter(|_| !after);
+        for &(file, scope) in impls.into_iter().flatten() {
             let bound = self.files[file].facts.scopes[scope].names.get(name);
             for binding in bound.into_iter().flatten() {
                 if let Binding::Definition(d) = binding {
@@ -506,13 +562,7 @@ impl World<'_> {
                     }
                     // What an instance of a Python subtype runs can be a sibling's method.
                     let members = match self.is_python(below) {
-                        true => {
-                            match self.python_member(below, 0, name, Want::Call, &mut Trail::new())
-                            {
-                                Found::Items(items) => items,
-                                _ => Vec::new(),
-                            }
-                        }
+                        true => self.python_reaches(below, class, name, after),
                         false => self.own_members(below, name).0,
                     };
                     found.extend(
@@ -538,6 +588,26 @@ impl World<'_> {
         found
     }
 
+    /// The member that an object of the Python class `object` runs: from itself, or with
+    /// `after`, from `super()` in a method of `class`.
+    fn python_reaches(&self, object: Item, class: Item, name: &str, after: bool) -> Vec<Item> {
+        let skip = match after {
+            false => 0,
+            true => {
+                let order = self.order(object, &mut Trail::new());
+                let place = order.and_then(|o| o.iter().position(|a| *a == Ancestor::Class(class)));
+                match place {
+                    Some(place) => place + 1,
+                    None => return Vec::new(),
+                }
+            }
+        };
+        match self.python_member(object, skip, name, Want::Call, &mut Trail::new()) {
+            Found::Items(items) => items,
+            _ => Vec::new(),
+        }
+    }
+
     /// `a.name`, where `a` may be a chain.
     fn on_name(
         &self,
@@ -557,7 +627,7 @@ impl World<'_> {
         if chain == "super" {
             let class = self.self_type(file, site.scope, trail);
             if let Some(class) = class.filter(|c| self.is_python(*c)) {
-                return self.python_super(class, name, want, trail);
+                return self.python_super(class, name, call, trail);
             }
             let bases = class.map(|c| self.supertypes(c, trail)).unwrap_or_default();
             let mut external = false;
@@ -637,52 +707,35 @@ impl World<'_> {
         }
     }
 
-    /// `super().name` of a Python class: what comes after it in the order of the object's
-    /// class, which may be a subtype.
-    fn python_super(&self, class: Item, name: &str, want: Want, trail: &mut Trail) -> Answer {
-        match self.python_member(class, 1, name, want, trail) {
-            Found::Items(items) => {
-                // Several bases, here or below, can put another class in between.
-                let trusted = match self.several_bases(class) {
-                    true => Inferred,
-                    false => Syntactic,
-                };
-                Answer::To(items, trusted)
-            }
-            _ => {
-                let order = self.order(class, trail);
-                let outside = order
-                    .iter()
-                    .flat_map(|o| o.iter())
-                    .any(|a| matches!(a, Ancestor::Unknown(_, _, true)));
-                match outside {
-                    true => Answer::External,
-                    false => Answer::Unresolved(Reason::NotFound),
-                }
-            }
+    /// `super().name` of a Python class: what comes after the class in the order of the
+    /// object's class, which may be a subtype.
+    fn python_super(&self, class: Item, name: &str, call: bool, trail: &mut Trail) -> Answer {
+        let want = match call {
+            true => Want::Call,
+            false => Want::Value,
+        };
+        let Found::Items(items) = self.python_member(class, 1, name, want, trail) else {
+            let order = self.order(class, trail);
+            let outside = order
+                .iter()
+                .flat_map(|o| o.iter())
+                .any(|a| matches!(a, Ancestor::Unknown(_, _, true)));
+            return match outside {
+                true => Answer::External,
+                false => Answer::Unresolved(Reason::NotFound),
+            };
+        };
+        let [item] = items[..] else {
+            return Answer::To(items, Syntactic);
+        };
+        // In an object of a subtype, another class can come in between.
+        let reached = self.reached_below(class, name, true);
+        let others: Vec<Item> = reached.iter().copied().filter(|o| *o != item).collect();
+        match others.is_empty() {
+            true => Answer::To(items, Syntactic),
+            false if call => Answer::Dispatch(item, others, Inferred),
+            false => Answer::To(items, Inferred),
         }
-    }
-
-    /// Whether the class, or a class below it, has more than one base.
-    fn several_bases(&self, class: Item) -> bool {
-        let mut seen = BTreeSet::new();
-        let mut queue = vec![class];
-        while let Some(ty) = queue.pop() {
-            if let Item::Def(f, d) = ty {
-                let definition = &self.files[f].facts.definitions[d];
-                self.note(Key::Members(definition.name.text.clone()));
-                let bases = definition.body.and_then(|body| self.bases.get(&(f, body)));
-                if bases.is_some_and(|b| b.len() > 1) {
-                    return true;
-                }
-            }
-            for &below in self.subtypes.get(&ty).into_iter().flatten() {
-                if seen.insert(below) {
-                    queue.push(below);
-                }
-            }
-        }
-        false
     }
 
     /// The edges of a call. A target that only holds a function is named, and the function that
@@ -720,9 +773,9 @@ impl World<'_> {
         out: &mut Vec<Edge>,
     ) {
         let targets = |items: &[Item]| items.iter().filter_map(|i| self.target(*i)).collect();
-        let either = |items: &[Item]| {
+        let among = |reason, items: &[Item]| {
             let outcome = Outcome::Unresolved {
-                reason: Reason::Ambiguous,
+                reason,
                 candidates: targets(items),
                 complete: false,
             };
@@ -730,7 +783,7 @@ impl World<'_> {
         };
         let (outcome, class) = match answer {
             Answer::Nothing => return,
-            Answer::Either(items) => either(&items),
+            Answer::Among(reason, items) => among(reason, &items),
             Answer::External => (Outcome::External, Syntactic),
             Answer::Unresolved(reason) => (
                 Outcome::Unresolved {
@@ -745,7 +798,7 @@ impl World<'_> {
                     Some(to) => (Outcome::Exact { to }, class),
                     None => return,
                 },
-                _ => either(&items),
+                _ => among(Reason::Ambiguous, &items),
             },
             Answer::Dispatch(to, candidates, class) => {
                 let Some(to) = self.target(to) else { return };

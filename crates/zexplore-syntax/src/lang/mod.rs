@@ -8,7 +8,7 @@ mod rust;
 mod typescript;
 
 use std::collections::HashSet;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use tree_sitter::{Node, Parser, Tree};
 
@@ -229,6 +229,7 @@ fn new_scope(parent: Option<ScopeId>, kind: ScopeKind) -> Scope {
         type_name: None,
         bases: Vec::new(),
         names: BTreeMap::new(),
+        reassigned: BTreeSet::new(),
     }
 }
 
@@ -268,9 +269,9 @@ struct Builder<'a> {
     own_this: HashSet<ScopeId>,
     /// Locals whose type is written beside their name, so that no assignment changes it.
     annotated: HashSet<(ScopeId, String)>,
-    /// Assignments to a name that may be a local: where, what type the value states, and what
-    /// it holds. They are applied when every declaration has been read.
-    assigned: Vec<(ScopeId, String, Option<String>, Holds)>,
+    /// Assignments to a name that may be a local: where, and what the new value holds. They
+    /// are applied when every declaration has been read.
+    assigned: Vec<(ScopeId, String, Holds)>,
     facts: FileFacts,
 }
 
@@ -413,8 +414,7 @@ impl Builder<'_> {
         let text = self.text(name);
         if self.elsewhere.contains(&(scope, text.clone())) {
             // `nonlocal x` and then `x = ..` changes what an outer function's `x` is.
-            self.assigned
-                .push((scope, text, written_type, Holds::Unknown));
+            self.assigned.push((scope, text, Holds::Unknown));
         } else {
             let binding = Binding::Local {
                 written_type,
@@ -426,11 +426,12 @@ impl Builder<'_> {
         }
     }
 
-    /// A local that is assigned again keeps a type or a function only if the new value states
-    /// the same. A Rust local cannot change its type, and a written type stays.
+    /// A local that is assigned again keeps no type that a constructor gave it, and a function
+    /// only if every value is one written in place. A Rust local cannot change its type, and a
+    /// written type stays.
     fn settle_assignments(&mut self) {
         let rust = self.facts.language == Language::Rust;
-        for (scope, name, ty, holds) in std::mem::take(&mut self.assigned) {
+        for (scope, name, holds) in std::mem::take(&mut self.assigned) {
             let mut at = Some(scope);
             while let Some(s) = at {
                 at = self.facts.scopes[s].parent;
@@ -445,7 +446,7 @@ impl Builder<'_> {
                         ..
                     } = binding
                     {
-                        if !rust && !written && *written_type != ty {
+                        if !rust && !written {
                             *written_type = None;
                         }
                         if !(*of == Holds::Function && holds == Holds::Function) {
@@ -455,6 +456,18 @@ impl Builder<'_> {
                 }
                 break;
             }
+        }
+    }
+
+    /// A method assigns `member` on its own object, somewhere in `scope`.
+    fn replaces(&mut self, scope: ScopeId, member: String) {
+        let mut at = Some(scope);
+        while let Some(s) = at {
+            if self.facts.scopes[s].kind == ScopeKind::Type {
+                self.facts.scopes[s].reassigned.insert(member);
+                return;
+            }
+            at = self.facts.scopes[s].parent;
         }
     }
 

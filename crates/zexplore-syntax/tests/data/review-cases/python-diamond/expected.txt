@@ -1,0 +1,8 @@
+# A.m and C.m, below two paths of bases. Python takes D, B, C, A.
+# What B calls on self or super() depends on the class of the object.
+# F has a base that cannot be read before the one that has m.
+a.py:4 m calls Syntactic ~> a.py#A.m [a.py#C.m]
+a.py:5 m calls Inferred ~> a.py#A.m [a.py#C.m]
+a.py:9 m calls Syntactic -> a.py#C.m
+a.py:11 m calls Syntactic -> a.py#C.m
+b.py:4 m calls Inferred -> a.py#A.m

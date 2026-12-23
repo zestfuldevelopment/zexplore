@@ -1,0 +1,6 @@
+# Closures and a function called parse. A local that may have been given parse stays open.
+src/lib.rs:5 f calls Unresolved unresolved FunctionValue
+src/lib.rs:11 g calls Unresolved unresolved FunctionValue
+src/lib.rs:12 h calls Unresolved unresolved FunctionValue
+src/lib.rs:18 i calls Unresolved unresolved FunctionValue
+src/lib.rs:22 k none
