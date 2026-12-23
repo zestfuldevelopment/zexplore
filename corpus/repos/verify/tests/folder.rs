@@ -214,13 +214,20 @@ fn exp_acc_005_what_the_engine_said_about_a_folder_is_checked() {
     let drawn = questions(&f, "folder");
     assert!(drawn.iter().all(|(_, i)| *i != 0));
     f.put("folder-first.txt", &answers(&drawn, &[]));
-    f.put(
-        "folder-second.txt",
-        &answers(&questions(&f, "folder-second"), &[]),
-    );
-    f.put("folder-settled.txt", &answers(&drawn, &[]));
+    let twice = questions(&f, "folder-second");
+    f.put("folder-second.txt", &answers(&twice, &[]));
+    // Of the answers that only the first labeller gave, the first one is checked. A change there
+    // is a correction, and one elsewhere has no reason and must leave a trace.
+    let single: Vec<_> = drawn.iter().filter(|q| !twice.contains(q)).collect();
+    let changed = [(single[0].0, "N none\n"), (single[1].0, "N none\n")];
+    f.put("folder-settled.txt", &answers(&drawn, &changed));
     f.ok(&["seal"]);
     let e = &f.json("sealed.json")["e"];
+    let counts = &e["agreement"];
+    assert_eq!(
+        (&counts["check_corrected"], &counts["changed_elsewhere"]),
+        (&json!(1), &json!(1))
+    );
     assert_eq!((&e["complete"], &e["left_out"]), (&json!(11), &json!(2)));
 }
 
@@ -340,6 +347,9 @@ fn exp_acc_005_folder_answers_from_two_labellers_to_the_sealed_file() {
         (&json!(24), &json!(12), &json!(12))
     );
     assert_eq!(e["agreement"]["readers"], counts);
+    // What the readers decided is no change without a reason.
+    assert_eq!(e["agreement"]["check_corrected"], 0);
+    assert_eq!(e["agreement"]["changed_elsewhere"], 0);
     let answers = e["answers"].as_array().unwrap();
     assert_eq!(answers.len(), 10);
     for (answer, (number, i)) in answers.iter().zip(&drawn) {

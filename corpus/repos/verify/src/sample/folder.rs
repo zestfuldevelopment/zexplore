@@ -371,6 +371,12 @@ impl Folders {
         let corrected = found.checked();
         let corrected = corrected.filter(|n| found.first[n] != settled[n]);
         value["agreement"]["check_corrected"] = json!(corrected.count());
+        // Only the check and the readers can change an answer.
+        let checked: BTreeSet<usize> = found.checked().collect();
+        let looked_at = |n: &usize| checked.contains(n) || found.differences.contains(n);
+        let elsewhere = found.first.iter();
+        let elsewhere = elsewhere.filter(|(n, answer)| !looked_at(n) && settled[n] != **answer);
+        value["agreement"]["changed_elsewhere"] = json!(elsewhere.count());
         Ok(Some(value))
     }
 }

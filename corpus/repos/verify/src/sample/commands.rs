@@ -400,6 +400,18 @@ fn meant(whole: &BTreeMap<usize, Whole>, unit: usize) -> usize {
     }
 }
 
+/// One whole answer in ten that only the first labeller gave.
+fn whole_checked(
+    one: &BTreeMap<usize, Whole>,
+    two: &BTreeMap<usize, Whole>,
+    differences: &BTreeMap<usize, Option<Whole>>,
+) -> BTreeSet<usize> {
+    let single = one
+        .keys()
+        .filter(|unit| !two.contains_key(unit) && !differences.contains_key(unit));
+    single.copied().step_by(10).collect()
+}
+
 fn compare_units(
     sample: &Sample,
     units: &BTreeMap<usize, Unit>,
@@ -775,19 +787,29 @@ impl Session<'_> {
             };
             sheet += &either(&self.sample, *unit, &first, &second);
         }
-        // One answer in ten that only the first labeller gave.
-        let single = one
-            .keys()
-            .filter(|unit| !two.contains_key(unit) && !differences.contains_key(unit));
-        let checked: Vec<&usize> = single.step_by(10).collect();
+        let checked = whole_checked(&one, &two, &differences);
         for unit in &checked {
-            check += &self.sample.show(Some(**unit), &symbols[*unit]);
-            check += &written(&first, **unit);
+            check += &self.sample.show(Some(*unit), &symbols[unit]);
+            check += &written(&first, *unit);
         }
         let counts = json!({"labelled_twice": two.len(), "agree": two.keys().filter(|unit| !differences.contains_key(unit)).count(),
             "differences": differences.len(),
             "checked": checked.len()});
         Ok((counts, sheet, check))
+    }
+
+    /// How many whole answers the check changed, and how many changed although nobody disagreed
+    /// or checked them. An answer that the first labeller never gave is among the latter.
+    fn whole_changed(&self, settled: &BTreeMap<usize, Whole>) -> Result<[usize; 2]> {
+        let (one, two) = (self.whole("whole-first.txt")?, self.whole_of_second()?);
+        let differences = self.whole_differences(&one, &two, &self.whole_unsure()?);
+        let checked = whole_checked(&one, &two, &differences);
+        let changed = settled
+            .iter()
+            .filter(|(n, answer)| !differences.contains_key(n) && one.get(n) != Some(*answer));
+        let (corrected, elsewhere): (Vec<_>, Vec<_>) =
+            changed.partition(|(n, _)| checked.contains(n));
+        Ok([corrected.len(), elsewhere.len()])
     }
 
     /// One reader's decisions about the whole answers that differ.
@@ -935,6 +957,11 @@ impl Session<'_> {
             }
             // The ten symbols of D, and none that is no longer needed.
             whole.retain(|number, _| symbols.contains_key(number));
+            if !self.trial {
+                let [corrected, elsewhere] = self.whole_changed(&whole)?;
+                agreement["check_corrected"] = json!(corrected);
+                agreement["changed_elsewhere"] = json!(elsewhere);
+            }
         }
 
         // A trial has no readers, and is never sealed.

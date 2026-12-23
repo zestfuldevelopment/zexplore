@@ -247,11 +247,14 @@ fn exp_acc_005_another_declaration_makes_room_for_the_next_symbol() {
 
     // If the second labeller finds a use, the readers see the answer that `same` stands for, and
     // not the word, because only the first labeller can write it.
-    let own = all.iter().find(|(_, n)| **n == first[0].to_string());
-    let line = own.unwrap().0.split(':').nth(1).unwrap();
-    let name = format!("f{}", line.parse::<usize>().unwrap() - 1);
-    let column = "def (): ".len() + name.len() + 1;
-    let use_of = format!("{} site m.py:{line}:{column} calls\n", first[0]);
+    let use_in = |unit: usize| {
+        let own = all.iter().find(|(_, n)| **n == unit.to_string());
+        let line = own.unwrap().0.split(':').nth(1).unwrap();
+        let name = format!("f{}", line.parse::<usize>().unwrap() - 1);
+        let column = "def (): ".len() + name.len() + 1;
+        format!("{unit} site m.py:{line}:{column} calls\n")
+    };
+    let use_of = use_in(first[0]);
     f.put("whole-second.txt", &format!("{use_of}{answers}"));
     let said = f.ok(&["compare", "whole"]);
     assert!(said.contains("\"differences\": 1"), "{said}");
@@ -283,8 +286,13 @@ fn exp_acc_005_another_declaration_makes_room_for_the_next_symbol() {
         refused.contains("not what the readers decided"),
         "{refused}"
     );
-    // The symbol that had taken its place can stay in the file, and D still holds ten.
-    f.put("whole-settled.txt", &written_out);
+    // The symbol that had taken its place can stay in the file, and D still holds ten. The check
+    // corrects the second answer. The third and the fourth change without a reason.
+    let mut changed = written_out;
+    for unit in &first[1..4] {
+        changed = changed.replace(&end(unit), &(use_in(*unit) + &end(unit)));
+    }
+    f.put("whole-settled.txt", &changed);
     let said = f.ok(&["next"]);
     assert!(said.starts_with("Everything is there"), "{said}");
     f.ok(&["seal"]);
@@ -294,6 +302,11 @@ fn exp_acc_005_another_declaration_makes_room_for_the_next_symbol() {
     let expected: Vec<u64> = first.iter().map(|unit| *unit as u64).collect();
     assert_eq!(units, expected);
     assert_eq!(asked[0]["disputed"].as_array().unwrap().len(), 1);
+    let counts = &sealed["agreement"]["whole"];
+    assert_eq!(
+        (&counts["check_corrected"], &counts["changed_elsewhere"]),
+        (&json!(1), &json!(2))
+    );
 }
 
 /// The first labeller was not sure of the answer that `same` stands for. The readers settle both,
