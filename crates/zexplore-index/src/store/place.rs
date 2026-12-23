@@ -83,6 +83,12 @@ fn is_taken(path: &Path, content: Content) -> std::io::Result<bool> {
     })
 }
 
+/// What is at a name, and whether an index may not be opened or made there.
+fn look(path: &Path) -> std::io::Result<(Content, bool)> {
+    let content = content(path)?;
+    Ok((content, is_taken(path, content)?))
+}
+
 /// A shared lock that says "this index is in use". Close the index before dropping it.
 #[derive(Debug)]
 pub struct InUse(#[allow(dead_code, reason = "held for its lock")] Option<File>);
@@ -173,31 +179,39 @@ pub fn find(
         };
         let digest = configuration.as_str();
         let path = dir.join(format!("index-v{FORMAT}-{digest}{more}.db"));
-        let mut before = content(&path)?;
+        // Without the lock this is only a hint. Windows refuses to open a file that is being
+        // removed, and then the look below decides.
+        let mut before = match look(&path) {
+            Err(e) if e.kind() == ErrorKind::PermissionDenied => None,
+            found => Some(found?),
+        };
         loop {
-            if is_taken(&path, before)? {
-                if let Content::Other(version) = before {
-                    other = Some(version);
+            if let Some((content, taken)) = before {
+                if taken {
+                    if let Content::Other(version) = content {
+                        other = Some(version);
+                    }
+                    break;
                 }
-                break;
-            }
-            if purpose == Purpose::Read && before != Content::Ours {
-                return Err(match other {
-                    Some(version) => OpenError::Unusable { version },
-                    None => OpenError::NoIndex,
-                });
+                if purpose == Purpose::Read && content != Content::Ours {
+                    return Err(match other {
+                        Some(version) => OpenError::Unusable { version },
+                        None => OpenError::NoIndex,
+                    });
+                }
             }
             let (in_use, writable) = lock(&path, wait)?;
             if purpose == Purpose::Build && !writable {
+                let ours = before.is_some_and(|(content, _)| content == Content::Ours);
                 return Err(match other {
-                    Some(version) if before != Content::Ours => OpenError::Unusable { version },
+                    Some(version) if !ours => OpenError::Unusable { version },
                     _ => OpenError::ReadOnly,
                 });
             }
             // Cleanup may have removed the index before this process had the lock. From here on
             // it cannot.
-            let after = content(&path)?;
-            if after == before && !is_taken(&path, after)? {
+            let after = Some(look(&path)?);
+            if after == before && !matches!(after, Some((_, true))) {
                 return Ok(Place { path, in_use });
             }
             before = after;

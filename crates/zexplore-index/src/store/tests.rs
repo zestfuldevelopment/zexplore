@@ -303,6 +303,25 @@ fn exp_res_006_a_read_only_location_gains_no_file() {
     fs::set_permissions(&dir.0, PermissionsExt::from_mode(0o700)).unwrap();
 }
 
+#[cfg(unix)]
+#[test]
+fn an_index_that_may_not_be_read_is_an_error_and_not_a_missing_one() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = Dir::new("unreadable");
+    writer(&dir).publish(&snapshot("1"), None, nothing).unwrap();
+    let index = dir.index("");
+    let allow = |mode| fs::set_permissions(&index, fs::Permissions::from_mode(mode)).unwrap();
+    allow(0o000);
+    // Root may read it all the same.
+    let expected = File::open(&index).is_err();
+    let found = read(&dir);
+    allow(0o600);
+    match found {
+        Err(OpenError::Io(e)) => assert_eq!(e.kind(), std::io::ErrorKind::PermissionDenied),
+        found => assert!(!expected, "{found:?}"),
+    }
+}
+
 #[test]
 fn a_damaged_index_is_not_an_empty_one() {
     let dir = Dir::new("damaged");

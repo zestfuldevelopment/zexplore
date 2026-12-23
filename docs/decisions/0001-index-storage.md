@@ -112,7 +112,7 @@ An empty file with zexplore's own name is a creation that was interrupted, and m
 
 - **Name.** The index's full file name with `.lock` added, for example `index-v1-<digest>.db.lock`. It is empty, and nobody writes to it or reads its contents. Windows refuses to read a file that is locked exclusively (observed).
 - **How it is locked.** The whole file, with Rust's `File::try_lock_shared` by whoever uses the index and `File::try_lock` by whoever removes it. **Neither the name nor the way of locking may ever change,** because every later version relies on both.
-- **Order.** Create the lock file, take the shared lock, look for the index again, then open it. The index may have been removed during the wait. Close the index before releasing the lock.
+- **Order.** Create the lock file, take the shared lock, look for the index again, then open it. The index may have been removed during the wait. Close the index before releasing the lock. What a process sees before it has the lock is only a hint: on Windows, opening a file that is just being removed fails with "access denied" (observed).
 - **Waiting.** At most two seconds, then a "locked, try again" error.
 - **Last use.** The modification time of the lock file, moved forward at most once a day and never backwards.
 - **Read-only location.** Take the lock if the file exists. Create and record nothing.
