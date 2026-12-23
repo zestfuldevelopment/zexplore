@@ -183,12 +183,23 @@ A tool may claim `complete` only when every rule for the operation holds:
 A data file holds no code, such as `Cargo.toml` or a README. It does not have to be in a supported language, but it can still name a symbol: `tool = "pkg.cli:main"` in `pyproject.toml` runs `main`.
 
 - **Rule.** Look for the subject's name, its aliases and its exported names in every data file in scope, as whole identifiers. If one is there, the answer is partial, and the reason `name_in_data_file` names the file. A mention is never an edge. This applies to every operation that asks who uses a symbol, such as references and callers, and to each symbol that such a search expands.
-- **Escapes.** In TOML, JSON and YAML, look in the text as written and in the decoded strings and keys, because `"pkg.cli:ma\u0069n"` also names `main`. If such a file cannot be decoded, the answer is partial with `parse_errors`. A format with escapes that zexplore does not decode is not on the list. Prose, such as Markdown, is compared as written.
-- **Modules are left out.** A module's name is often an ordinary word, such as `lib`, and a data file that names one only starts or includes that file.
+- **Escapes.** In TOML, JSON and YAML, look in the text as written and again with every escape decoded, because `"pkg.cli:ma\u0069n"` also names `main`. This needs no parser, so a comment or a syntax error hides no name. XML and SVG are read the same way, with their references, comments and tags. If a name could be there in a form that was not decoded, the answer is partial with `parse_errors`. Examples are text that is not UTF-8, a Base64 string in YAML, a line break that YAML and TOML read differently, and `ma%(rest)s` in an INI file. A format with escapes that zexplore does not decode is not on the list. Prose, such as Markdown, is compared as written.
+- **Unicode.** Names are compared in the form NFKC, as Python does.
+- **A file's own module is left out.** Its name is often an ordinary word, such as `lib`, and a data file that names one only starts or includes that file.
 - **Definitions and callees** need no such search, because a data file defines and calls nothing.
-- **Which files.** zexplore publishes the list. It goes by file name as well as format, because a notebook is JSON and holds code. Formats that can embed code are never on it, such as notebooks, HTML, Vue, Svelte and MDX. A file that is not on the list and not in a supported language makes the answer partial. Images and other binary formats on the list are not searched. Configuration and ignore files still count for the [configuration digest](../architecture.md#snapshot-identity), whether or not they are on it.
+- **Which files.** zexplore publishes the list. It goes by file name as well as format, because a notebook is JSON and holds code. Formats that can embed code are never on it, such as notebooks, HTML, Vue, Svelte and MDX. An SVG or XML file is on it only if it holds no script, event handler, embedded HTML or reference to another file, such as a schema. The one exception is the standard declaration of the document type of SVG 1.0 or 1.1 at `www.w3.org`, exactly as published. Commands inside a string, as in `package.json` or a CI workflow, count as text. A file that is not on the list and not in a supported language makes the answer partial. Images and other binary formats on the list are not searched. Configuration and ignore files still count for the [configuration digest](../architecture.md#snapshot-identity), whether or not they are on it.
 - **Files that only name another file.** `package.json` or `Cargo.toml` can name a file to start or build. That runs the file's top-level code, whose calls are in the source. A function that the language starts by itself, such as Rust's `main`, has no site that names it. The answer can be a verified empty one, and it says that this is [not proof that the symbol is unused](../architecture.md#why-an-answer-is-partial).
 - **Cost.** This adds work to every such query and counts against the 100 ms target. It is not measured. The text can be indexed in advance.
+
+**The list.** Names and extensions are compared without regard to case, and a whole name comes before an extension. A file that starts with `#!` is a program, whatever its name.
+
+| Read as | Extensions | Whole names |
+| --- | --- | --- |
+| Text | `csv`, `dic`, `gitkeep`, `keep`, `md`, `rst`, `stderr`, `stdout`, `tsv`, `txt` (not `CMakeLists.txt`), `typed` | `AUTHORS`, `CHANGELOG`, `CODEOWNERS`, `CONTRIBUTING`, `CONTRIBUTORS`, `README`, and `COPYING`, `LICENCE`, `LICENSE` and `NOTICE`, also with a suffix as in `LICENSE-MIT`. `.dockerignore`, `.eslintignore`, `.git-blame-ignore-revs`, `.gitattributes`, `.gitignore`, `.gitmodules`, `.node-version`, `.npmignore`, `.npmrc`, `.nvmrc`, `.prettierignore`, `.python-version` |
+| INI | `cfg`, `ini` | `.coveragerc`, `.editorconfig`, `.flake8` |
+| JSON, TOML or YAML | `geojson`, `json`, `jsonc`, `jsonl`, `lock`, `toml`, `yaml`, `yml` | `.prettierrc`, `Pipfile` |
+| XML | `svg`, `xml` | |
+| Not searched | `bmp`, `ds_store`, `eot`, `gif`, `ico`, `jpeg`, `jpg`, `otf`, `png`, `tif`, `tiff`, `ttf`, `webp`, `woff`, `woff2` | |
 
 ### Unresolved sites
 

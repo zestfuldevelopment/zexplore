@@ -682,6 +682,7 @@ dependencies = [
  "serde_json",
  "sha1",
  "sha2",
+ "unicode-ident",
  "unicode-normalization",
  "windows-sys",
  "zexplore-syntax",
