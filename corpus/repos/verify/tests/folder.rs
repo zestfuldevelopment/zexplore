@@ -34,12 +34,12 @@ fn place(path: &str, line: usize, column: usize) -> Value {
     json!({"path": path, "line": line, "column": column})
 }
 
-/// What the engine said about one name in `pkg`. A complete answer to `load_*` lacks the import.
+/// What the engine said about one name that `pkg/m.py` defines. A complete answer to `load_*` lacks the import.
 fn answer(name: &str, complete: bool) -> Value {
     let number: usize = name.rsplit('_').next().unwrap().parse().unwrap();
     let all = usize::from(name.contains("all"));
-    let mut value = json!({"folder": "pkg", "name": name, "operation": "references",
-        "complete": complete});
+    let mut value = json!({"file": "pkg/m.py", "name": name, "operation": "references",
+        "symbols": 1, "complete": complete});
     if complete {
         value["definition"] = place("pkg/m.py", number * 2 + 1 + all, 5);
         value["uses"] = json!([place("pkg/m.py", number * 2 + 2, 20 + number / 10)]);
@@ -132,7 +132,7 @@ fn exp_acc_005_folder_questions_come_from_complete_answers_that_are_a_test() {
     // Neither the sheet nor the message may say what the engine claimed.
     assert!(!(said + &sheet).to_lowercase().contains("complete"));
 
-    // The order depends on the seed, the folder and the name, and not on the order of the file.
+    // The order depends on the seed, the file and the name, and not on the order of the file.
     let lines = f.get("folders.jsonl");
     let turned: Vec<&str> = lines.lines().rev().collect();
     f.put("folders.jsonl", &(turned.join("\n") + "\n"));
@@ -155,7 +155,7 @@ fn exp_acc_005_folder_questions_come_from_complete_answers_that_are_a_test() {
     let e = &f.json("sealed.json")["e"];
     assert_eq!(
         *e,
-        json!({"asked": 24, "can_be_a_test": 12, "complete": 4, "left_out": 0, "answers": null,
+        json!({"asked": 24, "can_be_a_test": 12, "several_symbols": 0, "complete": 4, "left_out": 0, "answers": null,
             "agreement": null, "not_labelled": "not shown: too few complete answers"})
     );
 }
@@ -171,7 +171,7 @@ fn exp_acc_005_the_order_of_folder_questions_is_the_documented_one() {
     assert_eq!(names, ORDER);
 }
 
-const ORDER: [usize; 10] = [8, 0, 2, 9, 5, 11, 3, 10, 7, 1];
+const ORDER: [usize; 10] = [5, 1, 8, 4, 6, 9, 10, 7, 2, 3];
 
 #[test]
 fn exp_acc_005_what_the_engine_said_about_a_folder_is_checked() {
@@ -189,9 +189,13 @@ fn exp_acc_005_what_the_engine_said_about_a_folder_is_checked() {
         changed("uses", Value::Null),
         changed("uses", json!([{"path": "pkg/m.py"}])),
         changed("definition", Value::Null),
-        // The symbol is asked for in the folder of its own file, and in no other.
-        changed("definition", place("pkg/deep/use.py", 1, 1)),
-        changed("folder", json!("")),
+        // The answer is about a symbol of another file, about two symbols, or does not say.
+        changed("definition", place("pkg/deep/use.py", 1, 19)),
+        changed("symbols", json!(2)),
+        changed("symbols", Value::Null),
+        // No file, and one at the top, which has no folder.
+        changed("file", json!("")),
+        changed("file", json!("top.py")),
         // The same question twice.
         answer("load_1", false),
     ] {
@@ -205,10 +209,16 @@ fn exp_acc_005_what_the_engine_said_about_a_folder_is_checked() {
     // A name that is not at the place cannot be labelled. The question is left out and counted.
     let moved = changed("definition", place("pkg/m.py", 3, 5));
     // So is a symbol in a generated file, because the plan draws from no such file.
-    let generated = json!({"folder": "pkg/made", "name": "load_x", "operation": "references",
-        "complete": true, "definition": place("pkg/made/m.py", 1, 5),
+    let generated = json!({"file": "pkg/made/m.py", "name": "load_x",
+        "operation": "references", "symbols": 1, "complete": true, "definition": place("pkg/made/m.py", 1, 5),
         "uses": [place("pkg/made/m.py", 2, 1)]});
-    put(&f, good().skip(1).chain([moved, generated]));
+    // The same name in another file of the folder is a question of its own, here with a partial answer. A file
+    // that defines the name twice never gets a complete one, and is counted.
+    let mut other = answer("load_1", false);
+    other["file"] = json!("pkg/n.py");
+    let mut twice = answer("load_2", false);
+    (twice["file"], twice["symbols"]) = (json!("pkg/deep/use.py"), json!(2));
+    put(&f, good().skip(1).chain([moved, generated, other, twice]));
     label_the_rest(&f);
     f.ok(&["folders"]);
     let drawn = questions(&f, "folder");
@@ -229,6 +239,10 @@ fn exp_acc_005_what_the_engine_said_about_a_folder_is_checked() {
         (&json!(1), &json!(1))
     );
     assert_eq!((&e["complete"], &e["left_out"]), (&json!(11), &json!(2)));
+    assert_eq!(
+        (&e["asked"], &e["can_be_a_test"], &e["several_symbols"]),
+        (&json!(15), &json!(15), &json!(1))
+    );
 }
 
 #[test]

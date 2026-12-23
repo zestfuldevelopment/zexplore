@@ -39,6 +39,9 @@ pub struct Folders {
     /// answers among these. A question can be one if the name appears often enough in the folder.
     asked: usize,
     testable: usize,
+    /// Those that can be a test, but whose file defines several symbols of the name. The engine
+    /// says which uses it found for all of them, and never calls that complete.
+    several: usize,
     complete: usize,
     /// Complete answers whose symbol is not in a file that the plan draws from, or has another
     /// name there. They are not drawn.
@@ -53,8 +56,10 @@ fn folder_of(path: &str) -> Option<&str> {
 }
 
 struct Line {
-    folder: String,
+    file: String,
     name: String,
+    /// How many symbols of the name the file defines, as the engine sees it.
+    symbols: u64,
     /// Where the engine says the symbol is defined, and its uses, if the answer is complete.
     complete: Option<(Place, Vec<Place>)>,
 }
@@ -63,19 +68,21 @@ fn line(text: &str) -> Option<Line> {
     let value: Value = serde_json::from_str(text).ok()?;
     (value["operation"] == "references").then_some(())?;
     let text = |key: &str| value[key].as_str().filter(|t| !t.is_empty());
-    let folder = text("folder")?.to_string();
+    let file = text("file")?.to_string();
+    let symbols = value["symbols"].as_u64()?;
     let complete = if value["complete"].as_bool()? {
         let symbol = place(&value["definition"])?;
-        // By the rule, a symbol is asked for in the folder of its own file and in no other.
-        (folder_of(&symbol.path) == Some(&folder)).then_some(())?;
+        // It has to be about the one symbol that was asked for.
+        (symbol.path == file && symbols == 1).then_some(())?;
         let uses = value["uses"].as_array()?.iter().map(place);
         Some((symbol, uses.collect::<Option<_>>()?))
     } else {
         None
     };
     Some(Line {
-        folder,
+        file,
         name: text("name")?.to_string(),
+        symbols,
         complete,
     })
 }
@@ -104,20 +111,22 @@ impl Folders {
             rest.is_some_and(|rest| rest.starts_with('/'))
         };
         let (mut seen, mut found) = (BTreeSet::new(), Vec::new());
-        let (mut testable, mut left_out) = (0, 0);
+        let (mut testable, mut several, mut left_out) = (0, 0, 0);
         for (at, text) in text.lines().enumerate() {
             let bad = || format!("folders.jsonl: line {}: not a valid entry", at + 1);
             let line = line(text).ok_or_else(bad)?;
-            if !seen.insert((line.folder.clone(), line.name.clone())) {
+            if !seen.insert((line.file.clone(), line.name.clone())) {
                 return Err(bad());
             }
+            let folder = folder_of(&line.file).ok_or_else(bad)?;
             let by_file = counts.get(line.name.as_str()).into_iter().flatten();
-            let named = by_file.filter(|(path, _)| inside(path, &line.folder));
+            let named = by_file.filter(|(path, _)| inside(path, folder));
             let named: usize = named.map(|(_, count)| count).sum();
             if !(2..=MOST_USES).contains(&named) {
                 continue;
             }
             testable += 1;
+            several += usize::from(line.symbols > 1);
             let Some((symbol, reported)) = line.complete else {
                 continue;
             };
@@ -127,10 +136,10 @@ impl Folders {
                 left_out += 1;
                 continue;
             }
-            let key = format!("{seed}:E:{url}:{}:{}", line.folder, line.name);
-            let files = files.iter().filter(|p| inside(p, &line.folder)).count();
+            let key = format!("{seed}:E:{url}:{}:{}", line.file, line.name);
+            let files = files.iter().filter(|p| inside(p, folder)).count();
             let question = Question {
-                folder: line.folder,
+                folder: folder.to_string(),
                 name: line.name,
                 symbol,
                 files,
@@ -140,7 +149,7 @@ impl Folders {
         }
         found.sort_by(|a, b| {
             let key = |(digest, q): &(String, Question)| {
-                (digest.clone(), q.folder.clone(), q.name.clone())
+                (digest.clone(), q.symbol.path.clone(), q.name.clone())
             };
             key(a).cmp(&key(b))
         });
@@ -150,6 +159,7 @@ impl Folders {
         Ok(Folders {
             asked: seen.len(),
             testable,
+            several,
             complete,
             left_out,
             drawn: (1..).zip(drawn).collect(),
@@ -325,7 +335,7 @@ impl Folders {
     /// What the scorer reads, or nothing if answers are missing.
     pub fn sealed(&self, sample: &Sample, sealed: &Path) -> Result<Option<Value>> {
         let mut value = json!({"asked": self.asked, "can_be_a_test": self.testable,
-            "complete": self.complete, "left_out": self.left_out, "answers": null, "agreement": null});
+            "several_symbols": self.several, "complete": self.complete, "left_out": self.left_out, "answers": null, "agreement": null});
         if self.is_empty() {
             value["not_labelled"] = json!("not shown: too few complete answers");
             return Ok(Some(value));

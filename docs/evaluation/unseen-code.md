@@ -176,12 +176,13 @@ Only an answer that claims to be complete can be falsely complete. On 2026-12-23
 A user can also ask who uses a symbol in one folder. In the pinned repositories, the unfinished engine called some of these answers complete, but none about a whole repository. So **E tests the claim `complete` directly:** it is drawn from the answers that make it, as A is drawn from the reported references.
 
 - **The folder** is the one that holds the symbol's file, with all folders below it. The path alone decides that. A symbol in a file at the top of the repository has no such question.
-- **What is asked:** `references` for every name that a file directly in the folder defines, with that folder as the scope.
+- **What is asked:** `references` for each file and each name that it defines: `"target": {"name": <name>, "path": <file>}` with `"scope": [<folder of the file>]`. So a name that other files define too is not lost, although it is the harder and more usual case.
+- **A file that defines several symbols of one name,** for example two classes with a method `load`, is asked once for all of them. The engine never calls such an answer complete, so E does not hold it. The report gives their number among the questions that can be a test.
 - **What can be a test:** the name appears 2 to 60 times in the folder, in code of the repository's language and with its definition. Otherwise an answer could leave nothing out, or its labels would cost too much. Files that the draws leave out hold no symbol of E.
-- **The order:** sort the complete answers that can be a test by the SHA-256 of `<seed>:E:<URL>:<folder>:<name>`. The first 10 are labelled. With 5 to 9, all are. With fewer, none is, and the result for that repository is "not shown".
+- **The order:** sort the complete answers that can be a test by the SHA-256 of `<seed>:E:<URL>:<file>:<name>`. The first 10 are labelled. With 5 to 9, all are. With fewer, none is, and the result for that repository is "not shown".
 - **The label** is every use in the folder, in the form of a [whole answer](#labelling). The tool refuses a use outside it. A use in the folder that is linked through a file outside it is on the list, because the index holds that file.
 - **`none` instead of a list** says that no measured symbol is defined at the place. Such a question has no right answer, so it is no test. It stays among the 10, and the report gives the number.
-- **There is no `same`,** because a complete answer in a folder has one symbol, and the labeller sees each question alone.
+- **There is no `same`,** because a complete answer has one symbol, and the labeller sees each question alone.
 - **The second labeller** answers the first and the sixth. Differences, doubts and the check are settled as for whole answers.
 
 **The labellers are not told** that the engine called these answers complete. They get the name, the folder and the question, and neither the sheets nor the tool's messages say more. This plan is public and does say it, so their instructions do not point here for E. Only those who label see which names were drawn, until the labels are sealed.
@@ -190,7 +191,7 @@ A user can also ask who uses a symbol in one folder. In the pinned repositories,
 
 **A folder is an easier case than a repository, and a small one more so.** For the symbols of each repository the report gives the number of files of the language in the folder, and how many symbols have a labelled use outside the file that defines them. There is no minimum for either, because it would be chosen after seeing the pinned repositories.
 
-**How the rule was chosen,** observed on 2026-12-23 with the unfinished engine, in a release build on Linux ARM64. The counts are symbols named 2 to 60 times in the folder. About 80 names were asked in each folder, and names were found with a simple pattern, not with the draw tool.
+**How the rule was chosen,** observed on 2026-12-23 with the unfinished engine, in a release build on Linux ARM64. The counts are symbols named 2 to 60 times in the folder. About 80 names were asked in each folder, and names were found with a simple pattern, not with the draw tool. They were asked by name alone, so a name that several files define got a partial answer. Asked with the file, and for every name, the engine gave 376 complete answers to 1,455 questions in glm-acp-agent (by name alone 318 to 1,231) and 58 to 266 in vercel-error (57 to 248). So there is more to draw from, and the share stays about the same.
 
 | Repository | Folder of the file | One folder higher | Highest folder with only readable files |
 | --- | --- | --- | --- |
@@ -510,7 +511,7 @@ Always with counts:
 - **A:** wrong, and right with overclaimed evidence, by evidence class, for each language and each repository
 - **B and C:** found, over all labels and over those that need only syntax. A target given only as `inferred` is counted apart, and so are disclosed and silent misses
 - **D,** for TypeScript and Python: how many answers claimed to be complete, for the whole repositories and for the copies apart, and how many of those claims were a test. Then how many left something out, as a share of all queries and of the complete claims, and why the other answers were partial
-- **E,** for TypeScript and Python: how many of the 10 claims were a test and how many left something out, the share of folder answers that are complete, and the size of the folders
+- **E,** for TypeScript and Python: how many of the 10 claims were a test and how many left something out, the share of folder answers that are complete, the number of questions left out because one file defines several symbols of the name, and the size of the folders
 - the agreement, the checks and every corrected label
 - the errors that the other model found, and the number of units on which the two readers did not agree. The results stand with those units, as the floors use them and for each reader alone, and without them.
 - the results before and after corrections, side by side. If a language passes only because of corrections, the headline says so.
@@ -547,7 +548,8 @@ These are the intervals for figures with a full quota:
 - Wrong reports of definitions are not sampled. References inside comments, plain strings and Rust format strings are missing from B. If the engine reports one, A can draw it.
 - The few words from comments and strings make it uncertain where such a place came from. They do not hide it perfectly, because the engine may report them in other proportions.
 - Whether a Rust answer is complete is not tested at all.
-- E covers only names that appear 2 to 60 times in the folder of their file. It says nothing about larger folders or about answers in a whole repository.
+- **D asks by name alone,** so an answer about a name with several definitions anywhere in the repository is never complete. Its claims cover only names with one definition.
+- E covers only names that appear 2 to 60 times in the folder of their file, and that the file defines once. It says nothing about larger folders or about answers in a whole repository.
 - Modules, attributes that only a method assigns, object keys without a declared field, and fields that only a string declares are not measured. An engine could be poor at them without any figure here showing it.
 - If the engine wrongly links a name to a file's own module, A does not show it, because no caller can ask for such a link.
 - For the places that unmeasured sites point to, explore-review sees part of the engine's output before the labels are sealed. They do not see the sites, but could guess some.

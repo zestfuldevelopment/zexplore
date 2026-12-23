@@ -10,7 +10,7 @@
 //! | `first.txt`, `second.txt`, `settled.txt` | Labels of the units |
 //! | `reader-1.txt`, `reader-2.txt` | How each reader settles the units on `sheets/differences.txt` |
 //! | `complete.jsonl` | Whether the engine called its answer complete, for each name that the repository defines, in the whole repository and in the copy: `{"name", "scope": "whole" or "copy", "complete"}` on each line |
-//! | `folders.jsonl` | The answers to the questions in a folder: `{"folder", "name", "operation": "references", "complete"}` on each line. A complete one also has the `definition` and the `uses` that the engine gave, as places |
+//! | `folders.jsonl` | The answers to the questions in a folder: `{"file", "name", "operation": "references", "symbols", "complete"}` on each line, where `file` defines `symbols` symbols of that name. A complete one also has the `definition` and the `uses` that the engine gave, as places |
 //! | `targets.txt` | `<path>:<line>:<column> symbol`, `nothing` or `unsure` on each line |
 //! | `whole-first.txt`, `whole-second.txt`, `whole-settled.txt` | Whole answers |
 //! | `whole-reader-1.txt`, `whole-reader-2.txt` | How each reader settles `sheets/whole-differences.txt` |
