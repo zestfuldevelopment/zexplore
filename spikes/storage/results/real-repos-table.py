@@ -66,7 +66,7 @@ table("Repository", [
     ("One file", times("store_edit_of_one_file")),
     ("Largest file", times("store_edit_of_largest_file")),
     ("Its rows", lambda i: count(i, "largest_file")),
-    ("Rename the most used symbol", times("store_rename_of_most_used_symbol")),
+    ("Simulated rename", times("store_rename_of_most_used_symbol")),
     ("Its uses", lambda i: count(i, "uses_of_renamed_symbol")),
-    ("First load", times("bulk_load")),
+    ("First load (median / slowest of 3)", times("bulk_load")),
 ])

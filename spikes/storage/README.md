@@ -54,17 +54,19 @@ The check scripts exit with an error on any outcome they do not expect. Known fa
 | django | 627,959 | 47.2 | 0.004 / 0.043 | 0.23 / 1.66 | 0.47 / 2.15 | 0.58 / 12.4 | 48.7 / 53.3 |
 
 - **How it was sampled.** Queries: 2,000 draws per repository from the names that it defines, each as often as its code uses it. The queries that open the index: 100 draws. Edits: up to 200 files, whose lines all move by one. Each edit replaces every row of its file, also where little changed.
-- **Every answer is checked.** Each sampled query must return the counts found in the parser's rows. After the edits, the whole database must equal the expected rows. Both runs passed for all nine.
+- **What was compared.** In "find definitions" and "find references", the number of rows in each answer was compared with the parser's rows, outside the timed part, and not which rows they were. The answers of "open the index, then find references" and of the most used name were timed and not compared. After all edits, the rows of files, texts, definitions and references were compared in full with the expected ones. The lookup keys and the generation number were not. All of this passed for all nine in both runs.
+- **The rename is a simulation.** The results call it `store_rename_of_most_used_symbol`. It changes the simple name of a definition and rewrites the uses that pointed to it, but keeps its qualified name and its ID. So the old lookup key stays, and a top-level symbol is still found by its old name. A real rename also writes a new key.
+- **Few samples.** The first load was timed 3 times and the rename 11 times, so their p95 is the slowest one.
 - **Checking the disk costs more than the query.** On django, `git status` took 63 ms (p95 81), reading size and time of the 7,109 tracked files 9 ms (p95 12), and hashing all of them 51 ms (p95 52).
 - **Host.** Shared Linux ARM64, 20 CPUs. The load was 3.9 before the first run, 4.9 after the second and 5.7 at most, so other programs ran too. Between the runs, two of the store's medians below 0.3 ms differed by up to 2.8 times, and no other by more than 1.7.
 
 **What this does not show**
 
 - **It is only the store.** Parsing, resolving, the check for changes, building the answer and the CLI and MCP layers are not in the query times. The target covers all that a warm query does.
-- **An edit of a very large file could make the next query take over 100 ms.** Storing django's largest file took 48.7 ms. The product's change check took 27 ms on django in a separate run, so the two come to about 76 ms before parsing and resolving. The target is a median of warm queries and does not include an update. ZEXP-64 is to measure the whole update.
+- **An edit of a very large file could make the next query take over 100 ms.** Storing django's largest file took 48.7 ms. The product's change check took 27 ms on django in a separate run, so the two add up to about 76 ms before parsing and resolving. That is a sum of two medians and not a measurement of an update. The target is a median of warm queries and does not include an update. ZEXP-64 is to measure the whole update.
 - **The product stores more.** The spike keeps a line and not a column, no parser facts and no candidates, so its database is smaller than the real one will be.
 - **Most uses have no target.** On django that is 486,582 of 627,959. The spike's resolver leaves them open, and the product's will give other numbers.
-- **Files were in the page cache.** A first query after a restart is slower and was not measured.
+- **Latency with a cold cache is unknown.** All files were in the page cache.
 - **One host.** macOS, Windows and Linux x86-64 were not timed.
 
 ## Removing an index that others may open

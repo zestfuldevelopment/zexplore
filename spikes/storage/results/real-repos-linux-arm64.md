@@ -2,6 +2,8 @@
 
 Two runs on a shared Linux ARM64 host with 20 CPUs, 2026-12-23, from 00:31:40 to 00:32:39 UTC. The [README](../README.md#real-repositories) says what they show and what they do not.
 
+The rename is a simulation that keeps the qualified name.
+
 ## Run 1
 
 Size of each repository and its index.
@@ -48,7 +50,7 @@ Checking the disk for changes. Median / p95 in milliseconds.
 
 Storing an edit. Median / p95 in milliseconds.
 
-| Repository | One file | Largest file | Its rows | Rename the most used symbol | Its uses | First load |
+| Repository | One file | Largest file | Its rows | Simulated rename | Its uses | First load (median / slowest of 3) |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
 | cargo-codesign-rs | 0.27 / 4.15 | 1.86 / 4.98 | 1,248 | 0.41 / 8.36 | 40 | 29.6 / 36.3 |
 | tellus | 2.72 / 16.8 | 22.9 / 30.8 | 9,532 | 10.3 / 15.7 | 615 | 111 / 113 |
@@ -106,7 +108,7 @@ Checking the disk for changes. Median / p95 in milliseconds.
 
 Storing an edit. Median / p95 in milliseconds.
 
-| Repository | One file | Largest file | Its rows | Rename the most used symbol | Its uses | First load |
+| Repository | One file | Largest file | Its rows | Simulated rename | Its uses | First load (median / slowest of 3) |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
 | cargo-codesign-rs | 0.45 / 7.48 | 1.88 / 8.60 | 1,248 | 0.46 / 10.2 | 40 | 41.1 / 45.2 |
 | tellus | 3.56 / 15.8 | 22.6 / 29.5 | 9,532 | 8.80 / 14.9 | 615 | 115 / 117 |
