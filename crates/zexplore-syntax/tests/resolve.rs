@@ -7,6 +7,7 @@
 mod common;
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
 
 use common::{Memory, files_below};
@@ -14,7 +15,7 @@ use serde_json::Value;
 use zexplore_syntax::edges::{Edge, EdgeKind, Outcome, Target};
 use zexplore_syntax::evidence::EvidenceClass;
 use zexplore_syntax::facts::{Position, SymbolKind};
-use zexplore_syntax::resolve::{Key, Resolved, resolve};
+use zexplore_syntax::resolve::{Key, Resolved, resolve, resolve_on};
 
 const FIXTURES: [&str; 5] = [
     "python-renamed-value",
@@ -313,6 +314,63 @@ fn exp_det_001_the_order_of_the_files_changes_nothing() {
             project.order.swap(0, turn);
             assert_eq!(resolve(&project), first, "{fixture}");
         }
+    }
+}
+
+#[test]
+fn exp_det_001_the_number_of_threads_changes_nothing() {
+    for fixture in FIXTURES {
+        let root = corpus().join(fixture).join("files");
+        let project = Memory::read(&files_below(&root));
+        let one = resolve_on(&project, NonZeroUsize::MIN);
+        assert_eq!(one.len(), project.order.len(), "{fixture}");
+        for threads in [2, 3, 8, 64] {
+            let many = resolve_on(&project, NonZeroUsize::new(threads).unwrap());
+            assert_eq!(many, one, "{fixture} on {threads} threads");
+        }
+    }
+    let nothing = Memory::of(&[]);
+    assert!(resolve_on(&nothing, NonZeroUsize::new(4).unwrap()).is_empty());
+}
+
+/// Each module passes `f` and `g` on from the next, for longer than a lookup follows.
+#[test]
+fn exp_det_001_an_answer_at_a_limit_does_not_depend_on_other_files() {
+    const LINKS: usize = 80;
+    let chain = |name: &dyn Fn(usize) -> String| {
+        let mut files: Vec<(String, Vec<u8>)> = (0..LINKS)
+            .map(|i| {
+                let next = name(i + 1);
+                let source = format!("from {next} import f, g\nf()\n");
+                (format!("{}.py", name(i)), source.into_bytes())
+            })
+            .collect();
+        let last = "def f():\n    pass\n\n\ndef g():\n    pass\n";
+        files.push((format!("{}.py", name(LINKS)), last.into()));
+        Memory::read(&files)
+    };
+    let up = |i: usize| format!("m{i:02}");
+    let down = |i: usize| format!("m{:02}", LINKS - i);
+    // What each file calls, by its place in the chain.
+    let calls = |name: &dyn Fn(usize) -> String, threads| {
+        let resolved = resolve_on(&chain(name), NonZeroUsize::new(threads).unwrap());
+        let found = |i: usize| {
+            let edges = &resolved[&format!("{}.py", name(i))].edges;
+            let call = edges.iter().find(|e| e.kind == EdgeKind::Calls).unwrap();
+            matches!(call.outcome, Outcome::Exact { .. })
+        };
+        (0..LINKS).map(found).collect::<Vec<bool>>()
+    };
+    let first = calls(&up, 1);
+    assert!(!first[0], "the chain is too short to meet the limit");
+    assert!(first[LINKS - 1]);
+    for threads in [1, 2, 8] {
+        assert_eq!(calls(&up, threads), first, "{threads} threads");
+        assert_eq!(
+            calls(&down, threads),
+            first,
+            "{threads} threads, last file first"
+        );
     }
 }
 
