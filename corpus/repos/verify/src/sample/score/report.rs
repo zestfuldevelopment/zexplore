@@ -5,10 +5,11 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::{json, Map, Value};
 
+use super::again::{choose, Answer};
 use super::stats::{figure, upper, Count};
 use super::{
-    counted, Claims, Grades, Outcome, Repository, Search, BAD, DECIDE, LINES, MOST_WRONG, NAMES,
-    PAIRS, READINGS, SYMBOLS, TESTS,
+    counted, Claims, Grades, Kind, Outcome, Repository, Search, BAD, DECIDE, LINES, MOST_WRONG,
+    NAMES, PAIRS, READINGS, SYMBOLS, TESTS,
 };
 use crate::Result;
 
@@ -418,6 +419,32 @@ fn corrections(repository: &Repository) -> Value {
     json!(all)
 }
 
+/// How many answers are read again after scoring, and how many of their labels were wrong.
+fn read_again(both: &[Repository; 2]) -> Result<Value> {
+    let chosen = choose(both, false)?;
+    let count = |bad: bool, only_corrected: bool| {
+        let own = |(at, answers): (usize, &Vec<Answer>)| {
+            let given = &both[at].given;
+            let corrected = |answer: &&Answer| {
+                let corrected = match answer.part {
+                    Kind::Unit => &given.units,
+                    Kind::Whole => &given.whole,
+                    Kind::Folder => &given.folders,
+                };
+                !only_corrected || corrected.contains_key(&answer.number)
+            };
+            let own = answers.iter().filter(|answer| answer.bad == bad);
+            own.filter(corrected).count()
+        };
+        chosen.answers.iter().enumerate().map(own).sum::<usize>()
+    };
+    Ok(
+        json!({"wrong_or_overclaimed": count(true, false), "right": count(false, false),
+        "right_asked_for": chosen.asked, "wrong_labels_behind_bad_answers": count(true, true),
+        "wrong_labels_behind_right_answers": count(false, true)}),
+    )
+}
+
 pub fn report(both: &[Repository; 2]) -> Result<Value> {
     let before = results(both, false)?;
     let mut headline = before.headline;
@@ -449,6 +476,13 @@ pub fn report(both: &[Repository; 2]) -> Result<Value> {
             ));
         }
     }
+    let again = read_again(both)?;
+    if again["wrong_labels_behind_right_answers"] != 0 {
+        headline.push(
+            "A label behind a right answer was wrong, so all of A is read again in this language."
+                .into(),
+        );
+    }
     let disputed = both.each_ref().map(|r| {
         json!({"units": r.labels.values().filter(|(_, other)| other.is_some()).count(),
             "whole_answers": r.whole.iter().filter(|c| c.other.is_some()).count(),
@@ -458,6 +492,7 @@ pub fn report(both: &[Repository; 2]) -> Result<Value> {
         "language": both[0].sealed["language"], "headline": headline,
         "result": before.value, "result_after_corrections": after,
         "corrections": both.each_ref().map(corrections).to_vec(),
+        "read_again": again,
         "readers_did_not_agree": disputed.to_vec(),
         "agreement": both.each_ref().map(|r| json!({"labels": r.sealed["agreement"],
             "folders": r.sealed["e"]["agreement"]})).to_vec(),

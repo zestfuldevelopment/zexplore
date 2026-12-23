@@ -11,7 +11,8 @@ use std::fmt::Write as _;
 use sampling::{reported, Fixture};
 use serde_json::{json, Value};
 use zexplore_corpus::sample::draw::Place;
-use zexplore_corpus::sample::score::{score, Corrected, Input, Output};
+use zexplore_corpus::sample::score::again::choose;
+use zexplore_corpus::sample::score::{read, score, Corrected, Input, Kind, Output};
 
 const NOT_WORSE: &str = "not shown to be under 5%, which is not the same as shown to be worse";
 
@@ -819,10 +820,16 @@ const SOURCE: &str = "def load(): pass\ndef loads(): load()\ndef main(): loads()
 /// and `loads` in line 3.
 fn sealed(name: &str) -> Fixture {
     let f = Fixture::with(name, false, &[("main.py", SOURCE.as_bytes())]);
+    seal(&f, ("main.py", 1, 5));
+    f
+}
+
+/// Labels it. The engine gives this target for the call in line 2.
+fn seal(f: &Fixture, target: (&str, usize, usize)) {
     f.batches(json!([{"pairs": 385, "names": 99, "lines": 99}]));
     f.put(
         "reported.jsonl",
-        &reported(("main.py", 2, 14), ("main.py", 1, 5), false),
+        &reported(("main.py", 2, 14), target, false),
     );
     f.ok(&["units"]);
     let labels: BTreeMap<&str, &str> = [
@@ -852,7 +859,6 @@ fn sealed(name: &str) -> Fixture {
     });
     f.put("whole-first.txt", &whole.collect::<String>());
     f.finish();
-    f
 }
 
 fn number_of(f: &Fixture, sheet: &str, place: &str) -> String {
@@ -971,4 +977,144 @@ fn exp_acc_001_only_the_output_that_the_labels_came_from_is_scored() {
     let report: Value = serde_json::from_str(&f.ok(&["score", twin])).unwrap();
     assert_eq!(report["result"]["a"]["result"], "undetermined");
     assert_eq!(report["sources"][0]["failed"], "it ran out of memory");
+}
+
+/// How many wrong and how many right answers of each kind are read again in each repository.
+fn chosen(repos: &[Repo; 2], all: bool) -> [BTreeMap<(Kind, bool), usize>; 2] {
+    let both = read(repos.each_ref().map(Repo::input)).unwrap();
+    choose(&both, all).unwrap().answers.map(|answers| {
+        let mut count = BTreeMap::new();
+        for answer in answers {
+            *count.entry((answer.part, answer.bad)).or_default() += 1;
+        }
+        count
+    })
+}
+
+fn sum(both: &[BTreeMap<(Kind, bool), usize>; 2], bad: bool) -> usize {
+    let own = both.iter().flatten().filter(|((_, b), _)| *b == bad);
+    own.map(|(_, count)| count).sum()
+}
+
+#[test]
+fn exp_acc_001_bad_answers_and_as_many_right_ones_are_read_again() {
+    let mut repos = pair();
+    let both = chosen(&repos, false);
+    assert_eq!([sum(&both, true), sum(&both, false)], [0, 20]);
+    // From both repositories, though the draw decides how many.
+    assert!(both.iter().all(|own| own[&(Kind::Unit, false)] > 2));
+
+    // Wrong by one of the readers alone, too much evidence, and one that is drawn twice.
+    repos[0].second_reader(1, reference(loads(), "syntax"));
+    repos[0].unit(2, reference(load(), "types"));
+    repos[0].draw(3, loads(), "syntactic", right());
+    let twice = repos[0].sealed["a"]["draws"][76].clone();
+    let draws = repos[0].sealed["a"]["draws"].as_array_mut().unwrap();
+    draws.push(twice);
+    // One that does not count has no grade.
+    repos[0].draw(150, load(), "syntactic", left_out());
+    repos[0].unit(150, alias(load()));
+    // Complete answers: one leaves something out in the copy alone, one in a folder.
+    repos[1].d(1, &[10], &[10]);
+    repos[1].complete = repos[1].complete.replacen("\"line\":10", "\"line\":11", 2);
+    let first = repos[1]
+        .complete
+        .lines()
+        .next()
+        .unwrap()
+        .replace(":11", ":10");
+    let second = repos[1].complete.lines().nth(1).unwrap().to_string();
+    repos[1].complete = format!("{first}\n{second}\n");
+    repos[1].e(json!([used(10), used(11)]), &[10]);
+    repos[1].e(json!([used(10)]), &[10]);
+    let both = chosen(&repos, false);
+    assert_eq!(both[0][&(Kind::Unit, true)], 3);
+    assert_eq!(both[1].get(&(Kind::Unit, true)), None);
+    assert_eq!(both[1][&(Kind::Whole, true)], 1);
+    assert_eq!(both[1][&(Kind::Folder, true)], 1);
+    assert_eq!(sum(&both, false), 20);
+
+    // More bad ones ask for more right ones.
+    for unit in 4..=30 {
+        repos[0].draw(unit, loads(), "syntactic", right());
+    }
+    let both = chosen(&repos, false);
+    assert_eq!([sum(&both, true), sum(&both, false)], [32, 32]);
+    // And if a label behind a right one was wrong, all of A.
+    let both = chosen(&repos, true);
+    assert_eq!(
+        both[0][&(Kind::Unit, true)] + both[0][&(Kind::Unit, false)],
+        77
+    );
+    assert_eq!(both[1][&(Kind::Unit, false)], 77);
+}
+
+#[test]
+fn exp_acc_001_a_wrong_label_behind_a_right_answer_is_in_the_headline() {
+    let mut repos = pair();
+    for unit in 1..=77 {
+        repos[1]
+            .corrected
+            .units
+            .insert(unit, reference(load(), "syntax"));
+    }
+    let report = run(&repos);
+    let again = &report["read_again"];
+    assert_eq!(
+        [
+            &again["wrong_or_overclaimed"],
+            &again["right"],
+            &again["right_asked_for"]
+        ],
+        [0, 20, 20]
+    );
+    assert!(again["wrong_labels_behind_right_answers"].as_u64().unwrap() > 0);
+    assert!(says(&report, "so all of A is read again in this language."));
+    assert!(!says(&run(&pair()), "all of A is read again"));
+    // A wrong label behind a wrong answer is no reason for that.
+    let mut repos = pair();
+    repos[0].draw(1, loads(), "syntactic", right());
+    repos[0]
+        .corrected
+        .units
+        .insert(1, reference(loads(), "syntax"));
+    let report = run(&repos);
+    assert_eq!(report["read_again"]["wrong_labels_behind_bad_answers"], 1);
+    assert!(!says(&report, "all of A is read again"));
+}
+
+#[test]
+fn exp_acc_001_the_sheets_do_not_say_which_target_is_whose() {
+    let f = Fixture::with("again", false, &[("main.py", SOURCE.as_bytes())]);
+    seal(&f, ("main.py", 2, 5));
+    let place = |line: usize, column: usize| at("main.py", line, column);
+    let answer = json!({"name": "load", "scope": "whole", "operation": "references",
+        "complete": true, "reasons": [], "definition": place(1, 5), "uses": [place(3, 13)]});
+    f.engine(&format!("{answer}\n"), "");
+    let twin = f.twin();
+    let said = f.ok(&["again", twin.to_str().unwrap()]);
+    // One site and one whole answer in each. The answer about them stays out of the message.
+    assert!(said.starts_with("4 answers are read again"), "{said}");
+    let site = number_of(&f, "units-1", "main.py:2:14");
+    let sheet = f.get("sheets/again.txt");
+    let entry: Vec<&str> = sheet.lines().collect();
+    assert_eq!(entry[0], format!("{site} main.py:2:14 load"));
+    assert_eq!(entry[1], "    def loads(): >>load<<()");
+    let mut targets = [entry[2], entry[5]];
+    targets.sort_unstable();
+    let expected = ["  the target is main.py:1:5", "  the target is main.py:2:5"];
+    assert_eq!(targets, expected);
+    assert_eq!([entry[4], entry[7]], ["  or", "  it needs syntax"]);
+    // The label has one site and the engine another one.
+    let sheet = f.get("sheets/again-whole.txt");
+    let unit = number_of(&f, "whole", "main.py:1:5");
+    let expected = format!(
+        "{unit} main.py:1:5\n    def >>load<<(): pass\n  in some lists only:\n  main.py:2:14\n    \
+         def loads(): >>load<<()\n  main.py:3:13\n    def main(): >>loads<<()\n"
+    );
+    assert_eq!(sheet, expected);
+    assert_eq!(f.get("sheets/again-folder.txt"), "");
+    let other = std::fs::read_to_string(twin.join("sheets/again-whole.txt")).unwrap();
+    assert_eq!(other, expected);
+    assert!(f.run(&["again", twin.to_str().unwrap(), "some"]).is_err());
 }

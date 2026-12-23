@@ -17,6 +17,7 @@
 //!   floor is about D and E, so this only stands in the headline.
 //! - After a correction, a unit has one label for every reading, because the source was read again.
 
+pub mod again;
 pub mod files;
 mod report;
 pub mod stats;
@@ -123,6 +124,25 @@ enum Drawn {
     Wrong,
 }
 
+/// What a draw of A comes to in one reading.
+enum Graded {
+    As(Drawn),
+    /// It does not count.
+    LeftOut,
+    /// It counts only since a correction, and is wrong.
+    Added,
+}
+
+/// The three kinds of answers that are read again after scoring.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Kind {
+    Unit,
+    Whole,
+    Folder,
+}
+
+const SCOPES: [&str; 2] = ["whole", "copy"];
+
 struct Reference {
     /// The symbol and its other declarations.
     targets: Vec<Place>,
@@ -169,7 +189,7 @@ struct Use {
     via: bool,
 }
 
-struct Repository {
+pub struct Repository {
     sealed: Value,
     failed: Option<String>,
     /// The evidence of each reported pair of site and target.
@@ -408,60 +428,74 @@ impl Repository {
             ..Draws::default()
         };
         for draw in array(&self.sealed["a"], "draws")? {
-            let verdict = &draw[key];
-            if verdict.is_null() {
-                // This reading had all its draws before.
-                continue;
-            }
-            let counts = verdict["counts"].as_bool().ok_or(BAD)?;
-            let evidence = text(draw, "evidence")?;
-            let target = at(&draw["target"])?;
-            let unit = draw["unit"].as_u64().map(|unit| unit as usize);
-            let labels = match unit {
-                Some(unit) => self.by(unit, reading, corrected)?,
-                None => Vec::new(),
-            };
-            if labels.is_empty() && unit.is_some() {
-                continue;
-            }
-            let new = unit.filter(|unit| corrected && self.corrected.contains_key(unit));
-            let grade = if new.is_some() {
-                let now = labels[0].counts(&target);
-                // It was left out because it is a new name for the target. So the target is a
-                // symbol, and pointing an unmeasured site to it is wrong.
-                let was = &self.labels[&unit.unwrap_or_default()];
-                let was = of(&was.0, was.1.as_ref(), reading);
-                let hidden = labels[0].unmeasured && was.iter().any(|l| !l.unmeasured);
-                match (counts, now || !counts && hidden) {
-                    (false, false) => None,
-                    (true, true) => Some(labels[0].drawn(&target, evidence)),
-                    // What counts never changes in the engine's favour.
-                    (true, false) => Some(Drawn::Wrong),
-                    (false, true) => {
-                        found.added += 1;
-                        continue;
-                    }
+            let grade = match self.grade(draw, reading, corrected)? {
+                None => continue,
+                Some(Graded::LeftOut) => {
+                    found.left_out += 1;
+                    continue;
                 }
-            } else if !counts {
-                None
-            } else if !verdict["wrong"].is_null() {
-                Some(Drawn::Wrong)
-            } else {
-                let grades = labels.iter().map(|label| label.drawn(&target, evidence));
-                Some(grades.max().ok_or(BAD)?)
+                Some(Graded::Added) => {
+                    found.added += 1;
+                    continue;
+                }
+                Some(Graded::As(grade)) => grade,
             };
-            let Some(grade) = grade else {
-                found.left_out += 1;
-                continue;
-            };
-            *found
-                .by_evidence
-                .entry(evidence.to_string())
-                .or_default()
-                .at(grade) += 1;
+            let evidence = text(draw, "evidence")?.to_string();
+            *found.by_evidence.entry(evidence).or_default().at(grade) += 1;
             *found.all.at(grade) += 1;
         }
         Ok(found)
+    }
+
+    /// The grade of one draw of A, or nothing if it is not among those of this reading.
+    fn grade(&self, draw: &Value, reading: usize, corrected: bool) -> Result<Option<Graded>> {
+        // The first reader's verdicts stand where the readers agree.
+        let verdict = &draw[READINGS[if reading == WITHOUT { 1 } else { reading }]];
+        if verdict.is_null() {
+            // This reading had all its draws before.
+            return Ok(None);
+        }
+        let counts = verdict["counts"].as_bool().ok_or(BAD)?;
+        let evidence = text(draw, "evidence")?;
+        let target = at(&draw["target"])?;
+        let unit = draw["unit"].as_u64().map(|unit| unit as usize);
+        let labels = match unit {
+            Some(unit) => self.by(unit, reading, corrected)?,
+            None => Vec::new(),
+        };
+        if labels.is_empty() && unit.is_some() {
+            return Ok(None);
+        }
+        let new = unit.filter(|unit| corrected && self.corrected.contains_key(unit));
+        if let Some(unit) = new {
+            // It was left out because it is a new name for the target. So the target is a
+            // symbol, and pointing an unmeasured site to it is wrong.
+            let was = &self.labels[&unit];
+            let was = of(&was.0, was.1.as_ref(), reading);
+            let hidden = labels[0].unmeasured && was.iter().any(|l| !l.unmeasured);
+            let now = labels[0].counts(&target) || !counts && hidden;
+            return Ok(Some(match (counts, now) {
+                (false, false) => Graded::LeftOut,
+                (true, true) => Graded::As(labels[0].drawn(&target, evidence)),
+                // What counts never changes in the engine's favour.
+                (true, false) => Graded::As(Drawn::Wrong),
+                (false, true) => Graded::Added,
+            }));
+        }
+        if !counts {
+            return Ok(Some(Graded::LeftOut));
+        }
+        if !verdict["wrong"].is_null() {
+            return Ok(Some(Graded::As(Drawn::Wrong)));
+        }
+        let grades = labels.iter().map(|label| label.drawn(&target, evidence));
+        Ok(Some(Graded::As(grades.max().ok_or(BAD)?)))
+    }
+
+    /// Whether the scope of an answer in D holds a use.
+    fn there(&self, scope: &str, u: &Use) -> bool {
+        let lacks = self.sealed["not_in_the_copy"].as_object();
+        scope == "whole" || !u.via && !lacks.is_some_and(|l| l.contains_key(&u.place.path))
     }
 
     /// How a reference in the source was found.
@@ -536,10 +570,7 @@ impl Repository {
 
     /// D in the whole repository or in the copy.
     fn whole(&self, scope: &str, reading: usize, corrected: bool) -> Result<Claims> {
-        let lacks = self.sealed["not_in_the_copy"].as_object();
-        let there = |u: &Use| {
-            scope == "whole" || !u.via && !lacks.is_some_and(|l| l.contains_key(&u.place.path))
-        };
+        let there = |u: &Use| self.there(scope, u);
         let mut found = Claims::default();
         for (claim, value) in self
             .whole
@@ -744,13 +775,18 @@ impl Claims {
 
 /// The report about a language, from its two repositories.
 pub fn score(inputs: [Input; 2]) -> Result<Value> {
+    report::report(&read(inputs)?)
+}
+
+/// Both repositories, from their labels and the engine's files.
+pub fn read(inputs: [Input; 2]) -> Result<[Repository; 2]> {
     let [one, two] = inputs;
     let both = [Repository::new(one)?, Repository::new(two)?];
     let same = |key: &str| both[0].sealed[key] == both[1].sealed[key];
     if !same("language") || same("url") {
         return Err("these are not two repositories of one language".into());
     }
-    report::report(&both)
+    Ok(both)
 }
 
 fn counted(all: &BTreeMap<Outcome, usize>) -> Value {

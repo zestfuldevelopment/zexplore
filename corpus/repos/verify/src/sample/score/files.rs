@@ -5,8 +5,9 @@ use std::path::Path;
 
 use serde_json::{json, Value};
 
-use super::{Corrected, Input, Output};
-use crate::sample::commands::{facts, load, told, Opened};
+use super::again::choose;
+use super::{Corrected, Input, Kind, Output, Repository};
+use crate::sample::commands::{facts, load, save, told, Opened};
 use crate::sample::draw::Place;
 use crate::sample::labels::{Cause, Fault, Whole};
 use crate::sample::session::{place, shown_definitions, shown_roles, shown_uses, Sample};
@@ -142,9 +143,25 @@ fn corrected(folder: &Path, opened: &Opened, sample: &Sample, sealed: &Value) ->
     Ok(found)
 }
 
-pub fn score(cache: &Path, folders: [&Path; 2]) -> Result<String> {
-    // The message of an error does not say which folder it is about otherwise.
-    let named = |at: usize| move |e: String| format!("repository {}: {e}", at + 1);
+/// What a command needs of one repository.
+struct Loaded<'a> {
+    folder: &'a Path,
+    files: &'a Files,
+    opened: &'a Opened,
+    sample: &'a Sample<'a>,
+}
+
+/// The message of an error does not say which folder it is about otherwise.
+fn named(at: usize) -> impl Fn(String) -> String {
+    move |e| format!("repository {}: {e}", at + 1)
+}
+
+/// Opens both sealed folders, and checks that they belong together.
+fn with<T>(
+    cache: &Path,
+    folders: [&Path; 2],
+    run: impl FnOnce([Loaded; 2]) -> Result<T>,
+) -> Result<T> {
     let mut files = Vec::new();
     let mut opened = Vec::new();
     for (at, folder) in folders.into_iter().enumerate() {
@@ -160,30 +177,76 @@ pub fn score(cache: &Path, folders: [&Path; 2]) -> Result<String> {
     {
         return Err("the two repositories were read by different engines".into());
     }
-    let mut samples = Vec::new();
-    let mut changes = Vec::new();
-    for (at, folder) in folders.into_iter().enumerate() {
-        let sample = opened[at].sample().map_err(named(at))?;
-        let found = corrected(folder, &opened[at], &sample, &files[at].sealed);
-        changes.push(found.map_err(named(at))?);
-        samples.push(sample);
-    }
-    let (one, two) = (&samples[0], &samples[1]);
-    let normal: [&dyn Fn(&Place) -> Place; 2] = [&|at| one.normal(at), &|at| two.normal(at)];
-    let word: [&dyn Fn(&Place) -> String; 2] = [&|at| one.word(at).to_string(), &|at| {
-        two.word(at).to_string()
-    }];
-    let mut changes = changes.into_iter();
-    let mut input = |at: usize| {
-        let changes = changes.next().unwrap_or_default();
-        files[at].input(changes, normal[at], word[at])
-    };
-    let mut report = super::score([input(0), input(1)])?;
-    let sources = files.iter().map(|files| {
-        json!({"sealed_sha256": files.sealed_digest, "engine_commit": files.run["engine_commit"],
-            "build": files.run["build"], "output_sha256": files.run["sha256"],
-            "failed": files.failed})
-    });
-    report["sources"] = sources.collect();
-    Ok(format!("{report:#}"))
+    let one = opened[0].sample().map_err(named(0))?;
+    let two = opened[1].sample().map_err(named(1))?;
+    let samples = [&one, &two];
+    run([0, 1].map(|at| Loaded {
+        folder: folders[at],
+        files: &files[at],
+        opened: &opened[at],
+        sample: samples[at],
+    }))
+}
+
+/// Both repositories as the scorer sees them.
+fn repositories(both: &[Loaded; 2], corrections: [Corrected; 2]) -> Result<[Repository; 2]> {
+    let normal = both
+        .each_ref()
+        .map(|one| |place: &Place| one.sample.normal(place));
+    let word = both
+        .each_ref()
+        .map(|one| |place: &Place| one.sample.word(place).to_string());
+    let [first, second] = corrections;
+    super::read([
+        both[0].files.input(first, &normal[0], &word[0]),
+        both[1].files.input(second, &normal[1], &word[1]),
+    ])
+}
+
+pub fn score(cache: &Path, folders: [&Path; 2]) -> Result<String> {
+    with(cache, folders, |both| {
+        let read = |at: usize| {
+            let one = &both[at];
+            let found = corrected(one.folder, one.opened, one.sample, &one.files.sealed);
+            found.map_err(named(at))
+        };
+        let corrections = [read(0)?, read(1)?];
+        let mut report = super::report::report(&repositories(&both, corrections)?)?;
+        let sources = both.each_ref().map(|one| {
+            let run = &one.files.run;
+            json!({"sealed_sha256": one.files.sealed_digest, "engine_commit": run["engine_commit"],
+                "build": run["build"], "output_sha256": run["sha256"], "failed": one.files.failed})
+        });
+        report["sources"] = json!(sources.to_vec());
+        Ok(format!("{report:#}"))
+    })
+}
+
+/// Writes the sheets of the answers that explore-review reads again after scoring.
+pub fn again(cache: &Path, folders: [&Path; 2], all_of_a: bool) -> Result<String> {
+    with(cache, folders, |both| {
+        let read = repositories(&both, [Corrected::default(), Corrected::default()])?;
+        let chosen = choose(&read, all_of_a)?;
+        let mut count = 0;
+        for (at, one) in both.iter().enumerate() {
+            let answers = &chosen.answers[at];
+            count += answers.len();
+            for (part, name) in [
+                (Kind::Unit, "sheets/again.txt"),
+                (Kind::Whole, "sheets/again-whole.txt"),
+                (Kind::Folder, "sheets/again-folder.txt"),
+            ] {
+                save(
+                    one.folder,
+                    name,
+                    &read[at].sheet(one.sample, answers, part)?,
+                )?;
+            }
+        }
+        // It does not say how many of them are wrong, because explore-review reads this too.
+        Ok(format!(
+            "{count} answers are read again, see sheets/again.txt, sheets/again-whole.txt and \
+             sheets/again-folder.txt in both folders. They are for explore-review only."
+        ))
+    })
 }

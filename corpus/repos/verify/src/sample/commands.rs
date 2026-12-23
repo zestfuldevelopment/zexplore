@@ -18,6 +18,7 @@
 //! | `definitions.jsonl` | Every definition that the engine gave: `{"name", "definition", "kind", "evidence"}` on each line. Only `score` reads it, and the `reasons` and `unresolved` places in `complete.jsonl` |
 //! | `run.json` | Which engine wrote these files, and the digest of each |
 //! | `failed.txt` | If the engine failed on the repository: why. Then `reported.jsonl` and `folders.jsonl` are empty |
+//! | `sheets/again.txt`, `sheets/again-whole.txt`, `sheets/again-folder.txt` | From `again`, which comes after the first `score`: the answers that are read again, with what the labels and the engine say and not whose it is. Only explore-review opens them. If a label behind a right answer was wrong, `again <folder> all` adds the rest of A |
 //! | `corrected.txt`, `whole-corrected.txt`, `folder-corrected.txt` | What the check after scoring changed, in the form of the settled files, with only the changed entries |
 //! | `fixed.txt`, `sealed.json`, `sheets/` | Written by these commands |
 //!
@@ -1276,6 +1277,9 @@ impl Opened {
 pub fn run(cache: &Path, folder: &Path, command: &[&str]) -> Result<String> {
     match command {
         ["cost", others @ ..] => return cost(folder, others),
+        ["again", other, all @ ..] if matches!(all, [] | ["all"]) => {
+            return score::files::again(cache, [folder, Path::new(other)], !all.is_empty())
+        }
         ["score", other] => return score::files::score(cache, [folder, Path::new(other)]),
         _ => {}
     }

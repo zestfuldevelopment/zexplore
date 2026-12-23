@@ -10,7 +10,7 @@ const USAGE: &str = "usage: zexplore-corpus --cache <dir> [--root <repo>] <comma
   sample <folder> units | check <labels> | compare units | compare readers | compare whole |
                   compare whole-readers | next | seal | copy <dir> | claims |
                   folders | compare folder | compare folder-readers | cost [<folder>...] |
-                  score <folder>
+                  score <folder> | again <folder> [all]
                       the accuracy sample, see docs/evaluation/unseen-code.md";
 
 fn run(mut args: Vec<String>) -> Result<bool, String> {

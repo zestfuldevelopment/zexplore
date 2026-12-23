@@ -25,7 +25,7 @@ pub const MOST_USES: usize = 60;
 pub const TESTS: usize = 5;
 
 /// Labels to check in each repository, at least.
-const CHECKED: usize = 20;
+pub const CHECKED: usize = 20;
 
 /// How many more draws of A, names of B and lines of C one batch brings.
 #[derive(Debug, Clone, Copy)]
