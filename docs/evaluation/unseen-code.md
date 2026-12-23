@@ -63,13 +63,13 @@ If the engine changes afterwards, this sample has been seen, and a new claim nee
 
 **Three things are not measured,** and the report says so:
 
-- **Modules,** in import paths and elsewhere. They are references, but the labels do not cover them. In `from a.b import c`, only `c` can count, and only if it is not a module.
+- **Modules,** in import paths and elsewhere, TypeScript namespaces included. Their members are measured. Uses of a module are references, but the labels do not cover them. In `from a.b import c`, only `c` can count, and only if it is not a module.
 - **Attributes that only a method assigns,** such as `self.x = …` in Python. They are common, but no single place defines them.
-- **Keys of an object literal** that name no declared field.
+- **Keys of an object literal that have a value,** such as `{ m: f }`, if they name no declared field. A method with a body, `{ m() { … } }`, is a symbol.
 
 A name is **unmeasured** only if the labeller finds no measured symbol that it refers to. How it looks does not decide. A key can name a declared field, and `self.x` can name an attribute or method that the class or a base class declares. Then it is an ordinary reference.
 
-**One name can refer to two symbols,** as in the shorthand literal `{ name }`, which can name a value and a field. The label lists both. In A, either is right. In B, the name counts as found only if the engine finds both.
+**One name can refer to two symbols,** as in the shorthand literal `{ name }`, which can name a value and a field. The label lists both. In A, either is right. In B, the name counts as found only if the engine finds both. A name can also define one symbol and refer to another: in `const { name } = c` at the top level of a file, `name` is a new constant and can be a use of a field. The label says both, and the unit counts as a reference.
 
 ## What is drawn
 
@@ -135,7 +135,7 @@ The labellers get A and B as one mixed list of positions. They are not told whic
 
 **Only the settled labels fill the quotas.** After the differences are settled and the check is done, the draw tool counts again from the start of the order. A is the first 77 draws that count, B the first 50 identifiers that qualify, C the first 20 lines, and D the first 10 symbols from those lines. If too few qualify, the next units in order go through both labelling steps, the settling and the check, until the quota is full. If more qualify, the later ones are published but not counted. If a repository runs out of units, take all it has and use the interval for unequal numbers below. Then the labels are sealed. Nothing is added or dropped after that.
 
-**The places that A's unmeasured sites point to** are looked at once those sites are settled, because the labellers must not see them. For a module, the tool compares the file and the kind that the engine reported, since a module has no name of its own to point at. For the rest, explore-review gets each place once, in random order, without the sites or how often it was drawn, and says whether it holds a measured symbol. That answer is used again if the place comes up in a later batch. The tool keeps the link between places and sites to itself. A place that cannot be settled is not evidence that nothing is there, so its draws count, as wrong. The labels of those sites cannot change after that. If fewer than 77 draws then count, the next ones go through the same steps.
+**The places that A's unmeasured sites point to** are looked at once those sites are settled, because the labellers must not see them. If the engine reported the kind `module` at line 1, column 1, it means the whole file, and the tool takes that as unmeasured. A namespace has a name, so it is looked at like any other place. For the rest, explore-review gets each place once, in random order, without the sites or how often it was drawn, and says whether it holds a measured symbol. That answer is used again if the place comes up in a later batch. The tool keeps the link between places and sites to itself. A place that cannot be settled is not evidence that nothing is there, so its draws count, as wrong. The labels of those sites cannot change after that. If fewer than 77 draws then count, the next ones go through the same steps.
 
 **If there are fewer cases to check than asked for,** check all of them, and fill the gap from the other half where there is one. The report gives the number asked for and the number checked. This also holds for the check after scoring.
 
