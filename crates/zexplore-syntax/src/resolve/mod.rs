@@ -70,7 +70,7 @@ pub struct Resolved {
 }
 
 /// The tool that the edges of a file come from: the resolver and the grammar that it rests on.
-fn producer(language: Language, path: &str) -> Producer {
+pub fn producer(language: Language, path: &str) -> Producer {
     // Every file has facts of a language, whether or not its name says which.
     let grammar = Grammar::from_path(path).filter(|g| g.language() == language);
     let grammar = grammar.unwrap_or(match language {

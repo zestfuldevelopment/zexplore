@@ -33,7 +33,7 @@
           "class": "syntactic",
           "producer": {
             "name": "tree-sitter-python",
-            "version": "0.25.0"
+            "version": "0.25.0 rules 0123456789ab"
           }
         }
       }
@@ -57,8 +57,8 @@
         "evidence": {
           "class": "syntactic",
           "producer": {
-            "name": "tree-sitter-python",
-            "version": "0.25.0"
+            "name": "zexplore-resolver",
+            "version": "0.0.0 tree-sitter-python 0.25.0 rules 0123456789ab"
           }
         }
       },
@@ -80,8 +80,8 @@
         "evidence": {
           "class": "syntactic",
           "producer": {
-            "name": "tree-sitter-python",
-            "version": "0.25.0"
+            "name": "zexplore-resolver",
+            "version": "0.0.0 tree-sitter-python 0.25.0 rules 0123456789ab"
           }
         }
       }

@@ -20,6 +20,9 @@ unicode-ident = "1"
 unicode-normalization = "0.1"
 zexplore-syntax = { path = "../zexplore-syntax" }
 
+[build-dependencies]
+sha2 = "0.10"
+
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
 

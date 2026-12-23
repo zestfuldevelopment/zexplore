@@ -5,6 +5,10 @@ use std::fs;
 use std::path::Path;
 use std::sync::atomic::{AtomicU32, Ordering};
 
+#[path = "../../build.rs"]
+#[allow(dead_code)]
+mod build_script;
+
 /// Without a limit.
 const ANY: Allowed = Allowed {
     files: None,
@@ -640,4 +644,28 @@ fn exp_fresh_001_a_file_that_changes_during_the_update_is_compared_again() {
     });
     assert!(matches!(moving, Err(UpdateError::Moving)), "{moving:?}");
     assert_eq!(rows(&updater.index), before);
+}
+
+/// The digest is in the index's name and in the version of every claim.
+#[test]
+fn exp_acc_006_the_digest_of_the_rules_changes_with_any_source() {
+    let of_this_build = build_script::digest(&build_script::SOURCES);
+    assert_eq!(crate::RULES, of_this_build);
+
+    let dir = Dir::new(&[
+        ("a/one.rs", "fn one() {}\n"),
+        ("a/b/two.rs", "fn two() {}\n"),
+    ]);
+    let digest = || build_script::digest(&[dir.0.join("files")]);
+    let before = digest();
+    assert_eq!(before.len(), 64);
+    assert_eq!(digest(), before);
+    dir.write("a/b/two.rs", "fn two() { }\n");
+    assert_ne!(digest(), before);
+    dir.write("a/b/two.rs", "fn two() {}\n");
+    assert_eq!(digest(), before);
+    // The same bytes, cut into files at another place.
+    dir.write("a/b/two.rs", "fn two() {}\nfn");
+    dir.write("a/one.rs", " one() {}\n");
+    assert_ne!(digest(), before);
 }

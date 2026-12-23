@@ -20,6 +20,7 @@ use memchr::memmem::Finder;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::time::Instant;
+use zexplore_index::RULES;
 use zexplore_index::data::identifiers;
 use zexplore_index::snapshot::{ContentState, Sha256, Snapshot, WORKTREE_RULE};
 use zexplore_index::store::{
@@ -29,9 +30,10 @@ use zexplore_index::worktree::{
     Entry, Known, ListError, Listing, Scope, Worktree, changes, digest,
 };
 use zexplore_syntax::edges::{EdgeKind, Reason};
-use zexplore_syntax::evidence::{Evidence, EvidenceClass};
+use zexplore_syntax::evidence::{Evidence, EvidenceClass, Producer};
 use zexplore_syntax::facts::{Gaps, Language, Lines, Position};
 use zexplore_syntax::lang::Grammar;
+use zexplore_syntax::resolve;
 
 /// How many files or sites a reason lists. Its total counts all of them.
 pub const LISTED: usize = 20;
@@ -130,18 +132,25 @@ impl Engine {
         let defined_in = path.map(|path| Scope::paths(&[path]));
         let defined_in = defined_in.transpose().map_err(bad_scope)?;
 
+        // Nothing can be compared with the files, so no list of changed ones is complete.
+        let without_index = || {
+            let gap = Gap::StaleFiles {
+                paths: vec![],
+                list_complete: false,
+            };
+            Ok((None, empty(need), vec![gap]))
+        };
         let mut reader = match Reader::open(&self.index, &self.configuration) {
-            // Nothing can be compared with the files, so no list of changed ones is complete.
             Err(OpenError::NoIndex | OpenError::Unusable { .. } | OpenError::Locked) => {
-                let gap = Gap::StaleFiles {
-                    paths: vec![],
-                    list_complete: false,
-                };
-                return Ok((None, empty(need), vec![gap]));
+                return without_index();
             }
             reader => reader?,
         };
-        let view = reader.view()?;
+        let view = match reader.view() {
+            // The first build has begun and published nothing yet.
+            Err(OpenError::NoIndex) => return without_index(),
+            view => view?,
+        };
         let files = view.files()?;
         let context = view.check_context()?.unwrap_or_default();
         // What was indexed in a scope, and what is there now.
@@ -787,6 +796,14 @@ fn grammar(path: &str) -> Result<Grammar, Failed> {
     Grammar::from_path(path).ok_or_else(|| Failed(FailureCode::InternalError, text()))
 }
 
+/// Our own code decides too what counts as a definition and what a use refers to. So the version
+/// names the rules, which can differ between two builds with the same numbers (EXP-ACC-006). The
+/// start of the digest is enough to tell them apart, and the caller pays for every digit.
+fn with_rules(mut producer: Producer) -> Producer {
+    producer.version += &format!(" rules {}", &RULES[..12]);
+    producer
+}
+
 fn symbol(definition: StoredDefinition) -> Result<Symbol, Failed> {
     let grammar = grammar(&definition.path)?;
     let declaration = |d: zexplore_syntax::facts::Declaration| Declaration {
@@ -809,12 +826,13 @@ fn symbol(definition: StoredDefinition) -> Result<Symbol, Failed> {
         },
         evidence: Evidence {
             class: EvidenceClass::Syntactic,
-            producer: grammar.producer(),
+            producer: with_rules(grammar.producer()),
         },
     })
 }
 
 fn reference(to: usize, site: StoredSite) -> Result<Reference, Failed> {
+    let resolver = resolve::producer(grammar(&site.path)?.language(), &site.path);
     Ok(Reference {
         kind: site.kind,
         from: site.from.clone().unwrap_or_default(),
@@ -822,7 +840,7 @@ fn reference(to: usize, site: StoredSite) -> Result<Reference, Failed> {
         at: site.name.at,
         evidence: Evidence {
             class: site.class,
-            producer: grammar(&site.path)?.producer(),
+            producer: with_rules(resolver),
         },
         citation: line_of(site),
     })

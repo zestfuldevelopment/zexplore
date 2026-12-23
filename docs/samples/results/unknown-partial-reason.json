@@ -31,7 +31,7 @@
           "class": "syntactic",
           "producer": {
             "name": "tree-sitter-rust",
-            "version": "0.24.2"
+            "version": "0.24.2 rules 0123456789ab"
           }
         }
       }
@@ -55,8 +55,8 @@
         "evidence": {
           "class": "syntactic",
           "producer": {
-            "name": "tree-sitter-rust",
-            "version": "0.24.2"
+            "name": "zexplore-resolver",
+            "version": "0.0.0 tree-sitter-rust 0.24.2 rules 0123456789ab"
           }
         }
       },
@@ -78,8 +78,8 @@
         "evidence": {
           "class": "syntactic",
           "producer": {
-            "name": "tree-sitter-rust",
-            "version": "0.24.2"
+            "name": "zexplore-resolver",
+            "version": "0.0.0 tree-sitter-rust 0.24.2 rules 0123456789ab"
           }
         }
       }
