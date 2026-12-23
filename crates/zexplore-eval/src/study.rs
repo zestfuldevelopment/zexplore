@@ -1313,8 +1313,8 @@ struct StoredReply {
     tokens: Option<u64>,
 }
 
-const DIED: &str = "the runner stopped during the session";
-const FELL: &str = "fell";
+pub(crate) const DIED: &str = "the runner stopped during the session";
+pub(crate) const FELL: &str = "fell";
 const LOST: &str = "lost";
 /// Other work uses the account too, so a fall may not be the study's.
 const CREDITS_FELL: &str = "the Codex credit balance fell, cause unknown: tell explore-lead";
