@@ -11,6 +11,8 @@ use zexplore_syntax::facts::{Definition, FileFacts, Gaps, Lines, Position, Symbo
 
 /// References between rows are checked at the commit, so files can be written in any order and an
 /// update that leaves an edge without its target publishes nothing.
+// AUTOINCREMENT, so that no number is used twice. A new definition would otherwise take over the edges
+// of one that the same update removed, and the check of the foreign keys would find nothing wrong.
 pub(super) const TABLES: &str = "
 CREATE TABLE IF NOT EXISTS generation(
     only_row INTEGER PRIMARY KEY CHECK (only_row = 1),
@@ -19,7 +21,7 @@ CREATE TABLE IF NOT EXISTS generation(
     check_context TEXT
 );
 CREATE TABLE IF NOT EXISTS file(
-    id INTEGER PRIMARY KEY,
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
     path TEXT NOT NULL UNIQUE,
     entry INTEGER NOT NULL,
     content TEXT,
@@ -35,7 +37,7 @@ CREATE TABLE IF NOT EXISTS file(
 CREATE INDEX IF NOT EXISTS file_problem ON file(path) WHERE problem = 1;
 CREATE INDEX IF NOT EXISTS file_open_sites ON file(path, open_sites) WHERE open_sites > 0;
 CREATE TABLE IF NOT EXISTS definition(
-    id INTEGER PRIMARY KEY,
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
     file INTEGER NOT NULL REFERENCES file DEFERRABLE INITIALLY DEFERRED,
     qualified_name TEXT NOT NULL,
     name TEXT NOT NULL,

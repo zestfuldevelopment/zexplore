@@ -170,15 +170,35 @@ pub fn find(
     purpose: Purpose,
     wait: Duration,
 ) -> Result<Place, OpenError> {
-    let mut other = None;
-    for n in 1..=NAMES {
+    let name = |n: u32| {
         let more = if n == 1 {
             String::new()
         } else {
             format!("-{n}")
         };
         let digest = configuration.as_str();
-        let path = dir.join(format!("index-v{FORMAT}-{digest}{more}.db"));
+        dir.join(format!("index-v{FORMAT}-{digest}{more}.db"))
+    };
+    // An index can have any of the names. What kept it from an earlier one may be gone by now.
+    for path in (1..=NAMES).map(name) {
+        // Without the lock this is only a hint, and so is a refusal (see below).
+        match content(&path) {
+            Ok(Content::Ours) => {}
+            Err(e) if e.kind() == ErrorKind::PermissionDenied => {}
+            Ok(_) => continue,
+            Err(e) => return Err(e.into()),
+        }
+        let (in_use, writable) = lock(&path, wait)?;
+        if content(&path)? == Content::Ours {
+            if purpose == Purpose::Build && !writable {
+                return Err(OpenError::ReadOnly);
+            }
+            return Ok(Place { path, in_use });
+        }
+    }
+
+    let mut other: Option<Option<u32>> = None;
+    for path in (1..=NAMES).map(name) {
         // Without the lock this is only a hint. Windows refuses to open a file that is being
         // removed, and then the look below decides.
         let mut before = match look(&path) {
@@ -189,7 +209,7 @@ pub fn find(
             if let Some((content, taken)) = before {
                 if taken {
                     if let Content::Other(version) = content {
-                        other = Some(version);
+                        other = Some(version.or(other.flatten()));
                     }
                     break;
                 }

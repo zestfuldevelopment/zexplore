@@ -299,6 +299,45 @@ fn exp_res_001_an_update_gives_the_same_answers_as_a_new_build() {
     assert_eq!((moved[0].key, moved[0].name.at.line), (before[0].key, 30));
 }
 
+/// SQLite gives a new row the number of a deleted one if that was the highest. The edges to the
+/// deleted definition would then lead to the new one, and the update would look consistent.
+#[test]
+fn exp_res_001_a_new_definition_never_takes_the_place_of_a_removed_one() {
+    let last = "src/target.py";
+    for (what, outcome) in [
+        ("target", exact(last)),
+        ("candidate", untyped(&["src/config.py", last])),
+    ] {
+        let dir = Dir::new(&format!("reused-{what}"));
+        // Its definitions have the highest numbers, because it is put last.
+        let mut code = code();
+        code[2].2 = vec![edge(EdgeKind::Calls, 4, 5, Some(0), outcome)];
+        code.push((last, facts(vec![function("parse_config", 3)]), vec![]));
+        let mut w = build(&dir, &code);
+        let before = everything(&dir);
+        let other = facts(vec![function("unrelated", 3)]);
+        type Change<'a> = &'a dyn Fn(&Update) -> Result<(), OpenError>;
+        let changes: [(&str, Change); 2] = [
+            ("the file is replaced by another", &|u| {
+                u.remove_file(last)?;
+                u.put_file(&stored("src/other.py"), Content::Code(&other))
+            }),
+            ("the name goes, and another file is added", &|u| {
+                u.put_file(&stored(last), Content::Code(&facts(vec![])))?;
+                u.put_file(&stored("src/other.py"), Content::Code(&other))
+            }),
+        ];
+        for (how, change) in changes {
+            let result = w.publish(&snapshot("2"), None, change);
+            assert!(
+                matches!(result, Err(OpenError::Rejected(_))),
+                "{what}, {how}: {result:?}"
+            );
+            assert_eq!(everything(&dir), before, "{what}, {how}");
+        }
+    }
+}
+
 #[test]
 fn exp_res_001_an_update_that_contradicts_itself_publishes_nothing() {
     let dir = Dir::new("rejected");
