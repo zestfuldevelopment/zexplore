@@ -6,7 +6,9 @@ const USAGE: &str = "usage: zexplore-corpus --cache <dir> [--root <repo>] <comma
   write               recompute manifest fields, counts and the lock (authoring only)
   export <id> <dir>   write one repository's pinned source, without git metadata
   queries             write the query list for the speed target and print its digest
-  freeze <file>...    print the digest of the corpus plus these instruction files";
+  freeze <file>...    print the digest of the corpus plus these instruction files
+  sample <folder> units | check <labels> | compare units | compare whole | next | seal | copy <dir>
+                      the accuracy sample, see docs/evaluation/unseen-code.md";
 
 fn run(mut args: Vec<String>) -> Result<bool, String> {
     let mut take = |flag: &str| -> Option<PathBuf> {
@@ -52,6 +54,14 @@ fn run(mut args: Vec<String>) -> Result<bool, String> {
         ["freeze", files @ ..] => {
             let files: Vec<PathBuf> = files.iter().map(PathBuf::from).collect();
             println!("{}", zexplore_corpus::freeze_digest(&root, &files)?);
+            Ok(true)
+        }
+        ["sample", folder, command @ ..] => {
+            let folder = PathBuf::from(folder);
+            println!(
+                "{}",
+                zexplore_corpus::sample::commands::run(&cache, &folder, command)?
+            );
             Ok(true)
         }
         _ => Err(USAGE.into()),

@@ -105,15 +105,29 @@ The [MCP specification](https://modelcontextprotocol.io/specification/2026-07-28
 | --- | --- | --- |
 | Return the request ID early | In the start event | In a progress message, but only if the client supplied a progress token. Otherwise with the result. |
 | Cancel | Interrupt the process | The client sends `notifications/cancelled` with its own JSON-RPC ID, so it does not need the zexplore ID. |
-| Report a cancelled outcome | In the terminal event | The server should not reply. The outcome goes to the terminal record. |
+| Report a cancelled outcome | In the terminal event | The server [must not send anything more](https://modelcontextprotocol.io/specification/2026-07-28/basic/transports/stdio#cancellation) for that call. The outcome goes to the terminal record. |
 
 The MCP server keeps one terminal record per request while it runs, up to a fixed number (EXP-RES-004). For a cancelled call that record is the one terminal result EXP-RES-002 requires. A tool lists them, newest first. Each record has the status, the reason, usage, the zexplore ID, any correlation ID, and **the JSON-RPC ID of the client's own call**. That last ID lets a client match a cancelled call even when it never saw a zexplore ID. It means something only inside that connection, and a stdio server has one connection. The correlation ID is never a lookup key. Records hold no source or prompts.
 
 - **Retention.** Keep the last 1,000 finished requests. Running ones are never dropped. The list says how many records were dropped.
 - **No record.** If a call is not listed and records were dropped, or the server was killed, its outcome and usage are unknown. Never read a missing record as "nothing happened".
-- **Repeated JSON-RPC ID.** If a client reuses one, list every match and leave the choice to the client.
+- **Repeated JSON-RPC ID.** If a client reuses one, list every match and leave the choice to the client. `1` and `"1"` are two IDs.
+- **Waiting for a record.** After a cancel no message says that the record is ready. So the tool that lists the records can also wait, and a client does not have to ask again and again. The client gives the JSON-RPC ID of its own call and how long to wait. The tool answers when that call has ended or the time is up, and says which.
+  - Without a time it lists the records and returns at once.
+  - It publishes the longest wait. A longer one is `invalid`.
+  - An ID it does not know gets an answer at once: no record, outcome unknown.
+  - If the ID was reused, it waits until every match has ended.
+  - A wait blocks no other call, does no work and spends no budget. Cancelling it leaves the other call alone.
+  - Calls to this tool get no record of their own.
+- **Before the server exits.** The records go with it. A client that wants one asks before it closes the server's input.
 
 MCP tasks would cover this too, but they are an optional extension. Do not depend on them.
+
+**A request never outlives its process.** When the zexplore process that answers a request has ended, for whatever reason, the request does no further work and starts no provider call. This lets a caller that saw the process end say that zexplore's work has ended, also without a result.
+
+- **What may still finish:** a `git` command that only reads. A provider or a local model server may also finish, and charge for, a call that was already sent. Without a record, the usage is therefore unknown.
+- **From ZE-M4,** a background refresh never works for a request.
+- **Only the process that answers counts.** The end of a wrapper around it proves nothing.
 
 ### Limits
 

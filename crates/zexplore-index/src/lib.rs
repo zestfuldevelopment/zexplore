@@ -2,4 +2,5 @@
 
 pub mod data;
 pub mod snapshot;
+pub mod store;
 pub mod worktree;
