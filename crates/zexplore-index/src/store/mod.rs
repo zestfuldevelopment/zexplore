@@ -213,8 +213,9 @@ impl View<'_> {
         let sql = "SELECT check_context FROM generation";
         Ok(self.tx.query_row(sql, [], |r| r.get(0))?)
     }
-    /// The facts of every file, to resolve again after an edit.
-    pub fn facts(&self) -> Result<Vec<(String, FileFacts)>, OpenError> {
+    /// The facts of every file, to resolve again after an edit. Only for the updater, because their
+    /// text can change without a new [`FORMAT`].
+    pub(crate) fn facts(&self) -> Result<Vec<(String, FileFacts)>, OpenError> {
         tables::facts(&self.tx)
     }
 }
