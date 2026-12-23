@@ -167,6 +167,12 @@ The second agent was from the same model family as the authors, and its blinding
 a sandbox. It reported reading only the exported sources and the prompts. Its session also loaded
 `AGENTS.md`, commit titles and ticket notes, which it reported held no answers.
 
+On 2026-12-22 five helper agents with `claude-sonnet-5-6` worked on the corpus: three drafted the
+candidate questions for Rust, TypeScript and Python, one answered the 29 questions above without the
+labels, and one marked the 40 [planted answers](../../corpus/planted/README.md) without the marks.
+Together they used 72,224,490 tokens, of which 68,946,342 were cache reads, as counted from the session
+transcripts.
+
 ## Coding tasks
 
 | Task | Change | Reference patch committed |
