@@ -1003,8 +1003,16 @@ fn samples() -> Vec<(&'static str, String)> {
     let reason = edit(&partial, "unexpanded_macros", "made_up_reason");
     let failure = edit(&unsupported, "\"unsupported\"", "\"made_up_code\"");
     let failure = edit(&failure, "    \"part\": \"operation\",\n", "");
+    let failure = edit(
+        &failure,
+        "this version does not offer it",
+        "something failed, and only a newer version can say what",
+    );
     let failure = edit(&failure, "\"bytes_read\": 0", "\"bytes_read\": null");
     let failure = edit(&failure, "\"wall_ms\": 0", "\"wall_ms\": 1");
+    // The weaker status comes first, so a reader that keeps the last one takes it for complete.
+    let twice = format!("\"status\": \"partial\",\n  {status}");
+    let twice = edit(&complete, status, &twice);
     let field = format!("{status}\n  \"made_up_field\": true,");
     let parts = edit(&complete, status, &field);
     let (before, last) = parts.rsplit_once("\"syntactic\"").unwrap();
@@ -1019,6 +1027,7 @@ fn samples() -> Vec<(&'static str, String)> {
         ("unknown-failure-code", failure),
         ("unknown-partial-reason", reason),
         ("unknown-field-and-class", parts),
+        ("unreadable-repeated-key", twice),
     ]
 }
 
@@ -1036,7 +1045,7 @@ fn exp_cov_003_the_sample_results_are_current() {
         assert_eq!(fs::read_to_string(file).unwrap(), *text, "{name}");
         // The types of this version read a result only if they know everything that matters.
         let read = serde_json::from_str::<QueryResult>(text);
-        let is_real = !name.starts_with("unknown-");
+        let is_real = !name.starts_with("unknown-") && !name.starts_with("unreadable-");
         assert_eq!(read.is_ok(), is_real, "{name}");
     }
     let files = fs::read_dir(&dir).unwrap().map(|e| e.unwrap().path());
