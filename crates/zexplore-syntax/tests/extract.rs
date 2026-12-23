@@ -244,6 +244,20 @@ fn exp_det_001_the_same_bytes_give_the_same_facts() {
 }
 
 #[test]
+fn exp_acc_001_facts_that_do_not_say_what_is_replaced_are_refused() {
+    let source = "class A:\n    def read(self): pass\n";
+    let all = serde_json::to_value(extract(Grammar::Python, source.as_bytes())).unwrap();
+    // Read as empty, either would let a replaced method be claimed as certain.
+    for field in ["/assigned_members", "/scopes/0/reassigned"] {
+        let mut old = all.clone();
+        let (parent, name) = field.rsplit_once('/').unwrap();
+        let object = old.pointer_mut(parent).unwrap().as_object_mut().unwrap();
+        assert!(object.remove(name).is_some(), "{field}");
+        assert!(serde_json::from_value::<FileFacts>(old).is_err(), "{field}");
+    }
+}
+
+#[test]
 fn exp_cov_002_any_bytes_give_facts_and_no_panic() {
     for (_, grammar, bytes) in sources() {
         // Cut off anywhere, in the middle of a character too.
@@ -384,7 +398,7 @@ fn exp_acc_001_each_kind_of_declaration_is_a_symbol_or_not() {
             Grammar::Python,
             "X = 1\nX = 2\nclass C:\n    a = 1\n    b: int\n    c, d = 1, 2\n    a = 3\n    a, b = 2, 3\n    (a, b) = 4, 5\n\
              \x20   def f(self):\n        self.e = 1\ndef g():\n    h = 1\n    class I:\n        pass\n\
-             p, (q, *r) = 1, (2, 3)\nX, s = 1, 2\nfor t in []:\n    pass\n",
+             p, (q, *r) = 1, (2, 3)\nX, s = 1, 2\nfor t in []:\n    pass\ntype Al = int\n",
             &[
                 "X variable",
                 "C class",
@@ -399,6 +413,7 @@ fn exp_acc_001_each_kind_of_declaration_is_a_symbol_or_not() {
                 "q variable",
                 "r variable",
                 "s variable",
+                "Al type_alias",
             ],
         ),
         (
@@ -410,7 +425,10 @@ fn exp_acc_001_each_kind_of_declaration_is_a_symbol_or_not() {
              function p() { const x = () => 1; const y = function z() {}; interface J { q: A } }\n\
              const { u: v, w = 1, ...rest } = y; const [z0] = y;\n\
              namespace geo.shapes { export function area() {} }\n\
-             interface K { \"read\": string; \"go\"(): void; [k]: number }\n",
+             interface K { \"read\": string; \"go\"(): void; [k]: number }\n\
+             class M { [x]() {} [y] = 1; #z = 1; #w() {} } interface L { [x](): void }\n\
+             const ob = { [x]() {} };\n\
+             let la = () => 1; var va = function () {}; let [de] = y; var n2 = 1;\n",
             &[
                 "I interface",
                 "I.a field",
@@ -441,6 +459,15 @@ fn exp_acc_001_each_kind_of_declaration_is_a_symbol_or_not() {
                 "K interface",
                 "K.read field",
                 "K.go method",
+                "M class",
+                "M.#z field",
+                "M.#w method",
+                "L interface",
+                "ob constant",
+                "la variable",
+                "va variable",
+                "de variable",
+                "n2 variable",
             ],
         ),
         (

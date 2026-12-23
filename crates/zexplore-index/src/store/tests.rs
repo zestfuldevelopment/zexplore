@@ -401,3 +401,66 @@ fn a_damaged_index_is_not_an_empty_one() {
     let found = read(&dir).unwrap_err();
     assert!(matches!(found, OpenError::Damaged(_)), "{found:?}");
 }
+
+/// Two first builds at the same moment can leave two indexes: see "Known limit" in decision 0001.
+#[test]
+fn exp_res_006_readers_and_writers_agree_on_one_of_two_own_indexes() {
+    let dir = Dir::new("two");
+    fs::write(dir.index(""), "in the way").unwrap();
+    writer(&dir).publish(&snapshot("2"), None, nothing).unwrap();
+    fs::remove_file(dir.index("")).unwrap();
+    // As if the other build had not seen the second one.
+    let aside = Dir::new("aside");
+    for suffix in ["", "-wal", "-shm"] {
+        fs::rename(
+            beside(&dir.index("-2"), suffix),
+            aside.0.join(format!("db{suffix}")),
+        )
+        .unwrap();
+    }
+    drop(writer(&dir));
+    for suffix in ["", "-wal", "-shm"] {
+        fs::rename(
+            aside.0.join(format!("db{suffix}")),
+            beside(&dir.index("-2"), suffix),
+        )
+        .unwrap();
+    }
+
+    // Writers use the first. The second serves until something is published there, and never after.
+    assert_eq!(read(&dir).unwrap(), (1, snapshot("2")));
+    writer(&dir).publish(&snapshot("1"), None, nothing).unwrap();
+    assert_eq!(read(&dir).unwrap(), (1, snapshot("1")));
+    writer(&dir).publish(&snapshot("3"), None, nothing).unwrap();
+    assert_eq!(read(&dir).unwrap(), (2, snapshot("3")));
+}
+
+/// Neither one for another grant (EXP-ISO-001) nor one that other rules made, whose claims would
+/// pass for those of the running program (EXP-ACC-006).
+#[test]
+fn exp_iso_001_an_index_for_another_configuration_is_never_opened() {
+    let dir = Dir::new("access");
+    let named = |access: &str, rest: &str| {
+        let rest = rest.repeat(64 - ACCESS_DIGITS);
+        Sha256::try_from(access.repeat(ACCESS_DIGITS) + &rest).unwrap()
+    };
+    let old = named("a", "1");
+    let mut writer = Writer::open(&dir.0, &old).unwrap();
+    writer.publish(&snapshot("1"), None, nothing).unwrap();
+    drop(writer);
+    let before = dir.all();
+    let index = dir.0.join(format!("index-v{FORMAT}-{}.db", old.as_str()));
+    let lock = File::open(lock_path(&index)).unwrap();
+    lock_alone(&lock);
+    for other in [named("a", "2"), named("b", "1")] {
+        let found = Reader::open(&dir.0, &other);
+        assert!(matches!(found, Err(OpenError::NoIndex)), "{found:?}");
+        // One that was begun and not finished does not lead there either.
+        drop(Writer::open(&dir.0, &other).unwrap());
+        let mut reader = Reader::open(&dir.0, &other).unwrap();
+        assert!(matches!(reader.view(), Err(OpenError::NoIndex)));
+    }
+    lock.unlock().unwrap();
+    let after = dir.all();
+    assert!(before.iter().all(|(name, bytes)| after[name] == *bytes));
+}

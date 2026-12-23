@@ -54,6 +54,8 @@ pub enum Key {
     Members(String),
     /// Whether anything anywhere declares this name.
     Declared(String),
+    /// Whether anything anywhere assigns a member of this name, on any object.
+    Replaced(String),
 }
 
 /// What the uses of names in one file refer to.
@@ -68,7 +70,7 @@ pub struct Resolved {
 }
 
 /// The tool that the edges of a file come from: the resolver and the grammar that it rests on.
-fn producer(language: Language, path: &str) -> Producer {
+pub fn producer(language: Language, path: &str) -> Producer {
     // Every file has facts of a language, whether or not its name says which.
     let grammar = Grammar::from_path(path).filter(|g| g.language() == language);
     let grammar = grammar.unwrap_or(match language {
@@ -157,7 +159,7 @@ struct File<'a> {
 type Memo = HashMap<(Item, String), (Found, Vec<Key>, bool)>;
 
 /// The methods of one name below a type, and the keys of the types that were looked through.
-type Below = HashMap<(Item, String, bool), (Rc<[Item]>, Rc<[Key]>)>;
+type Below = HashMap<(Item, String, bool), (Rc<[Item]>, bool, Rc<[Key]>)>;
 
 /// The method resolution order of a class, the keys that gave it, and whether a guess did.
 type Orders = HashMap<Item, (Option<Rc<[Ancestor]>>, Vec<Key>, bool)>;
@@ -184,6 +186,9 @@ struct World<'a> {
     macros: HashMap<&'a str, Vec<Item>>,
     /// The classes whose methods assign each member on their own object.
     assigns: HashMap<&'a str, Vec<Item>>,
+    /// The members that some file assigns on an object that is not of a class known by
+    /// name, with the language of the file.
+    assigned_outside: HashSet<(Language, &'a str)>,
     /// Every name that a definition, an import or an export introduces.
     declared: HashSet<&'a str>,
     impls: HashMap<Item, Vec<Impl>>,
@@ -228,6 +233,7 @@ impl<'a> World<'a> {
             methods_named: HashMap::new(),
             macros: HashMap::new(),
             assigns: HashMap::new(),
+            assigned_outside: HashSet::new(),
             declared: HashSet::new(),
             impls: HashMap::new(),
             trait_impls: HashMap::new(),
@@ -268,13 +274,22 @@ impl<'a> World<'a> {
                     self.bases.entry((f, site.scope)).or_default().push(i);
                 }
             }
+            let language = facts.language;
+            let elsewhere = facts.assigned_members.iter();
+            self.assigned_outside
+                .extend(elsewhere.map(|member| (language, member.as_str())));
             for scope in &facts.scopes {
-                let Some(class) = scope.definition else {
-                    continue;
-                };
                 for member in &scope.reassigned {
-                    let classes = self.assigns.entry(member).or_default();
-                    classes.push(Item::Def(f, class));
+                    match scope.definition {
+                        Some(class) => {
+                            let classes = self.assigns.entry(member).or_default();
+                            classes.push(Item::Def(f, class));
+                        }
+                        // A class without a name, as one that a function returns.
+                        None => {
+                            self.assigned_outside.insert((language, member));
+                        }
+                    }
                 }
             }
             for (d, definition) in facts.definitions.iter().enumerate() {

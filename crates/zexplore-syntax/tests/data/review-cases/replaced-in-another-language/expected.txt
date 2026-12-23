@@ -1,0 +1,7 @@
+# An assignment replaces nothing of another language. Python assigns read and close,
+# TypeScript assigns seek.
+a.py:5 read calls Inferred -> a.py#A.read
+a.py:6 seek calls Syntactic -> a.py#A.seek
+b.ts:4 close calls Syntactic -> b.ts#B.close
+b.ts:4 seek calls Inferred -> b.ts#B.seek
+src/lib.rs:4 read calls Syntactic -> src/lib.rs#R.read

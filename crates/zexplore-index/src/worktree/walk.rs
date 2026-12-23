@@ -8,7 +8,7 @@ use ignore::gitignore::{Gitignore, GitignoreBuilder};
 
 use super::git::{SUBMODULE, Tree};
 use super::scope::Scope;
-use super::{Skipped, Why, read};
+use super::{Limit, Skipped, Why, read};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Kind {
@@ -60,6 +60,7 @@ pub(crate) fn walk(
     tracked: &Tree,
     outer_rules: &str,
     ignore_case: bool,
+    limit: &Limit,
 ) -> Walk {
     let walker = Walker {
         root,
@@ -89,7 +90,7 @@ pub(crate) fn walk(
     while !places.is_empty() {
         let parts = in_parallel(&places, 64, |part| {
             let (mut walk, mut below) = (Walk::default(), Vec::new());
-            for place in part {
+            for place in part.iter().take_while(|_| !limit.is_over()) {
                 walker.directory(place, &mut walk, &mut below);
             }
             (walk, below)
