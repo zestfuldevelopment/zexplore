@@ -290,6 +290,7 @@ fn exp_cost_001_the_report_gives_use_by_arm_and_an_estimate() {
             id: "review-1".into(),
             tokens: 32_000,
             why: "third review".into(),
+            grading: Some(true),
         })
         .unwrap();
     let (made, text) = made.graded(|_| {});
@@ -632,6 +633,7 @@ fn exp_cost_001_unknown_use_is_never_a_number() {
         id: "review-1".into(),
         tokens: 32_000,
         why: "third review".into(),
+        grading: Some(true),
     };
     // A run left nothing behind and was made again.
     let mut made = Made::new();
@@ -696,6 +698,87 @@ fn exp_cost_001_unknown_use_is_never_a_number() {
     assert!(row(&text, "| CX-0 | 3 broad").contains("6.1 million or more"));
     assert!(row(&text, "| Repeats").contains("| unknown | unknown | unknown |"));
     assert!(text.contains("used at least 51,000 tokens, and 0 of them recorded nothing"));
+}
+
+/// Protocol section 10 has earlier sessions, controls and reviews on one
+/// ledger. All of them use the budget, and only reviews are grading.
+#[test]
+fn exp_cost_001_only_grading_charges_enter_the_estimate() {
+    let charge = |id: &str, tokens, grading| Entry::External {
+        id: id.into(),
+        tokens,
+        why: "a review, it says".into(),
+        grading,
+    };
+    let report = |unclassified: bool| {
+        let mut made = Made::new();
+        // Before the first session nothing can have been graded.
+        made.ledger
+            .append(charge("earlier", 598_649, None))
+            .unwrap();
+        made.complete_but(&[]);
+        made.ledger
+            .append(charge("a-control", 49_160, Some(false)))
+            .unwrap();
+        made.ledger
+            .append(charge("review-1", 32_000, Some(true)))
+            .unwrap();
+        if unclassified {
+            made.ledger.append(charge("later", 7000, None)).unwrap();
+        }
+        made.graded(|_| {}).1.unwrap()
+    };
+    let text = report(false);
+    for line in [
+        // The runs used 2 x 4 x 954 thousand.
+        "| Tokens, grading included | 8,311,809 | 25,000,000 |",
+        "| Of those, reviews of the grades outside the runner | 32,000 | |",
+        "| Of those, earlier sessions and isolation controls | 647,809 | |",
+        // As without the earlier use: 1000 tokens for each of 288 answers.
+        "| Grading, at this rate for each answer | | 0.3 million | 0.3 million | 0.3 million |",
+        "| **Total** | | 24.6 million | 63.0 million | 120.6 million |",
+    ] {
+        assert!(text.lines().any(|l| l == line), "no {line:?} in\n{text}");
+    }
+    let text = report(true);
+    for line in [
+        "| Tokens, grading included | 8,318,809 | 25,000,000 |",
+        "| Of those, charged without saying for what | 7,000 | |",
+        "| Grading, at this rate for each answer | | unknown | unknown | unknown |",
+        "| **Total** | | unknown | unknown | unknown |",
+    ] {
+        assert!(text.lines().any(|l| l == line), "no {line:?} in\n{text}");
+    }
+}
+
+/// The last Claude run is after the last reading, so it is not in the rise,
+/// but its use is in what the arms need.
+#[test]
+fn exp_cost_001_a_last_run_that_timed_out_leaves_no_upper_end() {
+    let mut made = Made::new();
+    let last = "pilot-n1-r2-CC-L";
+    made.complete_but(&[last]);
+    made.attempt(&format!("{last}.a1"), "timed_out", |_| {});
+    // Codex reports its limits in its session records.
+    for (n, run) in made
+        .runs()
+        .iter()
+        .filter(|r| r.contains("-CX-"))
+        .enumerate()
+    {
+        let limits = json!({"payload": {"rate_limits": {"limit_id": "codex", "primary":
+            {"used_percent": 10 + n, "window_minutes": 10080, "resets_at": 5}}}});
+        let to = made.dir.path().join("runs").join(format!("{run}.a1"));
+        std::fs::write(to.join("sessions/a.jsonl"), limits.to_string()).unwrap();
+    }
+    let (made, result) = made.collect(&[]);
+    result.unwrap();
+    let text = made.rendered();
+    let claude = row(&text, "| claude | 31 points |");
+    assert_eq!(claude, "| claude | 31 points | at least 96% of one week |");
+    // 7 points for 1908 thousand tokens, and 6.1 to 30.1 million needed.
+    let codex = row(&text, "| codex | 7 points |");
+    assert_eq!(codex, "| codex | 7 points | 19% to 126% of one week |");
 }
 
 #[test]

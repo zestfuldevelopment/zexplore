@@ -126,6 +126,10 @@ pub enum Entry {
         id: String,
         tokens: u64,
         why: String,
+        /// Whether it helped to grade this study's answers. None if nobody
+        /// said so.
+        #[serde(default)]
+        grading: Option<bool>,
     },
     /// A run needed more starts than are approved. Nothing more starts, not
     /// even a run never made, until a person has asked.
@@ -503,6 +507,7 @@ mod tests {
             id: "review".into(),
             tokens: 950_000,
             why: "third review".into(),
+            grading: None,
         };
         ledger.append(external).unwrap();
         let why = ledger.may_start(Kind::Narrow, 0).unwrap_err();

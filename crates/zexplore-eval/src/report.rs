@@ -40,7 +40,13 @@ pub struct Metrics {
     /// Everything the ledger counted, grading and outside use included.
     tokens: u64,
     grading_tokens: u64,
-    external_tokens: u64,
+    /// Use outside the runner that helped to grade, such as an agent's review.
+    review_tokens: u64,
+    /// Earlier sessions and isolation controls. They are in the budget and say
+    /// nothing about what grading costs.
+    other_tokens: u64,
+    /// Charges that nobody said were for grading or not, with their tokens.
+    unclassified: BTreeMap<String, u64>,
     /// The part of `tokens` that stands in for responses a CLI lost.
     estimated_tokens: u64,
     /// Readings that showed a lower Codex credit balance than the one before.
@@ -325,7 +331,10 @@ fn collect(dir: &Path, early: bool, grades: &BTreeMap<String, Value>) -> Result<
             _ => None,
         })
         .collect();
-    let (mut grading_tokens, mut external_tokens, mut credit_falls) = (0, 0, 0);
+    let (mut grading_tokens, mut credit_falls) = (0, 0);
+    let (mut review_tokens, mut other_tokens) = (0, 0);
+    let mut unclassified = BTreeMap::new();
+    let mut started = false;
     for entry in ledger.entries() {
         match entry {
             Entry::End {
@@ -337,7 +346,21 @@ fn collect(dir: &Path, early: bool, grades: &BTreeMap<String, Value>) -> Result<
                 grading_tokens += tokens.unwrap_or(0) + estimate;
             }
             Entry::Resolve { id, tokens, .. } if grading.contains(id) => grading_tokens += tokens,
-            Entry::External { tokens, .. } => external_tokens += tokens,
+            Entry::Start { .. } => started = true,
+            Entry::External {
+                id,
+                tokens,
+                grading,
+                ..
+            } => match grading {
+                Some(true) => review_tokens += tokens,
+                Some(false) => other_tokens += tokens,
+                // There was nothing to grade yet.
+                None if !started => other_tokens += tokens,
+                None => {
+                    unclassified.insert(id.clone(), *tokens);
+                }
+            },
             Entry::Reading {
                 credit: Some(credit),
                 ..
@@ -357,7 +380,9 @@ fn collect(dir: &Path, early: bool, grades: &BTreeMap<String, Value>) -> Result<
         runs_started: ledger.runs_started(),
         tokens: ledger.tokens(),
         grading_tokens,
-        external_tokens,
+        review_tokens,
+        other_tokens,
+        unclassified,
         estimated_tokens: ledger.estimated(),
         credit_falls,
         unknown_runs: unknown(false),

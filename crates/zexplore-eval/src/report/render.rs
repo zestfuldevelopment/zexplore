@@ -443,9 +443,18 @@ fn summary(out: &mut String, metrics: &Metrics, views: &[View]) -> std::fmt::Res
     )?;
     writeln!(
         out,
-        "| Of those, use outside the runner, such as reviews | {} | |",
-        count(metrics.external_tokens as f64)
+        "| Of those, reviews of the grades outside the runner | {} | |\n\
+         | Of those, earlier sessions and isolation controls | {} | |",
+        count(metrics.review_tokens as f64),
+        count(metrics.other_tokens as f64)
     )?;
+    if !metrics.unclassified.is_empty() {
+        writeln!(
+            out,
+            "| Of those, charged without saying for what | {} | |",
+            count(metrics.unclassified.values().sum::<u64>() as f64)
+        )?;
+    }
     writeln!(
         out,
         "| Of all tokens, estimated for responses that Codex lost | {} | |\n",
@@ -525,7 +534,8 @@ fn estimate(out: &mut String, metrics: &Metrics, views: &[View]) -> std::fmt::Re
          | Arm | Questions measured | Lowest | Middle | Highest |\n\
          | --- | --- | --- | --- | --- |"
     )?;
-    let mut by_cli: BTreeMap<&str, Range> = BTreeMap::new();
+    // What the CLI's arms would use, and whether that is a lower bound.
+    let mut by_cli: BTreeMap<&str, (Range, bool)> = BTreeMap::new();
     let mut complete = true;
     let mut bounds = false;
     for arm in pilot.arms() {
@@ -542,14 +552,15 @@ fn estimate(out: &mut String, metrics: &Metrics, views: &[View]) -> std::fmt::Re
         } = projected;
         bounds |= at_least;
         let cli = pilot.stage.plan.arms[arm].cli.name();
-        let sum = by_cli.entry(cli).or_insert(Range([0.0; 3]));
+        let (sum, bound) = by_cli.entry(cli).or_insert((Range([0.0; 3]), false));
         *sum = sum.plus(range);
+        *bound |= at_least;
         let mark = if at_least { " or more" } else { "" };
         let [low, middle, high] = range.0.map(|v| millions(v) + mark);
         let from = format!("{broad} broad, {narrow} narrow");
         writeln!(out, "| {arm} | {from} | {low} | {middle} | {high} |")?;
     }
-    let runs = by_cli.values().fold(Range([0.0; 3]), |a, b| a.plus(*b));
+    let runs = by_cli.values().fold(Range([0.0; 3]), |a, b| a.plus(b.0));
     let row = |out: &mut String, name: &str, range: Option<Range>, more: bool| match range {
         Some(range) => {
             let mark = if more { " or more" } else { "" };
@@ -597,8 +608,9 @@ fn estimate(out: &mut String, metrics: &Metrics, views: &[View]) -> std::fmt::Re
         .filter(|r| r.attempt.class == "completed" && r.attempt.success.is_some())
         .count();
     let all_graded = views.iter().all(|v| v.stage.grading == Grading::Graded);
-    let graded = metrics.grading_tokens + metrics.external_tokens;
-    let usable = all_graded && answers > 0 && graded > 0 && metrics.unknown_grading.is_empty();
+    let graded = metrics.grading_tokens + metrics.review_tokens;
+    let all_known = metrics.unknown_grading.is_empty() && metrics.unclassified.is_empty();
+    let usable = all_graded && answers > 0 && graded > 0 && all_known;
     let grading = usable.then(|| {
         let each = graded as f64 / answers as f64;
         Range([each; 3]).times(STAGE_2_RUNS as f64)
@@ -629,12 +641,14 @@ fn estimate(out: &mut String, metrics: &Metrics, views: &[View]) -> std::fmt::Re
             void.unknown
         )?;
     }
-    if !metrics.unknown_grading.is_empty() {
+    if !all_known {
         writeln!(
             out,
-            "- **Grading is unknown.** {} grading requests did not record their use. The others, \
-             with use outside the runner, took {} tokens for {answers} answers.",
+            "- **Grading is unknown.** {} grading requests did not record their use, and {} \
+             charges do not say whether they were for grading. The rest took {} tokens for \
+             {answers} answers.",
             metrics.unknown_grading.len(),
+            metrics.unclassified.len(),
             count(graded as f64)
         )?;
     }
@@ -660,7 +674,7 @@ fn estimate(out: &mut String, metrics: &Metrics, views: &[View]) -> std::fmt::Re
         "\nShare of a weekly limit, if the limit moves with tokens as it did in the pilot:\n\n\
          | CLI | Pilot's rise | Stage 2, grading left out |\n| --- | --- | --- |"
     )?;
-    for (cli, range) in by_cli {
+    for (cli, (range, bound)) in by_cli {
         let of = if cli == "claude" {
             Cli::Claude
         } else {
@@ -674,11 +688,16 @@ fn estimate(out: &mut String, metrics: &Metrics, views: &[View]) -> std::fmt::Re
                 ..
             }) => {
                 let at = |points: f64, needs: f64| points.max(0.0) / tokens * needs;
-                format!(
-                    "{:.0}% to {:.0}% of one week",
-                    at(points - 1.0, range.0[0]),
-                    at(points + 1.0, range.0[2])
-                )
+                let low = at(points - 1.0, range.0[0]);
+                match bound {
+                    // The last run is not in the rise, but it is in what the
+                    // arms need.
+                    true => format!("at least {low:.0}% of one week"),
+                    false => format!(
+                        "{low:.0}% to {:.0}% of one week",
+                        at(points + 1.0, range.0[2])
+                    ),
+                }
             }
             _ => "unknown".into(),
         };
