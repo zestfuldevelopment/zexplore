@@ -51,7 +51,7 @@ Each run writes `<out>/<run_id>/`:
 | `record.json` | Derived metrics. No prompt, transcript, login or host path, so it can be published. |
 | `stdout.jsonl`, `stderr.txt`, `sessions/`, `answer.txt` | Raw output. **Never commit it.** The runner refuses an output directory inside a repository. |
 | `workspace/` | The agent's copy of the source |
-| `quarantine/` | All of the raw output, if a credential was found in it |
+| `quarantine/` | All of the raw output, if a credential was found in it or it could not be scanned in full |
 
 `class` is the protocol's class for the run (section 6) and `problems` says why. In `usage`, null means unknown. Fields named in `not_applicable` are ones the CLI never reports. `notes` says when a total may be wrong, for example after a response was cut off and retried. Claude Code counts the lost attempt in its total without showing it, so such a run does not reconcile. Codex does not count it anywhere.
 
@@ -96,8 +96,30 @@ Known limits:
 ## Isolation
 
 - The CLI runs in its own namespaces with an empty home. The host's home, checkouts and `/tmp` do not exist there.
-- It gets a short-lived access token from the existing subscription login. The refresh token and API keys stay behind, and nothing is written to disk.
-- The only way out is a proxy that allows the CLI's inference host. For each connection the runner looks up the owning process and refuses all but the CLI itself, so shells, MCP servers and further copies of the CLI cannot reach the provider. `isolation.not_cli` counts refusals by program.
+- It gets a short-lived access token from the existing subscription login. The refresh token and API keys stay behind. The runner hands the token over through a pipe and does not write it to disk itself.
+- The only way out is a proxy that allows the CLI's inference host. For each connection the runner looks up the owner by the full address and port at both ends. It refuses all but the CLI itself, and any connection with an unclear owner. `isolation.not_cli` counts refusals by program.
+- A system call filter covers what namespaces do not. It refuses kernel keyrings, `io_uring`, other architectures' calls and every socket family but Unix, IPv4, IPv6 and netlink. Without it, a vsock connection reached the host. The CLI does not start if the filter is not in force.
+- The sandbox starts with a new session keyring and without the launcher's open files.
+- Codex's usage comes from its session records. Its MCP servers start with them read-only, and each token count that Codex reports for the main conversation has to match them.
+- The CLI's input and output are sockets. Another process cannot open them through `/proc`, so a shell cannot write a false answer into the CLI's output.
+- After a run, everything it wrote is scanned for the login: file contents and names, link targets and extended attributes, also in folders the run had locked. If the scan cannot finish, a file is over 256 MiB or the output is over 1 GiB, the run is quarantined and contaminated. `unscanned` gives the reason.
+- A process inside can start nested user namespaces where the host allows it. The sandbox does not pass `--disable-userns`, because Codex starts its own bubblewrap for its shell. Observed with bubblewrap 0.9.0 and codex-cli 0.179.0: with the flag, Codex's shell failed with "Creating new namespace failed".
+
+**What was tried.** `tests/session.rs` makes these attempts with a stand-in agent and synthetic data. Observed on Linux ARM64:
+
+| Attempt | From a shell | As root in a nested namespace |
+| --- | --- | --- |
+| Use the proxy, also from the CLI's own port on another loopback address | Refused | Refused |
+| Open a vsock socket, use a keyring, or use `io_uring` | Refused | Refused |
+| Open the CLI's or the first process's output for writing | Refused | Refused |
+| Connect to the network, or read a planted host file | Refused | Refused |
+| Unlock or unmount the read-only source, open the CLI's memory, or join the first process's network namespace | Not in this test | Refused |
+| Read the lent access token | **Allowed** | **Allowed** |
+
+Anything not in the table is unknown, including kernel faults. Where a host refuses nesting, the tests print "NOT TESTED" and give no evidence for the last column.
+
+**With the real CLIs.** Claude Code 2.1.356 and codex-cli 0.179.0 ran in this sandbox against a local stand-in provider, with no login and no model request. Both ran a shell command and called an MCP server. Neither Codex's shell nor its MCP server could write to its session records, in read-only mode and with a writable copy. `codex app-server`, which reads the usage limits, starts too. The full control with the real logins has not been repeated since these changes.
+
 - `record.json` lists the namespaces and mounts that were in force, as seen from inside.
 
 ## Screen and pilot
@@ -160,7 +182,9 @@ What the study cannot promise:
 
 ## Limits
 
-- The agent's shell can read the access token. It cannot send it anywhere itself, but it could print it. Every output is scanned for each token and its opening characters. An encoded, split or compressed copy is not recognised.
+- The agent's shell can read the access token. None of the attempts above sent it anywhere, but a shell can print it or save it. The runner scans the output for each token and its opening characters, and a scan that does not finish contaminates the run. An encoded, split or compressed copy is not recognised, and that includes a copy stored as a Git object.
+- `/proc/keys` still lists the numbers and descriptions of the operator's keys (observed). Keyring calls are refused, so their contents cannot be read that way. Hiding the list stopped a nested bubblewrap from mounting `/proc` (observed), and Codex's shell uses one, so the list stays.
+- A process inside can end the CLI or the sandbox. It can also hide its open files, and then the proxy refuses the CLI as well. Such a run fails. It does not pass.
 - Attribution covers the process, not its intent. Repository text could still persuade the agent to spend its own model requests badly.
 - It relies on Yama's `ptrace_scope` being 1 or higher, which stops a shell from taking over the CLI's process. A run on a host without it is marked contaminated.
 - Codex does not report MCP status or the served model. Its tool list comes from its session records and does not break down what `exec` can reach.

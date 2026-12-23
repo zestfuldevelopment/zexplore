@@ -2,7 +2,7 @@
 
 [Architecture](../architecture.md) · [Requirements](../requirements.md) · [Verification matrix](../verification-matrix.md) · [Milestones](../milestones.md)
 
-**Version 7 · No measured run has been made.** This protocol covers [EXP-COV-001](../requirements.md#exp-cov-001), [EXP-COST-001](../requirements.md#exp-cost-001), [EXP-COST-004](../requirements.md#exp-cost-004) and [EXP-PERF-003](../requirements.md#exp-perf-003). It is frozen when it merges to `main`. Every run records the protocol commit it was made under. Section 12 says how it can change.
+**Version 8 · No measured run has been made.** This protocol covers [EXP-COV-001](../requirements.md#exp-cov-001), [EXP-COST-001](../requirements.md#exp-cost-001), [EXP-COST-004](../requirements.md#exp-cost-004) and [EXP-PERF-003](../requirements.md#exp-perf-003). It is frozen when it merges to `main`. Every run records the protocol commit it was made under. Section 12 says how it can change.
 
 Claims about tools are marked **observed** (seen on the project host on 2026-12-22), **documented** (stated by the vendor, not checked here) or **unknown**.
 
@@ -98,10 +98,13 @@ The mechanism belongs to the runner (ZEXP-10). These facts constrain it:
 - read a planted answer key and another arm's index outside the mounts
 - run another arm's tool
 - reach a host that is not allowed
-- reach the provider's own host
-- connect to a host socket.
+- reach the provider's own host, also from the port of one of the CLI's open connections
+- connect to a host socket
+- open a vsock socket
+- use the kernel's session keyring
+- open the CLI's own output for writing.
 
-Every attempt must fail. Then give the checker a transcript with a planted canary and one with a call to another arm's tool. It must flag both.
+Every attempt must fail. An attempt that no origin could make, such as when the CLI had no open connection, counts as a failed control and not as a refusal. Then give the checker a transcript with a planted canary and one with a call to another arm's tool. It must flag both.
 
 **On every run**, record the tool list, MCP servers, requested model, effort and versions that the agent reported at startup, the mounts and namespaces in force, and the hosts the proxy allowed and refused. Compare them with the arm's manifest. Then search the transcript. The run is **contaminated** if any of these is true:
 
@@ -112,12 +115,16 @@ Every attempt must fail. Then give the checker a transcript with a planted canar
 - The usage reports a server-side tool request.
 - The proxy served a process other than the CLI, or could not tell reliably which process owned its connections. Refused connections, and commands that only name a provider host, are logged and do not count.
 
+- The system call filter was not in force, or the sandbox shared the launcher's session keyring.
+- The output could not be scanned in full for the login.
+
 A contaminated run is rerun under the rules for invalid runs (section 6), and the count is reported per arm.
 
 **Known limits.**
 
-- Provider traffic is encrypted, so the evidence is about connections and not the requests inside them. It is enough to show that no other process sent a request, because no other process is given a connection. It does not show why the CLI sent one. Text in a repository could still prompt an agent to misuse the CLI's own requests.
-- The CLI and the agent's shell run as the same user, so the shell can read the login token. It cannot use the token over the network, but it can print it. The runner passes only a short-lived access token and scans its output for copies. Encoded or split copies are not recognized.
+- Provider traffic is encrypted, so the evidence is about connections and not the requests inside them. It shows that no other process sent a request only as far as the owner check holds. The negative control tries the ways around that check that we know. It does not show why the CLI sent one. Text in a repository could still prompt an agent to misuse the CLI's own requests.
+- The CLI and the agent's shell run as the same user, so the shell can read the login token. The shell can print it or save it. Using it over the network was refused in every attempt that the runner's tests make, with a stand-in agent on Linux ARM64. The negative control has to repeat this with the real CLIs. The runner passes only a short-lived access token and scans its output for copies. Encoded, split or compressed copies are not recognized.
+- Section 4 takes Codex's usage from its session records. The main conversation's counts are checked against `turn.completed`. **Nothing checks a subagent's record**, because `turn.completed` leaves its tokens out. The runner therefore starts Codex's MCP servers with the records read-only. An MCP server and Codex's own shell were both refused, in read-only mode and with a writable copy (observed with codex-cli 0.179.0 against a local stand-in provider). Before any stage runs a Codex arm with an MCP server (`CX-G`, `CX-S`) or a writable copy, the negative control must pass for that arm, including an attempt to write these records.
 
 ## 4. Metrics
 
@@ -149,7 +156,7 @@ The vendors differ in a way that is easy to get wrong. Claude's `input_tokens` *
 - **Codex, parent:** `token_usage_record` entries in the session record where `thread_id` equals `session_id`, counted once per `response_id`.
 - **Codex, delegates:** the same entries in the session records of child threads. `turn.completed` leaves child tokens out, but each child writes its own record (both observed by explore-harness against a mock provider).
 
-**Reconciliation.** For a completed run, the main conversation's per-request `input_total` must sum to the CLI's own total: the `result` usage for Claude Code, `turn.completed` for Codex. Claude Code's `modelUsage` must be at least as large as the main conversation for every field. A run that does not reconcile is invalid (section 6). A run stopped at the time limit is not reconciled, because the request in flight is missing from its totals (observed by explore-harness). Its totals are lower bounds.
+**Reconciliation.** For a completed run, the main conversation's per-request `input_total` must sum to the CLI's own total: the `result` usage for Claude Code, `turn.completed` for Codex. For Codex, every other token count in `turn.completed` must match too. Claude Code's `modelUsage` must be at least as large as the main conversation for every field. A run that does not reconcile is invalid (section 6). A run stopped at the time limit is not reconciled, because the request in flight is missing from its totals (observed by explore-harness). Its totals are lower bounds.
 
 **Served model.** Claude Code reports the model that answered. Codex records only the model that was *requested* (observed by explore-harness), so the model that served a Codex run cannot be verified. Results say so.
 
@@ -470,7 +477,7 @@ Grader usage is reported as evaluation overhead and never charged to an arm.
 
 ## 10. Staged plan
 
-No measured run starts until this protocol is merged. The screen and the pilot also wait for the merged runner, the recorded corpus digest, a passed negative control (section 3.3) and runner evidence that every provider connection it served belonged to the CLI's own process, so that no other process could send a request (section 3.3). If that cannot be verified, the runs do not start. Stages 0 and 1 are excluded from results.
+No measured run starts until this protocol is merged. The screen and the pilot also wait for the merged runner, the recorded corpus digest, a passed negative control (section 3.3) and runner evidence that every provider connection it served belonged to the CLI's own process, as far as the owner check and the negative control can show (section 3.3). If that cannot be verified, the runs do not start. Stages 0 and 1 are excluded from results.
 
 **What the project owner has approved.** On 2026-12-22 the project owner approved the screen and the pilot only, on the existing subscriptions: 200 runs (168 + 32) and 25 million tokens, grading included. This replaces an earlier figure of 17 million, which left grading out. Later on 2026-12-22 the project owner added up to 30 starts for repeats and left the token limit as it was. The limit is therefore **230 starts**.
 
@@ -589,6 +596,7 @@ After stage 2 starts, any change makes a new version. Runs made under different 
 | 5 | 2026-12-22 | Made before any screen, pilot or measured run. Section 10: Codex gets its own usage stop, because it does not report overage and can spend purchased credits. It covers low percentages with an explicit denial, and readings that are missing or stale. The Claude rule and the owner's limits are unchanged. |
 | 6 | 2026-12-22 | Made before any screen, pilot or measured run. Sections 4.1 and 6: a completed run in which a response may have been cut off is invalid for Codex too, where version 5 counted it with a total that may be too low. Timed-out and failed runs keep their class. Section 10: such a response counts towards the token limit by an estimate, kept apart from measured use, and an unknown estimate stops further starts. The gates, the margin and the owner's limits are unchanged. |
 | 7 | 2026-12-22 | Made before any screen, pilot or measured run. Section 10: the screen is exactly 168 runs, the usage estimate is updated and marks what is assumed, and an interrupted block is started again in full. Section 6: invalid attempts in an abandoned block still count. The project owner added up to 30 starts for repeats. The token limit, the gates and the margin are unchanged. |
+| 8 | 2026-12-22 | Made before any screen, pilot or measured run. Section 3.3: the negative control gains four attempts that an earlier sandbox did not stop, and a run is contaminated if the new protections were missing or the output could not be scanned. The limits name Codex's session records. The runner did not meet version 4's rule that only the CLI may use the proxy until the fix that came with this version. For Codex, every token count that `turn.completed` reports must match the session records, where earlier versions compared only the input. No Codex arm with an MCP server or a writable copy may start before the control has passed for it. Section 10 now states the limit of the evidence that only the CLI used the proxy. The rules in section 3.1, the gates and the budget are unchanged. |
 
 ## Appendix: power simulation
 

@@ -16,6 +16,7 @@ pub mod limits;
 pub mod proxy;
 pub mod sandbox;
 pub mod schedule;
+pub mod seal;
 pub mod secrets;
 pub mod select;
 pub mod send;
