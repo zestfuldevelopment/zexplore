@@ -160,7 +160,7 @@ MCP tasks would cover this too, but they are an optional extension. Do not depen
 | `results` | Returned symbols, sites or matches | ZE-M2 |
 | `bytes_read` | Bytes of repository files read for the request | ZE-M2 |
 | `wall_ms` | Milliseconds from acceptance to the terminal record | ZE-M2 |
-| `input_tokens`, `output_tokens` | Provider tokens, summed over every call in the request | ZE-M3 |
+| `input_tokens`, `output_tokens` | Provider tokens, summed over every call in the request. [All input counts](#provider-calls-and-usage), also what comes from a cache. | ZE-M3 |
 | `result_tokens` | Tokens in the answer returned to the caller, counted with a named tokenizer | ZE-M3 |
 | `reads`, `calls` | Follow-up reads and provider calls | ZE-M3 |
 
@@ -170,9 +170,22 @@ The effective limit is the smaller of the launch limit and the request limit. Ev
 
 The first cause recorded ends the request. If several are pending at the same check, take them in this order: failed, cancelled, `wall_ms`, `input_tokens`, `output_tokens`, `calls`, `reads`, `bytes_read`, `result_tokens`, `results`.
 
-**Reservations.** Every attempt is its own provider call with its own reservation, and that includes a retry. zexplore makes any retries itself, so a client library must not add hidden ones. When usage arrives, the measured amount replaces the reservation. If a call ends without usage, its whole reservation stays spent.
+**Reservations.** Every attempt is its own provider call with its own reservation, and that includes a retry. zexplore makes any retries itself, so a client library must not add hidden ones. When usage arrives, the measured amount replaces the reservation. If a call ends without usage, its whole reservation stays spent. The same holds for each total that its usage leaves unknown, until a measured value arrives. A missing figure never frees any of the limit.
 
 **Late replies.** The terminal result is written once and its status and reason never change. A call still in flight at that moment is listed with usage `missing` and its reservation as the upper bound, so the first reader sees an unknown total with a limit and not a low number. If the reply arrives later, discard its content. The MCP server fills in the usage on the existing record and marks when it did. That is not a second terminal result. A CLI process has already exited, so there the usage stays missing.
+
+#### Provider calls and usage
+
+**zexplore numbers its own provider calls,** 1, 2, 3 and so on within a request. A call gets its number when its reservation is made, before anything is sent. Every reserved call is listed in the result.
+
+- **A retry is a new call** and gets a new number.
+- **A reserved call that was never sent is recorded as not sent.** So a gap in the numbers always means that a record is missing.
+- **The provider's own request ID is still recorded** wherever the provider gives one (EXP-COST-006). The number does not replace it, because only the provider's ID can be compared with the provider's records.
+
+**All input counts towards `input_tokens`:** input that no cache was used for, input read from a cache and input written to a cache. This is the total input of the [evaluation protocol](evaluation/protocol.md#42-frontier-input-tokens).
+
+- **Go by the meaning and not by the provider's field name.** Claude's `input_tokens` leaves cached tokens out, and Codex's includes them.
+- **The usage lists the three parts separately.** A part that the provider does not give is missing, not zero. The total stays known only if it can be had without that part, as when the provider gives the total itself.
 
 ### Destinations
 
