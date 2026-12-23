@@ -7,5 +7,6 @@ pub mod edges;
 pub mod evidence;
 pub mod facts;
 pub mod lang;
+pub mod passed_on;
 pub mod resolve;
 pub mod written;

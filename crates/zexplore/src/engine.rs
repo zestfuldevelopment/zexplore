@@ -32,8 +32,9 @@ use zexplore_index::worktree::{
 };
 use zexplore_syntax::edges::{EdgeKind, Reason};
 use zexplore_syntax::evidence::{Evidence, EvidenceClass, Producer};
-use zexplore_syntax::facts::{Gaps, Language, Lines, Position, SiteKind};
+use zexplore_syntax::facts::{Gaps, Language, Lines, Position, SiteKind, SymbolKind};
 use zexplore_syntax::lang::{Grammar, extract};
+use zexplore_syntax::passed_on::passed_on;
 use zexplore_syntax::resolve;
 
 /// How many files or sites a reason lists. Its total counts all of them.
@@ -733,24 +734,14 @@ impl Work<'_> {
                 if grammar.language() != Language::TypeScript {
                     continue;
                 }
-                let outside;
-                let bytes = match self.elsewhere.indexed.get(&path) {
-                    Some(Entry::File { sha256 }) => {
-                        outside = self.engine.worktree.bytes(&path, sha256);
-                        // One that changed meanwhile may export it now.
-                        let Some(bytes) = &outside else {
-                            return Ok(true);
-                        };
-                        bytes
-                    }
-                    // A changed file outside keeps the answer from being complete anyway.
-                    _ if !self.scope.contains(&path) => return Ok(true),
-                    _ => self.bytes(&path)?,
+                // One that changed meanwhile may export it now.
+                let Some(bytes) = self.bytes_anywhere(&path)? else {
+                    return Ok(true);
                 };
-                if memchr::memmem::find(bytes, b"default").is_none() {
+                if memchr::memmem::find(&bytes, b"default").is_none() {
                     continue;
                 }
-                let exports = extract(grammar, bytes).exports;
+                let exports = extract(grammar, &bytes).exports;
                 if (exports.iter()).any(|e| e.exported.text == "default" && e.local.at == at) {
                     return Ok(true);
                 }
@@ -859,6 +850,17 @@ impl Work<'_> {
     }
 
     /// Open sites in the files that the caller may ask about, and their number there.
+    /// The indexed bytes of a file that the grant shows, inside the requested scope or outside
+    /// it, or `None` if they are no longer there.
+    fn bytes_anywhere(&mut self, path: &str) -> Result<Option<Vec<u8>>, Stop> {
+        match self.elsewhere.indexed.get(path) {
+            Some(Entry::File { sha256 }) => Ok(self.engine.worktree.bytes(path, sha256)),
+            // A changed file outside keeps the answer from being complete anyway.
+            _ if !self.scope.contains(path) => Ok(None),
+            _ => Ok(Some(self.bytes(path)?.to_vec())),
+        }
+    }
+
     fn open_sites(&self, which: Open, limit: u32) -> Result<First<StoredSite>, Stop> {
         let current = |path: &str| self.is_current(path);
         Ok(self.view.open_sites(which, limit, current)?)
@@ -874,7 +876,83 @@ impl Work<'_> {
         let as_value = |s: &StoredSite| {
             grant.contains(&s.path) && !matches!(s.kind, Calls | Imports | ReExports)
         };
-        Ok(uses.iter().any(as_value) || self.is_decorated(subject)?)
+        Ok(uses.iter().any(as_value)
+            || self.is_decorated(subject)?
+            || self.is_passed_on(subject)?)
+    }
+
+    /// Whether a module that offers the subject is written somewhere for all that it offers, as
+    /// in `Object.values(ns)`. That can call the subject without writing its name (ZEXP-107,
+    /// EXP-COV-002). A use outside the requested scope counts too.
+    fn is_passed_on(&mut self, subject: &StoredDefinition) -> Result<bool, Stop> {
+        use EdgeKind::{Imports, ReExports};
+        let language = grammar(&subject.path)?.language();
+        // A Rust module is no value.
+        if language == Language::Rust || subject.qualified_name.is_empty() {
+            return Ok(false);
+        }
+        let grant = &self.engine.worktree.grant;
+        // In Python an imported name is one of the module's own.
+        let offers =
+            |kind: EdgeKind| kind == ReExports || language == Language::Python && kind == Imports;
+        // The namespaces around the subject and the module of its file. What stands in a class
+        // or an object is reached through that, and not through a module.
+        let mut modules = vec![(subject.path.clone(), String::new())];
+        for (end, _) in subject.qualified_name.match_indices('.') {
+            let around = &subject.qualified_name[..end];
+            let around = self.view.definition(&subject.path, around)?;
+            let Some(around) = around.filter(|d| d.kind == SymbolKind::Module) else {
+                return Ok(false);
+            };
+            modules.push((around.path, around.qualified_name));
+        }
+        let elsewhere = self.view.references(subject.key)?.into_iter();
+        let elsewhere = elsewhere.filter(|s| grant.contains(&s.path) && offers(s.kind));
+        modules.extend(elsewhere.map(|s| (s.path, String::new())));
+        let (mut seen, mut written) = (BTreeSet::new(), BTreeMap::new());
+        while let Some((path, name)) = modules.pop() {
+            if !seen.insert((path.clone(), name.clone())) {
+                continue;
+            }
+            // A Python package has its modules as attributes.
+            if language == Language::Python && name.is_empty() {
+                let folders = path.match_indices('/').map(|(end, _)| &path[..end]);
+                for folder in folders.chain([""]) {
+                    let package = match folder {
+                        "" => "__init__.py".to_owned(),
+                        folder => format!("{folder}/__init__.py"),
+                    };
+                    if package != path && grant.contains(&package) {
+                        modules.push((package, String::new()));
+                    }
+                }
+            }
+            let Some(module) = self.view.definition(&path, &name)? else {
+                continue;
+            };
+            for site in self.view.references(module.key)? {
+                if !grant.contains(&site.path) {
+                    continue;
+                }
+                if offers(site.kind) {
+                    modules.push((site.path.clone(), String::new()));
+                }
+                if site.kind == Imports {
+                    continue;
+                }
+                if !written.contains_key(&site.path) {
+                    let grammar = grammar(&site.path)?;
+                    let Some(bytes) = self.bytes_anywhere(&site.path)? else {
+                        return Ok(true);
+                    };
+                    written.insert(site.path.clone(), passed_on(grammar, &bytes));
+                }
+                if written[&site.path].contains(&site.name.at) {
+                    return Ok(true);
+                }
+            }
+        }
+        Ok(false)
     }
 
     /// Whether a decorator or an attribute may have received the symbol. The index does not record

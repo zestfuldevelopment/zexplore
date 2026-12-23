@@ -805,6 +805,33 @@ impl World<'_> {
         self.emit(EdgeKind::Calls, name, from, answer, out);
     }
 
+    /// `export * from` and `from x import *` name no symbol. The edge says which module they
+    /// pass on, so that what uses this one whole is known to reach that one (ZEXP-107).
+    fn star_edge(&self, file: usize, import: &Import, out: &mut Vec<Edge>) {
+        let language = self.files[file].facts.language;
+        let found = match language {
+            Language::Python => self.python_module(file, &import.module),
+            Language::TypeScript if import.re_export => {
+                self.typescript_module(file, &import.module)
+            }
+            // A Rust module is no value, so none is passed on.
+            _ => return,
+        };
+        let super::modules::Module::Found { item, .. } = found else {
+            return;
+        };
+        let package = self.files[file].path.ends_with("__init__.py");
+        let kind = match language == Language::TypeScript || package {
+            true => EdgeKind::ReExports,
+            false => EdgeKind::Imports,
+        };
+        let name = Token {
+            text: import.module.clone(),
+            at: import.at,
+        };
+        self.emit(kind, &name, None, Answer::To(vec![item], Syntactic), out);
+    }
+
     fn emit(
         &self,
         kind: EdgeKind,
@@ -873,10 +900,12 @@ impl World<'_> {
     }
 
     fn import_edges(&self, file: usize, id: usize, import: &Import, out: &mut Vec<Edge>) {
-        // A glob names no symbol, and `mod x;` declares its module.
-        if (import.local_name.is_none() && import.member.is_none())
-            || self.mod_child(file, id).is_some()
-        {
+        // `mod x;` declares its module.
+        if self.mod_child(file, id).is_some() {
+            return;
+        }
+        if import.local_name.is_none() && import.member.is_none() {
+            self.star_edge(file, import, out);
             return;
         }
         let facts = self.files[file].facts;
