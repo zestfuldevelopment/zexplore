@@ -12,6 +12,8 @@ use zexplore_syntax::edges::{Edge, Outcome, Target};
 use zexplore_syntax::facts::{FileFacts, Position, Token};
 use zexplore_syntax::lang::extract;
 
+#[path = "records_tests.rs"]
+mod records;
 #[path = "search_tests.rs"]
 mod search;
 
@@ -261,6 +263,7 @@ fn from_label(label: &Value, facts: &FileFacts) -> Edge {
         from: from_id,
         class: match outcome {
             Outcome::Unresolved { .. } => EvidenceClass::Unresolved,
+            _ if label["evidence"] == "inferred" => EvidenceClass::Inferred,
             _ => EvidenceClass::Syntactic,
         },
         outcome,
@@ -724,13 +727,20 @@ fn exp_fresh_004_a_change_outside_the_requested_scope_can_move_a_reference() {
         ("between.py", "from config import parse_config\n"),
         ("main.py", main),
     ];
-    let use_of_it = edge(
-        "calls",
-        "main.py#run",
-        ("main.py", 4, 12, "parse_config"),
-        exact("config.py#parse_config"),
-    );
-    let project = Project::new("moved", &files, &[use_of_it]);
+    let uses_of = |path: &str| {
+        let to = || exact(&format!("{path}#parse_config"));
+        let import = |file, column| {
+            let at = (file, 1, column, "parse_config");
+            edge("imports", &format!("{file}#"), at, to())
+        };
+        let call = ("main.py", 4, 12, "parse_config");
+        [
+            import("between.py", 20),
+            import("main.py", 21),
+            edge("calls", "main.py#run", call, to()),
+        ]
+    };
+    let project = Project::new("moved", &files, &uses_of("config.py"));
     let some = |request| {
         with(
             request,
@@ -760,8 +770,9 @@ fn exp_fresh_004_a_change_outside_the_requested_scope_can_move_a_reference() {
     let of_generation = defined.snapshot.unwrap().configuration_digest;
     assert_eq!(of_generation, Sha256::try_from("d".repeat(64)).unwrap());
     // What nobody asked about stays complete once it is indexed again.
-    project.index(&[]);
+    project.index(&uses_of("legacy.py"));
     assert_eq!(of("legacy.py").status, Status::Complete);
+    assert_eq!(sites(&of("legacy.py")).len(), 2);
 }
 
 /// EXP-COV-002: a path that leads nowhere, or through a link, is not a verified "none".

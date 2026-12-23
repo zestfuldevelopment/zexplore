@@ -67,7 +67,7 @@ impl Grammar {
         }
     }
 
-    fn parser(self) -> Parser {
+    pub(crate) fn parser(self) -> Parser {
         let grammar = match self {
             Grammar::Rust => tree_sitter_rust::LANGUAGE,
             Grammar::TypeScript => tree_sitter_typescript::LANGUAGE_TYPESCRIPT,

@@ -10,6 +10,7 @@
 //!
 //! A text search reads the files on disk. The index keeps no text, and it says which bytes to
 //! expect.
+use crate::records::{Subject, Wanted, without_record};
 use crate::request::{Accepted, Limits, Query};
 use crate::result::{
     Answer, Citation, FailureCode, Gap, QueryResult, Reference, Symbol, TextMatch, UnsupportedFile,
@@ -360,6 +361,10 @@ impl Work<'_> {
             if !definitions.is_empty() {
                 gaps.extend(self.uses_that_are_not_known(&definitions, &names)?);
             }
+            // The files with the name are read as code only if nothing else is in the way.
+            if let ([subject], true) = (&definitions[..], gaps.is_empty()) {
+                gaps = self.places_without_record(subject, &names)?;
+            }
         } else {
             let evaluated = self.open_sites(Open::ForAnySubject, u32::MAX)?.rows;
             let evaluated = evaluated.into_iter();
@@ -682,6 +687,74 @@ impl Work<'_> {
             gaps.push(Gap::NameInDataFile { paths, total });
         }
         gaps.extend(unresolved(open, total));
+        Ok(gaps)
+    }
+
+    /// The places that write the subject's name and are neither in the answer nor known to be
+    /// something else. The index can say nothing about a form that its resolver does not know, so
+    /// this starts from the text.
+    fn places_without_record(
+        &mut self,
+        subject: &StoredDefinition,
+        names: &BTreeSet<String>,
+    ) -> Result<Vec<Gap>, Stop> {
+        let mut overrides = BTreeSet::new();
+        let mut next = vec![subject.key];
+        while let Some(by) = next.pop() {
+            for key in self.view.overridden(by)? {
+                if overrides.insert(key) {
+                    next.push(key);
+                }
+            }
+        }
+        let about = Subject {
+            key: subject.key,
+            is_top_level: !subject.qualified_name.contains('.'),
+            overrides,
+        };
+        let wanted = Wanted::new(names);
+        let code = self
+            .indexed
+            .keys()
+            .filter(|p| Grammar::from_path(p).is_some());
+        let look = |path: &str, bytes: &[u8]| wanted.places(Grammar::from_path(path)?, bytes);
+        let (mut missing, mut skipped) = (vec![], vec![]);
+        // If the search does not see the definition, it does not see the other places either.
+        let mut sees_definition = false;
+        for (path, looked) in self.look_at(code.cloned().collect(), look) {
+            let places = match looked {
+                Looked::At(Some(places)) => places,
+                Looked::At(None) => continue,
+                // The caller names the limit.
+                Looked::Late => return Ok(vec![]),
+                Looked::TooLarge => {
+                    skipped.push(path);
+                    continue;
+                }
+                Looked::Changed => return Err(Stop::Changed(path)),
+            };
+            sees_definition |=
+                path == subject.path && places.written.iter().any(|w| w.at == subject.name.at);
+            let without = without_record(&places, &self.view.edges(&path)?, &about);
+            missing.extend(without.into_iter().map(|at| (path.clone(), at)));
+        }
+        if !sees_definition {
+            missing.push((subject.path.clone(), subject.name.at));
+        }
+        missing.sort();
+        let mut gaps = vec![];
+        if !skipped.is_empty() {
+            let (paths, total) = first(skipped);
+            gaps.push(Gap::SkippedFiles { paths, total });
+        }
+        if !missing.is_empty() {
+            let sites = missing.into_iter().map(|(path, at)| TextMatch {
+                citation: line(path, at),
+                at,
+            });
+            let (sites, total) = first(sites.collect());
+            gaps.push(Gap::UnresolvedSites { sites, total });
+        }
         Ok(gaps)
     }
 

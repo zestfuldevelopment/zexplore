@@ -13,7 +13,8 @@ use rusqlite::{Connection, ErrorCode, FileControl, OpenFlags, Transaction, Trans
 use std::path::Path;
 use std::time::Duration;
 pub use tables::{
-    Content, DefinitionKey, First, Open, Problem, StoredDefinition, StoredFile, StoredSite, Update,
+    Content, DefinitionKey, First, Open, Problem, StoredDefinition, StoredEdge, StoredFile,
+    StoredSite, Update,
 };
 use zexplore_syntax::facts::FileFacts;
 
@@ -204,6 +205,15 @@ impl View<'_> {
     /// The files without code that contain this name.
     pub fn data_files(&self, name: &str) -> Result<Vec<String>, OpenError> {
         tables::data_files(&self.tx, name)
+    }
+    /// Every edge of one file, in source order. A name in it without one is not known here.
+    pub fn edges(&self, path: &str) -> Result<Vec<StoredEdge>, OpenError> {
+        tables::edges(&self.tx, path)
+    }
+    /// The methods that this one overrides in its nearest supertypes. Ask again with the result
+    /// for those further up.
+    pub fn overridden(&self, by: DefinitionKey) -> Result<Vec<DefinitionKey>, OpenError> {
+        tables::overridden(&self.tx, by)
     }
     pub fn files(&self) -> Result<Vec<StoredFile>, OpenError> {
         tables::files(&self.tx)

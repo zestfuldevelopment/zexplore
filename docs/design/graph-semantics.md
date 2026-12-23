@@ -95,6 +95,7 @@ Two definitions with the same qualified name in one file get `~2`, `~3` and so o
 | `self.x = …` in a Python method, with or without a type | Not a symbol. Several methods can assign it, so no single place defines it. |
 | Method with a body in an object literal, `{ m() { … } }` | A `method`, named `o.m` if the object is the value of `o`. |
 | Key with a value in an object literal, `{ m: f }` or `{ m: () => … }` | Not a symbol. |
+| Member with a computed key, as in `[KEY]?: number` or `[Flag.Raw] = true` | Not a symbol, because no token is its name. The names in the key are ordinary uses, so `KEY`, `Flag` and `Raw` get edges. |
 | Locals and parameters | Not labelled. This includes a variable in a function that holds a closure, and the own name of a function expression. A local that hides a labelled name is a text match with the reason `local_binding`. |
 
 ## Edges
@@ -276,6 +277,7 @@ A tool may claim `complete` only when every rule for the operation holds:
 | 3. Freshness | The index matches the bytes of the snapshot | The same | The same |
 | 4. Limits | No limit, timeout or cancellation cut the work short | The same | The same |
 | 5. Unresolved sites | None in scope may reach the subject or any symbol the search expanded | Does not apply | Does not apply |
+| 6. Written places | Every [place that writes the name](#written-places) in scope is accounted for | Does not apply | Does not apply |
 
 ### Data files
 
@@ -316,6 +318,23 @@ An unresolvable site stays a blocker even when all its candidates are known, bec
 A partial answer lists its reasons. Every answer says that it covers the authorized scope, in the same words whether or not anything was left out. It never reveals that something was withheld, or any name, count or edge from outside the scope (EXP-ISO-001).
 
 In a label, `completeness` is the strongest claim the source supports and `blockers` names the edges that prevent more. The same blockers apply to references, which is cautious: the site may not name the subject even if it reaches it.
+
+### Written places
+
+A tool cannot list a form of code that it does not know. It can still see that the name is written there. So before an answer about uses is `complete`, look for the subject's name, its aliases and its exported names in every source file in scope, as whole words and with escapes decoded. Each place must be one of these:
+
+- **A use in the answer.**
+- **A use of something else,** with evidence. A guess (`inferred`) is not enough. Nor is a call that names a method which the subject overrides, because it can run the subject.
+- **A definition, or a local** that the scopes of the file show.
+- **A key or a keyword argument,** as in `{ parse: 1 }` or `f(parse=1)`, if the subject lies in no other symbol. A method or field may be what it names.
+- **The path of an import** that the resolver has read, as in `from "./parse"`.
+- **A comment, or a string that says more than a name,** as in `"could not parse"`.
+
+Any other place makes the answer partial, and the reason names it. That the resolver recorded nothing there proves nothing.
+
+**A string that is only the name, or a path with it, also makes the answer partial:** `ForeignKey("Article")`, `patch("app.Article")`, `load("./parse")`. Something may turn it into a use, as with a name in a [data file](#data-files). So does any string with the name in a Python annotation, such as `"list[Article]"`. The names in Python's `__all__` do not, because the resolver follows them. None of this makes the string an edge or changes a label.
+
+**What this cannot see:** a name that is put together when the program runs, such as `"Art" + "icle"` or `f"{kind}cle"`.
 
 ## Grading
 
