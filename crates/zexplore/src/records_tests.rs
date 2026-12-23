@@ -611,3 +611,107 @@ fn exp_cov_003_one_word_for_a_variable_and_a_field_needs_both() {
     places.facts.sites.retain(|site| site.name.at != at);
     one_of_two(&places);
 }
+
+/// A project as the updater and the resolver see it.
+fn resolved(name: &str, files: &[(&str, &str)]) -> Project {
+    let mut project = Project::empty(name);
+    for (path, text) in files {
+        project.write(path, text);
+    }
+    let updater = zexplore_index::update::Updater {
+        worktree: Worktree {
+            root: project.engine.worktree.root.clone(),
+            grant: Scope::whole(),
+            outer_ignore_rules: String::new(),
+        },
+        index: project.engine.index.clone(),
+    };
+    updater.update(Default::default()).unwrap();
+    project.engine.configuration = updater.configuration();
+    project
+}
+
+/// Any file can make a symbol its default export. An import whose file is not found may mean it.
+#[test]
+fn exp_cov_003_another_file_can_export_it_as_the_default() {
+    let own = ("app/go.ts", "export function go() {}\n");
+    let exports = [
+        "import { go } from \"../app/go\";\nexport default go;\n",
+        "import { go as run } from \"../app/go\";\nexport default run;\n",
+        "export { go as default } from \"../app/go\";\n",
+        "import { go } from \"../app/go\";\nexport { go as default };\n",
+    ];
+    for export in exports {
+        for (from, is_open) in [("../lib/missing", true), ("../lib/b", false)] {
+            let app = format!("import custom from \"{from}\";\ncustom();\n");
+            let files = [own, ("lib/b.ts", export), ("app/use.ts", &app)];
+            let project = resolved("default-elsewhere", &files);
+            for question in [
+                references("go"),
+                with(references("go"), "scope", json!(["app"])),
+            ] {
+                let (places, _) = unresolved(&project.ask(question));
+                assert_eq!(!places.is_empty(), is_open, "{export}{app}{places:?}");
+            }
+        }
+    }
+}
+
+/// A file outside the requested folder can give the symbol a name that the folder uses. The answer
+/// then points at the definition and not at that file.
+#[test]
+fn exp_cov_003_a_file_outside_the_folder_may_give_another_name() {
+    let own = ("app/turn.ts", "export interface Turn { size: number }\n");
+    let name = "import { Turn } from \"../app/turn\";\n";
+    let all = "import * as t from \"../app/turn\";\n";
+    for (outside, inside, is_open) in [
+        (
+            format!("{name}export = Turn;\n"),
+            "import Any = require(\"../lib/b\");\nexport const f = (o: Any) => o;\n",
+            true,
+        ),
+        (
+            format!("{all}export import Other = t.Turn;\n"),
+            "import { Other } from \"../lib/b\";\nexport const f = (o: Other) => o;\n",
+            true,
+        ),
+        // Known uses, a similar name, and a comment.
+        (
+            "import { Turn } from \"../app/turn\";\nexport { Turn as Other };\n".into(),
+            "import { Other } from \"../lib/b\";\nexport type A = Other;\n",
+            false,
+        ),
+        ("export const Turns = 1; // Turn\n".into(), "", false),
+    ] {
+        let files = [own, ("lib/b.ts", outside.as_str()), ("app/use.ts", inside)];
+        let project = resolved("outside", &files);
+        let in_folder = project.ask(with(references("Turn"), "scope", json!(["app"])));
+        let expected = Vec::from_iter(is_open.then(|| "app/turn.ts:1:18".to_owned()));
+        assert_eq!(unresolved(&in_folder).0, expected, "{outside}");
+        let whole = unresolved(&project.ask(references("Turn"))).0;
+        assert_eq!(!whole.is_empty(), is_open, "{outside}{whole:?}");
+        assert!(
+            whole.iter().all(|at| at.starts_with("lib/b.ts")),
+            "{whole:?}"
+        );
+    }
+}
+
+/// A call outside the folder gives no name, also on an object that nobody knows. Reading the
+/// method without a call can.
+#[test]
+fn exp_cov_003_a_call_outside_the_folder_gives_no_other_name() {
+    let own = (
+        "app/a.py",
+        "class Source:\n    def read(self):\n        return 1\n",
+    );
+    for (outside, is_open) in [
+        ("def f(x):\n    x.read()\n", false),
+        ("def f(x):\n    return x.read\n", true),
+    ] {
+        let project = resolved("outside-call", &[own, ("lib/b.py", outside)]);
+        let result = project.ask(with(references("read"), "scope", json!(["app"])));
+        let expected = Vec::from_iter(is_open.then(|| "app/a.py:2:9".to_owned()));
+        assert_eq!(unresolved(&result).0, expected, "{outside}");
+    }
+}

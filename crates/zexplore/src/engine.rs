@@ -32,7 +32,7 @@ use zexplore_index::worktree::{
 };
 use zexplore_syntax::edges::{EdgeKind, Reason};
 use zexplore_syntax::evidence::{Evidence, EvidenceClass, Producer};
-use zexplore_syntax::facts::{Gaps, Language, Lines, Position};
+use zexplore_syntax::facts::{Gaps, Language, Lines, Position, SiteKind};
 use zexplore_syntax::lang::{Grammar, extract};
 use zexplore_syntax::resolve;
 
@@ -197,6 +197,7 @@ impl Engine {
             let unread = |path: &String| listing.entries.get(path) == Some(&Entry::Unread);
             elsewhere.changed = listing.git_error.is_some()
                 || changed.keys().any(|path| outside(path) && !unread(path));
+            elsewhere.indexed = indexed.into_iter().filter(|e| current(&e.0)).collect();
         }
         let (indexed, listing) = compare(&scope, narrowed)?;
 
@@ -280,6 +281,8 @@ fn empty(need: Need) -> Answer {
 #[derive(Default)]
 struct Elsewhere {
     changed: bool,
+    /// What was indexed there and is still the same.
+    indexed: BTreeMap<String, Entry>,
     /// Those that are not in the index.
     skipped: BTreeSet<String>,
 }
@@ -718,17 +721,39 @@ impl Work<'_> {
             return Ok(true);
         }
         for subject in subjects {
-            let grammar = grammar(&subject.path)?;
-            let bytes = self.bytes(&subject.path)?;
-            if grammar.language() != Language::TypeScript
-                || memchr::memmem::find(bytes, b"default").is_none()
-            {
-                continue;
-            }
-            let exports = extract(grammar, bytes).exports;
-            let at = subject.name.at;
-            if (exports.iter()).any(|e| e.exported.text == "default" && e.local.at == at) {
-                return Ok(true);
+            // Any file can export it, also one outside the requested scope.
+            let exports = self.view.references(subject.key)?.into_iter();
+            let exports = exports.filter(|site| site.kind == EdgeKind::ReExports);
+            let own = (subject.path.clone(), subject.name.at);
+            for (path, at) in std::iter::once(own).chain(exports.map(|s| (s.path, s.name.at))) {
+                if !self.engine.worktree.grant.contains(&path) {
+                    continue;
+                }
+                let grammar = grammar(&path)?;
+                if grammar.language() != Language::TypeScript {
+                    continue;
+                }
+                let outside;
+                let bytes = match self.elsewhere.indexed.get(&path) {
+                    Some(Entry::File { sha256 }) => {
+                        outside = self.engine.worktree.bytes(&path, sha256);
+                        // One that changed meanwhile may export it now.
+                        let Some(bytes) = &outside else {
+                            return Ok(true);
+                        };
+                        bytes
+                    }
+                    // A changed file outside keeps the answer from being complete anyway.
+                    _ if !self.scope.contains(&path) => return Ok(true),
+                    _ => self.bytes(&path)?,
+                };
+                if memchr::memmem::find(bytes, b"default").is_none() {
+                    continue;
+                }
+                let exports = extract(grammar, bytes).exports;
+                if (exports.iter()).any(|e| e.exported.text == "default" && e.local.at == at) {
+                    return Ok(true);
+                }
             }
         }
         Ok(false)
@@ -778,6 +803,9 @@ impl Work<'_> {
             let (paths, total) = first(skipped);
             gaps.push(Gap::SkippedFiles { paths, total });
         }
+        if missing.is_empty() && gaps.is_empty() && self.may_be_renamed_outside(&about, &wanted)? {
+            missing.push((subject.path.clone(), subject.name.at));
+        }
         if !missing.is_empty() {
             let sites = missing.into_iter().map(|(path, at)| TextMatch {
                 citation: line(path, at),
@@ -787,6 +815,47 @@ impl Work<'_> {
             gaps.push(Gap::UnresolvedSites { sites, total });
         }
         Ok(gaps)
+    }
+
+    /// Whether a file in the grant that the request leaves out may give the subject another name,
+    /// in a form that its resolver does not know. The requested files can then use that name, and
+    /// nothing in them says so. The answer does not name such a place.
+    fn may_be_renamed_outside(&mut self, about: &Subject, wanted: &Wanted) -> Result<bool, Stop> {
+        let files = self.elsewhere.indexed.iter();
+        let files: Vec<_> = files
+            .filter(|(path, _)| Grammar::from_path(path).is_some())
+            .filter_map(|(path, entry)| match entry {
+                Entry::File { sha256 } => Some((path.clone(), sha256)),
+                _ => None,
+            })
+            .collect();
+        let (wall_ms, started) = (self.limits.wall_ms, self.started);
+        let looked = look_at(
+            &self.engine.worktree,
+            &files,
+            || is_late(wall_ms, started),
+            |path, bytes| wanted.places(Grammar::from_path(path)?, bytes),
+        );
+        for ((path, _), looked) in files.iter().zip(looked) {
+            let places = match looked {
+                Looked::At(Some(places)) => places,
+                Looked::At(None) => continue,
+                // The caller names the limit.
+                Looked::Late => return Ok(false),
+                Looked::TooLarge | Looked::Changed => return Ok(true),
+            };
+            let calls = places.facts.sites.iter();
+            let calls: BTreeSet<_> = calls
+                .filter(|site| site.kind == SiteKind::Call)
+                .map(|site| site.name.at)
+                .collect();
+            // A direct call gives it no name.
+            let without = without_record(&places, &self.view.edges(path)?, about);
+            if without.iter().any(|at| !calls.contains(at)) {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
     /// Open sites in the files that the caller may ask about, and their number there.
