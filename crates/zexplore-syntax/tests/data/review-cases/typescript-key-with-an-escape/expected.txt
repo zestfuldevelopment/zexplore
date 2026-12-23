@@ -1,0 +1,5 @@
+# A key with an escape, or an empty one, is no name that can be read off, so what it binds
+# is a value like any other. parse and parser are two functions.
+a.ts:2 p calls Unresolved unresolved FunctionValue
+a.ts:3 q calls Syntactic -> config.ts#parse
+a.ts:4 r calls Unresolved unresolved FunctionValue

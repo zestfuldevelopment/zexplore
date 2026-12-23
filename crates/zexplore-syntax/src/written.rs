@@ -26,7 +26,8 @@ pub enum What {
     /// A use that no local explains, whatever its name: a member that a pattern takes from an
     /// object, as in `const { parse } = config`, or the namespace in the type `config.Part`.
     Member,
-    /// `{ parse }` in a TypeScript object: the variable and the key in one word.
+    /// `{ parse }` in a TypeScript object, or in an assignment by a pattern: the variable and the
+    /// key in one word.
     VariableAndKey,
     /// A form that the resolver does not follow, so that no record is enough: `export = parse`
     /// lets another file give it any name.
@@ -412,6 +413,10 @@ fn is_annotation(node: Node) -> bool {
 fn typescript(leaf: Node) -> What {
     match leaf.kind() {
         "statement_identifier" => return What::Key,
+        // `({ parse } = o)` writes a variable and reads a member.
+        "shorthand_property_identifier_pattern" if is_assigned(leaf) => {
+            return What::VariableAndKey;
+        }
         "shorthand_property_identifier_pattern" => return What::Member,
         "shorthand_property_identifier" => return What::VariableAndKey,
         _ => {}
@@ -460,6 +465,26 @@ fn typescript(leaf: Node) -> What {
         }
     }
     other
+}
+
+/// Whether the pattern around `name` gets a value by an assignment, not by a declaration.
+fn is_assigned(name: Node) -> bool {
+    let mut node = name;
+    while let Some(parent) = node.parent() {
+        let is = |field| is_field(parent, field, node);
+        match parent.kind() {
+            "object_pattern" | "array_pattern" | "rest_pattern" => {}
+            "assignment_pattern" | "object_assignment_pattern" if is("left") => {}
+            "pair_pattern" if is("value") => {}
+            "assignment_expression" => return is("left"),
+            "for_in_statement" => {
+                return is("left") && parent.child_by_field_name("kind").is_none();
+            }
+            _ => return false,
+        }
+        node = parent;
+    }
+    false
 }
 
 /// `export = parse`

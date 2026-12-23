@@ -1,0 +1,10 @@
+# Taking a name out of a module reads that member. A `const` in a function is then another
+# name for it, as an import is. A `let` can get another value, so it is followed no further.
+# In a module the new name is a symbol of its own.
+app.ts:2 parse references Syntactic -> config.ts#parse
+app.ts:2 parse calls Syntactic -> config.ts#parse
+app.ts:3 parse references Syntactic -> config.ts#parse
+app.ts:3 p calls Syntactic -> config.ts#parse
+app.ts:4 parseAll references Syntactic -> config.ts#parseAll
+app.ts:4 parseAll calls Unresolved unresolved FunctionValue
+app.ts:5 parseAll references Syntactic -> config.ts#parseAll

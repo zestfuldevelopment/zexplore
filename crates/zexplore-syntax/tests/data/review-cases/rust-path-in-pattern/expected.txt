@@ -1,0 +1,9 @@
+# A path in a pattern is a use of the variant, constant or type that it names, also before
+# `(..)` and `{ .. }`, and so are the bounds of a range. Two enums have the same variants.
+src/lib.rs:7 On references Syntactic -> src/lib.rs#State.On
+src/lib.rs:8 Off references Syntactic -> src/lib.rs#State.Off
+src/lib.rs:9 Held references Syntactic -> src/lib.rs#State.Held
+src/lib.rs:11 Off references Syntactic -> src/lib.rs#Other.Off
+src/lib.rs:11 On references Syntactic -> src/lib.rs#Other.On
+src/lib.rs:12 Point references Syntactic -> src/lib.rs#Point
+src/lib.rs:13 LOW references Syntactic -> src/lib.rs#LOW

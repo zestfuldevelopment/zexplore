@@ -85,8 +85,8 @@ pub enum ScopeKind {
     /// own scope.
     /// It sees what the scope around it declares, also in a class body.
     TypeParameters,
-    /// The annotations of a Python function, which are read outside its body and belong to it.
-    /// It sees what the scope around the `def` sees.
+    /// The annotations and default values of a Python function, which are read outside its
+    /// body and belong to it. It sees what the scope around the `def` sees.
     Annotations,
 }
 
@@ -130,6 +130,11 @@ pub enum Holds {
     Function,
     /// The value of this name, as in `parse = len`.
     Name(String),
+    /// Not a value: a TypeScript type parameter, which is all that a type can see of the locals.
+    Type,
+    /// A constructor parameter that also declares a property. The definition is that of the
+    /// property, so this is no second declaration.
+    Property,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -173,6 +178,9 @@ pub enum Qualifier {
     None,
     /// `a::b::name`
     Path(Vec<String>),
+    /// A name of a Rust path before its last one, `a` or `b` in `a::b::name`: a module, a crate
+    /// or a type. The text is what the path has before it.
+    Segment(Vec<String>),
     /// `self.name` or `this.name`
     SelfReceiver,
     /// `value.name`, or in Python and TypeScript a chain of names, `a.b.name`.
@@ -184,6 +192,24 @@ pub enum Qualifier {
     /// A field named without a dot: a key of a literal or pattern, or a keyword argument. The
     /// text is the type, or for a Python keyword the callee, if the source shows it.
     Field(Option<String>),
+    /// A name read out of a value by a pattern whose type is written, as `read` in
+    /// `{ read }: Source`. The text is the type.
+    Typed(String),
+    /// A name written as a type in TypeScript. A value of the same name does not hide it.
+    Type,
+    /// A name before a dot in a type, `ns` in `x: ns.Part`. It is a namespace, so a value of
+    /// the same name does not hide it.
+    Namespace,
+    /// A name after a dot in a type: the text is what is before the dot.
+    TypeMember(String),
+    /// A write to a name that is already declared: a later assignment in a Python module or
+    /// class body, or one through `nonlocal`. It is a use of the variable or field only.
+    Write,
+    /// A name that a Python function declares `global`. It is looked up in the module, past
+    /// the locals around the function. A `write` is a use of the module's variable only.
+    Global {
+        write: bool,
+    },
 }
 
 /// A use of a name that is neither a definition nor an import.
@@ -211,6 +237,9 @@ pub struct Import {
     /// Every Python `from` import is marked. It re-exports only in a package's `__init__`, and
     /// the facts do not know the file's name.
     pub re_export: bool,
+    /// A TypeScript `const` that takes a member out of a module, `const { a } = ns`. It names
+    /// the member as an import does, and the edge at its place is a use.
+    pub reads: bool,
 }
 
 /// A name that a TypeScript module offers to others.

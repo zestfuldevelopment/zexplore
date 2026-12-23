@@ -1,0 +1,8 @@
+# An assignment by a pattern writes the variables that it names, also a shorthand one.
+# port is a module variable beside the member port. ports is a local.
+a.ts:3 port references Syntactic -> a.ts#port
+a.ts:3 port references Inferred -> a.ts#Input.port
+a.ts:4 port references Syntactic -> a.ts#port
+a.ts:4 port references Unresolved unresolved UntypedReceiver
+a.ts:5 ports none
+a.ts:6 port references Inferred -> a.ts#Input.port
