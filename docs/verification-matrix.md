@@ -133,7 +133,7 @@ The declared corpus and host for [EXP-PERF-001](requirements.md#exp-perf-001).
 
 Each record belongs to one row above and holds for the revision it names.
 
-Both records below use [run 51194283559](https://github.com/zestfuldevelopment/zexplore/actions/runs/51194283559), a push to main at `94dd8c2a37b8ed9556e414b72d98ee3518cd6f7a` on 2026-12-22, in which all seven jobs passed. explore-review checked its four native logs and accepts the run for both rows. explore-graph checked its logs and artifacts. All jobs used rustc 1.100.1.
+The first two records below use [run 51194283559](https://github.com/zestfuldevelopment/zexplore/actions/runs/51194283559), a push to main at `94dd8c2a37b8ed9556e414b72d98ee3518cd6f7a` on 2026-12-22, in which all seven jobs passed. explore-review checked its four native logs and accepts the run for both rows. explore-graph checked its logs and artifacts. All jobs used rustc 1.100.1.
 
 | Host | Filesystem | Case-sensitive | Unicode spellings stay apart | Reader without a network, median of 5 |
 | --- | --- | --- | --- | ---: |
@@ -160,6 +160,19 @@ Both records below use [run 51194283559](https://github.com/zestfuldevelopment/z
 - **How the network was removed:** an empty network namespace on Linux and a sandbox profile on macOS. On Windows a firewall rule blocks the reader's program path only. That is enough for this reader, which starts no other process. It is not isolation of a process tree, so judge it again if the reader changes.
 - **Times** are a baseline for each host, from a debug build and including process start. They are not a claim about speed. Of the five outputs, only the last was compared with the ordinary run.
 - **Reviewer:** explore-review, 2026-12-22.
+
+### Evidence for EXP-PRIV-001
+
+Not reviewed yet, so the row stays Pending.
+
+- **Run:** [51419070936](https://github.com/zestfuldevelopment/zexplore/actions/runs/51419070936) of pull request 86 at `eab0786ab223313034bd39e311171b8e44161a86` on 2026-12-23, in which all seven jobs passed.
+- **Component:** the query engine in `crates/zexplore`, with definitions, references and literal search. The tests inside the crate were built with a network and then run without one, natively on each host by [checks.yml](https://github.com/zestfuldevelopment/zexplore/blob/eab0786ab223313034bd39e311171b8e44161a86/.github/workflows/checks.yml).
+- **Fixture:** a repository that the test [`exp_priv_001_a_query_runs_and_writes_nothing`](https://github.com/zestfuldevelopment/zexplore/blob/eab0786ab223313034bd39e311171b8e44161a86/crates/zexplore/src/search_tests.rs) writes. Its `build.rs`, `conftest.py` and `package.json` script would each create the file `ran` if anything ran them.
+- **Expected:** after one request of each operation, the folder holds the same files with the same content and modification time, and no file `ran`.
+- **Observed:** as expected on all four hosts. All tests of the crate passed without a network: 38 on Linux ARM64, Linux x86-64 and macOS ARM64, and 37 on Windows x86-64, where one test is left out because it needs Unix.
+- **How the network was removed:** an empty network namespace on Linux and a sandbox profile on macOS, both for the whole process tree. On each host, a connection that worked before was first shown to fail.
+- **Limit on Windows:** a firewall rule blocks the path of the test program only. The engine also starts `git`, and that process is not covered there. So this run does not show that `git` uses no network on Windows.
+- **Not covered:** callers and callees, which do not exist yet, and an index that the updater builds. These tests write the references in their index by hand.
 
 ## Retired
 

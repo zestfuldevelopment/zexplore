@@ -1,0 +1,3 @@
+# B declares read as a property, so this.read in A may run that in a B. close stays.
+a.ts:4 read calls Inferred -> a.ts#A.read
+a.ts:4 close calls Syntactic -> a.ts#A.close

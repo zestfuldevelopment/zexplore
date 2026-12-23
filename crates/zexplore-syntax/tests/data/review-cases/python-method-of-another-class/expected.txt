@@ -1,0 +1,3 @@
+# An unrelated class assigns its own read. Names alone are matched, so A.read is not certain.
+a.py:5 read calls Inferred -> a.py#A.read
+a.py:6 close calls Syntactic -> a.py#A.close
