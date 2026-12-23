@@ -1,0 +1,827 @@
+//! What a name means where it is written: lexical scope, imports, re-exports and members.
+
+use std::collections::HashMap;
+
+use super::modules::Module;
+use super::{Item, Key, World};
+use crate::facts::{
+    Binding, DefinitionId, ImportId, Language, Position, ScopeId, ScopeKind, SiteKind, SymbolKind,
+};
+
+/// How many imports, re-exports and supertypes a lookup follows one inside another.
+const MAX_CHAIN: usize = 64;
+/// How many steps one lookup may take in all. Globs that import each other can make many.
+const BUDGET: u32 = 20_000;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum Found {
+    /// One symbol, or several that the source does not choose between. Sorted, never empty.
+    Items(Vec<Item>),
+    /// A parameter or local, with its written type.
+    Local {
+        written_type: Option<String>,
+        scope: ScopeId,
+    },
+    /// Outside the snapshot.
+    External,
+    /// Looked for and not there.
+    Missing,
+}
+
+impl Found {
+    pub fn items(mut items: Vec<Item>) -> Found {
+        items.sort();
+        items.dedup();
+        match items.is_empty() {
+            true => Found::Missing,
+            false => Found::Items(items),
+        }
+    }
+
+    /// The only item, if there is one and no more.
+    pub fn one(&self) -> Option<Item> {
+        match self {
+            Found::Items(items) if items.len() == 1 => Some(items[0]),
+            _ => None,
+        }
+    }
+}
+
+/// What the use of a name can stand for, where several things have the name.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Want {
+    Value,
+    Call,
+    Macro,
+    Container,
+}
+
+#[derive(Clone, PartialEq, Eq)]
+enum Step {
+    Import(usize, ImportId),
+    Member(Item, String),
+    Supertypes(Item),
+}
+
+/// Where a lookup has been, so that a cycle ends.
+pub(super) struct Trail {
+    stack: Vec<Step>,
+    /// A cycle or a limit cut something off, so the result holds for this lookup only.
+    cut: bool,
+    budget: u32,
+    /// A module name was followed by a convention that no configuration states.
+    pub guessed: bool,
+    /// What modules in a cycle offered when this lookup first went through them. Going through
+    /// them again on every other way round could take for ever.
+    seen: HashMap<(Item, String), Found>,
+}
+
+impl Trail {
+    pub fn new() -> Trail {
+        Trail {
+            stack: Vec::new(),
+            cut: false,
+            budget: BUDGET,
+            guessed: false,
+            seen: HashMap::new(),
+        }
+    }
+
+    fn enter(&mut self, step: Step) -> bool {
+        if self.budget == 0 || self.stack.len() >= MAX_CHAIN || self.stack.contains(&step) {
+            self.cut = true;
+            return false;
+        }
+        self.budget -= 1;
+        self.stack.push(step);
+        true
+    }
+
+    fn leave(&mut self) {
+        self.stack.pop();
+    }
+}
+
+impl World<'_> {
+    pub(super) fn is_type(kind: SymbolKind) -> bool {
+        matches!(
+            kind,
+            SymbolKind::Struct | SymbolKind::Enum | SymbolKind::Class | SymbolKind::Interface
+        )
+    }
+
+    pub(super) fn kind_of(&self, item: Item) -> Option<SymbolKind> {
+        match item {
+            Item::Def(f, d) => Some(self.files[f].facts.definitions[d].kind),
+            Item::File(_) | Item::Dir(_) => None,
+        }
+    }
+
+    fn fits(&self, item: Item, want: Want, language: Language) -> bool {
+        use SymbolKind::*;
+        let kind = self.kind_of(item);
+        let rust = language == Language::Rust;
+        match want {
+            Want::Macro => kind == Some(Macro),
+            Want::Value => !(rust && matches!(kind, Some(Macro | Module) | None)),
+            Want::Call => match kind {
+                Some(Macro | Field) => false,
+                Some(Module | Interface | Enum) => !rust,
+                _ => true,
+            },
+            Want::Container => !matches!(kind, Some(Function | Method | Macro)),
+        }
+    }
+
+    /// The part of `found` that fits, or `None` to look further.
+    fn filter(&self, found: Found, want: Want, language: Language) -> Option<Found> {
+        match found {
+            Found::Items(mut items) => {
+                items.retain(|i| self.fits(*i, want, language));
+                (!items.is_empty()).then_some(Found::Items(items))
+            }
+            Found::Local { .. } if want == Want::Macro => None,
+            found => Some(found),
+        }
+    }
+
+    /// What `name` means where it is written in `scope` of `file` at `at`.
+    pub(super) fn lexical(
+        &self,
+        file: usize,
+        scope: ScopeId,
+        name: &str,
+        at: Position,
+        want: Want,
+        trail: &mut Trail,
+    ) -> Found {
+        let facts = self.files[file].facts;
+        let language = facts.language;
+        let mut s = scope;
+        let mut outside = false;
+        loop {
+            let here = &facts.scopes[s];
+            // A Python method does not see the names of its class without `self`.
+            let hidden = language == Language::Python && here.kind == ScopeKind::Type && s != scope;
+            if !hidden {
+                let own = self.bound(file, s, name, Some(at), trail);
+                if let Some(found) = own.and_then(|f| self.filter(f, want, language)) {
+                    return found;
+                }
+                match self.globbed(file, s, name, trail) {
+                    Some(Found::External) => outside = true,
+                    Some(found) => {
+                        if let Some(found) = self.filter(found, want, language) {
+                            return found;
+                        }
+                    }
+                    None => {}
+                }
+            }
+            // A Rust module does not see the items of the module around it.
+            if language == Language::Rust && here.kind == ScopeKind::Module {
+                break;
+            }
+            match here.parent {
+                Some(parent) => s = parent,
+                None => break,
+            }
+        }
+        match outside {
+            true => Found::External,
+            false => Found::Missing,
+        }
+    }
+
+    /// What `scope` itself declares or imports as `name`, or `None` if it does neither. A
+    /// position hides the locals that are bound after it.
+    pub(super) fn bound(
+        &self,
+        file: usize,
+        scope: ScopeId,
+        name: &str,
+        at: Option<Position>,
+        trail: &mut Trail,
+    ) -> Option<Found> {
+        self.note(Key::Name {
+            path: self.files[file].path.clone(),
+            name: name.to_string(),
+        });
+        let facts = self.files[file].facts;
+        let bindings = facts.scopes[scope].names.get(name)?;
+        let local = bindings.iter().rev().find_map(|binding| match binding {
+            Binding::Local {
+                written_type,
+                from,
+                or_constant,
+                ..
+            } if from.is_none_or(|from| at.is_none_or(|at| from <= at)) => {
+                Some((written_type, or_constant))
+            }
+            _ => None,
+        });
+        if let Some((written_type, or_constant)) = local
+            && (or_constant.is_none() || self.constant(file, scope, name, trail).is_none())
+        {
+            return Some(Found::Local {
+                written_type: written_type.clone(),
+                scope,
+            });
+        }
+        let mut items = Vec::new();
+        let (mut external, mut missing) = (false, false);
+        for binding in bindings {
+            match binding {
+                Binding::Definition(d) => items.push(Item::Def(file, *d)),
+                Binding::Import(i) => match self.import(file, *i, trail) {
+                    Found::Items(found) => items.extend(found),
+                    Found::External => external = true,
+                    Found::Missing => missing = true,
+                    Found::Local { .. } => {}
+                },
+                Binding::Local { .. } => {}
+            }
+        }
+        match (items.is_empty(), external, missing) {
+            (false, ..) => Some(Found::items(items)),
+            (true, true, _) => Some(Found::External),
+            (true, false, true) => Some(Found::Missing),
+            _ => None,
+        }
+    }
+
+    /// The constant, unit struct or variant that a bare name in a Rust pattern would name: one
+    /// that is declared or imported in reach, whatever locals there are.
+    pub(super) fn constant(
+        &self,
+        file: usize,
+        scope: ScopeId,
+        name: &str,
+        trail: &mut Trail,
+    ) -> Option<Found> {
+        let facts = self.files[file].facts;
+        let mut s = scope;
+        loop {
+            let here = &facts.scopes[s];
+            let mut items = Vec::new();
+            for binding in here.names.get(name).into_iter().flatten() {
+                match binding {
+                    Binding::Definition(d) => items.push(Item::Def(file, *d)),
+                    Binding::Import(i) => {
+                        if let Found::Items(found) = self.import(file, *i, trail) {
+                            items.extend(found);
+                        }
+                    }
+                    Binding::Local { .. } => {}
+                }
+            }
+            if let Some(Found::Items(found)) = self.globbed(file, s, name, trail) {
+                items.extend(found);
+            }
+            items.retain(|i| {
+                matches!(
+                    self.kind_of(*i),
+                    Some(SymbolKind::Constant | SymbolKind::Struct | SymbolKind::EnumMember)
+                )
+            });
+            if !items.is_empty() {
+                return Some(Found::items(items));
+            }
+            if here.kind == ScopeKind::Module {
+                return None;
+            }
+            s = here.parent?;
+        }
+    }
+
+    /// What the glob imports of `scope` bring in as `name`.
+    fn globbed(&self, file: usize, scope: ScopeId, name: &str, trail: &mut Trail) -> Option<Found> {
+        let facts = self.files[file].facts;
+        match facts.language {
+            // `export * from` offers names to others and brings none into the file.
+            Language::TypeScript => return None,
+            Language::Python if name.starts_with('_') => return None,
+            _ => {}
+        }
+        let mut items = Vec::new();
+        let mut external = false;
+        for &id in self.globs.get(&(file, scope))? {
+            match self.import(file, id, trail) {
+                Found::Items(targets) => {
+                    for target in targets {
+                        match self.member(target, name, Want::Value, trail) {
+                            Found::Items(found) => items.extend(found),
+                            Found::External => external = true,
+                            _ => {}
+                        }
+                    }
+                }
+                Found::External => external = true,
+                _ => {}
+            }
+        }
+        match (items.is_empty(), external) {
+            (false, _) => Some(Found::items(items)),
+            (true, true) => Some(Found::External),
+            (true, false) => None,
+        }
+    }
+
+    /// What an import brings in.
+    pub(super) fn import(&self, file: usize, id: ImportId, trail: &mut Trail) -> Found {
+        if !trail.enter(Step::Import(file, id)) {
+            return Found::Missing;
+        }
+        let found = self.follow(file, id, trail);
+        trail.leave();
+        found
+    }
+
+    fn follow(&self, file: usize, id: ImportId, trail: &mut Trail) -> Found {
+        let facts = self.files[file].facts;
+        let import = &facts.imports[id];
+        let member = import.member.as_ref().map(|m| m.text.as_str());
+        let module = match facts.language {
+            Language::Rust => {
+                if let Some(child) = self.mod_child(file, id) {
+                    return Found::Items(vec![Item::File(child)]);
+                }
+                let path: Vec<&str> = import
+                    .module
+                    .split("::")
+                    .filter(|p| !p.is_empty())
+                    .collect();
+                let container = self.rust_path(file, import.scope, &path, import.at, trail);
+                return match member {
+                    // `use a::{self}`, `use a::*`
+                    None => container,
+                    Some(member) => match container.one() {
+                        Some(item) => self
+                            .member(item, member, Want::Value, trail)
+                            .or_module(|| self.member(item, member, Want::Container, trail)),
+                        None => container,
+                    },
+                };
+            }
+            Language::Python => {
+                // `import a.b` binds `a`, and `import a.b as c` binds `a.b`.
+                let head = import.module.split('.').next().unwrap_or_default();
+                let local = import.local_name.as_ref().map(|l| l.text.as_str());
+                let name = match member {
+                    None if local == Some(head) => head,
+                    _ => &import.module,
+                };
+                self.python_module(file, name)
+            }
+            Language::TypeScript => self.typescript_module(file, &import.module),
+        };
+        match (module, member) {
+            (Module::External, _) => Found::External,
+            (Module::Missing, _) => Found::Missing,
+            (Module::Found { item, guessed }, member) => {
+                trail.guessed |= guessed;
+                match member {
+                    None => Found::Items(vec![item]),
+                    Some(member) => self.member(item, member, Want::Value, trail),
+                }
+            }
+        }
+    }
+
+    /// The module path `segments`, written in `scope` of a Rust file.
+    pub(super) fn rust_path(
+        &self,
+        file: usize,
+        scope: ScopeId,
+        segments: &[&str],
+        at: Position,
+        trail: &mut Trail,
+    ) -> Found {
+        let here = self.module_of(file, scope);
+        let Some((first, mut rest)) = segments.split_first() else {
+            return Found::Items(vec![here]);
+        };
+        let mut found = match *first {
+            "crate" | "$crate" => Found::Items(vec![self.crate_root(here)]),
+            "self" => Found::Items(vec![here]),
+            "Self" => match self.self_type(file, scope, trail) {
+                Some(item) => Found::Items(vec![item]),
+                None => Found::Missing,
+            },
+            "super" => match self.parent_module(here) {
+                Some(parent) => Found::Items(vec![parent]),
+                None => Found::Missing,
+            },
+            "" => Found::External,
+            name => {
+                let lexical = self.lexical(file, scope, name, at, Want::Container, trail);
+                match lexical {
+                    Found::Missing | Found::Local { .. } => match self.crate_named(name) {
+                        Some(root) => Found::Items(vec![Item::File(root)]),
+                        None => Found::External,
+                    },
+                    found => found,
+                }
+            }
+        };
+        while let Some((segment, after)) = rest.split_first() {
+            rest = after;
+            found = match found.one() {
+                Some(item) if *segment == "super" => match self.parent_module(item) {
+                    Some(parent) => Found::Items(vec![parent]),
+                    None => Found::Missing,
+                },
+                Some(item) => self.member(item, segment, Want::Container, trail),
+                None => return found,
+            };
+        }
+        found
+    }
+
+    /// `name` in a module or a type.
+    pub(super) fn member(
+        &self,
+        container: Item,
+        name: &str,
+        want: Want,
+        trail: &mut Trail,
+    ) -> Found {
+        let Item::Def(f, d) = container else {
+            let language = match container {
+                Item::File(f) => self.files[f].facts.language,
+                _ => Language::Python,
+            };
+            let found = self.module_member(container, name, trail);
+            return self.filter(found, want, language).unwrap_or(Found::Missing);
+        };
+        let facts = self.files[f].facts;
+        let definition = &facts.definitions[d];
+        let found = match definition.kind {
+            SymbolKind::Module => self.module_member(container, name, trail),
+            SymbolKind::Struct
+            | SymbolKind::Enum
+            | SymbolKind::Class
+            | SymbolKind::Interface
+            | SymbolKind::EnumMember => self.type_member(container, name, want, trail),
+            // A method of an object literal is named after the variable that holds it.
+            SymbolKind::Constant | SymbolKind::Variable => {
+                let qualified = format!("{}.{name}", definition.qualified_name);
+                let methods = self.methods_named.get(&(f, qualified));
+                Found::items(methods.into_iter().flatten().copied().collect())
+            }
+            _ => Found::Missing,
+        };
+        self.filter(found, want, facts.language)
+            .unwrap_or(Found::Missing)
+    }
+
+    /// What a module offers as `name`.
+    fn module_member(&self, module: Item, name: &str, trail: &mut Trail) -> Found {
+        let key = (module, name.to_string());
+        if let Some((found, keys, guessed)) = self.memo.borrow().get(&key) {
+            self.keys.borrow_mut().extend(keys.iter().cloned());
+            trail.guessed |= guessed;
+            return found.clone();
+        }
+        if let Some(found) = trail.seen.get(&key) {
+            let found = found.clone();
+            trail.cut = true;
+            return found;
+        }
+        if !trail.enter(Step::Member(module, name.to_string())) {
+            return Found::Missing;
+        }
+        let (cut, noted) = (trail.cut, self.keys.borrow().len());
+        let guessed = std::mem::take(&mut trail.guessed);
+        trail.cut = false;
+        let found = self.offered(module, name, trail);
+        trail.leave();
+        if trail.cut {
+            trail.seen.insert(key, found.clone());
+        } else {
+            let keys = self.keys.borrow()[noted..].to_vec();
+            let entry = (found.clone(), keys, trail.guessed);
+            self.memo.borrow_mut().insert(key, entry);
+        }
+        trail.guessed |= guessed;
+        trail.cut |= cut;
+        found
+    }
+
+    fn offered(&self, module: Item, name: &str, trail: &mut Trail) -> Found {
+        let (file, scope) = match module {
+            Item::Dir(dir) => return self.submodule(&self.python_dirs[dir], name),
+            Item::File(f) => (f, 0),
+            Item::Def(f, d) => match self.files[f].facts.definitions[d].body {
+                Some(body) => (f, body),
+                None => return Found::Missing,
+            },
+        };
+        let language = self.files[file].facts.language;
+        if language == Language::TypeScript && scope == 0 && self.has_exports(file) {
+            return self.exported(file, name, trail);
+        }
+        let own = self.bound(file, scope, name, None, trail);
+        let found = own.or_else(|| self.globbed(file, scope, name, trail));
+        let package = match module {
+            Item::File(f) => self.files[f].path.strip_suffix("__init__.py"),
+            _ => None,
+        };
+        match (found, package) {
+            (Some(found @ (Found::Items(_) | Found::External | Found::Local { .. })), _) => found,
+            (_, Some(dir)) if language == Language::Python => {
+                self.submodule(dir.trim_end_matches('/'), name)
+            }
+            _ => Found::Missing,
+        }
+    }
+
+    /// The module `name` inside the Python package at `dir`.
+    fn submodule(&self, dir: &str, name: &str) -> Found {
+        let Some(path) = super::config::join(dir, name) else {
+            return Found::Missing;
+        };
+        let file = self.file_at(&format!("{path}.py"), Language::Python);
+        let item = file.map(Item::File).or_else(|| self.python_package(&path));
+        Found::items(item.into_iter().collect())
+    }
+
+    pub(super) fn has_exports(&self, file: usize) -> bool {
+        let facts = self.files[file].facts;
+        !facts.exports.is_empty() || facts.imports.iter().any(|i| i.re_export && i.scope == 0)
+    }
+
+    /// What a TypeScript module exports as `name`.
+    fn exported(&self, file: usize, name: &str, trail: &mut Trail) -> Found {
+        self.note(Key::Name {
+            path: self.files[file].path.clone(),
+            name: name.to_string(),
+        });
+        let facts = self.files[file].facts;
+        let mut items = Vec::new();
+        let (mut external, mut own) = (false, false);
+        let mut take = |found: Found, items: &mut Vec<Item>| match found {
+            Found::Items(found) => items.extend(found),
+            Found::External => external = true,
+            _ => {}
+        };
+        for export in &facts.exports {
+            if export.scope == 0 && export.exported.text == name {
+                own = true;
+                let found = self.bound(file, 0, &export.local.text, None, trail);
+                take(found.unwrap_or(Found::Missing), &mut items);
+            }
+        }
+        for (id, import) in facts.imports.iter().enumerate() {
+            let named = import.local_name.as_ref().is_some_and(|l| l.text == name);
+            if import.re_export && import.scope == 0 && named {
+                own = true;
+                take(self.import(file, id, trail), &mut items);
+            }
+        }
+        // A file's own export hides the same name from `export *`, which never offers `default`.
+        if !own && name != "default" {
+            for &id in self.globs.get(&(file, 0)).into_iter().flatten() {
+                if !facts.imports[id].re_export {
+                    continue;
+                }
+                match self.import(file, id, trail) {
+                    Found::Items(targets) => {
+                        for target in targets {
+                            take(self.module_member(target, name, trail), &mut items);
+                        }
+                    }
+                    found => take(found, &mut items),
+                }
+            }
+        }
+        match (items.is_empty(), external) {
+            (false, _) => Found::items(items),
+            (true, true) => Found::External,
+            (true, false) => Found::Missing,
+        }
+    }
+
+    /// The members called `name` that the type declares itself: in its body or inherent impls,
+    /// and in its trait impls.
+    pub(super) fn own_members(&self, ty: Item, name: &str) -> (Vec<Item>, Vec<Item>) {
+        let (mut inherent, mut by_trait) = (Vec::new(), Vec::new());
+        let Item::Def(f, d) = ty else {
+            return (inherent, by_trait);
+        };
+        let mut scopes = Vec::new();
+        if let Some(body) = self.files[f].facts.definitions[d].body {
+            scopes.push((f, body, false));
+        }
+        for block in self.impls.get(&ty).into_iter().flatten() {
+            scopes.push((block.file, block.scope, block.of.is_some()));
+        }
+        for (file, scope, of_trait) in scopes {
+            let facts = self.files[file].facts;
+            let into = match of_trait {
+                true => &mut by_trait,
+                false => &mut inherent,
+            };
+            for binding in facts.scopes[scope].names.get(name).into_iter().flatten() {
+                if let Binding::Definition(d) = binding {
+                    into.push(Item::Def(file, *d));
+                }
+            }
+            // A Rust field is not bound by its name.
+            for &d in self.fields.get(&(file, scope)).into_iter().flatten() {
+                if facts.definitions[d].name.text == name && !into.contains(&Item::Def(file, d)) {
+                    into.push(Item::Def(file, d));
+                }
+            }
+        }
+        (inherent, by_trait)
+    }
+
+    /// The member called `name` of a type: its own, or the first that a supertype has.
+    pub(super) fn type_member(&self, ty: Item, name: &str, want: Want, trail: &mut Trail) -> Found {
+        if let Item::Def(f, d) = ty {
+            let written = &self.files[f].facts.definitions[d].name.text;
+            self.note(Key::Members(written.clone()));
+        }
+        let (inherent, by_trait) = self.own_members(ty, name);
+        for mut members in [inherent, by_trait] {
+            if members.is_empty() {
+                continue;
+            }
+            // A field and a method can share a name: a call means the method.
+            let field = |i: &Item| self.kind_of(*i) == Some(SymbolKind::Field);
+            let preferred = |i: &Item| field(i) != (want == Want::Call);
+            if members.iter().any(preferred) {
+                members.retain(preferred);
+            }
+            return Found::items(members);
+        }
+        if !trail.enter(Step::Supertypes(ty)) {
+            return Found::Missing;
+        }
+        let mut found = Found::Missing;
+        for base in self.supertypes(ty, trail) {
+            let Some(base) = base.one() else { continue };
+            found = self.type_member(base, name, want, trail);
+            if found != Found::Missing {
+                break;
+            }
+        }
+        trail.leave();
+        found
+    }
+
+    /// What each supertype of a type means, in the order written.
+    pub(super) fn supertypes(&self, ty: Item, trail: &mut Trail) -> Vec<Found> {
+        let Item::Def(f, d) = ty else {
+            return Vec::new();
+        };
+        let facts = self.files[f].facts;
+        let mut found = Vec::new();
+        if let Some(body) = facts.definitions[d].body {
+            for &s in self.bases.get(&(f, body)).into_iter().flatten() {
+                found.push(self.base(f, s, trail));
+            }
+        }
+        for block in self.impls.get(&ty).into_iter().flatten() {
+            if let Some(of) = block.of {
+                found.push(Found::Items(vec![of]));
+            }
+        }
+        found
+    }
+
+    /// What the supertype at site `site` of `file` names.
+    pub(super) fn base(&self, file: usize, site: usize, trail: &mut Trail) -> Found {
+        let facts = self.files[file].facts;
+        let site = &facts.sites[site];
+        debug_assert_eq!(site.kind, SiteKind::Base);
+        let outside = facts.scopes[site.scope].parent.unwrap_or(site.scope);
+        let written = match &site.qualifier {
+            crate::facts::Qualifier::Path(path) => {
+                let path: Vec<&str> = path.iter().map(String::as_str).collect();
+                let container = self.rust_path(file, outside, &path, site.name.at, trail);
+                return match container.one() {
+                    Some(item) => self.member(item, &site.name.text, Want::Container, trail),
+                    None => container,
+                };
+            }
+            crate::facts::Qualifier::Name(chain) => format!("{chain}.{}", site.name.text),
+            _ => site.name.text.clone(),
+        };
+        self.named_type(file, outside, &written, site.name.at, trail)
+    }
+
+    /// What a written type such as `&dyn a::B<C>` or `a.B` names.
+    pub(super) fn named_type(
+        &self,
+        file: usize,
+        scope: ScopeId,
+        written: &str,
+        at: Position,
+        trail: &mut Trail,
+    ) -> Found {
+        let mut written = written.trim().trim_matches(['"', '\'']);
+        loop {
+            let shorter = written.trim_start_matches('&').trim_start();
+            let shorter = ["mut ", "dyn ", "impl ", "readonly "]
+                .iter()
+                .find_map(|p| shorter.strip_prefix(p))
+                .unwrap_or(shorter);
+            if shorter == written {
+                break;
+            }
+            written = shorter.trim_start();
+        }
+        let written = written
+            .split(['<', '[', '(', ' '])
+            .next()
+            .unwrap_or_default();
+        let rust = self.files[file].facts.language == Language::Rust;
+        let parts: Vec<&str> = match rust {
+            true => written.split("::").filter(|p| !p.is_empty()).collect(),
+            false => written.split('.').collect(),
+        };
+        let Some((last, front)) = parts.split_last() else {
+            return Found::Missing;
+        };
+        if rust && *last == "Self" && front.is_empty() {
+            return match self.self_type(file, scope, trail) {
+                Some(item) => Found::Items(vec![item]),
+                None => Found::Missing,
+            };
+        }
+        if front.is_empty() {
+            return self.lexical(file, scope, last, at, Want::Container, trail);
+        }
+        let mut found = match rust {
+            true => self.rust_path(file, scope, front, at, trail),
+            false => {
+                let mut found = self.lexical(file, scope, front[0], at, Want::Container, trail);
+                for part in &front[1..] {
+                    match found.one() {
+                        Some(item) => found = self.member(item, part, Want::Container, trail),
+                        None => break,
+                    }
+                }
+                found
+            }
+        };
+        if let Some(item) = found.one() {
+            found = self.member(item, last, Want::Container, trail);
+        }
+        found
+    }
+
+    /// The type whose body or `impl` block is around `scope`.
+    pub(super) fn self_type(&self, file: usize, scope: ScopeId, trail: &mut Trail) -> Option<Item> {
+        let facts = self.files[file].facts;
+        let mut at = Some(scope);
+        while let Some(s) = at {
+            let here = &facts.scopes[s];
+            if here.kind == ScopeKind::Type {
+                return match here.definition {
+                    Some(d) => Some(Item::Def(file, d)),
+                    // An `impl` block names its type, seen from outside the block.
+                    None => {
+                        let written = here.type_name.as_deref()?;
+                        let outside = here.parent?;
+                        let at = Position { line: 1, column: 1 };
+                        self.named_type(file, outside, written, at, trail).one()
+                    }
+                };
+            }
+            at = here.parent;
+        }
+        None
+    }
+
+    /// The function or method that a site of `scope` is in.
+    pub(super) fn enclosing(&self, file: usize, scope: ScopeId) -> Option<DefinitionId> {
+        let facts = self.files[file].facts;
+        let mut at = Some(scope);
+        while let Some(s) = at {
+            let here = &facts.scopes[s];
+            if let Some(d) = here.definition
+                && matches!(
+                    facts.definitions[d].kind,
+                    SymbolKind::Function | SymbolKind::Method
+                )
+            {
+                return Some(d);
+            }
+            at = here.parent;
+        }
+        None
+    }
+}
+
+impl Found {
+    /// `self`, or what `other` finds if this found nothing.
+    fn or_module(self, other: impl FnOnce() -> Found) -> Found {
+        match self {
+            Found::Missing => other(),
+            found => found,
+        }
+    }
+}
