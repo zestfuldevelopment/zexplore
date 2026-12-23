@@ -49,15 +49,22 @@ From ZE-M3 a request can carry a free-text question instead:
 
 ### Reason codes
 
-Every failed result has a reason with a stable, machine-readable code and a text for people. Clients act on the code only.
+Every failed or denied result has a reason with a stable, machine-readable code and a text for people. Clients act on the code only.
 
 | Code | Meaning | Work started |
 | --- | --- | --- |
 | `unsupported` | Well formed, but this version does not offer it. The reason names the part: operation, target, depth, limits, destinations or version. | No |
 | `invalid` | Malformed, such as a missing target, depth 0 or a correlation ID that is not a lowercase UUID | No |
+| `not_permitted` | The only code of a `denied` result. The reason names the part: `path` if the request names a path outside the grant, or `destinations` if no permitted [destination](#destinations) can serve it. | No |
 | `read_error`, `provider_error`, `internal_error` | Something failed after the request was accepted | Yes |
 
-When no work started, no repository file was read, no provider was called and usage is zero. A code never changes its meaning, but new ones can be added. A client treats a code it does not know as an ordinary failure.
+When no work started, zexplore read no file of the repository except its own settings, called no provider, and usage is zero. A code never changes its meaning, but new ones can be added. A client treats a code it does not know as an ordinary failure.
+
+**`denied` always means that no work started.** zexplore decides it before that. It compares the text of a path with the grant and does not look for the path, so the answer is the same whether or not the path exists. Access and approved destinations are fixed at launch, so no permission can be withdrawn while a request runs. If a later version allows that, such a request ends as `failed` with a new code, and not as `denied`.
+
+**With neither a terminal result nor a [terminal record](#request-ids-and-cancellation), the outcome is unknown.** The work may have run, and data may have been sent.
+
+**Over MCP, the tool's input schema lists the operations and request versions that this server accepts.** MCP has no version for a tool's own request format, and [tells clients](https://modelcontextprotocol.io/specification/2026-07-28/basic) not to change their behaviour on the server's name or version (revision 2026-07-28, documented). A request outside that list still gets the ordinary failed result with `unsupported`, not a protocol error.
 
 ### Why an answer is partial
 
@@ -122,7 +129,7 @@ MCP tasks would cover this too, but they are an optional extension. Do not depen
 
 The effective limit is the smaller of the launch limit and the request limit. Every limit is hard. Before each provider call, reserve the most it could use. If the remaining limit cannot cover that, or the provider gives no upper bound, do not make the call (EXP-COST-005).
 
-The first cause recorded ends the request. If several are pending at the same check, take them in this order: denied, failed, cancelled, `wall_ms`, `input_tokens`, `output_tokens`, `calls`, `reads`, `bytes_read`, `result_tokens`, `results`.
+The first cause recorded ends the request. If several are pending at the same check, take them in this order: failed, cancelled, `wall_ms`, `input_tokens`, `output_tokens`, `calls`, `reads`, `bytes_read`, `result_tokens`, `results`.
 
 **Reservations.** Every attempt is its own provider call with its own reservation, and that includes a retry. zexplore makes any retries itself, so a client library must not add hidden ones. When usage arrives, the measured amount replaces the reservation. If a call ends without usage, its whole reservation stays spent.
 
@@ -139,7 +146,7 @@ A destination is a provider that receives data from the request. From ZE-M3 a re
 | Missing | Only the launcher's approval applied. The result says that the request set no limit. |
 
 - **Missing does not mean checked.** zexplore sees one request, not the caller's whole session. Without a list, nobody has checked whether the caller's content may go to that provider. An integrating product treats this as "not enforced".
-- **Refusal.** If no permitted destination can serve the request, its status is `denied` and nothing was sent.
+- **Refusal.** If no permitted destination can serve the request, its status is `denied` with the reason `not_permitted`. No work started and nothing was sent.
 - **Failure halfway.** If a permitted provider fails after a call, data has already gone to it. zexplore does not move to one that is not permitted. It returns a partial or failed result.
 - **In the result.** Name every destination that received data, also when the call failed.
 - **A model on the same machine is a destination too**, because it receives data from the request. **Open until ZE-M3:** how it is named and approved.
@@ -200,8 +207,10 @@ A `status` request returns the identity of the index without running a query or 
 Values come from built-in defaults, the user's settings, the repository's settings, launch flags and the request. The first two rules below are the documented behaviour (EXP-CFG-004). A pull request that changes the behaviour changes them too.
 
 - **Ordinary defaults.** The last source in that list that sets a value wins. A default depth is an example.
-- **Limits.** Access, approved destinations and budget combine to the strictest of the sources that were read (EXP-CFG-002). For paths and destinations that is what all of them allow, which can be nothing. A built-in value applies when neither the user nor the launch sets one. They can raise it, and a repository cannot. A launch flag that exceeds a limit in the user's settings is refused. A request that asks for more than the launch limit gets the launch limit, and the result says so. A path outside the grant is denied.
+- **Limits.** Access, approved destinations and budget combine to the strictest of the sources that were read (EXP-CFG-002). For paths and destinations that is what all of them allow, which can be nothing. A built-in value applies when neither the user nor the launch sets one. They can raise it, and a repository cannot. A launch flag that exceeds a limit in the user's settings is refused. A request that asks for more than the launch limit gets the launch limit, and the result says so. A request that names a path outside the grant is `denied`, also if its other paths are inside.
 - **Repository settings are untrusted.** They can replace ordinary defaults, but they can only narrow limits. They are read only if they lie inside the grant. Otherwise zexplore behaves as if the file did not exist.
+- **Paths in a request** are relative to the repository, use `/`, and are compared with the grant as text. A path is `invalid` if it is empty or absolute, or has a part `.`, `..` or `.git`. It is refused and not resolved.
+- **Links are never followed,** wherever they lead, so nothing outside the grant is read through one. If a requested path is a link or goes through one, the answer is partial with `skipped_files`. That names the requested path and never the link's target.
 - **If you launch zexplore with a grant for part of a repository, set any limit you depend on yourself**, with a launch flag or in the user's settings. A stricter limit in a repository settings file outside the grant does not apply, and zexplore does not say so, because that would reveal the file.
 - **Source of a value.** zexplore names the kind of source that set each value in effect, such as "user settings" (EXP-CFG-003). If several sources shaped a limit, it names each kind, without the values that were overruled. The user's file normally lies outside the grant, so its path is never given, and nothing in it except values in effect and its format version.
 - **Version.** Every stored settings file carries a format version. If it is missing or unknown, zexplore refuses to run and changes nothing (EXP-CFG-001). It does not fall back to defaults, because that could drop a limit the user had set. The refusal names the source, and gives the path only if the file is inside the grant.
