@@ -116,7 +116,7 @@ fn exp_acc_001_a_file_that_is_not_utf8_is_read_byte_for_byte() {
     let sealed = f.json("sealed.json");
     let draws = sealed["a"]["draws"].as_array().unwrap();
     assert!(
-        draws.iter().all(|draw| draw["wrong"].is_null()),
+        draws.iter().all(|draw| draw["strict"]["wrong"].is_null()),
         "{draws:?}"
     );
     assert_eq!(sealed["not_utf8"], json!(["app.py"]));
@@ -181,9 +181,8 @@ fn many() -> String {
     own.collect()
 }
 
-#[test]
-fn exp_acc_005_another_declaration_makes_room_for_the_next_symbol() {
-    let f = Fixture::with("same", false, &[("m.py", many().as_bytes())]);
+/// Labels every unit of `many`, and gives the ten symbols of D in their order.
+fn whole_sheet(f: &Fixture) -> Vec<usize> {
     f.batches(json!([{"pairs": 0, "names": 99, "lines": 99}]));
     f.put("reported.jsonl", "");
     f.ok(&["units"]);
@@ -208,9 +207,16 @@ fn exp_acc_005_another_declaration_makes_room_for_the_next_symbol() {
         .collect();
     first.sort_unstable();
     assert_eq!(first.len(), 10);
+    first
+}
+
+#[test]
+fn exp_acc_005_another_declaration_makes_room_for_the_next_symbol() {
+    let f = Fixture::with("same", false, &[("m.py", many().as_bytes())]);
+    let first = whole_sheet(&f);
+    let end = |unit: &usize| format!("{unit} end\n");
 
     // The first symbol is another declaration of the second one.
-    let end = |unit: &usize| format!("{unit} end\n");
     let mut text = format!("{} same {}\n", first[0], first[1]);
     text.extend(first[1..].iter().map(end));
     f.put("whole-first.txt", &text);
@@ -262,11 +268,73 @@ fn exp_acc_005_another_declaration_makes_room_for_the_next_symbol() {
     f.put("whole-reader-1.txt", &end(&first[0]));
     f.put("whole-reader-2.txt", &end(&first[0]));
     assert!(f.ok(&["next"]).starts_with("Everything is there"));
+    // Written out it would count one symbol twice.
+    let written_out = all.replace(
+        &format!("{} same {}\n", first[0], first[1]),
+        &end(&first[0]),
+    );
+    f.put("whole-settled.txt", &written_out);
+    assert!(f.run(&["next"]).is_err());
+    f.put("whole-settled.txt", &all);
     // If they do not, the answer must be there, so that both decisions count.
     f.put("whole-reader-2.txt", &format!("{use_of}{}", end(&first[0])));
     let refused = f.run(&["next"]).unwrap_err();
     assert!(
         refused.contains("not what the readers decided"),
         "{refused}"
+    );
+    // The symbol that had taken its place can stay in the file, and D still holds ten.
+    f.put("whole-settled.txt", &written_out);
+    let said = f.ok(&["next"]);
+    assert!(said.starts_with("Everything is there"), "{said}");
+    f.ok(&["seal"]);
+    let sealed = f.json("sealed.json");
+    let asked = sealed["d"].as_array().unwrap();
+    let units: Vec<u64> = asked.iter().map(|d| d["unit"].as_u64().unwrap()).collect();
+    let expected: Vec<u64> = first.iter().map(|unit| *unit as u64).collect();
+    assert_eq!(units, expected);
+    assert_eq!(asked[0]["disputed"].as_array().unwrap().len(), 1);
+}
+
+/// The first labeller was not sure of the answer that `same` stands for. The readers settle both,
+/// and the doubt is no error.
+#[test]
+fn exp_acc_005_a_doubt_about_the_answer_that_same_names_is_settled_for_both() {
+    let f = Fixture::with("doubt", false, &[("m.py", many().as_bytes())]);
+    let first = whole_sheet(&f);
+    let end = |unit: &usize| format!("{unit} end\n");
+    let mut text = format!("{} same {}\n{} end unsure\n", first[0], first[1], first[1]);
+    text.extend(first[2..].iter().map(end));
+    f.put("whole-first.txt", &text);
+    f.run(&["check", "whole-first"]).unwrap_err();
+    let next = f
+        .numbers("whole")
+        .values()
+        .map(|n| n.parse().unwrap())
+        .max();
+    f.put("whole-first.txt", &(text + &end(&next.unwrap())));
+    f.ok(&["check", "whole-first"]);
+    let second = f.numbers("whole-second");
+    let answers = second.values().map(|n| end(&n.parse().unwrap()));
+    f.put("whole-second.txt", &answers.collect::<String>());
+    let counts: Value = serde_json::from_str(&f.ok(&["compare", "whole"])).unwrap();
+    // The second labeller has the first and the sixth symbol.
+    assert_eq!(counts["differences"], 2);
+    // Both readers find the use that both labellers missed. Only the second one was sure.
+    let use_of = |unit: &usize| {
+        let all = f.numbers("whole");
+        let (place, _) = all.iter().find(|(_, n)| **n == unit.to_string()).unwrap();
+        let line: usize = place.split(':').nth(1).unwrap().parse().unwrap();
+        let column = format!("def f{}(): ", line - 1).len() + 1;
+        format!("{unit} site m.py:{line}:{column} calls\n{}", end(unit))
+    };
+    for reader in ["whole-reader-1.txt", "whole-reader-2.txt"] {
+        f.put(reader, &(use_of(&first[0]) + &use_of(&first[1])));
+    }
+    let said: Value = serde_json::from_str(&f.ok(&["compare", "whole-readers"])).unwrap();
+    assert_eq!(
+        (&said["first_was_wrong"], &said["second_was_wrong"]),
+        (&json!(0), &json!(1)),
+        "{said}"
     );
 }

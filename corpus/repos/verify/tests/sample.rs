@@ -302,7 +302,7 @@ fn exp_acc_001_from_the_draw_to_the_sealed_labels() {
     assert_eq!(sealed["generated_or_vendored"], json!(["made.py"]));
     assert_eq!(sealed["not_in_the_copy"], json!({"glue.js": "file"}));
     assert_eq!(
-        (&sealed["reported_pairs"], &sealed["a"]["counted"]),
+        (&sealed["reported_pairs"], &sealed["a"]["strict"]["counted"]),
         (&json!(8), &json!(77))
     );
     // Not the new name `pc` on line 1, but its use on line 3.
@@ -321,7 +321,10 @@ fn exp_acc_001_from_the_draw_to_the_sealed_labels() {
         let key = format!("{}:{}", site["line"], site["column"]);
         seen.insert(
             key,
-            (draw["counts"] == true, draw["wrong"].as_str().unwrap_or("")),
+            (
+                draw["strict"]["counts"] == true,
+                draw["strict"]["wrong"].as_str().unwrap_or(""),
+            ),
         );
     }
     let expected = [
@@ -452,12 +455,23 @@ fn exp_acc_001_agreement_on_what_is_needed_has_its_own_count() {
         assert_eq!(counts["agree_on_target"], counts["symbol_for_either"]);
         assert_eq!(counts["differences"], json!(other));
         let count = |name: &str| counts[name].as_u64().unwrap();
-        (count("reference_with_same_target"), count("agree_on_needs"))
+        (count("references_compared"), count("agree_on_needs"))
     };
     let (references, same) = compare(0);
     assert!(references > 2, "{references}");
     assert_eq!(same, references);
     assert_eq!(compare(2), (references, references - 2));
+
+    // `unsure` is not agreed either, so it cannot raise the share.
+    let second = label("second-1", 0);
+    let doubted = second.lines().map(|line| match line.split_once(" calls") {
+        Some((unit, _)) => format!("{unit} unsure\n"),
+        None => format!("{line}\n"),
+    });
+    f.put("second.txt", &doubted.collect::<String>());
+    let counts: Value = serde_json::from_str(&f.ok(&["compare", "units"])).unwrap();
+    assert_eq!(counts["references_compared"], json!(references));
+    assert_eq!(counts["agree_on_needs"], json!(0));
 }
 
 /// Rust answers are never complete, so the plan asks for whole ones in the other languages only.
@@ -534,7 +548,8 @@ fn exp_acc_001_rust_is_sealed_without_whole_answers() {
             "the engine never calls a Rust answer complete"
         );
         assert_eq!(sealed["agreement"]["whole"], Value::Null);
-        assert_eq!(sealed["a"]["counted"], 77);
+        assert_eq!(sealed["a"]["strict"]["counted"], 77);
+        assert_eq!(sealed["a"]["undetermined"], false);
         assert_eq!(sealed["c"].as_array().unwrap().len(), 3);
     }
 }

@@ -389,6 +389,14 @@ struct Compared {
     counts: Value,
 }
 
+/// The unit whose answer stands for this one: itself, or the one that `same` names.
+fn meant(whole: &BTreeMap<usize, Whole>, unit: usize) -> usize {
+    match whole.get(&unit) {
+        Some(Whole::Same(other)) => *other,
+        _ => unit,
+    }
+}
+
 fn compare_units(
     sample: &Sample,
     units: &BTreeMap<usize, Unit>,
@@ -404,6 +412,9 @@ fn compare_units(
         let (a, b) = (one.symbols(*unit, place), two.symbols(*unit, place));
         if one.unsure.contains(unit) || two.unsure.contains(unit) {
             either += usize::from(!a.is_empty() || !b.is_empty());
+            // Not agreed in any part, so that a doubt cannot raise a share.
+            let named = [one, two].map(|labels| !labels.needs(*unit).is_empty());
+            references += usize::from(named.contains(&true));
             continue;
         }
         kind += usize::from(a.is_empty() == b.is_empty());
@@ -430,7 +441,7 @@ fn compare_units(
     let counts = json!({
         "labelled_twice": twice.len(), "agree_on_kind": kind,
         "symbol_for_either": either, "agree_on_target": target,
-        "reference_with_same_target": references, "agree_on_needs": needs,
+        "references_compared": references, "agree_on_needs": needs,
         "first_unsure": one.unsure.len(), "second_unsure": two.unsure.len(),
         "differences": differences.len(), "check_asked_for": asked, "checked": checked.len()});
     Compared {
@@ -662,15 +673,24 @@ impl Session<'_> {
         let (first, _) = self.symbols("", "")?;
         let (all, _) = self.symbols(name, &text)?;
         let mut known = all.clone();
+        if name == "whole-settled.txt" && !self.trial {
+            // A symbol that took the place of a `same` stays in the file if the readers undo that.
+            let first = "whole-first.txt";
+            known.extend(self.symbols(first, &load(self.folder, first)?)?.0);
+        }
         known.retain(|number, _| first.contains_key(number) || entries.contains_key(number));
         let (found, faults) = self.sample.whole(&known, &entries, true);
         told(name, faults)?;
-        if known.len() < all.len() {
+        let lacking = all
+            .keys()
+            .filter(|number| !known.contains_key(number))
+            .count();
+        if lacking > 0 {
             self.write_whole(&all)?;
             return Err(format!(
                 "{name}: the answers so far are fine, but {} more are needed in place of \
                  those that are the same. See sheets/whole.txt.",
-                all.len() - known.len()
+                lacking
             ));
         }
         Ok(found)
@@ -713,6 +733,13 @@ impl Session<'_> {
             let in_doubt = unsure.iter().any(|units| units.contains(unit));
             if in_doubt || own != two.get(unit) {
                 differences.insert(*unit, own.cloned());
+            }
+        }
+        // The readers can change the answer that `same` stands for.
+        for unit in two.keys() {
+            let meant = meant(one, *unit);
+            if differences.contains_key(&meant) && !differences.contains_key(unit) {
+                differences.insert(*unit, one.get(&meant).cloned());
             }
         }
         differences
@@ -779,7 +806,8 @@ impl Session<'_> {
                 let agree = own[unit] == other[unit];
                 // No answer, or one in doubt, is no error.
                 let wrong = |at: usize, answer: Option<&Whole>| {
-                    let sure = answer.filter(|_| !unsure[at].contains(unit));
+                    let given = if at == 0 { meant(&one, *unit) } else { *unit };
+                    let sure = answer.filter(|_| !unsure[at].contains(&given));
                     sure.is_some_and(|answer| *answer != own[unit])
                 };
                 said.push([agree, wrong(0, first.as_ref()), wrong(1, two.get(unit))]);
@@ -807,6 +835,11 @@ impl Session<'_> {
         let own = self.whole_reader(1, &differences)?;
         let holds = |n: &usize| match settled.get(n) {
             Some(Whole::Same(other)) if !disputed.contains_key(n) => settled.get(other),
+            // Written out although it is still the same, one symbol would count twice.
+            answer if !disputed.contains_key(n) => {
+                let other = meant(&one, *n);
+                answer.filter(|answer| other == *n || settled.get(&other) != Some(*answer))
+            }
             answer => answer,
         };
         let other = own.iter().filter(|(n, answer)| holds(n) != Some(*answer));
@@ -880,6 +913,8 @@ impl Session<'_> {
                 agreement["readers"] = readers.counts;
                 whole_disputed = readers.disputed;
             }
+            // The ten symbols of D, and none that is no longer needed.
+            whole.retain(|number, _| symbols.contains_key(number));
         }
 
         // A trial has no readers, and is never sealed.

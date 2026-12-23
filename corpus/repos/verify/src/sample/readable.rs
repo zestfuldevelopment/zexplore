@@ -49,6 +49,10 @@ pub fn left_out(path: &str, bytes: &[u8]) -> Option<&'static str> {
     let Ok(text) = std::str::from_utf8(bytes) else {
         return Some("not UTF-8");
     };
+    // UTF-16 text in ASCII letters is valid UTF-8 with a zero byte beside each letter.
+    if bytes.contains(&0) {
+        return Some("zero byte");
+    }
     if text.starts_with("#!") {
         return Some("program");
     }
@@ -58,44 +62,119 @@ pub fn left_out(path: &str, bytes: &[u8]) -> Option<&'static str> {
     (markup && !stands_alone(text)).then_some("XML with code or links")
 }
 
+/// The two published document types of SVG. Any other can add values from outside the file.
+const SVG_TYPES: [&str; 2] = [
+    r#"<!DOCTYPE svg PUBLIC "-//W3C//DTD SVG 1.0//EN" "http://www.w3.org/TR/2001/REC-SVG-20010904/DTD/svg10.dtd">"#,
+    r#"<!DOCTYPE svg PUBLIC "-//W3C//DTD SVG 1.1//EN" "http://www.w3.org/Graphics/SVG/1.1/DTD/svg11.dtd">"#,
+];
+
 /// Whether XML or SVG holds no script, event handler or embedded HTML, and refers to no other
-/// file. Compares text only, so in doubt it says no.
+/// file. In doubt it says no.
 fn stands_alone(text: &str) -> bool {
-    let text = text.to_lowercase();
-    // The published document type of SVG, and links within the file.
-    let known = [
-        "<!doctype svg public \"-//w3c//dtd svg 1.",
-        "=\"#",
-        "='#",
-        "url(#",
-    ];
-    let text = known
-        .iter()
-        .fold(text, |text, part| text.replace(part, " "));
-    let parts = [
-        "<!doctype",
-        "<!entity",
-        "<?xml-stylesheet",
-        "schemalocation",
-        "href=",
-        "src=",
-        "url(",
-        "@import",
-    ];
-    let elements = ["script", "foreignobject", "handler", "listener", "include"];
-    let joined: String = text.split_whitespace().collect();
-    let mut words = text.split_whitespace().peekable();
-    let mut event = false;
-    while let Some(word) = words.next() {
-        let assigned = word.contains('=') || words.peek().is_some_and(|w| w.starts_with('='));
-        event |= word.starts_with("on") && assigned;
+    let (mut rest, mut outside, mut styled) = (text, String::new(), false);
+    while let Some(at) = rest.find('<') {
+        outside.push_str(&rest[..at]);
+        rest = &rest[at..];
+        let closed_by = |open: &str, close: &str| {
+            let inner = rest.strip_prefix(open)?;
+            Some(inner.split_once(close))
+        };
+        if let Some(comment) = closed_by("<!--", "-->") {
+            let Some((_, after)) = comment else {
+                return false;
+            };
+            rest = after;
+        } else if let Some(plain) = closed_by("<![CDATA[", "]]>") {
+            let Some((plain, after)) = plain else {
+                return false;
+            };
+            outside.push_str(plain);
+            rest = after;
+        } else if let Some(instruction) = closed_by("<?", "?>") {
+            // Only the declaration of XML. Another one can load a file or run.
+            match instruction {
+                Some((what, after)) if what.starts_with("xml ") => rest = after,
+                _ => return false,
+            }
+        } else {
+            let Some(end) = tag_end(rest) else {
+                return false;
+            };
+            let tag = &rest[..end];
+            if !harmless(tag) {
+                return false;
+            }
+            styled |= tag.to_lowercase().contains("style");
+            rest = &rest[end..];
+        }
     }
-    let element = |name: &str| {
-        ["<", ":"]
-            .iter()
-            .any(|at| joined.contains(&format!("{at}{name}")))
-    };
-    !event && !parts.iter().any(|part| joined.contains(part)) && !elements.into_iter().any(element)
+    outside.push_str(rest);
+    !(styled && (outside.contains("&#") || loads(&outside)))
+}
+
+/// The length of the tag at the start of a text. A `>` between quotes does not end it.
+fn tag_end(text: &str) -> Option<usize> {
+    let mut quote = None;
+    for (at, c) in text.char_indices() {
+        match quote {
+            Some(open) if open == c => quote = None,
+            None if c == '>' => return Some(at + 1),
+            None if matches!(c, '"' | '\'') => quote = Some(c),
+            _ => {}
+        }
+    }
+    None
+}
+
+fn harmless(tag: &str) -> bool {
+    if tag.starts_with("<!") {
+        let words: Vec<&str> = tag.split_whitespace().collect();
+        let known = words.join(" ").replace('\'', "\"");
+        return SVG_TYPES.contains(&known.as_str()) || words.len() == 2 && !tag.contains('[');
+    }
+    let local = |name: &str| name.rsplit(':').next().unwrap_or("").to_lowercase();
+    let inner = tag
+        .trim_start_matches(['<', '/'])
+        .trim_end_matches(['>', '/']);
+    let end = inner.find(|c: char| c.is_whitespace() || c == '/');
+    let (element, mut rest) = inner.split_at(end.unwrap_or(inner.len()));
+    let runs = ["script", "foreignobject", "handler", "listener", "include"];
+    if runs.contains(&local(element).as_str()) {
+        return false;
+    }
+    while let Some((name, after)) = rest.split_once('=') {
+        let name = local(name.trim().trim_start_matches('/'));
+        let after = after.trim_start();
+        let quote = after.chars().next().filter(|c| matches!(c, '"' | '\''));
+        let Some((value, next)) = quote.and_then(|quote| after[1..].split_once(quote)) else {
+            return false;
+        };
+        let elsewhere = match name.as_str() {
+            "href" | "src" => !inside(value),
+            "schemalocation" | "nonamespaceschemalocation" => true,
+            _ => false,
+        };
+        // A character written as a number could hide an address.
+        if name.starts_with("on") || elsewhere || value.contains("&#") || loads(value) {
+            return false;
+        }
+        rest = next;
+    }
+    true
+}
+
+/// Whether an address points into the same file.
+fn inside(address: &str) -> bool {
+    let address = address.trim().trim_matches(['"', '\'']);
+    address.is_empty() || address.starts_with('#')
+}
+
+/// Whether a style loads another file.
+fn loads(style: &str) -> bool {
+    let style = style.to_lowercase();
+    let mut addresses = style.split("url(").skip(1);
+    style.contains("@import")
+        || addresses.any(|rest| !inside(rest.split(')').next().unwrap_or(rest)))
 }
 
 fn readable(path: &str) -> bool {
@@ -188,6 +267,7 @@ mod tests {
         }
         assert_eq!(left_out("a.js", png), Some("file"));
         assert_eq!(left_out("run.txt", b"#!/bin/sh\n"), Some("program"));
+        assert_eq!(left_out("a.txt", b"p\0a\0"), Some("zero byte"));
         assert_eq!(left_out("run.py", b"#!/usr/bin/python\n"), None);
     }
 
@@ -200,12 +280,31 @@ mod tests {
              \"http://www.w3.org/Graphics/SVG/1.1/DTD/svg11.dtd\"><svg/>"
                 .into(),
             "<a><description c=\"parse\">parse_config, one script</description></a>".into(),
+            "<?xml version=\"1.0\"?><!-- <script> --><doc>one = 1, url(a)</doc>".into(),
+            format!("{svg}><a style=\"fill:url('#b')\" fill='url(\"#b\")' b=\"x > y\"/></svg>"),
+            format!("{svg}><style><![CDATA[a {{ fill: url(#b) }}]]></style></svg>"),
+            "<!DOCTYPE note><note/>".into(),
         ] {
             assert_eq!(left_out("a.xml", plain.as_bytes()), None, "{plain}");
         }
         for linked in [
             format!("{svg} onload=\"parse()\"/>"),
             format!("{svg} onload = \"parse()\"/>"),
+            "<svg id=\"a\"onload=\"parse()\"/>".into(),
+            "<svg/onload=\"parse()\"/>".into(),
+            "<svg onload=parse()/>".into(),
+            "<?php parse(); ?><svg/>".into(),
+            "<?xml-stylesheet href=\"a.xsl\"?><svg/>".into(),
+            "<!DOCTYPE svg PUBLIC \"-//W3C//DTD SVG 1.1//EN\" \"http://example.invalid/a.dtd\"><svg/>"
+                .into(),
+            "<!DOCTYPE svg [<!ENTITY a \"parse\">]><svg/>".into(),
+            format!("{svg}><style>@import 'a.css';</style></svg>"),
+            format!("{svg}><style>&#64;import 'a.css';</style></svg>"),
+            format!("{svg}><a style=\"fill: URL(b.svg#a)\"/></svg>"),
+            format!("{svg}><a style=\"fill: &#117;rl(b.svg#a)\"/></svg>"),
+            format!("{svg}><x:Script>parse()</x:Script></svg>"),
+            format!("{svg}><a b=\"c"),
+            "<a><!-- no end".into(),
             format!("{svg}><script>parse()</script></svg>"),
             format!("{svg}><use href = \"b.svg#a\"/></svg>"),
             "<a xsi:schemaLocation=\"b c.xsd\"/>".into(),
