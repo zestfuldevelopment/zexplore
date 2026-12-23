@@ -435,46 +435,32 @@ fn exp_res_006_readers_and_writers_agree_on_one_of_two_own_indexes() {
     assert_eq!(read(&dir).unwrap(), (2, snapshot("3")));
 }
 
+/// Neither one for another grant (EXP-ISO-001) nor one that other rules made, whose claims would
+/// pass for those of the running program (EXP-ACC-006).
 #[test]
-fn exp_iso_001_an_old_index_serves_only_for_the_same_access() {
+fn exp_iso_001_an_index_for_another_configuration_is_never_opened() {
     let dir = Dir::new("access");
     let named = |access: &str, rest: &str| {
-        let digits = [
-            access.repeat(ACCESS_DIGITS),
-            rest.repeat(64 - ACCESS_DIGITS),
-        ];
-        Sha256::try_from(digits.concat()).unwrap()
+        let rest = rest.repeat(64 - ACCESS_DIGITS);
+        Sha256::try_from(access.repeat(ACCESS_DIGITS) + &rest).unwrap()
     };
-    let publish = |configuration: &Sha256, digit| {
-        let mut writer = Writer::open(&dir.0, configuration).unwrap();
-        writer.publish(&snapshot(digit), None, nothing).unwrap();
-    };
-    let served = |configuration: &Sha256| {
-        let mut reader = Reader::open(&dir.0, configuration)?;
-        let view = reader.view()?;
-        Ok::<_, OpenError>(view.snapshot)
-    };
-    let (old, new) = (named("a", "1"), named("a", "2"));
-    publish(&old, "1");
+    let old = named("a", "1");
+    let mut writer = Writer::open(&dir.0, &old).unwrap();
+    writer.publish(&snapshot("1"), None, nothing).unwrap();
+    drop(writer);
     let before = dir.all();
-    assert_eq!(served(&new).unwrap(), snapshot("1"));
-
-    // Another grant never sees it, and does not even touch its lock.
-    let other = named("b", "1");
     let index = dir.0.join(format!("index-v{FORMAT}-{}.db", old.as_str()));
     let lock = File::open(lock_path(&index)).unwrap();
     lock_alone(&lock);
-    assert!(matches!(served(&other), Err(OpenError::NoIndex)));
+    for other in [named("a", "2"), named("b", "1")] {
+        let found = Reader::open(&dir.0, &other);
+        assert!(matches!(found, Err(OpenError::NoIndex)), "{found:?}");
+        // One that was begun and not finished does not lead there either.
+        drop(Writer::open(&dir.0, &other).unwrap());
+        let mut reader = Reader::open(&dir.0, &other).unwrap();
+        assert!(matches!(reader.view(), Err(OpenError::NoIndex)));
+    }
     lock.unlock().unwrap();
-
-    // A new one that was begun and not finished does not take over yet.
-    drop(Writer::open(&dir.0, &new).unwrap());
-    assert_eq!(served(&new).unwrap(), snapshot("1"));
-    publish(&new, "2");
-    assert_eq!(served(&new).unwrap(), snapshot("2"));
-    assert_eq!(served(&old).unwrap(), snapshot("1"));
-    assert!(matches!(served(&other), Err(OpenError::NoIndex)));
     let after = dir.all();
-    let main = index.file_name().unwrap().to_str().unwrap();
-    assert_eq!(after[main], before[main]);
+    assert!(before.iter().all(|(name, bytes)| after[name] == *bytes));
 }

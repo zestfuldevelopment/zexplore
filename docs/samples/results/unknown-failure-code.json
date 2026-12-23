@@ -4,7 +4,7 @@
   "status": "failed",
   "failure": {
     "code": "made_up_code",
-    "text": "this version does not offer it"
+    "text": "something failed, and only a newer version can say what"
   },
   "usage": {
     "bytes_read": null,

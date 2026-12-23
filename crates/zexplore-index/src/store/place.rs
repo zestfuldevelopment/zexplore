@@ -20,8 +20,8 @@ pub const APPLICATION_ID: u32 = 0x7a78_706c;
 pub const WAIT: Duration = Duration::from_secs(2);
 const DAY: Duration = Duration::from_secs(24 * 60 * 60);
 /// How many digits of the digest in a name stand for the grant and the launcher's ignore rules. The
-/// others stand for the rest, such as parser versions. So a name alone shows which indexes a caller
-/// may read, and none of another grant is ever opened (EXP-ISO-001).
+/// others stand for the rest, such as parser versions. So a name alone shows whether an index was
+/// built for the same access (EXP-ISO-001).
 pub const ACCESS_DIGITS: usize = 32;
 /// Names tried before giving up. Each one is taken by a file that must not be touched.
 const NAMES: u32 = 100;
@@ -166,31 +166,17 @@ pub enum Purpose {
     Build,
 }
 
-/// The indexes for the same grant and the same ignore rules from the launcher, newest first.
-pub fn with_same_access(dir: &Path, configuration: &Sha256) -> std::io::Result<Vec<PathBuf>> {
-    let start = format!(
-        "index-v{FORMAT}-{}",
-        &configuration.as_str()[..ACCESS_DIGITS]
-    );
-    let entries = match std::fs::read_dir(dir) {
-        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(vec![]),
-        entries => entries?,
-    };
-    let mut found = Vec::new();
-    for entry in entries {
-        let entry = entry?;
-        let name = entry.file_name();
-        let is_one = |name: &str| name.starts_with(&start) && name.ends_with(".db");
-        if name.to_str().is_some_and(is_one) {
-            let path = entry.path();
-            // The main file changes only at a checkpoint.
-            let changed = |path: &Path| path.metadata().and_then(|m| m.modified()).ok();
-            let newest = changed(&path).max(changed(&with_suffix(&path, "-wal")));
-            found.push((newest, path));
+/// The names that an index for this configuration can have, in the order in which they are tried.
+pub fn names(dir: &Path, configuration: &Sha256) -> impl Iterator<Item = PathBuf> {
+    let start = format!("index-v{FORMAT}-{}", configuration.as_str());
+    let more = |n: u32| {
+        if n == 1 {
+            String::new()
+        } else {
+            format!("-{n}")
         }
-    }
-    found.sort();
-    Ok(found.into_iter().rev().map(|(_, path)| path).collect())
+    };
+    (1..=NAMES).map(move |n| dir.join(format!("{start}{}.db", more(n))))
 }
 
 /// Takes the lock of an index that is there now, without waiting.
@@ -212,17 +198,8 @@ pub fn find(
     purpose: Purpose,
     wait: Duration,
 ) -> Result<Place, OpenError> {
-    let name = |n: u32| {
-        let more = if n == 1 {
-            String::new()
-        } else {
-            format!("-{n}")
-        };
-        let digest = configuration.as_str();
-        dir.join(format!("index-v{FORMAT}-{digest}{more}.db"))
-    };
     // An index can have any of the names. What kept it from an earlier one may be gone by now.
-    for path in (1..=NAMES).map(name) {
+    for path in names(dir, configuration) {
         // Without the lock this is only a hint, and so is a refusal (see below).
         match content(&path) {
             Ok(Content::Ours) => {}
@@ -240,7 +217,7 @@ pub fn find(
     }
 
     let mut other: Option<Option<u32>> = None;
-    for path in (1..=NAMES).map(name) {
+    for path in names(dir, configuration) {
         // Without the lock this is only a hint. Windows refuses to open a file that is being
         // removed, and then the look below decides.
         let mut before = match look(&path) {

@@ -19,6 +19,7 @@ pub mod proxy;
 pub mod report;
 pub mod sandbox;
 pub mod schedule;
+pub mod score;
 pub mod seal;
 pub mod secrets;
 pub mod select;

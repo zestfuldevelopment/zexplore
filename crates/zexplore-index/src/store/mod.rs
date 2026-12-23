@@ -104,9 +104,10 @@ pub struct Reader {
 }
 
 impl Reader {
-    /// The index for this configuration. Until that one is published, an older one for the same
-    /// grant and the same ignore rules from the launcher serves, if there is one. Each answer
-    /// names the configuration that it came from.
+    /// The index for this configuration, which includes the code that built it. One that another
+    /// build of zexplore made never serves: its claims would pass for those of this one
+    /// (EXP-ACC-006). If two builds started at the same moment left two indexes, the first one that
+    /// was published serves.
     pub fn open(dir: &Path, configuration: &Sha256) -> Result<Reader, OpenError> {
         let own = place::find(dir, configuration, Purpose::Read, WAIT).and_then(Reader::at);
         match &own {
@@ -114,7 +115,7 @@ impl Reader {
             Ok(_) | Err(OpenError::NoIndex | OpenError::Unusable { .. }) => {}
             Err(_) => return own,
         }
-        for path in place::with_same_access(dir, configuration)? {
+        for path in place::names(dir, configuration) {
             // One that cannot be read now is no reason to refuse: it is only a stand-in.
             let Ok(Some(place)) = place::enter(&path) else {
                 continue;

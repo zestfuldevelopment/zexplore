@@ -19,12 +19,13 @@ zexplore's own types wrote these, and a test compares them with the files.
 
 ## Made-up results
 
-zexplore never writes these. Each is one of the files above with something changed that no reader can know.
+zexplore never writes these. Each is one of the files above with something changed: a value that no reader can know, or a key that occurs twice.
 
-| File | What is unknown | How to read it |
+| File | What was changed | How to read it |
 | --- | --- | --- |
 | [unknown-version.json](unknown-version.json) | The version is 2 | Outcome unknown. Interpret nothing else, although the status says `complete`. |
 | [unknown-status.json](unknown-status.json) | The status | Outcome unknown, and not complete, although `completeness.complete` is true. |
 | [unknown-failure-code.json](unknown-failure-code.json) | The code of the failure | An ordinary failure. Work may have started. |
 | [unknown-partial-reason.json](unknown-partial-reason.json) | The only reason why the answer is partial | Partial. These uses are valid, and there may be others. |
 | [unknown-field-and-class.json](unknown-field-and-class.json) | A field, and the evidence class of the last site | Complete. The class of that site is unknown, and weaker than every known one. |
+| [unreadable-repeated-key.json](unreadable-repeated-key.json) | `status` occurs twice, first as `partial` and then as `complete` | Unreadable, so the outcome is unknown. Many JSON readers keep the last one without a word and would call this complete. |
