@@ -1,0 +1,43 @@
+{
+  "schema_version": 1,
+  "id": "python-bindings-and-mentions",
+  "description": "Two Python functions named parse_config, one of which stands in for the other after an ImportError, with a dataclass, a local that hides them, and names that stand in a string and in a data file.",
+  "requirements": ["EXP-COV-001", "EXP-ACC-001", "EXP-ACC-002", "EXP-ACC-003", "EXP-COV-003"],
+  "languages": ["python"],
+  "source": {"type": "embedded", "root": "files"},
+  "file_count": 3,
+  "tree_sha256": "29cdcce54aa816cb7e0db2f2be728e7e508629e87113a432f50953e6ea610034",
+  "files": [
+    {
+      "path": "app.py",
+      "bytes": 486,
+      "sha256": "4cfa2f79e95cd33becc7a8a6833d51c570aef614feb4e9b78ef28ece32a0a4cc",
+      "line_endings": "lf",
+      "language": "python",
+      "role": "source"
+    },
+    {
+      "path": "fast.py",
+      "bytes": 111,
+      "sha256": "df5bc9106740c939084a1c400a4731bae6cd8fe0d57a559f65cb4625904d3fcc",
+      "line_endings": "lf",
+      "language": "python",
+      "role": "source"
+    },
+    {
+      "path": "pyproject.toml",
+      "bytes": 88,
+      "sha256": "2407942b8609f42ee93900adb42242e0f49ac90f18cd2ae0552377ca04431e1d",
+      "line_endings": "lf",
+      "language": null,
+      "role": "config"
+    }
+  ],
+  "excluded": [],
+  "filesystem": {
+    "requires_case_sensitive": false,
+    "requires_unicode_preserving": false,
+    "requires_symlinks": false,
+    "longest_path_bytes": 14
+  }
+}

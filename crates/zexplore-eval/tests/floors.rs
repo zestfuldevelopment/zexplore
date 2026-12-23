@@ -77,9 +77,11 @@ fn derived(labelled: &[(String, Value, Value)]) -> Value {
         add(&mut floor["definitions"]["modules_left_out"], modules.len());
         counts(name, definitions.into_iter(), &mut floor["definitions"]);
 
+        let modules: Vec<_> = modules.iter().map(|m| &m["id"]).collect();
         let references: Vec<_> = list(labels, "edges")
             .iter()
             .filter(|e| e["kind"] != "overrides" && e["to"].is_string())
+            .filter(|e| !modules.contains(&&e["to"]))
             .collect();
         let dispatch = references.iter().filter(|e| e["resolution"] == "dispatch");
         add(&mut floor["references"]["dispatch"], dispatch.count());

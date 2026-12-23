@@ -54,6 +54,7 @@ struct Floors {
     version: u32,
     at_most: AtMost,
     languages: BTreeMap<String, Floor>,
+    complete_answers: BTreeMap<String, CompleteFloor>,
     fixtures: BTreeMap<String, Digests>,
 }
 
@@ -98,6 +99,17 @@ struct QueryCount {
     partial: usize,
 }
 
+/// The other side of false completeness: an engine that never claims `complete` must fail too.
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CompleteFloor {
+    at_least: usize,
+    /// The labelled queries that the written rules let an engine without types call complete.
+    of: BTreeSet<String>,
+    /// The others that the labels allow to be complete, each with the reason why it need not be.
+    may_be_partial: BTreeMap<String, String>,
+}
+
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Digests {
@@ -125,13 +137,30 @@ fn declared(dir: &Path) -> Result<(Floors, String, Vec<Fixture>)> {
     }
     let mut fixtures = Vec::new();
     let mut counted: BTreeMap<String, Floor> = BTreeMap::new();
+    let mut complete: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
     for (name, digests) in &floors.fixtures {
         let fixture = Fixture::read(dir, name, digests)?;
         fixture.count(counted.entry(fixture.language.clone()).or_default());
+        let of_language = complete.entry(fixture.language.clone()).or_default();
+        let may_be = |q: &&Query| is_scored(q) && q.expected.completeness == Completeness::Complete;
+        let ids = fixture.labels.queries.iter().filter(may_be);
+        of_language.extend(ids.map(|q| fixture.fact(&q.id)));
         fixtures.push(fixture);
     }
     if counted != floors.languages {
         return Err("the floors do not follow from the labels".into());
+    }
+    let listed = floors.complete_answers.iter().map(|(language, floor)| {
+        let all = floor.of.iter().chain(floor.may_be_partial.keys());
+        (language.clone(), all.cloned().collect())
+    });
+    let sound = |f: &CompleteFloor| {
+        f.at_least <= f.of.len() && !f.of.iter().any(|id| f.may_be_partial.contains_key(id))
+    };
+    if listed.collect::<BTreeMap<_, _>>() != complete
+        || !floors.complete_answers.values().all(sound)
+    {
+        return Err("the floor for complete answers does not list each of them once".into());
     }
     Ok((floors, sha256, fixtures))
 }
@@ -213,8 +242,13 @@ impl Fixture {
         symbols.filter(|s| s.kind != SymbolKind::Module)
     }
 
+    /// Uses of modules are left out, also those of a namespace, which has a name.
     fn references(&self) -> impl Iterator<Item = &Edge> {
-        self.labels.edges.iter().filter(|e| is_reference(e))
+        let edges = self.labels.edges.iter().filter(|e| is_reference(e));
+        edges.filter(|e| {
+            let target = e.to.as_deref().and_then(|id| self.symbol(id));
+            target.is_none_or(|s| s.kind != SymbolKind::Module)
+        })
     }
 
     fn symbol(&self, id: &str) -> Option<&Symbol> {
@@ -648,9 +682,9 @@ struct Graded {
     wrong: BTreeSet<Claim>,
     /// Alias tokens, modules and their uses, and places a selected label file does not cover.
     left_out: BTreeSet<Claim>,
-    complete_claims: usize,
+    /// The labelled queries that were rightly answered `complete`.
+    complete_claims: BTreeSet<(Fact, String)>,
     false_completeness: Vec<String>,
-    other_false_completeness: Vec<String>,
     unanswered: Vec<String>,
 }
 
@@ -771,9 +805,10 @@ impl Fixture {
         if claimed.complete {
             let labels = &question.labels;
             if !results_missing && self.may_be_complete(question) {
-                to.complete_claims += labels.len();
+                let labels = labels.iter().map(|label| (fact, self.fact(label)));
+                to.complete_claims.extend(labels);
             } else if labels.is_empty() {
-                to.other_false_completeness.push(shown_question);
+                to.false_completeness.push(shown_question);
             } else {
                 let labels = labels.iter().map(|label| self.fact(label));
                 to.false_completeness.extend(labels);
@@ -928,17 +963,15 @@ pub struct Report {
     floors_version: u32,
     floors_sha256: String,
     results_sha256: String,
-    /// Correct `complete` answers to the labelled queries, out of those the labels allow. Zero
-    /// fails no floor, and says that the check for false completeness tested nothing.
+    /// Correct `complete` answers to the labelled queries, out of those the labels allow.
     complete_claims: Share,
     languages: BTreeMap<String, Language>,
     /// Every label that was not found, with how it was missed.
     not_found: BTreeMap<String, Grade>,
     wrong: BTreeSet<Claim>,
     overclaimed: BTreeSet<Claim>,
+    /// By label, or by request where no label asks the question.
     false_completeness: Vec<String>,
-    /// The same fault in questions that no label asks. It has no floor.
-    false_completeness_elsewhere: Vec<String>,
     /// The right symbol or target, with another kind than the label. It has no floor.
     other_kind: BTreeSet<Claim>,
     /// Claims that are neither right nor wrong: alias tokens, modules and their uses, and places
@@ -961,8 +994,29 @@ struct Language {
     references: Score,
     /// Labels by their own kind, claims by the kind that was reported.
     references_by_kind: BTreeMap<String, Score>,
-    complete_claims: Share,
+    complete_claims: CompleteClaims,
     false_completeness: usize,
+}
+
+/// Correct `complete` answers. The two operations stand apart, so that a loss in one is seen.
+#[derive(Debug, Default, Serialize)]
+struct CompleteClaims {
+    definitions: Share,
+    references: Share,
+    /// How many of those that the floor lists, and how many it asks for.
+    listed: Share,
+    at_least: usize,
+    /// The listed ones that were not rightly answered `complete`.
+    not_complete: Vec<String>,
+}
+
+impl CompleteClaims {
+    fn of(&mut self, fact: Fact) -> &mut Share {
+        match fact {
+            Fact::Definition => &mut self.definitions,
+            Fact::Reference => &mut self.references,
+        }
+    }
 }
 
 #[derive(Debug, Default, Serialize)]
@@ -1050,7 +1104,6 @@ pub fn score(fixtures: &Path, results: &str) -> Result<Report> {
         wrong: BTreeSet::new(),
         overclaimed: BTreeSet::new(),
         false_completeness: vec![],
-        false_completeness_elsewhere: vec![],
         other_kind: BTreeSet::new(),
         left_out: BTreeSet::new(),
         unanswered: vec![],
@@ -1064,7 +1117,7 @@ pub fn score(fixtures: &Path, results: &str) -> Result<Report> {
                 .grade(&question, result.as_ref(), &mut graded)
                 .map_err(|e| format!("{}: {}: {e}", key.0, key.1))?;
         }
-        report.add(fixture, graded, &floors.languages[&fixture.language]);
+        report.add(fixture, graded, &floors);
     }
     if let Some(((fixture, request), _)) = returned.first_key_value() {
         return Err(format!("{fixture}: {request} is not one of the questions"));
@@ -1074,7 +1127,8 @@ pub fn score(fixtures: &Path, results: &str) -> Result<Report> {
 }
 
 impl Report {
-    fn add(&mut self, fixture: &Fixture, graded: Graded, floor: &Floor) {
+    fn add(&mut self, fixture: &Fixture, graded: Graded, floors: &Floors) {
+        let floor = &floors.languages[&fixture.language];
         let language = self.languages.entry(fixture.language.clone()).or_default();
         let sides = [
             (
@@ -1124,25 +1178,46 @@ impl Report {
         language.add_claims(&graded.overclaimed, |c| c.overclaimed += 1);
         language.add_claims(&graded.wrong, |c| c.wrong += 1);
         language.false_completeness += graded.false_completeness.len();
-        for share in [&mut self.complete_claims, &mut language.complete_claims] {
-            share.count += graded.complete_claims;
+        let complete = &mut language.complete_claims;
+        for query in fixture.labels.queries.iter().filter(|q| is_scored(q)) {
+            if query.expected.completeness != Completeness::Complete {
+                continue;
+            }
+            let fact = match query.operation {
+                Operation::Definitions => Fact::Definition,
+                _ => Fact::Reference,
+            };
+            let claim = (fact, fixture.fact(&query.id));
+            let count = usize::from(graded.complete_claims.contains(&claim));
+            let mut shares = vec![(&mut self.complete_claims, count)];
+            if floors.complete_answers[&fixture.language]
+                .of
+                .contains(&claim.1)
+            {
+                if count == 0 {
+                    complete.not_complete.push(claim.1);
+                }
+                shares.push((&mut complete.listed, count));
+            }
+            for (share, count) in shares {
+                share.count += count;
+                share.of += 1;
+            }
+            let of_fact = complete.of(fact);
+            of_fact.count += count;
+            of_fact.of += 1;
         }
         self.wrong.extend(graded.wrong);
         self.overclaimed.extend(graded.overclaimed);
         self.other_kind.extend(graded.other_kind);
         self.left_out.extend(graded.left_out);
         self.false_completeness.extend(graded.false_completeness);
-        self.false_completeness_elsewhere
-            .extend(graded.other_false_completeness);
         self.unanswered.extend(graded.unanswered);
     }
 
     fn decide(&mut self, floors: &Floors) {
         let mut totals: BTreeMap<&str, (usize, usize)> = BTreeMap::new();
         for (name, language) in &mut self.languages {
-            let allowed = floors.languages[name].queries.complete;
-            language.complete_claims.of = allowed;
-            self.complete_claims.of += allowed;
             let both = |count: fn(&Claims) -> usize| {
                 count(&language.definitions.claims) + count(&language.references.claims)
             };
@@ -1161,6 +1236,14 @@ impl Report {
             ] {
                 language.failures.extend(exceeded(what, count, most));
                 totals.entry(what).or_insert((0, most)).0 += count;
+            }
+            let complete = &mut language.complete_claims;
+            complete.at_least = floors.complete_answers[name].at_least;
+            if complete.listed.count < complete.at_least {
+                language.failures.push(format!(
+                    "complete answers: {} of the {} listed, and at least {} are needed",
+                    complete.listed.count, complete.listed.of, complete.at_least
+                ));
             }
             language.passed = language.failures.is_empty();
         }
