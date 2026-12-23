@@ -86,7 +86,7 @@ zexplore-eval report render metrics.json > report.md
 - **Extra starts:** every start of a planned run after its first, with the reason for each (protocol section 10). The reason is the invalid or contaminated attempt before it, or what stopped its block. Some stops leave no line in the ledger, such as a person stopping the runner, and are "not recorded". Attempts in a block that was started again are listed and in the totals, but not analysed.
 - **Not kept:** prompts, answers, arguments, session identifiers and local paths. Limits other than an account's named windows are left out.
 - **Figures** follow sections 4.2, 4.3 and 6 of the protocol, and [`src/cost.rs`](src/cost.rs) is tested against its worked examples. A figure that lacks a field is unknown, and so is a sum or a rate that needs it. The known part is then shown apart. One from a stopped run is "at least". No rate is given over such a bound.
-- **Charges** count as grading only if they were entered with `grading`. Those entered before the first session, or with `other`, and every `charge-control` raise the use and leave the estimate alone. A later charge that says neither makes grading unknown.
+- **Charges** count as grading only if they were entered with `grading`, which is refused before the first session. Those entered before it, or with `other` or `estimate`, and every `charge-control` raise the use and leave the estimate for grading alone. A later charge that does not say what it was makes grading unknown. `estimate` is for responses that Codex lost in a control. It is also shown with the runner's own estimates, and that row is "at least" while any charge does not say what it was. A charge's `<id>` and reason are not kept.
 - **The estimate for stage 2** goes from the cheapest pilot question of each kind to the dearest. With so few questions it is a range and not a confidence interval.
 
 ## Blind grading
@@ -181,7 +181,7 @@ Linux only. One study file says what runs on this host. Relative paths are from 
 zexplore-eval study freeze study.json                  # the digest to record
 zexplore-eval study plan study.json pilot              # the order, nothing starts
 zexplore-eval study init study.json <dir>              # starts the ledger
-zexplore-eval study charge <dir> <id> <tokens> <why>   # each session in `earlier`, by the same <id>
+zexplore-eval study charge <dir> <id> <tokens> <why> other     # each session in `earlier`, by the same <id>
 zexplore-eval study charge-control <dir> <control report>  # right after each control
 zexplore-eval study run study.json <dir> screen        # until complete or stopped
 zexplore-eval study grade study.json <dir> <grading dir>  # after `grade prepare`
@@ -208,7 +208,7 @@ zexplore-eval study resume <dir> <why>
   3. Run the control with its go-ahead.
   4. Charge it as soon as it ends, passed or not, before anything else starts.
   5. If its use is unknown, start nothing until explore-lead records a figure, and give that to `charge-control`.
-  6. If Codex reconnected, give `charge-control` the measured tokens. Then charge the estimate apart with `charge` and `other`, under its own `<id>`: for each reconnect, the largest input of any one request in that session. If no request recorded its input, the estimate is unknown, and step 5 applies.
+  6. If Codex reconnected, give `charge-control` the measured tokens. Then charge the estimate apart with `charge` and `estimate`, under its own `<id>`: for each reconnect, the largest input of any one request in that session. If no request recorded its input, the estimate is unknown, and step 5 applies.
   7. Do not repeat a control that failed or cannot be judged without a new go-ahead.
 - **Earlier use** counts towards the 25 million, and a new ledger starts at zero. So no real session starts, grading included, until every session in `earlier` and every control in `controls` is charged with at least what it used. Other charges do not make up for a missing one, and each `<id>` can be charged once. `charge-control` takes the figure from the control's report and tells controls apart by that file, so one made again under the same run ID is charged too. `controls` does not name a failed control, so nothing notices if its charge is left out.
 - **Lost Codex responses**: for each reconnect Codex reports, the largest input of any one request in that session is counted again, apart from measured use. With no request on record the use is unknown.

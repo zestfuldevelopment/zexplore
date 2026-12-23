@@ -547,6 +547,16 @@ fn exp_cost_001_the_token_limit_stops_before_it_is_passed() {
         "900000",
         "agent review",
     ]);
+    for (id, kind) in [
+        ("review-2", "grading"),
+        ("lost", "estimate"),
+        ("more", "other"),
+    ] {
+        world.tell(&["charge", &world.dir(), id, "10", "a test", kind]);
+        assert_eq!(world.events("external").last().unwrap()["kind"], kind);
+    }
+    let wrong = ["charge", &world.dir(), "typo", "10", "a test", "gradng"];
+    assert!(!world.output(&wrong).status.success());
     let twice = world.output(&["charge", &world.dir(), "third-review", "1", "again"]);
     assert!(!twice.status.success());
 }
@@ -870,6 +880,19 @@ fn exp_cost_001_no_real_session_starts_before_earlier_use_is_charged() {
     assert!(charge("sesion-1", "500000"));
     refused("the earlier session session-1 is not charged");
     assert!(!charge("session-1", "0"), "unknown is not zero");
+    // Nothing has been answered yet, so this can be no review of the grades.
+    let early = [
+        "charge",
+        &world.dir(),
+        "session-1",
+        "500",
+        "a test",
+        "grading",
+    ];
+    let early = world.output(&early);
+    assert!(!early.status.success());
+    let said = String::from_utf8_lossy(&early.stderr);
+    assert!(said.contains("nothing to grade"), "{said}");
     assert!(charge("session-1", "500"));
     assert!(!charge("session-1", "500"), "charged once");
     refused("the earlier session session-2 is not charged");

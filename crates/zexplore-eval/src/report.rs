@@ -12,7 +12,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use crate::arms::Arm;
-use crate::ledger::{Entry, Kind, Ledger};
+use crate::ledger::{Charge, Entry, Kind, Ledger};
 use crate::study::{DIED, FELL};
 use crate::usage::Cli;
 use crate::{Result, digest, session};
@@ -42,13 +42,17 @@ pub struct Metrics {
     grading_tokens: u64,
     /// Use outside the runner that helped to grade, such as an agent's review.
     review_tokens: u64,
-    /// Earlier sessions and isolation controls. They are in the budget and say
-    /// nothing about what grading costs.
+    /// Earlier sessions and isolation controls, with their estimates. They are
+    /// in the budget and say nothing about what grading costs.
     other_tokens: u64,
-    /// Charges that nobody said were for grading or not, with their tokens.
-    unclassified: BTreeMap<String, u64>,
+    /// Charges that may have been for grading, because nobody said. Their ids
+    /// can name a session, so only the count is kept.
+    unclassified: u64,
+    unclassified_tokens: u64,
     /// The part of `tokens` that stands in for responses a CLI lost.
     estimated_tokens: u64,
+    /// Charges that may be such an estimate, because nobody said.
+    maybe_estimated: u64,
     /// Readings that showed a lower Codex credit balance than the one before.
     credit_falls: u64,
     /// Sessions whose use nobody recorded, with what is known of each as a
@@ -333,7 +337,7 @@ fn collect(dir: &Path, early: bool, grades: &BTreeMap<String, Value>) -> Result<
         .collect();
     let (mut grading_tokens, mut credit_falls) = (0, 0);
     let (mut review_tokens, mut other_tokens) = (0, 0);
-    let mut unclassified = BTreeMap::new();
+    let (mut unclassified, mut unclassified_tokens, mut maybe_estimated) = (0, 0, 0);
     let mut started = false;
     for entry in ledger.entries() {
         match entry {
@@ -347,20 +351,19 @@ fn collect(dir: &Path, early: bool, grades: &BTreeMap<String, Value>) -> Result<
             }
             Entry::Resolve { id, tokens, .. } if grading.contains(id) => grading_tokens += tokens,
             Entry::Start { .. } => started = true,
-            Entry::External {
-                id,
-                tokens,
-                grading,
-                ..
-            } => match grading {
-                Some(true) => review_tokens += tokens,
-                Some(false) => other_tokens += tokens,
-                // There was nothing to grade yet.
-                None if !started => other_tokens += tokens,
-                None => {
-                    unclassified.insert(id.clone(), *tokens);
+            Entry::External { tokens, kind, .. } => {
+                maybe_estimated += u64::from(kind.is_none());
+                match kind {
+                    // There was nothing to grade yet, whatever it says.
+                    _ if !started => other_tokens += tokens,
+                    Some(Charge::Grading) => review_tokens += tokens,
+                    Some(Charge::Estimate | Charge::Other) => other_tokens += tokens,
+                    None => {
+                        unclassified += 1;
+                        unclassified_tokens += tokens;
+                    }
                 }
-            },
+            }
             Entry::Reading {
                 credit: Some(credit),
                 ..
@@ -383,7 +386,9 @@ fn collect(dir: &Path, early: bool, grades: &BTreeMap<String, Value>) -> Result<
         review_tokens,
         other_tokens,
         unclassified,
+        unclassified_tokens,
         estimated_tokens: ledger.estimated(),
+        maybe_estimated,
         credit_falls,
         unknown_runs: unknown(false),
         unknown_grading: unknown(true),

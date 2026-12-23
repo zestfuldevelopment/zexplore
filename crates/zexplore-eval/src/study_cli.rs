@@ -9,7 +9,7 @@ use std::path::Path;
 use crate::freeze;
 use crate::grading::Folder;
 use crate::grading::run::Progress;
-use crate::ledger::{Entry, Ledger};
+use crate::ledger::{Charge, Entry, Ledger};
 use crate::schedule::{self, Stage};
 use crate::select::{self, Grade, Repository};
 use crate::send::{Request, Sender};
@@ -39,9 +39,10 @@ pub const HELP: &str = "\
       Apply the protocol's replacement rule to the screen's grade report.
   study resolve <dir> <attempt> <tokens> <why>
       Record the use of a session whose use is unknown.
-  study charge <dir> <id> <tokens> <why> [grading|other]
+  study charge <dir> <id> <tokens> <why> [grading|estimate|other]
       Record use outside the runner. `grading` is for an agent's review of the
-      grades, which the usage report adds to what grading costs.
+      grades, which the usage report adds to what grading costs. `estimate` is
+      for responses that Codex lost in an isolation control.
   study charge-control <dir> <control report> [<tokens>]
       Record what an isolation control used, passed or not, from its report.
       <tokens> is only for a report that does not say all of it.
@@ -128,13 +129,14 @@ pub fn command(args: &[&str]) -> Result<u8> {
             )
         }
         ["charge", dir, id, tokens, why, of @ ..] => {
-            let grading = match of {
+            let kind = match of {
                 [] => None,
-                ["grading"] => Some(true),
-                ["other"] => Some(false),
-                _ => return Err(format!("{of:?} is neither grading nor other\n\n{HELP}")),
+                ["grading"] => Some(Charge::Grading),
+                ["estimate"] => Some(Charge::Estimate),
+                ["other"] => Some(Charge::Other),
+                _ => return Err(format!("{of:?} is no kind of charge\n\n{HELP}")),
             };
-            charge(dir, id, number(tokens)?, why, grading)
+            charge(dir, id, number(tokens)?, why, kind)
         }
         ["charge-control", dir, report, given @ ..] => {
             let control = ControlUse::read(Path::new(report))?;
@@ -157,7 +159,7 @@ pub fn command(args: &[&str]) -> Result<u8> {
                 return Err(format!("{report} used at least {}", control.at_least));
             }
             let why = format!("isolation control {}", control.run_id);
-            charge(dir, &control.id, tokens, &why, Some(false))
+            charge(dir, &control.id, tokens, &why, Some(Charge::Other))
         }
         ["resume", dir, why] => {
             let mut ledger = Ledger::existing(Path::new(dir))?;
@@ -168,7 +170,7 @@ pub fn command(args: &[&str]) -> Result<u8> {
 }
 
 /// Records use from outside the runner, once for each `id`.
-fn charge(dir: &str, id: &str, tokens: u64, why: &str, grading: Option<bool>) -> Result<u8> {
+fn charge(dir: &str, id: &str, tokens: u64, why: &str, kind: Option<Charge>) -> Result<u8> {
     let mut ledger = Ledger::existing(Path::new(dir))?;
     let seen = |e: &Entry| matches!(e, Entry::External { id: seen, .. } if seen == id);
     if ledger.entries().iter().any(seen) {
@@ -177,11 +179,17 @@ fn charge(dir: &str, id: &str, tokens: u64, why: &str, grading: Option<bool>) ->
     if tokens == 0 {
         return Err(format!("{id}: unknown use is not zero, so give a figure"));
     }
+    let started = |e: &Entry| matches!(e, Entry::Start { .. });
+    if kind == Some(Charge::Grading) && !ledger.entries().iter().any(started) {
+        return Err(format!(
+            "{id}: no session has started, so there is nothing to grade"
+        ));
+    }
     let entry = Entry::External {
         id: id.into(),
         tokens,
         why: why.into(),
-        grading,
+        kind,
     };
     record(&mut ledger, entry)
 }

@@ -448,18 +448,30 @@ fn summary(out: &mut String, metrics: &Metrics, views: &[View]) -> std::fmt::Res
         count(metrics.review_tokens as f64),
         count(metrics.other_tokens as f64)
     )?;
-    if !metrics.unclassified.is_empty() {
+    if metrics.unclassified > 0 {
         writeln!(
             out,
             "| Of those, charged without saying for what | {} | |",
-            count(metrics.unclassified.values().sum::<u64>() as f64)
+            count(metrics.unclassified_tokens as f64)
         )?;
     }
     writeln!(
         out,
-        "| Of all tokens, estimated for responses that Codex lost | {} | |\n",
+        "| Of all tokens, estimated for responses that Codex lost | {}{} | |\n",
+        if metrics.maybe_estimated > 0 {
+            "at least "
+        } else {
+            ""
+        },
         count(metrics.estimated_tokens as f64)
     )?;
+    if metrics.maybe_estimated > 0 {
+        writeln!(
+            out,
+            "{} charges from outside the runner do not say whether they were such an estimate.\n",
+            metrics.maybe_estimated
+        )?;
+    }
     for view in views.iter().filter(|v| v.stage.stopped_early) {
         writeln!(
             out,
@@ -609,7 +621,7 @@ fn estimate(out: &mut String, metrics: &Metrics, views: &[View]) -> std::fmt::Re
         .count();
     let all_graded = views.iter().all(|v| v.stage.grading == Grading::Graded);
     let graded = metrics.grading_tokens + metrics.review_tokens;
-    let all_known = metrics.unknown_grading.is_empty() && metrics.unclassified.is_empty();
+    let all_known = metrics.unknown_grading.is_empty() && metrics.unclassified == 0;
     let usable = all_graded && answers > 0 && graded > 0 && all_known;
     let grading = usable.then(|| {
         let each = graded as f64 / answers as f64;
@@ -648,7 +660,7 @@ fn estimate(out: &mut String, metrics: &Metrics, views: &[View]) -> std::fmt::Re
              charges do not say whether they were for grading. The rest took {} tokens for \
              {answers} answers.",
             metrics.unknown_grading.len(),
-            metrics.unclassified.len(),
+            metrics.unclassified,
             count(graded as f64)
         )?;
     }
@@ -708,7 +720,8 @@ fn estimate(out: &mut String, metrics: &Metrics, views: &[View]) -> std::fmt::Re
         out,
         "\nEach reading is in whole points, so the range allows for one point either way. The \
          share is unknown if a run gave no reading or no exact use, or if the limit was reset \
-         in between.\n"
+         in between. Claude Code's last run is an exception: its reading comes before its use, so \
+         without exact use it leaves a share of \"at least\" so much.\n"
     )
 }
 

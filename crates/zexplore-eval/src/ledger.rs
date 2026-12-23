@@ -126,16 +126,27 @@ pub enum Entry {
         id: String,
         tokens: u64,
         why: String,
-        /// Whether it helped to grade this study's answers. None if nobody
-        /// said so.
+        /// None if nobody said what it was for.
         #[serde(default)]
-        grading: Option<bool>,
+        kind: Option<Charge>,
     },
     /// A run needed more starts than are approved. Nothing more starts, not
     /// even a run never made, until a person has asked.
     Exhausted { why: String },
     /// A person has looked, and every stop before this is lifted.
     Resume { why: String },
+}
+
+/// What a charge from outside the runner was for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Charge {
+    /// It helped to grade this study's answers.
+    Grading,
+    /// It stands in for responses that Codex lost in an isolation control.
+    Estimate,
+    /// Earlier sessions, isolation controls and anything else.
+    Other,
 }
 
 /// Why nothing more may start.
@@ -306,6 +317,11 @@ impl Ledger {
     pub fn estimated(&self) -> u64 {
         let figures = self.entries.iter().map(|e| match e {
             Entry::End { estimate, .. } => *estimate,
+            Entry::External {
+                tokens,
+                kind: Some(Charge::Estimate),
+                ..
+            } => *tokens,
             _ => 0,
         });
         figures.fold(0, u64::saturating_add)
@@ -507,7 +523,7 @@ mod tests {
             id: "review".into(),
             tokens: 950_000,
             why: "third review".into(),
-            grading: None,
+            kind: None,
         };
         ledger.append(external).unwrap();
         let why = ledger.may_start(Kind::Narrow, 0).unwrap_err();

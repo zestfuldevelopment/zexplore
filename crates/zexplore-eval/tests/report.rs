@@ -9,7 +9,7 @@ use std::process::{Command, Output};
 use zexplore_eval::arms::{self, Arm};
 use zexplore_eval::digest;
 use zexplore_eval::host::TempDir;
-use zexplore_eval::ledger::{Entry, Halt, Kind, Ledger};
+use zexplore_eval::ledger::{Charge, Entry, Halt, Kind, Ledger};
 use zexplore_eval::limits::Limits;
 use zexplore_eval::usage::Cli;
 
@@ -290,7 +290,7 @@ fn exp_cost_001_the_report_gives_use_by_arm_and_an_estimate() {
             id: "review-1".into(),
             tokens: 32_000,
             why: "third review".into(),
-            grading: Some(true),
+            kind: Some(Charge::Grading),
         })
         .unwrap();
     let (made, text) = made.graded(|_| {});
@@ -633,7 +633,7 @@ fn exp_cost_001_unknown_use_is_never_a_number() {
         id: "review-1".into(),
         tokens: 32_000,
         why: "third review".into(),
-        grading: Some(true),
+        kind: Some(Charge::Grading),
     };
     // A run left nothing behind and was made again.
     let mut made = Made::new();
@@ -704,50 +704,91 @@ fn exp_cost_001_unknown_use_is_never_a_number() {
 /// ledger. All of them use the budget, and only reviews are grading.
 #[test]
 fn exp_cost_001_only_grading_charges_enter_the_estimate() {
-    let charge = |id: &str, tokens, grading| Entry::External {
+    let charge = |id: &str, tokens, kind| Entry::External {
         id: id.into(),
         tokens,
         why: "a review, it says".into(),
-        grading,
+        kind,
     };
-    let report = |unclassified: bool| {
+    let other = Some(Charge::Other);
+    let report = |before: Option<Charge>, later: &[Entry]| {
         let mut made = Made::new();
-        // Before the first session nothing can have been graded.
         made.ledger
-            .append(charge("earlier", 598_649, None))
+            .append(charge("private-session-1", 598_649, before))
             .unwrap();
         made.complete_but(&[]);
-        made.ledger
-            .append(charge("a-control", 49_160, Some(false)))
-            .unwrap();
-        made.ledger
-            .append(charge("review-1", 32_000, Some(true)))
-            .unwrap();
-        if unclassified {
-            made.ledger.append(charge("later", 7000, None)).unwrap();
+        let mut entries = vec![
+            charge("a-control", 49_160, other),
+            charge("review-1", 32_000, Some(Charge::Grading)),
+        ];
+        entries.extend_from_slice(later);
+        for entry in entries {
+            made.ledger.append(entry).unwrap();
         }
-        made.graded(|_| {}).1.unwrap()
+        let (made, text) = made.graded(|_| {});
+        let metrics = std::fs::read_to_string(made.metrics()).unwrap();
+        (text.unwrap(), metrics)
     };
-    let text = report(false);
-    for line in [
-        // The runs used 2 x 4 x 954 thousand.
-        "| Tokens, grading included | 8,311,809 | 25,000,000 |",
+    let has = |text: &str, lines: &[&str]| {
+        for line in lines {
+            assert!(text.lines().any(|l| l == *line), "no {line:?} in\n{text}");
+        }
+    };
+    // As without the earlier use: 1000 tokens for each of 288 answers.
+    let same = [
         "| Of those, reviews of the grades outside the runner | 32,000 | |",
-        "| Of those, earlier sessions and isolation controls | 647,809 | |",
-        // As without the earlier use: 1000 tokens for each of 288 answers.
         "| Grading, at this rate for each answer | | 0.3 million | 0.3 million | 0.3 million |",
         "| **Total** | | 24.6 million | 63.0 million | 120.6 million |",
-    ] {
-        assert!(text.lines().any(|l| l == line), "no {line:?} in\n{text}");
-    }
-    let text = report(true);
-    for line in [
-        "| Tokens, grading included | 8,318,809 | 25,000,000 |",
-        "| Of those, charged without saying for what | 7,000 | |",
-        "| Grading, at this rate for each answer | | unknown | unknown | unknown |",
-        "| **Total** | | unknown | unknown | unknown |",
-    ] {
-        assert!(text.lines().any(|l| l == line), "no {line:?} in\n{text}");
+    ];
+    let (text, _) = report(other, &[]);
+    has(&text, &same);
+    has(
+        &text,
+        &[
+            // The runs used 2 x 4 x 954 thousand.
+            "| Tokens, grading included | 8,311,809 | 25,000,000 |",
+            "| Of those, earlier sessions and isolation controls | 647,809 | |",
+            "| Of all tokens, estimated for responses that Codex lost | 0 | |",
+        ],
+    );
+
+    // Before the first session nothing can have been graded, whatever a ledger
+    // says. Not saying leaves it open whether it was an estimate.
+    let (text, _) = report(Some(Charge::Grading), &[]);
+    has(&text, &same);
+    let (text, _) = report(None, &[]);
+    has(&text, &same);
+    let row = "| Of all tokens, estimated for responses that Codex lost | at least 0 | |";
+    has(&text, &[row]);
+
+    // A control's estimate is counted once, and shown as an estimate.
+    let lost = charge("a-control-lost", 300, Some(Charge::Estimate));
+    let (text, _) = report(other, &[lost]);
+    has(&text, &same);
+    has(
+        &text,
+        &[
+            "| Tokens, grading included | 8,312,109 | 25,000,000 |",
+            "| Of those, earlier sessions and isolation controls | 648,109 | |",
+            "| Of all tokens, estimated for responses that Codex lost | 300 | |",
+        ],
+    );
+
+    let (text, metrics) = report(other, &[charge("private-session-2", 7000, None)]);
+    has(
+        &text,
+        &[
+            "| Tokens, grading included | 8,318,809 | 25,000,000 |",
+            "| Of those, charged without saying for what | 7,000 | |",
+            "| Of all tokens, estimated for responses that Codex lost | at least 0 | |",
+            "| Grading, at this rate for each answer | | unknown | unknown | unknown |",
+            "| **Total** | | unknown | unknown | unknown |",
+        ],
+    );
+    // The metrics can be committed, and an id can name a session.
+    for private in ["private-session", "a-control", "review-1", "it says"] {
+        assert!(!metrics.contains(private), "{private} in {metrics}");
+        assert!(!text.contains(private), "{private} in {text}");
     }
 }
 
