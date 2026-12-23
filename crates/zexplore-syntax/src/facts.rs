@@ -195,6 +195,11 @@ pub enum Qualifier {
     Typed(String),
     /// A name written as a type in TypeScript. A value of the same name does not hide it.
     Type,
+    /// A name before a dot in a type, `ns` in `x: ns.Part`. It is a namespace, so a value of
+    /// the same name does not hide it.
+    Namespace,
+    /// A name after a dot in a type: the text is what is before the dot.
+    TypeMember(String),
     /// A write to a name that is already declared: a later assignment in a Python module or
     /// class body, or one through `nonlocal`. It is a use of the variable or field only.
     Write,

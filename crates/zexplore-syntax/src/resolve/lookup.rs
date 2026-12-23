@@ -59,6 +59,8 @@ pub(super) enum Want {
     Container,
     /// A type of TypeScript.
     Type,
+    /// What can stand before a dot in a TypeScript type.
+    Namespace,
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -148,6 +150,11 @@ impl World<'_> {
             },
             Want::Container => !matches!(kind, Some(Function | Method | Macro)),
             Want::Type => !matches!(kind, Some(Function | Method | Constant | Variable | Field)),
+            // A function can be merged with a namespace of its name.
+            Want::Namespace => !matches!(
+                kind,
+                Some(Method | Constant | Variable | Field | Interface | TypeAlias)
+            ),
         }
     }
 
@@ -180,7 +187,8 @@ impl World<'_> {
         loop {
             let here = &facts.scopes[s];
             if !self.members_only(file, s, scope, name) {
-                let own = self.bound(file, s, name, Some(at), want == Want::Type, trail);
+                let types = matches!(want, Want::Type | Want::Namespace);
+                let own = self.bound(file, s, name, Some(at), types, trail);
                 // An import that leads nowhere still takes the name.
                 if own == Some(Found::Missing) {
                     return Found::Missing;
@@ -977,6 +985,17 @@ impl World<'_> {
                 };
             }
             crate::facts::Qualifier::Name(chain) => format!("{chain}.{}", site.name.text),
+            crate::facts::Qualifier::TypeMember(chain) => {
+                let mut parts = chain.split('.');
+                let head = parts.next().unwrap_or_default();
+                let at = site.name.at;
+                let mut found = self.lexical(file, outside, head, at, Want::Namespace, trail);
+                for part in parts.chain([site.name.text.as_str()]) {
+                    let Some(item) = found.one() else { break };
+                    found = self.member(item, part, Want::Container, trail);
+                }
+                return found;
+            }
             // A value of the same name does not hide an interface.
             crate::facts::Qualifier::Type => {
                 let (name, at) = (&site.name.text, site.name.at);
@@ -985,6 +1004,23 @@ impl World<'_> {
             _ => site.name.text.clone(),
         };
         self.named_type(file, outside, &written, site.name.at, trail)
+    }
+
+    /// What the written type of a variable, a parameter or an object names. In TypeScript a
+    /// value of the same name does not hide it. `new X()` names a value, and goes to
+    /// [`Self::named_type`].
+    pub(super) fn annotated_type(
+        &self,
+        file: usize,
+        scope: ScopeId,
+        written: &str,
+        at: Position,
+        trail: &mut Trail,
+    ) -> Found {
+        match self.files[file].facts.language {
+            Language::TypeScript => self.lexical(file, scope, written, at, Want::Type, trail),
+            _ => self.named_type(file, scope, written, at, trail),
+        }
     }
 
     /// What a written type such as `&dyn a::B<C>` or `a.B` names.

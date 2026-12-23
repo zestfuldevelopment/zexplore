@@ -163,11 +163,11 @@ fn visit(b: &mut Builder, node: Node, scope: ScopeId, depth: u32, start: Option<
                 return;
             };
             let q = match b.chain(module, "nested_identifier", "object", "property") {
-                Some(chain) => Qualifier::Name(chain),
+                Some(chain) => Qualifier::TypeMember(chain),
                 None => Qualifier::Expression,
             };
             b.site(SiteKind::Reference, name, q, scope);
-            walk(b, module, scope, d);
+            namespace_before_dot(b, module, scope, d);
         }
         "jsx_opening_element" | "jsx_closing_element" | "jsx_self_closing_element" => {
             for child in children(node) {
@@ -309,6 +309,9 @@ fn visit(b: &mut Builder, node: Node, scope: ScopeId, depth: u32, start: Option<
                 let declares = node
                     .children(&mut cursor)
                     .any(|c| matches!(c.kind(), "accessibility_modifier" | "readonly"));
+                if ty.is_some() {
+                    b.annotated.insert((scope, b.text(p)));
+                }
                 if let Some(class) = b.facts.scopes[scope].parent
                     && declares
                     && p.kind() == "identifier"
@@ -318,9 +321,6 @@ fn visit(b: &mut Builder, node: Node, scope: ScopeId, depth: u32, start: Option<
                     bind(b, p, scope, ty.clone(), d);
                     b.local_holds(scope, p, Holds::Property);
                     return;
-                }
-                if ty.is_some() {
-                    b.annotated.insert((scope, b.text(p)));
                 }
                 bind(b, p, scope, ty, d);
             }
@@ -348,6 +348,7 @@ fn visit(b: &mut Builder, node: Node, scope: ScopeId, depth: u32, start: Option<
                 node.kind() == "for_in_statement" && node.child_by_field_name("kind").is_none();
             if assigns && let Some(left) = node.child_by_field_name("left") {
                 assigned(b, left, scope, Holds::Unknown);
+                shorthand_writes(b, left, scope);
                 member_reads(b, left, &Qualifier::Expression, scope, d);
             }
             let param = node
@@ -418,6 +419,7 @@ fn visit(b: &mut Builder, node: Node, scope: ScopeId, depth: u32, start: Option<
                 if !value.is_some_and(|v| is_bound_self(b, left, v)) {
                     assigned(b, left, scope, holds);
                 }
+                shorthand_writes(b, left, scope);
             }
             walk_children(b, node, scope, d, start);
         }
@@ -508,7 +510,10 @@ fn variable(b: &mut Builder, node: Node, scope: ScopeId, depth: u32, first: u32)
         .is_some_and(|k| b.text(k) == "const");
     let function = value
         .filter(|v| top && fixed && matches!(v.kind(), "arrow_function" | "function_expression"));
-    let ty = annotation(b, node).or_else(|| value.and_then(|v| constructed(b, v)));
+    let ty = annotation(b, node).or_else(|| {
+        let made = value.and_then(|v| constructed(b, v));
+        made.map(|class| format!("new {class}"))
+    });
     let held = match fixed {
         true => SymbolKind::Constant,
         false => SymbolKind::Variable,
@@ -784,7 +789,7 @@ fn member_read(b: &mut Builder, entry: Node, from: &Qualifier, scope: ScopeId, d
         "pair_pattern" => {
             let key = entry.child_by_field_name("key");
             let value = entry.child_by_field_name("value");
-            let named = key.filter(|k| matches!(k.kind(), "property_identifier" | "string"));
+            let named = key.filter(|k| spells_name(*k));
             let mut inner = Qualifier::Expression;
             if let Some(key) = named.map(written) {
                 b.site(SiteKind::Reference, key, from.clone(), scope);
@@ -836,7 +841,7 @@ fn destructure_namespace(
             "shorthand_property_identifier_pattern" => Some((entry, entry)),
             "pair_pattern" => entry
                 .child_by_field_name("key")
-                .filter(|k| matches!(k.kind(), "property_identifier" | "string"))
+                .filter(|k| spells_name(*k))
                 .zip(
                     entry
                         .child_by_field_name("value")
@@ -962,6 +967,40 @@ fn assigned(b: &mut Builder, left: Node, scope: ScopeId, holds: Holds) {
     }
 }
 
+/// Records what stands before the dots of a type: its first name is a namespace.
+fn namespace_before_dot(b: &mut Builder, mut before: Node, scope: ScopeId, depth: u32) {
+    while before.kind() == "nested_identifier" {
+        let Some(object) = before.child_by_field_name("object") else {
+            break;
+        };
+        before = object;
+    }
+    match before.kind() {
+        "identifier" => {
+            b.site(SiteKind::Reference, before, Qualifier::Namespace, scope);
+        }
+        _ => walk(b, before, scope, depth),
+    }
+}
+
+/// `({ port } = o)` writes `port`. The walk records a plain target, and this a shorthand one.
+fn shorthand_writes(b: &mut Builder, left: Node, scope: ScopeId) {
+    let mut stack = vec![left];
+    while let Some(node) = stack.pop() {
+        match node.kind() {
+            "shorthand_property_identifier_pattern" => {
+                b.site(SiteKind::Reference, node, Qualifier::None, scope);
+            }
+            // A default is no target, and the walk reads it.
+            "assignment_pattern" | "object_assignment_pattern" => {
+                stack.extend(node.child_by_field_name("left"));
+            }
+            "member_expression" | "subscript_expression" => {}
+            _ => stack.extend(children(node)),
+        }
+    }
+}
+
 /// The supertypes of the class or interface whose member scope is `inner`.
 fn heritage(b: &mut Builder, node: Node, inner: ScopeId, depth: u32) {
     let clauses = match node.kind() {
@@ -997,8 +1036,19 @@ fn heritage(b: &mut Builder, node: Node, inner: ScopeId, depth: u32) {
                     let chain = b.chain(o, "member_expression", "object", "property");
                     let chain =
                         chain.or_else(|| b.chain(o, "nested_identifier", "object", "property"));
-                    walk(b, o, inner, depth);
-                    (chain.map_or(Qualifier::Expression, Qualifier::Name), m)
+                    // `implements ns.Shape` is a type, and `extends ns.Base` a value.
+                    let in_type = named.kind() == "nested_type_identifier";
+                    let q = match in_type {
+                        true => {
+                            namespace_before_dot(b, o, inner, depth);
+                            chain.map(Qualifier::TypeMember)
+                        }
+                        false => {
+                            walk(b, o, inner, depth);
+                            chain.map(Qualifier::Name)
+                        }
+                    };
+                    (q.unwrap_or(Qualifier::Expression), m)
                 }
                 // `extends mixin(A)`: the base is a value.
                 _ => {
@@ -1084,6 +1134,16 @@ fn is_computed(name: Node) -> bool {
 /// Whether a member's name is written out, not computed.
 fn is_static(name: Node) -> bool {
     matches!(name.kind(), "property_identifier" | "string" | "number")
+}
+
+/// Whether the key of a pattern spells a member's name as it is: an identifier, or a string
+/// without an escape that is not empty.
+fn spells_name(key: Node) -> bool {
+    match key.kind() {
+        "property_identifier" => true,
+        "string" => matches!(children(key).as_slice(), [t] if t.kind() == "string_fragment"),
+        _ => false,
+    }
 }
 
 /// The node that spells a member's name: inside the quotes, for a string.

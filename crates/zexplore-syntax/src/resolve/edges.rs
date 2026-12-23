@@ -284,11 +284,13 @@ impl World<'_> {
         let want = match call {
             true => Want::Call,
             false if site.qualifier == Qualifier::Type => Want::Type,
+            false if site.qualifier == Qualifier::Namespace => Want::Namespace,
+            false if matches!(site.qualifier, Qualifier::TypeMember(_)) => Want::Type,
             false => Want::Value,
         };
         match &site.qualifier {
             Qualifier::Typed(written) => {
-                match self.named_type(file, site.scope, written, at, trail) {
+                match self.annotated_type(file, site.scope, written, at, trail) {
                     Found::External => Answer::External,
                     found => match found.one() {
                         Some(class) => self.typed(class, name, call, trail),
@@ -296,7 +298,7 @@ impl World<'_> {
                     },
                 }
             }
-            Qualifier::None | Qualifier::Type => {
+            Qualifier::None | Qualifier::Type | Qualifier::Namespace => {
                 let found = self.lexical(file, site.scope, name, at, want, trail);
                 let evaluates = match language {
                     Language::Python => matches!(name, "eval" | "exec"),
@@ -392,7 +394,9 @@ impl World<'_> {
                     _ => Answer::Unresolved(Reason::NotFound),
                 }
             }
-            Qualifier::Name(chain) => self.on_name(file, site, chain, call, trail),
+            Qualifier::Name(chain) | Qualifier::TypeMember(chain) => {
+                self.on_name(file, site, chain, call, trail)
+            }
             Qualifier::New(written) => {
                 match self.named_type(file, site.scope, written, at, trail) {
                     Found::External => Answer::External,
@@ -411,7 +415,7 @@ impl World<'_> {
             Qualifier::Field(Some(written)) => {
                 // Python's keywords are a call's, and name fields only if it makes a dataclass.
                 let keyword = language == Language::Python && written != "Self";
-                let found = self.named_type(file, site.scope, written, at, trail);
+                let found = self.annotated_type(file, site.scope, written, at, trail);
                 match found {
                     Found::External if !keyword => Answer::External,
                     Found::Items(_) => match found.one() {
@@ -760,8 +764,15 @@ impl World<'_> {
         let language = self.files[file].facts.language;
         let name = site.name.text.as_str();
         let at = site.name.at;
+        // Before the dots of a type stand namespaces, which no value hides.
+        let in_type = matches!(site.qualifier, Qualifier::TypeMember(_));
         let want = match call {
             true => Want::Call,
+            false if in_type => Want::Type,
+            false => Want::Value,
+        };
+        let before = match in_type {
+            true => Want::Namespace,
             false => Want::Value,
         };
         if chain == "super" {
@@ -788,11 +799,11 @@ impl World<'_> {
         }
         let mut parts = chain.split('.');
         let head = parts.next().unwrap_or_default();
-        let mut found = self.lexical(file, site.scope, head, at, Want::Value, trail);
+        let mut found = self.lexical(file, site.scope, head, at, before, trail);
         // A Rust module is not a value, so `x.name` never starts at one.
         for part in parts {
             found = match found.one() {
-                Some(item) => self.member(item, part, Want::Value, trail),
+                Some(item) => self.member(item, part, before, trail),
                 // The type of `x.part` is not known from that of `x`.
                 None if matches!(found, Found::Local { .. }) => {
                     return Answer::Unresolved(Reason::UntypedReceiver);
@@ -804,16 +815,26 @@ impl World<'_> {
             Found::Local {
                 written_type: Some(written),
                 scope,
-            } => match self.named_type(file, scope, &written, at, trail) {
-                Found::External => Answer::External,
-                ty => match ty.one().filter(|i| self.is_instance_of(*i)) {
-                    Some(class) => self.typed(class, name, call, trail),
-                    None if ty == Found::Missing && self.builtin(file, scope, &written) => {
-                        Answer::External
+            } => {
+                // `new X()` names the value `X`, and a written type names a type.
+                let (written, ty) = match written.strip_prefix("new ") {
+                    Some(made) => (made, self.named_type(file, scope, made, at, trail)),
+                    None => {
+                        let ty = self.annotated_type(file, scope, &written, at, trail);
+                        (written.as_str(), ty)
                     }
-                    None => Answer::Unresolved(Reason::UntypedReceiver),
-                },
-            },
+                };
+                match ty {
+                    Found::External => Answer::External,
+                    ty => match ty.one().filter(|i| self.is_instance_of(*i)) {
+                        Some(class) => self.typed(class, name, call, trail),
+                        None if ty == Found::Missing && self.builtin(file, scope, written) => {
+                            Answer::External
+                        }
+                        None => Answer::Unresolved(Reason::UntypedReceiver),
+                    },
+                }
+            }
             Found::Local { .. } => Answer::Unresolved(Reason::UntypedReceiver),
             Found::External => Answer::External,
             Found::Missing if self.builtin(file, site.scope, head) => Answer::External,
