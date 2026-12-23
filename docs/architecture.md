@@ -149,7 +149,7 @@ The effective limit is the smaller of the launch limit and the request limit. Ev
 
 The first cause recorded ends the request. If several are pending at the same check, take them in this order: failed, cancelled, `wall_ms`, `input_tokens`, `output_tokens`, `calls`, `reads`, `bytes_read`, `result_tokens`, `results`.
 
-**Reservations.** Every attempt is its own provider call with its own reservation, and that includes a retry. zexplore makes any retries itself, so a client library must not add hidden ones. When usage arrives, the measured amount replaces the reservation. If a call ends without usage, its whole reservation stays spent.
+**Reservations.** Every attempt is its own provider call with its own reservation, and that includes a retry. zexplore makes any retries itself, so a client library must not add hidden ones. When usage arrives, the measured amount replaces the reservation. If a call ends without usage, its whole reservation stays spent. The same holds for each total that its usage leaves unknown, until a measured value arrives. A missing figure never frees any of the limit.
 
 **Late replies.** The terminal result is written once and its status and reason never change. A call still in flight at that moment is listed with usage `missing` and its reservation as the upper bound, so the first reader sees an unknown total with a limit and not a low number. If the reply arrives later, discard its content. The MCP server fills in the usage on the existing record and marks when it did. That is not a second terminal result. A CLI process has already exited, so there the usage stays missing.
 
