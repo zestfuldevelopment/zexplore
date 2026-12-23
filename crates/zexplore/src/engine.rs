@@ -12,8 +12,8 @@
 //! expect.
 use crate::request::{Accepted, Limits, Query};
 use crate::result::{
-    Answer, Citation, FailureCode, Gap, QueryResult, Reference, Symbol, TextMatch, UnsupportedFile,
-    Usage,
+    Answer, Citation, Declaration, FailureCode, Gap, QueryResult, Reference, Symbol, TextMatch,
+    UnsupportedFile, Usage,
 };
 use crate::text::{Encoding, Looked, Names, look_at, places};
 use memchr::memmem::Finder;
@@ -386,7 +386,9 @@ impl Work<'_> {
             Gap::UnresolvedSites { sites, .. } => sites.as_slice(),
             _ => &[],
         });
+        let declared = symbols.iter().flat_map(|s| &s.declarations);
         let cited: Vec<Citation> = (symbols.iter().map(|s| &s.citation))
+            .chain(declared.map(|d| &d.citation))
             .chain(sites.iter().map(|s| &s.citation))
             .chain(open.map(|s| &s.citation))
             .cloned()
@@ -787,7 +789,16 @@ fn grammar(path: &str) -> Result<Grammar, Failed> {
 
 fn symbol(definition: StoredDefinition) -> Result<Symbol, Failed> {
     let grammar = grammar(&definition.path)?;
+    let declaration = |d: zexplore_syntax::facts::Declaration| Declaration {
+        name_at: d.at,
+        citation: Citation {
+            path: definition.path.clone(),
+            lines: d.extent,
+        },
+    };
+    let declarations = definition.declarations.into_iter().map(declaration);
     Ok(Symbol {
+        declarations: declarations.collect(),
         qualified_name: definition.qualified_name,
         kind: definition.kind,
         language: grammar.language(),

@@ -652,10 +652,34 @@ fn assigned_member(b: &mut Builder, target: Node, scope: ScopeId) {
     };
     let member = b.text(attribute);
     let own = is_own_object(b, object, scope);
-    match own && b.text(object) == "self" {
-        true => b.assigns_on_self(scope, member),
-        false => b.assigns_member(scope, member, own),
+    sets_property(b, object, member.clone(), scope);
+    b.assigns_member(scope, member, own);
+}
+
+/// Records that `object.member` is set, for the case that it is a property.
+fn sets_property(b: &mut Builder, object: Node, member: String, scope: ScopeId) {
+    match object.kind() {
+        "identifier" if is_own_object(b, object, scope) && b.text(object) == "self" => {}
+        "identifier" => {
+            let object = b.text(object);
+            b.assigned_on.push((scope, object, member));
+        }
+        // `Box().size = 1`
+        _ if constructed(b, object).is_some_and(|ty| is_class_name(&ty)) => {}
+        _ => _ = b.facts.replaced_properties.insert(member),
     }
+}
+
+/// Whether a value of this written type is an instance, as far as the name of the type tells.
+/// A value of the type `type[Box]` or `Any` may be a class.
+pub(super) fn is_class_name(ty: &str) -> bool {
+    let name = ty.trim_matches(['"', '\'']);
+    let name = name.strip_suffix("| None").unwrap_or(name).trim_end();
+    let last = name.rsplit('.').next().unwrap_or(name);
+    name.chars()
+        .all(|c| c.is_alphanumeric() || c == '_' || c == '.')
+        && last.starts_with(char::is_uppercase)
+        && !matches!(last, "Any" | "Type")
 }
 
 fn is_own_object(b: &Builder, object: Node, scope: ScopeId) -> bool {
@@ -705,6 +729,10 @@ fn set_attribute(b: &mut Builder, function: Node, arguments: Node, scope: ScopeI
     });
     if let (Some(object), Some(member)) = (object, member) {
         let own = dotted.is_none() && is_own_object(b, object, scope);
+        match dotted {
+            Some(_) => _ = b.facts.replaced_properties.insert(member.clone()),
+            None => sets_property(b, object, member.clone(), scope),
+        }
         b.assigns_member(scope, member, own);
     }
 }

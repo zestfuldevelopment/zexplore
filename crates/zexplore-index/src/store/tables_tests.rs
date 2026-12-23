@@ -15,7 +15,9 @@ use crate::worktree::Entry;
 use std::collections::BTreeSet;
 use zexplore_syntax::edges::{Edge, EdgeKind, Outcome, Reason, Target};
 use zexplore_syntax::evidence::EvidenceClass;
-use zexplore_syntax::facts::{Definition, Gaps, Language, Lines, Position, SymbolKind, Token};
+use zexplore_syntax::facts::{
+    Declaration, Definition, Gaps, Language, Lines, Position, SymbolKind, Token,
+};
 
 type Code = (&'static str, FileFacts, Vec<Edge>);
 
@@ -51,6 +53,7 @@ fn facts(definitions: Vec<Definition>) -> FileFacts {
         imports: Vec::new(),
         exports: vec![],
         assigned_members: Default::default(),
+        replaced_properties: Default::default(),
         gaps: Gaps::default(),
     }
 }
@@ -837,4 +840,35 @@ pub(super) fn stamp_of(view: &View) -> Result<u32, OpenError> {
         assert_eq!(sites[0].name.at.line, stamp);
     }
     Ok(stamp)
+}
+
+#[test]
+fn exp_acc_001_the_other_places_that_declare_a_symbol_follow_an_update() {
+    let dir = Dir::new("declarations");
+    let at = |line| Declaration {
+        at: Position { line, column: 5 },
+        extent: Lines {
+            first: line,
+            last: line + 1,
+        },
+    };
+    let mut w = writer(&dir);
+    // A setter is added, moves and goes away again.
+    for (n, declarations) in [vec![], vec![at(3), at(9)], vec![at(20)], vec![]]
+        .into_iter()
+        .enumerate()
+    {
+        let mut value = function("value", 1);
+        value.declarations = declarations.clone();
+        let facts = facts(vec![value, function("values", 30)]);
+        w.publish(&snapshot(&n.to_string()), None, |update| {
+            update.put_file(&stored("box.py"), Content::Code(&facts))
+        })
+        .unwrap();
+        with_view(&dir, |view| {
+            let found = |name| view.definitions(name).unwrap().remove(0).declarations;
+            assert_eq!(found("value"), declarations);
+            assert_eq!(found("values"), []);
+        });
+    }
 }

@@ -205,6 +205,11 @@ impl Project {
             let text = line(&symbol.citation.path, symbol.name_at.line);
             assert!(text[symbol.name_at.column as usize - 1..].starts_with(name));
             line(&symbol.citation.path, symbol.citation.lines.last);
+            for more in &symbol.declarations {
+                let text = line(&more.citation.path, more.name_at.line);
+                assert!(text[more.name_at.column as usize - 1..].starts_with(name));
+                line(&more.citation.path, more.citation.lines.last);
+            }
         }
     }
 }
@@ -1414,4 +1419,35 @@ fn exp_plat_003_mixed_line_endings_and_unicode_cite_the_right_lines() {
         assert_eq!(symbols[0].citation.lines, Lines { first, last });
         assert_eq!(symbols[0].citation.path, path);
     }
+}
+
+/// A setter that stands apart from its getter is part of the one symbol, and is cited.
+#[test]
+fn exp_acc_001_a_property_is_one_subject_that_says_where_its_setter_is() {
+    let box_ts = "export class Box {\n  get value() { return 1; }\n  values() {}\n  \
+                  set value(x) {}\n  grow() { this.value = 2; }\n}\n";
+    let use_of = edge(
+        "references",
+        "box.ts#Box.grow",
+        ("box.ts", 5, 17, "value"),
+        exact("box.ts#Box.value"),
+    );
+    let project = Project::new("property", &[("box.ts", box_ts)], &[use_of]);
+    let result = project.ask(references("value"));
+    assert_eq!(subjects(&result), ["box.ts#Box.value"]);
+    assert_eq!(sites(&result), ["references box.ts:5:17"]);
+    assert!(!codes(&result).contains(&"several_symbols".to_owned()));
+    let json = serde_json::to_value(&result).unwrap();
+    let property = &json["answer"]["subjects"][0];
+    assert_eq!(
+        property["citation"]["lines"],
+        json!({"first": 2, "last": 2})
+    );
+    assert_eq!(
+        property["declarations"],
+        json!([{"name_at": {"line": 4, "column": 7},
+            "citation": {"path": "box.ts", "lines": {"first": 4, "last": 4}}}])
+    );
+    let other = serde_json::to_value(project.ask(definitions("values"))).unwrap();
+    assert!(other["answer"]["symbols"][0].get("declarations").is_none());
 }

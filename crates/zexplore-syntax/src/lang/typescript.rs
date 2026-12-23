@@ -784,7 +784,12 @@ fn set_members(b: &mut Builder, function: Node, arguments: Node, scope: ScopeId)
         }
         _ => {}
     }
+    // The others assign, which runs the setter of a property.
+    let defines = callee.contains(".defineProp");
     for (object, member) in members {
+        if defines {
+            b.facts.replaced_properties.insert(member.clone());
+        }
         let own = object.kind() == "this" && is_class_this(b, scope);
         b.assigns_member(scope, member, own);
     }
@@ -821,10 +826,8 @@ fn assigned(b: &mut Builder, left: Node, scope: ScopeId, holds: Holds) {
                 };
                 let object = node.child_by_field_name("object");
                 if let (Some(object), Some(member)) = (object, member) {
-                    match object.kind() == "this" && is_class_this(b, scope) {
-                        true => b.assigns_on_self(scope, member),
-                        false => b.assigns_member(scope, member, false),
-                    }
+                    let own = object.kind() == "this" && is_class_this(b, scope);
+                    b.assigns_member(scope, member, own);
                 }
             }
             _ => stack.extend(children(node)),

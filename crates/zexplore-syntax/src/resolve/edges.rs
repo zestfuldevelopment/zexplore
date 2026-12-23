@@ -526,6 +526,10 @@ impl World<'_> {
         }
         self.note(Key::Replaced(name.to_string()));
         let language = self.files[f].facts.language;
+        // Assigning a property on an object runs its setter and leaves it in place.
+        if definition.property {
+            return self.replaced_properties.contains(&(language, name));
+        }
         let same_language = |class: &Item| matches!(class, Item::Def(f, _) if self.files[*f].facts.language == language);
         self.assigned_outside.contains(&(language, name))
             || !in_module

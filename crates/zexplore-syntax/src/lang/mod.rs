@@ -127,7 +127,7 @@ fn on_this_thread(grammar: Grammar, source: &[u8]) -> FileFacts {
         own_this: HashSet::new(),
         annotated: HashSet::new(),
         assigned: Vec::new(),
-        assigned_on_self: Vec::new(),
+        assigned_on: Vec::new(),
         accessors: HashMap::new(),
         signatures: Vec::new(),
         accessor: None,
@@ -140,6 +140,7 @@ fn on_this_thread(grammar: Grammar, source: &[u8]) -> FileFacts {
             imports: Vec::new(),
             exports: Vec::new(),
             assigned_members: BTreeSet::new(),
+            replaced_properties: BTreeSet::new(),
             gaps: Gaps {
                 parse_errors: count_errors(&tree),
                 ..Gaps::default()
@@ -156,7 +157,7 @@ fn on_this_thread(grammar: Grammar, source: &[u8]) -> FileFacts {
         Grammar::Python => python::walk(&mut b, root, 0, 0),
     }
     b.settle_assignments();
-    b.settle_members();
+    b.settle_properties();
     drop_nameless(&mut b.facts);
     b.facts
 }
@@ -278,8 +279,8 @@ struct Builder<'a> {
     /// Assignments to a name that may be a local: where, and what the new value holds. They
     /// are applied when every declaration has been read.
     assigned: Vec<(ScopeId, String, Holds)>,
-    /// Members of a type that a method assigns on its own object by plain assignment.
-    assigned_on_self: Vec<(ScopeId, String)>,
+    /// Members that Python code assigns: the scope, the name of the object and the member.
+    assigned_on: Vec<(ScopeId, String, String)>,
     /// The properties of TypeScript types that have an accessor so far: the scope of the
     /// members, whether it is static, and the name.
     accessors: HashMap<(ScopeId, bool, String), DefinitionId>,
@@ -507,24 +508,17 @@ impl Builder<'_> {
         }
     }
 
-    /// A method assigns `member` on its own object, as in `self.read = f`. That replaces a method
-    /// and runs the setter of a property.
-    fn assigns_on_self(&mut self, scope: ScopeId, member: String) {
-        match self.type_around(scope) {
-            Some(ty) => self.assigned_on_self.push((ty, member)),
-            None => _ = self.facts.assigned_members.insert(member),
-        }
-    }
-
-    /// Decides what [`Self::assigns_on_self`] replaced, when every member has been read.
-    fn settle_members(&mut self) {
-        for (ty, member) in std::mem::take(&mut self.assigned_on_self) {
-            let definitions = &self.facts.definitions;
-            let is_property =
-                |b: &Binding| matches!(b, Binding::Definition(d) if definitions[*d].property);
-            let bound = self.facts.scopes[ty].names.get(&member);
-            if !bound.is_some_and(|bound| bound.iter().all(is_property)) {
-                self.facts.scopes[ty].reassigned.insert(member);
+    /// Decides which Python assignments on a named object replace a property, when every
+    /// binding is known: those on a class or on what may be one. On an instance they run the
+    /// setter, or fail if there is none.
+    fn settle_properties(&mut self) {
+        for (scope, object, member) in std::mem::take(&mut self.assigned_on) {
+            let scopes = &self.facts.scopes;
+            let mut around = std::iter::successors(Some(scope), |s| scopes[*s].parent);
+            let bound = around.find_map(|s| scopes[s].names.get(&object));
+            let is_instance = |b: &Binding| matches!(b, Binding::Local { written_type: Some(ty), .. } if python::is_class_name(ty));
+            if !bound.is_some_and(|bound| bound.iter().all(is_instance)) {
+                self.facts.replaced_properties.insert(member);
             }
         }
     }

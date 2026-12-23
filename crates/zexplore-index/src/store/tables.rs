@@ -8,7 +8,9 @@ use rusqlite::{Connection, OptionalExtension, Params, Row, Statement, Transactio
 use std::collections::{BTreeMap, BTreeSet};
 use zexplore_syntax::edges::{Edge, EdgeKind, Outcome, Reason, Target};
 use zexplore_syntax::evidence::EvidenceClass;
-use zexplore_syntax::facts::{Definition, FileFacts, Gaps, Lines, Position, SymbolKind, Token};
+use zexplore_syntax::facts::{
+    Declaration, Definition, FileFacts, Gaps, Lines, Position, SymbolKind, Token,
+};
 
 /// References between rows are checked at the commit, so files can be written in any order and an
 /// update that leaves an edge without its target publishes nothing.
@@ -48,6 +50,8 @@ CREATE TABLE IF NOT EXISTS definition(
     column INTEGER NOT NULL,
     first INTEGER NOT NULL,
     last INTEGER NOT NULL,
+    -- JSON, in source order. NULL if this is the only place that declares it.
+    declarations TEXT,
     UNIQUE (file, qualified_name)
 );
 CREATE INDEX IF NOT EXISTS definition_name ON definition(name);
@@ -395,6 +399,8 @@ impl Update<'_> {
                 let what = format!("two definitions are called {}", d.qualified_name);
                 return Err(OpenError::Rejected(what));
             }
+            let declarations = (!d.declarations.is_empty())
+                .then(|| serde_json::to_string(&d.declarations).expect("they are plain numbers"));
             let row = params![
                 old.remove(&d.qualified_name),
                 file,
@@ -405,13 +411,15 @@ impl Update<'_> {
                 d.name.at.column,
                 d.extent.first,
                 d.extent.last,
+                declarations,
             ];
             self.0
                 .prepare_cached(
-                    "INSERT INTO definition VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    "INSERT INTO definition VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                      ON CONFLICT(id) DO UPDATE SET name = excluded.name, kind = excluded.kind,
                          line = excluded.line, column = excluded.column,
-                         first = excluded.first, last = excluded.last",
+                         first = excluded.first, last = excluded.last,
+                         declarations = excluded.declarations",
                 )?
                 .execute(row)?;
         }
@@ -610,6 +618,8 @@ pub struct StoredDefinition {
     pub kind: SymbolKind,
     pub name: Token,
     pub extent: Lines,
+    /// The other places in the file that declare it, in source order.
+    pub declarations: Vec<Declaration>,
 }
 
 /// A use of a name.
@@ -626,7 +636,8 @@ pub struct StoredSite {
 }
 
 const DEFINITION: &str =
-    "SELECT d.id, f.path, d.qualified_name, d.kind, d.name, d.line, d.column, d.first, d.last
+    "SELECT d.id, f.path, d.qualified_name, d.kind, d.name, d.line, d.column, d.first, d.last,
+         d.declarations
      FROM definition d JOIN file f ON f.id = d.file";
 
 fn read_definitions(
@@ -652,6 +663,10 @@ fn read_definitions(
             extent: Lines {
                 first: r.get(7)?,
                 last: r.get(8)?,
+            },
+            declarations: match r.get::<_, Option<String>>(9)? {
+                Some(text) => serde_json::from_str(&text).map_err(damaged)?,
+                None => Vec::new(),
             },
         });
     }

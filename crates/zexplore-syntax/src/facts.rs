@@ -261,5 +261,10 @@ pub struct FileFacts {
     /// `obj.read = f` or `setattr(A, "read", f)`. A method of such a name may not be what
     /// runs.
     pub assigned_members: BTreeSet<String>,
+    /// The names of members that this file sets in a way that replaces a property of that name
+    /// too, as `Object.defineProperty(A.prototype, "size", ..)` or, on a Python class, `A.size = f`
+    /// does. An assignment on an object only runs the property's setter.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub replaced_properties: BTreeSet<String>,
     pub gaps: Gaps,
 }

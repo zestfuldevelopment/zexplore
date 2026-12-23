@@ -1,8 +1,8 @@
 # They are one symbol, also with a method between them. Assigning it runs the setter and
-# replaces nothing.
+# replaces nothing. For the method Bag.value the name alone is compared, so it may be replaced.
 a.ts:2 held calls Syntactic -> a.ts#Box.held
 a.ts:4 store calls Syntactic -> a.ts#Box.store
 a.ts:6 value references Syntactic -> a.ts#Box.value
 a.ts:6 value references Syntactic -> a.ts#Box.value
-a.ts:11 value calls Syntactic -> a.ts#Bag.value
+a.ts:11 value calls Inferred -> a.ts#Bag.value
 a.ts:18 size references Inferred -> a.ts#Shape.size
