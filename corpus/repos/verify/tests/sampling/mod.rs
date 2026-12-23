@@ -98,6 +98,12 @@ impl Fixture {
         self.put("draw.json", &draw.to_string());
     }
 
+    pub fn language(&self, language: &str) {
+        let mut draw = self.json("draw.json");
+        draw["language"] = json!(language);
+        self.put("draw.json", &draw.to_string());
+    }
+
     /// Seals after both labellers agreed on everything that is settled.
     pub fn finish(&self) {
         let settled = self.get("settled.txt");
@@ -150,7 +156,10 @@ impl Fixture {
         let heads = text.lines().filter(|line| !line.starts_with(' '));
         heads
             .map(|line| line.split_once(' ').unwrap())
-            .map(|(number, place)| (place.to_string(), number.to_string()))
+            .map(|(number, place)| {
+                let place = place.trim_end_matches(" (whole line)");
+                (place.to_string(), number.to_string())
+            })
             .collect()
     }
 }

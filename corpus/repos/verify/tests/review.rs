@@ -169,9 +169,9 @@ fn exp_acc_005_what_the_copy_lacks_is_sealed_and_can_be_named() {
     assert_eq!(sealed["not_in_the_copy"], left_out);
 }
 
-/// Twelve functions, each with a name of its own, and one declared twice.
+/// Twelve functions, each with a name of its own and a call to itself.
 fn many() -> String {
-    let own = (0..12).map(|i| format!("def f{i}(): pass\n"));
+    let own = (0..12).map(|i| format!("def f{i}(): f{i}()\n"));
     own.collect()
 }
 
@@ -186,8 +186,9 @@ fn exp_acc_005_another_declaration_makes_room_for_the_next_symbol() {
         let mut parts = place.split(':').skip(1);
         let line: usize = parts.next().unwrap().parse().unwrap();
         match parts.next() {
-            None => format!("defines f{}", line - 1),
-            Some(_) => "definition".to_string(),
+            None => format!("defines f{}:5", line - 1),
+            Some("5") => "definition".to_string(),
+            Some(_) => format!("calls m.py:{line}:5 syntax"),
         }
     };
     let lines = numbers.iter().map(|(p, n)| format!("{n} {}\n", label(p)));

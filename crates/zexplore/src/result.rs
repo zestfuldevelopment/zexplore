@@ -4,7 +4,7 @@
 //! **Not a published contract yet.** The architecture names the parts of a result. The field names
 //! and the codes in [`Gap`] are a proposal until the CLI and MCP return them in ZE-M2.
 use crate::request::{Part, Refusal, Refused};
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 use zexplore_index::snapshot::Snapshot;
 pub use zexplore_syntax::edges::EdgeKind;
 use zexplore_syntax::evidence::Evidence;
@@ -216,8 +216,27 @@ pub struct Failure {
     pub text: String,
 }
 
+/// The version of the result format. What may be added without a new one is in "Reading a result"
+/// in docs/architecture.md.
+pub const RESULT_VERSION: u32 = 1;
+
+/// Nothing in a result of an unknown version may be interpreted.
+fn known_version<'de, D: Deserializer<'de>>(from: D) -> Result<u32, D::Error> {
+    let version = u32::deserialize(from)?;
+    if version == RESULT_VERSION {
+        return Ok(version);
+    }
+    let text =
+        format!("this is version {version} of the result, and only {RESULT_VERSION} is known");
+    Err(serde::de::Error::custom(text))
+}
+
+/// Reading one refuses every status, code and class that this version does not know. A program
+/// that has to go on then needs a more tolerant reader.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct QueryResult {
+    #[serde(deserialize_with = "known_version")]
+    pub version: u32,
     pub request_id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub correlation_id: Option<String>,
@@ -278,6 +297,7 @@ impl QueryResult {
             empty: answer.is_empty().then_some(empty),
         };
         QueryResult {
+            version: RESULT_VERSION,
             request_id,
             correlation_id,
             status,
@@ -299,6 +319,7 @@ impl QueryResult {
         usage: Usage,
     ) -> QueryResult {
         QueryResult {
+            version: RESULT_VERSION,
             request_id,
             correlation_id,
             status: Status::Failed,
@@ -339,6 +360,7 @@ impl QueryResult {
             },
         };
         QueryResult {
+            version: RESULT_VERSION,
             request_id,
             correlation_id: refusal.correlation_id,
             status,

@@ -940,6 +940,110 @@ fn exp_cov_002_a_file_outside_the_requested_scope_is_not_called_skipped() {
     }
 }
 
+/// The files in docs/samples/results, by name. `edit` makes one by changing a single place in the
+/// text of another.
+fn samples() -> Vec<(&'static str, String)> {
+    let number = |n: u32| format!("00000000-0000-4000-8000-{n:012}");
+    let text = |n, mut result: QueryResult| {
+        result.request_id = number(n);
+        result.usage.wall_ms = result.usage.wall_ms.map(|ms| ms.min(1));
+        serde_json::to_string_pretty(&result).unwrap() + "\n"
+    };
+    let small = two_parsers("sample-complete");
+    let asked = with(
+        in_file("parse_config", "config.py"),
+        "correlation_id",
+        json!(number(100)),
+    );
+    let complete = text(1, small.ask(asked));
+
+    let parser = "pub fn parse_config(text: &str) -> usize {\n    text.len()\n}\n";
+    let lib = "pub mod config;\npub mod legacy;\n\nuse config::parse_config;\n\n\
+        pub fn load(text: &str) -> usize {\n    parse_config(text)\n}\n";
+    let files = [
+        ("src/config.rs", parser),
+        ("src/legacy.rs", parser),
+        ("src/lib.rs", lib),
+    ];
+    let to_config = |kind, from, line, column| {
+        let at = ("src/lib.rs", line, column, "parse_config");
+        edge(kind, from, at, exact("src/config.rs#parse_config"))
+    };
+    let edges = [
+        to_config("imports", "src/lib.rs#", 4, 13),
+        to_config("calls", "src/lib.rs#load", 7, 5),
+    ];
+    let rust = Project::new("sample-partial", &files, &edges);
+    let partial = text(2, rust.ask(in_file("parse_config", "src/config.rs")));
+
+    let refused = |n, request: Value| {
+        let grant = Scope::paths(&["src"]).unwrap();
+        let refusal = Request::parse(&request.to_string()).unwrap().accept(&grant);
+        text(n, QueryResult::refused(String::new(), refusal.unwrap_err()))
+    };
+    let target = json!({"name": "parse_config"});
+    let denied = refused(
+        3,
+        json!({"version": 1, "operation": "references",
+        "target": target, "scope": ["other"]}),
+    );
+    let unsupported = refused(
+        4,
+        json!({"version": 1, "operation": "callers", "target": target}),
+    );
+
+    // The rest is made up, each by changing one real result.
+    let edit = |text: &str, old: &str, new: &str| {
+        assert_eq!(text.matches(old).count(), 1, "{old}");
+        text.replace(old, new)
+    };
+    let version = edit(&complete, "\"version\": 1,", "\"version\": 2,");
+    let status = "\"status\": \"complete\",";
+    let new_status = edit(&complete, status, "\"status\": \"made_up_status\",");
+    let reason = edit(&partial, "unexpanded_macros", "made_up_reason");
+    let failure = edit(&unsupported, "\"unsupported\"", "\"made_up_code\"");
+    let failure = edit(&failure, "    \"part\": \"operation\",\n", "");
+    let failure = edit(&failure, "\"bytes_read\": 0", "\"bytes_read\": null");
+    let failure = edit(&failure, "\"wall_ms\": 0", "\"wall_ms\": 1");
+    let field = format!("{status}\n  \"made_up_field\": true,");
+    let parts = edit(&complete, status, &field);
+    let (before, last) = parts.rsplit_once("\"syntactic\"").unwrap();
+    let parts = format!("{before}\"made_up_class\"{last}");
+    vec![
+        ("complete", complete),
+        ("partial", partial),
+        ("denied", denied),
+        ("unsupported", unsupported),
+        ("unknown-version", version),
+        ("unknown-status", new_status),
+        ("unknown-failure-code", failure),
+        ("unknown-partial-reason", reason),
+        ("unknown-field-and-class", parts),
+    ]
+}
+
+/// EXP-COV-003: the published sample results are what this version writes. To write them again,
+/// run this test with `ZEXPLORE_WRITE_SAMPLES=1` and look at the difference.
+#[test]
+fn exp_cov_003_the_sample_results_are_current() {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/samples/results");
+    let samples = samples();
+    for (name, text) in &samples {
+        let file = dir.join(format!("{name}.json"));
+        if std::env::var_os("ZEXPLORE_WRITE_SAMPLES").is_some() {
+            fs::write(&file, text).unwrap();
+        }
+        assert_eq!(fs::read_to_string(file).unwrap(), *text, "{name}");
+        // The types of this version read a result only if they know everything that matters.
+        let read = serde_json::from_str::<QueryResult>(text);
+        let is_real = !name.starts_with("unknown-");
+        assert_eq!(read.is_ok(), is_real, "{name}");
+    }
+    let files = fs::read_dir(&dir).unwrap().map(|e| e.unwrap().path());
+    let files = files.filter(|path| path.extension().is_some_and(|e| e == "json"));
+    assert_eq!(files.count(), samples.len());
+}
+
 /// EXP-COV-002: a file that the request leaves out counts once, and only if it is missing now.
 #[test]
 fn exp_cov_002_files_outside_the_requested_scope_are_counted_like_those_inside() {
