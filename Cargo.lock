@@ -789,6 +789,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "zexplore-ask"
+version = "0.0.0"
+dependencies = [
+ "serde_json",
+ "zexplore",
+ "zexplore-index",
+ "zexplore-syntax",
+]
+
+[[package]]
 name = "zexplore-eval"
 version = "0.0.0"
 dependencies = [

@@ -1,0 +1,49 @@
+use std::path::Path;
+use std::process::ExitCode;
+
+const HELP: &str = "\
+zexplore-ask: asks the engine many questions, for the accuracy scorers
+
+  answers <questions.jsonl> --fixtures <dir> --work <empty dir>
+      Print each question of `zexplore-eval score questions` with its answer.
+  sample --repository <dir> --copy <dir> --work <empty dir> --out <folder>
+      Write reported.jsonl and complete.jsonl, and print only numbers.
+
+Exit status: 0 done, 2 stopped. A run that stops writes no list.";
+
+fn main() -> ExitCode {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    let done = match args[..] {
+        ["answers", questions, "--fixtures", fixtures, "--work", work] => {
+            let text = std::fs::read_to_string(questions);
+            let text = text.map_err(|e| format!("{questions}: {e}"));
+            text.and_then(|text| zexplore_ask::answers(&text, Path::new(fixtures), Path::new(work)))
+        }
+        [
+            "sample",
+            "--repository",
+            repository,
+            "--copy",
+            copy,
+            "--work",
+            work,
+            "--out",
+            out,
+        ] => {
+            let [repository, copy, work, out] = [repository, copy, work, out].map(Path::new);
+            zexplore_ask::sample(repository, copy, work, out).map(|counts| format!("{counts:#}\n"))
+        }
+        _ => Err(format!("unrecognised arguments\n\n{HELP}")),
+    };
+    match done {
+        Ok(text) => {
+            print!("{text}");
+            ExitCode::SUCCESS
+        }
+        Err(e) => {
+            eprintln!("zexplore-ask: {e}");
+            ExitCode::from(2)
+        }
+    }
+}
