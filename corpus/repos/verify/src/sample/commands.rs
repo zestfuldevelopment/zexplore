@@ -247,6 +247,18 @@ impl Labels {
         named.chain(defined).cloned().collect()
     }
 
+    /// What a tool needs to establish each reference of a unit, by its target.
+    fn needs(&self, unit: usize) -> BTreeSet<(&Place, &str)> {
+        let roles = self.roles.get(&unit).into_iter().flatten();
+        let needs = roles.filter_map(|role| match role {
+            Role::Reference {
+                target, requires, ..
+            } => Some((target, requires.as_str())),
+            _ => None,
+        });
+        needs.collect()
+    }
+
     fn same(&self, other: &Labels, unit: usize) -> bool {
         let roles = |labels: &Labels| labels.roles.get(&unit).cloned().unwrap_or_default();
         let (one, two) = (roles(self), roles(other));
@@ -270,6 +282,8 @@ fn compare_units(
     two: &Labels,
 ) -> Compared {
     let (mut differences, mut kind, mut either, mut target) = (BTreeSet::new(), 0, 0, 0);
+    // What is needed decides whether the engine's evidence is overclaimed, so it has its own count.
+    let (mut references, mut needs) = (0, 0);
     let twice = sample.second(units);
     for unit in &twice {
         let place = &units[unit].place;
@@ -278,6 +292,11 @@ fn compare_units(
         if !a.is_empty() || !b.is_empty() {
             either += 1;
             target += usize::from(a == b);
+        }
+        let (c, d) = (one.needs(*unit), two.needs(*unit));
+        if a == b && !(c.is_empty() && d.is_empty()) {
+            references += 1;
+            needs += usize::from(c == d);
         }
         if !one.same(two, *unit) {
             differences.insert(*unit);
@@ -291,6 +310,7 @@ fn compare_units(
     let counts = json!({
         "labelled_twice": twice.len(), "agree_on_kind": kind,
         "symbol_for_either": either, "agree_on_target": target,
+        "reference_with_same_target": references, "agree_on_needs": needs,
         "differences": differences.len(), "check_asked_for": asked, "checked": checked.len()});
     Compared {
         differences,

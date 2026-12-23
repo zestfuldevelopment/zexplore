@@ -298,6 +298,53 @@ fn exp_acc_001_what_is_reported_stays_out_of_messages() {
     }
 }
 
+/// Whether a target can be found with `syntax` or only with `types` decides what is overclaimed.
+#[test]
+fn exp_acc_001_agreement_on_what_is_needed_has_its_own_count() {
+    // `parse` and `parse_config` are defined on lines 1 and 2, and used in turn after them.
+    let uses = (0..20).map(|i| ["parse()\n", "parse_config()\n"][i % 2]);
+    let defined = ["def parse(): pass\n", "def parse_config(): pass\n"];
+    let text: String = defined.into_iter().chain(uses).collect();
+    let f = Fixture::with("needs", true, &[("m.py", text.as_bytes())]);
+    f.put("reported.jsonl", "");
+    f.batches(json!([{"pairs": 0, "names": 99, "lines": 99}]));
+    f.ok(&["units"]);
+    // Labels a sheet. The first `other` uses need `types`.
+    let label = |sheet: &str, mut other: usize| {
+        let label = |(place, number): (String, String)| {
+            let at: Vec<&str> = place.split(':').skip(1).collect();
+            let line: usize = at[0].parse().unwrap();
+            let label = match (line, at.get(1)) {
+                (1, None) => "defines parse".into(),
+                (2, None) => "defines parse_config".into(),
+                (1 | 2, Some(&"5")) => "definition".into(),
+                (3.., Some(&"1")) => {
+                    let needs = if other > 0 { "types" } else { "syntax" };
+                    other = other.saturating_sub(1);
+                    format!("calls m.py:{} {needs}", 2 - line % 2)
+                }
+                _ => "none".to_string(),
+            };
+            format!("{number} {label}\n")
+        };
+        f.numbers(sheet).into_iter().map(label).collect::<String>()
+    };
+    f.put("first.txt", &label("units-1", 0));
+    let compare = |other: usize| {
+        f.put("second.txt", &label("second-1", other));
+        let counts: Value = serde_json::from_str(&f.ok(&["compare", "units"])).unwrap();
+        assert_eq!(counts["agree_on_kind"], counts["labelled_twice"]);
+        assert_eq!(counts["agree_on_target"], counts["symbol_for_either"]);
+        assert_eq!(counts["differences"], json!(other));
+        let count = |name: &str| counts[name].as_u64().unwrap();
+        (count("reference_with_same_target"), count("agree_on_needs"))
+    };
+    let (references, same) = compare(0);
+    assert!(references > 2, "{references}");
+    assert_eq!(same, references);
+    assert_eq!(compare(2), (references, references - 2));
+}
+
 /// Rust answers are never complete, so the plan asks for whole ones in the other languages only.
 #[test]
 fn exp_acc_001_rust_is_sealed_without_whole_answers() {

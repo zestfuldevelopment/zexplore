@@ -195,7 +195,11 @@ The labellers get A and B as one mixed list of positions. They are not told whic
 - **A note** after `#` is not scored. explore-review sees it when settling.
 - **An error** gives the unit number and one of five causes: no entry, not a valid entry, no such place, ambiguous, or changed after it was fixed.
 
-**Agreement** is published for each language in two parts: whether a unit is a reference or definition in the repository, over all units labelled twice, and which target it has, over those that at least one labeller called a reference or definition. A unit that only one of them called that is a disagreement in both.
+**Agreement** is published for each language in three parts:
+
+- whether a unit is a reference or definition in the repository, over all units labelled twice
+- which target it has, over those that at least one labeller called a reference or definition. A unit that only one of them called that is a disagreement here and in the first part.
+- what is needed to find the target, such as `syntax` or `types`, over the references where both name the same target. It has a count of its own because it decides whether the engine's evidence is overclaimed.
 
 **explore-review settles the differences** from the source. Both labellers run on the same model, so they can share a mistake that their agreement hides. explore-review runs on a different one, and also checks a random 10% of the labels nobody disagreed on, at least 40 for each language, which is 20 for each repository over all batches. Half of those are labelled references or definitions. Of the whole answers that only one labeller gave, they check one in ten.
 
@@ -207,7 +211,7 @@ The labellers get A and B as one mixed list of positions. They are not told whic
 
 **If there are fewer cases to check than asked for,** check all of them, and fill the gap from the other half where there is one. The report gives the number asked for and the number checked. This also holds for the check after scoring.
 
-If target agreement is under 90% in a language, or more than 5% of the checked labels are wrong, find the cause, correct the rule and label that language again in full, before scoring.
+If agreement on the target or on what is needed is under 90% in a language, or more than 5% of the checked labels are wrong, find the cause, correct the rule and label that language again in full, before scoring.
 
 **After scoring,** a label error would count against the engine, and the floor allows only three wrong answers. So explore-review reads the source again for every answer in A and D that was graded wrong or overclaimed, and sees both targets without being told which is the engine's. To avoid correcting only in the engine's favour, they do the same for as many answers graded right, and for at least 20 in each language. If one of those turns out wrong, they check all of A in that language. Every correction is listed beside the original label, and the result is published before and after the corrections. A correction applies wherever that position is used. If one changes whether a unit in B or C qualifies, the unit leaves the count and is not replaced.
 
@@ -259,7 +263,7 @@ On 2026-12-23, in one pinned Python repository, with a fresh helper on claude-so
 | --- | --- |
 | Identifiers that are references to a measured symbol | 14 of 50 |
 | Lines that hold a definition | 18 of 100 |
-| Units labelled twice with the same result | 31 of 31. 8 of them name a symbol, and the targets agree too |
+| Units labelled twice with the same result | 31 of 31. 8 of them name a symbol, and the targets and what is needed to find them agree too |
 | Tokens of the first labeller, cache reads included | 3.63 million, of which 97% were cache reads |
 
 - **It says little about how good the labels are.** Both labellers run on the same model, so they can share a mistake, and few of the units were hard.
