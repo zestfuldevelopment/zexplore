@@ -861,6 +861,16 @@ impl World<'_> {
         let mut found = self.lexical(file, site.scope, head, at, before, trail);
         // A Rust module is not a value, so `x.name` never starts at one.
         for part in parts {
+            if let Found::Items(items) = &found
+                && items.len() > 1
+                && self.may_be_a_module(items)
+            {
+                found = Found::items(self.in_each(items, part, before, trail));
+                if found == Found::Missing {
+                    return Answer::Unresolved(Reason::Ambiguous);
+                }
+                continue;
+            }
             found = match found.one() {
                 Some(item) => self.member(item, part, before, trail),
                 // The type of `x.part` is not known from that of `x`.
@@ -900,7 +910,12 @@ impl World<'_> {
             Found::Missing => Answer::Unresolved(Reason::UntypedReceiver),
             Found::Items(items) => {
                 let [item] = items[..] else {
-                    return Answer::Unresolved(Reason::Ambiguous);
+                    // A member of a name for two modules may be that of either.
+                    let among = match self.may_be_a_module(&items) {
+                        true => self.in_each(&items, name, want, trail),
+                        false => Vec::new(),
+                    };
+                    return Answer::Among(Reason::Ambiguous, among);
                 };
                 let kind = self.kind_of(item);
                 let module = matches!(kind, None | Some(SymbolKind::Module));
@@ -932,6 +947,24 @@ impl World<'_> {
                 }
             }
         }
+    }
+
+    fn may_be_a_module(&self, items: &[Item]) -> bool {
+        let is_module = |i: &Item| matches!(self.kind_of(*i), None | Some(SymbolKind::Module));
+        items.iter().any(is_module)
+    }
+
+    /// What `name` is in any of these.
+    fn in_each(&self, items: &[Item], name: &str, want: Want, trail: &mut Trail) -> Vec<Item> {
+        let mut all = Vec::new();
+        for item in items {
+            if let Found::Items(found) = self.member(*item, name, want, trail) {
+                all.extend(found);
+            }
+        }
+        all.sort();
+        all.dedup();
+        all
     }
 
     /// `super().name` of a Python class: what comes after the class in the order of the

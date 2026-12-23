@@ -391,6 +391,41 @@ fn exp_cov_002_a_module_that_is_passed_on_takes_its_symbols_with_it() {
             wrong.push(format!("python a candidate, {subject}"));
         }
     }
+    // A member of a name for two modules, of which one has it.
+    let load = "def load():\n    pass\n";
+    let either =
+        "try:\n    import app.second as m\nexcept ImportError:\n    import app.twin as m\n";
+    for (name, subject, first, main) in [
+        (
+            "the member",
+            "app/first.py",
+            load,
+            "for f in vars(m.ALL).values():\n    f()\n",
+        ),
+        (
+            "a member of the member",
+            "app/inner.py",
+            "import app.inner as inner\n",
+            "register(m.ALL.inner)\n",
+        ),
+    ] {
+        let main = format!("{either}{main}def run(o):\n    o.go()\n");
+        let other = if subject == "app/first.py" {
+            ("app/inner.py", load)
+        } else {
+            ("app/first.py", first)
+        };
+        let files = [
+            (subject, load),
+            other,
+            ("app/second.py", "import app.first as ALL\n"),
+            ("app/twin.py", load),
+            ("app/third.py", main.as_str()),
+        ];
+        if open_places(&files).is_empty() {
+            wrong.push(format!("python {name} of one of two modules"));
+        }
+    }
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
