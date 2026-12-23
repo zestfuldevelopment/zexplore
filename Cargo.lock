@@ -793,6 +793,7 @@ name = "zexplore-ask"
 version = "0.0.0"
 dependencies = [
  "serde_json",
+ "sha2",
  "zexplore",
  "zexplore-index",
  "zexplore-syntax",

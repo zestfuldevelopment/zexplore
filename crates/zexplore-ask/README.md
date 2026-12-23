@@ -6,15 +6,31 @@ It uses only the engine's public interface, so it sees what any caller sees.
 
 ```sh
 zexplore-eval score questions corpus/fixtures > questions.jsonl
-zexplore-ask answers questions.jsonl --fixtures corpus/fixtures --work <empty dir> > results.jsonl
+zexplore-ask answers questions.jsonl --fixtures corpus/fixtures --work <empty dir> --out <folder>
 zexplore-ask sample --repository <dir> --copy <dir> --work <empty dir> --out <folder>
 ```
 
-- **`answers`** makes a Git repository of each fixture in the work directory, and adds the engine's answer to each question as `result`.
-- **`sample`** asks for the uses of every name that the repository defines, once in the repository and once in the copy with only the files that zexplore reads. It writes `reported.jsonl` and `complete.jsonl` for the [plan for unseen code](../../docs/evaluation/unseen-code.md), and prints only numbers.
+- **`answers`** makes a Git repository of each fixture in the work directory. It writes `results.jsonl`, which is each question with the engine's answer as `result`.
+- **`sample`** asks for the uses of every name that the repository defines: in the repository, in the copy with only the files that zexplore reads, and in the folder of each file that defines the name. It writes the files below for the [plan for unseen code](../../docs/evaluation/unseen-code.md).
 
-**It stops at the first answer that could make a list look whole when it is not:** one that failed, that a limit ended, or that names files that changed since they were indexed. It then writes nothing. Files that the engine skips by design, such as links and submodules, do not stop it. It prints how many answers had them.
+| File | One line for each | Content |
+| --- | --- | --- |
+| `reported.jsonl` | Use that the engine reports in the repository | `site`, `target`, `module`, `evidence` |
+| `complete.jsonl` | Name, in the repository and in the copy | `name`, `scope`, `operation`, `complete` |
+| `folders.jsonl` | Name and folder | `folder`, `name`, `operation`, `complete` |
+
+A complete answer also has `definition` and `uses`, as places.
+
+**Both also write `run.json`** and print it: the commit that the program and its engine were built from, the kind of build, and the SHA-256 of each file. The commit ends in "with changes" if the sources were not those of the commit.
+
+**It never prints a name, a path or an answer,** because whoever runs it on a sealed repository may not see them. An error gives the number of the question. Only for the fixtures, which are public, it names the fixture.
+
+**It stops at the first answer that could make a list look whole when it is not,** and then writes nothing:
+
+- one that failed, or that a limit ended
+- one that says that files changed since they were indexed
+- one that says that a file was skipped, unless it is a link or a submodule. The engine never follows those. `answers_with_links` counts the answers that had them.
 
 **What the lists cannot hold:** uses of a file's own module, because no name leads to it. Sites without a certain target, uses of something outside the repository, and overrides are left out on purpose.
 
-Use a release build. The engine compares the whole repository with its index for every question.
+Use a release build. The engine compares the whole repository with its index for every question. It never replaces a file that is there already.

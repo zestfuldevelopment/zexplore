@@ -1,7 +1,12 @@
 //! Asks the engine many questions, for the accuracy scorers (EXP-ACC-001, EXP-ACC-005,
 //! EXP-COV-002). See the README for the commands and for what the lists leave out.
+//!
+//! No message may show a name, a path or an answer, because whoever runs this on a sealed
+//! repository may not see them. So an error says which question it was by its number only.
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -17,16 +22,56 @@ pub type Result<T> = std::result::Result<T, String>;
 
 const THREADS: usize = 4;
 
+/// The commit of this program and of the engine in it.
+pub const COMMIT: &str = env!("ZEXPLORE_COMMIT");
+pub const BUILD: &str = if cfg!(debug_assertions) {
+    "debug"
+} else {
+    "release"
+};
+
+/// What proves later which engine wrote these files.
+fn record(out: &Path, files: &[(&str, String)], counts: Value) -> Result<Value> {
+    let mut digests = serde_json::Map::new();
+    for (name, text) in files {
+        digests.insert(name.to_string(), json!(sha256(text.as_bytes())));
+    }
+    let run = json!({"engine_commit": COMMIT, "build": BUILD, "sha256": digests,
+        "counts": counts});
+    let all = files.iter().map(|(name, text)| (*name, text.clone()));
+    for (name, text) in all.chain([("run.json", format!("{run:#}\n"))]) {
+        // Never replaces a list, not even one that appeared during the run.
+        let file = std::fs::File::create_new(out.join(name));
+        let written = file.and_then(|mut file| file.write_all(text.as_bytes()));
+        written.map_err(|e| format!("{name}: {e}"))?;
+    }
+    Ok(run)
+}
+
+fn sha256(bytes: &[u8]) -> String {
+    format!("{:x}", Sha256::digest(bytes))
+}
+
+/// Before the work, which can take long.
+fn not_there(out: &Path, files: &[&str]) -> Result<()> {
+    match files.iter().find(|file| out.join(file).exists()) {
+        Some(file) => Err(format!("{file} is there already, and is not replaced")),
+        None => Ok(()),
+    }
+}
+
 /// One repository with an index that was made for this run.
 pub struct Repository {
     engine: Engine,
+    /// Links and submodules. The engine never reads them, by design.
+    links: BTreeSet<String>,
 }
 
 impl Repository {
     /// Indexes `root` in `index`, which must not exist yet.
     pub fn new(root: &Path, index: PathBuf) -> Result<Repository> {
         if index.exists() {
-            return Err(format!("{}: is there already", index.display()));
+            return Err("the work folder is not empty".into());
         }
         let worktree = || Worktree {
             root: root.to_path_buf(),
@@ -37,11 +82,16 @@ impl Repository {
             worktree: worktree(),
             index: index.clone(),
         };
-        let failed = |e| format!("{}: not indexed: {e:?}", root.display());
-        updater.update(Allowed::default()).map_err(failed)?;
+        let updated = updater.update(Allowed::default());
+        updated.map_err(|_| "the repository could not be indexed")?;
         let configuration = updater.configuration();
         let worktree = worktree();
+        let listing = worktree.check(None, &mut Known::default());
+        let listing = listing.map_err(|_| "the files could not be listed")?;
+        let is_link = |entry: &Entry| matches!(entry, Entry::Link { .. } | Entry::Submodule { .. });
+        let links = listing.entries.iter().filter(|(_, entry)| is_link(entry));
         Ok(Repository {
+            links: links.map(|(path, _)| path.clone()).collect(),
             engine: Engine {
                 worktree,
                 index,
@@ -50,32 +100,37 @@ impl Repository {
         })
     }
 
-    /// Every name that a file in a supported language defines.
-    pub fn names(&self) -> Result<BTreeSet<String>> {
+    /// Every name that a file in a supported language defines, with the folder of the file. The
+    /// top of the repository is an empty text.
+    pub fn names(&self) -> Result<BTreeSet<(String, String)>> {
         let worktree = &self.engine.worktree;
         let listing = worktree.check(None, &mut Known::default());
-        let listing = listing.map_err(|e| format!("the files could not be listed: {e:?}"))?;
-        let mut files = Vec::new();
+        let listing = listing.map_err(|_| "the files could not be listed")?;
+        let (mut folders, mut files) = (Vec::new(), Vec::new());
         for (path, entry) in &listing.entries {
             if let (Entry::File { sha256 }, Some(grammar)) = (entry, Grammar::from_path(path)) {
-                let changed = || format!("{path}: changed during the run");
-                files.push((grammar, worktree.bytes(path, sha256).ok_or_else(changed)?));
+                let bytes = worktree.bytes(path, sha256);
+                files.push((grammar, bytes.ok_or("a file changed during the run")?));
+                folders.push(path.rsplit_once('/').map_or("", |(folder, _)| folder));
             }
         }
         let files: Vec<_> = files.iter().map(|(g, bytes)| (*g, &bytes[..])).collect();
-        let definitions = extract_all(&files).into_iter().flat_map(|f| f.definitions);
-        Ok(definitions.map(|d| d.name.text).collect())
+        let mut names = BTreeSet::new();
+        for (folder, facts) in folders.iter().zip(extract_all(&files)) {
+            let own = facts.definitions.into_iter().map(|d| d.name.text);
+            names.extend(own.map(|name| (folder.to_string(), name)));
+        }
+        Ok(names)
     }
 
     /// The engine's answer, or an error if it cannot stand in a list.
     pub fn ask(&self, request: &Value) -> Result<QueryResult> {
-        let refused = |r| format!("{request}: refused: {r:?}");
-        let accepted = Request::parse(&request.to_string()).map_err(refused)?;
-        let accepted = accepted.accept(&self.engine.worktree.grant);
-        let accepted = accepted.map_err(refused)?;
+        let accepted = Request::parse(&request.to_string()).ok();
+        let accepted = accepted.and_then(|r| r.accept(&self.engine.worktree.grant).ok());
+        let accepted = accepted.ok_or("the engine refused it")?;
         let result = self.engine.answer("ask".into(), accepted);
-        match unusable(&result) {
-            Some(why) => Err(format!("{request}: {why}")),
+        match unusable(&result, &self.links) {
+            Some(why) => Err(why),
             None => Ok(result),
         }
     }
@@ -104,117 +159,167 @@ impl Repository {
             joined.flatten().collect::<Vec<_>>()
         });
         all.sort_by_key(|(at, _)| *at);
-        all.into_iter().map(|(_, answer)| answer).collect()
+        let numbered = |(at, answer): (usize, Result<QueryResult>)| {
+            answer.map_err(|why| format!("question {} of {}: {why}", at + 1, requests.len()))
+        };
+        all.into_iter().map(numbered).collect()
     }
 }
 
 /// Why an answer says nothing about the engine's accuracy. A partial answer usually does: what it
 /// lacks counts as missed.
-fn unusable(result: &QueryResult) -> Option<String> {
+fn unusable(result: &QueryResult, links: &BTreeSet<String>) -> Option<String> {
     if !matches!(result.status, Status::Complete | Status::Partial) {
-        return Some(format!("{:?}: {:?}", result.status, result.failure));
+        let code = result.failure.as_ref().map(|failure| failure.code);
+        return Some(format!("it failed with {code:?}"));
     }
     let Some(completeness) = &result.completeness else {
         return Some("the answer does not say whether it is complete".into());
     };
-    completeness.reasons.iter().find_map(|gap| match gap {
-        Gap::LimitReached { limit } => Some(format!("the limit {limit} was reached")),
-        Gap::StaleFiles { .. } => {
-            Some("files changed since they were indexed, or their state is unknown".into())
+    let why = completeness.reasons.iter().find_map(|gap| match gap {
+        Gap::LimitReached { .. } => Some("a limit was reached"),
+        Gap::StaleFiles { .. } => Some("files changed since they were indexed"),
+        // The list can be cut, but the number is that of all of them.
+        Gap::SkippedFiles { paths, total }
+            if *total > links.len() as u64 || !paths.iter().all(|path| links.contains(path)) =>
+        {
+            Some("a file was skipped that is no link and no submodule")
         }
         _ => None,
-    })
+    });
+    why.map(str::to_string)
 }
 
 fn place(path: &str, at: zexplore_syntax::facts::Position) -> Value {
     json!({"path": path, "line": at.line, "column": at.column})
 }
 
-/// What the engine says in one repository about the uses of `names`.
+/// What the engine says about the uses of names, asked in one repository.
 #[derive(Default)]
-pub struct Uses {
+struct Uses {
     /// Site and target of each use, as lines of `reported.jsonl`.
-    pub reported: BTreeSet<String>,
-    /// One line of `complete.jsonl` for each name.
-    pub complete: Vec<String>,
-    pub complete_answers: usize,
-    /// Answers that name files the engine skips, such as links.
-    pub with_skipped_files: usize,
+    reported: BTreeSet<String>,
+    /// One line for each question, with what `complete` adds.
+    lines: Vec<String>,
+    complete: usize,
+    /// Answers that name links or submodules, which the engine never follows.
+    with_links: usize,
 }
 
-pub fn uses(repository: &Repository, scope: &str, names: &BTreeSet<String>) -> Result<Uses> {
-    let request =
-        |name: &String| json!({"version": 1, "operation": "references", "target": {"name": name}});
-    let requests: Vec<Value> = names.iter().map(request).collect();
+impl Uses {
+    fn counts(&self) -> Value {
+        json!({"questions": self.lines.len(), "complete_answers": self.complete,
+            "answers_with_links": self.with_links})
+    }
+}
+
+/// Asks for the uses of each name. `folder` limits a question to one folder.
+fn uses(
+    repository: &Repository,
+    asked: &[(Option<&str>, &str)],
+    line: impl Fn(Option<&str>, &str) -> Value,
+) -> Result<Uses> {
+    let request = |(folder, name): &(Option<&str>, &str)| {
+        let mut request =
+            json!({"version": 1, "operation": "references", "target": {"name": name}});
+        if let Some(folder) = folder {
+            request["scope"] = json!([folder]);
+        }
+        request
+    };
+    let requests: Vec<Value> = asked.iter().map(request).collect();
     let mut uses = Uses::default();
-    for (name, result) in names.iter().zip(repository.ask_all(&requests)?) {
+    for ((folder, name), result) in asked.iter().zip(repository.ask_all(&requests)?) {
         let Some(Answer::References { subjects, sites }) = &result.answer else {
-            return Err(format!("{name}: not an answer about references"));
+            return Err("an answer is not about references".into());
         };
         let complete = result.status == Status::Complete;
-        let mut line = json!({"name": name, "operation": "references", "scope": scope,
-            "complete": complete});
+        let mut line = line(*folder, name);
+        line["operation"] = json!("references");
+        line["complete"] = json!(complete);
         let mut found = Vec::new();
         for site in sites {
-            let target = subjects.get(site.to).ok_or("a use without its target")?;
-            let (line, column) = (target.name_at.line, target.name_at.column);
+            let target = subjects.get(site.to).ok_or("a use has no target")?;
+            let at = target.name_at;
             let pair = json!({
                 "site": place(&site.citation.path, site.at),
-                "target": place(&target.citation.path, target.name_at),
+                "target": place(&target.citation.path, at),
                 // The whole file, and not a namespace, which has a name.
-                "module": target.kind == SymbolKind::Module && (line, column) == (1, 1),
+                "module": target.kind == SymbolKind::Module && (at.line, at.column) == (1, 1),
                 "evidence": site.evidence.class,
             });
-            uses.reported.insert(pair.to_string());
             found.push(pair["site"].clone());
+            uses.reported.insert(pair.to_string());
         }
         if complete {
-            // To grade it, one has to know what it held.
+            // To grade the claim, one has to know what it was about and what it held.
+            let [subject] = &subjects[..] else {
+                return Err("a complete answer is about several symbols, or about none".into());
+            };
+            line["definition"] = place(&subject.citation.path, subject.name_at);
             line["uses"] = json!(found);
         }
-        uses.complete.push(line.to_string());
-        uses.complete_answers += usize::from(complete);
+        uses.lines.push(line.to_string());
+        uses.complete += usize::from(complete);
         let reasons = result.completeness.iter().flat_map(|c| &c.reasons);
         let skipped = |gap: &Gap| matches!(gap, Gap::SkippedFiles { .. });
-        uses.with_skipped_files += usize::from(reasons.into_iter().any(skipped));
+        uses.with_links += usize::from(reasons.into_iter().any(skipped));
     }
     Ok(uses)
 }
 
-/// Writes `reported.jsonl` and `complete.jsonl`. Returns only numbers, because whoever runs this
-/// may not see what the engine said.
-pub fn sample(repository: &Path, copy: &Path, work: &Path, out: &Path) -> Result<Value> {
-    let files = ["reported.jsonl", "complete.jsonl"];
-    if let Some(file) = files.iter().find(|file| out.join(file).exists()) {
-        return Err(format!("{file} is there already, and is not replaced"));
-    }
-    let whole = Repository::new(repository, work.join("index-whole"))?;
-    let names = whole.names()?;
-    let whole = uses(&whole, "whole", &names)?;
-    let copy = Repository::new(copy, work.join("index-copy"))?;
-    if copy.names()? != names {
-        return Err("the copy defines other names than the repository".into());
-    }
-    let copy = uses(&copy, "copy", &names)?;
-
-    let text = |lines: &mut dyn Iterator<Item = &String>| -> String {
-        lines.flat_map(|line| [line.as_str(), "\n"]).collect()
-    };
-    let write = |file: &str, text: String| {
-        std::fs::write(out.join(file), text).map_err(|e| format!("{file}: {e}"))
-    };
-    write(files[0], text(&mut whole.reported.iter()))?;
-    let complete = &mut whole.complete.iter().chain(&copy.complete);
-    write(files[1], text(complete))?;
-    let counts = |uses: &Uses| {
-        json!({"complete_answers": uses.complete_answers,
-            "answers_with_skipped_files": uses.with_skipped_files})
-    };
-    Ok(json!({"names": names.len(), "whole": counts(&whole), "copy": counts(&copy)}))
+fn text<'l>(lines: impl IntoIterator<Item = &'l String>) -> String {
+    lines.into_iter().flat_map(|line| [line, "\n"]).collect()
 }
 
-/// Adds the engine's answer to each question about a fixture.
-pub fn answers(questions: &str, fixtures: &Path, work: &Path) -> Result<String> {
+/// Writes `reported.jsonl`, `complete.jsonl` and `folders.jsonl`, and `run.json` about them.
+/// Returns what is in `run.json`, which holds only numbers and digests.
+pub fn sample(repository: &Path, copy: &Path, work: &Path, out: &Path) -> Result<Value> {
+    not_there(
+        out,
+        &[
+            "reported.jsonl",
+            "complete.jsonl",
+            "folders.jsonl",
+            "run.json",
+        ],
+    )?;
+    let whole = Repository::new(repository, work.join("index-whole"))?;
+    let defined = whole.names()?;
+    let names: BTreeSet<&str> = defined.iter().map(|(_, name)| &**name).collect();
+    let everywhere: Vec<_> = names.iter().map(|name| (None, *name)).collect();
+    let scope = |scope: &'static str| move |_: Option<&str>, name: &str| json!({"name": name, "scope": scope});
+    let in_whole = uses(&whole, &everywhere, scope("whole"))?;
+    // A file at the top has no folder of its own to ask about.
+    let folders = defined.iter().filter(|(folder, _)| !folder.is_empty());
+    let folders: Vec<_> = folders.map(|(f, name)| (Some(&**f), &**name)).collect();
+    let in_folders = uses(
+        &whole,
+        &folders,
+        |folder, name| json!({"folder": folder, "name": name}),
+    )?;
+
+    let copy = Repository::new(copy, work.join("index-copy"))?;
+    if copy.names()? != defined {
+        return Err("the copy defines other names than the repository".into());
+    }
+    let in_copy = uses(&copy, &everywhere, scope("copy"))?;
+    let files = [
+        ("reported.jsonl", text(&in_whole.reported)),
+        (
+            "complete.jsonl",
+            text(in_whole.lines.iter().chain(&in_copy.lines)),
+        ),
+        ("folders.jsonl", text(&in_folders.lines)),
+    ];
+    let counts = json!({"reported": in_whole.reported.len(), "whole": in_whole.counts(),
+        "copy": in_copy.counts(), "folders": in_folders.counts()});
+    record(out, &files, counts)
+}
+
+/// Writes `results.jsonl`, which is each question about a fixture with the engine's answer.
+pub fn answers(questions: &str, fixtures: &Path, work: &Path, out: &Path) -> Result<Value> {
+    not_there(out, &["results.jsonl", "run.json"])?;
     let mut lines = Vec::new();
     let mut asked: BTreeMap<String, Vec<usize>> = BTreeMap::new();
     for (at, line) in questions.lines().enumerate() {
@@ -238,11 +343,16 @@ pub fn answers(questions: &str, fixtures: &Path, work: &Path) -> Result<String> 
             .iter()
             .map(|at| lines[*at]["request"].clone())
             .collect();
-        for (at, result) in numbers.iter().zip(repository.ask_all(&requests)?) {
+        // Fixtures are public, so the name helps to find the fault.
+        let answers = repository.ask_all(&requests);
+        let answers = answers.map_err(|why| format!("{fixture}: {why}"))?;
+        for (at, result) in numbers.iter().zip(answers) {
             lines[*at]["result"] = serde_json::to_value(result).map_err(|e| e.to_string())?;
         }
     }
-    Ok(lines.iter().map(|line| format!("{line}\n")).collect())
+    let lines: Vec<String> = lines.iter().map(Value::to_string).collect();
+    let counts = json!({"questions": lines.len()});
+    record(out, &[("results.jsonl", text(&lines))], counts)
 }
 
 fn copy_tree(from: &Path, to: &Path) -> Result<()> {
@@ -302,23 +412,35 @@ mod tests {
     /// A list that stops early must not look like one without more uses.
     #[test]
     fn exp_cov_002_an_answer_with_a_hidden_gap_ends_the_run() {
-        let paths = vec!["a.py".to_string()];
+        let links = BTreeSet::from(["link.py".to_string(), "vendor".to_string()]);
+        let why = |gaps: Vec<Gap>| unusable(&answered(gaps), &links);
+        let skipped = |path: &str, total: u64| Gap::SkippedFiles {
+            paths: vec![path.to_string()],
+            total,
+        };
         let stale = Gap::StaleFiles {
-            paths: paths.clone(),
-            list_complete: true,
+            paths: vec![],
+            list_complete: false,
         };
         let limit = Gap::LimitReached {
             limit: "results".into(),
         };
-        let skipped = Gap::SkippedFiles { paths, total: 1 };
-        assert!(unusable(&answered(vec![skipped.clone(), stale])).is_some());
-        assert!(unusable(&answered(vec![skipped.clone(), limit])).is_some());
+        // The engine never follows a link or a submodule, so its answer is what it always is.
+        assert_eq!(why(vec![]), None);
+        assert_eq!(why(vec![skipped("link.py", 2)]), None);
+        assert!(why(vec![skipped("link.py", 1), stale]).is_some());
+        assert!(why(vec![skipped("link.py", 1), limit]).is_some());
+        // Another file, on the list or only in the number of all.
+        assert!(why(vec![skipped("large.py", 1)]).is_some());
+        assert!(why(vec![skipped("link.py", 3)]).is_some());
+
         let usage = answered(vec![]).usage;
-        let failed =
-            QueryResult::failed("a".into(), None, FailureCode::ReadError, "t".into(), usage);
-        assert!(unusable(&failed).unwrap().contains("ReadError"));
-        // A link or a submodule is always skipped.
-        assert_eq!(unusable(&answered(vec![skipped])), None);
-        assert_eq!(unusable(&answered(vec![])), None);
+        let (code, text) = (FailureCode::ReadError, "secret.py".to_string());
+        let failed = QueryResult::failed("a".into(), None, code, text, usage);
+        let why = unusable(&failed, &links).unwrap();
+        assert!(
+            why.contains("ReadError") && !why.contains("secret"),
+            "{why}"
+        );
     }
 }

@@ -1,11 +1,28 @@
-//! Lists worked out by hand for a repository with two similarly named functions.
+//! Lists worked out by hand for a repository with two similarly named functions (EXP-ACC-001,
+//! EXP-ACC-005, EXP-COV-002).
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process::{Command, Output};
+use zexplore::engine::Engine;
+use zexplore::request::Request;
+use zexplore_index::update::Updater;
+use zexplore_index::worktree::{Scope, Worktree};
 
-const CONFIG: &str = "def parse(text):\n    return parse_line(text)\n\n\ndef parse_line(line):\n    return len(line)\n";
-const APP: &str = "from config import parse, parse_line as line\n\n\ndef load(text):\n    return parse(text) + line(text)\n";
+// `parse` is used in its folder and at the top. `parse_line` is used under another name too.
+const CONFIG: &str = "def parse(text):\n    return parse_line(text)\n\n\n\
+                      def parse_line(line):\n    return len(line)\n";
+const USE: &str = "from app.config import parse, parse_line as line\n\n\n\
+                   def load(text):\n    return parse(text) + line(text)\n";
+const MAIN: &str = "from app.config import parse\n\n\ndef start(text):\n    return parse(text)\n";
+const CODE: [(&str, &str); 4] = [
+    ("app/__init__.py", ""),
+    ("app/config.py", CONFIG),
+    ("app/use.py", USE),
+    ("main.py", MAIN),
+];
+const SCRIPT: (&str, &str) = ("run.sh", "python main.py\n");
 
 struct Folder(PathBuf);
 
@@ -18,18 +35,22 @@ impl Drop for Folder {
 impl Folder {
     fn new(name: &str) -> Folder {
         let path = std::env::temp_dir().join(format!("zx-ask-{}-{name}", std::process::id()));
-        fs::create_dir_all(path.join("work")).unwrap();
-        fs::create_dir_all(path.join("out")).unwrap();
+        for folder in ["work", "out"] {
+            fs::create_dir_all(path.join(folder)).unwrap();
+        }
         Folder(path)
     }
+
     fn path(&self, name: &str) -> String {
         self.0.join(name).to_str().unwrap().to_string()
     }
+
     fn write(&self, name: &str, text: &str) {
         let path = self.0.join(name);
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         fs::write(path, text).unwrap();
     }
+
     /// A Git repository with these files and one commit.
     fn repository(&self, name: &str, files: &[(&str, &str)]) {
         for (path, text) in files {
@@ -41,128 +62,184 @@ impl Folder {
                 "user.email=t@example.invalid",
                 "core.autocrlf=false",
             ];
-            let settings = settings.iter().flat_map(|setting| ["-c", setting]);
-            let git = Command::new("git").current_dir(self.0.join(name));
-            let mut git = git;
-            assert!(git.args(settings).args(args).status().unwrap().success());
+            let mut git = Command::new("git");
+            git.args(settings.iter().flat_map(|setting| ["-c", setting]));
+            let status = git.current_dir(self.0.join(name)).args(args).status();
+            assert!(status.unwrap().success());
         }
     }
+
     fn sample(&self) -> Output {
         let folders = ["whole", "copy", "work", "out"].map(|name| self.path(name));
         let options = ["--repository", "--copy", "--work", "--out"];
         let args = options.iter().zip(&folders).flat_map(|(o, f)| [*o, f]);
         run(["sample"].into_iter().chain(args))
     }
+
     fn lines(&self, name: &str) -> Vec<Value> {
         let text = fs::read_to_string(self.0.join(name)).unwrap();
-        let lines = text.lines().map(|line| serde_json::from_str(line).unwrap());
-        lines.collect()
+        text.lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect()
+    }
+
+    /// The printed record is the one in the folder, and its digests are those of the files.
+    fn recorded(&self, output: &Output) -> Value {
+        assert!(output.status.success(), "{}", said(output));
+        let run: Value = serde_json::from_slice(&output.stdout).unwrap();
+        let file = fs::read_to_string(self.0.join("out/run.json")).unwrap();
+        assert_eq!(serde_json::from_str::<Value>(&file).unwrap(), run);
+        for (name, digest) in run["sha256"].as_object().unwrap() {
+            let bytes = fs::read(self.0.join("out").join(name)).unwrap();
+            assert_eq!(*digest, json!(format!("{:x}", Sha256::digest(bytes))));
+        }
+        assert_eq!(
+            run["build"],
+            if cfg!(debug_assertions) {
+                "debug"
+            } else {
+                "release"
+            }
+        );
+        let commit = run["engine_commit"].as_str().unwrap();
+        assert_eq!(commit, zexplore_ask::COMMIT);
+        run
     }
 }
 
 fn run<'a>(args: impl IntoIterator<Item = &'a str>) -> Output {
-    let program = Command::new(env!("CARGO_BIN_EXE_zexplore-ask"));
-    let mut program = program;
+    let mut program = Command::new(env!("CARGO_BIN_EXE_zexplore-ask"));
     program.args(args).output().unwrap()
+}
+
+fn said(output: &Output) -> String {
+    String::from_utf8_lossy(&output.stderr).into_owned()
 }
 
 fn at(path: &str, line: u32, column: u32) -> Value {
     json!({"path": path, "line": line, "column": column})
 }
 
-/// Each name, whether its answer is complete, and its uses in the order of the files.
-fn expected(shell_script: bool) -> [(&'static str, bool, Vec<Value>); 3] {
-    let complete = !shell_script;
+/// By hand: each name, its definition, its uses in `app/`, and those outside it.
+fn expected() -> [(&'static str, Value, Vec<Value>, Vec<Value>); 4] {
     [
-        ("load", complete, vec![]),
+        ("load", at("app/use.py", 4, 5), vec![], vec![]),
         (
             "parse",
-            complete,
-            vec![at("app.py", 1, 20), at("app.py", 5, 12)],
+            at("app/config.py", 1, 5),
+            vec![at("app/use.py", 1, 24), at("app/use.py", 5, 12)],
+            vec![at("main.py", 1, 24), at("main.py", 5, 12)],
         ),
         (
             "parse_line",
-            complete,
+            at("app/config.py", 5, 5),
             vec![
-                at("app.py", 1, 27),
-                at("app.py", 5, 26),
-                at("config.py", 2, 12),
+                at("app/config.py", 2, 12),
+                at("app/use.py", 1, 31),
+                at("app/use.py", 5, 26),
             ],
+            vec![],
         ),
+        ("start", at("main.py", 4, 5), vec![], vec![]),
     ]
+}
+
+/// In one order, because the lists promise none.
+fn sorted(mut lines: Vec<Value>) -> Vec<Value> {
+    for line in &mut lines {
+        if let Some(uses) = line.get_mut("uses") {
+            uses.as_array_mut().unwrap().sort_by_key(Value::to_string);
+        }
+    }
+    lines.sort_by_key(Value::to_string);
+    lines
 }
 
 #[test]
 fn exp_acc_001_the_lists_are_those_worked_out_by_hand() {
     let f = Folder::new("lists");
-    let code = [("config.py", CONFIG), ("app.py", APP)];
-    let script = [("run.sh", "python app.py\n")];
-    f.repository("whole", &[&code[..], &script].concat());
-    f.repository("copy", &code);
+    f.repository("whole", &[&CODE[..], &[SCRIPT]].concat());
+    f.repository("copy", &CODE);
     let output = f.sample();
-    let said = String::from_utf8(output.stdout).unwrap();
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
+    let run = f.recorded(&output);
 
-    let mut reported = f.lines("out/reported.jsonl");
-    let mut pairs = Vec::new();
-    for (name, _, uses) in expected(true) {
-        let line = if name == "parse" { 1 } else { 5 };
-        pairs.extend(uses.into_iter().map(|site| {
-            json!({"site": site, "target": at("config.py", line, 5), "module": false,
-                "evidence": "syntactic"})
-        }));
-    }
-    for list in [&mut reported, &mut pairs] {
-        list.sort_by_key(Value::to_string);
-    }
-    assert_eq!(reported, pairs);
-
-    let mut complete = Vec::new();
-    for scope in ["whole", "copy"] {
-        for (name, is_complete, uses) in expected(scope == "whole") {
-            let mut line = json!({"name": name, "operation": "references", "scope": scope,
-                "complete": is_complete});
-            if is_complete {
-                line["uses"] = json!(uses);
-            }
-            complete.push(line);
+    let (mut reported, mut complete, mut folders) = (vec![], vec![], vec![]);
+    for (name, definition, inside, outside) in expected() {
+        let uses = [&inside[..], &outside].concat();
+        for site in &uses {
+            reported.push(json!({"site": site, "target": definition, "module": false,
+                "evidence": "syntactic"}));
+        }
+        // The shell script is in no supported language, so nothing about the whole is complete.
+        let line = json!({"name": name, "operation": "references"});
+        let with = |more: Value| {
+            let mut line = line.clone();
+            line.as_object_mut()
+                .unwrap()
+                .extend(more.as_object().unwrap().clone());
+            line
+        };
+        complete.push(with(json!({"scope": "whole", "complete": false})));
+        complete.push(with(
+            json!({"scope": "copy", "complete": true, "definition": definition,
+            "uses": uses}),
+        ));
+        // `start` is defined at the top, which is no folder.
+        if name != "start" {
+            folders.push(with(json!({"folder": "app", "complete": true,
+                "definition": definition, "uses": inside})));
         }
     }
-    assert_eq!(f.lines("out/complete.jsonl"), complete);
+    assert_eq!(sorted(f.lines("out/reported.jsonl")), sorted(reported));
+    assert_eq!(sorted(f.lines("out/complete.jsonl")), sorted(complete));
+    assert_eq!(sorted(f.lines("out/folders.jsonl")), sorted(folders));
 
-    // Whoever runs it learns numbers and no name or place.
-    let expected = json!({"names": 3,
-        "whole": {"complete_answers": 0, "answers_with_skipped_files": 0},
-        "copy": {"complete_answers": 3, "answers_with_skipped_files": 0}});
-    assert_eq!(serde_json::from_str::<Value>(&said).unwrap(), expected);
+    // Whoever runs it learns numbers, and no name or place.
+    let of = |questions: u32, complete: u32| json!({"questions": questions, "complete_answers": complete, "answers_with_links": 0});
+    let counts = json!({"reported": 7, "whole": of(4, 0), "copy": of(4, 4), "folders": of(3, 3)});
+    assert_eq!(run["counts"], counts);
 
-    // Lists are frozen once they are there.
+    // A list is frozen once it is there.
+    let before = fs::read(f.0.join("out/reported.jsonl")).unwrap();
     let again = f.sample();
     assert_eq!(again.status.code(), Some(2));
-    assert!(String::from_utf8_lossy(&again.stderr).contains("not replaced"));
+    assert!(said(&again).contains("not replaced"), "{}", said(&again));
+    assert_eq!(fs::read(f.0.join("out/reported.jsonl")).unwrap(), before);
 }
 
+/// The repository can be a sealed one, so a message shows nothing of it.
 #[test]
-fn exp_cov_002_a_run_that_stops_writes_no_list() {
+fn exp_cov_002_a_run_that_stops_writes_no_list_and_shows_no_name() {
     let f = Folder::new("stops");
-    f.repository("whole", &[("config.py", CONFIG), ("app.py", APP)]);
-    f.repository("copy", &[("config.py", CONFIG)]);
+    f.repository("whole", &CODE);
+    f.repository("copy", &CODE[..2]);
     let output = f.sample();
-    assert_eq!(output.status.code(), Some(2));
-    let said = String::from_utf8_lossy(&output.stderr).into_owned();
-    assert!(said.contains("other names"), "{said}");
+    assert_eq!((output.status.code(), output.stdout.len()), (Some(2), 0));
+    let message = said(&output);
+    assert_eq!(
+        message,
+        "zexplore-ask: the copy defines other names than the repository\n"
+    );
     assert_eq!(fs::read_dir(f.0.join("out")).unwrap().count(), 0);
+
+    // Not a repository at all.
+    fs::remove_dir_all(f.0.join("whole")).unwrap();
+    fs::remove_dir_all(f.0.join("work")).unwrap();
+    fs::create_dir_all(f.0.join("work")).unwrap();
+    let message = said(&f.sample());
+    assert!(
+        message.starts_with("zexplore-ask: ") && !message.contains("whole"),
+        "{message}"
+    );
 }
 
+/// Each line is what the engine answers to the same question asked directly.
 #[test]
-fn exp_acc_005_every_question_gets_its_answer() {
+fn exp_acc_005_every_question_gets_the_answer_of_the_engine() {
     let f = Folder::new("answers");
-    f.write("fixtures/tiny/files/config.py", CONFIG);
-    f.write("fixtures/tiny/files/app.py", APP);
+    for (path, text) in CODE {
+        f.write(&format!("fixtures/tiny/files/{path}"), text);
+    }
     let ask = |operation: &str, name: &str| {
         json!({"fixture": "tiny", "request": {"version": 1, "operation": operation,
             "target": {"name": name}}})
@@ -171,68 +248,90 @@ fn exp_acc_005_every_question_gets_its_answer() {
         ask("references", "parse"),
         ask("definitions", "parse_line"),
         ask("definitions", "absent"),
+        ask("references", "absent"),
     ];
-    let text: String = questions.iter().map(|q| format!("{q}\n")).collect();
-    f.write("questions.jsonl", &text);
-    let command = |fixtures: &Path, work: &str| {
+    let command = |questions: &[Value], fixtures: &str, work: &str| {
+        let text: String = questions.iter().map(|q| format!("{q}\n")).collect();
+        f.write("questions.jsonl", &text);
         fs::create_dir_all(f.0.join(work)).unwrap();
-        let (questions, work) = (f.path("questions.jsonl"), f.path(work));
-        let fixtures = fixtures.to_str().unwrap();
+        let [questions, fixtures, work, out] =
+            ["questions.jsonl", fixtures, work, "out"].map(|name| f.path(name));
         run([
             "answers",
             &questions,
             "--fixtures",
-            fixtures,
+            &fixtures,
             "--work",
             &work,
+            "--out",
+            &out,
         ])
     };
-    let output = command(&f.0.join("fixtures"), "work");
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    let text = String::from_utf8(output.stdout).unwrap();
-    let lines: Vec<Value> = text
-        .lines()
-        .map(|l| serde_json::from_str(l).unwrap())
-        .collect();
-    assert_eq!(lines.len(), 3);
-    for (line, question) in lines.iter().zip(&questions) {
-        assert_eq!(
-            (&line["fixture"], &line["request"]),
-            (&question["fixture"], &question["request"])
-        );
-        assert_eq!(line["result"]["status"], "complete");
-        assert_eq!(line.as_object().unwrap().len(), 3);
+
+    // A fixture that is not there, a request that is refused, and a name that leaves the folder.
+    let unknown = json!({"fixture": "tiny", "request": {"version": 1, "operation": "unknown"}});
+    let outside = json!({"fixture": "../tiny", "request": {}});
+    for (at, (questions, fixtures, why)) in [
+        (&questions[..], "nowhere", "nowhere"),
+        (
+            &[questions[0].clone(), unknown],
+            "fixtures",
+            "tiny: question 2 of 2",
+        ),
+        (&[outside], "fixtures", "line 1: not a question"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let output = command(questions, fixtures, &format!("bad-{at}"));
+        assert_eq!((output.status.code(), output.stdout.len()), (Some(2), 0));
+        assert!(said(&output).contains(why), "{}", said(&output));
+        assert_eq!(fs::read_dir(f.0.join("out")).unwrap().count(), 0);
     }
+
+    let output = command(&questions, "fixtures", "work");
+    let run = f.recorded(&output);
+    assert_eq!(run["counts"], json!({"questions": 4}));
+    let lines = f.lines("out/results.jsonl");
+    assert_eq!(lines.len(), questions.len());
+
+    let worktree = || Worktree {
+        root: f.0.join("work/tiny"),
+        grant: Scope::whole(),
+        outer_ignore_rules: String::new(),
+    };
+    let index = f.0.join("work/tiny-index");
+    let configuration = Updater {
+        worktree: worktree(),
+        index: index.clone(),
+    }
+    .configuration();
+    let engine = Engine {
+        worktree: worktree(),
+        index,
+        configuration,
+    };
+    for (line, question) in lines.iter().zip(&questions) {
+        let request = Request::parse(&question["request"].to_string()).unwrap();
+        let direct = engine.answer(
+            "ask".into(),
+            request.accept(&engine.worktree.grant).unwrap(),
+        );
+        let mut direct = json!({"fixture": "tiny", "request": question["request"],
+            "result": serde_json::to_value(direct).unwrap()});
+        // Only the time can differ.
+        direct["result"]["usage"] = line["result"]["usage"].clone();
+        assert_eq!(*line, direct);
+    }
+    let status = |at: usize| lines[at]["result"]["status"].clone();
+    assert_eq!(
+        [0, 1, 2, 3].map(status),
+        ["complete", "complete", "complete", "partial"]
+    );
     let answer = |at: usize, part: &str| lines[at]["result"]["answer"][part].clone();
-    assert_eq!(answer(0, "sites").as_array().unwrap().len(), 2);
+    assert_eq!(answer(0, "sites").as_array().unwrap().len(), 4);
     assert_eq!(
         answer(1, "symbols")[0]["name_at"],
         json!({"line": 5, "column": 5})
     );
-    assert_eq!(answer(2, "symbols"), json!([]));
-
-    // A fixture that is not there, a refused request and a name that leaves the folder.
-    assert_eq!(
-        command(&f.0.join("nowhere"), "work-2").status.code(),
-        Some(2)
-    );
-    for (at, bad) in [
-        json!({"fixture": "tiny", "request": {"version": 1, "operation": "unknown"}}),
-        json!({"fixture": "../tiny", "request": {}}),
-    ]
-    .iter()
-    .enumerate()
-    {
-        f.write("questions.jsonl", &format!("{bad}\n"));
-        let output = command(&f.0.join("fixtures"), &format!("bad-{at}"));
-        assert_eq!(
-            (output.status.code(), output.stdout.len()),
-            (Some(2), 0),
-            "{bad}"
-        );
-    }
 }
