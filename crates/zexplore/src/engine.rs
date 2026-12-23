@@ -34,7 +34,6 @@ use zexplore_syntax::edges::{EdgeKind, Reason};
 use zexplore_syntax::evidence::{Evidence, EvidenceClass, Producer};
 use zexplore_syntax::facts::{Gaps, Language, Lines, Position, SiteKind, SymbolKind};
 use zexplore_syntax::lang::{Grammar, extract};
-use zexplore_syntax::passed_on::passed_on;
 use zexplore_syntax::resolve;
 
 /// How many files or sites a reason lists. Its total counts all of them.
@@ -670,10 +669,16 @@ impl Work<'_> {
         names: &BTreeSet<String>,
         is_default: bool,
     ) -> Result<Vec<Gap>, Stop> {
-        let mut escapes = false;
+        let (mut escapes, mut holders) = (false, Vec::new());
         for subject in subjects {
-            escapes |= self.escapes(subject)?;
+            let held_by = self.holders(subject)?;
+            escapes |= self.escapes(subject)? || self.is_passed_on(&held_by)?;
+            holders.extend(held_by);
         }
+        // A module that is loaded by a computed name may be any of them.
+        let mut computed = self.computed_loads(&holders)?;
+        computed.sort();
+        computed.dedup();
         let (mut in_data, mut open) = (BTreeSet::new(), vec![]);
         for name in names {
             // A name is stored as the identifiers in it, and a file has to have all of them.
@@ -694,7 +699,7 @@ impl Work<'_> {
         open.sort_by(|a, b| (&a.path, a.name.at).cmp(&(&b.path, b.name.at)));
         open.extend(self.open_sites(Open::ForAnySubject, u32::MAX)?.rows);
         let mut total = None;
-        if escapes {
+        if escapes || !computed.is_empty() {
             // This list has the others in it and can be very long. So many rows are enough to
             // fill the list even if all of the others come first.
             let enough = u32::try_from(open.len() + LISTED).unwrap_or(u32::MAX);
@@ -708,6 +713,10 @@ impl Work<'_> {
         if !in_data.is_empty() {
             let (paths, total) = first(in_data);
             gaps.push(Gap::NameInDataFile { paths, total });
+        }
+        // The loads are a reason only if there is an open site that they make count.
+        if total.is_some_and(|total| total > 0) {
+            gaps.extend(self.computed_load(computed));
         }
         gaps.extend(unresolved(open, total));
         Ok(gaps)
@@ -861,15 +870,16 @@ impl Work<'_> {
         Ok(false)
     }
 
-    /// The indexed bytes of a file that the grant shows, inside the requested scope or outside
-    /// it, or `None` if they are no longer there.
-    fn bytes_anywhere(&mut self, path: &str) -> Result<Option<Vec<u8>>, Stop> {
-        match self.elsewhere.indexed.get(path) {
-            Some(Entry::File { sha256 }) => Ok(self.engine.worktree.bytes(path, sha256)),
-            // A changed file outside keeps the answer from being complete anyway.
-            _ if !self.scope.contains(path) => Ok(None),
-            _ => Ok(Some(self.bytes(path)?.to_vec())),
-        }
+    /// Lists the loads in the requested files and counts all of them.
+    fn computed_load(&self, loads: Vec<(String, Position)>) -> Option<Gap> {
+        let total = loads.len() as u64;
+        let shown = loads.into_iter().filter(|(path, _)| self.is_current(path));
+        let shown = shown.map(|(path, at)| TextMatch {
+            citation: line(path, at),
+            at,
+        });
+        let (sites, _) = first(shown.collect());
+        (total > 0).then_some(Gap::ComputedLoad { sites, total })
     }
 
     /// Open sites in the files that the caller may ask about, and their number there.
@@ -888,40 +898,35 @@ impl Work<'_> {
         let as_value = |s: &StoredSite| {
             grant.contains(&s.path) && !matches!(s.kind, Calls | Imports | ReExports)
         };
-        Ok(uses.iter().any(as_value)
-            || self.is_decorated(subject)?
-            || self.is_passed_on(subject)?)
+        Ok(uses.iter().any(as_value) || self.is_decorated(subject)?)
     }
 
-    /// Whether a module that offers the subject is written somewhere for all that it offers, as
-    /// in `Object.values(ns)`. That can call the subject without writing its name (ZEXP-107,
-    /// EXP-COV-002). A use outside the requested scope counts too.
-    fn is_passed_on(&mut self, subject: &StoredDefinition) -> Result<bool, Stop> {
+    /// The modules that can hand the symbol on: the one of its file, the namespaces around it,
+    /// and those that import or export it again. A Rust module is no value, and what stands in a
+    /// class or an object is reached through that and not through a module.
+    fn holders(&self, subject: &StoredDefinition) -> Result<Vec<StoredDefinition>, Stop> {
         use EdgeKind::{Imports, ReExports};
         let language = grammar(&subject.path)?.language();
-        // A Rust module is no value.
         if language == Language::Rust || subject.qualified_name.is_empty() {
-            return Ok(false);
+            return Ok(Vec::new());
         }
         let grant = &self.engine.worktree.grant;
         // In Python an imported name is one of the module's own.
         let offers =
             |kind: EdgeKind| kind == ReExports || language == Language::Python && kind == Imports;
-        // The namespaces around the subject and the module of its file. What stands in a class
-        // or an object is reached through that, and not through a module.
         let mut modules = vec![(subject.path.clone(), String::new())];
         for (end, _) in subject.qualified_name.match_indices('.') {
             let around = &subject.qualified_name[..end];
             let around = self.view.definition(&subject.path, around)?;
             let Some(around) = around.filter(|d| d.kind == SymbolKind::Module) else {
-                return Ok(false);
+                return Ok(Vec::new());
             };
             modules.push((around.path, around.qualified_name));
         }
         let elsewhere = self.view.references(subject.key)?.into_iter();
         let elsewhere = elsewhere.filter(|s| grant.contains(&s.path) && offers(s.kind));
         modules.extend(elsewhere.map(|s| (s.path, String::new())));
-        let (mut seen, mut written) = (BTreeSet::new(), BTreeMap::new());
+        let (mut seen, mut holders) = (BTreeSet::new(), Vec::new());
         while let Some((path, name)) = modules.pop() {
             if !seen.insert((path.clone(), name.clone())) {
                 continue;
@@ -942,26 +947,48 @@ impl Work<'_> {
             let Some(module) = self.view.definition(&path, &name)? else {
                 continue;
             };
-            for site in self.view.references(module.key)? {
-                if !grant.contains(&site.path) {
-                    continue;
-                }
-                if offers(site.kind) {
-                    modules.push((site.path.clone(), String::new()));
-                }
-                if !written.contains_key(&site.path) {
-                    let grammar = grammar(&site.path)?;
-                    let Some(bytes) = self.bytes_anywhere(&site.path)? else {
-                        return Ok(true);
-                    };
-                    written.insert(site.path.clone(), passed_on(grammar, &bytes));
-                }
-                if written[&site.path].contains(&site.name.at) {
-                    return Ok(true);
-                }
+            let sites = self.view.references(module.key)?.into_iter();
+            let sites = sites.filter(|s| grant.contains(&s.path) && offers(s.kind));
+            modules.extend(sites.map(|s| (s.path, String::new())));
+            holders.push(module);
+        }
+        Ok(holders)
+    }
+
+    /// Whether one of the modules is used other than as `module.name`, an import or a
+    /// re-export. Each symbol that it offers is then used as a value (ZEXP-107, EXP-COV-002). A
+    /// use outside the requested scope counts too.
+    fn is_passed_on(&self, holders: &[StoredDefinition]) -> Result<bool, Stop> {
+        let grant = &self.engine.worktree.grant;
+        for module in holders {
+            let sites = self.view.passed_on(module.key)?;
+            if sites.iter().any(|s| grant.contains(&s.path)) {
+                return Ok(true);
             }
         }
         Ok(false)
+    }
+
+    /// The places that load a module by a computed path, of the languages of those holders. Any
+    /// module may be reached through one, so it counts as a written path of each does.
+    fn computed_loads(
+        &self,
+        holders: &[StoredDefinition],
+    ) -> Result<Vec<(String, Position)>, Stop> {
+        let mut languages = Vec::new();
+        for module in holders {
+            languages.push(grammar(&module.path)?.language());
+        }
+        if languages.is_empty() {
+            return Ok(Vec::new());
+        }
+        let grant = &self.engine.worktree.grant;
+        let mut loads = self.view.computed_loads()?;
+        loads.retain(|(path, _)| {
+            let language = Grammar::from_path(path).map(|g| g.language());
+            grant.contains(path) && language.is_some_and(|l| languages.contains(&l))
+        });
+        Ok(loads)
     }
 
     /// Whether a decorator or an attribute may have received the symbol. The index does not record

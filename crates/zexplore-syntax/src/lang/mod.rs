@@ -15,7 +15,8 @@ use tree_sitter::{Node, Parser, Tree};
 use crate::evidence::Producer;
 use crate::facts::{
     Binding, Declaration, Definition, DefinitionId, FileFacts, Gaps, Holds, Import, Language,
-    Lines, Position, Qualifier, Scope, ScopeId, ScopeKind, Site, SiteKind, SymbolKind, Token,
+    Lines, ModuleUses, Position, Qualifier, Scope, ScopeId, ScopeKind, Site, SiteKind, SymbolKind,
+    Token,
 };
 
 /// How deep the walkers follow the parse tree. Parts below this are counted and left out.
@@ -144,7 +145,7 @@ fn on_this_thread(grammar: Grammar, source: &[u8]) -> FileFacts {
             imports: Vec::new(),
             exports: Vec::new(),
             assigned_members: BTreeSet::new(),
-            required: Vec::new(),
+            modules: Box::default(),
             replaced_properties: BTreeSet::new(),
             gaps: Gaps {
                 parse_errors: count_errors(&tree),
@@ -162,10 +163,22 @@ fn on_this_thread(grammar: Grammar, source: &[u8]) -> FileFacts {
         Grammar::Python => python::walk(&mut b, root, 0, 0),
     }
     b.settle_assignments();
-    b.facts.required = crate::passed_on::required(root, b.facts.language, source);
+    let modules = crate::passed_on::modules(root, b.facts.language, source);
     b.settle_properties();
     drop_nameless(&mut b.facts);
+    b.facts.modules = Box::new(written_at_uses(&b.facts, modules));
     b.facts
+}
+
+/// Keeps the places of `whole` where a site, an export or a load stands. Only they can have an
+/// edge.
+fn written_at_uses(facts: &FileFacts, mut modules: ModuleUses) -> ModuleUses {
+    let sites = facts.sites.iter().map(|s| s.name.at);
+    let exports = facts.exports.iter().map(|e| e.local.at);
+    let loads = modules.required.iter().map(|r| r.at);
+    let uses = sites.chain(exports).chain(loads);
+    modules.whole = uses.filter(|at| modules.whole.contains(at)).collect();
+    modules
 }
 
 /// Error recovery can invent a name that has no text. Nothing can mean it, and a definition of

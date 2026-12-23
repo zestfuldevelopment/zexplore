@@ -53,7 +53,7 @@ fn facts(definitions: Vec<Definition>) -> FileFacts {
         imports: Vec::new(),
         exports: vec![],
         assigned_members: Default::default(),
-        required: Default::default(),
+        modules: Default::default(),
         replaced_properties: Default::default(),
         gaps: Gaps::default(),
     }
@@ -76,6 +76,7 @@ fn edge(kind: EdgeKind, line: u32, column: u32, from: Option<usize>, outcome: Ou
         from,
         outcome,
         class,
+        whole: false,
     }
 }
 fn exact(path: &str) -> Outcome {
@@ -928,4 +929,60 @@ fn exp_cov_003_the_edges_of_a_file_are_listed_with_their_candidates() {
         assert_eq!(view.overridden(run).unwrap(), [legacy]);
         assert!(view.overridden(legacy).unwrap().is_empty());
     });
+}
+
+#[test]
+fn exp_cov_002_a_place_that_passes_a_module_on_is_kept_with_its_edge() {
+    let dir = Dir::new("whole");
+    let (legacy, config) = (target("src/legacy.py", ""), target("src/config.py", ""));
+    let to = Outcome::Exact { to: legacy.clone() };
+    let read = edge(EdgeKind::References, 2, 8, None, to);
+    let mut code = code();
+    code[2].1.modules.computed_loads = vec![Position { line: 3, column: 1 }];
+    code[2].2 = vec![read.clone()];
+    let mut w = build(&dir, &code);
+    let passed_on = |path: &str| {
+        with_view(&dir, |view| {
+            let module = view.definition(path, "").unwrap().unwrap().key;
+            shown(&view.passed_on(module).unwrap())
+        })
+    };
+    let loads = || with_view(&dir, |view| view.computed_loads().unwrap());
+    let load = ("src/main.py".to_owned(), Position { line: 3, column: 1 });
+    assert_eq!(passed_on("src/legacy.py"), Vec::<String>::new());
+    assert_eq!(loads(), [load]);
+
+    // Only `whole` changes: `legacy.go` became `run(legacy)` at the same place.
+    let whole = Edge {
+        whole: true,
+        ..read.clone()
+    };
+    w.publish(&snapshot("2"), None, |update| {
+        assert!(update.put_edges("src/main.py", &code[2].1, std::slice::from_ref(&whole))?);
+        Ok::<_, OpenError>(())
+    })
+    .unwrap();
+    let site = "src/main.py:2:8 References module".to_owned();
+    assert_eq!(passed_on("src/legacy.py"), std::slice::from_ref(&site));
+
+    // A module that is only a candidate counts too.
+    let either = Edge {
+        outcome: Outcome::Unresolved {
+            reason: Reason::Ambiguous,
+            candidates: vec![legacy, config],
+            complete: false,
+        },
+        class: EvidenceClass::Unresolved,
+        ..whole
+    };
+    code[2].1.modules.computed_loads = Vec::new();
+    w.publish(&snapshot("3"), None, |update| {
+        update.put_file(&stored("src/main.py"), Content::Code(&code[2].1))?;
+        update.put_edges("src/main.py", &code[2].1, &[either])?;
+        Ok::<_, OpenError>(())
+    })
+    .unwrap();
+    assert_eq!(passed_on("src/legacy.py"), std::slice::from_ref(&site));
+    assert_eq!(passed_on("src/config.py"), [site]);
+    assert!(loads().is_empty());
 }

@@ -270,6 +270,29 @@ pub struct Export {
     pub clause: bool,
 }
 
+/// What a file says about modules that are taken as one value.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ModuleUses {
+    /// The modules that a string loads, as with `require(..)` or `sys.modules[..]`, each at
+    /// the string. The resolver binds no name to them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub required: Vec<Token>,
+    /// The places of sites, exports and loads where the name, or the path string, is written
+    /// for all that it stands for. A module that is written there is passed on.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub whole: BTreeSet<Position>,
+    /// The places that load a module by a path that is put together at run time, and keep it
+    /// whole. Any module of the language may be reached through them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub computed_loads: Vec<Position>,
+}
+
+impl ModuleUses {
+    fn is_empty(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
 /// What the parser could not see (EXP-COV-002). Anything but zero makes the facts incomplete.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Gaps {
@@ -295,9 +318,9 @@ pub struct FileFacts {
     /// `obj.read = f` or `setattr(A, "read", f)`. A method of such a name may not be what
     /// runs.
     pub assigned_members: BTreeSet<String>,
-    /// The modules that this file loads by a string, as with `require(..)` or
-    /// `sys.modules[..]`, each at the string. The resolver binds no name to them.
-    pub required: Vec<Token>,
+    /// Kept in a box, because most files of most languages say nothing of the kind.
+    #[serde(default, skip_serializing_if = "ModuleUses::is_empty")]
+    pub modules: Box<ModuleUses>,
     /// The names of members that this file sets in a way that replaces a property of that name
     /// too, as `Object.defineProperty(A.prototype, "size", ..)` or, on a Python class, `A.size = f`
     /// does. An assignment on an object only runs the property's setter.

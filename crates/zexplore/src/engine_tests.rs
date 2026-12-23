@@ -280,6 +280,7 @@ fn from_label(label: &Value, facts: &FileFacts) -> Edge {
             _ => EvidenceClass::Syntactic,
         },
         outcome,
+        whole: false,
     }
 }
 

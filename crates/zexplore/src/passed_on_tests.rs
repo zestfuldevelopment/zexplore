@@ -335,5 +335,200 @@ fn exp_cov_002_a_module_that_is_passed_on_takes_its_symbols_with_it() {
             wrong.push(format!("{language} {name}, the whole repository"));
         }
     }
+    // A module that is only one of the candidates of a name.
+    let either = "try:\n    import a as m\nexcept ImportError:\n    import b as m\nregister(m)\n";
+    let main = format!("{either}def run(o):\n    o.go()\n");
+    for subject in ["a.py", "b.py"] {
+        let other = if subject == "a.py" { "b.py" } else { "a.py" };
+        let files = [
+            (subject, "def load():\n    pass\n"),
+            (other, "def load():\n    pass\n"),
+            ("main.py", main.as_str()),
+        ];
+        if open_places(&files).is_empty() {
+            wrong.push(format!("python a candidate, {subject}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// The reasons of an answer about `subject`, asked only about `app`, where `lib` loads modules,
+/// and the places and number of its `computed_load` reason.
+fn with_a_load(subject: &str, language: &str, outside: &str) -> (Vec<String>, usize, u64) {
+    let (module, run) = match language {
+        "ts" => (
+            format!("export function {subject}() {{}}\nexport function save() {{}}\n"),
+            "export function run(o: any) { o.go(); }\n",
+        ),
+        _ => (
+            format!("def {subject}():\n    pass\n\ndef save():\n    pass\n"),
+            "def run(o):\n    o.go()\n",
+        ),
+    };
+    let [plugins, user, main] =
+        ["app/plugins", "app/run", "lib/main"].map(|path| format!("{path}.{language}"));
+    let files = [
+        (plugins.as_str(), module.as_str()),
+        (user.as_str(), run),
+        (main.as_str(), outside),
+    ];
+    let project = resolved("computed-load", &files);
+    let question = with(in_file(subject, &plugins), "scope", json!(["app"]));
+    let result = project.ask(question);
+    let reasons = &result.completeness.as_ref().expect("an answer").reasons;
+    let load = reasons.iter().find_map(|gap| match gap {
+        Gap::ComputedLoad { sites, total } => Some((sites.len(), *total)),
+        _ => None,
+    });
+    let (listed, total) = load.unwrap_or_default();
+    assert_eq!(result.status == Status::Complete, reasons.is_empty());
+    (codes(&result), listed, total)
+}
+
+#[test]
+fn exp_cov_002_a_module_that_is_loaded_by_a_computed_name_may_be_any_of_them() {
+    let typescript = [
+        ("statement", "require(name);\n", false),
+        ("member", "require(name).save();\n", false),
+        ("names", "const { save } = require(name);\nsave();\n", false),
+        ("whole", "register(require(name));\n", true),
+        ("kept", "const all = require(name);\n", true),
+        ("rest", "const { ...rest } = require(name);\n", true),
+        (
+            "computed key",
+            "const { [key]: f } = require(name);\n",
+            true,
+        ),
+        ("then", "import(name).then(register);\n", true),
+        (
+            "awaited names",
+            "export async function all() { const { ToolExecutor } = await import(path); }\n",
+            false,
+        ),
+        (
+            "awaited whole",
+            "export async function all() { const all = await import(`./${name}`); }\n",
+            true,
+        ),
+    ];
+    let python = [
+        ("statement", "__import__(name)\n", false),
+        (
+            "member",
+            "import importlib\nimportlib.import_module(name).save\n",
+            false,
+        ),
+        (
+            "member kept",
+            "from importlib import import_module\nx = import_module(name).save\n",
+            false,
+        ),
+        (
+            "getattr",
+            "from importlib import import_module\nx = getattr(import_module(name), 'save')\n",
+            false,
+        ),
+        (
+            "getattr of any name",
+            "from importlib import import_module\nx = getattr(import_module(name), other)\n",
+            true,
+        ),
+        (
+            "argument",
+            "from importlib import import_module\nregister(import_module(name))\n",
+            true,
+        ),
+        ("kept", "module = __import__(name)\n", true),
+        (
+            "from a spec",
+            "from importlib.util import module_from_spec\nmodule = module_from_spec(spec)\n",
+            true,
+        ),
+        (
+            "table member",
+            "import sys\nsys.modules[name].save()\n",
+            false,
+        ),
+        (
+            "table target",
+            "import sys\nsys.modules[name] = other\n",
+            false,
+        ),
+        ("table", "import sys\nregister(sys.modules[name])\n", true),
+        (
+            "table get",
+            "import sys\nregister(sys.modules.get(name))\n",
+            true,
+        ),
+        (
+            "all of the table",
+            "import sys\nfor m in sys.modules.values():\n    register(m)\n",
+            true,
+        ),
+        (
+            "table getter",
+            "import sys\nfor m in map(sys.modules.__getitem__, names):\n    register(m)\n",
+            true,
+        ),
+        ("table kept", "import sys\nmodules = sys.modules\n", true),
+        (
+            "table from sys",
+            "from sys import modules\nregister(modules[name])\n",
+            true,
+        ),
+    ];
+    let mut wrong = vec![];
+    let cases = typescript.iter().map(|case| ("ts", case));
+    for (language, (name, main, is_open)) in cases.chain(python.iter().map(|case| ("py", case))) {
+        let (codes, listed, total) = with_a_load("load", language, main);
+        // The load is outside the folder, so it is counted and not listed.
+        let as_expected = match is_open {
+            true => codes == ["computed_load", "unresolved_sites"] && (listed, total) == (0, 1),
+            false => codes.is_empty(),
+        };
+        if !as_expected {
+            wrong.push(format!("{language} {name}: {codes:?} {listed} of {total}"));
+        }
+    }
+    // The one name that is taken is all that can be meant.
+    let main = "export async function all() { const { ToolExecutor } = await import(path); }\n";
+    if with_a_load("ToolExecutor", "ts", main).0 != ["unresolved_sites"] {
+        wrong.push("the name that is taken".into());
+    }
+    // A load in one language says nothing of the modules of another.
+    let files = [
+        ("app/plugins.ts", "export function load() {}\n"),
+        ("app/run.ts", "export function run(o: any) { o.go(); }\n"),
+        (
+            "lib/main.py",
+            "from importlib import import_module\nregister(import_module(name))\n",
+        ),
+    ];
+    let project = resolved("computed-load", &files);
+    let question = with(in_file("load", "app/plugins.ts"), "scope", json!(["app"]));
+    if project.ask(question).status != Status::Complete {
+        wrong.push("a load in the other language".into());
+    }
+    // In the requested files the load is listed.
+    let main = "from importlib import import_module\nregister(import_module(name))\n";
+    let files = [
+        ("app/plugins.py", "def load():\n    pass\n"),
+        ("app/main.py", &format!("{main}def run(o):\n    o.go()\n")),
+    ];
+    let project = resolved("computed-load", &files);
+    let result = project.ask(in_file("load", "app/plugins.py"));
+    let listed = result.completeness.as_ref().and_then(|c| {
+        c.reasons.iter().find_map(|gap| match gap {
+            Gap::ComputedLoad { sites, total } => Some((sites.clone(), *total)),
+            _ => None,
+        })
+    });
+    let listed = listed.map(|(sites, total)| {
+        let at = sites.iter().map(|s| (s.citation.path.clone(), s.at.line));
+        (at.collect::<Vec<_>>(), total)
+    });
+    if listed != Some((vec![("app/main.py".to_owned(), 2)], 1)) {
+        wrong.push(format!("the list in the requested files: {listed:?}"));
+    }
     assert!(wrong.is_empty(), "{wrong:#?}");
 }

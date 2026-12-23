@@ -72,4 +72,8 @@ pub struct Edge {
     pub from: Option<DefinitionId>,
     pub outcome: Outcome,
     pub class: EvidenceClass,
+    /// Whether the name is written here for all that it stands for, so that a module is passed
+    /// on with all that it offers.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub whole: bool,
 }

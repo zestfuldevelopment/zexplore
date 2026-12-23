@@ -16,7 +16,7 @@ pub use tables::{
     Content, DefinitionKey, First, Open, Problem, StoredDefinition, StoredEdge, StoredFile,
     StoredSite, Update,
 };
-use zexplore_syntax::facts::FileFacts;
+use zexplore_syntax::facts::{FileFacts, Position};
 
 /// Older versions can corrupt a WAL database when a checkpoint races a write.
 const OLDEST_SQLITE: i32 = 3_051_003;
@@ -174,6 +174,15 @@ impl View<'_> {
     /// reach it.
     pub fn references(&self, target: DefinitionKey) -> Result<Vec<StoredSite>, OpenError> {
         tables::references(&self.tx, target)
+    }
+    /// The sites where this module is passed on whole: it is the target there, or a candidate.
+    pub fn passed_on(&self, module: DefinitionKey) -> Result<Vec<StoredSite>, OpenError> {
+        tables::passed_on(&self.tx, module)
+    }
+    /// The places that load a module by a path that is put together at run time, and keep it
+    /// whole, in the order of the paths.
+    pub fn computed_loads(&self) -> Result<Vec<(String, Position)>, OpenError> {
+        tables::computed_loads(&self.tx)
     }
     /// The sites that keep an answer from being complete, in the files that pass `in_file`. A token
     /// counts once, and the rows are all open edges of the first `limit` tokens.

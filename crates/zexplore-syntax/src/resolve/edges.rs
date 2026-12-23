@@ -82,6 +82,7 @@ impl World<'_> {
 
     pub(super) fn file_edges(&self, file: usize, out: &mut Vec<Edge>) {
         let facts = self.files[file].facts;
+        let first = out.len();
         for (index, site) in facts.sites.iter().enumerate() {
             self.keys.borrow_mut().clear();
             let mut edges = Vec::new();
@@ -106,6 +107,9 @@ impl World<'_> {
         self.export_edges(file, out);
         self.required_edges(file, out);
         self.override_edges(file, out);
+        for edge in &mut out[first..] {
+            edge.whole &= facts.modules.whole.contains(&edge.name.at);
+        }
     }
 
     fn site_edges(&self, file: usize, index: usize, trail: &mut Trail, out: &mut Vec<Edge>) {
@@ -1038,6 +1042,16 @@ impl World<'_> {
                 Answer::Dispatch(to, _, Syntactic) => self.may_be_replaced(*to),
                 _ => false,
             };
+        let is_module =
+            |i: &Item| matches!(i, Item::File(_)) || self.kind_of(*i) == Some(SymbolKind::Module);
+        // Whether the name here may stand for a module.
+        let whole = match &answer {
+            Answer::To(items, _) | Answer::Among(_, items) => items.iter().any(is_module),
+            Answer::Dispatch(to, candidates, _) => {
+                is_module(to) || candidates.iter().any(is_module)
+            }
+            _ => false,
+        };
         let (outcome, class) = match answer {
             Answer::Nothing => return,
             Answer::Among(reason, items) => among(reason, &items),
@@ -1078,6 +1092,7 @@ impl World<'_> {
             alias: None,
             from,
             outcome,
+            whole,
             class,
         });
     }
@@ -1167,7 +1182,7 @@ impl World<'_> {
     /// `require("./m")` imports the module, whatever the file then does with it.
     fn required_edges(&self, file: usize, out: &mut Vec<Edge>) {
         let facts = self.files[file].facts;
-        for path in &facts.required {
+        for path in &facts.modules.required {
             let module = match facts.language {
                 Language::Python if path.text == "__name__" => {
                     let item = Item::File(file);
