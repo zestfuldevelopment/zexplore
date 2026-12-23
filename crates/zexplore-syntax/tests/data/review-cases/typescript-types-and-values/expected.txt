@@ -1,0 +1,69 @@
+# Types, values and namespaces of one name are separate symbols, and the place of a use says
+# which one it means: the rows of "TypeScript types and values" in graph-semantics.md.
+# Config is an interface and a function, Configs an interface and a constant, Box a type and a
+# namespace that holds a value, Shape an interface and a class expression, Only a namespace of
+# types and an object, Note an interface and a namespace of types.
+# A value.
+a.ts:14 Config calls Syntactic -> a.ts#Config~2
+a.ts:15 Config references Syntactic -> a.ts#Config~2
+a.ts:16 Config calls Syntactic -> a.ts#Config~2
+a.ts:17 Configs references Syntactic -> a.ts#Configs~2
+a.ts:18 Box references Syntactic -> a.ts#Box~2
+a.ts:18 Part references Syntactic -> a.ts#Box~2.Part
+a.ts:19 Only references Syntactic -> a.ts#Only~2
+a.ts:19 Inner references Unresolved unresolved UntypedReceiver
+a.ts:20 Config references Syntactic -> a.ts#Config~2
+a.ts:21 Box references Syntactic -> a.ts#Box~2
+a.ts:21 Part references Syntactic -> a.ts#Box~2.Part
+a.ts:23 Configs references Syntactic -> a.ts#Configs~2
+a.ts:24 Shape references Syntactic -> a.ts#Shape~2
+a.ts:27 Shape implements Syntactic -> a.ts#Shape~2
+a.ts:28 Config implements Syntactic -> a.ts#Config~2
+# A type, and what stands before a dot in one.
+a.ts:30 Config references Syntactic -> a.ts#Config
+a.ts:30 Box references Syntactic -> a.ts#Box
+a.ts:30 Shape references Syntactic -> a.ts#Shape
+a.ts:30 Box references Syntactic -> a.ts#Box~2
+a.ts:30 Kind references Syntactic -> a.ts#Box~2.Kind
+a.ts:30 Only references Syntactic -> a.ts#Only
+a.ts:30 Inner references Syntactic -> a.ts#Only.Inner
+a.ts:33 Note references Syntactic -> a.ts#Note
+a.ts:33 Note references Syntactic -> a.ts#Note~2
+a.ts:33 Kind references Syntactic -> a.ts#Note~2.Kind
+# A namespace with nothing but a statement in it exists when the code runs.
+a.ts:36 Runs references Syntactic -> a.ts#Runs
+# An import or export passes on each of them.
+b.ts:1 Config imports Syntactic -> a.ts#Config
+b.ts:1 Config imports Syntactic -> a.ts#Config~2
+b.ts:1 Configs imports Syntactic -> a.ts#Configs
+b.ts:1 Configs imports Syntactic -> a.ts#Configs~2
+b.ts:1 Box imports Syntactic -> a.ts#Box
+b.ts:1 Box imports Syntactic -> a.ts#Box~2
+b.ts:1 Shape imports Syntactic -> a.ts#Shape
+b.ts:1 Shape imports Syntactic -> a.ts#Shape~2
+b.ts:1 Only imports Syntactic -> a.ts#Only
+b.ts:1 Only imports Syntactic -> a.ts#Only~2
+b.ts:2 Config imports Syntactic -> a.ts#Config
+b.ts:2 Config imports Syntactic -> a.ts#Config~2
+b.ts:3 Config re_exports Syntactic -> a.ts#Config
+b.ts:3 Config re_exports Syntactic -> a.ts#Config~2
+b.ts:3 Shape re_exports Syntactic -> a.ts#Shape
+b.ts:3 Shape re_exports Syntactic -> a.ts#Shape~2
+b.ts:4 Configs re_exports Syntactic -> a.ts#Configs
+b.ts:4 Configs re_exports Syntactic -> a.ts#Configs~2
+b.ts:18 Note imports Syntactic -> a.ts#Note
+b.ts:18 Note imports Syntactic -> a.ts#Note~2
+b.ts:6 Config re_exports Syntactic -> a.ts#Config
+b.ts:6 Config re_exports Syntactic -> a.ts#Config~2
+a.ts:29 Alone references Syntactic -> a.ts#Alone
+a.ts:29 Solo references Syntactic -> a.ts#Solo
+# The value or type, through an import.
+b.ts:8 Configs references Syntactic -> a.ts#Configs~2
+b.ts:10 Shape implements Syntactic -> a.ts#Shape~2
+b.ts:11 Config references Syntactic -> a.ts#Config~2
+b.ts:12 Box references Syntactic -> a.ts#Box~2
+b.ts:12 Part references Syntactic -> a.ts#Box~2.Part
+b.ts:16 Config references Syntactic -> a.ts#Config~2
+b.ts:17 Typed references Syntactic -> a.ts#Config~2
+# Two files that each bring the name are no meanings of one: which one counts is not known here.
+f.ts:1 Twice imports Unresolved unresolved Ambiguous [c.ts#Twice, d.ts#Twice]

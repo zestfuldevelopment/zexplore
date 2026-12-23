@@ -1104,7 +1104,7 @@ impl World<'_> {
                             .iter()
                             .all(|b| self.kind_of(*a) != self.kind_of(*b))
                     });
-                if apart {
+                if apart || self.are_meanings(&items) {
                     for item in items {
                         self.emit(kind, token, from, Answer::To(vec![item], Syntactic), out);
                     }
@@ -1150,22 +1150,21 @@ impl World<'_> {
                 true => EdgeKind::ReExports,
                 false => EdgeKind::References,
             };
-            let found = self.lexical(
-                file,
-                export.scope,
-                &local.text,
-                local.at,
-                Want::Value,
-                trail,
-            );
-            let answer = match found {
-                Found::Items(items) => Answer::To(items, Syntactic),
-                Found::External => Answer::External,
-                Found::Local { .. } => Answer::Nothing,
-                Found::Missing => self.unknown(file, export.scope, local),
+            let found = self.lexical(file, export.scope, &local.text, local.at, Want::Any, trail);
+            let answers = match found {
+                Found::Items(items) if self.are_meanings(&items) => items
+                    .into_iter()
+                    .map(|item| Answer::To(vec![item], Syntactic))
+                    .collect(),
+                Found::Items(items) => vec![Answer::To(items, Syntactic)],
+                Found::External => vec![Answer::External],
+                Found::Local { .. } => Vec::new(),
+                Found::Missing => vec![self.unknown(file, export.scope, local)],
             };
             let mut edges = Vec::new();
-            self.emit(kind, local, None, answer, &mut edges);
+            for answer in answers {
+                self.emit(kind, local, None, answer, &mut edges);
+            }
             doubt(trail, &mut edges);
             for edge in &mut edges {
                 let other = export.exported.text != local.text;
