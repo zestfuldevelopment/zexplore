@@ -1,12 +1,12 @@
 {
   "schema_version": 1,
   "id": "typescript-typed-values",
-  "description": "TypeScript names used only in a written type or as a computed key: the type of a variable that holds an arrow function, a constant and an enum member as keys. Transform and TransformAll, and SLOT and SLOT_NAME, are similar names.",
+  "description": "TypeScript names used only in a written type or as a computed key: the type of a function in a const, a constant and an enum member as keys. A function in a const is a function, one in a let or wrapped by a call is not. Transform and TransformAll, and SLOT and SLOT_NAME, are similar names.",
   "requirements": ["EXP-COV-001", "EXP-ACC-001", "EXP-ACC-002", "EXP-ACC-003", "EXP-COV-003"],
   "languages": ["typescript"],
   "source": {"type": "embedded", "root": "files"},
-  "file_count": 5,
-  "tree_sha256": "17a423e90d9a550256b57c9df5a452743822c8c7ad6a7e6461e2f6d19c048e75",
+  "file_count": 6,
+  "tree_sha256": "eff216a85394030239274823cc8ff331d5c549e01b14a0105c5048b91d8e4426",
   "files": [
     {
       "path": "package.json",
@@ -36,6 +36,14 @@
       "path": "src/transform.ts",
       "bytes": 295,
       "sha256": "76511ec09aa4adf95f192265d35c3f7843cda7577c1287c879c7093751def475",
+      "line_endings": "lf",
+      "language": "typescript",
+      "role": "source"
+    },
+    {
+      "path": "src/wrapped.ts",
+      "bytes": 324,
+      "sha256": "7c99b54a2739b435302fac773cd1d53d1c625a35538653ffa724f94c358d4b7b",
       "line_endings": "lf",
       "language": "typescript",
       "role": "source"

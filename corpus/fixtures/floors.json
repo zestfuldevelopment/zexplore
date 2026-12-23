@@ -76,14 +76,14 @@
     },
     "typescript": {
       "definitions": {
-        "labelled": 81,
-        "required": 81,
+        "labelled": 85,
+        "required": 85,
         "may_be_missed": [],
-        "modules_left_out": 23
+        "modules_left_out": 24
       },
       "references": {
-        "labelled": 92,
-        "required": 87,
+        "labelled": 102,
+        "required": 97,
         "may_be_missed": [
           "typescript-access-forms: e6",
           "typescript-access-forms: e11",
@@ -94,7 +94,7 @@
         "dispatch": 3
       },
       "queries": {
-        "complete": 30,
+        "complete": 32,
         "partial": 6
       }
     }
@@ -161,8 +161,8 @@
       "labels_sha256": "a970f4d76caa94a6f6b649733a7f87b86bd8610265bdba97d63e7cf7901fa390"
     },
     "typescript-typed-values": {
-      "manifest_sha256": "5c1835b228c75a38dd4b9653c9ba41e5af0caa79f1c1a4400ec2483347eb9949",
-      "labels_sha256": "a8b64e4db3aa0b8aadadafa46f1bc606c5acc5652bf15f032f7670899e04959c"
+      "manifest_sha256": "2575dcbd6f1c531aab7bef53afd98c4f4cc86263fd738a7e2bde7c06fe14d5ff",
+      "labels_sha256": "e4f005530e69fac1e8afec49d607956890f1abee4eb5c3a7e9f44ddd41b99855"
     }
   }
 }

@@ -657,10 +657,12 @@ fn exp_acc_005_answers_made_from_the_labels_pass() {
     assert_eq!(report["not_found"], json!({}));
     assert_eq!(report["wrong"], json!([]));
     assert_eq!(report["other_kind"], json!([]));
-    assert_eq!(report["complete_claims"], json!({"count": 63, "of": 63}));
-    for (language, definitions, references) in
-        [("python", 83, 67), ("rust", 52, 74), ("typescript", 81, 92)]
-    {
+    assert_eq!(report["complete_claims"], json!({"count": 65, "of": 65}));
+    for (language, definitions, references) in [
+        ("python", 83, 67),
+        ("rust", 52, 74),
+        ("typescript", 85, 102),
+    ] {
         let of = &report["languages"][language];
         assert_eq!(of["definitions"]["grades"], json!({"found": definitions}));
         assert_eq!(of["references"]["grades"], json!({"found": references}));
@@ -828,7 +830,7 @@ fn exp_acc_006_evidence_can_be_too_strong_or_too_weak() {
     // `inferred` finds no required fact, and is not wrong.
     let report = with_class(SYNTACTIC, INFERRED);
     assert_eq!(report["wrong"], json!([]));
-    assert_eq!(failures(&report).len(), 83 + 64 + 51 + 68 + 81 + 87);
+    assert_eq!(failures(&report).len(), 83 + 64 + 51 + 68 + 85 + 97);
 }
 
 #[test]
@@ -860,7 +862,7 @@ fn exp_cov_003_false_completeness_is_counted_alone() {
     let report = graded(&corpus(), &lines);
     let expected = json!([format!("{PYTHON}: references-line-parser")]);
     assert_eq!(report["false_completeness"], expected);
-    assert_eq!(report["complete_claims"], json!({"count": 62, "of": 63}));
+    assert_eq!(report["complete_claims"], json!({"count": 64, "of": 65}));
 
     // The same fault in a question that no label asks fails as well.
     let mut lines = perfect();
@@ -882,7 +884,7 @@ fn exp_cov_003_false_completeness_is_counted_alone() {
         }
     }
     let report = graded(&corpus(), &lines);
-    assert_eq!(report["complete_claims"], json!({"count": 0, "of": 63}));
+    assert_eq!(report["complete_claims"], json!({"count": 0, "of": 65}));
     assert_eq!(report["passed"], true);
 }
 
@@ -1005,7 +1007,7 @@ fn exp_acc_005_an_unanswered_question_is_a_miss() {
         assert_eq!(list(&report, "unanswered").len(), 1);
         assert_eq!(failures(&report).len(), 2);
         assert_eq!(report["languages"]["rust"]["definitions"]["labelled"], 52);
-        assert_eq!(report["complete_claims"]["count"], 62);
+        assert_eq!(report["complete_claims"]["count"], 64);
     }
     let report = graded(&corpus(), &[]);
     assert_eq!(report["languages"]["rust"]["definitions"]["recall"], 0.0);

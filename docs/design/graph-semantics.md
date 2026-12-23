@@ -81,6 +81,7 @@ Two definitions with the same qualified name in one file get `~2`, `~3` and so o
 | Definition produced by a macro | A symbol at the token that supplies its name, with `requires: expansion`. |
 | Checked-in generated file | Ordinary symbols. The manifest gives the file the role `generated`. |
 | Generated file that is absent | Not in the snapshot. Uses of it are `external`. |
+| TypeScript `const` in a module whose value is directly an arrow function or a function expression, `const f = (x) => …` | One symbol, a `function`. The code inside belongs to it. The written type of the variable belongs to the module. A `let` or `var` stays a variable, because it can get another value. With `const f = memo((x) => …)`, `f` is a constant, because it is what `memo` returns. The code inside such a wrapped function belongs to the function around it, or to the module. |
 | Named function, class or type inside a function | A symbol, as in `app/registry.py#traced.wrapper`. So is a Rust `const` or `static` there. |
 | Constant in a Rust `impl` or trait, or in a TypeScript namespace | A symbol of kind `constant`. |
 | Named module: a TypeScript namespace, or a Rust `mod` with its body in the same file | A symbol of kind `module`, at its name. Its members have it in their names, as in `geometry.area`. A `definitions` query returns it like any other symbol. |
@@ -134,7 +135,7 @@ The site is the token that names the target. For a call whose callee has no name
 
 The last row is in the fixture `typescript-similar-names`, as edges `e19` and `e18`. In the row before it, the call stays `unresolvable` even if only one function is ever stored in the field, and `candidates` then lists that one.
 
-A name in a comment, a string or a hidden local is a **text match**, never an edge (EXP-ACC-002).
+A name in a comment, a string or a hidden local is a **text match**, never an edge (EXP-ACC-002). One exception: in TypeScript `config["parseConfig"]` means the same as `config.parseConfig`, so the name in the quotes is the site of an ordinary edge. It needs the same evidence as with a dot, so `types` wherever that does. With a variable as the key it stays a computed name. A key in a Python `[...]` stays a string.
 
 ### Resolution
 
@@ -326,7 +327,7 @@ In a label, `completeness` is the strongest claim the source supports and `block
 | `parse_errors`: a source file is not valid in its language | Every answer |
 | `unsupported_file`: a file is neither in a supported language nor a listed data file | Every answer |
 | `name_in_data_file`: a data file has the name as a whole word | Answers about who uses a symbol of that name |
-| `name_in_string`: a string is the name, or a path that ends in it | The same |
+| `name_in_string`: a string is the name, or a path that contains it, or stands in a Python annotation with the name in it. Not the names in `__all__`, the path of an import that is resolved, or a string that is the site of an edge. | The same |
 
 What stands whole above the error in a broken file is labelled like any other code.
 
@@ -394,7 +395,7 @@ All source is synthetic. The labels come from reading it, and no indexer or lang
 | --- | --- | --- |
 | `typescript-members` | Two methods and two namespace functions named `area` | A class, an enum, a namespace, `this` and `super` before the dot |
 | `typescript-star-exports` | `config.ts#parseConfig`, `legacy.ts#parseConfig` | `export *` through two files, where an explicit export decides |
-| `typescript-typed-values` | `Transform` and `TransformAll`, `SLOT` and `SLOT_NAME` | The written type of a variable that holds a function, and constants and enum members as computed keys |
+| `typescript-typed-values` | `Transform` and `TransformAll`, `SLOT` and `SLOT_NAME` | A function in a `const`, in a `let` and wrapped by a call, the written type of each, and constants and enum members as computed keys |
 | `typescript-access-forms` | `config.ts#parseConfig`, `legacy.ts#parseConfig` | A getter and setter, a replaced base method, `import()` with a fixed path, `x["name"]` |
 | `python-members` | A function and two methods named `area` | A class, an enum, `self` and `super()` before the dot |
 | `python-bindings-and-mentions` | `app.py#parse_config`, `fast.py#parse_config` | A name bound in `try` and `except`, a dataclass field as a keyword, a name in a string and in a data file |

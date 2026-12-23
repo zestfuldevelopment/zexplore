@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "corpus": "typescript-typed-values",
-  "tree_sha256": "17a423e90d9a550256b57c9df5a452743822c8c7ad6a7e6461e2f6d19c048e75",
+  "tree_sha256": "eff216a85394030239274823cc8ff331d5c549e01b14a0105c5048b91d8e4426",
   "labelling": "exhaustive",
   "derivation": {
     "method": "source_reading",
@@ -229,7 +229,7 @@
     {
       "id": "src/transform.ts#twice",
       "name": "twice",
-      "kind": "constant",
+      "kind": "function",
       "language": "typescript",
       "file": "src/transform.ts",
       "line": 4,
@@ -241,7 +241,7 @@
     {
       "id": "src/transform.ts#twiceAll",
       "name": "twiceAll",
-      "kind": "constant",
+      "kind": "function",
       "language": "typescript",
       "file": "src/transform.ts",
       "line": 6,
@@ -260,6 +260,66 @@
       "column": 14,
       "extent": [10, 10],
       "container": "src/transform.ts#",
+      "requires": "syntax"
+    },
+    {
+      "id": "src/wrapped.ts#",
+      "name": "wrapped",
+      "kind": "module",
+      "language": "typescript",
+      "file": "src/wrapped.ts",
+      "line": 1,
+      "column": 1,
+      "extent": [1, 14],
+      "container": null,
+      "requires": "syntax"
+    },
+    {
+      "id": "src/wrapped.ts#traced",
+      "name": "traced",
+      "kind": "function",
+      "language": "typescript",
+      "file": "src/wrapped.ts",
+      "line": 4,
+      "column": 10,
+      "extent": [4, 6],
+      "container": "src/wrapped.ts#",
+      "requires": "syntax"
+    },
+    {
+      "id": "src/wrapped.ts#current",
+      "name": "current",
+      "kind": "variable",
+      "language": "typescript",
+      "file": "src/wrapped.ts",
+      "line": 8,
+      "column": 12,
+      "extent": [8, 8],
+      "container": "src/wrapped.ts#",
+      "requires": "syntax"
+    },
+    {
+      "id": "src/wrapped.ts#wrapped",
+      "name": "wrapped",
+      "kind": "constant",
+      "language": "typescript",
+      "file": "src/wrapped.ts",
+      "line": 10,
+      "column": 14,
+      "extent": [10, 10],
+      "container": "src/wrapped.ts#",
+      "requires": "syntax"
+    },
+    {
+      "id": "src/wrapped.ts#reset",
+      "name": "reset",
+      "kind": "function",
+      "language": "typescript",
+      "file": "src/wrapped.ts",
+      "line": 12,
+      "column": 17,
+      "extent": [12, 14],
+      "container": "src/wrapped.ts#",
       "requires": "syntax"
     }
   ],
@@ -450,7 +510,7 @@
       "resolution": "exact",
       "to": "src/transform.ts#Transform",
       "requires": "syntax",
-      "note": "The written type of a variable that holds an arrow function."
+      "note": "The written type stands outside the function, so it belongs to the module."
     },
     {
       "id": "e21",
@@ -460,12 +520,12 @@
       "resolution": "exact",
       "to": "src/transform.ts#TransformAll",
       "requires": "syntax",
-      "note": "The written type of a variable that holds a function expression."
+      "note": "The written type stands outside the function, so it belongs to the module."
     },
     {
       "id": "e22",
       "kind": "references",
-      "from": "src/transform.ts#",
+      "from": "src/transform.ts#twiceAll",
       "site": {"file": "src/transform.ts", "line": 7, "column": 21, "text": "twice"},
       "resolution": "exact",
       "to": "src/transform.ts#twice",
@@ -485,6 +545,98 @@
       "kind": "references",
       "from": "src/transform.ts#",
       "site": {"file": "src/transform.ts", "line": 10, "column": 33, "text": "twice"},
+      "resolution": "exact",
+      "to": "src/transform.ts#twice",
+      "requires": "syntax"
+    },
+    {
+      "id": "e25",
+      "kind": "imports",
+      "from": "src/wrapped.ts#",
+      "site": {"file": "src/wrapped.ts", "line": 1, "column": 10, "text": "twice"},
+      "resolution": "exact",
+      "to": "src/transform.ts#twice",
+      "requires": "syntax"
+    },
+    {
+      "id": "e26",
+      "kind": "imports",
+      "from": "src/wrapped.ts#",
+      "site": {"file": "src/wrapped.ts", "line": 2, "column": 15, "text": "Transform"},
+      "resolution": "exact",
+      "to": "src/transform.ts#Transform",
+      "requires": "syntax"
+    },
+    {
+      "id": "e27",
+      "kind": "references",
+      "from": "src/wrapped.ts#traced",
+      "site": {"file": "src/wrapped.ts", "line": 4, "column": 25, "text": "Transform"},
+      "resolution": "exact",
+      "to": "src/transform.ts#Transform",
+      "requires": "syntax"
+    },
+    {
+      "id": "e28",
+      "kind": "references",
+      "from": "src/wrapped.ts#traced",
+      "site": {"file": "src/wrapped.ts", "line": 4, "column": 37, "text": "Transform"},
+      "resolution": "exact",
+      "to": "src/transform.ts#Transform",
+      "requires": "syntax"
+    },
+    {
+      "id": "e29",
+      "kind": "references",
+      "from": "src/wrapped.ts#",
+      "site": {"file": "src/wrapped.ts", "line": 8, "column": 21, "text": "Transform"},
+      "resolution": "exact",
+      "to": "src/transform.ts#Transform",
+      "requires": "syntax"
+    },
+    {
+      "id": "e30",
+      "kind": "calls",
+      "from": "src/wrapped.ts#",
+      "site": {"file": "src/wrapped.ts", "line": 8, "column": 44, "text": "twice"},
+      "resolution": "exact",
+      "to": "src/transform.ts#twice",
+      "requires": "syntax",
+      "note": "A variable declared with let is no function, even if its first value is one. So the module contains this call."
+    },
+    {
+      "id": "e31",
+      "kind": "calls",
+      "from": "src/wrapped.ts#",
+      "site": {"file": "src/wrapped.ts", "line": 10, "column": 24, "text": "traced"},
+      "resolution": "exact",
+      "to": "src/wrapped.ts#traced",
+      "requires": "syntax"
+    },
+    {
+      "id": "e32",
+      "kind": "calls",
+      "from": "src/wrapped.ts#",
+      "site": {"file": "src/wrapped.ts", "line": 10, "column": 42, "text": "twice"},
+      "resolution": "exact",
+      "to": "src/transform.ts#twice",
+      "requires": "syntax",
+      "note": "wrapped is what traced returns, and no function of its own. So the module contains this call."
+    },
+    {
+      "id": "e33",
+      "kind": "references",
+      "from": "src/wrapped.ts#reset",
+      "site": {"file": "src/wrapped.ts", "line": 13, "column": 3, "text": "current"},
+      "resolution": "exact",
+      "to": "src/wrapped.ts#current",
+      "requires": "syntax"
+    },
+    {
+      "id": "e34",
+      "kind": "references",
+      "from": "src/wrapped.ts#reset",
+      "site": {"file": "src/wrapped.ts", "line": 13, "column": 13, "text": "twice"},
       "resolution": "exact",
       "to": "src/transform.ts#twice",
       "requires": "syntax"
@@ -511,7 +663,16 @@
       "subject": "src/transform.ts#Transform",
       "expected": {
         "completeness": "complete",
-        "results": [{"edge": "e5"}, {"edge": "e16"}, {"edge": "e20"}, {"edge": "e23"}],
+        "results": [
+          {"edge": "e5"},
+          {"edge": "e16"},
+          {"edge": "e20"},
+          {"edge": "e23"},
+          {"edge": "e26"},
+          {"edge": "e27"},
+          {"edge": "e28"},
+          {"edge": "e29"}
+        ],
         "blockers": []
       }
     },
@@ -565,9 +726,44 @@
       "subject": "src/transform.ts#twice",
       "expected": {
         "completeness": "partial",
-        "results": [{"edge": "e4"}, {"edge": "e19"}, {"edge": "e22"}, {"edge": "e24"}],
+        "results": [
+          {"edge": "e4"},
+          {"edge": "e19"},
+          {"edge": "e22"},
+          {"edge": "e24"},
+          {"edge": "e25"},
+          {"edge": "e30"},
+          {"edge": "e32"},
+          {"edge": "e34"}
+        ],
         "blockers": ["e17"]
       }
+    },
+    {
+      "id": "callers-twice",
+      "operation": "callers",
+      "subject": "src/transform.ts#twice",
+      "depth": 1,
+      "expected": {
+        "completeness": "partial",
+        "results": [
+          {"symbol": "src/slots.ts#apply", "depth": 1, "certainty": "possible"},
+          {"symbol": "src/wrapped.ts#", "depth": 1, "certainty": "certain"}
+        ],
+        "blockers": ["e17"]
+      }
+    },
+    {
+      "id": "references-variable",
+      "operation": "references",
+      "subject": "src/wrapped.ts#current",
+      "expected": {"completeness": "complete", "results": [{"edge": "e33"}], "blockers": []}
+    },
+    {
+      "id": "references-traced",
+      "operation": "references",
+      "subject": "src/wrapped.ts#traced",
+      "expected": {"completeness": "complete", "results": [{"edge": "e31"}], "blockers": []}
     },
     {
       "id": "callers-apply",
