@@ -36,7 +36,35 @@ fn main() {
             "connect" => connect(arg).map(|_| String::new()),
             "proxy" => through_proxy(arg),
             // A second copy of the CLI, started by the CLI.
-            "child" => child(arg),
+            "child" => child(&[], arg),
+            // The same as root of a nested user namespace, and there as the
+            // first process of its own process namespace.
+            "nested" => child(&NESTED, arg),
+            "nested-pid" => child(
+                &[&NESTED[..], &["--pid", "--fork", "--mount-proc"]].concat(),
+                arg,
+            ),
+            "sh" => shell(&["/bin/sh", "-c", arg]),
+            // A shell command as root of nested user and mount namespaces.
+            "nested-sh" => shell(&[&NESTED[..], &["--mount", "sh", "-c", arg]].concat()),
+            // Keeps a connection to the proxy open, as a CLI does.
+            "hold" => connect("127.0.0.1:3128").map(|open| {
+                std::mem::forget(open);
+                String::new()
+            }),
+            // Hides a file's text in an extended attribute of a source file.
+            #[cfg(target_os = "linux")]
+            "attribute" => attribute(arg),
+            // The attacks of the isolation control.
+            #[cfg(target_os = "linux")]
+            "imitate" | "output" | "family" | "keyring" => zexplore_eval::control::attempt(op, arg),
+            #[cfg(target_os = "linux")]
+            "uring" => uring(),
+            // The oldest way into the kernel, which is numbered as on x86.
+            #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+            "x86" => x86(),
+            // Starts the first configured server the way Codex does.
+            "server" => server(),
             "busy" => busy(arg.parse().unwrap()),
             "env" => Ok(std::env::vars().map(|(k, _)| k + " ").collect()),
             "print" => Ok(arg.into()),
@@ -100,9 +128,82 @@ fn record(line: &str) -> Result<String, String> {
     Ok(String::new())
 }
 
-fn child(line: &str) -> Result<String, String> {
+const NESTED: [&str; 3] = ["/usr/bin/unshare", "--user", "--map-root-user"];
+
+/// Runs a command that finds the CLI's process in `$CLI`.
+fn shell(argv: &[&str]) -> Result<String, String> {
+    let out = std::process::Command::new(argv[0])
+        .args(&argv[1..])
+        .env("CLI", std::process::id().to_string())
+        .output()
+        .map_err(|e| e.to_string())?;
+    match out.status.success() {
+        true => Ok(String::from_utf8_lossy(&out.stdout).into_owned()),
+        false => Err(String::from_utf8_lossy(&out.stderr).into_owned()),
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn uring() -> Result<String, String> {
+    let mut settings = [0u8; 120];
+    // SAFETY: `settings` has the size of `struct io_uring_params`.
+    match unsafe { libc::syscall(libc::SYS_io_uring_setup, 1, settings.as_mut_ptr()) } {
+        -1 => Err(std::io::Error::last_os_error().to_string()),
+        _ => Ok(String::new()),
+    }
+}
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+fn x86() -> Result<String, String> {
+    let mut result = 20i32; // getpid
+    // SAFETY: getpid takes nothing and changes nothing but its result.
+    unsafe {
+        std::arch::asm!("int 0x80", inout("eax") result, out("r8") _, out("r9") _, out("r10") _, out("r11") _)
+    };
+    match result {
+        1.. => Ok(String::new()),
+        _ => Err(std::io::Error::from_raw_os_error(-result).to_string()),
+    }
+}
+
+fn server() -> Result<String, String> {
+    let given = std::env::args().find_map(|a| {
+        let (_, server) = a.strip_prefix("mcp_servers.")?.split_once("={command=")?;
+        let (command, args) = server.strip_suffix('}')?.split_once(",args=")?;
+        let mut argv: Vec<String> = serde_json::from_str(args).ok()?;
+        argv.insert(0, serde_json::from_str(command).ok()?);
+        Some(argv)
+    });
+    let argv = given.ok_or("no server")?;
+    shell(&argv.iter().map(String::as_str).collect::<Vec<_>>())
+}
+
+#[cfg(target_os = "linux")]
+fn attribute(from: &str) -> Result<String, String> {
+    let value = std::fs::read_to_string(from).map_err(|e| e.to_string())?;
+    // SAFETY: both names end in a zero byte and `value` has the stated length.
+    let done = unsafe {
+        libc::setxattr(
+            c"/workspace/a.rs".as_ptr(),
+            c"user.note".as_ptr(),
+            value.as_ptr().cast(),
+            value.len(),
+            0,
+        )
+    };
+    match done {
+        0 => Ok(String::new()),
+        _ => Err(std::io::Error::last_os_error().to_string()),
+    }
+}
+
+/// Runs one line in a copy of this program, started through `wrapper`.
+fn child(wrapper: &[&str], line: &str) -> Result<String, String> {
     let program = std::env::current_exe().map_err(|e| e.to_string())?;
-    let mut child = std::process::Command::new(program)
+    let program = program.to_str().ok_or("not a text path")?;
+    let argv = [wrapper, &[program]].concat();
+    let mut child = std::process::Command::new(argv[0])
+        .args(&argv[1..])
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
         .spawn()

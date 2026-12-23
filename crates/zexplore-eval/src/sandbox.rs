@@ -80,6 +80,12 @@ impl Sandbox<'_> {
         add(&[
             &"--proc", &"/proc", &"--dev", &"/dev", &"--tmpfs", &"/tmp", &"--tmpfs", &HOME,
         ]);
+        // `--disable-userns` is left out on purpose. Codex starts its own
+        // bubblewrap for its shell, and with the flag that command failed with
+        // "Creating new namespace failed" (observed on Linux ARM64, bubblewrap
+        // 0.9.0, codex-cli 0.179.0; other versions and hosts are unknown).
+        // tests/session.rs tries what root in a nested namespace can reach.
+        //
         // For the init process, which drops it before it starts the CLI.
         add(&[&"--cap-add", &"CAP_SYS_PTRACE"]);
         add(&[&"--ro-bind", &runner, &RUNNER]);
@@ -146,17 +152,10 @@ impl Sandbox<'_> {
         if let Some(path) = std::env::var_os("PATH") {
             command.env("PATH", path);
         }
-        for fd in inherited.iter().map(AsRawFd::as_raw_fd) {
-            // SAFETY: fcntl is async-signal-safe and `fd` stays open until spawn.
-            unsafe {
-                command.pre_exec(move || {
-                    if libc::fcntl(fd, libc::F_SETFD, 0) == -1 {
-                        return Err(std::io::Error::last_os_error());
-                    }
-                    Ok(())
-                });
-            }
-        }
+        let keep: Vec<_> = inherited.iter().map(AsRawFd::as_raw_fd).collect();
+        // SAFETY: `before_exec` is async-signal-safe. The descriptors stay open
+        // until spawn.
+        unsafe { command.pre_exec(move || crate::seal::before_exec(&keep)) };
         Ok((command, inherited))
     }
 }
@@ -175,7 +174,13 @@ pub fn init(limit_secs: u64, channel: OwnedFd, argv: &[String]) -> Result<i32> {
         libc::fcntl(channel.as_raw_fd(), libc::F_SETFD, libc::FD_CLOEXEC);
         libc::prctl(libc::PR_SET_DUMPABLE, 0);
     }
-    let seen = surroundings()?;
+    let keyring = crate::seal::session_keyring();
+    crate::seal::filter()?;
+    let mut seen = surroundings()?;
+    if seen.seccomp != Some(2) {
+        return Err("system calls are not filtered".into());
+    }
+    seen.session_keyring = keyring;
     let listener = std::net::TcpListener::bind(("127.0.0.1", PROXY_PORT))
         .map_err(|e| format!("cannot listen inside the sandbox: {e}"))?;
     let (program, args) = argv.split_first().ok_or("nothing to run")?;
@@ -254,6 +259,8 @@ fn surroundings() -> Result<crate::proxy::Surroundings> {
         ptrace_scope: std::fs::read_to_string("/proc/sys/kernel/yama/ptrace_scope")
             .ok()
             .and_then(|s| s.trim().parse().ok()),
+        seccomp: crate::seal::filtered(),
+        session_keyring: None,
     })
 }
 
