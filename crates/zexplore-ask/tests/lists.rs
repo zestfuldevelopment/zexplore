@@ -10,16 +10,18 @@ use zexplore::request::Request;
 use zexplore_index::update::Updater;
 use zexplore_index::worktree::{Scope, Worktree};
 
-// `parse` is used in its folder and at the top. `parse_line` is used under another name too. Two
-// files define a `load`, so only a question about one of the files can get a complete answer.
+// `parse` is used in its folder and at the top. `parse_line` is used under another name too.
+// Three files define a `load`, two of them in `app`, so only a question about one of the files can
+// get a complete answer.
 const CONFIG: &str = "def parse(text):\n    return parse_line(text)\n\n\n\
                       def parse_line(line):\n    return len(line)\n";
 const USE: &str = "from app.config import parse, parse_line as line\n\n\n\
                    def load(text):\n    return parse(text) + line(text)\n";
 const MAIN: &str = "from app.config import parse\n\n\ndef load(text):\n    return parse(text)\n";
-const CODE: [(&str, &str); 4] = [
+const CODE: [(&str, &str); 5] = [
     ("app/__init__.py", ""),
     ("app/config.py", CONFIG),
+    ("app/deep/other.py", "def load(text):\n    return text\n"),
     ("app/use.py", USE),
     ("main.py", MAIN),
 ];
@@ -193,13 +195,17 @@ fn exp_acc_001_the_lists_are_those_worked_out_by_hand() {
         folders.push(with(json!({"file": file, "symbols": 1, "complete": true,
             "definition": definition, "uses": inside})));
     }
+    folders.push(
+        json!({"file": "app/deep/other.py", "name": "load", "operation": "references",
+        "symbols": 1, "complete": true, "definition": at("app/deep/other.py", 1, 5), "uses": []}),
+    );
     assert_eq!(sorted(f.lines("out/reported.jsonl")), sorted(reported));
     assert_eq!(sorted(f.lines("out/complete.jsonl")), sorted(complete));
     assert_eq!(sorted(f.lines("out/folders.jsonl")), sorted(folders));
 
     // Whoever runs it learns numbers, and no name or place.
     let of = |questions: u32, complete: u32| json!({"questions": questions, "complete_answers": complete, "answers_with_links": 0});
-    let counts = json!({"reported": 7, "whole": of(3, 0), "copy": of(3, 2), "folders": of(3, 3)});
+    let counts = json!({"reported": 7, "whole": of(3, 0), "copy": of(3, 2), "folders": of(4, 4)});
     assert_eq!(run["counts"], counts);
 
     // A list is frozen once it is there.
