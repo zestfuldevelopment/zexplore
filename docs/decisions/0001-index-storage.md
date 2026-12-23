@@ -111,6 +111,7 @@ An empty file with zexplore's own name is a creation that was interrupted, and m
 **Accepted by the project owner on 2026-12-22** with the [cleanup rules](../architecture.md#cleaning-up-old-indexes) (EXP-RES-006). SQLite's own locks do not show that a process has an index open between two queries. A lock file does.
 
 - **Name.** The index's full file name with `.lock` added, for example `index-v1-<digest>.db.lock`. It is empty, and nobody writes to it or reads its contents. Windows refuses to read a file that is locked exclusively (observed).
+- **Release.** On Linux the lock can last up to about 1 ms after its user has closed it (observed), if that program is starting another process at that moment. The new process has a copy of every open file until its own program runs. Cleanup then finds the index in use and leaves it, which is safe.
 - **How it is locked.** The whole file, with Rust's `File::try_lock_shared` by whoever uses the index and `File::try_lock` by whoever removes it. **Neither the name nor the way of locking may ever change,** because every later version relies on both.
 - **Order.** Create the lock file, take the shared lock, look for the index again, then open it. The index may have been removed during the wait. Close the index before releasing the lock. What a process sees before it has the lock is only a hint: on Windows, opening a file that is just being removed fails with "access denied" (observed).
 - **Waiting.** At most two seconds, then a "locked, try again" error.
