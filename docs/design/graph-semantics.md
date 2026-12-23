@@ -149,7 +149,11 @@ A `dispatch` label may also have an incomplete list, for example when an impleme
 
 ### Several definitions with one name
 
-A file can define `pick` and `pick~2`. **A use of `pick` is `exact` only if the source shows that one definition alone can be meant when the use runs.** Otherwise it is `unresolvable`, and `candidates` lists every definition that can still be meant. A tool that names one of those as certain is wrong, also when it happens to be the one that runs, because the source does not show that.
+A file can define `pick` and `pick~2`. **A use of `pick` is `exact` if, in every order in which the code as written can run, only one definition can be meant when the use runs.** If two or more can, it is `unresolvable`, and `candidates` lists all of them. This rule decides. The tables and examples below show common cases and are not complete.
+
+- **`unresolvable` says something about the source, not about the labeller.** A labeller who cannot decide a case marks it as unsure, and it is settled like a difference between two labellers.
+- **A tool that names one of several candidates as certain is wrong,** also when it happens to be the one that runs, because the source does not show that.
+- **A tool may be more cautious than this rule.** If it leaves an `exact` use unresolved, it misses a reference but states nothing false.
 
 #### Python names that are bound more than once
 
@@ -165,7 +169,7 @@ Here every statement counts that binds the name: `def`, `class`, an import, an a
 | In another file, by an import or as `module.pick` | The last binding of the file, if it is unconditional and no chain of imports leads from that file back to the one with the use |
 | A method or attribute that a class body binds more than once, used outside that body | The last binding in the class body, if it is unconditional |
 
-If a function binds the name through `global`, only uses outside functions and above the first such function can still be `exact`. Where the table does not decide, the rule at the top of this section does. In `if fast:` with `def pick` and a call below it in the same block, for example, the call means that `def`.
+If a function binds the name through `global`, only uses outside functions and above the first such function can still be `exact`. The rule above also decides what the table leaves out. In `if fast:` with `def pick` and a call below it in the same block, for example, the call means that `def`.
 
 **What the use means follows from the binding:**
 
