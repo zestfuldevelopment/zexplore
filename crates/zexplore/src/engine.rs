@@ -33,7 +33,7 @@ use zexplore_index::worktree::{
 use zexplore_syntax::edges::{EdgeKind, Reason};
 use zexplore_syntax::evidence::{Evidence, EvidenceClass, Producer};
 use zexplore_syntax::facts::{Gaps, Language, Lines, Position};
-use zexplore_syntax::lang::Grammar;
+use zexplore_syntax::lang::{Grammar, extract};
 use zexplore_syntax::resolve;
 
 /// How many files or sites a reason lists. Its total counts all of them.
@@ -368,7 +368,11 @@ impl Work<'_> {
                 gaps.push(Gap::SeveralSymbols);
             }
             if !definitions.is_empty() {
-                gaps.extend(self.uses_that_are_not_known(&definitions, &names)?);
+                let is_default = self.is_default_export(&definitions, &names)?;
+                gaps.extend(self.uses_that_are_not_known(&definitions, &names, is_default)?);
+                if is_default {
+                    names.insert("default".into());
+                }
             }
             // The files with the name are read as code only if nothing else is in the way.
             if let ([subject], true) = (&definitions[..], gaps.is_empty()) {
@@ -658,6 +662,7 @@ impl Work<'_> {
         &mut self,
         subjects: &[StoredDefinition],
         names: &BTreeSet<String>,
+        is_default: bool,
     ) -> Result<Vec<Gap>, Stop> {
         let mut escapes = false;
         for subject in subjects {
@@ -676,6 +681,9 @@ impl Work<'_> {
             }
             in_data.extend(files.unwrap_or_default());
             open.extend(self.open_sites(Open::Named(name), u32::MAX)?.rows);
+        }
+        if is_default {
+            open.extend(self.open_sites(Open::Named("default"), u32::MAX)?.rows);
         }
         open.sort_by(|a, b| (&a.path, a.name.at).cmp(&(&b.path, b.name.at)));
         open.extend(self.open_sites(Open::ForAnySubject, u32::MAX)?.rows);
@@ -699,6 +707,33 @@ impl Work<'_> {
         Ok(gaps)
     }
 
+    /// Whether one of the subjects is what `import x from` brings from some file. Then an import
+    /// can give it any name without writing one that it has.
+    fn is_default_export(
+        &mut self,
+        subjects: &[StoredDefinition],
+        names: &BTreeSet<String>,
+    ) -> Result<bool, Stop> {
+        if names.contains("default") {
+            return Ok(true);
+        }
+        for subject in subjects {
+            let grammar = grammar(&subject.path)?;
+            let bytes = self.bytes(&subject.path)?;
+            if grammar.language() != Language::TypeScript
+                || memchr::memmem::find(bytes, b"default").is_none()
+            {
+                continue;
+            }
+            let exports = extract(grammar, bytes).exports;
+            let at = subject.name.at;
+            if (exports.iter()).any(|e| e.exported.text == "default" && e.local.at == at) {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
     /// The places that write the subject's name and are neither in the answer nor known to be
     /// something else. The index can say nothing about a form that its resolver does not know, so
     /// this starts from the text.
@@ -707,20 +742,7 @@ impl Work<'_> {
         subject: &StoredDefinition,
         names: &BTreeSet<String>,
     ) -> Result<Vec<Gap>, Stop> {
-        let mut overrides = BTreeSet::new();
-        let mut next = vec![subject.key];
-        while let Some(by) = next.pop() {
-            for key in self.view.overridden(by)? {
-                if overrides.insert(key) {
-                    next.push(key);
-                }
-            }
-        }
-        let about = Subject {
-            key: subject.key,
-            is_top_level: !subject.qualified_name.contains('.'),
-            overrides,
-        };
+        let about = Subject::new(self.view, subject)?;
         let wanted = Wanted::new(names);
         let code = self
             .indexed
@@ -747,7 +769,7 @@ impl Work<'_> {
             let without = without_record(&places, &self.view.edges(&path)?, &about);
             missing.extend(without.into_iter().map(|at| (path.clone(), at)));
         }
-        if !sees_definition {
+        if !sees_definition && !skipped.contains(&subject.path) {
             missing.push((subject.path.clone(), subject.name.at));
         }
         missing.sort();

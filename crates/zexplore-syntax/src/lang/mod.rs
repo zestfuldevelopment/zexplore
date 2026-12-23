@@ -420,6 +420,7 @@ impl Builder<'_> {
             self.assigned.push((scope, text, Holds::Unknown));
         } else {
             let binding = Binding::Local {
+                name_at: self.token(name).at,
                 written_type,
                 from,
                 or_constant,

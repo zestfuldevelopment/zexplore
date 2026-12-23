@@ -13,6 +13,8 @@ use zexplore_syntax::edges::{Edge, Outcome, Target};
 use zexplore_syntax::facts::{FileFacts, Position, Token};
 use zexplore_syntax::lang::extract;
 
+#[path = "left_out_tests.rs"]
+mod left_out;
 #[path = "records_tests.rs"]
 mod records;
 #[path = "search_tests.rs"]

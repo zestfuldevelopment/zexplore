@@ -17,8 +17,20 @@ pub enum What {
     /// In the path of an import or re-export, from the start of the statement to its end. It says
     /// nothing about a symbol if the resolver read it.
     ImportPath { first: Position, last: Position },
-    /// The name of a variable, parameter or type parameter, where it gets its value.
+    /// The name of a variable or parameter, where it gets its value.
     Declares,
+    /// The name of a TypeScript type parameter, where it is declared.
+    DeclaresType,
+    /// A name that TypeScript reads as a type. No variable can stand for it.
+    Type,
+    /// A use that no local explains, whatever its name: a member that a pattern takes from an
+    /// object, as in `const { parse } = config`, or the namespace in the type `config.Part`.
+    Member,
+    /// `{ parse }` in a TypeScript object: the variable and the key in one word.
+    VariableAndKey,
+    /// A form that the resolver does not follow, so that no record is enough: `export = parse`
+    /// lets another file give it any name.
+    NotFollowed,
     /// The name in a function signature without a body, such as an overload.
     Signature,
     /// The name of a member or of an argument, where the place itself does not say whose: a key,
@@ -164,6 +176,31 @@ impl File<'_> {
         }
         if self.language == Language::TypeScript {
             found.extend(self.escaped_names());
+            if (self.is_name)("default") {
+                found.extend(self.default_imports());
+            }
+        }
+        found
+    }
+
+    /// `import x from "./a"` takes what `./a` calls `default`.
+    fn default_imports(&self) -> Vec<Found> {
+        let mut found = Vec::new();
+        let mut cursor = self.root.walk();
+        let mut statements = self.root.children(&mut cursor).collect::<Vec<_>>();
+        while let Some(node) = statements.pop() {
+            if !matches!(
+                node.kind(),
+                "import_statement" | "import_clause" | "ERROR" | "ambient_declaration"
+            ) {
+                continue;
+            }
+            for child in node.children(&mut node.walk()) {
+                if node.kind() == "import_clause" && child.kind() == "identifier" {
+                    found.push((child.start_byte(), "default".into(), What::Code));
+                }
+                statements.push(child);
+            }
         }
         found
     }
@@ -373,9 +410,16 @@ fn is_annotation(node: Node) -> bool {
 }
 
 fn typescript(leaf: Node) -> What {
-    if leaf.kind() == "statement_identifier" {
-        return What::Key;
+    match leaf.kind() {
+        "statement_identifier" => return What::Key,
+        "shorthand_property_identifier_pattern" => return What::Member,
+        "shorthand_property_identifier" => return What::VariableAndKey,
+        _ => {}
     }
+    let other = match leaf.kind() {
+        "type_identifier" => What::Type,
+        _ => What::Code,
+    };
     let mut node = leaf;
     while let Some(parent) = node.parent() {
         let is = |field| is_field(parent, field, node);
@@ -383,13 +427,8 @@ fn typescript(leaf: Node) -> What {
             "object_pattern" | "array_pattern" | "rest_pattern" => node = parent,
             "assignment_pattern" | "object_assignment_pattern" if is("left") => node = parent,
             "pair_pattern" if is("value") => node = parent,
-            "variable_declarator"
-            | "type_parameter"
-            | "mapped_type_clause"
-            | "index_signature"
-            | "function_expression"
-                if is("name") =>
-            {
+            "type_parameter" | "mapped_type_clause" if is("name") => return What::DeclaresType,
+            "variable_declarator" | "index_signature" | "function_expression" if is("name") => {
                 return What::Declares;
             }
             "required_parameter" | "optional_parameter" if is("pattern") || is("name") => {
@@ -401,7 +440,12 @@ fn typescript(leaf: Node) -> What {
                 return What::Declares;
             }
             "function_signature" if is("name") => return What::Signature,
-            "pair" | "pair_pattern" if is("key") => return What::Key,
+            "pair_pattern" if is("key") => return What::Member,
+            "pair" if is("key") => return What::Key,
+            "nested_identifier" | "nested_type_identifier" if other == What::Code => {
+                return What::Member;
+            }
+            "export_statement" if has_equals_sign(parent) => return What::NotFollowed,
             "property_signature"
             | "method_signature"
             | "abstract_method_signature"
@@ -412,10 +456,18 @@ fn typescript(leaf: Node) -> What {
                 return What::Key;
             }
             "jsx_attribute" if leaf.kind() == "property_identifier" => return What::Key,
-            _ => return What::Code,
+            _ => return other,
         }
     }
-    What::Code
+    other
+}
+
+/// `export = parse`
+fn has_equals_sign(export: Node) -> bool {
+    let mut cursor = export.walk();
+    export
+        .children(&mut cursor)
+        .any(|child| child.kind() == "=")
 }
 
 /// Stands for a character outside ASCII that is only named, as in Python's `\N{BULLET}`. A word
