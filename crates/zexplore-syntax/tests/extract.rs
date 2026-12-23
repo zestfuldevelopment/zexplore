@@ -300,6 +300,8 @@ fn exp_acc_006_a_name_declared_twice_keeps_both_declarations() {
         [Binding::Definition(_), Binding::Local { .. }]
     ));
     assert_eq!(names(&f), ["f"]);
+    let f = facts(Grammar::Python, "from b import limit\nlimit = 3\n");
+    assert!(f.definitions.is_empty());
 }
 
 #[test]
