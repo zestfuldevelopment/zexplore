@@ -197,7 +197,7 @@ impl Updater {
         };
         // Last, because it can hold any text.
         access += &format!("ignore\n{}", self.worktree.outer_ignore_rules);
-        let mut rest = format!("rules {}\n", env!("ZEXPLORE_RULES"));
+        let mut rest = format!("rules {}\n", crate::RULES);
         for grammar in [Grammar::Rust, Grammar::TypeScript, Grammar::Python] {
             let parser = grammar.producer();
             rest += &format!("parser {} {}\n", parser.name, parser.version);

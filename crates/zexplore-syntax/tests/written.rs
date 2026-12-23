@@ -95,43 +95,62 @@ fn exp_cov_003_every_place_in_python_is_sorted() {
 
 #[test]
 fn exp_cov_003_every_place_in_typescript_is_sorted() {
-    use What::{Code, Declares, Key, Naming, Signature};
+    use What::{
+        Code, Declares, DeclaresType, Key, Member, Naming, NotFollowed, Signature, Type,
+        VariableAndKey,
+    };
     check(
         Grammar::TypeScript,
         &[
             ("parse(1)", Some(Code)),
             ("x.parse", Some(Code)),
             ("parse = 1", Some(Code)),
-            ("x = { parse }", Some(Code)),
+            ("x = { parse }", Some(VariableAndKey)),
             ("import { parse } from 'a'", Some(Code)),
             ("import parse from 'a'", Some(Code)),
             ("// parse(1)", None),
             ("/** parse */", None),
             ("x = /parse/", None),
             // The three forms of ZEXP-99.
-            ("const a: parse = (n) => n", Some(Code)),
+            ("const a: parse = (n) => n", Some(Type)),
             ("type A = { [parse]?: number }", Some(Code)),
             ("class A { readonly [B.parse] = 1 }", Some(Code)),
             // Places that bind it.
             ("const parse = 1", Some(Declares)),
             ("const { a: parse } = b", Some(Declares)),
-            ("const { parse = 1 } = b", Some(Declares)),
+            ("const { parse = 1 } = b", Some(Member)),
+            ("const { parse } = b", Some(Member)),
+            ("({ parse } = b)", Some(Member)),
+            ("function f({ parse }: a) {}", Some(Member)),
             ("const [, ...parse] = b", Some(Declares)),
             ("function f(parse: number) {}", Some(Declares)),
             ("parse => 1", Some(Declares)),
             ("try {} catch (parse) {}", Some(Declares)),
             ("for (const parse of b) {}", Some(Declares)),
             ("for (parse of b) {}", Some(Code)),
-            ("function f<parse>() {}", Some(Declares)),
+            ("function f<parse>() {}", Some(DeclaresType)),
+            ("type A = { [parse in B]: 1 }", Some(DeclaresType)),
             ("function f(a = parse) {}", Some(Code)),
             ("const { a = parse } = b", Some(Code)),
             ("function parse(a: number): void", Some(Signature)),
             ("function parse() {}", Some(Code)),
             ("x = { parse: 1 }", Some(Key)),
-            ("const { parse: a } = b", Some(Key)),
+            ("const { parse: a } = b", Some(Member)),
             ("interface A { parse: number }", Some(Key)),
             ("parse: for (;;) {}", Some(Key)),
             ("x = { a: parse }", Some(Code)),
+            // Types, and values beside them.
+            ("const a = b as parse", Some(Type)),
+            ("class A implements parse {}", Some(Type)),
+            ("a<parse>()", Some(Type)),
+            ("let a: b.parse", Some(Type)),
+            ("let a: parse.B", Some(Member)),
+            ("import a = parse.B", Some(Member)),
+            ("let a: typeof parse", Some(Code)),
+            ("class A extends parse {}", Some(Code)),
+            ("export = parse", Some(NotFollowed)),
+            ("export default parse", Some(Code)),
+            ("export { parse }", Some(Code)),
             // Strings.
             ("x = 'parse'", Some(Naming)),
             ("x = `parse`", Some(Naming)),

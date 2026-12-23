@@ -100,7 +100,7 @@ Two definitions with the same qualified name in one file get `~2`, `~3` and so o
 
 ## Edges
 
-Each edge has a source symbol (`from`), a site and a target (`to`). The source is the innermost named function or method that contains the site. Closures belong to the function around them. Top-level code belongs to the module.
+Each edge has a source symbol (`from`), a site and a target (`to`). The source is the innermost named function or method that contains the site. Closures belong to the function around them. Top-level code belongs to the module. An annotation or a default value in a function's head belongs to that function, and a decorator to the code that runs the definition.
 
 | Kind | Meaning |
 | --- | --- |
@@ -222,7 +222,7 @@ A tool without type information should leave a `types` edge unresolved or mark i
 
 ## Evidence classes for tools
 
-Every edge a tool returns carries one class and names its producer and version.
+Every edge a tool returns carries one class and names its producer and version. A definition names the parser that found it. A reference names the resolver, which decided what the use refers to, and the resolver's version includes the parser's. Both versions end with `rules` and the first 12 digits of a digest of zexplore's own extractor, resolver and index code, because two builds with the same version number can have different rules.
 
 | Class | Use when |
 | --- | --- |
@@ -230,6 +230,8 @@ Every edge a tool returns carries one class and names its producer and version.
 | `syntactic` | Parse trees, scope and module rules lead to one definition. A unique name alone is not enough. |
 | `inferred` | A heuristic, a name match or a model suggested the target. |
 | `unresolved` | The tool found the site and does not know the target. |
+
+**`syntactic` means that the written code leaves one target.** It says nothing about replacement at run time. Where code in the snapshot assigns a method's name on an object, as in `obj.read = f`, `setattr(A, "read", f)` or `A.prototype.read = f`, uses of that method are at most `inferred`. The name alone is matched. The same holds for a Python function or class whose name is assigned as a module's attribute or through `global`. A replacement that the written code does not name is not seen: a computed name, a mocking library's `patch`, or code outside the snapshot.
 
 **Compiler data from another snapshot cannot confirm an edge.** Types cross files, so every input the producer read must match, including configuration and dependency locks. If any differs, or the producer did not record its inputs, the edge is at most `inferred`.
 
@@ -313,7 +315,7 @@ Rule 5 needs care, because comparing names is not enough. A function can reach a
 
 Otherwise the answer is `partial`. Type or data-flow analysis may rule out a site that fails this test, if it proves that the site cannot reach the symbol. The labels are decided that way, by reading.
 
-An unresolvable site stays a blocker even when all its candidates are known, because the source does not say which one runs. A `dispatch` site with complete candidates is not a blocker, and `callers` returns it as `possible` for each implementation. Any site with incomplete candidates blocks every caller and reference query, and every `callees` query that expands the function holding it.
+An unresolvable site stays a blocker even when all its candidates are known, because the source does not say which one runs. In a label, a `dispatch` site with complete candidates is not a blocker, and `callers` returns it as `possible` for each implementation. A tool's answer about an implementation can still be partial because of it, see [written places](#written-places). Any site with incomplete candidates blocks every caller and reference query, and every `callees` query that expands the function holding it.
 
 A partial answer lists its reasons. Every answer says that it covers the authorized scope, in the same words whether or not anything was left out. It never reveals that something was withheld, or any name, count or edge from outside the scope (EXP-ISO-001).
 
@@ -337,12 +339,19 @@ A tool cannot list a form of code that it does not know. It can still see that t
 
 - **A use in the answer.**
 - **A use of something else,** with evidence. A guess (`inferred`) is not enough. Nor is a call that names a method which the subject overrides, because it can run the subject.
-- **A definition, or a local** that the scopes of the file show.
-- **A key or a keyword argument,** as in `{ parse: 1 }` or `f(parse=1)`, if the subject lies in no other symbol. A method or field may be what it names.
-- **The path of an import** that the resolver has read, as in `from "./parse"`.
+- **A definition, or a local** that the scopes of the file show, at exactly this place. A TypeScript variable does not explain a type of its name, nor a type parameter a value. Where the new name of a Rust `let` is not there yet, it explains nothing.
+- **A key or a keyword argument,** as in `{ parse: 1 }` or `f(parse=1)`, if the subject lies in no other symbol and is no member. A method or field may be what it names.
+- **The path of an import,** as in `from "./parse"`, if the resolver knows what every name in that import stands for. `export * from "./parse"` names nothing, so it does not count as known.
 - **A comment, or a string that says more than a name,** as in `"could not parse"`.
 
 Any other place makes the answer partial, and the reason names it. That the resolver recorded nothing there proves nothing.
+
+**These need a record of their own,** whatever else the file says:
+
+- **A member in a pattern,** as in `const { parse } = config`. It reads a member and declares a variable.
+- **Both uses in `{ parse }`,** the variable and the field.
+- **`import x from "./a"`,** if the subject is a default export. It takes what `./a` calls `default` and can give it any name.
+- **`export = parse`** always makes the answer partial, because the resolver does not follow `import x = require("./a")`.
 
 **A string that is only the name, or a path with it, also makes the answer partial:** `ForeignKey("Article")`, `patch("app.Article")`, `load("./parse")`. Something may turn it into a use, as with a name in a [data file](#data-files). So does any string with the name in a Python annotation, such as `"list[Article]"`. The names in Python's `__all__` do not, because the resolver follows them. None of this makes the string an edge or changes a label.
 
@@ -365,7 +374,7 @@ Any other place makes the answer partial, and the reason names it. That the reso
 
 For whole answers, claiming `complete` when the label is `partial`, or while results are missing, is **false completeness**. Count it on its own, because it is the error that makes an agent act on a wrong "no callers". Claiming `partial` when the label is `complete` is a coverage limit.
 
-Grade `references` against the exact set of sites. A site that only has the subject as a candidate is never a result: reporting it is a false positive and leaving it out is correct. Grade completeness separately. A blocker makes the answer `partial`, while a `dispatch` site with complete candidates allows a `complete` answer that omits the site. Grade `callers` and `callees` by certainty: a `possible` label returned as `certain` is wrong, and one left out of a `partial` answer is missed but disclosed.
+Grade `references` against the exact set of sites. A site that only has the subject as a candidate is never a result: reporting it is a false positive and leaving it out is correct. Grade completeness separately. A blocker makes the answer `partial`, while a `dispatch` site with complete candidates allows a `complete` answer that omits the site. A `partial` answer there is a coverage limit. Grade `callers` and `callees` by certainty: a `possible` label returned as `certain` is wrong, and one left out of a `partial` answer is missed but disclosed.
 
 **Alias tokens.** An import or re-export can introduce a new name, which the label records in `alias`. Some tools report a reference at that name as well as at the site. The alias token is the first match of the alias after the site's text on the same line.
 

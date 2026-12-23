@@ -664,6 +664,11 @@ fn exp_acc_001_the_lookups_name_every_type_below_and_every_file_a_mod_could_be()
         ("pkg/__init__.py", ""),
         ("pkg/use.py", "from . import sub\n"),
         ("main.ts", "import { f } from './sub';\n"),
+        // A call through a written type is `inferred`, and an assignment would still change it.
+        (
+            "t.py",
+            "from a import Base\ndef use(x: Base):\n    x.two()\n",
+        ),
     ];
     let resolved = resolve(&Memory::of(&files));
     // Both calls, though the second is answered from what the first worked out.
@@ -673,6 +678,11 @@ fn exp_acc_001_the_lookups_name_every_type_below_and_every_file_a_mod_could_be()
         let lookups = &resolved["src/lib.rs"].lookups;
         assert!(lookups.contains_key(&Key::File(path.into())), "{lookups:?}");
     }
+    let replaced = &resolved["t.py"].lookups;
+    assert!(
+        replaced.contains_key(&Key::Replaced("two".into())),
+        "{replaced:?}"
+    );
     // The same for a module that a Python or TypeScript import does not find.
     for (from, path) in [("pkg/use.py", "pkg/sub.py"), ("main.ts", "sub.ts")] {
         let lookups = &resolved[from].lookups;

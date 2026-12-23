@@ -1,0 +1,4 @@
+# read is assigned by defineProperties and seek by Reflect.defineProperty. close is not.
+a.ts:5 read calls Inferred -> a.ts#A.read
+a.ts:5 seek calls Inferred -> a.ts#A.seek
+a.ts:5 close calls Syntactic -> a.ts#A.close

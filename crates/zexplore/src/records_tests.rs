@@ -11,6 +11,8 @@
 //!
 //! The parser can place each of them. What it cannot place is in the tests below.
 use super::*;
+use crate::records::{Places, Subject, Wanted, without_record};
+use zexplore_index::store::{StoredDefinition, StoredEdge};
 
 const PYTHON: [(&str, &str); 2] = [
     (
@@ -162,6 +164,11 @@ fn exp_cov_003_a_place_without_an_edge_needs_another_proof() {
             "class A:\n    def f(self):\n        def g(parse): pass\n        return parse",
             Some("6:16"),
         ),
+        // Read before the new name is there.
+        ("def f(parse=parse): pass", Some("3:13")),
+        ("def f(parse: parse): pass", Some("3:14")),
+        ("f = lambda parse=parse: parse", Some("3:18")),
+        ("print([parse for parse in parse(1)])", Some("3:27")),
         // Text that something may turn into a call.
         ("print('parse')", Some("3:8")),
         ("print('m.parse')", Some("3:8")),
@@ -177,7 +184,23 @@ fn exp_cov_003_a_place_without_an_edge_needs_another_proof() {
         ),
         ("const f = { parse: 1 };", None),
         ("console.log(`could not parse ${1}`);", None),
+        ("function f<parse>(a: parse) {}", None),
         ("parse(1);", Some("3:1")),
+        ("const f = { parse };", Some("3:13")),
+        // A type parameter does not hide a function.
+        ("function f<parse>() { return parse(1); }", Some("3:30")),
+        // A pattern takes a member, also under another name.
+        (
+            "function f(a: any) { const { parse } = a; return parse; }",
+            Some("3:30"),
+        ),
+        (
+            "function f(a: any) { const { parse: b } = a; return b; }",
+            Some("3:30"),
+        ),
+        ("function f({ parse = 1 }) { return parse; }", Some("3:14")),
+        // The other file can give it any name.
+        ("export = parse;", Some("3:10")),
         ("const f: typeof parse = (n) => n;", Some("3:17")),
         ("console.log('parse');", Some("3:14")),
         ("p\\u0061rse(1);", Some("3:1")),
@@ -216,6 +239,11 @@ fn exp_cov_003_an_escape_hides_no_file() {
         (r"load('p\u0061rse');", true),
         ("load('par\\\nse');", true),
         (r"x = /\w+\d/;", false),
+        (r"load('\parse');", true),
+        (r"load('p\ar\se');", true),
+        ("load('par\\\r\nse');", true),
+        ("load('par\\\u{2028}se');", true),
+        ("load('par\\\n\\se');", true),
     ] {
         let found = missing("escape", &[own, ("b.ts", line)], &[], "parse");
         let expected: &[&str] = if hidden { &["b.ts:1:7"] } else { &[] };
@@ -344,4 +372,242 @@ fn exp_iso_001_a_place_outside_the_scope_is_not_named() {
         unresolved(&ask(json!(["config.py", "main.py"]))).0,
         ["main.py:4:12"]
     );
+}
+
+/// Characters in a name that a quick look for escapes can miss.
+#[test]
+fn exp_cov_003_signs_and_other_letters_hide_no_file() {
+    for (name, text) in [
+        ("parse_all", r"load('parse\_all');"),
+        ("$parse", r"load('\$parse');"),
+        ("$parse", "load('$\\\nparse');"),
+        ("v8", r"load('v\8');"),
+        ("caf\u{e9}", "load('caf\\\u{e9}');"),
+        ("gr\u{f6}\u{df}e", "load('gr\u{f6}\\\n\u{df}e');"),
+    ] {
+        let own = format!("export function {name}(n) {{ return n }}\n");
+        let files = [("a.ts", own.as_str()), ("b.ts", text)];
+        assert_eq!(missing("signs", &files, &[], name), ["b.ts:1:7"], "{text}");
+    }
+    let own = ("a.py", "def m\u{3bc}(x):\n    return x\n");
+    for text in ["\u{feff}m\u{b5}(1)\n", "'\u{2014}'; m\u{b5}(1)\n"] {
+        let found = missing("letters", &[own, ("b.py", text)], &[], "m\u{3bc}");
+        assert_eq!(found.len(), 1, "{text}");
+    }
+    // One byte that is not UTF-8, in a comment.
+    let project = Project::empty("not-utf-8");
+    project.write("a.py", own.1);
+    project.write("b.py", b"# caf\xe9\nm\xc2\xb5(1)\n");
+    project.index(&[]);
+    let result = project.ask(references("m\u{3bc}"));
+    assert_eq!(unresolved(&result), (vec!["b.py:2:1".into()], 1));
+}
+
+/// A default export can get any name, also from an import whose file is not found.
+#[test]
+fn exp_cov_003_a_default_export_has_another_name_for_others() {
+    let own = (
+        "parse.ts",
+        "export default function parse() {\n  return 1;\n}\n",
+    );
+    let run = "\nexport const run = () => custom();\n";
+    let import = |rest| edge("imports", "app.ts#", ("app.ts", 1, 8, "custom"), rest);
+    for (path, from) in [
+        ("./missing/parse", None),
+        ("./missing/other", None),
+        ("./parse", Some(())),
+    ] {
+        let app = format!("import custom from \"{path}\";{run}");
+        let files = [own, ("app.ts", app.as_str())];
+        let edges = match from {
+            None => vec![import(unknown("not_found"))],
+            Some(()) => {
+                let mut import = import(exact("parse.ts#parse"));
+                import["alias"] = json!("custom");
+                let call = ("app.ts", 2, 26, "custom");
+                let call = edge("calls", "app.ts#run", call, exact("parse.ts#parse"));
+                vec![import, call]
+            }
+        };
+        let project = Project::new("default", &files, &edges);
+        let (places, _) = unresolved(&project.ask(references("parse")));
+        assert_eq!(places.is_empty(), from.is_some(), "{path}: {places:?}");
+        assert_eq!(
+            places.contains(&"app.ts:1:8".into()),
+            from.is_none(),
+            "{path}"
+        );
+        // Without any record the import is missing too.
+        let left_out = missing("default-left-out", &files, &[], "parse");
+        assert!(
+            left_out.contains(&"app.ts:1:8".into()),
+            "{path}: {left_out:?}"
+        );
+    }
+    // A glob has no record that says whether its file was found.
+    let own = ("parse.ts", "export function parse() {}\n");
+    let all = ("all.ts", "export * from \"./missing/parse\";\n");
+    assert_eq!(missing("glob", &[own, all], &[], "parse"), ["all.ts:1:16"]);
+}
+
+/// A variable does not hide a type of its name, and a type parameter does.
+#[test]
+fn exp_cov_003_a_variable_does_not_explain_a_type() {
+    let own = (
+        "config.ts",
+        "export interface Config {\n  port: number;\n}\n",
+    );
+    let import = "import { Config } from \"./config\";\n";
+    let edges = [edge(
+        "imports",
+        "app.ts#",
+        ("app.ts", 1, 10, "Config"),
+        exact("config.ts#Config"),
+    )];
+    for (line, place) in [
+        (
+            "export function f(Config: Config) { return Config.port; }",
+            Some("app.ts:2:27"),
+        ),
+        (
+            "export function f() { const Config = { port: 80 } as Config; }",
+            Some("app.ts:2:54"),
+        ),
+        ("export function f<Config>(a: Config) { return a; }", None),
+    ] {
+        let app = format!("{import}{line}\n");
+        let found = missing("types", &[own, ("app.ts", &app)], &edges, "Config");
+        assert_eq!(found, Vec::from_iter(place), "{line}");
+    }
+}
+
+/// What one file writes of the name of a symbol in it, without the rest of the engine.
+fn of_file(project: &Project, path: &str, name: &str) -> (Places, Subject) {
+    let bytes = fs::read(project.engine.worktree.root.join(path)).unwrap();
+    let wanted = Wanted::new(&[name.to_owned()].into());
+    let places = wanted.places(Grammar::from_path(path).unwrap(), &bytes);
+    let mut reader = Reader::open(&project.engine.index, &project.engine.configuration).unwrap();
+    let view = reader.view().unwrap();
+    let subject = view.definition(path, name).unwrap().unwrap();
+    (places.unwrap(), Subject::new(&view, &subject).unwrap())
+}
+
+/// The parameter of a constructor that is also a field binds a local too. That explains nothing
+/// elsewhere in the file.
+#[test]
+fn exp_cov_003_a_local_explains_only_its_own_place() {
+    let text = "export function parse() {}\nclass Box { constructor(private parse: number) {} }\n\
+                export function f(a: any) { for (const parse in a) {} }\n";
+    let project = Project::new("own-place", &[("m.ts", text)], &[]);
+    let (mut places, subject) = of_file(&project, "m.ts", "parse");
+    let lines = |places: &_| -> Vec<u32> {
+        let missing = without_record(places, &[], &subject);
+        missing.iter().map(|at| at.line).collect()
+    };
+    assert_eq!(lines(&places), [0; 0]);
+    // As if the parser did not see the loop.
+    for scope in &mut places.facts.scopes {
+        for bound in scope.names.values_mut() {
+            bound.retain(|b| {
+                !matches!(b, zexplore_syntax::facts::Binding::Local { name_at, .. } if name_at.line == 3)
+            });
+        }
+    }
+    assert_eq!(lines(&places), [3]);
+}
+
+/// A member of an object without a name has no other name before its own, and is a member still.
+#[test]
+fn exp_cov_003_a_key_may_name_a_member_of_an_unnamed_class() {
+    let own = (
+        "source.ts",
+        "export default class {\n  read() { return 1; }\n}\n",
+    );
+    let other = ("other.ts", "export const made = { read: () => 2 };\n");
+    let found = missing("unnamed", &[own, other], &[], "read");
+    assert_eq!(found, ["other.ts:1:23"]);
+}
+
+/// `export = parse` has a record, and `import run = require("./parse")` has none. So the record
+/// is not enough.
+#[test]
+fn exp_cov_003_an_export_that_is_not_followed_counts_with_a_record_too() {
+    let own = "function parse() {}\nexport = parse;\n";
+    let app = "import run = require(\"./m\");\nrun();\n";
+    let record = edge(
+        "references",
+        "m.ts#",
+        ("m.ts", 2, 10, "parse"),
+        exact("m.ts#parse"),
+    );
+    let files = [("m.ts", own), ("app.ts", app)];
+    assert_eq!(missing("equals", &files, &[record], "parse"), ["m.ts:2:10"]);
+}
+
+/// The new name of a Rust `let` is not there yet in its own value, and a name in a pattern may be
+/// a constant.
+#[test]
+fn exp_cov_003_a_rust_local_explains_only_what_can_see_it() {
+    for (line, column, is_named) in [
+        ("fn f() { let parse = parse(); }", 22, true),
+        ("fn f() { let parse = 1; g(parse); }", 27, false),
+        ("fn f(a: u8) { match a { PARSE => {} _ => {} } }", 25, true),
+    ] {
+        let name = if line.contains("PARSE") {
+            "PARSE"
+        } else {
+            "parse"
+        };
+        let own = match name {
+            "PARSE" => "const PARSE: u8 = 1;",
+            _ => "fn parse() -> u8 { 1 }",
+        };
+        let text = format!("{own}\n{line}\n");
+        let project = Project::new("rust", &[("m.rs", &text)], &[]);
+        let (places, subject) = of_file(&project, "m.rs", name);
+        let missing = without_record(&places, &[], &subject);
+        let is_there = missing.iter().any(|at| (at.line, at.column) == (2, column));
+        assert_eq!(is_there, is_named, "{line}");
+    }
+}
+
+/// `{ read }` in an object uses the variable and the field. A record of one says nothing about the
+/// other.
+#[test]
+fn exp_cov_003_one_word_for_a_variable_and_a_field_needs_both() {
+    let text = "export interface Source { read: number }\nconst read = 1;\n\
+                export const made: Source = { read };\n";
+    let project = Project::new("both", &[("m.ts", text)], &[]);
+    let (mut places, _) = of_file(&project, "m.ts", "read");
+    let mut reader = Reader::open(&project.engine.index, &project.engine.configuration).unwrap();
+    let view = reader.view().unwrap();
+    let symbol = |name| view.definition("m.ts", name).unwrap().unwrap();
+    let both = [symbol("Source.read"), symbol("read")];
+    let at = Position {
+        line: 3,
+        column: 31,
+    };
+    let edge = |to: &StoredDefinition| StoredEdge {
+        at,
+        kind: EdgeKind::References,
+        class: EvidenceClass::Syntactic,
+        to: Some(to.key),
+        candidates: vec![],
+        open: false,
+    };
+    let edges = both.each_ref().map(edge);
+    let about = both.each_ref().map(|of| Subject::new(&view, of).unwrap());
+    // Whether the place is named for a question about the field, and about the variable.
+    let is_named = |places: &Places, edges: &[StoredEdge]| {
+        (about.each_ref()).map(|about| without_record(places, edges, about) == [at])
+    };
+    let one_of_two = |places: &Places| {
+        assert_eq!(is_named(places, &edges), [false, false]);
+        assert_eq!(is_named(places, &edges[..1]), [false, true]);
+        assert_eq!(is_named(places, &edges[1..]), [true, false]);
+    };
+    one_of_two(&places);
+    // As if the parser did not see a use there.
+    places.facts.sites.retain(|site| site.name.at != at);
+    one_of_two(&places);
 }

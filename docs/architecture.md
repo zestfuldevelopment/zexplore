@@ -307,6 +307,8 @@ An index is built only from the files in one grant (EXP-ISO-001). Filtering a wi
 | In the file name | What makes an index unusable as a whole: parser versions, launch settings and the grant | zexplore uses another index |
 | The configuration digest in an answer | All of that, and the contents of the configuration and ignore files inside the grant, such as `.gitignore` and `tsconfig.json`. It is stored with each generation. | An ordinary update of the same index. Unchanged files are not parsed again. The updater resolves again whatever the change can reach, and everything if it cannot tell. |
 
+**Not in the configuration digest:** `.git/info/exclude`, Git's `core.ignorecase`, and an ignore file that is itself ignored. If a change to one of them adds or removes an indexed file, the snapshot digest shows it. If not, no digest shows the change.
+
 Until that update, the edited file is stale. Every answer whose scope contains it is partial and names it. If the request leaves that file out of its scope, it depends on the question:
 
 - **An answer about uses is partial.** The change can give a use in an unchanged file another target. The reason is `stale_files` with an incomplete list, and the file is not named.

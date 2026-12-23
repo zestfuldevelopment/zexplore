@@ -318,7 +318,7 @@ impl World<'_> {
                 let through_trait = self.kind_of(item) == Some(SymbolKind::Interface);
                 match found {
                     Found::Items(items) if call && through_trait && items.len() == 1 => {
-                        let others = self.reached_below(item, name, false).to_vec();
+                        let others = self.reached_below(item, name, false).0.to_vec();
                         Answer::Dispatch(items[0], others, Syntactic)
                     }
                     Found::Items(items) => Answer::To(items, Syntactic),
@@ -479,24 +479,60 @@ impl World<'_> {
         let [item] = items[..] else {
             return Answer::To(items, evidence);
         };
-        if call && self.kind_of(item) == Some(SymbolKind::Method) {
+        if self.kind_of(item) == Some(SymbolKind::Method) {
             // `self.name = f` puts something else in the method's place.
-            if self.replaced(class, name) {
+            if call && self.replaced(class, name) {
                 return Answer::Among(Reason::FunctionValue, items);
             }
+            // So may a subtype that declares the name as a field.
+            let (below, hidden) = self.reached_below(class, name, false);
+            let evidence = match hidden {
+                true => Inferred,
+                false => evidence,
+            };
+            if !call {
+                return Answer::To(items, evidence);
+            }
             // A subtype may only inherit the same method.
-            let below = self.reached_below(class, name, false);
             let others: Vec<Item> = below.iter().copied().filter(|o| *o != item).collect();
             let declared_only = self.kind_of(class) == Some(SymbolKind::Interface);
             if declared_only || !others.is_empty() {
                 return Answer::Dispatch(item, others, evidence);
             }
+            return Answer::To(items, evidence);
         }
         Answer::To(items, evidence)
     }
 
+    /// Whether some code assigns something else to the name that `item` is reached by. The
+    /// name alone is matched: which object it is assigned on is not worked out.
+    fn may_be_replaced(&self, item: Item) -> bool {
+        let Item::Def(f, d) = item else {
+            return false;
+        };
+        let definition = &self.files[f].facts.definitions[d];
+        let name = definition.name.text.as_str();
+        // A Python module's functions and classes are attributes that other code can set.
+        let in_module = matches!(definition.kind, SymbolKind::Function | SymbolKind::Class)
+            && self.is_python(item);
+        if definition.kind != SymbolKind::Method && !in_module {
+            return false;
+        }
+        self.note(Key::Replaced(name.to_string()));
+        let language = self.files[f].facts.language;
+        let same_language = |class: &Item| matches!(class, Item::Def(f, _) if self.files[*f].facts.language == language);
+        self.assigned_outside.contains(&(language, name))
+            || !in_module
+                && self
+                    .assigns
+                    .get(name)
+                    .is_some_and(|classes| classes.iter().any(same_language))
+    }
+
     /// Whether a method of `class`, of a base of it or of a type below it assigns `name`.
     fn replaced(&self, class: Item, name: &str) -> bool {
+        // Also where nothing assigns it yet, and the edge is `inferred` anyway.
+        self.note(Key::Replaced(name.to_string()));
         let Some(assigners) = self.assigns.get(name) else {
             return false;
         };
@@ -528,17 +564,18 @@ impl World<'_> {
 
     /// The methods called `name` that the types below `class` run: from the object, or
     /// with `after`, from `super()` in a method of a Python class.
-    fn reached_below(&self, class: Item, name: &str, after: bool) -> Rc<[Item]> {
+    fn reached_below(&self, class: Item, name: &str, after: bool) -> (Rc<[Item]>, bool) {
         if let Item::Def(f, d) = class {
             let written = &self.files[f].facts.definitions[d].name.text;
             self.note(Key::Members(written.clone()));
         }
         let key = (class, name.to_string(), after);
-        if let Some((found, types)) = self.below.borrow().get(&key) {
+        if let Some((found, hidden, types)) = self.below.borrow().get(&key) {
             self.keys.borrow_mut().extend(types.iter().cloned());
-            return found.clone();
+            return (found.clone(), *hidden);
         }
         let mut found = Vec::new();
+        let mut hidden = false;
         // For a trait, what each `impl` of it has, whatever type that is for.
         let impls = self.trait_impls.get(&class).filter(|_| !after);
         for &(file, scope) in impls.into_iter().flatten() {
@@ -561,9 +598,13 @@ impl World<'_> {
                         self.note(Key::Members(written.clone()));
                     }
                     // What an instance of a Python subtype runs can be a sibling's method.
+                    let own = self.own_members(below, name).0;
+                    hidden |= own
+                        .iter()
+                        .any(|i| self.kind_of(*i) != Some(SymbolKind::Method));
                     let members = match self.is_python(below) {
                         true => self.python_reaches(below, class, name, after),
-                        false => self.own_members(below, name).0,
+                        false => own,
                     };
                     found.extend(
                         members
@@ -583,9 +624,9 @@ impl World<'_> {
         types.sort();
         types.dedup();
         self.keys.borrow_mut().extend(types.iter().cloned());
-        let entry = (found.clone(), types.into());
+        let entry = (found.clone(), hidden, types.into());
         self.below.borrow_mut().insert(key, entry);
-        found
+        (found, hidden)
     }
 
     /// The member that an object of the Python class `object` runs: from itself, or with
@@ -729,7 +770,7 @@ impl World<'_> {
             return Answer::To(items, Syntactic);
         };
         // In an object of a subtype, another class can come in between.
-        let reached = self.reached_below(class, name, true);
+        let (reached, _) = self.reached_below(class, name, true);
         let others: Vec<Item> = reached.iter().copied().filter(|o| *o != item).collect();
         match others.is_empty() {
             true => Answer::To(items, Syntactic),
@@ -781,6 +822,12 @@ impl World<'_> {
             };
             (outcome, EvidenceClass::Unresolved)
         };
+        let replaced = matches!(kind, EdgeKind::Calls | EdgeKind::References)
+            && match &answer {
+                Answer::To(items, Syntactic) => items.iter().any(|i| self.may_be_replaced(*i)),
+                Answer::Dispatch(to, _, Syntactic) => self.may_be_replaced(*to),
+                _ => false,
+            };
         let (outcome, class) = match answer {
             Answer::Nothing => return,
             Answer::Among(reason, items) => among(reason, &items),
@@ -810,6 +857,10 @@ impl World<'_> {
                 };
                 (outcome, class)
             }
+        };
+        let class = match replaced && class == Syntactic {
+            true => Inferred,
+            false => class,
         };
         out.push(Edge {
             kind,
