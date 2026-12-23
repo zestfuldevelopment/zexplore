@@ -100,7 +100,7 @@ Two definitions with the same qualified name in one file get `~2`, `~3` and so o
 
 ## Edges
 
-Each edge has a source symbol (`from`), a site and a target (`to`). The source is the innermost named function or method that contains the site. Closures belong to the function around them. Top-level code belongs to the module.
+Each edge has a source symbol (`from`), a site and a target (`to`). The source is the innermost named function or method that contains the site. In `const twice: Transform = (value) => value * 2`, the function begins after the `=`, so the source of the use of `Transform` is the module, as in `const limit: Kind = 3`. Closures belong to the function around them. Top-level code belongs to the module.
 
 | Kind | Meaning |
 | --- | --- |
