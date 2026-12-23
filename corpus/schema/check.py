@@ -181,7 +181,7 @@ def expected_answer(labels, query):
 
 def is_file_module(symbol):
     """A file's own module has no name in the source. A named module, such as a TypeScript namespace, has one."""
-    return symbol["id"] == symbol["file"] + "#"
+    return symbol["kind"] == "module" and symbol["id"] == symbol["file"] + "#"
 
 
 def check_labels(manifest, labels, contents):
@@ -307,13 +307,14 @@ def self_test(directory):
                 (root / f"{name}.json").write_text(json.dumps(document), "utf-8")
         return apply
 
+    first_named = next(s for s in labels["symbols"] if s["kind"] != "module")
+
     def add_named_module(documents, **changes):
         """Label a definition a second time, as a named module, and claim that its name has no definition."""
-        symbol = next(s for s in documents["labels"]["symbols"] if s["kind"] != "module")
-        module = {**symbol, "id": symbol["file"] + "#zz-named", "kind": "module", **changes}
+        module = {**first_named, "id": first_named["file"] + "#zz-named", "kind": "module", **changes}
         documents["labels"]["symbols"].append(module)
         documents["labels"]["queries"] = [{
-            "id": "no-module", "operation": "definitions", "name": symbol["name"],
+            "id": "no-module", "operation": "definitions", "name": first_named["name"],
             "expected": {"completeness": "complete", "results": [], "blockers": []}}]
 
     first_exact = next(i for i, e in enumerate(labels["edges"]) if e["resolution"] == "exact" and "alias" not in e)
@@ -332,6 +333,8 @@ def self_test(directory):
             {"path": "link\n", "reason": "symlink"})), "manifest.schema.json: excluded/0/path"),
         ("named module at a wrong place", edit(lambda d: add_named_module(d, column=99)), "#zz-named: "),
         ("named module left out of definitions", edit(lambda d: add_named_module(d)), "#zz-named"),
+        ("definition passed off as its file's module", edit(lambda d: add_named_module(
+            d, id=first_named["file"] + "#", kind="function", column=99)), f"#: {first_named['name']!r} is not at"),
         ("unknown field", edit(lambda d: d["manifest"].update(extra=1)), "manifest.schema.json"),
     ]
     dispatch = next((i for i, e in enumerate(labels["edges"]) if e["resolution"] == "dispatch"), None)

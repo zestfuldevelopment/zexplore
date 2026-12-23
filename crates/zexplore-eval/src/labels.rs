@@ -104,7 +104,7 @@ impl Symbol {
     /// A file's own module has no name in the source. A named module, such as a TypeScript
     /// namespace, has one and is checked like any other symbol.
     fn is_file_module(&self) -> bool {
-        self.id.strip_suffix('#') == Some(self.file.as_str())
+        self.kind == SymbolKind::Module && self.id.strip_suffix('#') == Some(self.file.as_str())
     }
 }
 

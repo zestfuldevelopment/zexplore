@@ -198,6 +198,22 @@ fn exp_acc_001_a_named_module_is_a_definition() {
     );
     failed(&dir, "is not at");
 
+    // A function cannot skip that check by taking the id of its file's module.
+    let dir = fixture();
+    edit(
+        &dir,
+        "labels.json",
+        r#""id":"src/lib.rs#parse_all""#,
+        r#""id":"src/lib.rs#""#,
+    );
+    edit(
+        &dir,
+        "labels.json",
+        r#""name":"parse_all""#,
+        r#""name":"parse_any""#,
+    );
+    failed(&dir, "is not at");
+
     let query = |results: Value| {
         let dir = fixture();
         edit(&dir, "labels.json", function, named);

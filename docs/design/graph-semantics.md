@@ -86,7 +86,7 @@ Two definitions with the same qualified name in one file get `~2`, `~3` and so o
 | Module variable that is assigned again | One symbol, at the first assignment. |
 | Attribute in a Python class body, with or without a value | A `field`. This includes the members of an `Enum` class. |
 | TypeScript property in a class or interface, or a constructor parameter with `public`, `private`, `protected` or `readonly` | A `field`. |
-| Rust enum variant, TypeScript enum member | An `enum_member`. |
+| Rust enum variant, TypeScript enum member | An `enum_member`. A named field of a Rust variant is a `field` of that variant, as in `Shape.Circle.radius`. |
 | `self.x = …` in a Python method, with or without a type | Not a symbol. Several methods can assign it, so no single place defines it. |
 | Method with a body in an object literal, `{ m() { … } }` | A `method`, named `o.m` if the object is the value of `o`. |
 | Key with a value in an object literal, `{ m: f }` or `{ m: () => … }` | Not a symbol. |
