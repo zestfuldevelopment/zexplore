@@ -3,7 +3,7 @@
 # a name that is declared global.
 a.py:1 run imports Syntactic -> b.py#run
 a.py:1 limit imports Syntactic -> b.py#limit
-a.py:5 limit references Syntactic -> a.py#limit
+a.py:5 limit none
 a.py:7 run none
 a.py:7 ran none
 a.py:8 run none
@@ -13,3 +13,16 @@ a.py:14 limits references Syntactic -> a.py#limits
 a.py:15 limits references Syntactic -> a.py#limits
 a.py:17 run none
 a.py:18 run calls Inferred -> b.py#run
+c.py:1 limit imports Syntactic -> b.py#limit
+c.py:3 count references Syntactic -> c.py#count
+c.py:6 ran none
+c.py:9 Run none
+c.py:12 run imports Syntactic -> b.py#run
+c.py:13 seek none
+c.py:15 seek none
+c.py:15 count references Syntactic -> c.py#count
+c.py:16 seek none
+c.py:17 count references Syntactic -> c.py#count
+d.py:3 hold none
+d.py:4 ran imports Syntactic -> b.py#ran
+d.py:7 hold none

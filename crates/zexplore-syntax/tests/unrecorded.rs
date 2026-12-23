@@ -127,7 +127,8 @@ fn unrecorded(root: &Path) -> Vec<String> {
             }) && stands_so(node);
             let allowed = allowed || facts.language == Language::Python && overload(node, source);
             // It rebinds the file's own name: `run = None` where `run` is an import, a
-            // function or a class of the file. What is written there is none of those.
+            // function, a class or a type alias of the file. What is written there is none of
+            // those, and what it is beside them cannot be told.
             let allowed = allowed || rebinding.contains(&at) && own.contains(text);
             if !allowed && !recorded.contains(&at) {
                 let kind = node.kind();
@@ -181,13 +182,18 @@ fn recorded(facts: &FileFacts) -> BTreeSet<(u32, u32)> {
     all.map(|at| (at.line, at.column)).collect()
 }
 
-/// The names that the file binds by an import, a function or a class.
+/// The names that the file binds by an import, a function, a class or a type alias.
 fn own_names(facts: &FileFacts) -> BTreeSet<&str> {
     let imported = facts.imports.iter().filter_map(|i| i.local_name.as_ref());
     let defined = facts
         .definitions
         .iter()
-        .filter(|d| matches!(d.kind, SymbolKind::Function | SymbolKind::Class))
+        .filter(|d| {
+            matches!(
+                d.kind,
+                SymbolKind::Function | SymbolKind::Class | SymbolKind::TypeAlias
+            )
+        })
         .map(|d| &d.name);
     imported.chain(defined).map(|t| t.text.as_str()).collect()
 }
