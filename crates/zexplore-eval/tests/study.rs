@@ -63,18 +63,27 @@ impl World {
         let source = "pub fn search_parallel(x: u8) -> u8 {\n    x\n}\n";
         world.write("repo/files/a.rs", source);
         let sha = digest::sha256(source.as_bytes());
-        let manifest = json!({
-            "schema_version": 1, "id": "tiny", "description": "d", "requirements": [],
-            "languages": ["rust"], "source": {"type": "embedded", "root": "files"},
-            "file_count": 1, "tree_sha256": digest::tree([("a.rs", sha.as_str())]),
-            "files": [{"path": "a.rs", "bytes": source.len(), "sha256": sha,
-                "line_endings": "lf", "language": "rust", "role": "source"}],
-            "excluded": [],
-            "filesystem": {"requires_case_sensitive": false, "requires_unicode_preserving": false,
-                "requires_symlinks": false, "longest_path_bytes": 4}
-        });
-        world.write("repo/manifest.json", &manifest.to_string());
+        let manifest = |id: &str| {
+            json!({
+                "schema_version": 1, "id": id, "description": "d", "requirements": [],
+                "languages": ["rust"], "source": {"type": "embedded", "root": "files"},
+                "file_count": 1, "tree_sha256": digest::tree([("a.rs", sha.as_str())]),
+                "files": [{"path": "a.rs", "bytes": source.len(), "sha256": sha,
+                    "line_endings": "lf", "language": "rust", "role": "source"}],
+                "excluded": [],
+                "filesystem": {"requires_case_sensitive": false, "requires_unicode_preserving": false,
+                    "requires_symlinks": false, "longest_path_bytes": 4}
+            })
+        };
+        for id in Self::repositories() {
+            world.write(&format!("repo/{id}.json"), &manifest(id).to_string());
+        }
         world
+    }
+
+    /// Every repository a study here can name.
+    fn repositories() -> impl Iterator<Item = &'static str> {
+        CORPORA.into_iter().chain(["tiny"])
     }
 
     fn at(&self, path: &str) -> PathBuf {
@@ -89,10 +98,8 @@ impl World {
 
     /// Writes a study over `corpus`, with every repository replaced.
     fn study(&self, corpus: &Path, change: impl FnOnce(&mut Value)) {
-        let repositories: BTreeMap<_, _> = CORPORA
-            .iter()
-            .chain(&["tiny"])
-            .map(|id| (*id, json!({"manifest": "repo/manifest.json"})))
+        let repositories: BTreeMap<_, _> = Self::repositories()
+            .map(|id| (id, json!({"manifest": format!("repo/{id}.json")})))
             .collect();
         let mut study = json!({
             "protocol_commit": COMMIT, "seed": 20261222, "corpus": corpus,
@@ -346,6 +353,29 @@ fn exp_cov_001_a_dry_run_makes_the_whole_screen_and_pilot_in_the_seeded_order() 
     let guidance = guidance.join(guided.unwrap()["id"].as_str().unwrap());
     let guidance = std::fs::read_to_string(guidance.join("guidance.json")).unwrap();
     assert!(guidance.contains("Use codegraph_explore first."));
+
+    // The usage report reads what the scheduler wrote (EXP-COST-001).
+    let metrics = world.at("metrics.json").display().to_string();
+    let report = |args: &[&str]| {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_zexplore-eval"));
+        let out = command.arg("report").args(args).output().unwrap();
+        let said = String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.success(), "{said}");
+        String::from_utf8(out.stdout).unwrap()
+    };
+    report(&["collect", &world.dir(), &metrics]);
+    let text = report(&["render", &metrics]);
+    assert!(text.contains("**Test doubles stood in for both CLIs."));
+    assert!(text.contains("| Planned runs started | 200 | 200 |"));
+    assert!(text.contains("| Extra starts, listed below | 0 | 30 |"));
+    for arm in [
+        "closed-claude | 84",
+        "closed-codex | 84",
+        "CC-0 | 8",
+        "CX-0 | 8",
+    ] {
+        assert!(text.contains(&format!("| {arm} |")), "{arm}");
+    }
 }
 
 #[test]
@@ -517,6 +547,16 @@ fn exp_cost_001_the_token_limit_stops_before_it_is_passed() {
         "900000",
         "agent review",
     ]);
+    for (id, kind) in [
+        ("review-2", "grading"),
+        ("lost", "estimate"),
+        ("more", "other"),
+    ] {
+        world.tell(&["charge", &world.dir(), id, "10", "a test", kind]);
+        assert_eq!(world.events("external").last().unwrap()["kind"], kind);
+    }
+    let wrong = ["charge", &world.dir(), "typo", "10", "a test", "gradng"];
+    assert!(!world.output(&wrong).status.success());
     let twice = world.output(&["charge", &world.dir(), "third-review", "1", "again"]);
     assert!(!twice.status.success());
 }
@@ -840,6 +880,19 @@ fn exp_cost_001_no_real_session_starts_before_earlier_use_is_charged() {
     assert!(charge("sesion-1", "500000"));
     refused("the earlier session session-1 is not charged");
     assert!(!charge("session-1", "0"), "unknown is not zero");
+    // Nothing has been answered yet, so this can be no review of the grades.
+    let early = [
+        "charge",
+        &world.dir(),
+        "session-1",
+        "500",
+        "a test",
+        "grading",
+    ];
+    let early = world.output(&early);
+    assert!(!early.status.success());
+    let said = String::from_utf8_lossy(&early.stderr);
+    assert!(said.contains("nothing to grade"), "{said}");
     assert!(charge("session-1", "500"));
     assert!(!charge("session-1", "500"), "charged once");
     refused("the earlier session session-2 is not charged");
