@@ -141,6 +141,11 @@ impl Engine {
                     let text = "the repository kept changing, try again";
                     Failed(FailureCode::ReadError, text.into())
                 }
+                // Only a check with a time limit stops, and this one has none.
+                ListError::Stopped => {
+                    let text = "the time to compare the files with the index was up";
+                    Failed(FailureCode::ReadError, text.into())
+                }
             })?;
             Ok::<_, Failed>((indexed, listing))
         };
