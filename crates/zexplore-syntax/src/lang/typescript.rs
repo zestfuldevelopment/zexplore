@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use tree_sitter::Node;
 
 use super::{Builder, MAX_DEPTH, children, is_function, line_of};
@@ -11,9 +11,17 @@ pub(super) fn walk(b: &mut Builder, node: Node, scope: ScopeId, depth: u32) {
     visit(b, node, scope, depth, None);
 }
 
-/// The declaration under `export` or `declare`.
+/// The declaration under `export` or `declare`. A bare `namespace A {}` is an expression to the
+/// grammar.
 fn declaration(node: Node) -> Node {
     let mut node = node;
+    if node.kind() == "expression_statement"
+        && let Some(inner) = node
+            .named_child(0)
+            .filter(|n| n.kind() == "internal_module")
+    {
+        return inner;
+    }
     while matches!(node.kind(), "export_statement" | "ambient_declaration") {
         let inner = node
             .child_by_field_name("declaration")
@@ -54,6 +62,110 @@ fn overloads(b: &Builder, signature: Node, next: Node) -> bool {
     fits && name(signature) == name(next) && accessor(signature).is_none()
 }
 
+/// Declarations of one name in one list of statements that are one symbol. The numbers are
+/// their places in the list.
+struct Group {
+    /// Where the symbol stands.
+    main: usize,
+    kind: SymbolKind,
+    all: Vec<usize>,
+}
+
+/// The declarations in `list` that merge: a class with interfaces and namespaces, a function or
+/// enums with namespaces, several enums, several interfaces, or several namespaces.
+fn merging(b: &Builder, list: &[Node]) -> Vec<Group> {
+    use SymbolKind::{Class, Enum, Function, Interface, Module};
+    let mut by_name: BTreeMap<String, Vec<(usize, SymbolKind)>> = BTreeMap::new();
+    for (i, node) in list.iter().enumerate() {
+        let declared = declaration(*node);
+        let kind = match declared.kind() {
+            "class_declaration" | "abstract_class_declaration" => Class,
+            "interface_declaration" => Interface,
+            "enum_declaration" => Enum,
+            "internal_module" | "module" => Module,
+            "function_declaration" | "generator_function_declaration" | "function_signature" => {
+                // Its implementation or last signature stands for all of them.
+                let next = list.get(i + 1);
+                if next.is_some_and(|next| overloads(b, *node, *next)) {
+                    continue;
+                }
+                Function
+            }
+            _ => continue,
+        };
+        let name = declared.child_by_field_name("name");
+        let name = name.and_then(|n| match n.kind() {
+            "nested_identifier" => dotted(n).first().copied(),
+            "string" => None,
+            _ => Some(n),
+        });
+        if let Some(name) = name {
+            by_name.entry(b.text(name)).or_default().push((i, kind));
+        }
+    }
+    let mut groups = Vec::new();
+    for declared in by_name.into_values().filter(|d| d.len() > 1) {
+        let of = |kinds: &[SymbolKind]| -> Vec<usize> {
+            let fits = declared.iter().filter(|(_, kind)| kinds.contains(kind));
+            fits.map(|(i, _)| *i).collect()
+        };
+        let mut add = |kind, with: &[SymbolKind]| {
+            let all = of(with);
+            if let (Some(&main), 2..) = (of(&[kind]).first(), all.len()) {
+                groups.push(Group { main, kind, all });
+            }
+        };
+        match (of(&[Class]).len(), of(&[Enum]).len(), of(&[Function]).len()) {
+            (1, 0, 0) => add(Class, &[Class, Interface, Module]),
+            (0, 1.., 0) => {
+                add(Enum, &[Enum, Module]);
+                add(Interface, &[Interface]);
+            }
+            (0, 0, 1) => {
+                add(Function, &[Function, Module]);
+                add(Interface, &[Interface]);
+            }
+            (0, 0, 0) => {
+                add(Interface, &[Interface]);
+                add(Module, &[Module]);
+            }
+            // Two classes or two functions of one name are an error.
+            _ => {}
+        }
+    }
+    groups
+}
+
+/// Gives a group its lines, once all of it was read: those of its main place and of each
+/// declaration directly before or after that.
+fn join_lines(b: &mut Builder, list: &[Node], group: &Group, def: DefinitionId) {
+    let is_part = |i: usize| {
+        list[i].kind() == "decorator"
+            || group.all.contains(&i)
+            || list
+                .get(i + 1)
+                .is_some_and(|next| overloads(b, list[i], *next))
+    };
+    let first = (0..group.main).rev().take_while(|i| is_part(*i)).last();
+    let after = (group.main + 1..list.len()).take_while(|i| is_part(*i));
+    let last = after.last().unwrap_or(group.main);
+    // A decorator or a signature at an end belongs to what follows it.
+    let beside = |i: &&usize| (first.unwrap_or(group.main)..=last).contains(*i);
+    let lines: Vec<_> = group.all.iter().filter(beside).map(|i| list[*i]).collect();
+    let rows = |n: &Node| {
+        (
+            n.start_position().row as u32 + 1,
+            n.end_position().row as u32 + 1,
+        )
+    };
+    let definition = &mut b.facts.definitions[def];
+    for (first, last) in lines.iter().map(rows) {
+        definition.extent.first = definition.extent.first.min(first);
+        definition.extent.last = definition.extent.last.max(last);
+    }
+    definition.declarations.sort_by_key(|d| d.at);
+}
+
 /// Walks the children. A declaration is told the line where its decorators or earlier
 /// overload signatures begin.
 fn walk_children(b: &mut Builder, node: Node, scope: ScopeId, depth: u32, first: Option<u32>) {
@@ -64,6 +176,8 @@ fn walk_children(b: &mut Builder, node: Node, scope: ScopeId, depth: u32, first:
     let mut start = first;
     // Those before an `export` belong to the function in it.
     let mut signatures = std::mem::take(&mut b.signatures);
+    let groups = merging(b, &list);
+    let mut merged: Vec<Option<DefinitionId>> = vec![None; groups.len()];
     for (i, child) in list.iter().enumerate() {
         if child.kind() == "decorator" {
             start = start.or(Some(line_of(*child)));
@@ -87,10 +201,32 @@ fn walk_children(b: &mut Builder, node: Node, scope: ScopeId, depth: u32, first:
                 }
             }
         } else {
+            // The first of them brings the symbol, wherever it stands.
+            let group = groups.iter().position(|g| g.all.contains(&i));
+            if let Some(g) = group.filter(|g| merged[*g].is_none()) {
+                let main = declaration(list[groups[g].main]);
+                let name = main.child_by_field_name("name").map(|n| match n.kind() {
+                    "nested_identifier" => dotted(n)[0],
+                    _ => n,
+                });
+                if let Some(name) = name {
+                    let def = b.define(groups[g].kind, name, line_of(main), main, scope);
+                    merged[g] = Some(def);
+                    for i in &groups[g].all {
+                        let id = declaration(list[*i]).id();
+                        b.merges.insert(id, (def, *i == groups[g].main));
+                    }
+                }
+            }
             b.signatures = std::mem::take(&mut signatures);
             visit(b, *child, scope, depth, start);
             start = None;
             b.signatures.clear();
+        }
+    }
+    for (group, def) in groups.iter().zip(merged) {
+        if let Some(def) = def {
+            join_lines(b, &list, group, def);
         }
     }
 }
@@ -122,12 +258,12 @@ fn visit(b: &mut Builder, node: Node, scope: ScopeId, depth: u32, start: Option<
             let inner = match property {
                 Some(def) => b.accessor(*def, written(name), first, node),
                 None => {
-                    let def = b.define(kind, written(name), first, node, scope);
+                    let def = b.define_or_merge(kind, written(name), first, node, scope);
                     if let Some(key) = accessor {
-                        b.facts.definitions[def].property = true;
-                        b.accessors.insert(key, def);
+                        b.facts.definitions[def.0].property = true;
+                        b.accessors.insert(key, def.0);
                     }
-                    b.body(def, ScopeKind::Function)
+                    b.member_scope(def, ScopeKind::Function)
                 }
             };
             if kind == SymbolKind::Function {
@@ -213,8 +349,8 @@ fn visit(b: &mut Builder, node: Node, scope: ScopeId, depth: u32, start: Option<
             } else {
                 SymbolKind::Class
             };
-            let def = b.define(kind, name, first, node, scope);
-            let inner = b.body(def, ScopeKind::Type);
+            let def = b.define_or_merge(kind, name, first, node, scope);
+            let inner = b.member_scope(def, ScopeKind::Type);
             b.facts.scopes[inner].type_name = Some(b.text(name));
             for child in children(node) {
                 match child.kind() {
@@ -242,8 +378,8 @@ fn visit(b: &mut Builder, node: Node, scope: ScopeId, depth: u32, start: Option<
         }
         "enum_declaration" => {
             let Some(name) = name else { return };
-            let def = b.define(SymbolKind::Enum, name, first, node, scope);
-            let inner = b.body(def, ScopeKind::Type);
+            let def = b.define_or_merge(SymbolKind::Enum, name, first, node, scope);
+            let inner = b.member_scope(def, ScopeKind::Type);
             let Some(body) = node.child_by_field_name("body") else {
                 return;
             };
@@ -404,15 +540,24 @@ fn visit(b: &mut Builder, node: Node, scope: ScopeId, depth: u32, start: Option<
                 _ => Vec::new(),
             };
             let mut inner = scope;
-            for part in &parts {
-                let def = b.define(SymbolKind::Module, *part, first, node, inner);
-                inner = b.body(def, ScopeKind::Module);
+            for (i, part) in parts.iter().enumerate() {
+                let def = match i {
+                    0 => b.define_or_merge(SymbolKind::Module, *part, first, node, inner),
+                    _ => (
+                        b.define(SymbolKind::Module, *part, first, node, inner),
+                        true,
+                    ),
+                };
+                inner = b.member_scope(def, ScopeKind::Module);
             }
             if parts.is_empty() {
                 inner = b.scope(scope, ScopeKind::Module);
             }
             if let Some(body) = node.child_by_field_name("body") {
                 walk_children(b, body, inner, d, None);
+            }
+            if !parts.is_empty() && is_ambient(node) {
+                export_all(b, inner);
             }
         }
         "import_statement" => import(b, node, scope),
@@ -590,11 +735,32 @@ fn class_value(b: &mut Builder, class: Node, inner: ScopeId, depth: u32) {
     }
 }
 
+/// Whether the node is in a `declare`.
+fn is_ambient(node: Node) -> bool {
+    std::iter::successors(node.parent(), |n| n.parent()).any(|n| n.kind() == "ambient_declaration")
+}
+
+/// In a `declare namespace` every declaration is exported.
+fn export_all(b: &mut Builder, scope: ScopeId) {
+    let names = b.facts.definitions.iter().filter(|d| d.scope == scope);
+    let names: Vec<_> = names.map(|d| d.name.clone()).collect();
+    for local in names {
+        let exported = local.clone();
+        b.facts.exports.push(Export {
+            exported,
+            local,
+            scope,
+            clause: false,
+        });
+    }
+}
+
 fn export(b: &mut Builder, node: Node, scope: ScopeId, depth: u32, first: u32) {
     let Some(source) = node.child_by_field_name("source") else {
         let before = b.facts.definitions.len();
         let mut cursor = node.walk();
         let default = node.children(&mut cursor).find(|c| c.kind() == "default");
+        b.merged_into = None;
         for child in children(node) {
             match child.kind() {
                 "export_clause" => {
@@ -633,8 +799,10 @@ fn export(b: &mut Builder, node: Node, scope: ScopeId, depth: u32, first: u32) {
             }
         }
         // What this statement declared at this level is exported.
+        let merged = b.merged_into.take().filter(|d| *d < before);
         let declared: Vec<_> = b.facts.definitions[before..]
             .iter()
+            .chain(merged.map(|d| &b.facts.definitions[d]))
             .filter(|d| d.scope == scope)
             .map(|d| d.name.clone())
             .collect();
@@ -653,8 +821,9 @@ fn export(b: &mut Builder, node: Node, scope: ScopeId, depth: u32, first: u32) {
                 clause: false,
             });
         }
-        if default.is_some() && b.facts.definitions.len() > before {
-            b.bind_name(scope, "default".into(), Binding::Definition(before));
+        let new = (b.facts.definitions.len() > before).then_some(before);
+        if let (Some(_), Some(def)) = (default, merged.or(new)) {
+            b.bind_name(scope, "default".into(), Binding::Definition(def));
         }
         return;
     };

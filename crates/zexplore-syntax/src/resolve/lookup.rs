@@ -177,6 +177,7 @@ impl World<'_> {
             let here = &facts.scopes[s];
             if !self.members_only(file, s, scope, name) {
                 let own = self.bound(file, s, name, Some(at), trail);
+                let own = own.or_else(|| self.beside(file, s, name, trail));
                 // An import that leads nowhere still takes the name.
                 if own == Some(Found::Missing) {
                     return Found::Missing;
@@ -207,6 +208,44 @@ impl World<'_> {
             true => Found::External,
             false => Found::Missing,
         }
+    }
+
+    /// The scopes that hold the members of a definition.
+    fn bodies(&self, file: usize, d: DefinitionId) -> impl Iterator<Item = ScopeId> {
+        let definition = &self.files[file].facts.definitions[d];
+        definition
+            .body
+            .into_iter()
+            .chain(definition.merged.iter().copied())
+    }
+
+    /// What `name` means in the namespace or enum block `s` through the other blocks of the
+    /// same symbol: a member of an enum, or what a namespace exports.
+    fn beside(&self, file: usize, s: ScopeId, name: &str, trail: &mut Trail) -> Option<Found> {
+        let facts = self.files[file].facts;
+        let d = facts.scopes[s].definition?;
+        if facts.definitions[d].merged.is_empty() || facts.scopes[s].kind == ScopeKind::Function {
+            return None;
+        }
+        let is_enum = facts.definitions[d].kind == SymbolKind::Enum;
+        let path = &self.files[file].path;
+        let all_exported = [".d.ts", ".d.mts", ".d.cts"]
+            .iter()
+            .any(|end| path.ends_with(end));
+        let shows = |other: &ScopeId| match facts.scopes[*other].kind {
+            ScopeKind::Module => {
+                let mut exports = facts.exports.iter();
+                all_exported || exports.any(|e| e.scope == *other && e.local.text == name)
+            }
+            ScopeKind::Type => is_enum,
+            _ => false,
+        };
+        let others = self.bodies(file, d).filter(|other| *other != s);
+        let mut found = others
+            .filter(shows)
+            .filter_map(|other| self.bound(file, other, name, None, trail));
+        let first = found.next()?;
+        Some(found.fold(first, Found::and))
     }
 
     /// Whether `s`, seen from `from` inside it, has `name` as a member only, which a bare
@@ -571,6 +610,12 @@ impl World<'_> {
                 let methods = self.methods_named.get(&(f, qualified));
                 Found::items(methods.into_iter().flatten().copied().collect())
             }
+            // Of a TypeScript function, only the namespaces that merged with it.
+            SymbolKind::Function if !definition.merged.is_empty() => {
+                let bound = |s: &ScopeId| self.bound(f, *s, name, None, trail);
+                let found = definition.merged.iter().find_map(bound);
+                found.unwrap_or(Found::Missing)
+            }
             _ => Found::Missing,
         };
         self.filter(found, want, facts.language)
@@ -623,7 +668,15 @@ impl World<'_> {
         if language == Language::TypeScript && scope == 0 && self.has_exports(file) {
             return self.exported(file, name, trail);
         }
-        let own = self.bound(file, scope, name, None, trail);
+        let mut own = self.bound(file, scope, name, None, trail);
+        if let Item::Def(_, d) = module {
+            for more in &self.files[file].facts.definitions[d].merged {
+                own = match (own, self.bound(file, *more, name, None, trail)) {
+                    (Some(one), Some(other)) => Some(one.and(other)),
+                    (one, other) => one.or(other),
+                };
+            }
+        }
         let found = own.or_else(|| self.globbed(file, scope, name, trail));
         let package = match module {
             Item::File(f) => self.files[f].path.strip_suffix("__init__.py"),
@@ -712,9 +765,7 @@ impl World<'_> {
             return (inherent, by_trait);
         };
         let mut scopes = Vec::new();
-        if let Some(body) = self.files[f].facts.definitions[d].body {
-            scopes.push((f, body, false));
-        }
+        scopes.extend(self.bodies(f, d).map(|body| (f, body, false)));
         for block in self.impls.get(&ty).into_iter().flatten() {
             scopes.push((block.file, block.scope, block.of.is_some()));
         }
@@ -920,9 +971,8 @@ impl World<'_> {
         let Item::Def(f, d) = ty else {
             return Vec::new();
         };
-        let facts = self.files[f].facts;
         let mut found = Vec::new();
-        if let Some(body) = facts.definitions[d].body {
+        for body in self.bodies(f, d) {
             for &s in self.bases.get(&(f, body)).into_iter().flatten() {
                 found.push(self.base(f, s, trail));
             }
@@ -1046,7 +1096,9 @@ impl World<'_> {
         let mut at = Some(scope);
         while let Some(s) = at {
             let here = &facts.scopes[s];
+            // A namespace that merged with a function is not run by a call of it.
             if let Some(d) = here.definition
+                && here.kind == ScopeKind::Function
                 && matches!(
                     facts.definitions[d].kind,
                     SymbolKind::Function | SymbolKind::Method
