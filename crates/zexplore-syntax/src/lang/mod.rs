@@ -418,6 +418,8 @@ impl Builder<'_> {
             // `global x` can put something else in a function's or a class's place.
             self.facts.assigned_members.insert(text.clone());
             self.assigned.push((scope, text, Holds::Unknown));
+            // The write is a use of that name.
+            self.site(SiteKind::Reference, name, Qualifier::None, scope);
         } else {
             let binding = Binding::Local {
                 written_type,

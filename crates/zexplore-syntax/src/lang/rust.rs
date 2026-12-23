@@ -376,7 +376,10 @@ fn visit(b: &mut Builder, node: Node, scope: ScopeId, depth: u32, attribute: Opt
         | "string_literal"
         | "raw_string_literal"
         | "attribute_item"
-        | "inner_attribute_item" => {}
+        | "inner_attribute_item"
+        // `'a` and the label of a loop name no item.
+        | "lifetime"
+        | "label" => {}
         _ => walk_children(b, node, scope, d),
     }
 }
@@ -400,6 +403,8 @@ fn use_of(b: &mut Builder, kind: SiteKind, node: Node, scope: ScopeId) {
                 .unwrap_or_default();
             b.site(kind, name, Qualifier::Path(path), scope);
         }
+        // `_` stands for a type that is not written.
+        _ if b.text(node) == "_" => {}
         _ => b.site(kind, node, Qualifier::None, scope),
     }
 }
