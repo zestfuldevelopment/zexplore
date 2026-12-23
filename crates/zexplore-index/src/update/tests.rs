@@ -244,7 +244,7 @@ const MODULES: &[&str] = &["alpha", "beta", "gamma", "delta"];
 /// A file that defines, imports, passes on and uses a few of the names.
 fn source(random: &mut Random, path: &str) -> String {
     let mut text = String::new();
-    for _ in 0..random.below(6) {
+    for _ in 0..4 + random.below(8) {
         let (name, other, module) = (random.of(NAMES), random.of(NAMES), random.of(MODULES));
         text += &match (path.rsplit('.').next().unwrap(), random.below(6)) {
             ("py", 0) => format!("def {name}(x):\n    return {other}(x)\n"),
@@ -304,7 +304,7 @@ fn random_edits(seed: u64) {
         (".gitignore", "alpha.*\n", "src/beta.rs\n"),
     ];
     let is_there = |dir: &Dir, path: &str| dir.0.join("files").join(path).exists();
-    let (mut new_edges, mut edits) = (0, 0);
+    let mut reached = 0;
     let mut random = Random(0x9e37_79b9_7f4a_7c15 ^ seed);
     let dir = Dir::new(&[]);
     for path in &paths {
@@ -347,14 +347,11 @@ fn random_edits(seed: u64) {
         }
         let done = updater.update(ANY).unwrap();
         assert_same(&rows(&updater.index), &dir.clean(Scope::whole()), &what);
-        new_edges += done.files_with_new_edges;
-        edits += done.files_parsed;
+        reached += usize::from(done.files_with_new_edges > done.files_parsed);
     }
-    // The edits have to reach files that were not edited, or this shows little.
-    assert!(
-        new_edges > edits,
-        "{new_edges} files with new edges, {edits} parsed"
-    );
+    // Edits have to change edges in files that were not edited, or this shows little.
+    println!("in {reached} steps");
+    assert!(reached >= 5, "only in {reached} steps");
 }
 
 // One test for each seed, so that they run at the same time.
