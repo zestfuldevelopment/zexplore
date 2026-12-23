@@ -1,0 +1,8 @@
+# A type parameter is bound in the annotations of an overload too. A default value is
+# read outside the brackets. A return annotation is read where a parameter's is, so a
+# method sees the class that its class body names.
+a.py:4 Item none
+a.py:7 Other references Syntactic -> a.py#Other
+a.py:10 Item references Syntactic -> a.py#Outer.Item
+a.py:10 Item references Syntactic -> a.py#Outer.Item
+a.py:11 Item references Syntactic -> a.py#Outer.Item
