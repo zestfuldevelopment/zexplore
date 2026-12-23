@@ -213,8 +213,13 @@ impl Fixture {
         symbols.filter(|s| s.kind != SymbolKind::Module)
     }
 
+    /// Uses of modules are left out, also those of a namespace, which has a name.
     fn references(&self) -> impl Iterator<Item = &Edge> {
-        self.labels.edges.iter().filter(|e| is_reference(e))
+        let edges = self.labels.edges.iter().filter(|e| is_reference(e));
+        edges.filter(|e| {
+            let target = e.to.as_deref().and_then(|id| self.symbol(id));
+            target.is_none_or(|s| s.kind != SymbolKind::Module)
+        })
     }
 
     fn symbol(&self, id: &str) -> Option<&Symbol> {

@@ -186,13 +186,12 @@ pub struct Edge {
 #[serde(deny_unknown_fields)]
 pub(crate) struct TextMatch {
     pub(crate) site: Site,
-    #[allow(dead_code, reason = "checked for shape only")]
     reason: MatchReason,
     #[allow(dead_code, reason = "free text")]
     note: Option<String>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "snake_case")]
 enum MatchReason {
     Comment,

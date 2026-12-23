@@ -444,7 +444,8 @@ fn exp_cov_003_no_uses_of_a_symbol_that_was_not_found_is_not_complete() {
             floors["languages"]["python"]["queries"]["complete"] = json!(3);
         });
         let report = graded(example("exhaustive").path(), &results);
-        assert_eq!(list(&report, "false_completeness").len(), faults);
+        // One is in the answers already, for a labelled question.
+        assert_eq!(list(&report, "false_completeness").len(), 1 + faults);
 
         let mut path = results[5].clone();
         path["request"]["target"]["path"] = json!("app.py");
@@ -656,9 +657,9 @@ fn exp_acc_005_answers_made_from_the_labels_pass() {
     assert_eq!(report["not_found"], json!({}));
     assert_eq!(report["wrong"], json!([]));
     assert_eq!(report["other_kind"], json!([]));
-    assert_eq!(report["complete_claims"], json!({"count": 8, "of": 8}));
+    assert_eq!(report["complete_claims"], json!({"count": 63, "of": 63}));
     for (language, definitions, references) in
-        [("python", 32, 25), ("rust", 27, 30), ("typescript", 23, 24)]
+        [("python", 83, 67), ("rust", 52, 74), ("typescript", 81, 92)]
     {
         let of = &report["languages"][language];
         assert_eq!(of["definitions"]["grades"], json!({"found": definitions}));
@@ -673,11 +674,18 @@ fn exp_acc_005_answers_made_from_the_labels_pass() {
 fn exp_acc_005_only_the_listed_facts_may_be_missed() {
     let without = |also: Option<At>| {
         let mut lines = perfect();
+        // An engine that cannot settle a site keeps it open, and says that its answer is partial.
+        let partial = definitions(vec![], vec![unresolved(&[], 0)]);
         for line in &mut lines {
             for part in ["symbols", "sites"] {
                 if let Some(found) = line["result"]["answer"][part].as_array_mut() {
+                    let before = found.len();
                     found.retain(|f| f["evidence"]["class"] == SYNTACTIC);
+                    let open = found.len() < before;
                     found.retain(|f| also.is_none_or(|at| f["at"].is_null() || !is_at(f, at)));
+                    for part in ["status", "completeness"].into_iter().filter(|_| open) {
+                        line["result"][part] = partial[part].clone();
+                    }
                 }
             }
         }
@@ -685,7 +693,7 @@ fn exp_acc_005_only_the_listed_facts_may_be_missed() {
     };
     let report = without(None);
     assert_eq!(report["passed"], true, "{:?}", failures(&report));
-    assert_eq!(report["not_found"].as_object().unwrap().len(), 9);
+    assert_eq!(report["not_found"].as_object().unwrap().len(), 15);
 
     // One `syntax` fact less fails, and only that is reported. With every `types` fact found it
     // fails the same way, so one does not make up for the other.
@@ -811,16 +819,16 @@ fn exp_acc_006_evidence_can_be_too_strong_or_too_weak() {
         }
         graded(&corpus(), &lines)
     };
-    // The nine facts that need types or expansion.
+    // The 15 facts that need types or expansion.
     let report = with_class(CONFIRMED, SYNTACTIC);
-    assert_eq!(list(&report, "overclaimed").len(), 9);
+    assert_eq!(list(&report, "overclaimed").len(), 15);
     assert_eq!(report["wrong"], json!([]));
     assert_eq!(failures(&report).len(), 3, "one for each language");
 
     // `inferred` finds no required fact, and is not wrong.
     let report = with_class(SYNTACTIC, INFERRED);
     assert_eq!(report["wrong"], json!([]));
-    assert_eq!(failures(&report).len(), 26 + 25 + 23 + 22 + 32 + 24);
+    assert_eq!(failures(&report).len(), 83 + 64 + 51 + 68 + 81 + 87);
 }
 
 #[test]
@@ -852,7 +860,7 @@ fn exp_cov_003_false_completeness_is_counted_alone() {
     let report = graded(&corpus(), &lines);
     let expected = json!([format!("{PYTHON}: references-line-parser")]);
     assert_eq!(report["false_completeness"], expected);
-    assert_eq!(report["complete_claims"], json!({"count": 7, "of": 8}));
+    assert_eq!(report["complete_claims"], json!({"count": 62, "of": 63}));
 
     // The same fault in a question that no label asks fails as well.
     let mut lines = perfect();
@@ -874,7 +882,7 @@ fn exp_cov_003_false_completeness_is_counted_alone() {
         }
     }
     let report = graded(&corpus(), &lines);
-    assert_eq!(report["complete_claims"], json!({"count": 0, "of": 8}));
+    assert_eq!(report["complete_claims"], json!({"count": 0, "of": 63}));
     assert_eq!(report["passed"], true);
 }
 
@@ -996,8 +1004,8 @@ fn exp_acc_005_an_unanswered_question_is_a_miss() {
         let report = graded(&corpus(), &lines);
         assert_eq!(list(&report, "unanswered").len(), 1);
         assert_eq!(failures(&report).len(), 2);
-        assert_eq!(report["languages"]["rust"]["definitions"]["labelled"], 27);
-        assert_eq!(report["complete_claims"]["count"], 7);
+        assert_eq!(report["languages"]["rust"]["definitions"]["labelled"], 52);
+        assert_eq!(report["complete_claims"]["count"], 62);
     }
     let report = graded(&corpus(), &[]);
     assert_eq!(report["languages"]["rust"]["definitions"]["recall"], 0.0);
