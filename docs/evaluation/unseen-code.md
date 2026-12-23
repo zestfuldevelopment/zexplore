@@ -510,7 +510,7 @@ Always with counts:
 
 - **A:** wrong, and right with overclaimed evidence, by evidence class, for each language and each repository
 - **B and C:** found, over all labels and over those that need only syntax. A target given only as `inferred` is counted apart, and so are disclosed and silent misses
-- **D,** for TypeScript and Python: how many answers claimed to be complete, for the whole repositories and for the copies apart, and how many of those claims were a test. Then how many left something out, as a share of all queries and of the complete claims, and why the other answers were partial
+- **D,** for TypeScript and Python: how many answers claimed to be complete, for the whole repositories and for the copies apart, and how many of those claims were a test. Then how many left something out, as a share of all queries and of the complete claims, and why the other answers were partial. If D gives a result, the report says beside it that it covers only names with one definition in the repository
 - **E,** for TypeScript and Python: how many of the 10 claims were a test and how many left something out, the share of folder answers that are complete, the number of questions left out because one file defines several symbols of the name, and the size of the folders
 - the agreement, the checks and every corrected label
 - the errors that the other model found, and the number of units on which the two readers did not agree. The results stand with those units, as the floors use them and for each reader alone, and without them.
