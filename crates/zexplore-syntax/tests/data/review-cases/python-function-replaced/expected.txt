@@ -1,0 +1,6 @@
+# Another module replaces m.load. A bare load() in m reads the module's name, so it is not
+# certain. Nor is seek(), which a `global` statement lets swap() assign. save is not assigned. A field of an object of its own does not replace a function.
+m.py:5 load calls Inferred -> m.py#load
+m.py:6 save calls Syntactic -> m.py#save
+m.py:7 path calls Syntactic -> m.py#path
+m.py:8 seek calls Inferred -> m.py#seek
