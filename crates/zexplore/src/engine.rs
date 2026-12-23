@@ -968,6 +968,16 @@ impl Work<'_> {
             if sites.iter().any(|s| grant.contains(&s.path)) {
                 return Ok(true);
             }
+            // A namespace of a TypeScript script is a name in every other file, and no edge
+            // leads there from where it is written without a link.
+            if !python && !name.is_empty() {
+                let last = name.rsplit('.').next().unwrap_or_default();
+                let elsewhere = |other: &str| other != path && grant.contains(other);
+                let open = self.view.open_sites(Open::Named(last), 1, elsewhere)?;
+                if !open.rows.is_empty() {
+                    return Ok(true);
+                }
+            }
             modules.extend(offering(module.key)?);
         }
         Ok(false)

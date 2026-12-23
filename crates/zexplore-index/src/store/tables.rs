@@ -778,7 +778,8 @@ fn first_sites(
 }
 
 /// The files that export this target again, each once, and with `imports` also those that
-/// import it. Far fewer rows than all the sites of a module that much code uses.
+/// import it, as the target or as a candidate. Far fewer rows than all the sites of a module that
+/// much code uses.
 pub(super) fn offered_by(
     db: &Connection,
     target: DefinitionKey,
@@ -790,8 +791,12 @@ pub(super) fn offered_by(
         false => again,
     };
     let mut find = db.prepare_cached(
-        "SELECT DISTINCT f.path FROM edge e JOIN file f ON f.id = e.file
-         WHERE e.target = ? AND e.kind IN (?, ?)",
+        "SELECT f.path FROM edge e JOIN file f ON f.id = e.file
+         WHERE e.target = ?1 AND e.kind IN (?2, ?3)
+         UNION
+         SELECT f.path FROM candidate c
+         JOIN edge e USING (file, line, column, kind, n) JOIN file f ON f.id = e.file
+         WHERE c.target = ?1 AND e.kind IN (?2, ?3)",
     )?;
     let paths = find.query_map(params![target.0, again, taken], |r| r.get(0))?;
     Ok(paths.collect::<Result<_, _>>()?)

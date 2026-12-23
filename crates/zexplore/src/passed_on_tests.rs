@@ -377,6 +377,92 @@ fn exp_cov_002_a_module_that_is_passed_on_takes_its_symbols_with_it() {
     if open_places(&files).is_empty() {
         wrong.push("python through a star import".into());
     }
+    // Other names that reach a module: an alias of a namespace, of a module's namespace and of a
+    // function in one, a global that a function imports, and a namespace of a script.
+    let inner = "export namespace Inner { export function load() {} }\n";
+    let function = "export function load() {}\n";
+    let run = "export function run(o: any) { o.go(); }\n";
+    let nested = "namespace N { export namespace M { export function load() {} } }\n";
+    for (name, subject, main) in [
+        (
+            "an alias of a namespace",
+            nested,
+            "import A = N.M;\nregister(A);\n",
+        ),
+        (
+            "an alias of a module's namespace",
+            inner,
+            "import * as t from './subject';\nimport A = t.Inner;\nregister(A);\n",
+        ),
+        (
+            "an alias of a function",
+            function,
+            "import * as t from './subject';\nimport A = t.load;\nregister(A);\n",
+        ),
+    ] {
+        let main = format!("{main}{run}");
+        let open = match name {
+            "an alias of a namespace" => {
+                let main = format!("{subject}{main}");
+                open_places(&[("subject.ts", main.as_str())])
+            }
+            _ => open_places(&[("subject.ts", subject), ("main.ts", main.as_str())]),
+        };
+        if open.is_empty() {
+            wrong.push(format!("typescript {name}"));
+        }
+    }
+    let load = "def load():\n    pass\n";
+    for import in ["import plugins", "from pkg import plugins"] {
+        let main = format!(
+            "def setup():\n    global plugins\n    {import}\nregister(plugins)\n\
+             def run(o):\n    o.go()\n"
+        );
+        let plugins = match import {
+            "import plugins" => "plugins.py",
+            _ => "pkg/plugins.py",
+        };
+        let files = [(plugins, load), ("pkg/__init__.py", ""), ("main.py", &main)];
+        if open_places(&files).is_empty() {
+            wrong.push(format!("python global {import}"));
+        }
+    }
+    for (name, script, main) in [
+        (
+            "a global namespace",
+            "namespace N { export function load() {} }\n",
+            "register(N);\n",
+        ),
+        ("a member of a global namespace", nested, "register(N.M);\n"),
+        (
+            "a declared global namespace",
+            "declare global { namespace N { function load(): void } }\nexport {};\n",
+            "register(N);\n",
+        ),
+    ] {
+        let main = format!("{main}function run(o: any) {{ o.go(); }}\n");
+        if open_places(&[("a.ts", script), ("b.ts", &main)]).is_empty() {
+            wrong.push(format!("typescript {name}"));
+        }
+    }
+    // A name for one of two modules, taken into another module and passed on there.
+    for name in ["m", "m as other"] {
+        let mid = format!("from pkg import {name}\n");
+        let either = "try:\n    import a as m\nexcept ImportError:\n    import b as m\n";
+        let files = [
+            ("a.py", load),
+            ("b.py", load),
+            ("pkg.py", either),
+            ("mid.py", &mid),
+            (
+                "main.py",
+                "import mid\nregister(mid)\ndef run(o):\n    o.go()\n",
+            ),
+        ];
+        if open_places(&files).is_empty() {
+            wrong.push(format!("python from pkg import {name}, one of two modules"));
+        }
+    }
     // A module that is only one of the candidates of a name.
     let either = "try:\n    import a as m\nexcept ImportError:\n    import b as m\nregister(m)\n";
     let main = format!("{either}def run(o):\n    o.go()\n");
@@ -478,6 +564,16 @@ fn exp_cov_002_a_module_that_is_loaded_by_a_computed_name_may_be_any_of_them() {
         ),
         ("then", "import(name).then(register);\n", true),
         (
+            "a maker of require",
+            "import { createRequire as make } from 'node:module';\n",
+            true,
+        ),
+        (
+            "a maker of require, called",
+            "import * as m from 'module';\nm.createRequire(import.meta.url);\n",
+            true,
+        ),
+        (
             "awaited names",
             "export async function all() { const { ToolExecutor } = await import(path); }\n",
             false,
@@ -548,6 +644,22 @@ fn exp_cov_002_a_module_that_is_loaded_by_a_computed_name_may_be_any_of_them() {
             true,
         ),
         ("table kept", "import sys\nmodules = sys.modules\n", true),
+        ("table passed", "import sys\nregister(sys.modules)\n", true),
+        (
+            "table asked",
+            "import sys\nfound = name in sys.modules\n",
+            true,
+        ),
+        (
+            "table of a renamed sys",
+            "import sys as s\nregister(s.modules[name])\n",
+            true,
+        ),
+        (
+            "table renamed",
+            "from sys import modules as loaded\nfor m in loaded.values():\n    register(m)\n",
+            true,
+        ),
         (
             "table from sys",
             "from sys import modules\nregister(modules[name])\n",

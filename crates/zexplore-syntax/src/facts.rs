@@ -282,6 +282,9 @@ pub struct ModuleUses {
     /// passed on.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub whole: BTreeSet<Position>,
+    /// What each TypeScript `import a = b.c` names, at its first name.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub aliased: Vec<Token>,
     /// The places that load a module by a path that is put together at run time, and keep it
     /// whole. Any module of the language may be reached through them.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
