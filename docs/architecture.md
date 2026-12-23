@@ -49,15 +49,22 @@ From ZE-M3 a request can carry a free-text question instead:
 
 ### Reason codes
 
-Every failed result has a reason with a stable, machine-readable code and a text for people. Clients act on the code only.
+Every failed or denied result has a reason with a stable, machine-readable code and a text for people. Clients act on the code only.
 
 | Code | Meaning | Work started |
 | --- | --- | --- |
 | `unsupported` | Well formed, but this version does not offer it. The reason names the part: operation, target, depth, limits, destinations or version. | No |
 | `invalid` | Malformed, such as a missing target, depth 0 or a correlation ID that is not a lowercase UUID | No |
+| `not_permitted` | The only code of a `denied` result. No permitted [destination](#destinations) can serve the request. | No |
 | `read_error`, `provider_error`, `internal_error` | Something failed after the request was accepted | Yes |
 
 When no work started, no repository file was read, no provider was called and usage is zero. A code never changes its meaning, but new ones can be added. A client treats a code it does not know as an ordinary failure.
+
+**`denied` always means that no work started.** zexplore decides it before it reads a file or calls a provider. Access and approved destinations are fixed at launch, so no permission can be withdrawn while a request runs. If a later version allows that, such a request ends as `failed` with a new code, and not as `denied`.
+
+**With neither a terminal result nor a [terminal record](#request-ids-and-cancellation), the outcome is unknown.** The work may have run, and data may have been sent.
+
+**Over MCP, the tool's input schema lists the operations and request versions that this server accepts.** MCP has no version for a tool's own request format, and [tells clients](https://modelcontextprotocol.io/specification/2026-07-28/basic) not to change their behaviour on the server's name or version (revision 2026-07-28, documented). A request outside that list still gets the ordinary failed result with `unsupported`, not a protocol error.
 
 ### Why an answer is partial
 
@@ -122,7 +129,7 @@ MCP tasks would cover this too, but they are an optional extension. Do not depen
 
 The effective limit is the smaller of the launch limit and the request limit. Every limit is hard. Before each provider call, reserve the most it could use. If the remaining limit cannot cover that, or the provider gives no upper bound, do not make the call (EXP-COST-005).
 
-The first cause recorded ends the request. If several are pending at the same check, take them in this order: denied, failed, cancelled, `wall_ms`, `input_tokens`, `output_tokens`, `calls`, `reads`, `bytes_read`, `result_tokens`, `results`.
+The first cause recorded ends the request. If several are pending at the same check, take them in this order: failed, cancelled, `wall_ms`, `input_tokens`, `output_tokens`, `calls`, `reads`, `bytes_read`, `result_tokens`, `results`.
 
 **Reservations.** Every attempt is its own provider call with its own reservation, and that includes a retry. zexplore makes any retries itself, so a client library must not add hidden ones. When usage arrives, the measured amount replaces the reservation. If a call ends without usage, its whole reservation stays spent.
 
@@ -139,7 +146,7 @@ A destination is a provider that receives data from the request. From ZE-M3 a re
 | Missing | Only the launcher's approval applied. The result says that the request set no limit. |
 
 - **Missing does not mean checked.** zexplore sees one request, not the caller's whole session. Without a list, nobody has checked whether the caller's content may go to that provider. An integrating product treats this as "not enforced".
-- **Refusal.** If no permitted destination can serve the request, its status is `denied` and nothing was sent.
+- **Refusal.** If no permitted destination can serve the request, its status is `denied` with the reason `not_permitted`. No file was read and nothing was sent.
 - **Failure halfway.** If a permitted provider fails after a call, data has already gone to it. zexplore does not move to one that is not permitted. It returns a partial or failed result.
 - **In the result.** Name every destination that received data, also when the call failed.
 - **A model on the same machine is a destination too**, because it receives data from the request. **Open until ZE-M3:** how it is named and approved.
