@@ -254,6 +254,14 @@ A `status` request returns the identity of the index without running a query or 
 - **It can be slow.** It reads every file in scope. This is not measured yet.
 - **Grant.** Only files inside the grant and the requested scope are read, and the answer says nothing about others.
 
+#### What an update costs
+
+After an edit, only the changed files are parsed (EXP-PERF-002). The references of all files are then resolved again.
+
+- **Threads for resolving.** One fewer than the cores that the process may use, at most four. zexplore runs beside agents and builds, so on a machine with two cores it uses one thread and leaves the other core free. The number of threads changes the time and never the result (EXP-DET-001).
+- **Memory.** Each thread needs some of its own. In django, with 2,943 files, one edit had a peak of 827 MiB with four threads and 707 MiB with one. Observed on Linux ARM64 on 2026-12-23, one run each. The run with one thread was the version before threads.
+- **Limits of one lookup.** To find what a name means, the resolver follows imports and supertypes for at most 64 steps in a row, and 20,000 in all. A use whose lookup meets a limit is an unresolved site, and never counts as outside the snapshot (EXP-COV-002). What the lookups of other files found makes no difference.
+
 ### Settings
 
 Values come from built-in defaults, the user's settings, the repository's settings, launch flags and the request. The first two rules below are the documented behaviour (EXP-CFG-004). A pull request that changes the behaviour changes them too.

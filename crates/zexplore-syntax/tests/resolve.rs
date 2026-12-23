@@ -374,6 +374,87 @@ fn exp_det_001_an_answer_at_a_limit_does_not_depend_on_other_files() {
     }
 }
 
+/// A use whose lookup met a limit has a record that says it is unresolved. It is never left out,
+/// and never said to be outside the snapshot.
+#[test]
+fn exp_cov_002_a_use_beyond_a_limit_is_unresolved_and_not_silent() {
+    const LINKS: usize = 80;
+    let chain = |first: &str, link: &dyn Fn(usize) -> String, last: &str, rest: &str| {
+        let mut files: Vec<(String, Vec<u8>)> = (0..LINKS)
+            .map(|i| (format!("m{i:02}.py"), link(i + 1).into_bytes()))
+            .collect();
+        files.push((format!("m{LINKS}.py"), last.into()));
+        files.push(("use.py".into(), first.into()));
+        files.push(("other.py".into(), rest.into()));
+        resolve(&Memory::read(&files))
+    };
+    let of = |resolved: &BTreeMap<String, Resolved>, path: &str, name: &str| {
+        let edges = resolved[path].edges.iter();
+        let found = edges.filter(|e| e.name.text == name && e.kind != EdgeKind::Imports);
+        found.map(|e| e.outcome.clone()).collect::<Vec<_>>()
+    };
+    let unresolved = |found: &[Outcome]| {
+        found.len() == 1
+            && matches!(
+                found[0],
+                Outcome::Unresolved {
+                    complete: false,
+                    ..
+                }
+            )
+    };
+
+    // By name.
+    let named = chain(
+        "from m00 import f\nf()\n",
+        &|next| format!("from m{next:02} import f\n"),
+        "def f():\n    pass\n",
+        "from m79 import f\nf()\n",
+    );
+    assert!(unresolved(&of(&named, "use.py", "f")));
+    assert!(matches!(
+        of(&named, "other.py", "f")[..],
+        [Outcome::Exact { .. }]
+    ));
+    let import = &named["use.py"].edges;
+    let import = import.iter().find(|e| e.kind == EdgeKind::Imports).unwrap();
+    assert!(unresolved(std::slice::from_ref(&import.outcome)));
+
+    // By `*`, with a name that Python has as well.
+    let starred = chain(
+        "from m00 import *\nopen()\n",
+        &|next| format!("from m{next:02} import *\n"),
+        "def open():\n    pass\n",
+        "open()\n",
+    );
+    assert!(unresolved(&of(&starred, "use.py", "open")));
+    assert_eq!(of(&starred, "other.py", "open"), [Outcome::External]);
+
+    // By inheritance.
+    let inherited = chain(
+        "from m00 import C\nclass D(C):\n    def run(self):\n        self.f()\n        return self.f\n",
+        &|next| format!("import m{next:02}\nclass C(m{next:02}.C):\n    pass\n"),
+        "class C:\n    def f(self):\n        pass\n",
+        "from m79 import C\nclass D(C):\n    def run(self):\n        self.f()\n",
+    );
+    let found = of(&inherited, "use.py", "f");
+    assert_eq!(found.len(), 2, "{found:?}");
+    assert!(
+        found.iter().all(|f| unresolved(std::slice::from_ref(f))),
+        "{found:?}"
+    );
+    assert_eq!(of(&inherited, "other.py", "f").len(), 1);
+
+    // A cycle is no limit: every way round it was tried.
+    let cycle = Memory::of(&[
+        ("a.py", "from b import *\nopen()\n"),
+        ("b.py", "from a import *\nopen()\n"),
+    ]);
+    let cycle = resolve(&cycle);
+    assert_eq!(of(&cycle, "a.py", "open"), [Outcome::External]);
+    assert_eq!(of(&cycle, "b.py", "open"), [Outcome::External]);
+}
+
 #[test]
 fn exp_acc_001_a_lookup_is_recorded_for_the_site_that_made_it() {
     let project = Memory::read(&files_below(&corpus().join("rust-similar-names/files")));

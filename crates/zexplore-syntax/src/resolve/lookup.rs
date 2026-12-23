@@ -80,6 +80,9 @@ pub(super) struct Trail {
     /// A cycle or a limit cut something off, so the result holds for this lookup only.
     cut: bool,
     budget: u32,
+    /// A limit cut something off, so a name that was not found may still be declared. A cycle
+    /// sets only `cut`: every way round it was tried.
+    pub limited: bool,
     /// A module name was followed by a convention that no configuration states.
     pub guessed: bool,
     /// What modules in a cycle offered when this lookup first went through them. Going through
@@ -93,14 +96,20 @@ impl Trail {
             stack: Vec::new(),
             cut: false,
             budget: BUDGET,
+            limited: false,
             guessed: false,
             seen: HashMap::new(),
         }
     }
 
     fn enter(&mut self, step: Step) -> bool {
-        if self.budget == 0 || self.stack.len() >= MAX_CHAIN || self.stack.contains(&step) {
+        if self.stack.contains(&step) {
             self.cut = true;
+            return false;
+        }
+        if self.budget == 0 || self.stack.len() >= MAX_CHAIN {
+            self.cut = true;
+            self.limited = true;
             return false;
         }
         self.budget -= 1;

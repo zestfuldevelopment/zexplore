@@ -29,16 +29,26 @@ enum Answer {
     Among(Reason, Vec<Item>),
 }
 
-/// Takes back `syntactic` from edges that a guess about modules led to.
+/// Takes back what a guess about modules, or a limit of the lookup, leaves uncertain.
 fn doubt(trail: &Trail, edges: &mut [Edge]) {
-    if trail.guessed {
-        for edge in edges.iter_mut().filter(|e| e.class == Syntactic) {
-            if matches!(
-                edge.outcome,
-                Outcome::Exact { .. } | Outcome::Dispatch { .. }
-            ) {
-                edge.class = Inferred;
+    for edge in edges {
+        match &mut edge.outcome {
+            // What was cut off could have declared the name.
+            Outcome::External if trail.limited => {
+                edge.outcome = Outcome::Unresolved {
+                    reason: Reason::NotFound,
+                    candidates: Vec::new(),
+                    complete: false,
+                };
+                edge.class = EvidenceClass::Unresolved;
+                continue;
             }
+            Outcome::External | Outcome::Unresolved { .. } => continue,
+            Outcome::Dispatch { complete, .. } if trail.limited => *complete = false,
+            Outcome::Exact { .. } | Outcome::Dispatch { .. } => {}
+        }
+        if edge.class == Syntactic && (trail.guessed || trail.limited) {
+            edge.class = Inferred;
         }
     }
 }
@@ -84,6 +94,17 @@ impl World<'_> {
             let mut edges = Vec::new();
             let trail = &mut Trail::new();
             self.site_edges(file, index, trail, &mut edges);
+            // Cut off at a limit, a use is no proof that it names no symbol.
+            if trail.limited && edges.is_empty() && self.declares(&site.name.text) {
+                let kind = match site.kind {
+                    SiteKind::Reference => EdgeKind::References,
+                    SiteKind::Base => EdgeKind::Implements,
+                    _ => EdgeKind::Calls,
+                };
+                let from = self.enclosing(file, site.scope);
+                let answer = Answer::Unresolved(Reason::NotFound);
+                self.emit(kind, &site.name, from, answer, &mut edges);
+            }
             doubt(trail, &mut edges);
             let keys = self.keys.take();
             // A site with no edge still depends on what was looked up.
