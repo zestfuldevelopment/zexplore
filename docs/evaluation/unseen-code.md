@@ -174,10 +174,21 @@ The labellers get A and B as one mixed list of positions. They are not told whic
 - **17 to 26 are identifiers.** `definition` is the name in a definition. `none` is a keyword, or a word in a comment or string that the program does not use as a name. Such a word is never `unmeasured`, so a reported reference there always counts. A quoted key or path that does name something is labelled like any other name. 25 refers to two symbols. 26 is a call through a field. **40 and 41 are lines.** A line that holds two definitions has two entries. **50 is a whole answer,** closed by `end`. **51 is another declaration of the symbol in 50,** such as an overload. It does not count, and the next symbol takes its place. Only the first labeller writes this. The second one does not see the other symbols and always answers in full, and that is compared with the answer for 50.
 - **A unit that says `(whole line)`** asks only which symbols are defined there. Uses on the line do not matter. `const a = parse(b)` at the top level of a file gets `defines a`, and `parse(b)` alone gets `none`.
 - **A key of a Python dict defines nothing.** In `{"m": f}`, `"m"` is a string and gets `none`. The name `f` is labelled as usual.
-- **A member of an instance needs `types`.** The instance can be a variable, a parameter, a field or an expression, as in `source.read()` or `MemorySource().read()`. It does not matter if it is made in the same function or on the same line.
-- **A member of a module, namespace, class or enum needs only `syntax`,** as in `config.parse_config(text)`, `Loader.create()` or `Color.RED`. The name before the dot leads there without type checking, also if it is an import alias.
-- **A member of `self`, `this` or `cls` needs only `syntax`** where that is the enclosing type's own receiver. It needs `types` where it is something else, such as `this` in a `function` inside a method, or a parameter named `self` in a static method. `super` needs only `syntax` if the source shows which base class is meant.
-- **All three follow the labels of the fixtures** and [graph semantics](../design/graph-semantics.md#least-evidence).
+- **What stands before the dot decides** what a member needs. Rust's `::` counts as a dot.
+
+| Before the dot | Example | Needs |
+| --- | --- | --- |
+| A module or namespace, also under an alias | `config.parse_config(text)`, `geometry.area()` | `syntax` |
+| A class | `Loader.create()` | `syntax` |
+| An enum | `Color.RED` | `syntax` |
+| An instance whose type the source shows: a variable, parameter, field or expression | `source.read()` with `source: Source`, `MemorySource().read()`, and in Rust `MemorySource.read()` on a struct without fields | `types` |
+| An instance whose type the source does not show | `source.read()` with an untyped `source` | The label is `unresolvable` |
+| `self`, `this` or `cls` as the enclosing type's own receiver | `self.load()` | `syntax` |
+| `self` or `this` as something else | `this.load()` in a `function` inside a method | As for an instance |
+| `super`, if the source shows which base class is meant | `super().load()` | `syntax` |
+
+- **Two things in Rust come first.** A name inside a macro call, such as `format!("{}", config::parse(text))`, needs `expansion`. A method that is found only through a trait or `Deref` needs `types`.
+- **The fixtures label** modules, instances and macros in this way. No fixture has a class, enum, namespace, `self` or `super` before the dot, so those rows rest on [graph semantics](../design/graph-semantics.md#least-evidence) alone.
 - **`export * from "./x"` names no symbol,** so it is no site of the symbols that it passes on. `export { parse } from "./x"` names one, and is a site.
 - **A definition** is `defines name`, or `defines name:column` if the name occurs more than once on the line.
 - **A place** is `path:line` if the name occurs once in the code on that line, or once in its text if it is not in the code, `path:line name` if the name there differs from the one at the site, and `path:line:column` if that is still ambiguous. The tool works out the column.
