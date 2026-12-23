@@ -95,6 +95,11 @@ fn visit(b: &mut Builder, node: Node, scope: ScopeId, depth: u32, attribute: Opt
             if let Some(t) = ty {
                 walk(b, t, inner, d);
             }
+            for clause in children(node) {
+                if clause.kind() == "where_clause" {
+                    walk(b, clause, inner, d);
+                }
+            }
             if let Some(body) = node.child_by_field_name("body") {
                 walk(b, body, inner, d);
             }
@@ -371,15 +376,22 @@ fn visit(b: &mut Builder, node: Node, scope: ScopeId, depth: u32, attribute: Opt
         | "string_literal"
         | "raw_string_literal"
         | "attribute_item"
-        | "inner_attribute_item" => {}
+        | "inner_attribute_item"
+        // `'a` and the label of a loop name no item.
+        | "lifetime"
+        | "label" => {}
         _ => walk_children(b, node, scope, d),
     }
 }
 
+/// The names of a path. A leading `::` stays, as an empty first name.
 fn segments(path: &str) -> Vec<String> {
+    let rooted = path.trim_start().starts_with("::");
     path.split("::")
         .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty())
+        .enumerate()
+        .filter(|(i, s)| !s.is_empty() || rooted && *i == 0)
+        .map(|(_, s)| s)
         .collect()
 }
 
@@ -391,11 +403,69 @@ fn use_of(b: &mut Builder, kind: SiteKind, node: Node, scope: ScopeId) {
             };
             let path = node
                 .child_by_field_name("path")
-                .map(|p| segments(&b.text(p)))
+                .map(|p| path_uses(b, p, scope, &[], 0))
                 .unwrap_or_default();
             b.site(kind, name, Qualifier::Path(path), scope);
         }
+        // `_` stands for a type that is not written.
+        _ if b.text(node) == "_" => {}
         _ => b.site(kind, node, Qualifier::None, scope),
+    }
+}
+
+/// The names of the path `node`, in order. Each module or type that one of them names is used
+/// there, as `State` is in `State::On`. A path that starts with `::` begins with an empty name.
+/// `outer` is the path that the node continues, as in a `use` list.
+fn path_uses(
+    b: &mut Builder,
+    node: Node,
+    scope: ScopeId,
+    outer: &[String],
+    depth: u32,
+) -> Vec<String> {
+    if depth > MAX_DEPTH {
+        b.cut_off();
+        return Vec::new();
+    }
+    match node.kind() {
+        "scoped_identifier" | "scoped_type_identifier" => {
+            let mut names = match node.child_by_field_name("path") {
+                Some(p) => path_uses(b, p, scope, outer, depth + 1),
+                None => vec![String::new()],
+            };
+            if let Some(name) = node.child_by_field_name("name") {
+                let q = Qualifier::Segment(names.clone());
+                names.push(b.text(name));
+                if b.text(name) != "Self" {
+                    b.site(SiteKind::Reference, name, q, scope);
+                }
+            }
+            names
+        }
+        // `Context::<u32>::new`.
+        "generic_type" | "generic_type_with_turbofish" => {
+            if let Some(arguments) = node.child_by_field_name("type_arguments") {
+                walk(b, arguments, scope, depth + 1);
+            }
+            match node.child_by_field_name("type") {
+                Some(t) => path_uses(b, t, scope, outer, depth + 1),
+                None => Vec::new(),
+            }
+        }
+        "identifier" | "type_identifier" => {
+            let name = b.text(node);
+            if name != "Self" {
+                let q = Qualifier::Segment(outer.to_vec());
+                b.site(SiteKind::Reference, node, q, scope);
+            }
+            [outer, &[name]].concat()
+        }
+        "crate" | "self" | "super" => [outer, &[b.text(node)]].concat(),
+        // `<T as Trait>` and what the grammar gives other names.
+        _ => {
+            walk(b, node, scope, depth + 1);
+            segments(&b.text(node))
+        }
     }
 }
 
@@ -463,6 +533,9 @@ fn callee(b: &mut Builder, f: Node, scope: ScopeId, depth: u32) {
         "identifier" | "scoped_identifier" => use_of(b, SiteKind::Call, f, scope),
         "field_expression" => member(b, f, SiteKind::Call, scope, depth + 1),
         "generic_function" => {
+            if let Some(arguments) = f.child_by_field_name("type_arguments") {
+                walk(b, arguments, scope, depth + 1);
+            }
             if let Some(inner) = f.child_by_field_name("function") {
                 callee(b, inner, scope, depth + 1);
             }
@@ -546,7 +619,16 @@ fn bind(b: &mut Builder, pattern: Node, scope: ScopeId, ty: Option<String>, how:
             }
         }
         "shorthand_field_identifier" => b.local_from(scope, pattern, ty, how.from, None),
-        "scoped_identifier" | "type_identifier" => {}
+        // A path names what is matched: a variant, a constant or a type.
+        // So does `None::<T>`, whose arguments are uses of their types.
+        "scoped_identifier" | "generic_pattern" => walk(b, pattern, scope, depth + 1),
+        "type_identifier" => {}
+        // The bounds of `A..=B` are values to compare with.
+        "range_pattern" => {
+            for bound in children(pattern) {
+                walk(b, bound, scope, depth + 1);
+            }
+        }
         kind => {
             let skip = pattern.child_by_field_name("type");
             if kind == "struct_pattern" {
@@ -559,6 +641,10 @@ fn bind(b: &mut Builder, pattern: Node, scope: ScopeId, ty: Option<String>, how:
                         b.site(SiteKind::Reference, name, q, scope);
                     }
                 }
+            }
+            // The type of `Name { .. }` and `Name(..)` is a use of it.
+            if let Some(ty) = skip {
+                walk(b, ty, scope, depth + 1);
             }
             for (i, child) in children(pattern).into_iter().enumerate() {
                 if Some(child) != skip {
@@ -646,11 +732,12 @@ fn join(prefix: Option<&str>, rest: &str) -> String {
     }
 }
 
-/// One part of a `use` declaration below the path `prefix`.
+/// One part of a `use` declaration below the path `prefix`: its text, where it starts and what
+/// is written last of it, which is nearer to `node` than the start is between nested braces.
 fn use_tree(
     b: &mut Builder,
     node: Node,
-    prefix: Option<(&str, Node)>,
+    prefix: Option<(&str, Node, Node)>,
     scope: ScopeId,
     public: bool,
     depth: u32,
@@ -661,11 +748,14 @@ fn use_tree(
     }
     let path = prefix.map(|p| p.0);
     let start = prefix.map(|p| p.1);
+    let outer = path.map(segments).unwrap_or_default();
     match node.kind() {
         "self" => {
             // `a::b::{self}` brings in `b` itself.
-            let Some((module, at)) = prefix else { return };
-            let local = at.child_by_field_name("name").unwrap_or(at);
+            let Some((module, at, last)) = prefix else {
+                return;
+            };
+            let local = last.child_by_field_name("name").unwrap_or(last);
             let local = b.token(local);
             b.import(at, module.to_string(), None, Some(local), scope, public);
         }
@@ -679,8 +769,13 @@ fn use_tree(
             let Some(name) = node.child_by_field_name("name") else {
                 return;
             };
+            if let Some(p) = node.child_by_field_name("path") {
+                path_uses(b, p, scope, &outer, 0);
+            }
             let module = match node.child_by_field_name("path") {
                 Some(p) => join(path, &b.text(p)),
+                // `use ::name;`
+                None if path.is_none() && b.text(node).starts_with("::") => "::".to_string(),
                 None => path.unwrap_or_default().to_string(),
             };
             let at = start.unwrap_or(node);
@@ -694,8 +789,30 @@ fn use_tree(
             ) else {
                 return;
             };
+            // `a::b::{self as c}` brings in `b` under another name.
+            if target.kind() == "self" {
+                if let Some((module, at, last)) = prefix {
+                    let alias = b.token(alias);
+                    // As `use a::b as c`: the use of `b` is where it is written.
+                    let name = last.child_by_field_name("name");
+                    let name = name.or_else(|| (last.kind() == "identifier").then_some(last));
+                    let (above, name) = match name {
+                        Some(name) => {
+                            let above = module.rsplit_once("::").map_or("", |(m, _)| m);
+                            let rooted = above.is_empty() && module.starts_with("::");
+                            (if rooted { "::" } else { above }, Some(b.token(name)))
+                        }
+                        None => (module, None),
+                    };
+                    b.import(at, above.to_string(), name, Some(alias), scope, public);
+                }
+                return;
+            }
             let full = join(path, &b.text(target));
             let module = full.rsplit_once("::").map_or("", |(m, _)| m).to_string();
+            if let Some(p) = target.child_by_field_name("path") {
+                path_uses(b, p, scope, &outer, 0);
+            }
             let member = target.child_by_field_name("name").unwrap_or(target);
             let at = start.unwrap_or(target);
             let (member, alias) = (b.token(member), b.token(alias));
@@ -703,9 +820,24 @@ fn use_tree(
         }
         "scoped_use_list" => {
             let written = node.child_by_field_name("path");
-            let next = written.map(|p| (join(path, &b.text(p)), start.unwrap_or(p)));
+            let next = written.map(|p| (join(path, &b.text(p)), start.unwrap_or(p), p));
             if let Some(list) = node.child_by_field_name("list") {
-                let prefix = next.as_ref().map(|(p, n)| (p.as_str(), *n)).or(prefix);
+                // `a::b::{self}` and `{self as c}` record `b` itself as what is imported.
+                let itself = children(list).iter().any(|c| {
+                    let renamed = c.child_by_field_name("path");
+                    c.kind() == "self" || renamed.is_some_and(|p| p.kind() == "self")
+                });
+                let through = match itself {
+                    true => written.and_then(|p| p.child_by_field_name("path")),
+                    false => written,
+                };
+                if let Some(p) = through {
+                    path_uses(b, p, scope, &outer, 0);
+                }
+                let prefix = next
+                    .as_ref()
+                    .map(|(p, start, last)| (p.as_str(), *start, *last))
+                    .or(prefix);
                 use_tree(b, list, prefix, scope, public, depth + 1);
             }
         }
@@ -716,6 +848,9 @@ fn use_tree(
         }
         "use_wildcard" => {
             let written = children(node).first().copied();
+            if let Some(p) = written {
+                path_uses(b, p, scope, &outer, 0);
+            }
             let module = match written {
                 Some(p) => join(path, &b.text(p)),
                 None => path.unwrap_or_default().to_string(),

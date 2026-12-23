@@ -1,0 +1,7 @@
+# A value does not hide a type of the same name. A type parameter does.
+a.ts:3 Config references Syntactic -> a.ts#Config
+a.ts:4 Config references Syntactic -> a.ts#Config
+a.ts:5 Shape references Syntactic -> a.ts#Shape
+a.ts:6 Shape implements Syntactic -> a.ts#Shape
+a.ts:7 Config none
+a.ts:8 Config none

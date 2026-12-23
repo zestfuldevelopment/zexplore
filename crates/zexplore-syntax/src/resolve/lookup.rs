@@ -7,7 +7,8 @@ use super::builtins;
 use super::modules::Module;
 use super::{Item, Key, World};
 use crate::facts::{
-    Binding, DefinitionId, ImportId, Language, Position, ScopeId, ScopeKind, SiteKind, SymbolKind,
+    Binding, DefinitionId, Holds, ImportId, Language, Position, ScopeId, ScopeKind, SiteKind,
+    SymbolKind,
 };
 
 /// How many imports, re-exports and supertypes a lookup follows one inside another.
@@ -56,6 +57,10 @@ pub(super) enum Want {
     Call,
     Macro,
     Container,
+    /// A type of TypeScript.
+    Type,
+    /// What can stand before a dot in a TypeScript type.
+    Namespace,
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -80,7 +85,8 @@ pub(super) struct Trail {
     /// A cycle or a limit cut something off, so the result holds for this lookup only.
     cut: bool,
     budget: u32,
-    /// A module name was followed by a convention that no configuration states.
+    /// A module name was followed by a convention that no configuration states, or the `*`
+    /// that brought it in may bring in another from outside.
     pub guessed: bool,
     /// What modules in a cycle offered when this lookup first went through them. Going through
     /// them again on every other way round could take for ever.
@@ -144,6 +150,12 @@ impl World<'_> {
                 _ => true,
             },
             Want::Container => !matches!(kind, Some(Function | Method | Macro)),
+            Want::Type => !matches!(kind, Some(Function | Method | Constant | Variable | Field)),
+            // A function can be merged with a namespace of its name.
+            Want::Namespace => !matches!(
+                kind,
+                Some(Method | Constant | Variable | Field | Interface | TypeAlias)
+            ),
         }
     }
 
@@ -176,7 +188,8 @@ impl World<'_> {
         loop {
             let here = &facts.scopes[s];
             if !self.members_only(file, s, scope, name) {
-                let own = self.bound(file, s, name, Some(at), trail);
+                let types = matches!(want, Want::Type | Want::Namespace);
+                let own = self.bound(file, s, name, Some(at), types, trail);
                 let own = own.or_else(|| self.beside(file, s, name, trail));
                 // An import that leads nowhere still takes the name.
                 if own == Some(Found::Missing) {
@@ -185,7 +198,7 @@ impl World<'_> {
                 if let Some(found) = own.and_then(|f| self.filter(f, want, language)) {
                     return found;
                 }
-                match self.globbed(file, s, name, trail) {
+                match self.globbed(file, s, name, want, trail) {
                     Some(Found::External) => outside = true,
                     Some(found) => {
                         if let Some(found) = self.filter(found, want, language) {
@@ -243,7 +256,7 @@ impl World<'_> {
         let others = self.bodies(file, d).filter(|other| *other != s);
         let mut found = others
             .filter(shows)
-            .filter_map(|other| self.bound(file, other, name, None, trail));
+            .filter_map(|other| self.bound(file, other, name, None, false, trail));
         let first = found.next()?;
         Some(found.fold(first, Found::and))
     }
@@ -325,6 +338,7 @@ impl World<'_> {
         scope: ScopeId,
         name: &str,
         at: Option<Position>,
+        types: bool,
         trail: &mut Trail,
     ) -> Option<Found> {
         self.note(Key::Name {
@@ -338,8 +352,11 @@ impl World<'_> {
                 written_type,
                 from,
                 or_constant,
+                holds,
                 ..
-            } if from.is_none_or(|from| at.is_none_or(|at| from <= at)) => {
+            } if from.is_none_or(|from| at.is_none_or(|at| from <= at))
+                && (!types || *holds == Holds::Type) =>
+            {
                 Some((written_type, or_constant))
             }
             _ => None,
@@ -408,7 +425,7 @@ impl World<'_> {
                     Binding::Local { .. } => {}
                 }
             }
-            if let Some(Found::Items(found)) = self.globbed(file, s, name, trail) {
+            if let Some(Found::Items(found)) = self.globbed(file, s, name, Want::Value, trail) {
                 items.extend(found);
             }
             items.retain(|i| {
@@ -427,8 +444,20 @@ impl World<'_> {
         }
     }
 
-    /// What the glob imports of `scope` bring in as `name`.
-    fn globbed(&self, file: usize, scope: ScopeId, name: &str, trail: &mut Trail) -> Option<Found> {
+    /// What the glob imports of `scope` bring in as `name`, for a use that takes `want`.
+    fn globbed(
+        &self,
+        file: usize,
+        scope: ScopeId,
+        name: &str,
+        want: Want,
+        trail: &mut Trail,
+    ) -> Option<Found> {
+        // The first name of a path may be a module that a glob brings in.
+        let want = match want {
+            Want::Container => Want::Container,
+            _ => Want::Value,
+        };
         let facts = self.files[file].facts;
         match facts.language {
             // `export * from` offers names to others and brings none into the file.
@@ -442,7 +471,7 @@ impl World<'_> {
             match self.import(file, id, trail) {
                 Found::Items(targets) => {
                     for target in targets {
-                        match self.member(target, name, Want::Value, trail) {
+                        match self.member(target, name, want, trail) {
                             Found::Items(found) => items.extend(found),
                             Found::External => external = true,
                             _ => {}
@@ -452,6 +481,10 @@ impl World<'_> {
                 Found::External => external = true,
                 _ => {}
             }
+        }
+        // As under two `cfg`s, of which one re-exports a crate.
+        if want == Want::Container && external && !items.is_empty() {
+            trail.guessed = true;
         }
         match (items.is_empty(), external) {
             (false, _) => Some(Found::items(items)),
@@ -484,11 +517,7 @@ impl World<'_> {
                 for path in self.module_files(file, id, root).into_iter().flatten() {
                     self.note(Key::File(path));
                 }
-                let path: Vec<&str> = import
-                    .module
-                    .split("::")
-                    .filter(|p| !p.is_empty())
-                    .collect();
+                let path = rust_segments(&import.module);
                 let container = self.rust_path(file, import.scope, &path, import.at, trail);
                 return match member {
                     // `use a::{self}`, `use a::*`
@@ -562,7 +591,17 @@ impl World<'_> {
                 Some(parent) => Found::Items(vec![parent]),
                 None => Found::Missing,
             },
-            "" => Found::External,
+            // `::name` is a crate, of this repository or outside it.
+            "" => match rest.split_first() {
+                Some((next, after)) => match self.crate_named(next) {
+                    Some(root) => {
+                        rest = after;
+                        Found::Items(vec![Item::File(root)])
+                    }
+                    None => Found::External,
+                },
+                None => Found::External,
+            },
             name => {
                 let lexical = self.lexical(file, scope, name, at, Want::Container, trail);
                 match lexical {
@@ -625,7 +664,7 @@ impl World<'_> {
             }
             // Of a TypeScript function, only the namespaces that merged with it.
             SymbolKind::Function if !definition.merged.is_empty() => {
-                let bound = |s: &ScopeId| self.bound(f, *s, name, None, trail);
+                let bound = |s: &ScopeId| self.bound(f, *s, name, None, false, trail);
                 let found = definition.merged.iter().find_map(bound);
                 found.unwrap_or(Found::Missing)
             }
@@ -681,16 +720,16 @@ impl World<'_> {
         if language == Language::TypeScript && scope == 0 && self.has_exports(file) {
             return self.exported(file, name, trail);
         }
-        let mut own = self.bound(file, scope, name, None, trail);
+        let mut own = self.bound(file, scope, name, None, false, trail);
         if let Item::Def(_, d) = module {
             for more in &self.files[file].facts.definitions[d].merged {
-                own = match (own, self.bound(file, *more, name, None, trail)) {
+                own = match (own, self.bound(file, *more, name, None, false, trail)) {
                     (Some(one), Some(other)) => Some(one.and(other)),
                     (one, other) => one.or(other),
                 };
             }
         }
-        let found = own.or_else(|| self.globbed(file, scope, name, trail));
+        let found = own.or_else(|| self.globbed(file, scope, name, Want::Value, trail));
         let package = match module {
             Item::File(f) => self.files[f].path.strip_suffix("__init__.py"),
             _ => None,
@@ -736,7 +775,7 @@ impl World<'_> {
         for export in &facts.exports {
             if export.scope == 0 && export.exported.text == name {
                 own = true;
-                let found = self.bound(file, 0, &export.local.text, None, trail);
+                let found = self.bound(file, 0, &export.local.text, None, false, trail);
                 take(found.unwrap_or(Found::Missing), &mut items);
             }
         }
@@ -1014,9 +1053,42 @@ impl World<'_> {
                 };
             }
             crate::facts::Qualifier::Name(chain) => format!("{chain}.{}", site.name.text),
+            crate::facts::Qualifier::TypeMember(chain) => {
+                let mut parts = chain.split('.');
+                let head = parts.next().unwrap_or_default();
+                let at = site.name.at;
+                let mut found = self.lexical(file, outside, head, at, Want::Namespace, trail);
+                for part in parts.chain([site.name.text.as_str()]) {
+                    let Some(item) = found.one() else { break };
+                    found = self.member(item, part, Want::Container, trail);
+                }
+                return found;
+            }
+            // A value of the same name does not hide an interface.
+            crate::facts::Qualifier::Type => {
+                let (name, at) = (&site.name.text, site.name.at);
+                return self.lexical(file, outside, name, at, Want::Type, trail);
+            }
             _ => site.name.text.clone(),
         };
         self.named_type(file, outside, &written, site.name.at, trail)
+    }
+
+    /// What the written type of a variable, a parameter or an object names. In TypeScript a
+    /// value of the same name does not hide it. `new X()` names a value, and goes to
+    /// [`Self::named_type`].
+    pub(super) fn annotated_type(
+        &self,
+        file: usize,
+        scope: ScopeId,
+        written: &str,
+        at: Position,
+        trail: &mut Trail,
+    ) -> Found {
+        match self.files[file].facts.language {
+            Language::TypeScript => self.lexical(file, scope, written, at, Want::Type, trail),
+            _ => self.named_type(file, scope, written, at, trail),
+        }
     }
 
     /// What a written type such as `&dyn a::B<C>` or `a.B` names.
@@ -1046,7 +1118,7 @@ impl World<'_> {
             .unwrap_or_default();
         let rust = self.files[file].facts.language == Language::Rust;
         let parts: Vec<&str> = match rust {
-            true => written.split("::").filter(|p| !p.is_empty()).collect(),
+            true => rust_segments(written),
             false => written.split('.').collect(),
         };
         let Some((last, front)) = parts.split_last() else {
@@ -1145,4 +1217,14 @@ impl Found {
             found => found,
         }
     }
+}
+
+/// The names of a Rust path. A leading `::` stays, as an empty first name.
+fn rust_segments(path: &str) -> Vec<&str> {
+    let rooted = path.starts_with("::");
+    path.split("::")
+        .enumerate()
+        .filter(|(i, p)| !p.is_empty() || rooted && *i == 0)
+        .map(|(_, p)| p)
+        .collect()
 }
