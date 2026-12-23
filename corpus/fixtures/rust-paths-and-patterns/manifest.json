@@ -1,0 +1,59 @@
+{
+  "schema_version": 1,
+  "id": "rust-paths-and-patterns",
+  "description": "Rust names at the front of a path, in patterns, as type arguments and in trait bounds. State and StateLog, and a function and a method named level, are similar names. A function pointer cannot be resolved.",
+  "requirements": ["EXP-COV-001", "EXP-ACC-001", "EXP-ACC-002", "EXP-ACC-003", "EXP-COV-003"],
+  "languages": ["rust"],
+  "source": {"type": "embedded", "root": "files"},
+  "file_count": 5,
+  "tree_sha256": "47d11506fccd35c3607768be7ccb8667e58aede52650c07c32cefc64f66204ea",
+  "files": [
+    {
+      "path": "Cargo.toml",
+      "bytes": 181,
+      "sha256": "d93e48bdc48160aa79aaf4377a16bc9e5ea05f6b47f9b0a43bc3c4d702cd7d56",
+      "line_endings": "lf",
+      "language": null,
+      "role": "config"
+    },
+    {
+      "path": "src/lib.rs",
+      "bytes": 125,
+      "sha256": "ffae260c8fc305e6284eee834c17c1a7d9b1cd5b8f39c85b035901f1c299b12d",
+      "line_endings": "lf",
+      "language": "rust",
+      "role": "source"
+    },
+    {
+      "path": "src/runtime.rs",
+      "bytes": 284,
+      "sha256": "25e6c61c2c331321fad22799f9b7b962d8d16405632cf3bff5d67c04aa788401",
+      "line_endings": "lf",
+      "language": "rust",
+      "role": "source"
+    },
+    {
+      "path": "src/state.rs",
+      "bytes": 262,
+      "sha256": "d969cdc3b30253c86d4cc0eaec82154bf91a087544c23f0dc34acfe451b9bc66",
+      "line_endings": "lf",
+      "language": "rust",
+      "role": "source"
+    },
+    {
+      "path": "src/uses.rs",
+      "bytes": 814,
+      "sha256": "12d3f212ef4897c0c4317912347b0bc596fb0943a9f418e56dd3ae8da22ef5cc",
+      "line_endings": "lf",
+      "language": "rust",
+      "role": "source"
+    }
+  ],
+  "excluded": [],
+  "filesystem": {
+    "requires_case_sensitive": false,
+    "requires_unicode_preserving": false,
+    "requires_symlinks": false,
+    "longest_path_bytes": 14
+  }
+}

@@ -1,0 +1,59 @@
+{
+  "schema_version": 1,
+  "id": "typescript-members",
+  "description": "Four TypeScript functions and methods named area, with a class, an enum, a namespace, this and super before the dot, and a receiver of type any.",
+  "requirements": ["EXP-COV-001", "EXP-ACC-001", "EXP-ACC-002", "EXP-ACC-003", "EXP-COV-003"],
+  "languages": ["typescript"],
+  "source": {"type": "embedded", "root": "files"},
+  "file_count": 5,
+  "tree_sha256": "334dc48125525878181f62b872657d4afb63d7b6fe87a7c619b3493a991f7e2e",
+  "files": [
+    {
+      "path": "package.json",
+      "bytes": 85,
+      "sha256": "1bfcdeb14d8c35f57b7f626b912483febd56ab097d0c30b1ec3165cf9762d1a2",
+      "line_endings": "lf",
+      "language": null,
+      "role": "config"
+    },
+    {
+      "path": "src/geometry.ts",
+      "bytes": 257,
+      "sha256": "d1c26aef280d471a30e259cd9491ecc2c6a939c98ebba2ca5ae16e2f28fcb5f8",
+      "line_endings": "lf",
+      "language": "typescript",
+      "role": "source"
+    },
+    {
+      "path": "src/shapes.ts",
+      "bytes": 445,
+      "sha256": "ec5d4e9c2cb7a93e4f7c5b163b6185242c083f76d09199ca1575087cc36901a0",
+      "line_endings": "lf",
+      "language": "typescript",
+      "role": "source"
+    },
+    {
+      "path": "src/uses.ts",
+      "bytes": 416,
+      "sha256": "50f4cc329f03bde67c406b5b09705f4b67c6dccbbaba9797d3f5a8b01bfa94fe",
+      "line_endings": "lf",
+      "language": "typescript",
+      "role": "source"
+    },
+    {
+      "path": "tsconfig.json",
+      "bytes": 192,
+      "sha256": "cb1a4d1aa6ef78fd55b5edd6293052ff488fe37d0afae66c99e19a09a089f965",
+      "line_endings": "lf",
+      "language": null,
+      "role": "config"
+    }
+  ],
+  "excluded": [],
+  "filesystem": {
+    "requires_case_sensitive": false,
+    "requires_unicode_preserving": false,
+    "requires_symlinks": false,
+    "longest_path_bytes": 15
+  }
+}

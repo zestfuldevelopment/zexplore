@@ -1,0 +1,67 @@
+{
+  "schema_version": 1,
+  "id": "typescript-typed-values",
+  "description": "TypeScript names used only in a written type or as a computed key: the type of a function in a const, a constant and an enum member as keys. A function in a const is a function, one in a let or wrapped by a call is not. Transform and TransformAll, and SLOT and SLOT_NAME, are similar names.",
+  "requirements": ["EXP-COV-001", "EXP-ACC-001", "EXP-ACC-002", "EXP-ACC-003", "EXP-COV-003"],
+  "languages": ["typescript"],
+  "source": {"type": "embedded", "root": "files"},
+  "file_count": 6,
+  "tree_sha256": "eff216a85394030239274823cc8ff331d5c549e01b14a0105c5048b91d8e4426",
+  "files": [
+    {
+      "path": "package.json",
+      "bytes": 90,
+      "sha256": "0288493270204e3ee801aa498f3fcdda10e8dbefab3026f56093a3ecd3c31db7",
+      "line_endings": "lf",
+      "language": null,
+      "role": "config"
+    },
+    {
+      "path": "src/keys.ts",
+      "bytes": 120,
+      "sha256": "9d6a408193bafa3c5a646eb1e71469645f782a65dc0302e42f731b94ec88542b",
+      "line_endings": "lf",
+      "language": "typescript",
+      "role": "source"
+    },
+    {
+      "path": "src/slots.ts",
+      "bytes": 617,
+      "sha256": "dfc518c3ebd2397b99c2f5d43126be085dab3ab5d9ecb6913aaead496b46a488",
+      "line_endings": "lf",
+      "language": "typescript",
+      "role": "source"
+    },
+    {
+      "path": "src/transform.ts",
+      "bytes": 295,
+      "sha256": "76511ec09aa4adf95f192265d35c3f7843cda7577c1287c879c7093751def475",
+      "line_endings": "lf",
+      "language": "typescript",
+      "role": "source"
+    },
+    {
+      "path": "src/wrapped.ts",
+      "bytes": 324,
+      "sha256": "7c99b54a2739b435302fac773cd1d53d1c625a35538653ffa724f94c358d4b7b",
+      "line_endings": "lf",
+      "language": "typescript",
+      "role": "source"
+    },
+    {
+      "path": "tsconfig.json",
+      "bytes": 192,
+      "sha256": "cb1a4d1aa6ef78fd55b5edd6293052ff488fe37d0afae66c99e19a09a089f965",
+      "line_endings": "lf",
+      "language": null,
+      "role": "config"
+    }
+  ],
+  "excluded": [],
+  "filesystem": {
+    "requires_case_sensitive": false,
+    "requires_unicode_preserving": false,
+    "requires_symlinks": false,
+    "longest_path_bytes": 16
+  }
+}

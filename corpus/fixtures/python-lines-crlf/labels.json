@@ -1,0 +1,172 @@
+{
+  "schema_version": 1,
+  "corpus": "python-lines-crlf",
+  "tree_sha256": "c94c66e1f44abe007e950d72330ac54b1963242ebbb946ffb5881ca704b801fb",
+  "labelling": "exhaustive",
+  "derivation": {
+    "method": "source_reading",
+    "author": "explore-eval",
+    "date": "2026-12-23",
+    "notes": "Facts were decided by reading the source. A script turned each chosen token into its line and column, and worked out the expected answers from the edges. No parser, indexer or language server output was used."
+  },
+  "symbols": [
+    {
+      "id": "app.py#",
+      "name": "app",
+      "kind": "module",
+      "language": "python",
+      "file": "app.py",
+      "line": 1,
+      "column": 1,
+      "extent": [1, 18],
+      "container": null,
+      "requires": "syntax"
+    },
+    {
+      "id": "app.py#parse_config",
+      "name": "parse_config",
+      "kind": "function",
+      "language": "python",
+      "file": "app.py",
+      "line": 1,
+      "column": 5,
+      "extent": [1, 2],
+      "container": "app.py#",
+      "requires": "syntax"
+    },
+    {
+      "id": "app.py#parse_config_line",
+      "name": "parse_config_line",
+      "kind": "function",
+      "language": "python",
+      "file": "app.py",
+      "line": 5,
+      "column": 5,
+      "extent": [5, 6],
+      "container": "app.py#",
+      "requires": "syntax"
+    },
+    {
+      "id": "app.py#check",
+      "name": "check",
+      "kind": "function",
+      "language": "python",
+      "file": "app.py",
+      "line": 9,
+      "column": 5,
+      "extent": [9, 10],
+      "container": "app.py#",
+      "requires": "syntax"
+    },
+    {
+      "id": "app.py#run",
+      "name": "run",
+      "kind": "function",
+      "language": "python",
+      "file": "app.py",
+      "line": 13,
+      "column": 5,
+      "extent": [13, 14],
+      "container": "app.py#",
+      "requires": "syntax"
+    },
+    {
+      "id": "app.py#run_line",
+      "name": "run_line",
+      "kind": "function",
+      "language": "python",
+      "file": "app.py",
+      "line": 17,
+      "column": 5,
+      "extent": [17, 18],
+      "container": "app.py#",
+      "requires": "syntax"
+    }
+  ],
+  "edges": [
+    {
+      "id": "e1",
+      "kind": "calls",
+      "from": "app.py#parse_config_line",
+      "site": {"file": "app.py", "line": 6, "column": 33, "text": "parse_config"},
+      "resolution": "exact",
+      "to": "app.py#parse_config",
+      "requires": "syntax",
+      "note": "A two-byte character stands before it on the line."
+    },
+    {
+      "id": "e2",
+      "kind": "calls",
+      "from": "app.py#check",
+      "site": {"file": "app.py", "line": 10, "column": 43, "text": "parse_config"},
+      "resolution": "exact",
+      "to": "app.py#parse_config",
+      "requires": "syntax",
+      "note": "Two three-byte characters and a mention in a string stand before it on the line."
+    },
+    {
+      "id": "e3",
+      "kind": "calls",
+      "from": "app.py#run",
+      "site": {"file": "app.py", "line": 14, "column": 12, "text": "parser"},
+      "resolution": "unresolvable",
+      "to": null,
+      "requires": "runtime",
+      "reason": "function_value",
+      "candidates": ["app.py#parse_config_line"],
+      "candidates_complete": true,
+      "note": "The one call of run passes parse_config_line."
+    },
+    {
+      "id": "e4",
+      "kind": "calls",
+      "from": "app.py#run_line",
+      "site": {"file": "app.py", "line": 18, "column": 28, "text": "run"},
+      "resolution": "exact",
+      "to": "app.py#run",
+      "requires": "syntax"
+    },
+    {
+      "id": "e5",
+      "kind": "references",
+      "from": "app.py#run_line",
+      "site": {"file": "app.py", "line": 18, "column": 32, "text": "parse_config_line"},
+      "resolution": "exact",
+      "to": "app.py#parse_config_line",
+      "requires": "syntax"
+    }
+  ],
+  "text_matches": [
+    {
+      "site": {"file": "app.py", "line": 10, "column": 21, "text": "parse_config"},
+      "reason": "string"
+    }
+  ],
+  "queries": [
+    {
+      "id": "define-parse-config",
+      "operation": "definitions",
+      "name": "parse_config",
+      "expected": {"completeness": "complete", "results": [{"symbol": "app.py#parse_config"}], "blockers": []}
+    },
+    {
+      "id": "references-parse-config",
+      "operation": "references",
+      "subject": "app.py#parse_config",
+      "expected": {"completeness": "complete", "results": [{"edge": "e1"}, {"edge": "e2"}], "blockers": []}
+    },
+    {
+      "id": "references-line-parser",
+      "operation": "references",
+      "subject": "app.py#parse_config_line",
+      "expected": {"completeness": "partial", "results": [{"edge": "e5"}], "blockers": ["e3"]}
+    },
+    {
+      "id": "references-unused",
+      "operation": "references",
+      "subject": "app.py#run_line",
+      "expected": {"completeness": "complete", "results": [], "blockers": []},
+      "note": "Verified empty."
+    }
+  ]
+}
