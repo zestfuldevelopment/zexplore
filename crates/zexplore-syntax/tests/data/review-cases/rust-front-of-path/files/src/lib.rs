@@ -12,3 +12,5 @@ pub fn f() {
 pub fn g<State: Make>() {
     State::make();
 }
+pub mod inline { pub struct State; }
+pub fn h() { let _ = inline::State; }

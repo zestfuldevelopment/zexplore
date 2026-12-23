@@ -95,6 +95,11 @@ fn visit(b: &mut Builder, node: Node, scope: ScopeId, depth: u32, attribute: Opt
             if let Some(t) = ty {
                 walk(b, t, inner, d);
             }
+            for clause in children(node) {
+                if clause.kind() == "where_clause" {
+                    walk(b, clause, inner, d);
+                }
+            }
             if let Some(body) = node.child_by_field_name("body") {
                 walk(b, body, inner, d);
             }
@@ -391,7 +396,7 @@ fn use_of(b: &mut Builder, kind: SiteKind, node: Node, scope: ScopeId) {
             };
             let path = node
                 .child_by_field_name("path")
-                .map(|p| path_uses(b, p, scope, 0))
+                .map(|p| path_uses(b, p, scope, &[], 0))
                 .unwrap_or_default();
             b.site(kind, name, Qualifier::Path(path), scope);
         }
@@ -401,7 +406,14 @@ fn use_of(b: &mut Builder, kind: SiteKind, node: Node, scope: ScopeId) {
 
 /// The names of the path `node`, in order. Each module or type that one of them names is used
 /// there, as `State` is in `State::On`. A path that starts with `::` begins with an empty name.
-fn path_uses(b: &mut Builder, node: Node, scope: ScopeId, depth: u32) -> Vec<String> {
+/// `outer` is the path that the node continues, as in a `use` list.
+fn path_uses(
+    b: &mut Builder,
+    node: Node,
+    scope: ScopeId,
+    outer: &[String],
+    depth: u32,
+) -> Vec<String> {
     if depth > MAX_DEPTH {
         b.cut_off();
         return Vec::new();
@@ -409,11 +421,11 @@ fn path_uses(b: &mut Builder, node: Node, scope: ScopeId, depth: u32) -> Vec<Str
     match node.kind() {
         "scoped_identifier" | "scoped_type_identifier" => {
             let mut names = match node.child_by_field_name("path") {
-                Some(p) => path_uses(b, p, scope, depth + 1),
+                Some(p) => path_uses(b, p, scope, outer, depth + 1),
                 None => vec![String::new()],
             };
             if let Some(name) = node.child_by_field_name("name") {
-                let q = Qualifier::Path(names.clone());
+                let q = Qualifier::Segment(names.clone());
                 names.push(b.text(name));
                 if b.text(name) != "Self" {
                     b.site(SiteKind::Reference, name, q, scope);
@@ -427,18 +439,19 @@ fn path_uses(b: &mut Builder, node: Node, scope: ScopeId, depth: u32) -> Vec<Str
                 walk(b, arguments, scope, depth + 1);
             }
             match node.child_by_field_name("type") {
-                Some(t) => path_uses(b, t, scope, depth + 1),
+                Some(t) => path_uses(b, t, scope, outer, depth + 1),
                 None => Vec::new(),
             }
         }
         "identifier" | "type_identifier" => {
             let name = b.text(node);
             if name != "Self" {
-                b.site(SiteKind::Reference, node, Qualifier::Head, scope);
+                let q = Qualifier::Segment(outer.to_vec());
+                b.site(SiteKind::Reference, node, q, scope);
             }
-            vec![name]
+            [outer, &[name]].concat()
         }
-        "crate" | "self" | "super" => vec![b.text(node)],
+        "crate" | "self" | "super" => [outer, &[b.text(node)]].concat(),
         // `<T as Trait>` and what the grammar gives other names.
         _ => {
             walk(b, node, scope, depth + 1);
@@ -724,6 +737,7 @@ fn use_tree(
     }
     let path = prefix.map(|p| p.0);
     let start = prefix.map(|p| p.1);
+    let outer = path.map(segments).unwrap_or_default();
     match node.kind() {
         "self" => {
             // `a::b::{self}` brings in `b` itself.
@@ -742,6 +756,9 @@ fn use_tree(
             let Some(name) = node.child_by_field_name("name") else {
                 return;
             };
+            if let Some(p) = node.child_by_field_name("path") {
+                path_uses(b, p, scope, &outer, 0);
+            }
             let module = match node.child_by_field_name("path") {
                 Some(p) => join(path, &b.text(p)),
                 None => path.unwrap_or_default().to_string(),
@@ -759,6 +776,9 @@ fn use_tree(
             };
             let full = join(path, &b.text(target));
             let module = full.rsplit_once("::").map_or("", |(m, _)| m).to_string();
+            if let Some(p) = target.child_by_field_name("path") {
+                path_uses(b, p, scope, &outer, 0);
+            }
             let member = target.child_by_field_name("name").unwrap_or(target);
             let at = start.unwrap_or(target);
             let (member, alias) = (b.token(member), b.token(alias));
@@ -768,6 +788,15 @@ fn use_tree(
             let written = node.child_by_field_name("path");
             let next = written.map(|p| (join(path, &b.text(p)), start.unwrap_or(p)));
             if let Some(list) = node.child_by_field_name("list") {
+                // `a::b::{self}` records `b` itself as what is imported.
+                let itself = children(list).iter().any(|c| c.kind() == "self");
+                let through = match itself {
+                    true => written.and_then(|p| p.child_by_field_name("path")),
+                    false => written,
+                };
+                if let Some(p) = through {
+                    path_uses(b, p, scope, &outer, 0);
+                }
                 let prefix = next.as_ref().map(|(p, n)| (p.as_str(), *n)).or(prefix);
                 use_tree(b, list, prefix, scope, public, depth + 1);
             }
@@ -779,6 +808,9 @@ fn use_tree(
         }
         "use_wildcard" => {
             let written = children(node).first().copied();
+            if let Some(p) = written {
+                path_uses(b, p, scope, &outer, 0);
+            }
             let module = match written {
                 Some(p) => join(path, &b.text(p)),
                 None => path.unwrap_or_default().to_string(),

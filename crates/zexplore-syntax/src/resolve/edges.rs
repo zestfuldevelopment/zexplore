@@ -161,9 +161,18 @@ impl World<'_> {
         match call {
             true => self.emit_call(name, from, answer, out),
             false => {
+                let segment = matches!(site.qualifier, Qualifier::Segment(_));
                 // A name that nothing declares cannot be any symbol's.
                 let answer = match answer {
                     Answer::Unresolved(_) if !self.declares(&name.text) => Answer::Nothing,
+                    // As `std` in `std::mem::take`.
+                    Answer::External if segment && !self.declares(&name.text) => Answer::Nothing,
+                    // No token names a file's own module, as `a` in `a::State` would.
+                    Answer::To(items, _)
+                        if segment && items.iter().all(|i| matches!(i, Item::File(_))) =>
+                    {
+                        Answer::Nothing
+                    }
                     answer => answer,
                 };
                 self.emit(EdgeKind::References, name, from, answer, out);
@@ -300,13 +309,17 @@ impl World<'_> {
                     Found::Missing => self.unknown(file, site.scope, &site.name),
                 }
             }
-            Qualifier::Head => {
-                let lexical = self.lexical(file, site.scope, name, at, Want::Container, trail);
+            Qualifier::Segment(before) => {
                 // A generic parameter is no symbol.
-                if matches!(lexical, Found::Local { .. }) {
+                if before.is_empty()
+                    && let Found::Local { .. } =
+                        self.lexical(file, site.scope, name, at, Want::Container, trail)
+                {
                     return Answer::Nothing;
                 }
-                match self.rust_path(file, site.scope, &[name], at, trail) {
+                let mut path: Vec<&str> = before.iter().map(String::as_str).collect();
+                path.push(name);
+                match self.rust_path(file, site.scope, &path, at, trail) {
                     Found::Items(items) => Answer::To(items, Syntactic),
                     Found::External => Answer::External,
                     _ => self.unknown(file, site.scope, &site.name),
