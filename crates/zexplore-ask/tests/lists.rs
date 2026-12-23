@@ -72,7 +72,10 @@ impl Folder {
     fn sample(&self) -> Output {
         let folders = ["whole", "copy", "work", "out"].map(|name| self.path(name));
         let options = ["--repository", "--copy", "--work", "--out"];
-        let args = options.iter().zip(&folders).flat_map(|(o, f)| [*o, f]);
+        let args = options
+            .iter()
+            .zip(&folders)
+            .flat_map(|(o, f)| [*o, f.as_str()]);
         run(["sample"].into_iter().chain(args))
     }
 
@@ -230,6 +233,28 @@ fn exp_cov_002_a_run_that_stops_writes_no_list_and_shows_no_name() {
     assert!(
         message.starts_with("zexplore-ask: ") && !message.contains("whole"),
         "{message}"
+    );
+}
+
+/// Rust quotes the text in which it could not cut, for example, and that can be a sealed file's.
+#[test]
+fn exp_cov_002_a_crash_shows_no_text() {
+    if std::env::var_os("ZEXPLORE_ASK_CRASH").is_some() {
+        zexplore_ask::hide_crash_messages();
+        panic!("byte index 1 is not a char boundary; it is inside a secret");
+    }
+    let mut own = Command::new(std::env::current_exe().unwrap());
+    own.args([
+        "--exact",
+        "exp_cov_002_a_crash_shows_no_text",
+        "--nocapture",
+    ]);
+    let output = own.env("ZEXPLORE_ASK_CRASH", "1").output().unwrap();
+    assert!(!output.status.success());
+    let all = said(&output) + &String::from_utf8_lossy(&output.stdout);
+    assert!(
+        all.contains("crashed at ") && !all.contains("secret"),
+        "{all}"
     );
 }
 

@@ -12,9 +12,10 @@ zexplore-ask: asks the engine many questions, for the accuracy scorers
 Both also write run.json, with the engine's commit, the kind of build and the digest of each
 file, and print it. They print no name, path or answer.
 
-Exit status: 0 done, 2 stopped. A run that stops writes no list.";
+Exit status: 0 done, 2 stopped, 101 crashed. A run that stops or crashes writes no list.";
 
 fn main() -> ExitCode {
+    zexplore_ask::hide_crash_messages();
     let args: Vec<String> = std::env::args().skip(1).collect();
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     let done = match args[..] {

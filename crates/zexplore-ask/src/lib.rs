@@ -30,6 +30,17 @@ pub const BUILD: &str = if cfg!(debug_assertions) {
     "release"
 };
 
+/// Rust's own message for a crash can quote the text that the code was working on. This one gives
+/// only the place in our code.
+pub fn hide_crash_messages() {
+    std::panic::set_hook(Box::new(|crash| {
+        let at = crash
+            .location()
+            .map(|at| format!("{}:{}", at.file(), at.line()));
+        eprintln!("zexplore-ask: crashed at {}", at.unwrap_or_default());
+    }));
+}
+
 /// What proves later which engine wrote these files.
 fn record(out: &Path, files: &[(&str, String)], counts: Value) -> Result<Value> {
     let mut digests = serde_json::Map::new();
@@ -269,7 +280,10 @@ fn uses(
 }
 
 fn text<'l>(lines: impl IntoIterator<Item = &'l String>) -> String {
-    lines.into_iter().flat_map(|line| [line, "\n"]).collect()
+    lines
+        .into_iter()
+        .flat_map(|line| [line.as_str(), "\n"])
+        .collect()
 }
 
 /// Writes `reported.jsonl`, `complete.jsonl` and `folders.jsonl`, and `run.json` about them.
