@@ -587,3 +587,111 @@ fn window(text: &str, from: usize, to: usize) -> String {
         &text[to..end]
     )
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 200 lines `def f7(): return g7`, where every `g` is a use of `f0`.
+    fn files() -> BTreeMap<String, Vec<u8>> {
+        let text: String = (0..200)
+            .map(|i| format!("def f{i}(): return g{i}\n"))
+            .collect();
+        [("m.py".to_string(), text.into_bytes())].into()
+    }
+
+    fn at(line: usize, column: usize) -> Place {
+        let path = "m.py".to_string();
+        Place { path, line, column }
+    }
+
+    #[test]
+    fn exp_acc_001_quotas_refill_from_the_settled_labels() {
+        let files = files();
+        let index = Index::new(&files);
+        let uses = index
+            .all("python")
+            .filter(|(_, word)| word.starts_with('g'));
+        let reported: String = uses
+            .map(|(site, _)| {
+                let pair = json!({"site": shown(&site), "target": shown(&at(1, 5)),
+                    "module": false, "evidence": "syntactic"});
+                format!("{pair}\n")
+            })
+            .collect();
+        let sample = |lines| {
+            let batch = Batch {
+                pairs: 100,
+                names: 150,
+                lines,
+            };
+            let left_out = BTreeSet::new();
+            Sample::new(
+                &files,
+                Setup {
+                    seed: "00ff",
+                    url: "https://example.invalid/demo",
+                    language: "python",
+                    left_out: &left_out,
+                    reported: &reported,
+                    batches: vec![batch],
+                },
+            )
+            .unwrap()
+        };
+        let labels = |sample: &Sample| {
+            let units = sample.units();
+            let (mut roles, mut definitions) = (Roles::new(), Definitions::new());
+            for (number, unit) in &units {
+                let use_of = Role::Reference {
+                    kind: "calls".into(),
+                    dispatch: false,
+                    target: at(1, 5),
+                    requires: "syntax".into(),
+                };
+                if unit.line {
+                    definitions.insert(*number, vec![at(unit.place.line, 5)]);
+                } else if unit.place.column == 5 {
+                    roles.insert(*number, vec![Role::Definition]);
+                } else {
+                    roles.insert(*number, vec![use_of]);
+                }
+            }
+            (units, roles, definitions)
+        };
+        let none = BTreeMap::new();
+
+        let small = sample(20);
+        let (units, mut roles, mut definitions) = labels(&small);
+        let before = small.progress(&units, &roles, &definitions, &none);
+        let counted = |p: &Progress| p.draws.iter().filter(|draw| draw.counts).count();
+        assert_eq!((before.names.len(), before.lines.len()), (NAMES, LINES));
+        assert_eq!((counted(&before), before.draws.len()), (PAIRS, PAIRS));
+        assert!(!before.more_names && !before.more_lines);
+
+        // Settling says that one name of B is local, one line defines nothing, and one
+        // site of A is unmeasured with nothing at its target.
+        let (name, line) = (before.names[0], before.lines[0]);
+        let site = before.draws[0].unit.unwrap();
+        roles.insert(site, vec![Role::Unmeasured]);
+        roles.insert(name, vec![Role::Local]);
+        definitions.insert(line, vec![]);
+        let nothing = [(at(1, 5), Holds::Nothing)].into();
+        assert_ne!(site, name);
+        let after = small.progress(&units, &roles, &definitions, &nothing);
+        assert!(!after.names.contains(&name) && after.names.len() == NAMES);
+        assert_eq!(counted(&after), PAIRS);
+        assert!(after.draws.len() > PAIRS && !after.more_names);
+        // All 20 lines were handed out, so the missing one needs another batch.
+        assert!(after.lines.len() == LINES - 1 && after.more_lines);
+
+        // With more lines at hand, the next one in order takes the place.
+        let large = sample(30);
+        let (units, roles, mut definitions) = labels(&large);
+        let before = large.progress(&units, &roles, &definitions, &none).lines;
+        definitions.insert(before[0], vec![]);
+        let after = large.progress(&units, &roles, &definitions, &none);
+        assert_eq!(after.lines[..LINES - 1], before[1..]);
+        assert!(after.lines.len() == LINES && !after.more_lines);
+    }
+}
