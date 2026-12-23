@@ -345,8 +345,8 @@ fn exp_res_001_an_update_that_contradicts_itself_publishes_nothing() {
             }),
         ),
         (
-            "two edges of one kind at one site",
-            Box::new(|u| u.put_edges(main.0, &main.1, &[same(0), same(1)]).map(drop)),
+            "two edges of one kind and target",
+            Box::new(|u| u.put_edges(main.0, &main.1, &[same(0), same(0)]).map(drop)),
         ),
         (
             "two definitions of one name",
@@ -613,6 +613,66 @@ fn exp_cov_003_files_that_were_not_understood_are_named() {
     })
     .unwrap();
     assert_eq!(with_view(&dir, |v| v.problem_files(9).unwrap().total), 3);
+}
+
+#[test]
+fn exp_acc_001_one_token_can_use_two_symbols() {
+    let dir = Dir::new("two-roles");
+    let (one, two) = (exact("src/config.py"), exact("src/legacy.py"));
+    let mut code = code();
+    code[2].2 = vec![
+        edge(EdgeKind::References, 4, 5, Some(0), one.clone()),
+        edge(EdgeKind::References, 4, 5, Some(0), two.clone()),
+    ];
+    let mut w = build(&dir, &code);
+    let uses = |name: &str| {
+        with_view(&dir, |view| {
+            let key = view.definition(name, "parse_config").unwrap().unwrap().key;
+            shown(&view.references(key).unwrap())
+        })
+    };
+    let site = "src/main.py:4:5 References run".to_string();
+    assert_eq!(uses("src/config.py"), std::slice::from_ref(&site));
+    assert!(uses("src/legacy.py").contains(&site));
+    w.publish(&snapshot("2"), None, |update| {
+        let (path, facts, edges) = &code[2];
+        assert!(!update.put_edges(path, facts, edges)?);
+        assert!(update.put_edges(path, facts, &edges[1..])?);
+        Ok::<_, OpenError>(())
+    })
+    .unwrap();
+    assert!(uses("src/config.py").is_empty());
+    assert!(uses("src/legacy.py").contains(&site));
+}
+
+#[test]
+fn exp_acc_001_a_file_is_a_module_that_only_its_path_finds() {
+    let dir = Dir::new("modules");
+    let mut code = code();
+    let to = target("src/legacy.py", "");
+    let mut import = edge(EdgeKind::Imports, 2, 8, None, Outcome::Exact { to });
+    import.name.text = "legacy".into();
+    import.alias = Some(token("old", 2, 18));
+    code[2].2.push(import);
+    build(&dir, &code);
+    with_view(&dir, |view| {
+        let module = view.definition("src/legacy.py", "").unwrap().unwrap();
+        assert_eq!((module.kind, module.name.at.line), (SymbolKind::Module, 1));
+        let uses = shown(&view.references(module.key).unwrap());
+        assert_eq!(uses, ["src/main.py:2:8 Imports module"]);
+        assert_eq!(view.names(module.key).unwrap(), ["old"]);
+        // No token names it.
+        assert!(view.definitions("").unwrap().is_empty());
+        assert!(view.definitions("legacy").unwrap().is_empty());
+        // Data files have none, and what is not there is not an error.
+        for (path, name) in [
+            ("setup.cfg", ""),
+            ("src/none.py", ""),
+            ("src/main.py", "none"),
+        ] {
+            assert_eq!(view.definition(path, name).unwrap(), None);
+        }
+    });
 }
 
 const STAMPED: u32 = 40;
