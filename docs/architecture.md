@@ -49,26 +49,34 @@ From ZE-M3 a request can carry a free-text question instead:
 
 ### Reason codes
 
-Every failed result has a reason with a stable, machine-readable code and a text for people. Clients act on the code only.
+Every failed or denied result has a reason with a stable, machine-readable code and a text for people. Clients act on the code only.
 
 | Code | Meaning | Work started |
 | --- | --- | --- |
 | `unsupported` | Well formed, but this version does not offer it. The reason names the part: operation, target, depth, limits, destinations or version. | No |
 | `invalid` | Malformed, such as a missing target, depth 0 or a correlation ID that is not a lowercase UUID | No |
+| `not_permitted` | The only code of a `denied` result. The reason names the part: `path` if the request names a path outside the grant, or `destinations` if no permitted [destination](#destinations) can serve it. | No |
 | `read_error`, `provider_error`, `internal_error` | Something failed after the request was accepted | Yes |
 
-When no work started, no repository file was read, no provider was called and usage is zero. A code never changes its meaning, but new ones can be added. A client treats a code it does not know as an ordinary failure.
+When no work started, zexplore read no file of the repository except its own settings, called no provider, and usage is zero. A code never changes its meaning, but new ones can be added. A client treats a code it does not know as an ordinary failure.
+
+**`denied` always means that no work started.** zexplore decides it before that. It compares the text of a path with the grant and does not look for the path, so the answer is the same whether or not the path exists. Access and approved destinations are fixed at launch, so no permission can be withdrawn while a request runs. If a later version allows that, such a request ends as `failed` with a new code, and not as `denied`.
+
+**With neither a terminal result nor a [terminal record](#request-ids-and-cancellation), the outcome is unknown.** The work may have run, and data may have been sent.
+
+**Over MCP, the tool's input schema lists the operations and request versions that this server accepts.** MCP has no version for a tool's own request format, and [tells clients](https://modelcontextprotocol.io/specification/2026-07-28/basic) not to change their behaviour on the server's name or version (revision 2026-07-28, documented). A request outside that list still gets the ordinary failed result with `unsupported`, not a protocol error.
 
 ### Why an answer is partial
 
-A partial answer lists every reason that applies. The [completeness rules](design/graph-semantics.md#completeness) say when an answer may be complete. As with reason codes, new ones can be added.
+A partial answer lists every reason that applies. A reason with a list of files or sites gives the first ones and the total number in scope. The exception is `stale_files`: its list can be incomplete because the number is not known, and its flag says so. The [completeness rules](design/graph-semantics.md#completeness) say when an answer may be complete. As with reason codes, new ones can be added.
 
 | Code | Meaning |
 | --- | --- |
 | `several_symbols` | The name matches several symbols and the operation starts from one |
 | `subject_not_found` | The operation starts from one symbol and no symbol has the name. An empty answer is then unknown, never verified, because a misspelled name would read as "nobody uses this". `definitions` and `search` never give this reason, and can return a verified empty answer. |
 | `stale_files` | Files that changed since they were indexed, with a flag that says whether the list is complete |
-| `skipped_files` | Files in scope that were not read or not indexed, for example because of their size or language, and submodules |
+| `skipped_files` | Files in scope that were not read or not indexed, for example because of their size, and submodules |
+| `unsupported_files` | Files in scope that are neither in a supported language nor on the list of [data files](design/graph-semantics.md#data-files), such as a shell script. The reason says which of them contain the name, and how many do, do not, or were not searched. That is a text search, so it can miss a name that is written with an escape or put together at run time, and the answer stays partial. If this is the only reason, nothing else is missing. |
 | `parse_errors` | Files that were not parsed without errors |
 | `unresolved_sites` | Sites that may reach the subject or define the name. That includes a `dispatch` site with an incomplete candidate list, evaluated code, an import by a computed name and an unexpanded macro. |
 | `name_in_data_file` | A [data file](design/graph-semantics.md#data-files), such as `pyproject.toml`, contains the subject's name and may use it. The reason names the file. |
@@ -122,7 +130,7 @@ MCP tasks would cover this too, but they are an optional extension. Do not depen
 
 The effective limit is the smaller of the launch limit and the request limit. Every limit is hard. Before each provider call, reserve the most it could use. If the remaining limit cannot cover that, or the provider gives no upper bound, do not make the call (EXP-COST-005).
 
-The first cause recorded ends the request. If several are pending at the same check, take them in this order: denied, failed, cancelled, `wall_ms`, `input_tokens`, `output_tokens`, `calls`, `reads`, `bytes_read`, `result_tokens`, `results`.
+The first cause recorded ends the request. If several are pending at the same check, take them in this order: failed, cancelled, `wall_ms`, `input_tokens`, `output_tokens`, `calls`, `reads`, `bytes_read`, `result_tokens`, `results`.
 
 **Reservations.** Every attempt is its own provider call with its own reservation, and that includes a retry. zexplore makes any retries itself, so a client library must not add hidden ones. When usage arrives, the measured amount replaces the reservation. If a call ends without usage, its whole reservation stays spent.
 
@@ -139,7 +147,7 @@ A destination is a provider that receives data from the request. From ZE-M3 a re
 | Missing | Only the launcher's approval applied. The result says that the request set no limit. |
 
 - **Missing does not mean checked.** zexplore sees one request, not the caller's whole session. Without a list, nobody has checked whether the caller's content may go to that provider. An integrating product treats this as "not enforced".
-- **Refusal.** If no permitted destination can serve the request, its status is `denied` and nothing was sent.
+- **Refusal.** If no permitted destination can serve the request, its status is `denied` with the reason `not_permitted`. No work started and nothing was sent.
 - **Failure halfway.** If a permitted provider fails after a call, data has already gone to it. zexplore does not move to one that is not permitted. It returns a partial or failed result.
 - **In the result.** Name every destination that received data, also when the call failed.
 - **A model on the same machine is a destination too**, because it receives data from the request. **Open until ZE-M3:** how it is named and approved.
@@ -200,8 +208,10 @@ A `status` request returns the identity of the index without running a query or 
 Values come from built-in defaults, the user's settings, the repository's settings, launch flags and the request. The first two rules below are the documented behaviour (EXP-CFG-004). A pull request that changes the behaviour changes them too.
 
 - **Ordinary defaults.** The last source in that list that sets a value wins. A default depth is an example.
-- **Limits.** Access, approved destinations and budget combine to the strictest of the sources that were read (EXP-CFG-002). For paths and destinations that is what all of them allow, which can be nothing. A built-in value applies when neither the user nor the launch sets one. They can raise it, and a repository cannot. A launch flag that exceeds a limit in the user's settings is refused. A request that asks for more than the launch limit gets the launch limit, and the result says so. A path outside the grant is denied.
+- **Limits.** Access, approved destinations and budget combine to the strictest of the sources that were read (EXP-CFG-002). For paths and destinations that is what all of them allow, which can be nothing. A built-in value applies when neither the user nor the launch sets one. They can raise it, and a repository cannot. A launch flag that exceeds a limit in the user's settings is refused. A request that asks for more than the launch limit gets the launch limit, and the result says so. A request that names a path outside the grant is `denied`, also if its other paths are inside.
 - **Repository settings are untrusted.** They can replace ordinary defaults, but they can only narrow limits. They are read only if they lie inside the grant. Otherwise zexplore behaves as if the file did not exist.
+- **Paths in a request** are relative to the repository, use `/`, and are compared with the grant as text. A path is `invalid` if it is empty or absolute, or has a part `.`, `..` or `.git`. It is refused and not resolved.
+- **Links are never followed,** wherever they lead, so nothing outside the grant is read through one. If a requested path is a link or goes through one, the answer is partial with `skipped_files`. That names the requested path and never the link's target.
 - **If you launch zexplore with a grant for part of a repository, set any limit you depend on yourself**, with a launch flag or in the user's settings. A stricter limit in a repository settings file outside the grant does not apply, and zexplore does not say so, because that would reveal the file.
 - **Source of a value.** zexplore names the kind of source that set each value in effect, such as "user settings" (EXP-CFG-003). If several sources shaped a limit, it names each kind, without the values that were overruled. The user's file normally lies outside the grant, so its path is never given, and nothing in it except values in effect and its format version.
 - **Version.** Every stored settings file carries a format version. If it is missing or unknown, zexplore refuses to run and changes nothing (EXP-CFG-001). It does not fall back to defaults, because that could drop a limit the user had set. The refusal names the source, and gives the path only if the file is inside the grant.
@@ -241,6 +251,10 @@ Build a reusable index of definitions, references, imports, calls and test relat
 - **Storage.** Evaluate a Rust indexer with Tree-sitter, imported SCIP data and embedded SQLite behind the Rust CLI and MCP interface. Keep storage replaceable. The local path must work without a cloud account or model key. A prepared index must also open from a read-only location (EXP-PLAT-006). **Accepted by the project owner on 2026-12-22:** SQLite, in the [storage record](decisions/0001-index-storage.md), and Tree-sitter with imported SCIP data, in the [parser report](evaluation/tree-sitter-scip.md).
 - **Compiler data.** Producing SCIP data can run project code, such as build scripts and macros. zexplore therefore only reads a file the user supplies and never runs a producer (EXP-PRIV-004). The user runs the producer, outside zexplore, and accepts what it executes. Data that does not state its inputs, or was made from another snapshot or configuration, cannot confirm an edge.
 - **Freshness.** From ZE-M1, index the current bytes of the one active worktree, including uncommitted changes (EXP-FRESH-004). Check for changes before each query. Update first if few files changed. Otherwise return a partial result with a list of the stale files in scope and a flag that says whether the list is complete. It is incomplete when there is no index to compare with, or when the check stopped at a limit. A short or empty list then proves nothing about the other files.
+- **Finding changed files.** An unchanged size, time and file ID do not prove unchanged bytes. A program can put the time of the last write back, and a write through a memory mapping can leave all of them as they were. Such an edit must not pass as current (EXP-FRESH-004). So a file is taken as unchanged without reading it only where tests show that every such edit is found. That is a filesystem that Linux reports as `ext4`, and there the time of the last change must also be the same and must have been over 2 seconds old when the file was read. In every other case each check reads every file: other Linux filesystems such as XFS, Btrfs and tmpfs, network and overlay filesystems, an unknown type, macOS and Windows. That takes longer and misses none of these edits. Another filesystem can join `ext4` once the same tests pass on it.
+- **What the check writes.** Before zexplore reads a file on Linux, it asks the kernel to write that file's unsaved pages to the disk. Otherwise a program with an open memory mapping could change the file again without a new time. This changes no byte of the file and only does early what the kernel does anyway. A file that is taken as unchanged is not read, so nothing is written for it. After a large checkout or build the first check writes the files in scope that the kernel had not yet written.
+- **What another process can use again.** The result of a check can be saved and used until the machine restarts. After a crash a file can have new bytes and its old time, so everything is read once after a restart.
+- **Git's settings run nothing.** A repository can name commands in its own settings, such as a file monitor or a clean filter. zexplore turns the monitor off, never asks Git to compare file contents and never runs a filter. If a file that has a filter differs from the commit, `uncommitted_changes` is `null`.
 - **Sharing.** From ZE-M4, share immutable base indexes by repository, revision and indexer configuration. Apply a private overlay for changed, new and deleted files in each worktree. Include the overlay identity in citations and cache keys.
 - **Fallback.** When the index is missing, locked or stale, a bounded search of the current bytes may answer instead (EXP-FRESH-006). If it does not, the partial result gives the reason and the same stale list and flag. It is a separate result that gives the digest of each file it cites, because it does not read the whole scope. It reports text matches and claims no graph edges, and an empty one is always unknown.
 - **Access.** Scope queries and cached results to the caller's authorized repositories and paths before traversal. Prevent cross-project disclosure through edge labels, counts and snippets. Never publish private overlays to the shared index.

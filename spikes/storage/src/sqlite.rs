@@ -274,6 +274,13 @@ impl<C: Deref<Target = Connection>> Reader for Snap<C> {
         })?;
         Ok(v.collect::<Result<_, _>>()?)
     }
+    fn unresolved(&self, key: u64) -> Res<Vec<(u32, u32)>> {
+        let mut s = self
+            .c
+            .prepare_cached("SELECT fid,line FROM ref WHERE key=? AND target=0")?;
+        let v = s.query_map([key as i64], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        Ok(v.collect::<Result<_, _>>()?)
+    }
     fn export(&self) -> Res<Rows> {
         let t = Txn(&self.c);
         Ok(Rows {

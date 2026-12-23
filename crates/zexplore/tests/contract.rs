@@ -3,6 +3,7 @@ use serde_json::{Value, json};
 use zexplore::request::{Part, Query, Refused, Request};
 use zexplore::result::*;
 use zexplore_index::snapshot::{ContentState, Sha256, Snapshot, WORKTREE_RULE};
+use zexplore_index::worktree::Scope;
 use zexplore_syntax::evidence::{Evidence, EvidenceClass, Producer};
 use zexplore_syntax::facts::{Language, Lines, Position, SymbolKind};
 
@@ -25,7 +26,7 @@ fn documented_requests() -> Vec<Value> {
 fn refused(request: Value) -> Refused {
     let request = request.to_string();
     let refusal = match Request::parse(&request) {
-        Ok(parsed) => parsed.accept().expect_err(&request),
+        Ok(parsed) => parsed.accept(&Scope::whole()).expect_err(&request),
         Err(refusal) => refusal,
     };
     refusal.refused
@@ -40,7 +41,7 @@ fn exp_api_001_documented_requests_read_and_write_unchanged() {
     for example in examples {
         let request = Request::parse(&example.to_string()).unwrap();
         assert_eq!(serde_json::to_value(&request).unwrap(), example);
-        let accepted = request.accept();
+        let accepted = request.accept(&Scope::whole());
         match example.get("operation").and_then(Value::as_str) {
             Some("search") => assert_eq!(
                 accepted.unwrap().query,
@@ -67,7 +68,7 @@ fn exp_api_001_accepts_the_three_operations() {
             "target": {"name": "parse_config", "path": "src/config.rs"}, "limits": {"results": 5}});
         let accepted = Request::parse(&request.to_string())
             .unwrap()
-            .accept()
+            .accept(&Scope::whole())
             .unwrap();
         let (name, path) = ("parse_config".into(), Some("src/config.rs".into()));
         let expected = match operation {
@@ -107,6 +108,16 @@ fn exp_api_001_tells_unsupported_from_invalid() {
             json!({"version": 1, "operation": "references", "target": named, "limits": {"bytes_read": 0}}),
             Part::Limits,
         ),
+        // An empty list too, because a caller must not believe that it was checked.
+        (
+            json!({"version": 1, "operation": "search", "target": {"text": "a"}, "destinations": []}),
+            Part::Destinations,
+        ),
+        (
+            json!({"version": 1, "operation": "search", "target": {"text": "a"},
+                "destinations": ["a-provider"]}),
+            Part::Destinations,
+        ),
     ] {
         assert_eq!(
             refused(request.clone()),
@@ -137,6 +148,10 @@ fn exp_api_001_tells_unsupported_from_invalid() {
         json!({"version": 1, "operation": "definitions", "target": named, "limits": []}),
         json!({"version": 1, "operation": "definitions", "target": named, "limits": [12]}),
         json!({"version": 1, "operation": "definitions", "target": named, "limit": {}}),
+        json!({"version": 1, "operation": "definitions", "target": named, "destinations": null}),
+        json!({"version": 1, "operation": "definitions", "target": named, "destinations": "a"}),
+        json!({"version": 1, "operation": "definitions", "target": named, "destinations": [1]}),
+        json!({"version": 1, "operation": "definitions", "target": named, "scope": []}),
         json!({"version": 1, "operation": "definitions", "target": named, "limits": {"result": 1}}),
     ] {
         assert!(
@@ -225,11 +240,64 @@ fn exp_api_002_a_refused_request_echoes_a_valid_correlation_id() {
         json!({"version": 1, "correlation_id": ID}),
     ] {
         let refusal = match Request::parse(&request.to_string()) {
-            Ok(parsed) => parsed.accept().unwrap_err(),
+            Ok(parsed) => parsed.accept(&Scope::whole()).unwrap_err(),
             Err(refusal) => refusal,
         };
         assert_eq!(refusal.correlation_id.as_deref(), Some(ID), "{request}");
     }
+}
+
+/// The grant is `src`. The first path exists in the fixture and the second one does not, and the
+/// answers must not tell them apart.
+#[test]
+fn exp_iso_001_a_path_outside_the_grant_is_denied_before_any_work() {
+    let grant = Scope::paths(&["src"]).unwrap();
+    let answer = |fields: Value| {
+        let mut request = json!({"version": 1, "operation": "references",
+            "target": {"name": "parse_config"}, "correlation_id": ID});
+        for (key, value) in fields.as_object().unwrap() {
+            request[key] = value.clone();
+        }
+        let parsed = Request::parse(&request.to_string()).unwrap();
+        let refusal = parsed.accept(&grant).expect_err(&request.to_string());
+        serde_json::to_value(QueryResult::refused("r1".into(), refusal)).unwrap()
+    };
+    for path in ["Cargo.toml", "no/such/file", "srcs", "SRC"] {
+        let expected = json!({"request_id": "r1", "correlation_id": ID, "status": "denied",
+            "failure": {"code": "not_permitted", "part": "path",
+                "text": "this is outside what the launcher allowed"},
+            "usage": {"bytes_read": 0, "wall_ms": 0}});
+        for fields in [
+            json!({"scope": [path]}),
+            json!({"scope": ["src/config.rs", path]}),
+            json!({"target": {"name": "parse_config", "path": path}}),
+            json!({"scope": ["src"], "target": {"name": "parse_config", "path": path}}),
+        ] {
+            assert_eq!(answer(fields.clone()), expected, "{fields}");
+        }
+    }
+    // Refused and not resolved, also beside a path that is denied.
+    for path in [
+        "src/../Cargo.toml",
+        "/etc/passwd",
+        "",
+        ".",
+        "src/.git/config",
+    ] {
+        for fields in [
+            json!({"scope": [path]}),
+            json!({"scope": ["Cargo.toml", path]}),
+            json!({"scope": ["Cargo.toml"], "target": {"name": "f", "path": path}}),
+        ] {
+            let result = answer(fields.clone());
+            assert_eq!(result["status"], "failed", "{fields}");
+            assert_eq!(result["failure"]["code"], "invalid", "{fields}");
+        }
+    }
+    let inside = json!({"version": 1, "operation": "definitions", "scope": ["src/config.rs"],
+        "target": {"name": "parse_config", "path": "src/config.rs"}});
+    let parsed = Request::parse(&inside.to_string()).unwrap();
+    assert!(parsed.accept(&grant).is_ok());
 }
 
 fn snapshot() -> Snapshot {
@@ -343,11 +411,53 @@ fn exp_cov_003_references_are_complete_only_for_one_subject() {
     ] {
         let sites = vec![];
         let result = answered(Answer::References { subjects, sites }, given);
-        let completeness = result.completeness.unwrap();
+        let completeness = result.completeness.clone().unwrap();
         assert_eq!(completeness.complete, reasons.is_empty());
         assert_eq!(completeness.reasons, reasons);
         assert_eq!(completeness.empty, Some(empty));
+        // Even a verified "none" does not show that the symbol is unused.
+        let codes: Vec<_> = result.notes.iter().map(|note| note.code).collect();
+        let expected: &[NoteCode] = match empty {
+            Empty::Verified => &[NoteCode::NotProofOfUnused],
+            Empty::Unknown => &[],
+        };
+        assert_eq!(codes, expected);
     }
+    // The note is about uses. No definition and no text match say nothing about them.
+    for answer in [
+        Answer::Definitions { symbols: vec![] },
+        Answer::Search { matches: vec![] },
+    ] {
+        assert!(answered(answer, vec![]).notes.is_empty());
+    }
+}
+
+/// A caller sees at once when files in other languages are all that is missing, and what a text
+/// search found in them.
+#[test]
+fn exp_cov_003_unsupported_files_have_their_own_reason() {
+    let file = |path: &str, name_found_as_text| UnsupportedFile {
+        path: path.into(),
+        name_found_as_text,
+    };
+    let gap = Gap::UnsupportedFiles {
+        files: vec![file("run.sh", Some(true)), file("big.sql", None)],
+        total: 7,
+        with_name: 1,
+        without_name: 5,
+        not_searched: 1,
+    };
+    let result = answered(Answer::Search { matches: vec![] }, vec![gap]);
+    assert_eq!(result.status, Status::Partial);
+    let json = serde_json::to_value(&result).unwrap();
+    assert_eq!(
+        json["completeness"],
+        json!({"complete": false, "empty": "unknown", "reasons": [{
+            "code": "unsupported_files", "total": 7, "with_name": 1, "without_name": 5, "not_searched": 1,
+            "files": [{"path": "run.sh", "name_found_as_text": true},
+                {"path": "big.sql", "name_found_as_text": null}]}]})
+    );
+    assert_eq!(serde_json::from_value::<QueryResult>(json).unwrap(), result);
 }
 
 #[test]

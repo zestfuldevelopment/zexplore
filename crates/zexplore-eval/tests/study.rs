@@ -63,18 +63,27 @@ impl World {
         let source = "pub fn search_parallel(x: u8) -> u8 {\n    x\n}\n";
         world.write("repo/files/a.rs", source);
         let sha = digest::sha256(source.as_bytes());
-        let manifest = json!({
-            "schema_version": 1, "id": "tiny", "description": "d", "requirements": [],
-            "languages": ["rust"], "source": {"type": "embedded", "root": "files"},
-            "file_count": 1, "tree_sha256": digest::tree([("a.rs", sha.as_str())]),
-            "files": [{"path": "a.rs", "bytes": source.len(), "sha256": sha,
-                "line_endings": "lf", "language": "rust", "role": "source"}],
-            "excluded": [],
-            "filesystem": {"requires_case_sensitive": false, "requires_unicode_preserving": false,
-                "requires_symlinks": false, "longest_path_bytes": 4}
-        });
-        world.write("repo/manifest.json", &manifest.to_string());
+        let manifest = |id: &str| {
+            json!({
+                "schema_version": 1, "id": id, "description": "d", "requirements": [],
+                "languages": ["rust"], "source": {"type": "embedded", "root": "files"},
+                "file_count": 1, "tree_sha256": digest::tree([("a.rs", sha.as_str())]),
+                "files": [{"path": "a.rs", "bytes": source.len(), "sha256": sha,
+                    "line_endings": "lf", "language": "rust", "role": "source"}],
+                "excluded": [],
+                "filesystem": {"requires_case_sensitive": false, "requires_unicode_preserving": false,
+                    "requires_symlinks": false, "longest_path_bytes": 4}
+            })
+        };
+        for id in Self::repositories() {
+            world.write(&format!("repo/{id}.json"), &manifest(id).to_string());
+        }
         world
+    }
+
+    /// Every repository a study here can name.
+    fn repositories() -> impl Iterator<Item = &'static str> {
+        CORPORA.into_iter().chain(["tiny"])
     }
 
     fn at(&self, path: &str) -> PathBuf {
@@ -89,10 +98,8 @@ impl World {
 
     /// Writes a study over `corpus`, with every repository replaced.
     fn study(&self, corpus: &Path, change: impl FnOnce(&mut Value)) {
-        let repositories: BTreeMap<_, _> = CORPORA
-            .iter()
-            .chain(&["tiny"])
-            .map(|id| (*id, json!({"manifest": "repo/manifest.json"})))
+        let repositories: BTreeMap<_, _> = Self::repositories()
+            .map(|id| (id, json!({"manifest": format!("repo/{id}.json")})))
             .collect();
         let mut study = json!({
             "protocol_commit": COMMIT, "seed": 20261222, "corpus": corpus,
@@ -346,6 +353,29 @@ fn exp_cov_001_a_dry_run_makes_the_whole_screen_and_pilot_in_the_seeded_order() 
     let guidance = guidance.join(guided.unwrap()["id"].as_str().unwrap());
     let guidance = std::fs::read_to_string(guidance.join("guidance.json")).unwrap();
     assert!(guidance.contains("Use codegraph_explore first."));
+
+    // The usage report reads what the scheduler wrote (EXP-COST-001).
+    let metrics = world.at("metrics.json").display().to_string();
+    let report = |args: &[&str]| {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_zexplore-eval"));
+        let out = command.arg("report").args(args).output().unwrap();
+        let said = String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.success(), "{said}");
+        String::from_utf8(out.stdout).unwrap()
+    };
+    report(&["collect", &world.dir(), &metrics]);
+    let text = report(&["render", &metrics]);
+    assert!(text.contains("**Test doubles stood in for both CLIs."));
+    assert!(text.contains("| Planned runs started | 200 | 200 |"));
+    assert!(text.contains("| Extra starts, listed below | 0 | 30 |"));
+    for arm in [
+        "closed-claude | 84",
+        "closed-codex | 84",
+        "CC-0 | 8",
+        "CX-0 | 8",
+    ] {
+        assert!(text.contains(&format!("| {arm} |")), "{arm}");
+    }
 }
 
 #[test]
@@ -517,6 +547,16 @@ fn exp_cost_001_the_token_limit_stops_before_it_is_passed() {
         "900000",
         "agent review",
     ]);
+    for (id, kind) in [
+        ("review-2", "grading"),
+        ("lost", "estimate"),
+        ("more", "other"),
+    ] {
+        world.tell(&["charge", &world.dir(), id, "10", "a test", kind]);
+        assert_eq!(world.events("external").last().unwrap()["kind"], kind);
+    }
+    let wrong = ["charge", &world.dir(), "typo", "10", "a test", "gradng"];
+    assert!(!world.output(&wrong).status.success());
     let twice = world.output(&["charge", &world.dir(), "third-review", "1", "again"]);
     assert!(!twice.status.success());
 }
@@ -778,6 +818,109 @@ fn exp_cov_001_a_stage_takes_only_the_frozen_digests() {
     let said = String::from_utf8_lossy(&out.stderr);
     assert!(said.contains("real sessions need corpus_sha256"), "{said}");
     assert!(world.events("start").is_empty());
+}
+
+/// The approved tokens cover use from before the study. No login exists here,
+/// and each control below fails its check, so no real session could start.
+#[test]
+fn exp_cost_001_no_real_session_starts_before_earlier_use_is_charged() {
+    let world = World::new();
+    world.study(&real_corpus(), |_| {});
+    let frozen = world.output(&["freeze", &world.study_file()]);
+    let frozen: Value = serde_json::from_slice(&frozen.stdout).unwrap();
+    let study = |earlier: Value| {
+        world.study(&real_corpus(), |s| {
+            s["corpus_sha256"] = frozen["corpus_sha256"].clone();
+            s["login"] = json!("subscription");
+            s["controls"] = json!({"claude": "claude.json", "codex": "codex.json"});
+            s["earlier"] = earlier;
+        });
+    };
+    let control = |cli: &str, input: u64, basis: &str, retries: u64| {
+        let report = json!({"failures": ["it did not pass"], "record": {"run_id": format!("control-{cli}"),
+            "usage": {"basis": basis, "retries_seen": retries,
+                "tree": {"input_total": input, "output": 50}}}});
+        world.write(&format!("{cli}.json"), &report.to_string());
+    };
+    let request = json!({"id": "a", "cli": "codex", "model": "gpt-6.3-astra",
+        "effort": "medium", "prompt": "Grade."});
+    world.write("request.json", &request.to_string());
+    let request = world.at("request.json").display().to_string();
+    // A stage and a grading request are refused for the same reason.
+    let refused = |why: &str| {
+        for args in [["run", "screen"], ["send", &request]] {
+            let out = world.output(&[args[0], &world.study_file(), &world.dir(), args[1]]);
+            let said = [out.stdout, out.stderr].concat();
+            let said = String::from_utf8(said).unwrap();
+            assert!(!out.status.success() && said.contains(why), "{why}: {said}");
+        }
+        assert!(world.events("start").is_empty());
+    };
+    let charge = |id: &str, tokens: &str| {
+        let out = world.output(&["charge", &world.dir(), id, tokens, "a test"]);
+        out.status.success()
+    };
+    let charge_control = |cli: &str, tokens: &[&str]| {
+        let file = world.at(&format!("{cli}.json")).display().to_string();
+        let out = world.output(&[&["charge-control", &world.dir(), &file], tokens].concat());
+        out.status.success()
+    };
+
+    control("claude", 1000, "final", 0);
+    control("codex", 2000, "final", 1);
+    study(Value::Null);
+    world.tell(&["init", &world.study_file(), &world.dir()]);
+    for none in [Value::Null, json!({})] {
+        study(none);
+        refused("real sessions need `earlier`");
+    }
+    study(json!({"session-1": 500, "session-2": 100}));
+    refused("the earlier session session-1 is not charged");
+    // Another charge does not stand in for it, whatever its size.
+    assert!(charge("sesion-1", "500000"));
+    refused("the earlier session session-1 is not charged");
+    assert!(!charge("session-1", "0"), "unknown is not zero");
+    // Nothing has been answered yet, so this can be no review of the grades.
+    let early = [
+        "charge",
+        &world.dir(),
+        "session-1",
+        "500",
+        "a test",
+        "grading",
+    ];
+    let early = world.output(&early);
+    assert!(!early.status.success());
+    let said = String::from_utf8_lossy(&early.stderr);
+    assert!(said.contains("nothing to grade"), "{said}");
+    assert!(charge("session-1", "500"));
+    assert!(!charge("session-1", "500"), "charged once");
+    refused("the earlier session session-2 is not charged");
+    assert!(charge("session-2", "99"));
+    refused("session-2 is charged with 99 tokens and used 100");
+    study(json!({"session-1": 500}));
+
+    // The figure is the report's own, unless the report lacks a part of it.
+    refused("claude.json is not charged");
+    assert!(!charge_control("claude", &["9999"]));
+    assert!(charge_control("claude", &[]));
+    assert!(!charge_control("claude", &[]), "charged once");
+    refused("codex.json is not charged");
+    for bad in [&[][..], &["2049"], &["0"]] {
+        assert!(!charge_control("codex", bad), "{bad:?}");
+    }
+    assert!(charge_control("codex", &["4000"]));
+    let charged = world.events("external");
+    let last: Vec<_> = charged.iter().rev().take(2).map(|e| &e["tokens"]).collect();
+    assert_eq!(last, [&json!(4000), &json!(1050)]);
+    // Now the next check is reached.
+    refused("the negative control did not pass");
+
+    // A control made again under the same run ID is one more to charge.
+    control("claude", 900, "final", 0);
+    refused("claude.json is not charged");
+    assert!(charge_control("claude", &[]));
+    refused("the negative control did not pass");
 }
 
 /// The reading after a request is the one that changes: the reply is replaced

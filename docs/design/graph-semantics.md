@@ -77,7 +77,21 @@ Two definitions with the same qualified name in one file get `~2`, `~3` and so o
 | Definition produced by a macro | A symbol at the token that supplies its name, with `requires: expansion`. |
 | Checked-in generated file | Ordinary symbols. The manifest gives the file the role `generated`. |
 | Generated file that is absent | Not in the snapshot. Uses of it are `external`. |
-| Locals and parameters | Not labelled. A local that hides a labelled name is a text match with the reason `local_binding`. |
+| Named function, class or type inside a function | A symbol, as in `app/registry.py#traced.wrapper`. So is a Rust `const` or `static` there. |
+| Constant in a Rust `impl` or trait, or in a TypeScript namespace | A symbol of kind `constant`. |
+| Named module: a TypeScript namespace, or a Rust `mod` with its body in the same file | A symbol of kind `module`, at its name. Its members have it in their names, as in `geometry.area`. A `definitions` query returns it like any other symbol. |
+| A file's own module, `src/legacy.rs#` | No token names it, so a `definitions` query does not return it. Its position is line 1, column 1. |
+| TypeScript `declare module "x" { … }` | Not a symbol, because a string names it. Its members are symbols, without it in their names. |
+| Several names bound at once in a module, as in `const { a, b } = x` or `a, b = 1, 2` | One symbol for each new name. With `{ a: b }` that is `b`. |
+| Target of `for`, `with` or `except` in a Python module | Not a symbol. |
+| Module variable that is assigned again | One symbol, at the first assignment. |
+| Attribute in a Python class body, with or without a value | A `field`. This includes the members of an `Enum` class. |
+| TypeScript property in a class or interface, or a constructor parameter with `public`, `private`, `protected` or `readonly` | A `field`. |
+| Rust enum variant, TypeScript enum member | An `enum_member`. A named field of a Rust variant is a `field` of that variant, as in `Shape.Circle.radius`. |
+| `self.x = …` in a Python method, with or without a type | Not a symbol. Several methods can assign it, so no single place defines it. |
+| Method with a body in an object literal, `{ m() { … } }` | A `method`, named `o.m` if the object is the value of `o`. |
+| Key with a value in an object literal, `{ m: f }` or `{ m: () => … }` | Not a symbol. |
+| Locals and parameters | Not labelled. This includes a variable in a function that holds a closure, and the own name of a function expression. A local that hides a labelled name is a text match with the reason `local_binding`. |
 
 ## Edges
 
@@ -95,6 +109,26 @@ Each edge has a source symbol (`from`), a site and a target (`to`). The source i
 Containment is the `container` field and is not an edge. File dependencies and suggested tests are derived from these edges and are always reported separately from them (EXP-ACC-004). A test that reaches a symbol by a path of certain calls covers it by that path. Any other suggestion, such as a matching file name, is `inferred`.
 
 The site is the token that names the target. For a call whose callee has no name, such as `handlers[name](text)`, it is the first token of the callee expression.
+
+**A use of a field is a `references` edge** where the source shows which declared field it is. That includes:
+
+- `c.name`, read or assigned, where the type of `c` is declared or follows from the source
+- a key in a Rust struct literal, or in a TypeScript object whose type is declared
+- a field named in a pattern: `let Config { name } = c` in Rust, `const { name } = c` in TypeScript where the type of `c` is declared, and `case Config(name=n)` in Python
+- a keyword argument that sets a field of a Python dataclass
+- `self.x`, read or assigned, where the class body or a base class declares `x`
+
+**One token can have several roles. Each role that names a labelled symbol gets an edge,** and a local gets none. Only a token without any such role can be a text match.
+
+| Token | Edges |
+| --- | --- |
+| `{ name }` in a literal, where `name` is a symbol and the type is declared | One to the symbol and one to the field |
+| `{ name }` in a literal, where `name` is a local and the type is declared | One to the field |
+| `{ name }` in a pattern, where the type is declared | One to the field. The new name is a local, or at module level a symbol that is defined at this same token. |
+| `handler` in `c.handler(text)`, where it is a declared field that holds a function | `references` to the field, and `calls` for the function that runs. That call is `unresolvable` with the reason `function_value`. |
+| `handlers` in `handlers[name](text)`, where it is a constant and `name` is computed | `references` to the constant, and `calls` for the function that runs. That call is `unresolvable` with the reason `computed_name`. |
+
+The last row is in the fixture `typescript-similar-names`, as edges `e19` and `e18`. In the row before it, the call stays `unresolvable` even if only one function is ever stored in the field, and `candidates` then lists that one.
 
 A name in a comment, a string or a hidden local is a **text match**, never an edge (EXP-ACC-002).
 
@@ -183,12 +217,23 @@ A tool may claim `complete` only when every rule for the operation holds:
 A data file holds no code, such as `Cargo.toml` or a README. It does not have to be in a supported language, but it can still name a symbol: `tool = "pkg.cli:main"` in `pyproject.toml` runs `main`.
 
 - **Rule.** Look for the subject's name, its aliases and its exported names in every data file in scope, as whole identifiers. If one is there, the answer is partial, and the reason `name_in_data_file` names the file. A mention is never an edge. This applies to every operation that asks who uses a symbol, such as references and callers, and to each symbol that such a search expands.
-- **Escapes.** In TOML, JSON and YAML, look in the text as written and in the decoded strings and keys, because `"pkg.cli:ma\u0069n"` also names `main`. If such a file cannot be decoded, the answer is partial with `parse_errors`. A format with escapes that zexplore does not decode is not on the list. Prose, such as Markdown, is compared as written.
-- **Modules are left out.** A module's name is often an ordinary word, such as `lib`, and a data file that names one only starts or includes that file.
+- **Escapes.** In TOML, JSON and YAML, look in the text as written and again with every escape decoded, because `"pkg.cli:ma\u0069n"` also names `main`. This needs no parser, so a comment or a syntax error hides no name. XML and SVG are read the same way, with their references, comments and tags. If a name could be there in a form that was not decoded, the answer is partial with `parse_errors`. Examples are text that is not UTF-8, a Base64 string in YAML, a line break that YAML and TOML read differently, and `ma%(rest)s` in an INI file. A format with escapes that zexplore does not decode is not on the list. Prose, such as Markdown, is compared as written.
+- **Unicode.** Names are compared in the form NFKC, as Python does.
+- **A file's own module is left out.** Its name is often an ordinary word, such as `lib`, and a data file that names one only starts or includes that file.
 - **Definitions and callees** need no such search, because a data file defines and calls nothing.
-- **Which files.** zexplore publishes the list. It goes by file name as well as format, because a notebook is JSON and holds code. Formats that can embed code are never on it, such as notebooks, HTML, Vue, Svelte and MDX. A file that is not on the list and not in a supported language makes the answer partial. Images and other binary formats on the list are not searched. Configuration and ignore files still count for the [configuration digest](../architecture.md#snapshot-identity), whether or not they are on it.
+- **Which files.** zexplore publishes the list. It goes by file name as well as format, because a notebook is JSON and holds code. Formats that can embed code are never on it, such as notebooks, HTML, Vue, Svelte and MDX. An SVG or XML file is on it only if it holds no script, event handler, embedded HTML or reference to another file, such as a schema. The one exception is the standard declaration of the document type of SVG 1.0 or 1.1 at `www.w3.org`, exactly as published. Commands inside a string, as in `package.json` or a CI workflow, count as text. A file that is not on the list and not in a supported language makes the answer partial. Images and other binary formats on the list are not searched. Configuration and ignore files still count for the [configuration digest](../architecture.md#snapshot-identity), whether or not they are on it.
 - **Files that only name another file.** `package.json` or `Cargo.toml` can name a file to start or build. That runs the file's top-level code, whose calls are in the source. A function that the language starts by itself, such as Rust's `main`, has no site that names it. The answer can be a verified empty one, and it says that this is [not proof that the symbol is unused](../architecture.md#why-an-answer-is-partial).
 - **Cost.** This adds work to every such query and counts against the 100 ms target. It is not measured. The text can be indexed in advance.
+
+**The list.** Names and extensions are compared without regard to case, and a whole name comes before an extension. A file that starts with `#!` is a program, whatever its name.
+
+| Read as | Extensions | Whole names |
+| --- | --- | --- |
+| Text | `csv`, `dic`, `gitkeep`, `keep`, `md`, `rst`, `stderr`, `stdout`, `tsv`, `txt` (not `CMakeLists.txt`), `typed` | `AUTHORS`, `CHANGELOG`, `CODEOWNERS`, `CONTRIBUTING`, `CONTRIBUTORS`, `README`, and `COPYING`, `LICENCE`, `LICENSE` and `NOTICE`, also with a suffix as in `LICENSE-MIT`. `.dockerignore`, `.eslintignore`, `.git-blame-ignore-revs`, `.gitattributes`, `.gitignore`, `.gitmodules`, `.node-version`, `.npmignore`, `.npmrc`, `.nvmrc`, `.prettierignore`, `.python-version` |
+| INI | `cfg`, `ini` | `.coveragerc`, `.editorconfig`, `.flake8` |
+| JSON, TOML or YAML | `geojson`, `json`, `jsonc`, `jsonl`, `lock`, `toml`, `yaml`, `yml` | `.prettierrc`, `Pipfile` |
+| XML | `svg`, `xml` | |
+| Not searched | `bmp`, `ds_store`, `eot`, `gif`, `ico`, `jpeg`, `jpg`, `otf`, `png`, `tif`, `tiff`, `ttf`, `webp`, `woff`, `woff2` | |
 
 ### Unresolved sites
 
@@ -292,7 +337,7 @@ Each of the first three also holds a comment, a string and a hidden local that c
 uv run corpus/schema/check.py --self-test
 ```
 
-The checker validates both files against their schemas, compares every digest and position with the bytes on disk, and finds any use of a labelled name that has no label. It recomputes each expected answer from the labelled edges. The self-test breaks a copy of each fixture in ten ways, or eleven if it has a `dispatch` edge, and requires a rejection for the right reason. The checker reads files only. It never runs fixture code.
+The checker validates both files against their schemas, compares every digest and position with the bytes on disk, and finds any use of a labelled name that has no label. It recomputes each expected answer from the labelled edges. The self-test breaks copies of each fixture in different ways, with one more for a fixture that has a `dispatch` edge, and requires a rejection for the right reason. The checker reads files only. It never runs fixture code.
 
 The checker is an authoring aid. Evidence for EXP-PLAT-001 comes from the Rust reader (ZEXP-10), and both must agree on every fixture.
 
@@ -306,7 +351,8 @@ The fixtures need no case-sensitive filesystem, no Unicode paths and no symlinks
 
 ## Not covered yet
 
-- Imports of modules, and modules named in a path such as `config::parse_config`, are not labelled.
+- Imports of modules, and modules named in a path such as `config::parse_config`, are not labelled. They are references all the same, so a score that leaves them out must say so.
+- No fixture has an enum, a field, a TypeScript namespace, a method in an object literal, or a module variable that is assigned again or bound together with others. The rules for them are untested.
 - No fixture has a broken or unsupported file (EXP-COV-002), an excluded scope (EXP-ISO-001) or paired LF and CRLF copies (EXP-PLAT-003).
 - No fixture exercises conditional compilation, checked-in generated files, Rust procedural macros, inherited methods without an override, or TypeScript decorators. The rules above are untested for those.
 - Swift, Kotlin and Dart arrive in ZE-M4. The overload rule is a proposal until then.

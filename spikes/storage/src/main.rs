@@ -5,6 +5,8 @@ use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 use storage_spike::{model::*, store::*};
 
+mod real;
+
 const SEED: u64 = 14;
 
 fn files_in(scale: &str) -> usize {
@@ -978,6 +980,7 @@ fn main() -> Res<()> {
         ["contend", root, k] => each(k, &|k| contend(Path::new(root), k)),
         ["readonly", root, k] => each(k, &|k| readonly(Path::new(root), k)),
         ["replace", root] => replace(Path::new(root)),
+        ["real", root, id, repo, rows] => real::run(Path::new(root), id, Path::new(repo), Path::new(rows)),
         ["scan", root, scale] => scan(Path::new(root), scale),
         ["export", root, scale] => export(Path::new(root), scale),
         ["seed", dir, k, scale] => seed(Path::new(dir), k, scale),
@@ -987,7 +990,7 @@ fn main() -> Res<()> {
         ["child-read", d, k, f, s] => child_read(Path::new(d), k, f.parse()?, s.parse()?),
         ["child-hold", d, k] => child_hold(Path::new(d), k),
         ["child-hold-write", d, k] => child_hold_write(Path::new(d), k),
-        _ => Err("usage: bench|kill|kill-with-reader|concurrent|held|contend|readonly|replace|scan, see README.md".into()),
+        _ => Err("usage: bench|kill|kill-with-reader|concurrent|held|contend|readonly|replace|scan|real, see README.md".into()),
     }
 }
 

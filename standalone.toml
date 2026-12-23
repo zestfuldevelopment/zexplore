@@ -9,11 +9,10 @@ version = 1
 # checks the pinned corpus and is kept out of the root workspace on purpose.
 manifests = ["Cargo.toml", "corpus/repos/verify/Cargo.toml"]
 
-# `--no-default-features` leaves out two test files, tests/session.rs and
-# tests/study.rs in crates/zexplore-eval. They start real sandboxes and need
-# bubblewrap, and this build may rely only on Rust, Git and a C toolchain. Those
-# tests are not covered by a result from this file. A plain
-# `cargo test --workspace` on Linux runs them.
+# `--no-default-features` leaves out the two test files named at the end. They
+# start real sandboxes and need bubblewrap, and this build may rely only on
+# Rust, Git and a C toolchain. Those tests are not covered by a result from this
+# file. A plain `cargo test --workspace` on Linux runs them.
 build = [
   ["cargo", "build", "--workspace", "--locked"],
   ["cargo", "test", "--workspace", "--locked", "--no-default-features"],
@@ -21,6 +20,16 @@ build = [
 ]
 
 install = [["cargo", "install", "--locked", "--path", "crates/zexplore-eval", "--root", "{prefix}"]]
+
+[[omitted_tests]]
+file = "crates/zexplore-eval/tests/session.rs"
+reason = "starts real sandboxes, which need bubblewrap"
+runs_on = "zexplore CI: session tests (linux-arm64) and session tests (linux-x86_64)"
+
+[[omitted_tests]]
+file = "crates/zexplore-eval/tests/study.rs"
+reason = "starts real sandboxes, which need bubblewrap"
+runs_on = "zexplore CI: session tests (linux-arm64) and session tests (linux-x86_64)"
 
 # A demonstration of what exists today. It checks the evaluation fixtures: their
 # bytes, digests, labels and expected answers. It does not index code or answer

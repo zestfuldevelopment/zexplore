@@ -10,6 +10,8 @@ use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::Result;
+#[cfg(target_os = "linux")]
+use crate::seal;
 use crate::usage::Cli;
 
 pub struct Login {
@@ -168,19 +170,50 @@ impl Secrets {
         (text, found)
     }
 
+    #[cfg(target_os = "linux")]
+    fn redact_bytes(&self, bytes: &[u8]) -> u64 {
+        self.redact(&String::from_utf8_lossy(bytes)).1
+    }
+
     /// Redacts every file below `dir` in place, by raw bytes for the check so
-    /// that ordinary files are never rewritten. Links are not followed.
+    /// that ordinary files are never rewritten. Links are not followed, but
+    /// where they point is read. Restores permissions a run took away. An error
+    /// means that something was not scanned.
+    #[cfg(target_os = "linux")]
     pub fn scrub(&self, dir: &Path) -> Result<u64> {
+        self.scrub_within(dir, &mut { MAX_SCANNED })
+    }
+
+    #[cfg(target_os = "linux")]
+    fn scrub_within(&self, dir: &Path, left: &mut u64) -> Result<u64> {
         let at = |e: std::io::Error| format!("leak scan: {e}");
-        let mut found = 0;
+        let mut found = self.redact_bytes(&seal::attributes(dir).map_err(at)?);
+        allow(dir, 0o700).map_err(at)?;
         for entry in std::fs::read_dir(dir).map_err(at)? {
             let entry = entry.map_err(at)?;
             let kind = entry.file_type().map_err(at)?;
             // A name is only counted. The caller sets the whole directory aside.
             found += self.redact(&entry.file_name().to_string_lossy()).1;
             if kind.is_dir() {
-                found += self.scrub(&entry.path())?;
+                found += self.scrub_within(&entry.path(), left)?;
+                continue;
+            }
+            found += self.redact_bytes(&seal::attributes(&entry.path()).map_err(at)?);
+            if kind.is_symlink() {
+                let target = std::fs::read_link(entry.path()).map_err(at)?;
+                let (clean, hits) = self.redact(&target.to_string_lossy());
+                if hits > 0 {
+                    std::fs::remove_file(entry.path()).map_err(at)?;
+                    std::os::unix::fs::symlink(clean, entry.path()).map_err(at)?;
+                }
+                found += hits;
             } else if kind.is_file() {
+                let size = entry.metadata().map_err(at)?.len();
+                if size > MAX_FILE {
+                    return Err("leak scan: a file is too large".into());
+                }
+                *left = left.checked_sub(size).ok_or("leak scan: too much output")?;
+                allow(&entry.path(), 0o600).map_err(at)?;
                 let bytes = std::fs::read(entry.path()).map_err(at)?;
                 let text = String::from_utf8_lossy(&bytes);
                 let (clean, hits) = self.redact(&text);
@@ -192,6 +225,24 @@ impl Secrets {
         }
         Ok(found)
     }
+}
+
+/// Limits for one file, which is read whole, and for one folder. Beyond them the
+/// run is set aside. A run can make files of any length without filling the disk.
+#[cfg(target_os = "linux")]
+const MAX_FILE: u64 = 256 << 20;
+#[cfg(target_os = "linux")]
+const MAX_SCANNED: u64 = 1 << 30;
+
+/// Gives the owner these permissions if some are missing.
+#[cfg(target_os = "linux")]
+fn allow(path: &Path, needed: u32) -> std::io::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    let mode = std::fs::symlink_metadata(path)?.permissions().mode();
+    if mode & needed == needed {
+        return Ok(());
+    }
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode | needed))
 }
 
 #[cfg(test)]

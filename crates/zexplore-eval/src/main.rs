@@ -13,10 +13,12 @@ zexplore-eval: evaluation runner
       Check fixture bytes, digests and labelled identities offline.
   usage <claude|codex> <stream.jsonl> [<codex-session.jsonl>...]
       Print normalised usage from a recorded event stream. Unknown is null.
-  session <config.json> --out <dir>
+  session <config.json> --out <dir> [--go-ahead <json>]
       Run one isolated agent session. <dir> must be outside any git repository.
+      A session with a login needs a recorded go-ahead.
 
 control <claude|codex> --binary <path> --model <name> --run-id <id> --out <dir>
+        --go-ahead <json>
       Run one labelled smoke session that tries to break its own isolation
       from a shell, a subagent and an MCP server. Uses a subscription login.
 
@@ -39,6 +41,8 @@ fn dispatch(args: &[String]) -> Result<u8> {
         ["verify", rest @ ..] => verify(rest),
         #[cfg(target_os = "linux")]
         ["study", rest @ ..] => zexplore_eval::study_cli::command(rest),
+        #[cfg(target_os = "linux")]
+        ["report", rest @ ..] => zexplore_eval::report::command(rest),
         ["usage", cli, file, sessions @ ..] => {
             let cli = parse_cli(cli)?;
             let read =
@@ -51,8 +55,16 @@ fn dispatch(args: &[String]) -> Result<u8> {
             print(&serde_json::json!({ "reported": reported, "usage": usage }))?;
             Ok(0)
         }
-        ["session", config, "--out", out] => {
+        ["session", config, "--out", out, rest @ ..] => {
             let config = session::read_config(Path::new(config))?;
+            #[cfg(target_os = "linux")]
+            if config.login != session::LoginKind::None {
+                allow(rest, config.cli, &config.binary, &config.run_id)?;
+            } else if !rest.is_empty() {
+                return Err("a session without a login needs no go-ahead".into());
+            }
+            #[cfg(not(target_os = "linux"))]
+            let _ = rest;
             let record = session::run(&config, Path::new(out))?;
             print(&record)?;
             Ok(u8::from(record.class != Class::Completed))
@@ -69,8 +81,10 @@ fn dispatch(args: &[String]) -> Result<u8> {
             id,
             "--out",
             out,
+            rest @ ..,
         ] => {
             let (binary, out) = (Path::new(binary), Path::new(out));
+            allow(rest, parse_cli(cli)?, binary, id)?;
             let (record, failures) =
                 zexplore_eval::control::run(parse_cli(cli)?, binary, model, id, out)?;
             print(&serde_json::json!({ "failures": failures, "record": record }))?;
@@ -104,10 +118,23 @@ fn dispatch(args: &[String]) -> Result<u8> {
             );
             #[cfg(target_os = "linux")]
             println!("\n{}", zexplore_eval::study_cli::HELP);
+            #[cfg(target_os = "linux")]
+            println!("\n{}", zexplore_eval::report::HELP);
             Ok(0)
         }
         _ => Err(format!("unrecognised arguments\n\n{HELP}")),
     }
+}
+
+/// Refuses a session with a login unless a recorded go-ahead still covers it.
+#[cfg(target_os = "linux")]
+fn allow(rest: &[&str], cli: Cli, binary: &Path, run_id: &str) -> Result<()> {
+    let path = match rest {
+        [] => None,
+        ["--go-ahead", path] => Some(Path::new(path)),
+        _ => return Err(format!("unrecognised arguments\n\n{HELP}")),
+    };
+    zexplore_eval::go_ahead::use_one(path, cli, session::version(binary).as_deref(), run_id)
 }
 
 fn parse_cli(name: &str) -> Result<Cli> {
