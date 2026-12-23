@@ -171,6 +171,33 @@ fn exp_res_008_an_unusable_index_names_the_version_found() {
 }
 
 #[test]
+fn exp_res_008_a_file_of_unknown_kind_does_not_hide_the_version_found() {
+    let dir = Dir::new("versions");
+    sqlite_file(&dir.index(""), APPLICATION_ID, 7);
+    fs::write(dir.index("-2"), "something else").unwrap();
+    let found = read(&dir).unwrap_err();
+    assert!(matches!(found, OpenError::Unusable { version: Some(7) }));
+}
+
+#[test]
+fn exp_res_006_an_index_is_still_found_when_the_name_before_it_is_free_again() {
+    for obstacle in ["", "-wal", "-shm", "-journal", ".removing"] {
+        let dir = Dir::new(&format!("freed{obstacle}"));
+        let first = beside(&dir.index(""), obstacle);
+        fs::write(&first, "in the way").unwrap();
+        writer(&dir).publish(&snapshot("1"), None, nothing).unwrap();
+        assert!(dir.index("-2").exists());
+        fs::remove_file(&first).unwrap();
+        assert_eq!(read(&dir).unwrap(), (1, snapshot("1")), "{obstacle}");
+        // The next update goes there too, so there are never two.
+        let next = writer(&dir).publish(&snapshot("2"), None, nothing).unwrap();
+        assert_eq!(next, 2, "{obstacle}");
+        assert!(!dir.index("").exists());
+        assert_eq!(read(&dir).unwrap(), (2, snapshot("2")), "{obstacle}");
+    }
+}
+
+#[test]
 fn exp_res_008_the_version_is_in_the_main_file_at_once() {
     let dir = Dir::new("header");
     let _open = writer(&dir);
