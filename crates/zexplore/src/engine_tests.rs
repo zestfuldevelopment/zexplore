@@ -21,6 +21,8 @@ mod passed_on;
 mod records;
 #[path = "search_tests.rs"]
 mod search;
+#[path = "ways_tests.rs"]
+mod ways;
 
 struct Project {
     dir: PathBuf,

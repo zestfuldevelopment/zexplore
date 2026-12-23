@@ -354,14 +354,28 @@ Any other place makes the answer partial, and the reason names it. That the reso
 
 - **A member in a pattern,** as in `const { parse } = config`. It reads a member and declares a variable.
 - **Both uses in `{ parse }`,** the variable and the field.
-- **`import x from "./a"`,** if any file makes the subject its default export. It takes what `./a` calls `default` and can give it any name.
+- **`import x from "./a"`,** if any file makes the subject its default export, as in `export default go`, `export { go as default }` or `export default g.go`. It takes what `./a` calls `default` and can give it any name. The same goes for `const { default: fn } = a` and `a["default"]`. A string that is only `"default"` and names no member is an ordinary word, unless the subject itself has that name.
 - **`export = parse`** always makes the answer partial, because the resolver does not follow `import x = require("./a")`.
 
 **A string that is only the name, or a path with it, also makes the answer partial:** `ForeignKey("Article")`, `patch("app.Article")`, `load("./parse")`. Something may turn it into a use, as with a name in a [data file](#data-files). So does any string with the name in a Python annotation, such as `"list[Article]"`. The names in Python's `__all__` do not, because the resolver follows them. None of this makes the string an edge or changes a label.
 
-**A question limited to a folder** also needs the other files that the caller may read. One of them can give the subject a new name, as in `export import Other = t.Turn`, and the folder then uses only that name. So look for the subject's names there too. Each place must be one of those listed above, or a direct call, which gives no name. Any other place makes the answer partial. The answer then points at the definition and never names the file outside the folder. A file that the caller may not read changes nothing.
+**A question limited to a folder** also needs the other files that the caller may read. One of them can give the subject a new name, as in `export import Other = t.Turn`, and the folder then uses only that name. So look for the subject's names there too. Each place must be one of those listed above, or a direct call, which gives no name. Any other place makes the answer partial. So does a file there in a language that the tool does not read, such as JavaScript, if its text has one of the names, or if it imports a module that offers the subject and may take more from it than members by their names. `register(require("./plugins"))` does that, and `import { load } from "./plugins"` does not. The answer then points at the definition and never names the file outside the folder. A file that the caller may not read changes nothing.
 
-**What this cannot see:** a name that is put together when the program runs, such as `"Art" + "icle"` or `f"{kind}cle"`.
+**An import counts as external** only if it cannot mean a file that the caller may read. The resolver calls a module external when it finds no file for it at a usual root, a path in `tsconfig.json` or a package name of the workspace. That is no proof: Python takes a file beside the script before its own module, and a bundler can map `@/first` without a sign in the project. So compare the import with the files here by whole parts of the path:
+
+- **Python:** all parts of the module have to stand next to each other in the path of a file, up to the file or one of its folders. `haqumei` may be `pkg/haqumei.py` or `haqumei/__init__.py`. `types` may be `tools/types.py`, although it is also a standard module. `other.haqumei` is neither of these files.
+- **TypeScript:** the last part has to be the name of a file without its extension, or of the folder of an `index` file. `@/first` may be `src/first.ts` or `src/first/index.ts`. What starts with `node:` is always external.
+- **Rust:** a crate of the workspace can be taken for an external one too, but an answer about Rust is never complete, so nothing depends on it.
+
+If the import may be a file here, a record that says "external" explains no place. A subject that is used as a value may then have any name in the importing file, so the answer is partial. If it is not used as a value, the import counts as one of each module that it may mean, and matters where that module is passed on. In a question limited to a folder, such an import outside the folder has the same effect and is not named.
+
+**The names of a namespace around the subject count too.** `const { tools: t } = m` gives the namespace `tools` another name. So each place that writes one of its names has to be explained in the same way.
+
+**What this cannot see:**
+
+- a name or a path that is put together when the program runs, such as `"Art" + "icle"`, `f"{kind}cle"` or `` require(`./${name}`) ``, if the file with it lies outside the folder or in a language that the tool does not read
+- a name in a compressed file outside the folder, or the import of a whole module in a compiled one
+- an import that gets its file from a tool under a name that no file or folder here has, such as a bundler's alias `#kit` for `src/tools.ts`
 
 ## Grading
 

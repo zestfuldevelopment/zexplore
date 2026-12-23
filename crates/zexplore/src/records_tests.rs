@@ -11,7 +11,7 @@
 //!
 //! The parser can place each of them. What it cannot place is in the tests below.
 use super::*;
-use crate::records::{Places, Subject, Wanted, without_record};
+use crate::records::{Modules, Places, Subject, Wanted, without_record};
 use zexplore_index::store::{StoredDefinition, StoredEdge};
 
 const PYTHON: [(&str, &str); 2] = [
@@ -286,7 +286,13 @@ fn exp_cov_003_a_call_of_an_overridden_method_may_run_this_one() {
         ("own.py", 3, 9, "read"),
         exact("base.py#Base.read"),
     );
-    let only_base = [call("base.py#Base.read"), overrides];
+    let import = edge(
+        "imports",
+        "own.py#",
+        ("own.py", 1, 18, "Base"),
+        exact("base.py#Base"),
+    );
+    let only_base = [call("base.py#Base.read"), overrides, import];
     assert_eq!(
         missing("base", &files, &only_base, "read"),
         ["base.py:4:14"]
@@ -444,6 +450,15 @@ fn exp_cov_003_a_default_export_has_another_name_for_others() {
             "{path}: {left_out:?}"
         );
     }
+    // Nor does the name in quotes hide what takes it.
+    let quoted = (
+        "app.ts",
+        "import { \"default\" as custom } from \"./missing/other\";\n",
+    );
+    assert_eq!(
+        missing("quoted", &[own, quoted], &[], "parse"),
+        ["app.ts:1:11"]
+    );
     // A glob has no record that says whether its file was found.
     let own = ("parse.ts", "export function parse() {}\n");
     let all = ("all.ts", "export * from \"./missing/parse\";\n");
@@ -501,7 +516,7 @@ fn exp_cov_003_a_local_explains_only_its_own_place() {
     let project = Project::new("own-place", &[("m.ts", text)], &[]);
     let (mut places, subject) = of_file(&project, "m.ts", "parse");
     let lines = |places: &_| -> Vec<u32> {
-        let missing = without_record(places, &[], &subject);
+        let missing = without_record(places, &[], &subject, &|| true);
         missing.iter().map(|at| at.line).collect()
     };
     assert_eq!(lines(&places), [0; 0]);
@@ -565,7 +580,7 @@ fn exp_cov_003_a_rust_local_explains_only_what_can_see_it() {
         let text = format!("{own}\n{line}\n");
         let project = Project::new("rust", &[("m.rs", &text)], &[]);
         let (places, subject) = of_file(&project, "m.rs", name);
-        let missing = without_record(&places, &[], &subject);
+        let missing = without_record(&places, &[], &subject, &|| true);
         let is_there = missing.iter().any(|at| (at.line, at.column) == (2, column));
         assert_eq!(is_there, is_named, "{line}");
     }
@@ -599,7 +614,7 @@ fn exp_cov_003_one_word_for_a_variable_and_a_field_needs_both() {
     let about = both.each_ref().map(|of| Subject::new(&view, of).unwrap());
     // Whether the place is named for a question about the field, and about the variable.
     let is_named = |places: &Places, edges: &[StoredEdge]| {
-        (about.each_ref()).map(|about| without_record(places, edges, about) == [at])
+        (about.each_ref()).map(|about| without_record(places, edges, about, &|| true) == [at])
     };
     let one_of_two = |places: &Places| {
         assert_eq!(is_named(places, &edges), [false, false]);
@@ -756,6 +771,351 @@ fn exp_iso_001_a_new_name_outside_the_grant_leaves_no_trace() {
     let seen = answer(&with_hidden, &["app", "lib"], &["app"]);
     assert_eq!(seen["status"], "partial");
     assert!(!seen.to_string().contains("lib/b"), "{seen}");
+}
+
+/// The file that defines it can make it the default export on a line of its own, and another file
+/// through a namespace. What takes `default` from an unknown object can then be a use.
+#[test]
+fn exp_cov_003_a_default_export_in_a_statement_of_its_own_counts() {
+    let go = "function go() { return 1; }\n";
+    let named = "export function go() { return 1; }\n";
+    let from_b = |value: &str| {
+        let b = format!("import * as g from \"../app/go\";\nexport default {value};\n");
+        (named.to_owned(), b)
+    };
+    let own = |export: &str| (format!("{go}{export}\n"), "export {};\n".to_owned());
+    for ((own, other), is_open) in [
+        (own("export default go;"), true),
+        (own("export { go as default };"), true),
+        (own("export { go as \"default\" };"), true),
+        (own("export default (go as () => number);"), true),
+        (own("export default window ? go : null;"), true),
+        (from_b("g.go"), true),
+        (from_b("g.go!"), true),
+        (from_b("g[\"go\"]"), true),
+        // Another symbol is the default export.
+        (
+            own("function going() {}\nexport default going;\ngo();"),
+            false,
+        ),
+        (from_b("g.going"), false),
+        (own("export default 1;\ngo();"), false),
+        (own("export default go();"), false),
+    ] {
+        for take in ["{ default: fn }", "{ \"default\": fn }"] {
+            let app = format!("import * as mod from \"./go\";\nexport const {take} = mod;\n");
+            let files = [
+                ("app/go.ts", own.as_str()),
+                ("lib/b.ts", &other),
+                ("app/use.ts", &app),
+            ];
+            let project = resolved("default-apart", &files);
+            for question in [
+                references("go"),
+                with(references("go"), "scope", json!(["app"])),
+            ] {
+                let result = project.ask(question);
+                let (places, _) = unresolved(&result);
+                let is_named = places.iter().any(|at| at.starts_with("app/use.ts:2"));
+                // Nothing records `g["go"]`, so that place alone keeps the answer partial.
+                let is_first = other.contains('[') && places.len() == 1;
+                // Where the resolver follows the default export, the place is a use in the answer.
+                let mut uses = sites(&result).into_iter();
+                let is_use = uses.any(|site| site.contains(" app/use.ts:2:"));
+                let is_seen = is_named || is_first || is_use;
+                assert_eq!(is_seen, is_open, "{own}{other}{app}{places:?}");
+                assert_eq!(
+                    result.status == Status::Partial,
+                    is_open && !is_use,
+                    "{own}{other}{app}"
+                );
+            }
+        }
+    }
+}
+
+/// `default` is an ordinary word in a text, unless it is the symbol's own name or names a member.
+#[test]
+fn exp_cov_003_the_word_default_is_excused_only_as_a_text() {
+    let encoder = "export class Encoder {\n  default() { return 1; }\n}\n";
+    let go = "function go() { return 1; }\nexport default go;\n";
+    let py = "def default(value):\n    return value\n";
+    for (own, name, other, is_open) in [
+        (
+            ("a.py", py),
+            "default",
+            ("b.py", "HOOK = \"default\"\n"),
+            true,
+        ),
+        (
+            ("a.ts", encoder),
+            "default",
+            ("b.ts", "export const HOOK = \"default\";\n"),
+            true,
+        ),
+        (
+            ("a.ts", go),
+            "go",
+            ("b.ts", "export const mode = \"default\";\n"),
+            false,
+        ),
+        (
+            ("a.ts", go),
+            "go",
+            ("b.ts", "export const f = (m: any) => [m[\"default\"]];\n"),
+            true,
+        ),
+        (
+            ("a.ts", go),
+            "go",
+            ("b.ts", "export const f = (m: any) => [m?.[\"default\"]];\n"),
+            true,
+        ),
+        (
+            ("a.ts", go),
+            "go",
+            ("b.ts", "export type T = Any[\"default\"];\n"),
+            true,
+        ),
+        (
+            ("a.ts", go),
+            "go",
+            ("b.ts", "export { \"default\" as x } from \"./missing\";\n"),
+            true,
+        ),
+    ] {
+        let project = resolved("default-text", &[own, other]);
+        let (places, _) = unresolved(&project.ask(references(name)));
+        let is_named = places.iter().any(|at| at.starts_with(other.0));
+        assert_eq!(is_named, is_open, "{own:?}{other:?}{places:?}");
+    }
+}
+
+/// `export { go as other }` has its record where the old name stands.
+#[test]
+fn exp_cov_003_a_new_name_in_a_local_export_has_a_record() {
+    let own = (
+        "app/go.ts",
+        "function go() { return 1; }\nexport { go as other };\n",
+    );
+    let user = "import { other } from \"./go\";\nexport const run = () => other();\n";
+    let project = resolved("local-alias", &[own, ("app/use.ts", user)]);
+    let result = project.ask(references("go"));
+    assert_eq!(unresolved(&result).0, Vec::<String>::new());
+    assert_eq!(result.status, Status::Complete);
+}
+
+/// A file that no parser here reads can give the symbol a new name too. Outside the folder it
+/// counts only if it may write the name.
+#[test]
+fn exp_cov_002_an_unsupported_file_outside_the_folder_may_give_another_name() {
+    let own = "export function turn() { return 1; }\n";
+    let default = "export default function turn() { return 1; }\n";
+    let user = "import { other } from \"../lib/b\";\nexport function run() { return other(); }\n";
+    let new_name = "export { turn as other } from \"../app/t\";\n";
+    let escaped = "export { t\\u0075rn as other } from \"../app/t\";\n";
+    let wide = |text: &str| text.chars().flat_map(|c| [c, '\0']).collect::<String>();
+    let imported = "import run from \"../app/t\";\nexport { run as other };\n";
+    for (own, path, text, is_open) in [
+        (own, "lib/b.js", new_name.to_owned(), true),
+        (own, "lib/b.mjs", escaped.into(), true),
+        (
+            own,
+            "lib/b.vue",
+            format!("<script>{new_name}</script>\n"),
+            true,
+        ),
+        (own, "lib/b.js", wide(new_name), true),
+        (own, "lib/b.js", wide(escaped), true),
+        // As in a compiled module, where the length of a name can be a letter.
+        (own, "lib/b.pyc", "\0zturn\0zother".into(), true),
+        (default, "lib/b.js", imported.into(), true),
+        (own, "lib/b.js", imported.into(), false),
+        (
+            own,
+            "lib/b.js",
+            "export const returned = 1;\n".into(),
+            false,
+        ),
+        (
+            own,
+            "lib/b.js",
+            "export const end = \"\\0\";\n".into(),
+            false,
+        ),
+        (
+            own,
+            "lib/b.js",
+            "export const tab = \"\\u0009\\n\";\n".into(),
+            false,
+        ),
+        (own, "lib/data.bin", "\0\u{1}tu\u{2}rn\0".into(), false),
+        // Data names nothing.
+        (own, "lib/notes.md", "turn\n".into(), false),
+    ] {
+        let files = [("app/t.ts", own), (path, &text), ("app/use.ts", user)];
+        let project = resolved("unsupported-outside", &files);
+        let result = project.ask(with(references("turn"), "scope", json!(["app"])));
+        let column = own.find("turn").unwrap() + 1;
+        let expected = Vec::from_iter(is_open.then(|| format!("app/t.ts:1:{column}")));
+        assert_eq!(unresolved(&result).0, expected, "{path} {text}");
+        assert_eq!(result.status == Status::Complete, !is_open, "{path} {text}");
+        let result = serde_json::to_string(&result).unwrap();
+        assert!(!result.contains("lib/"), "{path}");
+    }
+}
+
+/// An import that the resolver takes for one from elsewhere may be a file here. Whole parts of the
+/// path are compared.
+#[test]
+fn exp_cov_003_an_import_from_elsewhere_may_be_a_file_here() {
+    let files = [
+        "pkg/haqumei.py",
+        "lib/speech/__init__.py",
+        "tools/types.py",
+        "stubs/shape.pyi",
+    ];
+    let python = Modules::new(Language::Python, files.into_iter());
+    for (module, expected) in [
+        ("haqumei", true),
+        ("pkg.haqumei", true),
+        ("speech", true),
+        ("lib.speech", true),
+        ("shape", true),
+        // A folder is a package without an `__init__`.
+        ("tools", true),
+        // Python takes the file beside a script before its own module.
+        ("types", true),
+        ("logging", false),
+        ("other.haqumei", false),
+        ("speech.voice", false),
+        ("haqu", false),
+        ("mei", false),
+    ] {
+        assert_eq!(python.may_have(module), expected, "{module}");
+    }
+    let files = ["src/first.ts", "src/second/index.ts", "src/shape.d.ts"];
+    let typescript = Modules::new(Language::TypeScript, files.into_iter());
+    for (module, expected) in [
+        ("@/first", true),
+        ("@/first.js", true),
+        ("first", true),
+        ("@/second", true),
+        ("@/second/index.js", true),
+        ("@app/shape", true),
+        ("@/fir", false),
+        ("@/first/other", false),
+        ("react", false),
+        // The sign of Node's own modules.
+        ("node:first", false),
+        ("node:fs/first", false),
+    ] {
+        assert_eq!(typescript.may_have(module), expected, "{module}");
+    }
+}
+
+/// `load` is stored under another name, and `loads` is the similar one. The file that calls it
+/// imports a module that no usual root has.
+#[test]
+fn exp_cov_003_an_import_that_may_be_a_file_here_is_named() {
+    let own = "def load():\n    pass\n\ndef loads():\n    pass\n\nREAD = load\n";
+    for (module, place) in [
+        ("types", Some("tools/run.py:1:19")),
+        ("typing", None),
+        ("my.types", None),
+    ] {
+        let run = format!("from {module} import READ\nREAD()\n");
+        let files = [
+            ("tools/__init__.py", ""),
+            ("tools/types.py", own),
+            ("tools/run.py", &*run),
+        ];
+        let project = resolved("elsewhere", &files);
+        let result = project.ask(in_file("load", "tools/types.py"));
+        let (places, _) = unresolved(&result);
+        assert_eq!(places, Vec::from_iter(place), "{module}");
+    }
+}
+
+/// The question is about one folder. The import lies outside it, so the answer cites only the
+/// definition.
+#[test]
+fn exp_iso_001_an_import_outside_the_folder_that_may_be_a_file_here_is_not_named() {
+    let own = "export function load() {}\nexport function loads() {}\nexport const read = load;\n";
+    for (module, is_complete) in [("@/turn", false), ("@/tur", true)] {
+        let between = format!("export * as all from \"{module}\";\n");
+        let files = [
+            ("app/turn.ts", own),
+            (
+                "app/run.ts",
+                "import * as m from \"../lib/second\";\nm.all.read();\n",
+            ),
+            ("lib/second.ts", &between),
+        ];
+        let project = resolved("outside", &files);
+        let question = with(in_file("load", "app/turn.ts"), "scope", json!(["app"]));
+        let result = project.ask(question);
+        assert_eq!(result.status == Status::Complete, is_complete, "{module}");
+        assert!(
+            !serde_json::to_string(&result).unwrap().contains("lib/"),
+            "{module}"
+        );
+    }
+}
+
+/// The quick look at the text of a file must not miss an import that the parser sees.
+#[test]
+fn exp_cov_003_the_quick_look_misses_no_import() {
+    let python = Modules::new(Language::Python, ["app/first.py", "top.py"].into_iter());
+    for (text, expected) in [
+        ("import first\n", true),
+        ("import os, first as f\n", true),
+        ("import os; import first\n", true),
+        ("if a: import first\n", true),
+        ("import app.first\n", false),
+        ("import os, \\\n    first\n", true),
+        ("from first import go\n", true),
+        ("from first import(go)\n", true),
+        ("from first import (\n    go,\n)\n", true),
+        ("from first \\\n    import go\n", true),
+        ("from\tfirst\timport\tgo\n", true),
+        ("from x . first import go\n", true),
+        ("import x . first\n", true),
+        ("from first import *", true),
+        // The resolver finds these, or looks for them itself.
+        ("import top\n", false),
+        ("from .first import go\n", false),
+        ("from . import first\n", false),
+        ("import firsts\n", false),
+        ("important = first\n", false),
+    ] {
+        assert_eq!(
+            !python.imported(text.as_bytes()).is_empty(),
+            expected,
+            "{text}"
+        );
+    }
+    let typescript = Modules::new(Language::TypeScript, ["src/first.ts"].into_iter());
+    for (text, expected) in [
+        ("import { go } from \"@/first\";", true),
+        ("import { go } from'@/first';", true),
+        ("import \"@/first\";", true),
+        ("export * from \"@/first\";", true),
+        ("import f = require(\"@/first\");", true),
+        ("const f = await import(`@/first`);", true),
+        ("import { go } from /* here */ \"@/first\";", true),
+        ("import { go } from \"@/f\\u0069rst\";", true),
+        ("import { go } from \"./first\";", false),
+        ("import { go } from \"react\";", false),
+        ("const f = require /* here */ (\"@/first\");", true),
+        ("const f = require(/* here */ \"@/first\");", true),
+        ("const f = require<First>(\"@/first\");", true),
+        ("const f = \"first\";", false),
+        ("describe(\"first\", run);", false),
+    ] {
+        let found = !typescript.imported(text.as_bytes()).is_empty();
+        assert_eq!(found, expected, "{text}");
+    }
 }
 
 /// The setter of `size` stands apart from its getter. An answer about `size` lists it in
