@@ -81,6 +81,7 @@ Two definitions with the same qualified name in one file get `~2`, `~3` and so o
 | Constant in a Rust `impl` or trait, or in a TypeScript namespace | A symbol of kind `constant`. |
 | Named module: a TypeScript namespace, or a Rust `mod` with its body in the same file | A symbol of kind `module`, at its name. Its members have it in their names, as in `geometry.area`. A `definitions` query returns it like any other symbol. |
 | A file's own module, `src/legacy.rs#` | No token names it, so a `definitions` query does not return it. Its position is line 1, column 1. |
+| TypeScript `declare module "x" { … }` | Not a symbol, because a string names it. Its members are symbols, without it in their names. |
 | Several names bound at once in a module, as in `const { a, b } = x` or `a, b = 1, 2` | One symbol for each new name. With `{ a: b }` that is `b`. |
 | Target of `for`, `with` or `except` in a Python module | Not a symbol. |
 | Module variable that is assigned again | One symbol, at the first assignment. |
