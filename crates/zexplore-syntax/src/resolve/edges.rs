@@ -690,21 +690,23 @@ impl World<'_> {
                     .is_some_and(|classes| classes.iter().any(same_language))
     }
 
-    /// Whether `self` in a method of this Python class is a class itself: one of its bases is
-    /// `type`, or by its name a metaclass from outside.
+    /// Whether `self` in a method of this Python class may be a class itself: one of its bases
+    /// is `type`, or is not known and may derive from it.
     fn may_be_metaclass(&self, class: Item) -> bool {
-        let named = |base: &String| {
-            let last = base.rsplit('.').next().unwrap_or(base);
-            // `metaclass=Meta` names no base.
-            !base.contains('=')
-                && (last == "type" || last.ends_with("Meta") || last.ends_with("Type"))
-        };
         self.above(class).iter().any(|item| {
-            let Item::Def(f, d) = *item else { return false };
+            let Item::Def(f, d) = *item else { return true };
             let facts = self.files[f].facts;
-            let body = facts.definitions[d].body;
+            let Some(body) = facts.definitions[d].body else {
+                return false;
+            };
+            let bases = self.bases.get(&(f, body)).into_iter().flatten();
             facts.language == Language::Python
-                && body.is_some_and(|body| facts.scopes[body].bases.iter().any(named))
+                && bases.into_iter().any(|site| {
+                    // Every other class of the language itself makes objects.
+                    let name = facts.sites[*site].name.text.as_str();
+                    let makes_objects = name != "type" && is_builtin(Language::Python, name);
+                    !makes_objects && self.base(f, *site, &mut Trail::new()).one().is_none()
+                })
         })
     }
 
