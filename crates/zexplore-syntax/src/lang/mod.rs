@@ -68,7 +68,7 @@ impl Grammar {
         }
     }
 
-    fn parser(self) -> Parser {
+    pub(crate) fn parser(self) -> Parser {
         let grammar = match self {
             Grammar::Rust => tree_sitter_rust::LANGUAGE,
             Grammar::TypeScript => tree_sitter_typescript::LANGUAGE_TYPESCRIPT,
@@ -521,6 +521,7 @@ impl Builder<'_> {
             self.assigned.push((scope, text, Holds::Unknown));
         } else {
             let binding = Binding::Local {
+                name_at: self.token(name).at,
                 written_type,
                 from,
                 or_constant,

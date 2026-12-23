@@ -636,6 +636,20 @@ pub struct StoredSite {
     pub reason: Option<Reason>,
 }
 
+/// An edge as it was put, without the names of its ends.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StoredEdge {
+    pub at: Position,
+    pub kind: EdgeKind,
+    pub class: EvidenceClass,
+    /// The target that the source declares. `None` if it is outside the snapshot or not known.
+    pub to: Option<DefinitionKey>,
+    /// What may run instead, or what an unresolved site may mean.
+    pub candidates: Vec<DefinitionKey>,
+    /// Whether it keeps an answer from being complete.
+    pub open: bool,
+}
+
 const DEFINITION: &str =
     "SELECT d.id, f.path, d.qualified_name, d.kind, d.name, d.line, d.column, d.first, d.last,
          d.declarations
@@ -751,6 +765,60 @@ pub(super) fn references(
          WHERE e.target = ? AND e.kind != ? ORDER BY f.path, e.line, e.column, e.kind, e.n"
     ))?;
     sites(&mut find, params![target.0, overrides])
+}
+
+/// Every edge of one file, in source order.
+pub(super) fn edges(db: &Connection, path: &str) -> Result<Vec<StoredEdge>, OpenError> {
+    let mut find = db.prepare_cached(
+        "SELECT e.line, e.column, e.kind, e.class, e.target, e.open, c.target
+         FROM edge e JOIN file f ON f.id = e.file
+         LEFT JOIN candidate c ON (c.file, c.line, c.column, c.kind, c.n)
+             = (e.file, e.line, e.column, e.kind, e.n)
+         WHERE f.path = ? ORDER BY e.line, e.column, e.kind, e.n, c.target",
+    )?;
+    let mut rows = find.query([path])?;
+    let mut found: Vec<StoredEdge> = Vec::new();
+    let mut last = None;
+    while let Some(r) = rows.next()? {
+        let candidate = r.get::<_, Option<i64>>(6)?.map(DefinitionKey);
+        let at = Position {
+            line: r.get(0)?,
+            column: r.get(1)?,
+        };
+        let kind: u8 = r.get(2)?;
+        let to = r.get::<_, Option<i64>>(4)?.map(DefinitionKey);
+        // No two edges have the same place, kind and target, so other rows are its candidates.
+        let this = Some((at, kind, to));
+        if last != this {
+            last = this;
+            found.push(StoredEdge {
+                at,
+                kind: listed(&KINDS, kind)?,
+                class: listed(&CLASSES, r.get(3)?)?,
+                to,
+                candidates: Vec::new(),
+                open: r.get::<_, u8>(5)? != CLOSED,
+            });
+        }
+        if let Some(edge) = found.last_mut() {
+            edge.candidates.extend(candidate);
+        }
+    }
+    Ok(found)
+}
+
+/// What a method fulfils or replaces in its nearest supertypes that have it.
+pub(super) fn overridden(
+    db: &Connection,
+    by: DefinitionKey,
+) -> Result<Vec<DefinitionKey>, OpenError> {
+    let mut find = db.prepare_cached(
+        "SELECT DISTINCT target FROM edge
+         WHERE from_definition = ? AND kind = ? AND target IS NOT NULL ORDER BY target",
+    )?;
+    let overrides = number(&KINDS, EdgeKind::Overrides);
+    let found = find.query_map(params![by.0, overrides], |r| Ok(DefinitionKey(r.get(0)?)))?;
+    Ok(found.collect::<Result<_, _>>()?)
 }
 
 pub(super) fn open_sites(
