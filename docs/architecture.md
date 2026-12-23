@@ -73,12 +73,13 @@ A partial answer lists every reason that applies. A reason with a list of files 
 | Code | Meaning |
 | --- | --- |
 | `several_symbols` | The name matches several symbols and the operation starts from one |
-| `subject_not_found` | The operation starts from one symbol and no symbol has the name. An empty answer is then unknown, never verified, because a misspelled name would read as "nobody uses this". `definitions` and `search` never give this reason, and can return a verified empty answer. |
+| `subject_not_found` | The operation starts from one symbol and no symbol in scope has the name. It is left out if a file changed or a limit ended the work, because the symbol may then exist. An empty answer is then unknown, never verified, because a misspelled name would read as "nobody uses this". `definitions` and `search` never give this reason, and can return a verified empty answer. |
 | `stale_files` | Files that changed since they were indexed, with a flag that says whether the list is complete |
-| `skipped_files` | Files in scope that were not read or not indexed, for example because of their size, and submodules |
+| `skipped_files` | Files in scope that were not read or not indexed, for example because of their size, and submodules. Also a path in the request that has no file, or that is a link or goes through one. It is named as the caller wrote it, without the link's target. |
 | `unsupported_files` | Files in scope that are neither in a supported language nor on the list of [data files](design/graph-semantics.md#data-files), such as a shell script. The reason says which of them contain the name, and how many do, do not, or were not searched. That is a text search, so it can miss a name that is written with an escape or put together at run time, and the answer stays partial. If this is the only reason, nothing else is missing. |
 | `parse_errors` | Files that were not parsed without errors |
-| `unresolved_sites` | Sites that may reach the subject or define the name. That includes a `dispatch` site with an incomplete candidate list, evaluated code, an import by a computed name and an unexpanded macro. |
+| `unresolved_sites` | Sites that may reach the subject or define the name. That includes a `dispatch` site with an incomplete candidate list, evaluated code and an import by a computed name. |
+| `unexpanded_macros` | Files whose macros were not expanded. A macro can define a name or use the symbol without the index knowing it. Every Rust file in scope counts for now, because the index does not say which have macros, so no answer over Rust files is complete. |
 | `name_in_data_file` | A [data file](design/graph-semantics.md#data-files), such as `pyproject.toml`, contains the subject's name and may use it. The reason names the file. |
 | `limit_reached` | A limit ended the work. The reason names it. |
 
