@@ -1,8 +1,9 @@
-//! The rows of one generation. Any change to a table, a number below or the text of `facts` needs
-//! a new [`FORMAT`](super::FORMAT).
+//! The rows of one generation. Any change to a table, to what a value means or to a number below
+//! needs a new [`FORMAT`](super::FORMAT). The text of `facts` alone does not: only the updater reads
+//! it, and only from an index whose name has the digest of this very code.
 use super::OpenError;
 use crate::snapshot::Sha256;
-use crate::worktree::Entry;
+use crate::worktree::{Entry, sha256};
 use rusqlite::{Connection, OptionalExtension, Params, Row, Statement, Transaction, params};
 use std::collections::{BTreeMap, BTreeSet};
 use zexplore_syntax::edges::{Edge, EdgeKind, Outcome, Reason, Target};
@@ -32,6 +33,7 @@ CREATE TABLE IF NOT EXISTS file(
     possible_macro_calls INTEGER NOT NULL,
     problem INTEGER NOT NULL,
     open_sites INTEGER NOT NULL DEFAULT 0,
+    edges_digest TEXT,
     facts BLOB
 );
 CREATE INDEX IF NOT EXISTS file_problem ON file(path) WHERE problem = 1;
@@ -160,6 +162,12 @@ fn pack(facts: &FileFacts) -> Vec<u8> {
 fn unpack(bytes: &[u8]) -> Result<FileFacts, OpenError> {
     let json = lz4_flex::decompress_size_prepended(bytes).map_err(damaged)?;
     serde_json::from_slice(&json).map_err(damaged)
+}
+
+fn digest(edges: &[Edge]) -> String {
+    let mut text = Vec::new();
+    serde_json::to_writer(&mut text, edges).expect("edges are plain data");
+    sha256(&text).as_str().to_owned()
 }
 
 /// One path of the snapshot.
@@ -318,7 +326,8 @@ impl Update<'_> {
                      check_record = excluded.check_record, state = excluded.state,
                      parse_errors = excluded.parse_errors, depth_cutoffs = excluded.depth_cutoffs,
                      possible_macro_calls = excluded.possible_macro_calls,
-                     problem = excluded.problem, facts = excluded.facts",
+                     problem = excluded.problem, facts = excluded.facts,
+                     edges_digest = NULL",
             )?
             .execute(params![
                 file.path,
@@ -431,6 +440,18 @@ impl Update<'_> {
         edges: &[Edge],
     ) -> Result<bool, OpenError> {
         let file = self.file_id(path)?;
+        // Most files get the edges that they have. `put_file` removes the digest, because an edge
+        // counts definitions in the facts, and the same number can mean another one then.
+        let digest = digest(edges);
+        let mut same = self
+            .0
+            .prepare_cached("SELECT edges_digest IS ? FROM file WHERE id = ?")?;
+        if same.query_row(params![digest, file], |r| r.get(0))? {
+            return Ok(false);
+        }
+        self.0
+            .prepare_cached("UPDATE file SET edges_digest = ? WHERE id = ?")?
+            .execute(params![digest, file])?;
         let mut new: BTreeMap<At, EdgeRow> = BTreeMap::new();
         for edge in edges {
             let ((line, column, kind), row) = self.row(path, facts, edge)?;
