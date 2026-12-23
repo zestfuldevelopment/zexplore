@@ -150,18 +150,28 @@ impl View<'_> {
     pub fn references(&self, target: DefinitionKey) -> Result<Vec<StoredSite>, OpenError> {
         tables::references(&self.tx, target)
     }
-    /// The sites that keep an answer from being complete, up to `limit` of them.
-    pub fn open_sites(&self, which: Open, limit: u32) -> Result<First<StoredSite>, OpenError> {
-        tables::open_sites(&self.tx, which, limit)
+    /// The sites that keep an answer from being complete, in the files that pass `in_file`. A token
+    /// counts once, and the rows are all open edges of the first `limit` tokens.
+    pub fn open_sites(
+        &self,
+        which: Open,
+        limit: u32,
+        in_file: impl Fn(&str) -> bool,
+    ) -> Result<First<StoredSite>, OpenError> {
+        tables::open_sites(&self.tx, which, limit, in_file)
     }
     /// The definition's name and its aliases. An open site or a data file with any of them may
     /// mean this definition.
     pub fn names(&self, of: DefinitionKey) -> Result<Vec<String>, OpenError> {
         tables::names(&self.tx, of)
     }
-    /// The files that keep an answer from being complete, up to `limit` of them.
-    pub fn problem_files(&self, limit: u32) -> Result<First<(String, Problem)>, OpenError> {
-        tables::problem_files(&self.tx, limit)
+    /// The files that keep an answer from being complete and pass `in_file`, up to `limit` of them.
+    pub fn problem_files(
+        &self,
+        limit: u32,
+        in_file: impl Fn(&str) -> bool,
+    ) -> Result<First<(String, Problem)>, OpenError> {
+        tables::problem_files(&self.tx, limit, in_file)
     }
     /// The files without code that contain this name.
     pub fn data_files(&self, name: &str) -> Result<Vec<String>, OpenError> {
