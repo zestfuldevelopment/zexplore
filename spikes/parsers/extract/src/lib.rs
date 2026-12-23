@@ -3,6 +3,7 @@ pub mod lang;
 pub mod model;
 pub mod project;
 pub mod resolve;
+pub mod rows;
 pub mod scip_read;
 pub mod score;
 
