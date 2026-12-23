@@ -104,6 +104,7 @@ fn unrecorded(root: &Path) -> Vec<String> {
             let allowed = WITHOUT_RECORD.iter().any(|(language, kind, of, _)| {
                 *language == facts.language && *kind == node.kind() && *of == parent
             });
+            let allowed = allowed || facts.language == Language::Python && overload(node, source);
             if !allowed && !recorded.contains(&at) {
                 let kind = node.kind();
                 found.push(format!(
@@ -114,6 +115,20 @@ fn unrecorded(root: &Path) -> Vec<String> {
         }
     }
     found
+}
+
+/// The name of a Python `@overload` signature: like a TypeScript one, an overload of the
+/// function below it, to be listed with its declarations (ZEXP-95).
+fn overload(name: tree_sitter::Node, source: &[u8]) -> bool {
+    let function = name.parent().filter(|p| p.kind() == "function_definition");
+    let signature = function.filter(|f| f.child_by_field_name("name") == Some(name));
+    let Some(decorated) = signature.and_then(|f| f.parent()) else {
+        return false;
+    };
+    let mut cursor = decorated.walk();
+    decorated
+        .children(&mut cursor)
+        .any(|c| c.kind() == "decorator" && source[c.byte_range()].ends_with(b"overload"))
 }
 
 fn recorded(facts: &FileFacts) -> BTreeSet<(u32, u32)> {
