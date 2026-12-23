@@ -2,7 +2,7 @@
 
 [Requirements](../requirements.md) · [Verification](../verification-matrix.md) · [Graph semantics](../design/graph-semantics.md)
 
-**Plan, version 1. Nothing has been drawn, labelled or scored.** It covers part of the evidence for [EXP-ACC-001](../requirements.md#exp-acc-001), [EXP-ACC-002](../requirements.md#exp-acc-002) and [EXP-ACC-005](../requirements.md#exp-acc-005) in ZE-M1.
+**Plan, version 2. Nothing has been drawn, labelled or scored.** [What changed](#versions) is at the end. It covers part of the evidence for [EXP-ACC-001](../requirements.md#exp-acc-001), [EXP-ACC-002](../requirements.md#exp-acc-002) and [EXP-ACC-005](../requirements.md#exp-acc-005) in ZE-M1.
 
 The labelled fixtures are tiny, and the parser spike was tuned on them. Passing them shows no known error. This sample estimates how often the ZE-M1 engine is right on real code that nobody tuned it on. For each language it asks:
 
@@ -52,6 +52,25 @@ All strands share one machine and one account, so this rests on people keeping t
 
 If the engine changes afterwards, this sample has been seen, and a new claim needs a new sample.
 
+## What counts
+
+[Graph semantics](../design/graph-semantics.md) decides what a symbol and a reference are. For this sample:
+
+| | Counts | Does not count |
+| --- | --- | --- |
+| **Reference** | An edge of kind `calls`, `references`, `imports`, `re_exports` or `implements` to a measured symbol, `dispatch` included | `overrides`, the name in a definition, locals and parameters, external and unresolvable names |
+| **Definition** | A symbol of any kind except `module`. Fields, enum members and functions inside functions are symbols. | Locals and parameters |
+
+**Three things are not measured,** and the report says so:
+
+- **Modules,** in import paths and elsewhere. They are references, but the labels do not cover them. In `from a.b import c`, only `c` can count, and only if it is not a module.
+- **Attributes that only a method assigns,** such as `self.x = …` in Python. They are common, but no single place defines them.
+- **Keys of an object literal** that name no declared field.
+
+A name is **unmeasured** only if the labeller finds no measured symbol that it refers to. How it looks does not decide. A key can name a declared field, and `self.x` can name an attribute or method that the class or a base class declares. Then it is an ordinary reference.
+
+**One name can refer to two symbols,** as in the shorthand `{ name }`, which names a value and a field. The label lists both. In A, either is right. In B, the name counts as found only if the engine finds both.
+
 ## What is drawn
 
 The draws cover files of the repository's language, tests included. Files that the repository marks as generated or vendored are left out and listed.
@@ -63,17 +82,19 @@ The draws cover files of the repository's language, tests included. Files that t
 
 | Sample | Drawn from | For each repository | For each language |
 | --- | --- | --- | --- |
-| **A. Reported references** | Every reference in the frozen output, as a pair of site and target | 77 | 154 |
-| **B. References in the source** | Identifiers, in order | Until 50 are references to a symbol in the repository | 100 |
+| **A. Reported references** | Every reference in the frozen output to a place in the repository, as a pair of site and target | Until 77 count | 154 |
+| **B. References in the source** | Identifiers, in order | Until 50 are references to a measured symbol | 100 |
 | **C. Definitions in the source** | Lines, in order | Until 20 hold a definition | 40 |
 | **D. Whole answers** | The lines from C that hold a definition, in order | 10 symbols | 20 |
 
 - **A is drawn with replacement,** each time from all of the repository's reported references. One that is drawn twice is labelled once and counted twice. Candidates that the engine offers for an unresolved site are not reported references. This keeps the draws independent, which the floor needs.
+- **A leaves a draw out only if both are true:** the name at the site is unmeasured, and the place the engine points to holds no measured symbol. If only the first is true, the engine has named a wrong target, and the draw counts as wrong. The draws go on in order until 77 count. The report gives the number left out.
+- **That does not favour the engine.** Whether a draw is left out depends only on that reported reference, not on the draws before it. So the first 77 that count are still independent draws from all reported references that count. A draw that is wrong because it names a measured symbol is never left out.
 - **B and C skip nothing.** Every unit up to the last one gets a label, if only "local", "external" or "no definition". B says nothing about wrong reports: stopping at the 50th true reference would make them look rarer than they are.
 - **In C the unit is the line.** It counts as found only if the engine finds every definition on it. The report says how many lines hold more than one.
 - **D takes the first definition on each line** and asks for all its references. A symbol whose name appears more than 60 times in the repository's code is passed over, so common names are under-represented. If fewer than 10 are left, C's draw continues for D only.
 
-The labellers get A and B as one mixed list of positions. They are not told which draw a position came from, or what the engine said. The draw tool writes only positions. Its messages and errors never show engine output or name the draw. It hands out positions in batches, reads the labels, and says only whether more are needed. All of A is in the first batch, which is made large enough, from the trial, that B rarely needs another.
+The labellers get A and B as one mixed list of positions. They are not told which draw a position came from, or what the engine said. The draw tool writes only positions. Its messages and errors never show engine output or name the draw. It hands out positions in batches, reads the labels, and says only whether more are needed. The first batch is made large enough, from the trial, that A and B rarely need another.
 
 ## Labelling
 
@@ -82,11 +103,37 @@ The labellers get A and B as one mixed list of positions. They are not told whic
 - **Whole answers** list every site that names the symbol, including uses through import aliases and re-exports, which a search for the name misses.
 - **The second labeller** labels one unit in five again, the first in a new hash order, without seeing the first labels. That covers every kind of unit, including "local" and "no definition".
 
+**Each unit gets a short entry.** The tool numbers the units and shows each with its source line and the place marked. It reads a plain text file with one line for each fact:
+
+```text
+17 local
+18 external
+19 unmeasured
+20 definition
+21 calls src/config.rs:12 syntax
+22 calls src/legacy.rs:7 parse_config syntax   # imported under another name
+23 dispatch calls src/source.rs:4:8 types
+24 unresolvable
+25 references src/loader.ts:5 syntax
+25 references src/source.ts:9 types
+40 none
+41 defines parse_config
+50 site src/loader.rs:9 calls
+50 end
+```
+
+- **17 to 25 are identifiers.** `definition` is the name in a definition. 25 refers to two symbols. **40 and 41 are lines.** A line that holds two definitions has two entries. **50 is a whole answer,** closed by `end`.
+- **A place** is `path:line` if the name occurs once on that line, `path:line name` if the name there differs from the one at the site, and `path:line:column` if that is still ambiguous. The tool works out the column.
+- **A note** after `#` is not scored. explore-review sees it when settling.
+- **An error** gives the unit number and one of three causes: no entry, no such place, or ambiguous.
+
 **Agreement** is published for each language in two parts: whether a unit is a reference or definition in the repository, over all units labelled twice, and which target it has, over those that at least one labeller called a reference or definition. A unit that only one of them called that is a disagreement in both.
 
 **explore-review settles the differences** from the source. Both labellers run on the same model, so they can share a mistake that their agreement hides. explore-review runs on a different one, and also checks a random 10% of the labels nobody disagreed on, at least 40 for each language. Half of those are labelled references or definitions.
 
-**Only the settled labels fill the quotas.** After the differences are settled and the check is done, the draw tool counts again from the start of the order. B is the first 50 identifiers that qualify, C the first 20 lines, and D the first 10 symbols from those lines. If too few qualify, the next units in order go through both labelling steps, the settling and the check, until the quota is full. If more qualify, the later ones are published but not counted. If a repository runs out of units, take all it has and use the interval for unequal numbers below. Then the labels are sealed. Nothing is added or dropped after that.
+**Only the settled labels fill the quotas.** After the differences are settled and the check is done, the draw tool counts again from the start of the order. A is the first 77 draws that count, B the first 50 identifiers that qualify, C the first 20 lines, and D the first 10 symbols from those lines. If too few qualify, the next units in order go through both labelling steps, the settling and the check, until the quota is full. If more qualify, the later ones are published but not counted. If a repository runs out of units, take all it has and use the interval for unequal numbers below. Then the labels are sealed. Nothing is added or dropped after that.
+
+**The places that A's unmeasured sites point to** are looked at once those sites are settled, because the labellers must not see them. For a module, the tool compares the file and the kind that the engine reported, since a module has no name of its own to point at. For the rest, explore-review gets only the places, without the sites, and says for each whether it holds a measured symbol. The labels of those sites cannot change after that. If fewer than 77 draws then count, the next ones go through the same steps.
 
 **If there are fewer cases to check than asked for,** check all of them, and fill the gap from the other half where there is one. The report gives the number asked for and the number checked. This also holds for the check after scoring.
 
@@ -117,7 +164,7 @@ explore-lead accepted both floors on 2026-12-22, before anything was drawn. The 
 
 **Each repository is also shown on its own.** A language can pass while one repository is worse than 5%, and 77 draws are too few to rule that out unless none is wrong: one wrong answer already puts that repository's own upper bound at 6%. So the report says plainly, for each repository whose own bound is not under 5%, that it was "not shown to be under 5%, which is not the same as shown to be worse". The sentence stands next to the figures.
 
-If the engine fails on a repository or reports no reference in it, the language is **undetermined**, which does not meet the floor.
+If the engine fails on a repository, or reports no reference in it that counts, the language is **undetermined**, which does not meet the floor.
 
 **Complete answers that left something out: none in D.** This is only one kind of false completeness. An answer can also be wrong to claim `complete` because of an unresolved call that might reach the symbol, and D does not label those. The fixtures do. With 20 answers in a language, finding none still allows a rate of up to 14% of queries. Over all 60 it allows up to 5%.
 
@@ -165,4 +212,13 @@ These are the intervals for figures with a full quota:
 - The results describe these six repositories. Two for each language are too few to say how much repositories differ, or to speak for all code in a language.
 - The labels are readings by language models. The check by a different model makes a shared mistake less likely, but does not rule it out.
 - Wrong reports of definitions are not sampled. References inside comments, strings and interpolated strings are missing from B. If the engine reports one, A can draw it.
+- Modules, attributes that only a method assigns, and object keys without a declared field are not measured. An engine could be poor at them without any figure here showing it.
+- For the places that unmeasured sites point to, explore-review sees part of the engine's output before the labels are sealed. They do not see the sites, but could guess some.
 - The secrecy rests on trust.
+
+## Versions
+
+| Version | Date | Change |
+| --- | --- | --- |
+| 1 | 2026-12-22 | First plan |
+| 2 | 2026-12-23 | Made before anything was drawn. Says what counts as a reference and a definition and what is not measured, when a draw in A is left out, and how a label is written. The sizes and both floors are unchanged. |
