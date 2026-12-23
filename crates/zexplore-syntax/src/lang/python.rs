@@ -539,6 +539,7 @@ fn assignment(b: &mut Builder, node: Node, scope: ScopeId, depth: u32, first: u3
             .any(|binding| !matches!(binding, Binding::Local { .. }))
         {
             let taken = Binding::Local {
+                name_at: Builder::position(name),
                 written_type: None,
                 from: None,
                 or_constant: None,
