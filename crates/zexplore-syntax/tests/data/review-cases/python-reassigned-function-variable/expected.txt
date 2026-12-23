@@ -1,0 +1,5 @@
+# A call of a variable that holds a function is open, whether it is assigned again or not.
+a.py:5 pick calls Unresolved unresolved FunctionValue
+a.py:5 pick references Syntactic -> a.py#pick
+a.py:6 pick_once calls Unresolved unresolved FunctionValue
+a.py:6 pick_once references Syntactic -> a.py#pick_once

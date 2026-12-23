@@ -1,0 +1,15 @@
+# A `let` or `var` can get another value, so a call of it is open also where its first value
+# is a function written in place. It stays open where nothing assigns it again. A `const` is
+# the function, and its call is certain.
+a.ts:8 pickFixed calls Syntactic -> a.ts#pickFixed
+a.ts:9 pick calls Unresolved unresolved FunctionValue
+a.ts:9 pick references Syntactic -> a.ts#pick
+a.ts:10 pickOnce calls Unresolved unresolved FunctionValue
+a.ts:10 pickOnce references Syntactic -> a.ts#pickOnce
+a.ts:11 pickVar calls Unresolved unresolved FunctionValue
+a.ts:11 pickVar references Syntactic -> a.ts#pickVar
+b.ts:3 pickFixed calls Syntactic -> a.ts#pickFixed
+b.ts:4 pick calls Unresolved unresolved FunctionValue
+b.ts:4 pick references Syntactic -> a.ts#pick
+b.ts:5 pick calls Unresolved unresolved FunctionValue
+b.ts:5 pick references Syntactic -> a.ts#pick
