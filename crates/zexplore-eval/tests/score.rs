@@ -226,6 +226,20 @@ fn example(labelling: &str) -> TempDir {
     temp
 }
 
+/// Changes the labels and floors of the example, and records them again.
+fn relabelled(change: impl Fn(&mut Value, &mut Value)) -> TempDir {
+    let fixtures = example("exhaustive");
+    let read = |path: &Path| serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+    let path = fixtures.path().join("tiny/labels.json");
+    let (mut labels, mut floors) = (read(&path), read(&fixtures.path().join("floors.json")));
+    change(&mut labels, &mut floors);
+    floors["fixtures"]["tiny"]["labels_sha256"] = json!(write(&path, &labels));
+    let sha256 = write(&fixtures.path().join("floors.json"), &floors);
+    let recorded = format!("{sha256}  floors.json\n");
+    std::fs::write(fixtures.path().join("floors.sha256"), recorded).unwrap();
+    fixtures
+}
+
 fn asked(operation: &str, target: Value, result: Value) -> Value {
     json!({"fixture": "tiny", "result": result,
         "request": {"version": 1, "operation": operation, "target": target}})
@@ -406,6 +420,112 @@ fn exp_acc_005_a_selected_label_file_grades_only_what_it_lists() {
         };
         assert_eq!((has("wrong"), has("left_out")), (wrong, !wrong), "{at:?}");
     }
+}
+
+/// "No uses" is complete only if the one symbol that was asked for was found.
+#[test]
+fn exp_cov_003_no_uses_of_a_symbol_that_was_not_found_is_not_complete() {
+    let run = || symbol(("app.py", 4, 5), "function", SYNTACTIC);
+    let load = || symbol(("lib.py", 1, 5), "function", SYNTACTIC);
+    for (subjects, faults) in [
+        (vec![run()], 0),
+        (vec![], 1),
+        (vec![load()], 1),
+        (vec![run(), load()], 1),
+    ] {
+        let mut results = faulty();
+        results[5]["result"] = references(subjects, vec![], vec![]);
+        // `run` has no uses. The same answer to a labelled query counts for the floor.
+        let labelled = relabelled(|labels, floors| {
+            let query = json!({"id": "references-run", "operation": "references",
+                "subject": "app.py#run",
+                "expected": {"completeness": "complete", "results": [], "blockers": []}});
+            labels["queries"].as_array_mut().unwrap().push(query);
+            floors["languages"]["python"]["queries"]["complete"] = json!(3);
+        });
+        let report = graded(example("exhaustive").path(), &results);
+        let elsewhere = list(&report, "false_completeness_elsewhere").len();
+        assert_eq!(elsewhere, faults);
+
+        let mut path = results[5].clone();
+        path["request"]["target"]["path"] = json!("app.py");
+        results.push(path);
+        let report = graded(labelled.path(), &results);
+        let named = json!("tiny: references-run");
+        let counted = list(&report, "false_completeness").contains(&named);
+        assert_eq!(counted, faults == 1);
+        assert_eq!(report["complete_claims"]["count"], 2 - faults);
+    }
+}
+
+/// Modules are left out, and so are their uses, even if a function has the same name.
+#[test]
+fn exp_acc_005_modules_and_their_uses_are_left_out() {
+    let fixtures = relabelled(|labels, _| labels["symbols"][0]["name"] = json!("run"));
+    let module = || symbol(("app.py", 1, 1), "module", SYNTACTIC);
+    let run = || symbol(("app.py", 4, 5), "function", SYNTACTIC);
+    let several = || vec![json!({"code": "several_symbols"})];
+    let with = |site_at| {
+        let mut results = faulty();
+        results[4]["result"] = definitions(vec![run(), module()], vec![]);
+        let sites = vec![site(site_at, "references", 1, SYNTACTIC)];
+        results[5]["result"] = references(vec![run(), module()], sites, several());
+        graded(fixtures.path(), &results)
+    };
+    // Nothing is labelled at the `lib` in `from lib import …`.
+    let report = with(("app.py", 1, 6));
+    let left_out: Vec<_> = list(&report, "left_out").iter().map(|c| &c["at"]).collect();
+    assert_eq!(left_out, ["app.py:1:1", "app.py:1:35", "app.py:1:6"]);
+    assert_eq!(list(&report, "wrong").len(), 3, "as without the module");
+    // At a labelled site the module is a wrong target.
+    let report = with(("app.py", 5, 5));
+    let wrong = list(&report, "wrong").iter();
+    let wrong: Vec<_> = wrong.filter(|c| c["at"] == "app.py:5:5").collect();
+    assert_eq!(wrong[0]["says"], "another target is labelled here");
+    // A module with another name is not what was asked for.
+    let mut results = faulty();
+    results[0]["result"] = definitions(vec![module()], several());
+    let report = graded(fixtures.path(), &results);
+    let says = |c: &Value| c["at"] == "app.py:1:1" && c["says"] != "";
+    assert!(list(&report, "wrong").iter().any(says));
+}
+
+/// Two labelled queries can be one request. It is asked once and counts for both.
+#[test]
+fn exp_acc_005_queries_with_one_request_are_asked_once() {
+    let fixtures = relabelled(|labels, floors| {
+        let mut query = labels["queries"][2].clone();
+        query["id"] = json!("references-load-all-again");
+        labels["queries"].as_array_mut().unwrap().push(query);
+        floors["languages"]["python"]["queries"]["complete"] = json!(3);
+    });
+    assert_eq!(questions(fixtures.path()).unwrap().len(), 8);
+    let report = graded(fixtures.path(), &faulty());
+    assert_eq!(
+        report["false_completeness"],
+        json!([
+            "tiny: references-load-all",
+            "tiny: references-load-all-again"
+        ])
+    );
+}
+
+/// The limits are for all languages together.
+#[test]
+fn exp_acc_005_two_languages_do_not_each_use_up_a_limit() {
+    let mut lines = perfect();
+    for (fixture, name) in [(PYTHON, "parse_config_line"), (RUST, "parse_config_line")] {
+        change_sites(&mut lines, fixture, name, |sites| {
+            let mut wrong = sites[0].clone();
+            wrong["at"]["line"] = json!(1);
+            sites.push(wrong);
+        });
+    }
+    let report = graded(&corpus(), &lines);
+    assert_eq!(
+        report["failures"],
+        json!(["wrong: 2, and at most 0 is allowed"])
+    );
 }
 
 // The real fixtures, with answers made from their labels.

@@ -232,6 +232,18 @@ impl Fixture {
         })
     }
 
+    /// The symbol that a returned one is. A file's own module is known by its kind, because
+    /// something else can be named at the same place.
+    fn returned(&self, at: &Place, kind: &str) -> Option<&Symbol> {
+        let is_file = |s: &&Symbol| s.is_file_module() && s.file == at.0;
+        let file = || self.labels.symbols.iter().find(is_file);
+        let whole_file = kind == "module" && (at.1, at.2) == (1, 1);
+        whole_file
+            .then(file)
+            .flatten()
+            .or_else(|| self.named_at(at))
+    }
+
     /// Whether anything is labelled at a place.
     fn labelled_at(&self, place: &Place) -> bool {
         let sites = self.labels.edges.iter().map(|e| &e.site);
@@ -285,7 +297,7 @@ impl Fixture {
                     operation,
                     name: name.into(),
                     path: None,
-                    label: None,
+                    labels: vec![],
                 });
             }
         }
@@ -298,13 +310,11 @@ impl Fixture {
                 operation: q.operation,
                 name: name.cloned().unwrap_or_default(),
                 path: subject.map(|s| s.file.clone()),
-                label: Some(q.id.clone()),
+                labels: vec![q.id.clone()],
             };
-            let same = asked
-                .iter_mut()
-                .find(|a| a.request() == question.request() && a.label.is_none());
+            let same = asked.iter_mut().find(|a| a.request() == question.request());
             match same {
-                Some(same) => same.label = question.label,
+                Some(same) => same.labels.extend(question.labels),
                 None => asked.push(question),
             }
         }
@@ -361,8 +371,9 @@ struct Question {
     operation: Operation,
     name: String,
     path: Option<String>,
-    /// The labelled query that this asks.
-    label: Option<String>,
+    /// The labelled queries that this asks. Two about symbols that share a name and a file are
+    /// one request.
+    labels: Vec<String>,
 }
 
 impl Question {
@@ -635,7 +646,7 @@ struct Graded {
     other_kind: BTreeSet<Claim>,
     overclaimed: BTreeSet<Claim>,
     wrong: BTreeSet<Claim>,
-    /// Alias tokens, named modules, and places a selected label file does not cover.
+    /// Alias tokens, modules and their uses, and places a selected label file does not cover.
     left_out: BTreeSet<Claim>,
     complete_claims: usize,
     false_completeness: Vec<String>,
@@ -721,6 +732,7 @@ impl Fixture {
                 (a, b) => a.min(b),
             };
         };
+        let mut subject_found = true;
         match answer {
             Answer::Definitions { symbols } => {
                 for symbol in symbols {
@@ -735,6 +747,10 @@ impl Fixture {
                 for subject in subjects {
                     targets.push(self.definition(question, subject, to).1);
                 }
+                // Without uses there is nothing else to miss. "No uses" of a symbol that was not
+                // found, or of several, is no complete answer.
+                let is_subject = |t: &Symbol| t.kind != SymbolKind::Module && question.names(t);
+                subject_found = matches!(targets[..], [Some(t)] if is_subject(t));
                 for site in sites {
                     let target = (targets[site.to], &subjects[site.to]);
                     for (id, grade) in self.reference(question, site, target, to) {
@@ -744,7 +760,7 @@ impl Fixture {
             }
         }
 
-        let mut results_missing = false;
+        let mut results_missing = !subject_found;
         for (id, place) in expected {
             let grade = reported.get(id).copied().unwrap_or_else(|| {
                 results_missing = true;
@@ -753,12 +769,14 @@ impl Fixture {
             to.note(fact, id, grade);
         }
         if claimed.complete {
-            let wrong = results_missing || !self.may_be_complete(question);
-            match (wrong, &question.label) {
-                (true, Some(label)) => to.false_completeness.push(self.fact(label)),
-                (true, None) => to.other_false_completeness.push(shown_question),
-                (false, Some(_)) => to.complete_claims += 1,
-                (false, None) => {}
+            let labels = &question.labels;
+            if !results_missing && self.may_be_complete(question) {
+                to.complete_claims += labels.len();
+            } else if labels.is_empty() {
+                to.other_false_completeness.push(shown_question);
+            } else {
+                let labels = labels.iter().map(|label| self.fact(label));
+                to.false_completeness.extend(labels);
             }
         }
         Ok(())
@@ -772,7 +790,7 @@ impl Fixture {
         to: &mut Graded,
     ) -> (Verdict, Option<&Symbol>) {
         let at = place(&symbol.citation, &symbol.name_at);
-        let label = self.named_at(&at);
+        let label = self.returned(&at, &symbol.kind);
         let mut claim = Claim {
             fixture: self.name.clone(),
             fact: Fact::Definition,
@@ -875,6 +893,8 @@ impl Fixture {
             (Verdict::Wrong, format!("not what was asked for: {asked}"))
         } else if is_alias {
             (Verdict::LeftOut, "alias token".into())
+        } else if target.is_some_and(|t| t.kind == SymbolKind::Module) && !self.labelled_at(&at) {
+            (Verdict::LeftOut, "uses of modules are not labelled".into())
         } else if !covered {
             (Verdict::LeftOut, "nothing is labelled here".into())
         } else if here.iter().any(is_candidate) {
@@ -903,6 +923,8 @@ impl Fixture {
 #[derive(Debug, Serialize)]
 pub struct Report {
     pub passed: bool,
+    /// Limits that all languages together exceed.
+    failures: Vec<String>,
     floors_version: u32,
     floors_sha256: String,
     results_sha256: String,
@@ -919,8 +941,8 @@ pub struct Report {
     false_completeness_elsewhere: Vec<String>,
     /// The right symbol or target, with another kind than the label. It has no floor.
     other_kind: BTreeSet<Claim>,
-    /// Claims that are neither right nor wrong: alias tokens, named modules, and places that a
-    /// selected label file does not cover.
+    /// Claims that are neither right nor wrong: alias tokens, modules and their uses, and places
+    /// that a selected label file does not cover.
     left_out: BTreeSet<Claim>,
     unanswered: Vec<String>,
 }
@@ -1018,6 +1040,7 @@ pub fn score(fixtures: &Path, results: &str) -> Result<Report> {
 
     let mut report = Report {
         passed: false,
+        failures: vec![],
         floors_version: floors.version,
         floors_sha256,
         results_sha256: digest::sha256(results.as_bytes()),
@@ -1115,6 +1138,7 @@ impl Report {
     }
 
     fn decide(&mut self, floors: &Floors) {
+        let mut totals: BTreeMap<&str, (usize, usize)> = BTreeMap::new();
         for (name, language) in &mut self.languages {
             let allowed = floors.languages[name].queries.complete;
             language.complete_claims.of = allowed;
@@ -1135,13 +1159,20 @@ impl Report {
                     floors.at_most.false_completeness,
                 ),
             ] {
-                if count > most {
-                    let failure = format!("{what}: {count}, and at most {most} is allowed");
-                    language.failures.push(failure);
-                }
+                language.failures.extend(exceeded(what, count, most));
+                totals.entry(what).or_insert((0, most)).0 += count;
             }
             language.passed = language.failures.is_empty();
         }
-        self.passed = self.languages.values().all(|l| l.passed);
+        // The limits are for the whole corpus, so two languages cannot each use them up.
+        let all = totals.into_iter();
+        self.failures = all
+            .filter_map(|(what, (count, most))| exceeded(what, count, most))
+            .collect();
+        self.passed = self.failures.is_empty() && self.languages.values().all(|l| l.passed);
     }
+}
+
+fn exceeded(what: &str, count: usize, most: usize) -> Option<String> {
+    (count > most).then(|| format!("{what}: {count}, and at most {most} is allowed"))
 }
