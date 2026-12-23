@@ -384,7 +384,7 @@ impl World<'_> {
                 let Some(class) = self.self_type(file, site.scope, trail) else {
                     return Answer::Unresolved(Reason::UntypedReceiver);
                 };
-                match self.type_member(class, name, want, trail) {
+                match self.on_this(class, name, want, trail) {
                     Found::Items(items) => {
                         let (own, _) = self.own_members(class, name);
                         let trusted = language != Language::Rust
@@ -894,7 +894,7 @@ impl World<'_> {
             for base in bases {
                 match base.one() {
                     Some(base) => {
-                        if let Found::Items(items) = self.type_member(base, name, want, trail) {
+                        if let Found::Items(items) = self.on_this(base, name, want, trail) {
                             return Answer::To(items, Syntactic);
                         }
                     }
