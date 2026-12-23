@@ -872,3 +872,59 @@ fn exp_acc_001_the_other_places_that_declare_a_symbol_follow_an_update() {
         });
     }
 }
+
+/// Every edge of the file is there, with what may run instead, and none of another file.
+#[test]
+fn exp_cov_003_the_edges_of_a_file_are_listed_with_their_candidates() {
+    let dir = Dir::new("edges");
+    let mut code = code();
+    let to = |path| target(path, "parse_config");
+    let dispatch = Outcome::Dispatch {
+        to: to("src/config.py"),
+        candidates: vec![to("src/legacy.py"), to("src/config.py")],
+        complete: true,
+    };
+    code[2].2 = vec![
+        edge(EdgeKind::References, 4, 5, Some(0), exact("src/legacy.py")),
+        edge(EdgeKind::References, 4, 5, Some(0), exact("src/config.py")),
+        edge(EdgeKind::Calls, 4, 5, Some(0), dispatch),
+        edge(EdgeKind::Calls, 2, 1, None, Outcome::External),
+        edge(EdgeKind::Overrides, 3, 5, Some(0), exact("src/legacy.py")),
+    ];
+    build(&dir, &code);
+    with_view(&dir, |view| {
+        let key = |path, name| view.definition(path, name).unwrap().unwrap().key;
+        let (config, legacy) = (
+            key("src/config.py", "parse_config"),
+            key("src/legacy.py", "parse_config"),
+        );
+        let edges = view.edges("src/main.py").unwrap();
+        let shown: Vec<_> = edges
+            .iter()
+            .map(|e| (e.at.line, e.kind, e.to, e.candidates.clone(), e.open))
+            .collect();
+        let mut both = vec![config, legacy];
+        both.sort();
+        use EdgeKind::{Calls, Overrides, References};
+        // Two edges of one token and kind are in the order in which they were put.
+        assert_eq!(
+            shown,
+            [
+                (2, Calls, None, vec![], false),
+                (3, Overrides, Some(legacy), vec![], false),
+                (4, Calls, Some(config), both.clone(), false),
+                (4, References, Some(legacy), vec![], false),
+                (4, References, Some(config), vec![], false),
+            ]
+        );
+        let open = &view.edges("src/plugin.py").unwrap()[0];
+        assert_eq!((open.to, &open.candidates, open.open), (None, &both, true));
+        assert_eq!(open.class, EvidenceClass::Unresolved);
+        assert!(view.edges("src/config.py").unwrap().is_empty());
+        assert!(view.edges("absent.py").unwrap().is_empty());
+
+        let run = key("src/main.py", "run");
+        assert_eq!(view.overridden(run).unwrap(), [legacy]);
+        assert!(view.overridden(legacy).unwrap().is_empty());
+    });
+}
