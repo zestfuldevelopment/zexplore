@@ -251,5 +251,8 @@ pub struct FileFacts {
     /// `obj.read = f` or `setattr(A, "read", f)`. A method of such a name may not be what
     /// runs.
     pub assigned_members: BTreeSet<String>,
+    /// The modules that this file takes as one value with `require` in TypeScript, each at
+    /// the string that writes its path. The resolver does not follow what becomes of them.
+    pub required: Vec<Token>,
     pub gaps: Gaps,
 }

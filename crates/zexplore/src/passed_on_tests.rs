@@ -52,6 +52,32 @@ fn exp_cov_002_a_module_that_is_passed_on_takes_its_symbols_with_it() {
             "import ns = require('./plugins');\nregister(ns);\n".into(),
             true,
         ),
+        // `require` as a call, which the resolver does not bind.
+        (
+            "required member",
+            "require('./plugins').save();\n".into(),
+            false,
+        ),
+        (
+            "required names",
+            "const { save } = require('./plugins');\nsave();\n".into(),
+            false,
+        ),
+        (
+            "required only to run",
+            "require('./plugins');\n".into(),
+            false,
+        ),
+        (
+            "required whole",
+            "const ns = require('./plugins');\nregister(ns);\n".into(),
+            true,
+        ),
+        (
+            "required rest",
+            "const { ...rest } = require('./plugins');\n".into(),
+            true,
+        ),
         (
             "dynamic",
             "export async function all() { register(await import('./plugins')); }\n".into(),
@@ -117,6 +143,21 @@ fn exp_cov_002_a_module_that_is_passed_on_takes_its_symbols_with_it() {
         if open_places(&files).is_empty() == is_open {
             wrong.push(format!("python {name}"));
         }
+    }
+    // A question limited to a folder: a file outside it passes the module on.
+    let main = "import * as ns from '../app/plugins';\nregister(ns);\n";
+    let run = "export function run(o: any) { o.go(); }\n";
+    let module = "export function load() {}\nexport function save() {}\n";
+    let files = [
+        ("app/plugins.ts", module),
+        ("app/run.ts", run),
+        ("lib/main.ts", main),
+    ];
+    let project = resolved("passed-on", &files);
+    let question = in_file("load", "app/plugins.ts");
+    let in_folder = project.ask(with(question, "scope", json!(["app"])));
+    if unresolved(&in_folder).0.is_empty() {
+        wrong.push("typescript outside the folder".into());
     }
     assert!(wrong.is_empty(), "{wrong:#?}");
 }

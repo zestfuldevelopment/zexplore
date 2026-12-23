@@ -101,6 +101,7 @@ impl World<'_> {
             out.append(&mut edges);
         }
         self.export_edges(file, out);
+        self.required_edges(file, out);
         self.override_edges(file, out);
     }
 
@@ -973,6 +974,17 @@ impl World<'_> {
         if !head && !called.is_empty() && !called.contains(&local.text) {
             for edge in &mut out[before..] {
                 edge.alias = Some(local.clone());
+            }
+        }
+    }
+
+    /// `require("./m")` imports the module, whatever the file then does with it.
+    fn required_edges(&self, file: usize, out: &mut Vec<Edge>) {
+        for path in &self.files[file].facts.required {
+            let module = self.typescript_module(file, &path.text);
+            if let super::modules::Module::Found { item, .. } = module {
+                let answer = Answer::To(vec![item], Syntactic);
+                self.emit(EdgeKind::Imports, path, None, answer, out);
             }
         }
     }

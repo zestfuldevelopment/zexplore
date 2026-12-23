@@ -136,6 +136,7 @@ fn on_this_thread(grammar: Grammar, source: &[u8]) -> FileFacts {
             imports: Vec::new(),
             exports: Vec::new(),
             assigned_members: BTreeSet::new(),
+            required: Vec::new(),
             gaps: Gaps {
                 parse_errors: count_errors(&tree),
                 ..Gaps::default()

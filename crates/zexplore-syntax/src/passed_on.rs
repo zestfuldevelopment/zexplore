@@ -13,7 +13,9 @@ use crate::lang::Grammar;
 
 /// The places of the names in `source` that are not written as `name.member`, in an import, in a
 /// re-export from another module or in a type. A module that is written at one of them is passed
-/// on with all that it offers. What is not sure counts as one.
+/// on with all that it offers. What is not sure counts as one. TypeScript's `require` counts at
+/// the string that writes the path, unless members are only read from it: `import x = require(..)`
+/// always does, because the resolver does not follow `x`.
 pub fn passed_on(grammar: Grammar, source: &[u8]) -> BTreeSet<Position> {
     let tree = grammar.parser().parse(source, None);
     let tree = tree.expect("a parser with a language and no time limit returns a tree");
@@ -35,13 +37,9 @@ pub fn passed_on(grammar: Grammar, source: &[u8]) -> BTreeSet<Position> {
             "identifier" | "property_identifier" | "shorthand_property_identifier"
         );
         if is_name && !is_only_read_from(node, language, source) {
-            let at = node.start_position();
-            found.insert(Position {
-                line: at.row as u32 + 1,
-                column: at.column as u32 + 1,
-            });
+            found.insert(position(node));
         }
-        // `import ns = require("x")` is an `import_statement` too.
+        found.extend(required(node, language, source));
         if !is_import && cursor.goto_first_child() {
             continue;
         }
@@ -50,6 +48,37 @@ pub fn passed_on(grammar: Grammar, source: &[u8]) -> BTreeSet<Position> {
                 return found;
             }
         }
+    }
+}
+
+fn position(node: Node) -> Position {
+    let at = node.start_position();
+    Position {
+        line: at.row as u32 + 1,
+        column: at.column as u32 + 1,
+    }
+}
+
+/// The path string of the `require` at `node` whose module is passed on.
+fn required(node: Node, language: Language, source: &[u8]) -> Option<Position> {
+    match node.kind() {
+        "import_statement" => {
+            let mut cursor = node.walk();
+            let clause = node
+                .named_children(&mut cursor)
+                .find(|c| c.kind() == "import_require_clause")?;
+            clause.child_by_field_name("source").map(position)
+        }
+        "call_expression" => {
+            let function = node.child_by_field_name("function")?;
+            let path = node.child_by_field_name("arguments")?.named_child(0)?;
+            let is_require = &source[function.byte_range()] == b"require";
+            // A statement of its own keeps no value.
+            let is_kept = (node.parent()).is_none_or(|p| p.kind() != "expression_statement");
+            let is_whole = is_kept && !is_only_read_from(node, language, source);
+            (is_require && is_whole).then(|| position(path))
+        }
+        _ => None,
     }
 }
 

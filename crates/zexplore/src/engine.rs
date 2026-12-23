@@ -734,14 +734,24 @@ impl Work<'_> {
                 if grammar.language() != Language::TypeScript {
                     continue;
                 }
-                // One that changed meanwhile may export it now.
-                let Some(bytes) = self.bytes_anywhere(&path)? else {
-                    return Ok(true);
+                let outside;
+                let bytes = match self.elsewhere.indexed.get(&path) {
+                    Some(Entry::File { sha256 }) => {
+                        outside = self.engine.worktree.bytes(&path, sha256);
+                        // One that changed meanwhile may export it now.
+                        let Some(bytes) = &outside else {
+                            return Ok(true);
+                        };
+                        bytes
+                    }
+                    // A changed file outside keeps the answer from being complete anyway.
+                    _ if !self.scope.contains(&path) => return Ok(true),
+                    _ => self.bytes(&path)?,
                 };
-                if memchr::memmem::find(&bytes, b"default").is_none() {
+                if memchr::memmem::find(bytes, b"default").is_none() {
                     continue;
                 }
-                let exports = extract(grammar, &bytes).exports;
+                let exports = extract(grammar, bytes).exports;
                 if (exports.iter()).any(|e| e.exported.text == "default" && e.local.at == at) {
                     return Ok(true);
                 }
@@ -936,9 +946,6 @@ impl Work<'_> {
                 }
                 if offers(site.kind) {
                     modules.push((site.path.clone(), String::new()));
-                }
-                if site.kind == Imports {
-                    continue;
                 }
                 if !written.contains_key(&site.path) {
                     let grammar = grammar(&site.path)?;

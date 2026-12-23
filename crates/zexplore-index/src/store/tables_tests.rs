@@ -49,6 +49,7 @@ fn facts(definitions: Vec<Definition>) -> FileFacts {
         imports: Vec::new(),
         exports: vec![],
         assigned_members: Default::default(),
+        required: Default::default(),
         gaps: Gaps::default(),
     }
 }

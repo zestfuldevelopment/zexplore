@@ -390,7 +390,17 @@ fn visit(b: &mut Builder, node: Node, scope: ScopeId, depth: u32, start: Option<
                 walk_children(b, body, inner, d, None);
             }
         }
-        "import_statement" => import(b, node, scope),
+        "import_statement" => {
+            // `import x = require("./m")`.
+            for clause in children(node) {
+                if clause.kind() == "import_require_clause"
+                    && let Some(source) = clause.child_by_field_name("source")
+                {
+                    required(b, source);
+                }
+            }
+            import(b, node, scope);
+        }
         "export_statement" => export(b, node, scope, d, first),
         "assignment_expression" | "augmented_assignment_expression" => {
             if let Some(left) = node.child_by_field_name("left") {
@@ -415,6 +425,14 @@ fn visit(b: &mut Builder, node: Node, scope: ScopeId, depth: u32, start: Option<
                 .or_else(|| node.child_by_field_name("constructor"));
             if let Some(f) = f {
                 callee(b, f, scope, d);
+                let arguments = node.child_by_field_name("arguments");
+                if f.kind() == "identifier"
+                    && b.text(f) == "require"
+                    && let Some(source) = arguments.and_then(|a| a.named_child(0))
+                    && source.kind() == "string"
+                {
+                    required(b, source);
+                }
             }
             if let (Some(f), Some(a)) = (f, node.child_by_field_name("arguments")) {
                 set_members(b, f, a, scope);
@@ -948,6 +966,13 @@ fn dotted(name: Node) -> Vec<Node> {
         }
     }
     parts
+}
+
+/// The module path in the string `source` of a `require`.
+fn required(b: &mut Builder, source: Node) {
+    let text = unquote(&b.text(source));
+    let at = b.token(source).at;
+    b.facts.required.push(Token { text, at });
 }
 
 fn unquote(s: &str) -> String {
