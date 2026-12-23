@@ -35,7 +35,7 @@ const LABELS: &[(&str, &str)] = &[
     ),
     ("app.py:3:4", "calls lib.py:1 syntax"),
     ("app.py:4:1", "unmeasured"),
-    ("app.py:4:5", "calls lib.py:1 types"),
+    ("app.py:4:5", "calls lib.py:1 syntax"),
     ("lib.py:1", "defines parse"),
     ("lib.py:2", "defines parse_config"),
     ("app.py:1", "none"),
@@ -304,8 +304,13 @@ fn exp_acc_001_rust_is_sealed_without_whole_answers() {
     // Two similarly named functions, and a use of each.
     let rust = "fn parse() {}\nfn parse_config() { parse() }\nfn main() { parse_config() }\n";
     let python = "def parse(): pass\ndef parse_config(): parse()\ndef main(): parse_config()\n";
+    let typescript = "function parse() {}\nfunction parse_config() { parse() }\nfunction main() { parse_config() }\n";
     let whole = ["whole-first", "whole-second", "whole-settled"];
-    for (language, file, text) in [("rust", "main.rs", rust), ("python", "main.py", python)] {
+    for (language, file, text) in [
+        ("rust", "main.rs", rust),
+        ("python", "main.py", python),
+        ("typescript", "main.ts", typescript),
+    ] {
         let f = Fixture::with(&format!("d-{language}"), false, &[(file, text.as_bytes())]);
         f.language(language);
         f.batches(json!([{"pairs": 385, "names": 99, "lines": 99}]));
@@ -353,7 +358,7 @@ fn exp_acc_001_rust_is_sealed_without_whole_answers() {
         f.put("second.txt", &own.collect::<String>());
 
         let said = f.ok(&["next"]);
-        if language == "python" {
+        if language != "rust" {
             assert!(said.starts_with("Whole answers are needed"), "{said}");
             let refused = f.run(&["seal"]).unwrap_err();
             assert!(refused.contains("still missing"), "{refused}");

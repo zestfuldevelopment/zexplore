@@ -458,7 +458,8 @@ impl<'a> Sample<'a> {
             if own == most {
                 break;
             }
-            if self.named(place) == 1 {
+            // None at all if the lexer takes the name for a keyword, as in a method `catch`.
+            if self.named(place) <= 1 {
                 if unused == most / 5 {
                     continue;
                 }
