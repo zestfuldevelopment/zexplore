@@ -113,6 +113,7 @@ pub enum Gap {
     /// These files were not read, for example because of their size. A submodule is one path here,
     /// because none of its files are indexed. A requested path that is a link, or goes through
     /// one, is here as it was requested, without the link's target.
+    /// `total` also counts files that the request leaves out, if a target can depend on them.
     SkippedFiles {
         paths: Vec<String>,
         total: u64,

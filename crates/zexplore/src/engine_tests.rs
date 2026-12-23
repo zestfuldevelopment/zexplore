@@ -70,7 +70,24 @@ impl Project {
         fs::write(path, text).unwrap();
     }
 
+    fn git(&self, args: &[&str]) -> String {
+        let out = std::process::Command::new("git")
+            .current_dir(&self.engine.worktree.root)
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .args(args)
+            .output()
+            .unwrap();
+        let error = String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.success(), "git {args:?}: {error}");
+        String::from_utf8(out.stdout).unwrap().trim().into()
+    }
+
     fn index(&self, edges: &[Value]) {
+        self.index_as(edges, |_, _| ());
+    }
+    /// `alter` can make the index say something about a file that is not so.
+    fn index_as(&self, edges: &[Value], alter: impl Fn(&str, &mut FileFacts)) {
         let mut known = Known::default();
         let worktree = &self.engine.worktree;
         let listing = worktree.check(None, &mut known).unwrap();
@@ -78,7 +95,9 @@ impl Project {
         let mut facts: BTreeMap<&str, FileFacts> = BTreeMap::new();
         for (path, entry) in &listing.entries {
             if let (Entry::File { sha256 }, Some(g)) = (entry, Grammar::from_path(path)) {
-                facts.insert(path, extract(g, &bytes(path, sha256)));
+                let mut of_file = extract(g, &bytes(path, sha256));
+                alter(path, &mut of_file);
+                facts.insert(path, of_file);
             }
         }
         let snapshot = Snapshot {
@@ -141,7 +160,9 @@ impl Project {
     fn check_citations(&self, result: &QueryResult) {
         let line = |path: &str, line: u32| {
             let text = fs::read_to_string(self.engine.worktree.root.join(path)).unwrap();
-            text.split('\n').nth(line as usize - 1).unwrap().to_owned()
+            // The end of a last line does not begin another one.
+            let mut lines = text.split_inclusive('\n');
+            lines.nth(line as usize - 1).unwrap().to_owned()
         };
         let symbols = match &result.answer {
             Some(Answer::Definitions { symbols }) => symbols,
@@ -735,6 +756,125 @@ fn exp_cov_002_a_requested_path_that_was_not_read_is_named() {
             );
         }
     }
+}
+
+/// The paths in `skipped_files`, and their number.
+fn skipped(result: &QueryResult) -> (Vec<&str>, u64) {
+    let found = gaps(result).iter().find_map(|gap| match gap {
+        Gap::SkippedFiles { paths, total } => {
+            Some((paths.iter().map(String::as_str).collect(), *total))
+        }
+        _ => None,
+    });
+    found.unwrap_or_default()
+}
+
+/// EXP-EVD-001: a cited line exists in the file. A line break at the end does not begin a line.
+#[test]
+fn exp_evd_001_a_line_after_the_end_is_never_cited() {
+    let two = "def f(x):\n    return x\n";
+    for (text, last, fine) in [
+        (two, 2, true),
+        (two, 3, false),
+        (two.trim_end(), 2, true),
+        (two.trim_end(), 3, false),
+        ("", 1, false),
+    ] {
+        let project = Project::empty("end");
+        project.write("a.py", text);
+        project.index_as(&[], |_, facts| {
+            *facts = extract(Grammar::Python, two.as_bytes());
+            facts.definitions[0].extent.last = last;
+        });
+        let result = project.ask(definitions("f"));
+        let expected = if fine {
+            Status::Complete
+        } else {
+            Status::Failed
+        };
+        assert_eq!(result.status, expected, "{last} of {text:?}");
+    }
+}
+
+/// EXP-PLAT-002, EXP-COV-003: Git records two spellings of a name, and one of them is on disk.
+#[test]
+fn exp_plat_002_a_collision_is_named_and_nothing_is_complete() {
+    let project = two_parsers("collision");
+    assert_eq!(project.ask(definitions("absent")).status, Status::Complete);
+    project.git(&["init", "-q"]);
+    let blob = project.git(&["hash-object", "-w", "config.py"]);
+    for name in ["Config.py", "config.py"] {
+        let record = format!("100644,{blob},{name}");
+        project.git(&["update-index", "--add", "--cacheinfo", &record]);
+    }
+    project.index(&uses());
+    for request in [definitions("absent"), references("parse_config")] {
+        assert_eq!(skipped(&project.ask(request)), (vec!["Config.py"], 1));
+    }
+    // An import can mean the other spelling, also if the request leaves both out.
+    let narrow = |request| with(request, "scope", json!(["legacy.py", "main.py"]));
+    assert_eq!(
+        skipped(&project.ask(narrow(references("parse_config")))),
+        (vec![], 1)
+    );
+    assert_eq!(
+        project.ask(narrow(definitions("absent"))).status,
+        Status::Complete
+    );
+}
+
+/// EXP-COV-002: the path of the target can lie outside the requested scope. It is there.
+#[test]
+fn exp_cov_002_a_file_outside_the_requested_scope_is_not_called_skipped() {
+    let project = two_parsers("elsewhere");
+    for (path, there) in [("config.py", true), ("typo.py", false)] {
+        for operation in ["definitions", "references"] {
+            let result = project.ask(json!({"operation": operation, "scope": ["main.py"],
+                "target": {"name": "parse_config", "path": path}}));
+            assert_eq!(subjects(&result), [""; 0]);
+            let expected = if there { (vec![], 0) } else { (vec![path], 1) };
+            assert_eq!(skipped(&result), expected, "{operation} {path}");
+        }
+    }
+}
+
+/// EXP-COV-002, EXP-FRESH-004: a file that the index could not read can pass a name on. That
+/// counts also if the request leaves the file out, and also when the file can be read again.
+#[cfg(unix)]
+#[test]
+fn exp_cov_002_a_file_outside_the_requested_scope_that_was_not_read_counts() {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+    let project = two_parsers("unread");
+    let root = &project.engine.worktree.root;
+    let narrow = |request| with(request, "scope", json!(["config.py", "main.py"]));
+    let ask = || project.ask(narrow(in_file("parse_config", "config.py")));
+    let allow = |mode| {
+        let mode = fs::Permissions::from_mode(mode);
+        fs::set_permissions(root.join("between.py"), mode).unwrap();
+    };
+    assert_eq!(skipped(&ask()), (vec![], 0));
+
+    project.write("between.py", "from config import parse_config\n");
+    allow(0o000);
+    if fs::read(root.join("between.py")).is_ok() {
+        return; // Root can read every file.
+    }
+    project.index(&uses());
+    assert_eq!(skipped(&ask()), (vec![], 1));
+    assert!(!codes(&ask()).contains(&"stale_files".to_owned()));
+    // It is readable now, and the index has not seen it.
+    allow(0o644);
+    assert!(codes(&ask()).contains(&"stale_files".to_owned()));
+
+    project.index(&uses());
+    assert_eq!(skipped(&ask()), (vec![], 0));
+    symlink("config.py", root.join("linked.py")).unwrap();
+    project.index(&uses());
+    assert_eq!(skipped(&ask()), (vec![], 1));
+    assert_eq!(
+        skipped(&project.ask(references("absent"))),
+        (vec!["linked.py"], 1)
+    );
 }
 
 /// EXP-COV-003: a symbol that is used as a value can be reached by a call under any name. A
