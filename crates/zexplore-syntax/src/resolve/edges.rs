@@ -495,8 +495,9 @@ impl World<'_> {
     }
 
     /// What a write to the declared `name` uses: the variable or field of this file that
-    /// declares it, from `scope` outwards. A function, a class or an import under the name is
-    /// not used by giving the name another value.
+    /// declares it, from `scope` outwards. There is a certain link only if that is all that
+    /// binds the name. With an import, a function, a class or a type alias beside it, in
+    /// either order, there is none, as none of them is used by giving the name another value.
     fn written(&self, file: usize, scope: ScopeId, name: &str) -> Answer {
         let facts = self.files[file].facts;
         let mut at = Some(scope);
@@ -504,21 +505,40 @@ impl World<'_> {
             // A function sees no names of a class around it.
             let seen = s == scope || facts.scopes[s].kind != ScopeKind::Type;
             if seen && let Some(bound) = facts.scopes[s].names.get(name) {
-                let own: Vec<Item> = bound
-                    .iter()
-                    .filter_map(|binding| match binding {
-                        Binding::Definition(d) => Some(*d),
-                        _ => None,
+                let variable = |binding: &Binding| match binding {
+                    Binding::Definition(d) => matches!(
+                        facts.definitions[*d].kind,
+                        SymbolKind::Variable | SymbolKind::Field
+                    )
+                    .then_some(Item::Def(file, *d)),
+                    _ => None,
+                };
+                // An import, or a definition of another kind.
+                let other = |binding: &Binding| {
+                    matches!(binding, Binding::Import(_) | Binding::Definition(_))
+                        && variable(binding).is_none()
+                };
+                // After `global name`, what a function imports or defines is the module's.
+                let through_global = || {
+                    facts.sites.iter().any(|site| {
+                        matches!(site.qualifier, Qualifier::Global { write: true })
+                            && site.name.text == name
+                            && facts.scopes[site.scope]
+                                .names
+                                .get(name)
+                                .is_some_and(|b| b.iter().any(other))
                     })
-                    .filter(|d| {
-                        matches!(
-                            facts.definitions[*d].kind,
-                            SymbolKind::Variable | SymbolKind::Field
-                        )
-                    })
-                    .map(|d| Item::Def(file, d))
-                    .collect();
-                return match own.is_empty() {
+                };
+                // A star import may bring the name.
+                let starred = || {
+                    facts
+                        .imports
+                        .iter()
+                        .any(|i| i.scope == s && i.member.is_none() && i.local_name.is_none())
+                };
+                let own: Vec<Item> = bound.iter().filter_map(variable).collect();
+                let shared = bound.iter().any(other) || s == 0 && (through_global() || starred());
+                return match own.is_empty() || shared {
                     true => Answer::Nothing,
                     false => Answer::To(own, Syntactic),
                 };
