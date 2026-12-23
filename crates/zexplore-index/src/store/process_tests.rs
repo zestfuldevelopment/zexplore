@@ -109,9 +109,11 @@ fn child() {
         }
         "publish without end" => {
             let mut w = write();
-            for next in stamp(&dir).map_or(1, |s| s + 1).. {
+            let mut next = stamp(&dir).map_or(1, |s| s + 1);
+            loop {
                 publish_stamped(&mut w, next, || ());
                 say(next);
+                next += 1;
             }
         }
         "hold a view" => {
@@ -137,6 +139,8 @@ fn child() {
                     Err(OpenError::NoIndex | OpenError::Locked) => {}
                     Err(e) => panic!("{e:?}"),
                 }
+                // Without a pause the others rarely leave the lock free for the removal.
+                std::thread::sleep(Duration::from_millis(1));
             }
             say(read);
         }
@@ -248,11 +252,13 @@ fn exp_res_006_removal_never_disturbs_a_process_that_opens_the_index() {
         .for_each(|o| assert_eq!(o.hear(), "ready"));
     let index = dir.index("");
     let lock = File::open(lock_path(&index)).unwrap();
-    let end = Instant::now() + Duration::from_millis(1500);
+    let end = Instant::now() + Duration::from_secs(30);
     let mut removed = 0;
     let mut next = 2;
-    while Instant::now() < end {
+    while removed < 40 {
+        assert!(Instant::now() < end, "only {removed} removals");
         if lock.try_lock().is_err() {
+            std::thread::yield_now();
             continue;
         }
         // The order of docs/architecture.md, "Cleaning up old indexes".
@@ -275,7 +281,6 @@ fn exp_res_006_removal_never_disturbs_a_process_that_opens_the_index() {
         assert!(read > 0);
         assert!(other.child.wait().unwrap().success());
     }
-    assert!(removed > 0);
 }
 
 #[test]
