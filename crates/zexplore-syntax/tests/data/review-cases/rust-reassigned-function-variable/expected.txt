@@ -1,0 +1,6 @@
+# A call through a function pointer is open, whether it is assigned again or not.
+src/lib.rs:6 PICK calls Unresolved unresolved FunctionValue
+src/lib.rs:6 PICK references Syntactic -> src/lib.rs#PICK
+src/lib.rs:7 PICK_ONCE calls Unresolved unresolved FunctionValue
+src/lib.rs:7 PICK_ONCE references Syntactic -> src/lib.rs#PICK_ONCE
+src/lib.rs:8 pick calls Unresolved unresolved FunctionValue

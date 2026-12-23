@@ -75,6 +75,13 @@ impl<'a> Index<'a> {
             })
     }
 
+    /// The files of one language, also those without a name.
+    pub fn paths(&self, language: &str) -> Vec<&'a str> {
+        let of = |path: &str| readable::grammar(path).map(|(language, _)| language);
+        let paths = self.names.keys().copied();
+        paths.filter(|path| of(path) == Some(language)).collect()
+    }
+
     pub fn line(&self, path: &str, line: usize) -> Option<&'a str> {
         let text = self
             .files
@@ -201,7 +208,7 @@ const REQUIRES: [&str; 3] = ["syntax", "types", "expansion"];
 /// Words that can follow a place, so they are not a name there. A symbol with
 /// one of these names needs its column.
 fn after_place(word: &str) -> bool {
-    REQUIRES.contains(&word) || KINDS.contains(&word) || word == "via"
+    REQUIRES.contains(&word) || KINDS.contains(&word) || ["via", "also"].contains(&word)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -210,6 +217,12 @@ pub enum Cause {
     Invalid,
     NoPlace,
     Ambiguous,
+    /// The entry does not start with the marked name.
+    OtherName,
+    /// A use outside the folder that the question is about.
+    OtherFolder,
+    /// The settled label is not the decision of the two readers.
+    NotDecided,
     Fixed,
 }
 
@@ -220,6 +233,9 @@ impl fmt::Display for Cause {
             Cause::Invalid => "not a valid entry",
             Cause::NoPlace => "no such place",
             Cause::Ambiguous => "ambiguous, give the column",
+            Cause::OtherName => "does not repeat the marked name",
+            Cause::OtherFolder => "not in the folder",
+            Cause::NotDecided => "not what the readers decided",
             Cause::Fixed => "changed after it was fixed",
         })
     }
@@ -283,8 +299,55 @@ pub enum Role {
         kind: String,
         dispatch: bool,
         target: Place,
+        /// Its other declarations, such as overload signatures. A match on one is right too.
+        also: Vec<Place>,
         requires: String,
     },
+    /// The new name in an import or re-export. It is no site of the target, so a report of the
+    /// target here is ignored.
+    Alias {
+        target: Place,
+        also: Vec<Place>,
+    },
+}
+
+/// The places after each `also`. They hold the name `name`, like the target.
+fn also(
+    index: &Index,
+    mut words: &[&str],
+    target: &Place,
+    name: &str,
+) -> Result<Vec<Place>, Cause> {
+    let mut found = Vec::new();
+    while let Some((first, rest)) = words.split_first() {
+        if *first != "also" {
+            return Err(Cause::Invalid);
+        }
+        let (place, used) = index.place(rest, name)?;
+        if place == *target || found.contains(&place) {
+            return Err(Cause::Invalid);
+        }
+        found.push(place);
+        words = &rest[used..];
+    }
+    found.sort();
+    Ok(found)
+}
+
+/// The entries of the name at `place`, without the name that each one repeats. It shows that the
+/// labeller looked at the marked name, and not at one beside it.
+pub fn repeated<'t>(
+    index: &Index,
+    place: &Place,
+    entries: &[Vec<&'t str>],
+) -> Result<Vec<Vec<&'t str>>, Cause> {
+    let word = index.word(place);
+    let rest = entries.iter().map(|words| match words.split_first() {
+        Some((name, [])) if *name == word => Err(Cause::Invalid),
+        Some((name, rest)) if *name == word => Ok(rest.to_vec()),
+        _ => Err(Cause::OtherName),
+    });
+    rest.collect()
 }
 
 /// The roles of the name at `place`.
@@ -298,6 +361,11 @@ pub fn roles(index: &Index, place: &Place, entries: &[Vec<&str>]) -> Result<Vec<
             ["unmeasured"] => Role::Unmeasured,
             ["definition"] => Role::Definition,
             ["unresolvable"] => Role::Unresolvable,
+            ["alias", rest @ ..] => {
+                let (target, used) = index.place(rest, index.word(place))?;
+                let also = also(index, &rest[used..], &target, index.word(&target))?;
+                Role::Alias { target, also }
+            }
             words => {
                 let dispatch = words[0] == "dispatch";
                 let words = &words[usize::from(dispatch)..];
@@ -306,16 +374,18 @@ pub fn roles(index: &Index, place: &Place, entries: &[Vec<&str>]) -> Result<Vec<
                     return Err(Cause::Invalid);
                 };
                 let (target, used) = index.place(rest, index.word(place))?;
-                let [requires] = rest[used..] else {
+                let Some((requires, more)) = rest[used..].split_first() else {
                     return Err(Cause::Invalid);
                 };
-                if !REQUIRES.contains(&requires) {
+                if !REQUIRES.contains(requires) {
                     return Err(Cause::Invalid);
                 }
+                let also = also(index, more, &target, index.word(&target))?;
                 Role::Reference {
                     kind: kind.to_string(),
                     dispatch,
                     target,
+                    also,
                     requires: requires.to_string(),
                 }
             }
@@ -330,16 +400,33 @@ pub fn roles(index: &Index, place: &Place, entries: &[Vec<&str>]) -> Result<Vec<
     if roles.len() > 1 && roles.iter().any(|role| alone.contains(role)) {
         return Err(Cause::Invalid);
     }
+    // A new name has no other role. It can stand for two symbols, such as a type and a value.
+    let aliases = roles.iter().filter(|r| matches!(r, Role::Alias { .. }));
+    if ![0, roles.len()].contains(&aliases.count()) {
+        return Err(Cause::Invalid);
+    }
     Ok(roles)
 }
 
+/// A definition on a line of C.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Defined {
+    pub place: Place,
+    /// Whether a macro makes it, so that it exists only after expansion.
+    pub expansion: bool,
+}
+
 /// The definitions on a line, in the order of their columns.
-pub fn definitions(index: &Index, at: &Place, entries: &[Vec<&str>]) -> Result<Vec<Place>, Cause> {
-    let mut found = Vec::new();
+pub fn definitions(
+    index: &Index,
+    at: &Place,
+    entries: &[Vec<&str>],
+) -> Result<Vec<Defined>, Cause> {
+    let mut found: Vec<Defined> = Vec::new();
     for words in entries {
         match words.as_slice() {
             ["none"] if entries.len() == 1 => {}
-            ["defines", name] => {
+            ["defines", name, needs @ ..] if matches!(needs, [] | ["expansion"]) => {
                 let place = match name.rsplit_once(':') {
                     None => index.named(&at.path, at.line, name)?,
                     // The lexer can miss a name, so compare the text itself.
@@ -354,10 +441,11 @@ pub fn definitions(index: &Index, at: &Place, entries: &[Vec<&str>]) -> Result<V
                         there.then_some(place).ok_or(Cause::NoPlace)?
                     }
                 };
-                if found.contains(&place) {
+                if found.iter().any(|known| known.place == place) {
                     return Err(Cause::Invalid);
                 }
-                found.push(place);
+                let expansion = !needs.is_empty();
+                found.push(Defined { place, expansion });
             }
             _ => return Err(Cause::Invalid),
         }
@@ -577,6 +665,65 @@ mod tests {
         }
     }
 
+    /// In the trial `p` in `p.default` was labelled as if `default` were marked.
+    #[test]
+    fn exp_acc_001_an_entry_repeats_the_marked_name() {
+        let files = [("a.ts", "map(p => p.default); local")];
+        let files = files.map(|(path, text)| (path.to_string(), text.to_string()));
+        let (files, missing) = (files.into(), BTreeSet::new());
+        let index = Index::new(&files, &missing);
+        let read = |column, text: &str| {
+            let place = at("a.ts", 1, column);
+            roles(&index, &place, &repeated(&index, &place, &entries(text))?)
+        };
+        assert_eq!(read(10, "1 p local"), Ok(vec![Role::Local]));
+        assert_eq!(read(10, "1 default external"), Err(Cause::OtherName));
+        assert_eq!(read(10, "1 external"), Err(Cause::OtherName));
+        assert_eq!(read(10, "1 p"), Err(Cause::Invalid));
+        // Every entry of a unit repeats it.
+        let second = "1 p unmeasured\n1 unresolvable";
+        assert_eq!(read(10, second), Err(Cause::OtherName));
+        // A name can look like a label.
+        assert_eq!(read(22, "1 local external"), Ok(vec![Role::External]));
+        assert_eq!(read(22, "1 local"), Err(Cause::Invalid));
+    }
+
+    /// A symbol can have several declarations, and a new name in an import has only one role.
+    #[test]
+    fn exp_acc_001_other_declarations_and_new_names() {
+        let files = files();
+        let missing = missing();
+        let index = Index::new(&files, &missing);
+        let read_at = |column, text: &str| {
+            let place = at("my app.py", 1, column);
+            roles(&index, &place, &entries(text))
+        };
+        let two = "1 calls lib.py:1 syntax also my app.py:2:15 also my app.py:2:4";
+        let two = read_at(17, two).unwrap();
+        let [Role::Reference { also, .. }] = &two[..] else {
+            panic!()
+        };
+        assert_eq!(also, &[at("my app.py", 2, 4), at("my app.py", 2, 15)]);
+        let alias = Role::Alias {
+            target: at("lib.py", 2, 5),
+            also: vec![],
+        };
+        assert_eq!(
+            read_at(40, "1 alias lib.py:2 parse_config"),
+            Ok(vec![alias])
+        );
+        for wrong in [
+            "1 calls lib.py:1 syntax also lib.py:1",
+            "1 calls lib.py:1 syntax also my app.py:2:4 also my app.py:2:4",
+            "1 calls lib.py:1 also my app.py:2:4 syntax",
+            "1 alias lib.py:1 syntax",
+            "1 alias lib.py:1\n1 imports lib.py:1 syntax",
+            "1 alias lib.py:1\n1 unmeasured",
+        ] {
+            assert_eq!(read_at(17, wrong), Err(Cause::Invalid), "{wrong}");
+        }
+    }
+
     /// A word that is no known evidence is taken for the name at the target.
     #[test]
     fn exp_acc_001_an_unknown_word_after_a_place_is_a_name() {
@@ -619,7 +766,7 @@ mod tests {
         let read = |line, text: &str| {
             let place = at("my app.py", line, 0);
             definitions(&index, &place, &entries(text))
-                .map(|found| found.iter().map(|p| p.column).collect::<Vec<_>>())
+                .map(|found| found.iter().map(|d| d.place.column).collect::<Vec<_>>())
         };
         assert_eq!(read(2, "1 none"), Ok(vec![]));
         assert_eq!(read(3, "1 defines b"), Err(Cause::Ambiguous));
@@ -630,9 +777,15 @@ mod tests {
             "1 none\n1 defines A",
             "1 defines A\n1 defines A",
             "1 defines",
+            "1 defines A types",
+            "1 defines A expansion\n1 defines A",
         ] {
             assert_eq!(read(3, wrong), Err(Cause::Invalid), "{wrong}");
         }
+        let made = entries("1 defines b:10\n1 defines A expansion");
+        let made = definitions(&index, &at("my app.py", 3, 0), &made).unwrap();
+        let made: Vec<_> = made.iter().map(|d| d.expansion).collect();
+        assert_eq!(made, [true, false], "A is made by a macro, b is not");
     }
 
     #[test]

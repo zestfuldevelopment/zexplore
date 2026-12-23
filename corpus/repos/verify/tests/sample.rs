@@ -3,7 +3,7 @@
 
 mod sampling;
 
-use sampling::{reported, Fixture};
+use sampling::{git, reported, Fixture};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -27,7 +27,7 @@ const LABELS: &[(&str, &str)] = &[
     ("app.py:1:6", "unmeasured"),
     ("app.py:1:17", "imports lib.py:1 syntax"),
     ("app.py:1:24", "imports lib.py:2 syntax"),
-    ("app.py:1:40", "imports lib.py:2 parse_config syntax"),
+    ("app.py:1:40", "alias lib.py:2 parse_config"),
     ("app.py:2:8", "unmeasured"),
     (
         "app.py:3:1",
@@ -104,16 +104,24 @@ fn exp_acc_001_from_the_draw_to_the_sealed_labels() {
     f.ok(&["units"]);
     let sheet = f.get("sheets/units-1.txt");
     assert!(!sheet.contains("made.py") && !sheet.contains("app.py:99"));
-    let marked = "app.py:3:4\n    pc(>>parse<<(1))\n";
+    let marked = "app.py:3:4 parse\n    pc(>>parse<<(1))\n";
     assert!(sheet.contains(marked), "{sheet}");
 
-    f.put("settled.txt", "1 calls gone.py:1 syntax\n");
+    let numbers = f.numbers("units-1");
+    let first = numbers.values().find(|n| n.starts_with("1 ")).unwrap();
+    f.put("settled.txt", &format!("{first} calls gone.py:1 syntax\n"));
     let message = f.run(&["next"]).unwrap_err();
     let faults = "settled.txt:\n  unit 1: no such place\n  unit 2: no entry\n";
     assert!(message.starts_with(faults), "{message}");
 
     // The engine's targets are looked at without their sites.
     f.put("settled.txt", &label(&f, &["units-1"], &[]));
+    // Not before the second labels are there, because this fixes the labels.
+    f.put("first.txt", &label(&f, &["units-1"], &[]));
+    let early = f.run(&["next"]).unwrap_err();
+    assert!(early.starts_with("second.txt"), "{early}");
+    assert!(!f.folder().join("fixed.txt").exists());
+    f.agree();
     let said = f.ok(&["next"]);
     assert!(
         said.starts_with("2 places are for explore-review only"),
@@ -178,7 +186,46 @@ fn exp_acc_001_from_the_draw_to_the_sealed_labels() {
         (&counts["check_asked_for"], &counts["checked"]),
         (&json!(21), &json!(21))
     );
-    assert!(f.get("sheets/differences.txt").contains("  or\n"));
+    let sheet = f.get("sheets/differences.txt");
+    assert!(sheet.contains("  or\n"), "{sheet}");
+    assert!(
+        !sheet.contains("first") && !sheet.contains("second"),
+        "{sheet}"
+    );
+
+    // Two readers settle it, each in a file of their own.
+    let missing = f.run(&["next"]).unwrap_err();
+    assert!(missing.starts_with("reader-1.txt"), "{missing}");
+    let number = &numbers.iter().find(|(at, _)| at == place).unwrap().1;
+    let ours = label(&f, &second, &[]);
+    let ours = ours
+        .lines()
+        .find(|l| l.starts_with(&format!("{number} ")))
+        .unwrap();
+    f.put("reader-1.txt", &format!("{ours}\n"));
+    f.put("reader-2.txt", &format!("{number} {other}\n"));
+    let said = f.ok(&["check", "reader-1"]);
+    let digest = zexplore_corpus::hex(format!("{ours}\n").as_bytes());
+    assert_eq!(said, format!("ok: 1 units, {digest}"));
+    assert!(f.run(&["check", "reader-3"]).is_err());
+    let readers = |f: &Fixture| -> Value {
+        let counts = f.ok(&["compare", "readers"]);
+        serde_json::from_str(&counts).unwrap()
+    };
+    let expected = json!({"differences": 1, "readers_agree": 0, "readers_disagree": 1,
+        "first_was_wrong": 0, "second_was_wrong": 0});
+    assert_eq!(readers(&f), expected);
+    f.put(
+        "reader-2.txt",
+        &format!("{ours} # the line that shows it\n"),
+    );
+    let expected = json!({"differences": 1, "readers_agree": 1, "readers_disagree": 0,
+        "first_was_wrong": 0, "second_was_wrong": 1});
+    assert_eq!(readers(&f), expected);
+    f.put("settled.txt", &label(&f, &sheets, &[(place, other)]));
+    let refused = f.run(&["next"]).unwrap_err();
+    assert!(refused.contains("changed after it was fixed"), "{refused}");
+    f.put("settled.txt", &all);
 
     // Whole answers. One use of `parse` is hidden behind the module.
     assert!(f.ok(&["next"]).starts_with("Whole answers"));
@@ -187,7 +234,7 @@ fn exp_acc_001_from_the_draw_to_the_sealed_labels() {
     let whole = format!(
         "{parse} site app.py:1 imports\n{parse} site app.py:3 calls\n{parse} site lib.py:2 calls\n\
          {parse} site app.py:4 calls via glue.js\n{parse} end\n\
-         {config} site app.py:1:24 imports\n{config} site app.py:1 pc imports\n\
+         {config} site app.py:1:24 imports\n\
          {config} site app.py:3 pc calls\n{config} end\n"
     );
     let own = f.numbers("whole-second");
@@ -203,6 +250,30 @@ fn exp_acc_001_from_the_draw_to_the_sealed_labels() {
         f.ok(&["check", &format!("whole-{name}")]);
     }
     assert!(f.ok(&["compare", "whole"]).contains("\"agree\": 1"));
+    // The second labeller leaves out the last use, and both readers put it back.
+    let mut short: Vec<&str> = again.lines().collect();
+    short.remove(short.len() - 2);
+    f.put("whole-second.txt", &format!("{}\n", short.join("\n")));
+    assert!(f.ok(&["compare", "whole"]).contains("\"agree\": 0"));
+    assert!(f.get("sheets/whole-differences.txt").contains("  or\n"));
+    f.put("whole-reader-1.txt", &again);
+    f.put("whole-reader-2.txt", &format!("{}\n", short.join("\n")));
+    f.ok(&["check", "whole-reader-1"]);
+    let said = f.ok(&["compare", "whole-readers"]);
+    assert!(said.contains("\"readers_disagree\": 1"), "{said}");
+    // The settled answer is the first reader's, not the second one's.
+    let left_out = again.lines().rev().nth(1).unwrap();
+    f.put(
+        "whole-settled.txt",
+        &whole.replace(&format!("{left_out}\n"), ""),
+    );
+    let refused = f.run(&["next"]).unwrap_err();
+    assert!(
+        refused.starts_with("whole-settled.txt")
+            && refused.contains("not what the readers decided"),
+        "{refused}"
+    );
+    f.put("whole-settled.txt", &whole);
     assert!(f.ok(&["next"]).starts_with("Everything is there"));
 
     let digest = f.ok(&["seal"]);
@@ -214,13 +285,28 @@ fn exp_acc_001_from_the_draw_to_the_sealed_labels() {
             zexplore_corpus::hex(f.get("sealed.json").as_bytes())
         )
     );
+    let readers = &sealed["agreement"]["units"]["readers"];
+    assert_eq!(readers["second_was_wrong"], json!(1));
+    let whole = &sealed["agreement"]["whole"]["readers"];
+    assert_eq!(whole["readers_disagree"], json!(1));
+    // The answer in doubt holds both decisions, one use apart.
+    let mut both = sealed["d"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|d| !d["disputed"].is_null());
+    let doubt = both.next().unwrap();
+    let count = |key: &str| doubt[key].as_array().unwrap().len();
+    assert_eq!(count("uses"), count("disputed") + 1);
+    assert!(both.next().is_none());
     assert_eq!(sealed["generated_or_vendored"], json!(["made.py"]));
     assert_eq!(sealed["not_in_the_copy"], json!({"glue.js": "file"}));
     assert_eq!(
-        (&sealed["reported_pairs"], &sealed["a"]["counted"]),
+        (&sealed["reported_pairs"], &sealed["a"]["strict"]["counted"]),
         (&json!(8), &json!(77))
     );
-    assert_eq!(sealed["b"].as_array().unwrap().len(), 7);
+    // Not the new name `pc` on line 1, but its use on line 3.
+    assert_eq!(sealed["b"].as_array().unwrap().len(), 6);
     assert_eq!(sealed["c"].as_array().unwrap().len(), 2);
     let uses = sealed["d"]
         .as_array()
@@ -235,7 +321,10 @@ fn exp_acc_001_from_the_draw_to_the_sealed_labels() {
         let key = format!("{}:{}", site["line"], site["column"]);
         seen.insert(
             key,
-            (draw["counts"] == true, draw["wrong"].as_str().unwrap_or("")),
+            (
+                draw["strict"]["counts"] == true,
+                draw["strict"]["wrong"].as_str().unwrap_or(""),
+            ),
         );
     }
     let expected = [
@@ -260,8 +349,37 @@ fn exp_acc_005_the_copy_holds_only_what_zexplore_can_read() {
     let f = new("copy", true);
     let dest = f.base.join("copy");
     let said = f.ok(&["copy", dest.to_str().unwrap()]);
-    assert_eq!(said, "5 files copied. Left out:\n  glue.js (file)");
+    assert_eq!(said, "5 files copied. Left out: 1 file\n  glue.js (file)");
     assert!(dest.join("README.md").exists() && !dest.join("glue.js").exists());
+}
+
+#[test]
+fn exp_acc_005_a_data_file_that_is_not_text_is_not_in_the_copy() {
+    let png = b"\x89PNG\r\n".as_slice();
+    let files = [
+        ("lib.py", LIB.as_bytes()),
+        ("latin.py", b"# caf\xe9\n".as_slice()),
+        ("file_png.txt", png),
+        ("logo.png", png),
+        ("a.js", b"x\n".as_slice()),
+        ("b.js", b"x\n".as_slice()),
+        (".gitignore", b"latin.py\n".as_slice()),
+    ];
+    let f = Fixture::with("not-text", true, &files);
+    let dest = f.base.join("copy");
+    assert_eq!(
+        f.ok(&["copy", dest.to_str().unwrap()]),
+        "4 files copied. Left out: 2 file, 1 not UTF-8\n  a.js (file)\n  b.js (file)\n  \
+         file_png.txt (not UTF-8)"
+    );
+    for kept in ["lib.py", "latin.py", "logo.png"] {
+        assert!(dest.join(kept).exists(), "{kept}");
+    }
+    // One commit with all of it, also what `.gitignore` names.
+    assert_eq!(git(&dest, &["rev-list", "--count", "HEAD"]), "1");
+    let held = git(&dest, &["ls-files"]);
+    assert_eq!(held, ".gitignore\nlatin.py\nlib.py\nlogo.png");
+    assert_eq!(git(&dest, &["status", "--porcelain"]), "");
 }
 
 #[test]
@@ -337,12 +455,23 @@ fn exp_acc_001_agreement_on_what_is_needed_has_its_own_count() {
         assert_eq!(counts["agree_on_target"], counts["symbol_for_either"]);
         assert_eq!(counts["differences"], json!(other));
         let count = |name: &str| counts[name].as_u64().unwrap();
-        (count("reference_with_same_target"), count("agree_on_needs"))
+        (count("references_compared"), count("agree_on_needs"))
     };
     let (references, same) = compare(0);
     assert!(references > 2, "{references}");
     assert_eq!(same, references);
     assert_eq!(compare(2), (references, references - 2));
+
+    // `unsure` is not agreed either, so it cannot raise the share.
+    let second = label("second-1", 0);
+    let doubted = second.lines().map(|line| match line.split_once(" calls") {
+        Some((unit, _)) => format!("{unit} unsure\n"),
+        None => format!("{line}\n"),
+    });
+    f.put("second.txt", &doubted.collect::<String>());
+    let counts: Value = serde_json::from_str(&f.ok(&["compare", "units"])).unwrap();
+    assert_eq!(counts["references_compared"], json!(references));
+    assert_eq!(counts["agree_on_needs"], json!(0));
 }
 
 /// Rust answers are never complete, so the plan asks for whole ones in the other languages only.
@@ -394,15 +523,8 @@ fn exp_acc_001_rust_is_sealed_without_whole_answers() {
             };
             labels += &format!("{number} {label}\n");
         }
-        for name in ["first.txt", "settled.txt"] {
-            f.put(name, &labels);
-        }
-        let second = f.numbers("second-1").into_values();
-        let own = second.map(|n| {
-            let line = labels.lines().find(|l| l.split(' ').next() == Some(&n));
-            format!("{}\n", line.unwrap())
-        });
-        f.put("second.txt", &own.collect::<String>());
+        f.put("settled.txt", &labels);
+        f.agree();
 
         let said = f.ok(&["next"]);
         if language != "rust" {
@@ -426,7 +548,8 @@ fn exp_acc_001_rust_is_sealed_without_whole_answers() {
             "the engine never calls a Rust answer complete"
         );
         assert_eq!(sealed["agreement"]["whole"], Value::Null);
-        assert_eq!(sealed["a"]["counted"], 77);
+        assert_eq!(sealed["a"]["strict"]["counted"], 77);
+        assert_eq!(sealed["a"]["undetermined"], false);
         assert_eq!(sealed["c"].as_array().unwrap().len(), 3);
     }
 }
@@ -468,6 +591,7 @@ fn exp_acc_005_at_most_two_symbols_are_named_nowhere_else() {
         let units = f.numbers("units-1").into_iter();
         let lines = units.map(|(place, number)| format!("{number} {}\n", label(&place)));
         f.put("settled.txt", &lines.collect::<String>());
+        f.agree();
         let said = f.ok(&["next"]);
         assert!(said.starts_with("Whole answers are needed"), "{said}");
         let sheet = f.get("sheets/whole.txt");
@@ -478,4 +602,257 @@ fn exp_acc_005_at_most_two_symbols_are_named_nowhere_else() {
         assert!(unused <= asked.1, "{sheet}");
         assert!(unused >= usize::from(!trial), "{sheet}");
     }
+}
+
+/// The limits hold for both repositories of a language together.
+#[test]
+fn exp_acc_001_the_cost_covers_every_repository_of_the_language() {
+    let (small, large) = (new("cost-small", false), new("cost-large", false));
+    let limits = json!({"claude": 1000, "gemini": 100});
+    for (f, tokens) in [
+        (&small, "claude a 0 0 600 0\n"),
+        (&large, "claude a 0 0 400 0\n"),
+    ] {
+        assert!(f.run(&["cost"]).unwrap_err().contains("limits.claude"));
+        let mut draw = f.json("draw.json");
+        draw["limits"] = limits.clone();
+        f.put("draw.json", &draw.to_string());
+        assert!(f.run(&["cost"]).unwrap_err().contains("tokens.txt"));
+        f.put("tokens.txt", tokens);
+    }
+    let folder = large.folder();
+    let other = folder.to_str().unwrap();
+    assert!(small
+        .ok(&["cost", other])
+        .contains("claude: 1000 of 1000, 0 left"));
+    large.put("tokens.txt", "claude a 0 0 401 0\n");
+    assert!(small.ok(&["cost"]).contains("400 left"));
+    let refused = small.run(&["cost", other]).unwrap_err();
+    assert!(refused.contains("1 TOO MANY"), "{refused}");
+    assert!(small
+        .run(&["cost", other, other])
+        .unwrap_err()
+        .contains("twice"));
+    let mut draw = large.json("draw.json");
+    draw["limits"]["claude"] = json!(2000);
+    large.put("draw.json", &draw.to_string());
+    let refused = small.run(&["cost", other]).unwrap_err();
+    assert!(refused.contains("other limits"), "{refused}");
+}
+
+/// Without enough complete answers, whole answers are not worth their labels.
+#[test]
+fn exp_acc_005_too_few_complete_answers_are_seen_before_labelling() {
+    // `f0` to `f9` are named twice, and `lone_0` to `lone_9` only once.
+    let text: String = (0..10)
+        .map(|i| format!("def f{i}(): f{i}()\ndef lone_{i}(): pass\n"))
+        .collect();
+    let f = Fixture::with("claims", false, &[("m.py", text.as_bytes())]);
+    f.put("reported.jsonl", "");
+    f.batches(json!([{"pairs": 0, "names": 99, "lines": 99}]));
+    // The first `whole` and `copy` of the used names are complete, and all of the others.
+    let claims = |whole: usize, copy: usize| {
+        let line = |name: String, scope: &str, complete: bool| {
+            format!(
+                "{}\n",
+                json!({"name": name, "operation": "references", "scope": scope,
+                    "complete": complete})
+            )
+        };
+        let lines = (0..10).flat_map(|i| {
+            [("whole", whole), ("copy", copy)].map(|(scope, most)| {
+                line(format!("f{i}"), scope, i < most) + &line(format!("lone_{i}"), scope, true)
+            })
+        });
+        f.put("complete.jsonl", &lines.collect::<String>());
+        f.ok(&["claims"])
+    };
+    f.ok(&["units"]);
+    // Half of the used names is enough, so 5 of 10. The others can leave nothing out.
+    let said = claims(4, 5);
+    assert_eq!(
+        said,
+        "whole: too few complete answers about references, 4 of 10\n\
+         copy: enough complete answers about references"
+    );
+
+    let labels = f.numbers("units-1").into_iter().map(|(place, number)| {
+        let at: Vec<usize> = place
+            .split(':')
+            .skip(1)
+            .map(|n| n.parse().unwrap())
+            .collect();
+        let line = text.lines().nth(at[0] - 1).unwrap();
+        let name = &line[4..line.find('(').unwrap()];
+        let label = match at[1..] {
+            [] => format!("defines {name}:5"),
+            [5] => "definition".to_string(),
+            [c] if line[c - 1..].starts_with(name) => format!("calls m.py:{}:5 syntax", at[0]),
+            _ => "none".to_string(),
+        };
+        format!("{number} {label}\n")
+    });
+    let labels: String = labels.collect();
+    f.put("settled.txt", &labels);
+    f.agree();
+    assert!(f.ok(&["next"]).contains("Run `claims` first"));
+    // Now it counts the symbols that D asks about: at least 8 used ones.
+    let said = claims(0, 10);
+    let asked = f.numbers("whole").len();
+    let expected = format!(
+        "whole: too few complete answers about references, 0 of {asked}\n\
+                 copy: enough complete answers about references"
+    );
+    assert_eq!(said, expected);
+    f.put("complete.jsonl", "");
+    assert!(f.run(&["claims"]).unwrap_err().contains("is missing"));
+    f.put("complete.jsonl", "{\"name\": \"secret\"}\n");
+    let refused = f.run(&["claims"]).unwrap_err();
+    assert_eq!(refused, "complete.jsonl: line 1: not a valid entry");
+    // Definitions can be complete where references are not.
+    let other = "{\"name\": \"f1\", \"operation\": \"definitions\", \"scope\": \"copy\", \"complete\": true}\n";
+    f.put("complete.jsonl", other);
+    assert!(f.run(&["claims"]).unwrap_err().contains("line 1"));
+    // Two answers for one name and scope.
+    let twice = "{\"name\": \"f1\", \"operation\": \"references\", \"scope\": \"copy\", \"complete\": true}\n".repeat(2);
+    f.put("complete.jsonl", &twice);
+    let refused = f.run(&["claims"]).unwrap_err();
+    assert_eq!(refused, "complete.jsonl: line 2: not a valid entry");
+
+    // Then this part is left out, with the reason, and the rest can still be sealed.
+    let reason = "not shown: too few complete answers";
+    let mut draw = f.json("draw.json");
+    draw["whole_left_out"] = json!(reason);
+    f.put("draw.json", &draw.to_string());
+    assert!(f
+        .run(&["check", "whole-first"])
+        .unwrap_err()
+        .contains(reason));
+    f.ok(&["seal"]);
+    let sealed = f.json("sealed.json");
+    assert_eq!(
+        (&sealed["d"], &sealed["d_not_asked"]),
+        (&Value::Null, &json!(reason))
+    );
+}
+
+/// A labeller who cannot decide says so, and the readers settle it. A hard case must not become
+/// `unresolvable`, because then a right answer of the engine would count as wrong.
+#[test]
+fn exp_acc_001_what_a_labeller_is_unsure_of_goes_to_the_readers() {
+    let f = new("unsure", false);
+    f.put("reported.jsonl", "");
+    f.batches(json!([{"pairs": 0, "names": 99, "lines": 99}]));
+    f.ok(&["units"]);
+    let units = f.numbers("units-1");
+    let second = f.numbers("second-1");
+    let only_first = |place: &&&str| !second.contains_key(**place);
+    let line = ["lib.py:1", "lib.py:2", "app.py:1", "app.py:2", "app.py:3"];
+    let line = line.iter().find(only_first).unwrap();
+    let name = ["app.py:3:4", "app.py:4:5", "app.py:3:1", "lib.py:2:29"];
+    let name = name.iter().find(only_first).unwrap();
+    let doubts = [(*line, "unsure"), (*name, "unsure # two files define it")];
+    f.put("first.txt", &label(&f, &["units-1"], &doubts));
+    f.put("second.txt", &label(&f, &["second-1"], &[]));
+    f.ok(&["check", "first"]);
+    let counts: Value = serde_json::from_str(&f.ok(&["compare", "units"])).unwrap();
+    assert_eq!(
+        (&counts["first_unsure"], &counts["differences"]),
+        (&json!(2), &json!(2))
+    );
+    assert_eq!(counts["agree_on_kind"], counts["labelled_twice"]);
+    let sheet = f.get("sheets/differences.txt");
+    assert!(sheet.contains("unsure # two files define it"), "{sheet}");
+    assert!(!sheet.contains("  or\n"), "{sheet}");
+
+    // Readers and settled labels cannot be unsure.
+    let entries = |doubt: bool| -> String {
+        let all = label(&f, &["units-1"], if doubt { &doubts } else { &[] });
+        let own =
+            [&units[*line], &units[*name]].map(|n| format!("{} ", n.split(' ').next().unwrap()));
+        let lines = all.lines().filter(|l| own.iter().any(|n| l.starts_with(n)));
+        lines.map(|l| format!("{l}\n")).collect()
+    };
+    f.put("reader-1.txt", &entries(true));
+    let refused = f.run(&["check", "reader-1"]).unwrap_err();
+    assert_eq!(refused.matches("not a valid entry").count(), 2, "{refused}");
+    f.put("settled.txt", &label(&f, &["units-1"], &doubts));
+    assert!(f.run(&["check", "settled"]).is_err());
+    for reader in ["reader-1.txt", "reader-2.txt"] {
+        f.put(reader, &entries(false));
+    }
+    let counts: Value = serde_json::from_str(&f.ok(&["compare", "readers"])).unwrap();
+    let expected = json!({"differences": 2, "readers_agree": 2, "readers_disagree": 0,
+        "first_was_wrong": 0, "second_was_wrong": 0});
+    assert_eq!(counts, expected);
+    f.put(
+        "settled.txt",
+        &label(&f, &["units-1"], &[(*name, "external")]),
+    );
+    let refused = f.run(&["next"]).unwrap_err();
+    assert!(
+        refused.starts_with("settled.txt") && refused.contains("not what the readers decided"),
+        "{refused}"
+    );
+    f.put("settled.txt", &label(&f, &["units-1"], &[]));
+    assert!(f.ok(&["next"]).starts_with("Whole answers"));
+
+    // The same for a whole answer that only the first labeller gave.
+    let (symbols, twice) = (f.numbers("whole"), f.numbers("whole-second"));
+    let uses = |place: &str| match place {
+        "lib.py:1:5" => "app.py:1 imports,app.py:3 calls,lib.py:2 calls,app.py:4 calls",
+        _ => "app.py:1:24 imports,app.py:3 pc calls",
+    };
+    let answers = |end: &str, wanted: &dyn Fn(&str) -> bool| -> String {
+        let answer = |(place, n): (&String, &String)| {
+            let end = if twice.contains_key(place) {
+                "end"
+            } else {
+                end
+            };
+            let sites = uses(place)
+                .split(',')
+                .map(|site| format!("{n} site {site}\n"));
+            sites.collect::<String>() + &format!("{n} {end}\n")
+        };
+        symbols
+            .iter()
+            .filter(|(place, _)| wanted(place))
+            .map(answer)
+            .collect()
+    };
+    f.put("whole-first.txt", &answers("end unsure", &|_| true));
+    f.put(
+        "whole-second.txt",
+        &answers("end", &|place| twice.contains_key(place)),
+    );
+    f.ok(&["check", "whole-first"]);
+    let said = f.ok(&["compare", "whole"]);
+    assert!(
+        said.contains("\"agree\": 1") && said.contains("\"differences\": 1"),
+        "{said}"
+    );
+    assert!(f.get("sheets/whole-differences.txt").contains("end unsure"));
+    // The same answer from both, but the second labeller is not sure of it.
+    let sure = f.get("whole-second.txt");
+    f.put("whole-second.txt", &sure.replace(" end\n", " end unsure\n"));
+    let said = f.ok(&["compare", "whole"]);
+    assert!(said.contains("\"differences\": 2"), "{said}");
+    f.put("whole-second.txt", &sure);
+    // The settled answers cannot be unsure.
+    f.put("whole-settled.txt", &answers("end unsure", &|_| true));
+    assert!(f.run(&["check", "whole-settled"]).is_err());
+    f.put(
+        "whole-reader-1.txt",
+        &answers("end unsure", &|place| !twice.contains_key(place)),
+    );
+    assert!(f.run(&["check", "whole-reader-1"]).is_err());
+    for reader in ["whole-reader-1.txt", "whole-reader-2.txt"] {
+        f.put(reader, &answers("end", &|place| !twice.contains_key(place)));
+    }
+    let said = f.ok(&["compare", "whole-readers"]);
+    assert!(
+        said.contains("\"readers_agree\": 1") && said.contains("\"first_was_wrong\": 0"),
+        "{said}"
+    );
 }

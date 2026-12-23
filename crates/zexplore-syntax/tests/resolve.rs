@@ -689,3 +689,18 @@ fn exp_acc_001_the_lookups_name_every_type_below_and_every_file_a_mod_could_be()
         assert!(lookups.contains_key(&Key::File(path.into())), "{lookups:?}");
     }
 }
+
+#[test]
+fn exp_acc_001_an_annotation_belongs_to_its_function() {
+    let source = "class Config: pass\nclass Other: pass\ndef load(x: Config) -> Other:\n    pass\n";
+    let project = Memory::of(&[("a.py", source)]);
+    let resolved = resolve(&project);
+    let facts = &project.facts["a.py"];
+    let from = |name: &str| {
+        let edge = resolved["a.py"].edges.iter().find(|e| e.name.text == name);
+        edge.and_then(|e| e.from)
+            .map(|d| facts.definitions[d].qualified_name.as_str())
+    };
+    assert_eq!(from("Config"), Some("load"));
+    assert_eq!(from("Other"), Some("load"));
+}
