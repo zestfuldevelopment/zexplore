@@ -49,7 +49,6 @@ fn facts(definitions: Vec<Definition>) -> FileFacts {
         imports: Vec::new(),
         exports: vec![],
         gaps: Gaps::default(),
-        exports: vec![],
     }
 }
 fn target(path: &str, name: &str) -> Target {
