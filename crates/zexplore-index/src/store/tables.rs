@@ -364,6 +364,8 @@ impl Update<'_> {
         // The file's own module. An edge can lead to it, and no token names it.
         let module = facts.map(|facts| Definition {
             kind: SymbolKind::Module,
+            property: false,
+            declarations: Vec::new(),
             name: Token {
                 text: String::new(),
                 at: Position { line: 1, column: 1 },

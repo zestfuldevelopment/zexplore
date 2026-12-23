@@ -449,6 +449,11 @@ impl World<'_> {
         }
     }
 
+    /// Whether reading the item runs it, so that a call runs what it returns.
+    fn is_property(&self, item: Item) -> bool {
+        matches!(item, Item::Def(f, d) if self.files[f].facts.definitions[d].property)
+    }
+
     /// Whether the item has instances with members.
     fn is_instance_of(&self, item: Item) -> bool {
         self.kind_of(item)
@@ -480,6 +485,7 @@ impl World<'_> {
             return Answer::To(items, evidence);
         };
         if self.kind_of(item) == Some(SymbolKind::Method) {
+            let call = call && !self.is_property(item);
             // `self.name = f` puts something else in the method's place.
             if call && self.replaced(class, name) {
                 return Answer::Among(Reason::FunctionValue, items);
@@ -791,10 +797,11 @@ impl World<'_> {
         use SymbolKind::*;
         if let Answer::To(items, evidence) = &answer
             && let [item] = items[..]
-            && !matches!(
-                self.kind_of(item),
-                Some(Function | Method | Class | Struct | EnumMember | Macro)
-            )
+            && (self.is_property(item)
+                || !matches!(
+                    self.kind_of(item),
+                    Some(Function | Method | Class | Struct | EnumMember | Macro)
+                ))
         {
             let answer = Answer::To(items.clone(), *evidence);
             self.emit(EdgeKind::References, name, from, answer, out);

@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use serde_json::Value;
-use zexplore_syntax::facts::{Binding, FileFacts, SiteKind};
+use zexplore_syntax::facts::{Binding, Definition, FileFacts, Lines, SiteKind};
 use zexplore_syntax::lang::{Grammar, extract, extract_all};
 
 fn fixtures() -> Vec<PathBuf> {
@@ -636,4 +636,95 @@ fn exp_cov_002_a_name_that_error_recovery_invents_is_left_out() {
             }
         }
     }
+}
+
+/// Name, whether it is a property, its lines, and the line and lines of each other declaration.
+fn declared(f: &FileFacts) -> Vec<String> {
+    let lines = |l: Lines| format!("{}-{}", l.first, l.last);
+    let one = |d: &Definition| {
+        let more = d.declarations.iter();
+        let more: Vec<_> = more
+            .map(|m| format!("{}:{} {}", m.at.line, m.at.column, lines(m.extent)))
+            .collect();
+        let property = if d.property { "property " } else { "" };
+        format!(
+            "{property}{} {} {more:?}",
+            d.qualified_name,
+            lines(d.extent)
+        )
+    };
+    f.definitions.iter().map(one).collect()
+}
+
+#[test]
+fn exp_acc_001_the_accessors_of_a_property_are_one_symbol_at_the_first() {
+    let py = "class Box:\n    @property\n    def value(self):\n        return 1\n    @value.setter\n    \
+              def value(self, given):\n        def inner(): pass\n    def values(self): pass\n    \
+              @value.deleter\n    def value(self): pass\n";
+    assert_eq!(
+        declared(&facts(Grammar::Python, py)),
+        [
+            "Box 1-10 []",
+            // The setter follows it. The deleter stands apart, so it has only its own lines.
+            r#"property Box.value 2-7 ["6:9 5-7", "10:9 9-10"]"#,
+            "Box.value.inner 7-7 []",
+            "Box.values 8-8 []",
+        ]
+    );
+    let ts = "class Box {\n  get value() { return 1; }\n  set value(x) {}\n  static get value() { return 2; }\n  \
+              get #own() { return 1; }\n  set #own(x) {}\n}\ninterface I {\n  get size(): A;\n  \
+              set size(x: B);\n}\nconst o = {\n  get at() { return 1; },\n  set at(x) {},\n};\n\
+              const p = { get at() { return 1; } };\nconst q = {\n  get at() { return 1; },\n  // Same.\n\n  \
+              set at(x) {},\n};\nconst r = {\n  get at() { return 1; },\n  key: 1,\n  set at(x) {},\n};\n";
+    assert_eq!(
+        declared(&facts(Grammar::TypeScript, ts)),
+        [
+            "Box 1-7 []",
+            r#"property Box.value 2-3 ["3:7 3-3"]"#,
+            "property Box.value~2 4-4 []",
+            r#"property Box.#own 5-6 ["6:7 6-6"]"#,
+            "I 8-11 []",
+            r#"property I.size 9-10 ["10:7 10-10"]"#,
+            "o 12-15 []",
+            r#"property o.at 13-14 ["14:7 14-14"]"#,
+            "p 16-16 []",
+            "property p.at 16-16 []",
+            "q 17-22 []",
+            // A comment and a blank line do not part them. A key does.
+            r#"property q.at 18-21 ["21:7 21-21"]"#,
+            "r 23-27 []",
+            r#"property r.at 24-24 ["26:7 26-26"]"#,
+        ]
+    );
+}
+
+#[test]
+fn exp_acc_001_only_accessors_of_one_property_are_joined() {
+    // Another property's setter, a decorator that is not `property`, a function that took the
+    // name in between, and one outside a class.
+    let py = "class A:\n    @property\n    def x(self): pass\n    @x.setter\n    def y(self, v): pass\n    \
+              @cached_property\n    def z(self): pass\n    @z.setter\n    def z(self, v): pass\n    \
+              @property\n    def w(self): pass\n    w = 1\n    @w.setter\n    def w(self, v): pass\n\
+              @property\ndef f(self): pass\n@f.setter\ndef f(self, v): pass\n";
+    let f = facts(Grammar::Python, py);
+    assert!(f.definitions.iter().all(|d| d.declarations.is_empty()));
+    let properties: Vec<_> = f.definitions.iter().filter(|d| d.property).collect();
+    let properties: Vec<_> = properties.iter().map(|d| &d.qualified_name).collect();
+    assert_eq!(properties, ["A.x", "A.w"]);
+    // Methods that are only called `get` and `set`, and names that are computed.
+    let ts = "class A {\n  get() {}\n  set() {}\n  get [k]() { return 1; }\n  set [k](x) {}\n}\n";
+    let f = facts(Grammar::TypeScript, ts);
+    assert!(f.definitions.iter().all(|d| d.declarations.is_empty()));
+    assert!(f.definitions.iter().all(|d| !d.property));
+}
+
+#[test]
+fn exp_acc_001_overload_signatures_are_declarations() {
+    let ts = "export function f(a: string): A;\nexport function f(a: number): B;\n\
+              export function f(a: any) {}\nexport function g() {}\n";
+    let expected = [r#"f 1-3 ["1:17 1-1", "2:17 2-2"]"#, "g 4-4 []"];
+    assert_eq!(declared(&facts(Grammar::TypeScript, ts)), expected);
+    let py = "@overload\ndef f(a: int) -> int: ...\ndef f(a):\n    return a\ndef g(): pass\n";
+    let expected = [r#"f 1-4 ["2:5 1-2"]"#, "g 5-5 []"];
+    assert_eq!(declared(&facts(Grammar::Python, py)), expected);
 }

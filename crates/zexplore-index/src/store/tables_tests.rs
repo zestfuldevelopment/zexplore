@@ -29,6 +29,8 @@ fn token(text: &str, line: u32, column: u32) -> Token {
 fn function(name: &str, line: u32) -> Definition {
     Definition {
         kind: SymbolKind::Function,
+        property: false,
+        declarations: Vec::new(),
         name: token(name, line, 5),
         qualified_name: name.into(),
         extent: Lines {

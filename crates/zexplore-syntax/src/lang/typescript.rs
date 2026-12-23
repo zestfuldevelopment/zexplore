@@ -1,8 +1,10 @@
+use std::collections::HashMap;
 use tree_sitter::Node;
 
 use super::{Builder, MAX_DEPTH, children, is_function, line_of};
 use crate::facts::{
-    Binding, Export, Holds, Qualifier, ScopeId, ScopeKind, SiteKind, SymbolKind, Token,
+    Binding, DefinitionId, Export, Holds, Qualifier, ScopeId, ScopeKind, SiteKind, SymbolKind,
+    Token,
 };
 
 pub(super) fn walk(b: &mut Builder, node: Node, scope: ScopeId, depth: u32) {
@@ -24,6 +26,20 @@ fn declaration(node: Node) -> Node {
     node
 }
 
+/// Whether `method` is a `get` or `set` with a name that is written out, and then whether it is
+/// static.
+fn accessor(method: Node) -> Option<bool> {
+    let name = method.child_by_field_name("name")?;
+    let mut cursor = method.walk();
+    let words: Vec<_> = method
+        .children(&mut cursor)
+        .take_while(|c| *c != name)
+        .map(|c| c.kind())
+        .collect();
+    let accesses = words.contains(&"get") || words.contains(&"set");
+    (accesses && name.kind() != "computed_property_name").then(|| words.contains(&"static"))
+}
+
 /// Whether `signature` is an overload of what follows it, so that the two are one symbol.
 fn overloads(b: &Builder, signature: Node, next: Node) -> bool {
     let (signature, next) = (declaration(signature), declaration(next));
@@ -35,7 +51,7 @@ fn overloads(b: &Builder, signature: Node, next: Node) -> bool {
         _ => false,
     };
     let name = |n: Node| n.child_by_field_name("name").map(|name| b.text(name));
-    fits && name(signature) == name(next)
+    fits && name(signature) == name(next) && accessor(signature).is_none()
 }
 
 /// Walks the children. A declaration is told the line where its decorators or earlier
@@ -46,6 +62,8 @@ fn walk_children(b: &mut Builder, node: Node, scope: ScopeId, depth: u32, first:
         .filter(|c| c.kind() != "comment")
         .collect();
     let mut start = first;
+    // Those before an `export` belong to the function in it.
+    let mut signatures = std::mem::take(&mut b.signatures);
     for (i, child) in list.iter().enumerate() {
         if child.kind() == "decorator" {
             start = start.or(Some(line_of(*child)));
@@ -59,14 +77,20 @@ fn walk_children(b: &mut Builder, node: Node, scope: ScopeId, depth: u32, first:
             let inner = b.scope(scope, ScopeKind::Function);
             let signature = declaration(*child);
             let name = signature.child_by_field_name("name");
+            if let Some(name) = name {
+                let signature = Builder::declaration(written(name), line_of(*child), *child);
+                signatures.push(signature);
+            }
             for part in children(signature) {
                 if Some(part) != name {
                     walk(b, part, inner, depth);
                 }
             }
         } else {
+            b.signatures = std::mem::take(&mut signatures);
             visit(b, *child, scope, depth, start);
             start = None;
+            b.signatures.clear();
         }
     }
 }
@@ -92,8 +116,20 @@ fn visit(b: &mut Builder, node: Node, scope: ScopeId, depth: u32, start: Option<
             } else {
                 SymbolKind::Function
             };
-            let def = b.define(kind, written(name), first, node, scope);
-            let inner = b.body(def, ScopeKind::Function);
+            let accessor =
+                accessor(node).map(|is_static| (scope, is_static, b.text(written(name))));
+            let property = accessor.as_ref().and_then(|key| b.accessors.get(key));
+            let inner = match property {
+                Some(def) => b.accessor(*def, written(name), first, node),
+                None => {
+                    let def = b.define(kind, written(name), first, node, scope);
+                    if let Some(key) = accessor {
+                        b.facts.definitions[def].property = true;
+                        b.accessors.insert(key, def);
+                    }
+                    b.body(def, ScopeKind::Function)
+                }
+            };
             if kind == SymbolKind::Function {
                 b.own_this.insert(inner);
             }
@@ -435,6 +471,7 @@ fn object(
     variable: Option<&str>,
     keys: Option<Option<String>>,
 ) {
+    let mut properties: HashMap<String, DefinitionId> = HashMap::new();
     for child in children(node) {
         let name = child.child_by_field_name("name");
         if let Some(ty) = &keys {
@@ -450,10 +487,22 @@ fn object(
         }
         match (child.kind(), name) {
             ("method_definition", Some(name)) => {
-                b.object = variable.map(str::to_string);
                 let method = written(name);
-                let def = b.declare(SymbolKind::Method, method, line_of(child), child, scope);
-                let inner = b.body(def, ScopeKind::Function);
+                let accessor = accessor(child).map(|_| b.text(method));
+                let first = line_of(child);
+                let property = accessor.as_ref().and_then(|name| properties.get(name));
+                let inner = match property {
+                    Some(def) => b.accessor(*def, method, first, child),
+                    None => {
+                        b.object = variable.map(str::to_string);
+                        let def = b.declare(SymbolKind::Method, method, first, child, scope);
+                        if let Some(name) = accessor {
+                            b.facts.definitions[def].property = true;
+                            properties.insert(name, def);
+                        }
+                        b.body(def, ScopeKind::Function)
+                    }
+                };
                 b.own_this.insert(inner);
                 computed_name(b, name, scope, depth + 1);
                 for part in children(child) {
@@ -772,8 +821,10 @@ fn assigned(b: &mut Builder, left: Node, scope: ScopeId, holds: Holds) {
                 };
                 let object = node.child_by_field_name("object");
                 if let (Some(object), Some(member)) = (object, member) {
-                    let own = object.kind() == "this" && is_class_this(b, scope);
-                    b.assigns_member(scope, member, own);
+                    match object.kind() == "this" && is_class_this(b, scope) {
+                        true => b.assigns_on_self(scope, member),
+                        false => b.assigns_member(scope, member, false),
+                    }
                 }
             }
             _ => stack.extend(children(node)),

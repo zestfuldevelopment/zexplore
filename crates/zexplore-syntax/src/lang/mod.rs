@@ -14,8 +14,8 @@ use tree_sitter::{Node, Parser, Tree};
 
 use crate::evidence::Producer;
 use crate::facts::{
-    Binding, Definition, DefinitionId, FileFacts, Gaps, Holds, Import, Language, Lines, Position,
-    Qualifier, Scope, ScopeId, ScopeKind, Site, SiteKind, SymbolKind, Token,
+    Binding, Declaration, Definition, DefinitionId, FileFacts, Gaps, Holds, Import, Language,
+    Lines, Position, Qualifier, Scope, ScopeId, ScopeKind, Site, SiteKind, SymbolKind, Token,
 };
 
 /// How deep the walkers follow the parse tree. Parts below this are counted and left out.
@@ -127,6 +127,10 @@ fn on_this_thread(grammar: Grammar, source: &[u8]) -> FileFacts {
         own_this: HashSet::new(),
         annotated: HashSet::new(),
         assigned: Vec::new(),
+        assigned_on_self: Vec::new(),
+        accessors: HashMap::new(),
+        signatures: Vec::new(),
+        accessor: None,
         facts: FileFacts {
             language: grammar.language(),
             lines: (newlines + unfinished).max(1) as u32,
@@ -152,6 +156,7 @@ fn on_this_thread(grammar: Grammar, source: &[u8]) -> FileFacts {
         Grammar::Python => python::walk(&mut b, root, 0, 0),
     }
     b.settle_assignments();
+    b.settle_members();
     drop_nameless(&mut b.facts);
     b.facts
 }
@@ -273,6 +278,15 @@ struct Builder<'a> {
     /// Assignments to a name that may be a local: where, and what the new value holds. They
     /// are applied when every declaration has been read.
     assigned: Vec<(ScopeId, String, Holds)>,
+    /// Members of a type that a method assigns on its own object by plain assignment.
+    assigned_on_self: Vec<(ScopeId, String)>,
+    /// The properties of TypeScript types that have an accessor so far: the scope of the
+    /// members, whether it is static, and the name.
+    accessors: HashMap<(ScopeId, bool, String), DefinitionId>,
+    /// The overload signatures of the definition that is about to be read.
+    signatures: Vec<Declaration>,
+    /// Set while a Python function that is an accessor of a property is about to be read.
+    accessor: Option<python::Accessor>,
     facts: FileFacts,
 }
 
@@ -347,23 +361,54 @@ impl Builder<'_> {
         whole: Node,
         scope: ScopeId,
     ) -> DefinitionId {
+        let extent = Self::declaration(name, first, whole).extent;
         let name = self.token(name);
         let qualified_name = self.qualify(scope, &name.text);
-        let end = whole.end_position();
-        // A node that ends at the start of a line does not reach into it.
-        let last = end.row as u32 + u32::from(end.column > 0);
+        let declarations = std::mem::take(&mut self.signatures);
         self.facts.definitions.push(Definition {
             kind,
-            extent: Lines {
-                first,
-                last: last.max(name.at.line),
-            },
+            property: false,
+            extent,
             name,
             qualified_name,
             scope,
             body: None,
+            declarations,
         });
         self.facts.definitions.len() - 1
+    }
+
+    /// The place of `name` in `whole`, which runs from line `first`.
+    fn declaration(name: Node, first: u32, whole: Node) -> Declaration {
+        let at = Self::position(name);
+        let end = whole.end_position();
+        // A node that ends at the start of a line does not reach into it.
+        let last = (end.row as u32 + u32::from(end.column > 0)).max(at.line);
+        let extent = Lines { first, last };
+        Declaration { at, extent }
+    }
+
+    /// Adds another accessor to the property `def`, and gives it its own function scope. The
+    /// property's lines reach to its end if it follows directly: only blank lines, comments and
+    /// decorators stand between them.
+    fn accessor(&mut self, def: DefinitionId, name: Node, first: u32, whole: Node) -> ScopeId {
+        let more = Self::declaration(name, first, whole);
+        let scope = self.facts.definitions[def].scope;
+        let decorated = whole
+            .parent()
+            .filter(|p| p.kind() == "decorated_definition");
+        let mut before = decorated.unwrap_or(whole).prev_named_sibling();
+        while let Some(node) = before.filter(|n| matches!(n.kind(), "comment" | "decorator")) {
+            before = node.prev_named_sibling();
+        }
+        let property = &mut self.facts.definitions[def];
+        if before.is_some_and(|n| n.end_position().row as u32 + 1 == property.extent.last) {
+            property.extent.last = more.extent.last;
+        }
+        property.declarations.push(more);
+        let inner = self.scope(scope, ScopeKind::Function);
+        self.facts.scopes[inner].definition = Some(def);
+        inner
     }
 
     /// [`Self::declare`], and the name means this definition in `scope`.
@@ -462,6 +507,37 @@ impl Builder<'_> {
         }
     }
 
+    /// A method assigns `member` on its own object, as in `self.read = f`. That replaces a method
+    /// and runs the setter of a property.
+    fn assigns_on_self(&mut self, scope: ScopeId, member: String) {
+        match self.type_around(scope) {
+            Some(ty) => self.assigned_on_self.push((ty, member)),
+            None => _ = self.facts.assigned_members.insert(member),
+        }
+    }
+
+    /// Decides what [`Self::assigns_on_self`] replaced, when every member has been read.
+    fn settle_members(&mut self) {
+        for (ty, member) in std::mem::take(&mut self.assigned_on_self) {
+            let definitions = &self.facts.definitions;
+            let is_property =
+                |b: &Binding| matches!(b, Binding::Definition(d) if definitions[*d].property);
+            let bound = self.facts.scopes[ty].names.get(&member);
+            if !bound.is_some_and(|bound| bound.iter().all(is_property)) {
+                self.facts.scopes[ty].reassigned.insert(member);
+            }
+        }
+    }
+
+    /// The innermost type body around `scope`.
+    fn type_around(&self, scope: ScopeId) -> Option<ScopeId> {
+        let mut at = Some(scope);
+        while let Some(s) = at.filter(|s| self.facts.scopes[*s].kind != ScopeKind::Type) {
+            at = self.facts.scopes[s].parent;
+        }
+        at
+    }
+
     /// Something in `scope` assigns `member`: with `own`, on the object of the method that
     /// it is in, and otherwise on some other object.
     fn assigns_member(&mut self, scope: ScopeId, member: String, own: bool) {
@@ -476,15 +552,10 @@ impl Builder<'_> {
     /// A method assigns `member` on its own object, somewhere in `scope`. Where no type is
     /// around it, the object may be anything.
     fn replaces(&mut self, scope: ScopeId, member: String) {
-        let mut at = Some(scope);
-        while let Some(s) = at {
-            if self.facts.scopes[s].kind == ScopeKind::Type {
-                self.facts.scopes[s].reassigned.insert(member);
-                return;
-            }
-            at = self.facts.scopes[s].parent;
+        match self.type_around(scope) {
+            Some(ty) => _ = self.facts.scopes[ty].reassigned.insert(member),
+            None => _ = self.facts.assigned_members.insert(member),
         }
-        self.facts.assigned_members.insert(member);
     }
 
     /// Records what the local that was just bound as `name` is given.

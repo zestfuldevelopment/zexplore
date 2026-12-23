@@ -1,0 +1,3 @@
+# Assigned on the class, value is no property any more. Assigned on the object, values stays one.
+a.py:10 value references Inferred -> a.py#Box.value
+a.py:13 values references Syntactic -> a.py#Box.values
