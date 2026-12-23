@@ -402,6 +402,9 @@ fn visit(b: &mut Builder, node: Node, scope: ScopeId, depth: u32, start: Option<
             if let Some(f) = f {
                 callee(b, f, scope, d);
             }
+            if let (Some(f), Some(a)) = (f, node.child_by_field_name("arguments")) {
+                set_members(b, f, a, scope);
+            }
             for field in ["arguments", "type_arguments"] {
                 if let Some(a) = node.child_by_field_name(field) {
                     walk(b, a, scope, d);
@@ -675,6 +678,53 @@ fn is_class_this(b: &Builder, scope: ScopeId) -> bool {
     true
 }
 
+/// The text of a string that is written out.
+fn literal(b: &Builder, node: Node) -> Option<String> {
+    let text = b.text(node);
+    let inner = text.trim_matches(['"', '\'']);
+    (node.kind() == "string" && !inner.is_empty()).then(|| inner.to_string())
+}
+
+/// Records what `Object.defineProperty`, `Reflect.set` or `Object.assign` assigns by a
+/// name that is written out.
+fn set_members(b: &mut Builder, function: Node, arguments: Node, scope: ScopeId) {
+    let callee = b.text(function);
+    let mut cursor = arguments.walk();
+    let values: Vec<Node> = arguments
+        .named_children(&mut cursor)
+        .filter(|a| a.kind() != "comment")
+        .collect();
+    let mut members = Vec::new();
+    match (callee.as_str(), &values[..]) {
+        ("Object.defineProperty" | "Reflect.set", [object, name, ..]) => {
+            members.extend(literal(b, *name).map(|member| (*object, member)));
+        }
+        ("Object.assign", [object, sources @ ..]) => {
+            for source in sources.iter().filter(|s| s.kind() == "object") {
+                for entry in children(*source) {
+                    let key = match entry.kind() {
+                        "pair" => entry.child_by_field_name("key"),
+                        "method_definition" => entry.child_by_field_name("name"),
+                        "shorthand_property_identifier" => Some(entry),
+                        _ => None,
+                    };
+                    let member = key.and_then(|key| match key.kind() {
+                        "string" => literal(b, key),
+                        "computed_property_name" => None,
+                        _ => Some(b.text(key)),
+                    });
+                    members.extend(member.map(|member| (*object, member)));
+                }
+            }
+        }
+        _ => {}
+    }
+    for (object, member) in members {
+        let own = object.kind() == "this" && is_class_this(b, scope);
+        b.assigns_member(scope, member, own);
+    }
+}
+
 /// Whether `value` is `left.bind(..)`.
 fn is_bound_self(b: &Builder, left: Node, value: Node) -> bool {
     let callee = value.child_by_field_name("function");
@@ -695,17 +745,21 @@ fn assigned(b: &mut Builder, left: Node, scope: ScopeId, holds: Holds) {
                 let name = b.text(node);
                 b.assigned.push((scope, name, holds.clone()));
             }
-            "member_expression" => {
+            "member_expression" | "subscript_expression" => {
+                let member = match node.kind() {
+                    "member_expression" => node
+                        .child_by_field_name("property")
+                        .map(|property| b.text(property)),
+                    _ => node
+                        .child_by_field_name("index")
+                        .and_then(|index| literal(b, index)),
+                };
                 let object = node.child_by_field_name("object");
-                if let Some(property) = node.child_by_field_name("property")
-                    && object.is_some_and(|o| o.kind() == "this")
-                    && is_class_this(b, scope)
-                {
-                    let member = b.text(property);
-                    b.replaces(scope, member);
+                if let (Some(object), Some(member)) = (object, member) {
+                    let own = object.kind() == "this" && is_class_this(b, scope);
+                    b.assigns_member(scope, member, own);
                 }
             }
-            "subscript_expression" => {}
             _ => stack.extend(children(node)),
         }
     }

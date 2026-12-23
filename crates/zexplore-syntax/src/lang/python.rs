@@ -199,6 +199,9 @@ fn visit(b: &mut Builder, node: Node, scope: ScopeId, depth: u32, start: Option<
             }
             if let Some(args) = node.child_by_field_name("arguments") {
                 keywords(b, node, args, scope);
+                if let Some(f) = node.child_by_field_name("function") {
+                    set_attribute(b, f, args, scope);
+                }
                 walk(b, args, scope, d);
             }
         }
@@ -371,7 +374,7 @@ fn assignment(b: &mut Builder, node: Node, scope: ScopeId, depth: u32, first: u3
     };
     let Some(kind) = declares else {
         if left.kind() == "attribute" {
-            on_own_object(b, left, scope);
+            assigned_member(b, left, scope);
             walk(b, left, scope, depth);
         } else {
             bind(b, left, scope, ty, depth);
@@ -531,18 +534,46 @@ fn is_receiver(b: &Builder, scope: ScopeId, name: &str) -> bool {
     false
 }
 
-/// Records `self.name` as assigned, where `target` is that.
-fn on_own_object(b: &mut Builder, target: Node, scope: ScopeId) {
+/// Records the member that `target` assigns, where it is one.
+fn assigned_member(b: &mut Builder, target: Node, scope: ScopeId) {
     let (Some(object), Some(attribute)) = (
         target.child_by_field_name("object"),
         target.child_by_field_name("attribute"),
     ) else {
         return;
     };
+    let member = b.text(attribute);
+    let own = is_own_object(b, object, scope);
+    b.assigns_member(scope, member, own);
+}
+
+fn is_own_object(b: &Builder, object: Node, scope: ScopeId) -> bool {
     let name = b.text(object);
-    if matches!(name.as_str(), "self" | "cls") && is_receiver(b, scope, &name) {
-        let member = b.text(attribute);
-        b.replaces(scope, member);
+    matches!(name.as_str(), "self" | "cls") && is_receiver(b, scope, &name)
+}
+
+/// Records what `setattr(object, "name", value)` assigns, also as a method of a helper such
+/// as `monkeypatch`. A name that is computed is not seen.
+fn set_attribute(b: &mut Builder, function: Node, arguments: Node, scope: ScopeId) {
+    let callee = function
+        .child_by_field_name("attribute")
+        .unwrap_or(function);
+    if b.text(callee) != "setattr" {
+        return;
+    }
+    let mut cursor = arguments.walk();
+    let values: Vec<Node> = arguments
+        .named_children(&mut cursor)
+        .filter(|a| a.kind() != "comment")
+        .collect();
+    let [object, name, _, ..] = values[..] else {
+        return;
+    };
+    let text = b.text(name);
+    let member = text.trim_matches(['"', '\'']);
+    if name.kind() == "string" && !member.is_empty() && !member.contains(['{', '"', '\'']) {
+        let own = is_own_object(b, object, scope);
+        b.assigns_member(scope, member.to_string(), own);
     }
 }
 
@@ -595,7 +626,7 @@ fn targets<'t>(
     match pattern.kind() {
         "identifier" => names.push(pattern),
         "attribute" | "subscript" => {
-            on_own_object(b, pattern, scope);
+            assigned_member(b, pattern, scope);
             walk(b, pattern, scope, depth + 1);
         }
         _ => {

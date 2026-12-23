@@ -166,6 +166,8 @@ Every edge a tool returns carries one class and names its producer and version.
 | `inferred` | A heuristic, a name match or a model suggested the target. |
 | `unresolved` | The tool found the site and does not know the target. |
 
+**`syntactic` means that the written code leaves one target.** It says nothing about replacement at run time. Where code in the snapshot assigns a method's name on an object, as in `obj.read = f`, `setattr(A, "read", f)` or `A.prototype.read = f`, uses of that method are at most `inferred`. The name alone is matched. The same holds for a Python function or class whose name is assigned as a module's attribute or through `global`. A replacement that the written code does not name is not seen: a computed name, a mocking library's `patch`, or code outside the snapshot.
+
 **Compiler data from another snapshot cannot confirm an edge.** Types cross files, so every input the producer read must match, including configuration and dependency locks. If any differs, or the producer did not record its inputs, the edge is at most `inferred`.
 
 The evidence class of a path is its weakest edge, in the order of the table.

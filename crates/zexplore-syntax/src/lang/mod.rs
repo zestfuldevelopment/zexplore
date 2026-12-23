@@ -135,6 +135,7 @@ fn on_this_thread(grammar: Grammar, source: &[u8]) -> FileFacts {
             sites: Vec::new(),
             imports: Vec::new(),
             exports: Vec::new(),
+            assigned_members: BTreeSet::new(),
             gaps: Gaps {
                 parse_errors: count_errors(&tree),
                 ..Gaps::default()
@@ -413,7 +414,9 @@ impl Builder<'_> {
     ) {
         let text = self.text(name);
         if self.elsewhere.contains(&(scope, text.clone())) {
-            // `nonlocal x` and then `x = ..` changes what an outer function's `x` is.
+            // `nonlocal x` and then `x = ..` changes what an outer function's `x` is, and
+            // `global x` can put something else in a function's or a class's place.
+            self.facts.assigned_members.insert(text.clone());
             self.assigned.push((scope, text, Holds::Unknown));
         } else {
             let binding = Binding::Local {
@@ -455,6 +458,17 @@ impl Builder<'_> {
                     }
                 }
                 break;
+            }
+        }
+    }
+
+    /// Something in `scope` assigns `member`: with `own`, on the object of the method that
+    /// it is in, and otherwise on some other object.
+    fn assigns_member(&mut self, scope: ScopeId, member: String, own: bool) {
+        match own {
+            true => self.replaces(scope, member),
+            false => {
+                self.facts.assigned_members.insert(member);
             }
         }
     }
