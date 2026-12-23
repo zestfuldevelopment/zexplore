@@ -15,7 +15,7 @@ zexplore's own types wrote these, and a test compares them with the files.
 | [denied.json](denied.json) | A request for a path outside the grant | Refused. No work started. |
 | [unsupported.json](unsupported.json) | An operation that this version does not offer | Failed. No work started. |
 
-**They are not a measurement.** The query engine wrote the first two, from two small made-up projects. There is no resolver yet, so a person gave the links between the files. The request IDs, the times and the configuration digest are fixed values.
+**They are not a measurement.** The query engine wrote the first two, from two small made-up projects. A person gave the links between the files, although the results name the resolver, as every reference does. The request IDs, the times, the configuration digest and the digest of the rules (`0123456789ab`) are fixed values.
 
 ## Made-up results
 

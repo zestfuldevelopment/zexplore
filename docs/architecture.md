@@ -78,10 +78,27 @@ A partial answer lists every reason that applies. A reason with a list of files 
 | `skipped_files` | Files in scope that were not read or not indexed, for example because of their size. Submodules and links count too, and so does a name that Git records while only another spelling of it is on disk. For `search`, also text files that it cannot search: one over 16 MiB, one in UTF-16 or UTF-32 with a byte order mark, and one that is not UTF-8 if the text has characters outside ASCII. Also a path in the request that has no file, or that is a link or goes through one. It is named as the caller wrote it, without the link's target. If such a file lies inside the grant but outside the requested scope, a use may have another target than the index knows. An answer about uses then counts the file in `total` and does not name it. |
 | `unsupported_files` | Files in scope that are neither in a supported language nor on the list of [data files](design/graph-semantics.md#data-files), such as a shell script. The reason says which of them contain the name, and how many do, do not, or were not searched, such as binary files. For a question about uses, any name that an import or export gave the symbol counts too. This looks for whole words as they are written, and for a name with characters outside ASCII also in its other Unicode spellings. It can miss a name that has an escape or is put together at run time, so the answer stays partial. If this is the only reason, nothing else is missing. |
 | `parse_errors` | Files that were not parsed without errors |
-| `unresolved_sites` | Sites that may reach the subject or define the name. That includes a `dispatch` site with an incomplete candidate list, evaluated code and an import by a computed name. |
+| `unresolved_sites` | Sites that may reach the subject or define the name. That includes a `dispatch` site with an incomplete candidate list, evaluated code and an import by a computed name. For a question about uses, also a place that writes the name and is not [accounted for](design/graph-semantics.md#written-places), such as a form of code that zexplore does not know, or a string that is only the name. If a question is limited to a folder and a file outside it may give the symbol another name, the definition is listed and not that file. |
 | `unexpanded_macros` | Files whose macros were not expanded. A macro can define a name or use the symbol without the index knowing it. Every Rust file in scope counts, see below. |
 | `name_in_data_file` | A [data file](design/graph-semantics.md#data-files), such as `pyproject.toml`, contains the subject's name and may use it. The reason names the file. |
 | `limit_reached` | A limit ended the work. The reason names it. |
+
+**What a reader can do about it.** Some reasons come from the code and stay until zexplore learns more about the language. Others say that something went wrong or was cut short, and may need attention:
+
+| Reason | Where it comes from | What helps |
+| --- | --- | --- |
+| `several_symbols` | The question | Ask with the path of the symbol |
+| `subject_not_found` | The question, often a misspelled name | Look for the name with `definitions` or `search` |
+| `unresolved_sites` | The code | Read the places that it lists |
+| `unexpanded_macros` | The code. Every answer about Rust symbols has it. | `search` finds a name that is written in a macro |
+| `name_in_data_file` | The code | Read the files that it names |
+| `unsupported_files` | The repository has files that zexplore cannot read as code | Read those that contain the name |
+| `parse_errors` | A file is broken, or uses syntax that the parser does not know | **Look at the file** |
+| `skipped_files` | A file could not be read, is too large, or is a link or submodule. Or the request names a path that is not there. | **Look at the paths** |
+| `stale_files` | Files changed after they were indexed | **Update the index and ask again** |
+| `limit_reached` | The request's own limit | **Ask again with a higher limit or a smaller scope** |
+
+The first six are the normal case and no sign of a fault. A reader that does not know a reason treats it as one that may need attention.
 
 **Without compiler data, zexplore does not call an answer about Rust symbols complete.** This is a property of the product. A procedural macro can write any name, and zexplore runs no project code to see what it wrote (EXP-PRIV-001). A [count of the macros](https://github.com/zestfuldevelopment/zexplore/tree/d936bbb87997f04c0f1f870847268d933ff7e985/spikes/macros) in the three pinned repositories with Rust files found such macros in each of them, so knowing which files use which macros would not make an answer about a whole repository complete (ZEXP-83). A text search needs no parser and can be complete. It finds the names that are written in a macro, and not those that a macro makes.
 
@@ -289,6 +306,8 @@ An index is built only from the files in one grant (EXP-ISO-001). Filtering a wi
 | --- | --- | --- |
 | In the file name | What makes an index unusable as a whole: parser versions, launch settings and the grant | zexplore uses another index |
 | The configuration digest in an answer | All of that, and the contents of the configuration and ignore files inside the grant, such as `.gitignore` and `tsconfig.json`. It is stored with each generation. | An ordinary update of the same index. Unchanged files are not parsed again. The updater resolves again whatever the change can reach, and everything if it cannot tell. |
+
+**Not in the configuration digest:** `.git/info/exclude`, Git's `core.ignorecase`, and an ignore file that is itself ignored. If a change to one of them adds or removes an indexed file, the snapshot digest shows it. If not, no digest shows the change.
 
 Until that update, the edited file is stale. Every answer whose scope contains it is partial and names it. If the request leaves that file out of its scope, it depends on the question:
 

@@ -256,6 +256,12 @@ fn request(operation: &str, name: &str, path: Option<&str>) -> Value {
            "limits": {"results": 200, "wall_ms": 5000}})
 }
 
+/// The folders that hold a file, from the outermost to its own.
+fn folders(path: &str) -> Vec<String> {
+    let ends = path.match_indices('/').map(|(at, _)| at);
+    ends.map(|at| path[..at].to_string()).collect()
+}
+
 /// The files that define a name exactly once, or every defining file if none does. A name that
 /// its file defines twice is several symbols, and `references` then answers with candidates only.
 fn single_definitions(paths: &[String]) -> Vec<&String> {
@@ -356,9 +362,9 @@ fn repository(id: &str, tree: &Tree) -> Result<(Vec<Value>, Vec<Value>)> {
         &mut used,
     );
     for (operation, stratum, count) in [
-        ("definitions", "definitions-random", 10),
-        ("references", "references-random", 5),
-        ("search", "search-random", 5),
+        ("definitions", "definitions-random", 15),
+        ("references", "references-random", 10),
+        ("search", "search-random", 10),
     ] {
         let chosen = sample(count, stratum, &used)?;
         add(operation, stratum, chosen, &mut used);
@@ -369,6 +375,17 @@ fn repository(id: &str, tree: &Tree) -> Result<(Vec<Value>, Vec<Value>)> {
         ("search", "search-absent"),
     ] {
         add(operation, stratum, absent(5, stratum)?, &mut used);
+    }
+
+    // Every second reference that has a file asks in one folder around that file.
+    let mut scopes = BTreeMap::new();
+    let with_path = timed.iter().filter_map(|(_, stratum, name, path)| {
+        let folders = folders(path.as_ref()?);
+        (!folders.is_empty()).then_some((*stratum, name, folders))
+    });
+    for (stratum, name, folders) in with_path.skip(1).step_by(2) {
+        let chosen = shuffled(id, &format!("{stratum} {name}"), folders.iter());
+        scopes.insert((stratum, name.clone()), chosen[0].clone());
     }
 
     let mut warmup = Vec::new();
@@ -393,8 +410,13 @@ fn repository(id: &str, tree: &Tree) -> Result<(Vec<Value>, Vec<Value>)> {
             .iter()
             .enumerate()
             .map(|(at, (operation, stratum, name, path))| {
+                let mut request = request(operation, name, path.as_deref());
+                if let Some(folder) = scopes.get(&(*stratum, name.clone())) {
+                    request["scope"] = json!([folder]);
+                }
                 json!({"id": number("q", at), "stratum": stratum,
-                "request": request(operation, name, path.as_deref()),
+                "counted": !stratum.ends_with("-absent"),
+                "request": request,
                 "scan": {
                     "defining_lines": names.defined.get(name).map_or(0, Vec::len),
                     "identifier_lines": names.lines.get(name).copied().unwrap_or(0),
@@ -477,7 +499,7 @@ mod tests {
         let source: String = (0..80)
             .map(|i| format!("def thing_{i}():\n    return thing_{}\n", i % 7))
             .collect();
-        let files = BTreeMap::from([("lib.py".to_string(), source.into_bytes())]);
+        let files = BTreeMap::from([("src/inner/lib.py".to_string(), source.into_bytes())]);
         let tree = Tree {
             files,
             excluded: BTreeMap::new(),
@@ -494,17 +516,25 @@ mod tests {
         let repository = &list["repositories"][0];
         assert_eq!(repository["warmup"].as_array().unwrap().len(), 10);
         let timed = repository["timed"].as_array().unwrap();
-        assert_eq!(timed.len(), 60);
+        assert_eq!(timed.len(), 75);
         for operation in ["definitions", "references", "search"] {
             let of = |q: &&Value| q["request"]["operation"] == operation;
-            assert_eq!(timed.iter().filter(of).count(), 20, "{operation}");
+            assert_eq!(timed.iter().filter(of).count(), 25, "{operation}");
+            let counted = timed.iter().filter(of).filter(|q| q["counted"] == true);
+            assert_eq!(counted.count(), 20, "{operation}");
         }
+        let in_folder = timed.iter().filter(|q| q["request"]["scope"].is_array());
+        assert_eq!(in_folder.count(), 10);
         for query in timed {
             let (request, stratum) = (&query["request"], query["stratum"].as_str().unwrap());
             let target = &request["target"];
             let name = target["name"].as_str().or(target["text"].as_str()).unwrap();
-            let present = contains(&trees["demo"].files["lib.py"], name.as_bytes());
+            let present = contains(&trees["demo"].files["src/inner/lib.py"], name.as_bytes());
             assert_eq!(present, !stratum.ends_with("-absent"), "{stratum} {name}");
+            assert_eq!(query["counted"], present);
+            if let Some(folder) = request["scope"][0].as_str() {
+                assert!(["src", "src/inner"].contains(&folder), "{folder}");
+            }
             let defined_reference =
                 request["operation"] == "references" && !stratum.ends_with("-absent");
             assert_eq!(target["path"].is_string(), defined_reference);
@@ -544,14 +574,19 @@ mod tests {
             keys.sort();
             keys.join(" ")
         };
-        let mut checked = 0;
+        let (mut checked, mut in_folder) = (0, 0);
         for repository in list["repositories"].as_array().unwrap() {
             let queries = ["warmup", "timed"]
                 .iter()
                 .flat_map(|k| repository[k].as_array().unwrap());
             for query in queries {
                 let request = &query["request"];
-                assert_eq!(keys(request), "limits operation target version", "{query}");
+                let folder = request["scope"][0].as_str();
+                let form = match folder {
+                    Some(_) => "limits operation scope target version",
+                    None => "limits operation target version",
+                };
+                assert_eq!(keys(request), form, "{query}");
                 assert_eq!(request["version"], 1);
                 assert_eq!(keys(&request["limits"]), "results wall_ms");
                 let target = &request["target"];
@@ -561,6 +596,12 @@ mod tests {
                     other => panic!("{other}"),
                 };
                 assert!(forms.contains(&keys(target).as_str()), "{query}");
+                // The symbol that is asked about is defined in the folder.
+                if let Some(folder) = folder {
+                    let path = target["path"].as_str().unwrap();
+                    assert!(path.starts_with(&format!("{folder}/")), "{query}");
+                    in_folder += 1;
+                }
                 let value = target[field].as_str().unwrap();
                 assert!(
                     !value.is_empty() && !value.contains(['\n', '\r']),
@@ -569,7 +610,7 @@ mod tests {
                 checked += 1;
             }
         }
-        assert_eq!(checked, 9 * 70);
+        assert_eq!((checked, in_folder), (9 * 85, 9 * 10));
     }
 
     #[test]

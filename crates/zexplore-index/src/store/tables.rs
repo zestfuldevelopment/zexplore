@@ -1,8 +1,9 @@
-//! The rows of one generation. Any change to a table, a number below or the text of `facts` needs
-//! a new [`FORMAT`](super::FORMAT).
+//! The rows of one generation. Any change to a table, to what a value means or to a number below
+//! needs a new [`FORMAT`](super::FORMAT). The text of `facts` alone does not: only the updater reads
+//! it, and only from an index whose name has the digest of this very code.
 use super::OpenError;
 use crate::snapshot::Sha256;
-use crate::worktree::Entry;
+use crate::worktree::{Entry, sha256};
 use rusqlite::{Connection, OptionalExtension, Params, Row, Statement, Transaction, params};
 use std::collections::{BTreeMap, BTreeSet};
 use zexplore_syntax::edges::{Edge, EdgeKind, Outcome, Reason, Target};
@@ -32,6 +33,7 @@ CREATE TABLE IF NOT EXISTS file(
     possible_macro_calls INTEGER NOT NULL,
     problem INTEGER NOT NULL,
     open_sites INTEGER NOT NULL DEFAULT 0,
+    edges_digest TEXT,
     facts BLOB
 );
 CREATE INDEX IF NOT EXISTS file_problem ON file(path) WHERE problem = 1;
@@ -160,6 +162,12 @@ fn pack(facts: &FileFacts) -> Vec<u8> {
 fn unpack(bytes: &[u8]) -> Result<FileFacts, OpenError> {
     let json = lz4_flex::decompress_size_prepended(bytes).map_err(damaged)?;
     serde_json::from_slice(&json).map_err(damaged)
+}
+
+fn digest(edges: &[Edge]) -> String {
+    let mut text = Vec::new();
+    serde_json::to_writer(&mut text, edges).expect("edges are plain data");
+    sha256(&text).as_str().to_owned()
 }
 
 /// One path of the snapshot.
@@ -318,7 +326,8 @@ impl Update<'_> {
                      check_record = excluded.check_record, state = excluded.state,
                      parse_errors = excluded.parse_errors, depth_cutoffs = excluded.depth_cutoffs,
                      possible_macro_calls = excluded.possible_macro_calls,
-                     problem = excluded.problem, facts = excluded.facts",
+                     problem = excluded.problem, facts = excluded.facts,
+                     edges_digest = NULL",
             )?
             .execute(params![
                 file.path,
@@ -431,6 +440,18 @@ impl Update<'_> {
         edges: &[Edge],
     ) -> Result<bool, OpenError> {
         let file = self.file_id(path)?;
+        // Most files get the edges that they have. `put_file` removes the digest, because an edge
+        // counts definitions in the facts, and the same number can mean another one then.
+        let digest = digest(edges);
+        let mut same = self
+            .0
+            .prepare_cached("SELECT edges_digest IS ? FROM file WHERE id = ?")?;
+        if same.query_row(params![digest, file], |r| r.get(0))? {
+            return Ok(false);
+        }
+        self.0
+            .prepare_cached("UPDATE file SET edges_digest = ? WHERE id = ?")?
+            .execute(params![digest, file])?;
         let mut new: BTreeMap<At, EdgeRow> = BTreeMap::new();
         for edge in edges {
             let ((line, column, kind), row) = self.row(path, facts, edge)?;
@@ -602,6 +623,20 @@ pub struct StoredSite {
     pub reason: Option<Reason>,
 }
 
+/// An edge as it was put, without the names of its ends.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StoredEdge {
+    pub at: Position,
+    pub kind: EdgeKind,
+    pub class: EvidenceClass,
+    /// The target that the source declares. `None` if it is outside the snapshot or not known.
+    pub to: Option<DefinitionKey>,
+    /// What may run instead, or what an unresolved site may mean.
+    pub candidates: Vec<DefinitionKey>,
+    /// Whether it keeps an answer from being complete.
+    pub open: bool,
+}
+
 const DEFINITION: &str =
     "SELECT d.id, f.path, d.qualified_name, d.kind, d.name, d.line, d.column, d.first, d.last
      FROM definition d JOIN file f ON f.id = d.file";
@@ -712,6 +747,60 @@ pub(super) fn references(
          WHERE e.target = ? AND e.kind != ? ORDER BY f.path, e.line, e.column, e.kind, e.n"
     ))?;
     sites(&mut find, params![target.0, overrides])
+}
+
+/// Every edge of one file, in source order.
+pub(super) fn edges(db: &Connection, path: &str) -> Result<Vec<StoredEdge>, OpenError> {
+    let mut find = db.prepare_cached(
+        "SELECT e.line, e.column, e.kind, e.class, e.target, e.open, c.target
+         FROM edge e JOIN file f ON f.id = e.file
+         LEFT JOIN candidate c ON (c.file, c.line, c.column, c.kind, c.n)
+             = (e.file, e.line, e.column, e.kind, e.n)
+         WHERE f.path = ? ORDER BY e.line, e.column, e.kind, e.n, c.target",
+    )?;
+    let mut rows = find.query([path])?;
+    let mut found: Vec<StoredEdge> = Vec::new();
+    let mut last = None;
+    while let Some(r) = rows.next()? {
+        let candidate = r.get::<_, Option<i64>>(6)?.map(DefinitionKey);
+        let at = Position {
+            line: r.get(0)?,
+            column: r.get(1)?,
+        };
+        let kind: u8 = r.get(2)?;
+        let to = r.get::<_, Option<i64>>(4)?.map(DefinitionKey);
+        // No two edges have the same place, kind and target, so other rows are its candidates.
+        let this = Some((at, kind, to));
+        if last != this {
+            last = this;
+            found.push(StoredEdge {
+                at,
+                kind: listed(&KINDS, kind)?,
+                class: listed(&CLASSES, r.get(3)?)?,
+                to,
+                candidates: Vec::new(),
+                open: r.get::<_, u8>(5)? != CLOSED,
+            });
+        }
+        if let Some(edge) = found.last_mut() {
+            edge.candidates.extend(candidate);
+        }
+    }
+    Ok(found)
+}
+
+/// What a method fulfils or replaces in its nearest supertypes that have it.
+pub(super) fn overridden(
+    db: &Connection,
+    by: DefinitionKey,
+) -> Result<Vec<DefinitionKey>, OpenError> {
+    let mut find = db.prepare_cached(
+        "SELECT DISTINCT target FROM edge
+         WHERE from_definition = ? AND kind = ? AND target IS NOT NULL ORDER BY target",
+    )?;
+    let overrides = number(&KINDS, EdgeKind::Overrides);
+    let found = find.query_map(params![by.0, overrides], |r| Ok(DefinitionKey(r.get(0)?)))?;
+    Ok(found.collect::<Result<_, _>>()?)
 }
 
 pub(super) fn open_sites(

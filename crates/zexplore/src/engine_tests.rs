@@ -6,12 +6,17 @@ use crate::result::{Empty, NoteCode, Status};
 use serde_json::{Value, json};
 use std::fs;
 use std::path::Path;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use zexplore_index::data;
 use zexplore_index::store::{Content, StoredFile, Writer};
 use zexplore_syntax::edges::{Edge, Outcome, Target};
 use zexplore_syntax::facts::{FileFacts, Position, Token};
 use zexplore_syntax::lang::extract;
 
+#[path = "left_out_tests.rs"]
+mod left_out;
+#[path = "records_tests.rs"]
+mod records;
 #[path = "search_tests.rs"]
 mod search;
 
@@ -47,7 +52,10 @@ fn unknown(reason: &str) -> Value {
 
 impl Project {
     fn empty(name: &str) -> Project {
-        let dir = std::env::temp_dir().join(format!("zx-engine-{}-{name}", std::process::id()));
+        // Tests run at the same time, and two may choose the same name.
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        let (process, number) = (std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed));
+        let dir = std::env::temp_dir().join(format!("zx-engine-{process}-{number}-{name}"));
         fs::create_dir_all(dir.join("files")).unwrap();
         fs::create_dir(dir.join("index")).unwrap();
         let engine = Engine {
@@ -261,6 +269,7 @@ fn from_label(label: &Value, facts: &FileFacts) -> Edge {
         from: from_id,
         class: match outcome {
             Outcome::Unresolved { .. } => EvidenceClass::Unresolved,
+            _ if label["evidence"] == "inferred" => EvidenceClass::Inferred,
             _ => EvidenceClass::Syntactic,
         },
         outcome,
@@ -724,13 +733,20 @@ fn exp_fresh_004_a_change_outside_the_requested_scope_can_move_a_reference() {
         ("between.py", "from config import parse_config\n"),
         ("main.py", main),
     ];
-    let use_of_it = edge(
-        "calls",
-        "main.py#run",
-        ("main.py", 4, 12, "parse_config"),
-        exact("config.py#parse_config"),
-    );
-    let project = Project::new("moved", &files, &[use_of_it]);
+    let uses_of = |path: &str| {
+        let to = || exact(&format!("{path}#parse_config"));
+        let import = |file, column| {
+            let at = (file, 1, column, "parse_config");
+            edge("imports", &format!("{file}#"), at, to())
+        };
+        let call = ("main.py", 4, 12, "parse_config");
+        [
+            import("between.py", 20),
+            import("main.py", 21),
+            edge("calls", "main.py#run", call, to()),
+        ]
+    };
+    let project = Project::new("moved", &files, &uses_of("config.py"));
     let some = |request| {
         with(
             request,
@@ -760,8 +776,9 @@ fn exp_fresh_004_a_change_outside_the_requested_scope_can_move_a_reference() {
     let of_generation = defined.snapshot.unwrap().configuration_digest;
     assert_eq!(of_generation, Sha256::try_from("d".repeat(64)).unwrap());
     // What nobody asked about stays complete once it is indexed again.
-    project.index(&[]);
+    project.index(&uses_of("legacy.py"));
     assert_eq!(of("legacy.py").status, Status::Complete);
+    assert_eq!(sites(&of("legacy.py")).len(), 2);
 }
 
 /// EXP-COV-002: a path that leads nowhere, or through a link, is not a verified "none".
@@ -985,7 +1002,9 @@ fn samples() -> Vec<(&'static str, String)> {
     let text = |n, mut result: QueryResult| {
         result.request_id = number(n);
         result.usage.wall_ms = result.usage.wall_ms.map(|ms| ms.min(1));
-        serde_json::to_string_pretty(&result).unwrap() + "\n"
+        let text = serde_json::to_string_pretty(&result).unwrap() + "\n";
+        // The real ones change with nearly every change of the code.
+        text.replace(&RULES[..12], "0123456789ab")
     };
     let small = two_parsers("sample-complete");
     let asked = with(
@@ -1364,23 +1383,52 @@ fn exp_res_004_limits_end_the_work_and_are_named() {
     assert_eq!(late.completeness.unwrap().empty, Some(Empty::Unknown));
 }
 
+/// The parser found the definition, and the resolver decided what the use refers to. Both versions
+/// also change when our own rules do.
+#[test]
+fn exp_acc_006_a_claim_names_what_decided_it_and_its_rules() {
+    let result = two_parsers("producers").ask(in_file("parse_config", "config.py"));
+    let Some(Answer::References { subjects, sites }) = result.answer else {
+        unreachable!()
+    };
+    let parser = Grammar::Python.producer();
+    let rules = format!(" rules {}", &RULES[..12]);
+    let found = &subjects[0].evidence.producer;
+    assert_eq!(found.name, parser.name);
+    assert_eq!(found.version, parser.version.clone() + &rules);
+    assert!(!sites.is_empty());
+    for site in sites {
+        let decided = site.evidence.producer;
+        assert_eq!(decided.name, "zexplore-resolver");
+        let grammar = format!("{} {}{rules}", parser.name, parser.version);
+        assert!(decided.version.ends_with(&grammar), "{decided:?}");
+    }
+}
+
 #[test]
 fn exp_fresh_006_without_an_index_nothing_is_known() {
     let project = Project::empty("none");
     project.write("config.py", CONFIG);
-    for request in [
-        definitions("parse_config"),
-        references("parse_config"),
-        search("parse_config"),
-    ] {
-        let result = project.ask(request);
-        let unknown = Gap::StaleFiles {
-            paths: vec![],
-            list_complete: false,
-        };
-        assert_eq!(gaps(&result), [unknown]);
-        assert_eq!((result.status, result.snapshot), (Status::Partial, None));
-    }
+    let ask_all = || {
+        for request in [
+            definitions("parse_config"),
+            references("parse_config"),
+            search("parse_config"),
+        ] {
+            let result = project.ask(request);
+            let unknown = Gap::StaleFiles {
+                paths: vec![],
+                list_complete: false,
+            };
+            assert_eq!(gaps(&result), [unknown]);
+            assert_eq!((result.status, result.snapshot), (Status::Partial, None));
+        }
+    };
+    ask_all();
+    // The first build has made the file and published nothing yet.
+    let engine = &project.engine;
+    let _building = Writer::open(&engine.index, &engine.configuration).unwrap();
+    ask_all();
 }
 
 /// EXP-RES-001: an answer comes from the generation that the query started with, and the next

@@ -18,6 +18,7 @@ You need Rust through [rustup](https://rustup.rs), which reads the compiler vers
 | [zexplore-index](crates/zexplore-index/src/lib.rs) | The product: snapshot identity, the change check and, later, the index store and updater | explore-index; change check, explore-graph |
 | [zexplore-syntax](crates/zexplore-syntax/src/lib.rs) | The product: facts from one file and, later, the parsers and resolver. It may not depend on SQLite, open files or know the other two. | explore-parsers |
 | [zexplore-eval](crates/zexplore-eval/README.md) | Evaluation tool, not the product: checks fixtures, counts usage, runs isolated agent sessions and grades answers | explore-harness; grading, explore-eval; scheduling, explore-research |
+| [zexplore-ask](crates/zexplore-ask/README.md) | Evaluation tool, not the product: asks the engine many questions for the accuracy scorers | explore-eval |
 | [zexplore-search-control](crates/zexplore-search-control/README.md) | Evaluation tool, not the product: the literal-search control arm | explore-harness |
 | [zexplore-corpus](docs/evaluation/corpus.md) | Rebuilds and checks the pinned evaluation corpus | explore-corpus |
 

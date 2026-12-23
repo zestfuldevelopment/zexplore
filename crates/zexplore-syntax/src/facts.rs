@@ -98,6 +98,8 @@ pub enum Binding {
     Import(ImportId),
     /// A parameter or local, with its written type if it has one. It hides outer names.
     Local {
+        /// Where the name is written that binds it.
+        name_at: Position,
         written_type: Option<String>,
         /// Where it starts to be seen, for a Rust `let`: after its initializer. A site before
         /// this, in this scope or one inside it, does not see the binding. None: the whole
