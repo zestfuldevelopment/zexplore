@@ -221,7 +221,7 @@ A tool without type information should leave a `types` edge unresolved or mark i
 
 ## Evidence classes for tools
 
-Every edge a tool returns carries one class and names its producer and version.
+Every edge a tool returns carries one class and names its producer and version. A definition names the parser that found it. A reference names the resolver, which decided what the use refers to, and the resolver's version includes the parser's. Both versions end with `rules` and the first 12 digits of a digest of zexplore's own extractor, resolver and index code, because two builds with the same version number can have different rules.
 
 | Class | Use when |
 | --- | --- |

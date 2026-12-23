@@ -20,6 +20,7 @@ use memchr::memmem::Finder;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::time::Instant;
+use zexplore_index::RULES;
 use zexplore_index::data::identifiers;
 use zexplore_index::snapshot::{ContentState, Sha256, Snapshot, WORKTREE_RULE};
 use zexplore_index::store::{
@@ -29,9 +30,10 @@ use zexplore_index::worktree::{
     Entry, Known, ListError, Listing, Scope, Worktree, changes, digest,
 };
 use zexplore_syntax::edges::{EdgeKind, Reason};
-use zexplore_syntax::evidence::{Evidence, EvidenceClass};
+use zexplore_syntax::evidence::{Evidence, EvidenceClass, Producer};
 use zexplore_syntax::facts::{Gaps, Language, Lines, Position};
 use zexplore_syntax::lang::Grammar;
+use zexplore_syntax::resolve;
 
 /// How many files or sites a reason lists. Its total counts all of them.
 pub const LISTED: usize = 20;
@@ -792,6 +794,14 @@ fn grammar(path: &str) -> Result<Grammar, Failed> {
     Grammar::from_path(path).ok_or_else(|| Failed(FailureCode::InternalError, text()))
 }
 
+/// Our own code decides too what counts as a definition and what a use refers to. So the version
+/// names the rules, which can differ between two builds with the same numbers (EXP-ACC-006). The
+/// start of the digest is enough to tell them apart, and the caller pays for every digit.
+fn with_rules(mut producer: Producer) -> Producer {
+    producer.version += &format!(" rules {}", &RULES[..12]);
+    producer
+}
+
 fn symbol(definition: StoredDefinition) -> Result<Symbol, Failed> {
     let grammar = grammar(&definition.path)?;
     Ok(Symbol {
@@ -805,12 +815,13 @@ fn symbol(definition: StoredDefinition) -> Result<Symbol, Failed> {
         },
         evidence: Evidence {
             class: EvidenceClass::Syntactic,
-            producer: grammar.producer(),
+            producer: with_rules(grammar.producer()),
         },
     })
 }
 
 fn reference(to: usize, site: StoredSite) -> Result<Reference, Failed> {
+    let resolver = resolve::producer(grammar(&site.path)?.language(), &site.path);
     Ok(Reference {
         kind: site.kind,
         from: site.from.clone().unwrap_or_default(),
@@ -818,7 +829,7 @@ fn reference(to: usize, site: StoredSite) -> Result<Reference, Failed> {
         at: site.name.at,
         evidence: Evidence {
             class: site.class,
-            producer: grammar(&site.path)?.producer(),
+            producer: with_rules(resolver),
         },
         citation: line_of(site),
     })

@@ -985,7 +985,9 @@ fn samples() -> Vec<(&'static str, String)> {
     let text = |n, mut result: QueryResult| {
         result.request_id = number(n);
         result.usage.wall_ms = result.usage.wall_ms.map(|ms| ms.min(1));
-        serde_json::to_string_pretty(&result).unwrap() + "\n"
+        let text = serde_json::to_string_pretty(&result).unwrap() + "\n";
+        // The real ones change with nearly every change of the code.
+        text.replace(&RULES[..12], "0123456789ab")
     };
     let small = two_parsers("sample-complete");
     let asked = with(
@@ -1362,6 +1364,28 @@ fn exp_res_004_limits_end_the_work_and_are_named() {
     let late = limited(json!({"wall_ms": 0}));
     assert_eq!(codes(&late), ["limit_reached"]);
     assert_eq!(late.completeness.unwrap().empty, Some(Empty::Unknown));
+}
+
+/// The parser found the definition, and the resolver decided what the use refers to. Both versions
+/// also change when our own rules do.
+#[test]
+fn exp_acc_006_a_claim_names_what_decided_it_and_its_rules() {
+    let result = two_parsers("producers").ask(in_file("parse_config", "config.py"));
+    let Some(Answer::References { subjects, sites }) = result.answer else {
+        unreachable!()
+    };
+    let parser = Grammar::Python.producer();
+    let rules = format!(" rules {}", &RULES[..12]);
+    let found = &subjects[0].evidence.producer;
+    assert_eq!(found.name, parser.name);
+    assert_eq!(found.version, parser.version.clone() + &rules);
+    assert!(!sites.is_empty());
+    for site in sites {
+        let decided = site.evidence.producer;
+        assert_eq!(decided.name, "zexplore-resolver");
+        let grammar = format!("{} {}{rules}", parser.name, parser.version);
+        assert!(decided.version.ends_with(&grammar), "{decided:?}");
+    }
 }
 
 #[test]
