@@ -221,7 +221,9 @@ fn exp_acc_001_the_lists_are_those_worked_out_by_hand() {
 
     // Whoever runs it learns numbers, and no name or place.
     let of = |questions: u32, complete: u32| json!({"questions": questions, "complete_answers": complete, "answers_with_links": 0});
-    let counts = json!({"reported": 7, "definitions": 5, "whole": of(3, 0), "copy": of(3, 2), "folders": of(4, 4)});
+    let counts = json!({"reported": 7, "definitions": 5, "whole": of(3, 0), "copy": of(3, 2), "folders": of(4, 4),
+        // By hand: 14 in `reported`, 5 definitions, 9 in the copy and 9 in the folders.
+        "places": 37, "places_that_do_not_exist": 0});
     assert_eq!(run["counts"], counts);
 
     // A list is frozen once it is there.

@@ -28,6 +28,8 @@ In `complete.jsonl` and `folders.jsonl`:
 
 **Both also write `run.json`** and print it: the commit that the program and its engine were built from, the kind of build, and the SHA-256 of each file. The commit ends in "with changes" if the sources were not those of the commit.
 
+**For `sample`, `run.json` also counts the places in the lists** (`places`), and those that are nowhere in the source that was indexed (`places_that_do_not_exist`): no such file, line or column, or inside a character. That number must be 0. Anything else is a defect of the engine. On a sealed repository, stop before the draw and tell the project lead.
+
 **It never prints a name, a path or an answer,** because whoever runs it on a sealed repository may not see them. An error gives the number of the question, and a crash only the place in our code. Only for the fixtures, which are public, it names the fixture.
 
 **It stops at the first answer that could make a list look whole when it is not,** and then writes nothing:

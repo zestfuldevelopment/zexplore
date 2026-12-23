@@ -71,9 +71,59 @@ fn not_there(out: &Path, files: &[&str]) -> Result<()> {
     }
 }
 
+/// The files in a supported language, as they were when the index was made.
+struct Sources(BTreeMap<String, (Grammar, Vec<u8>)>);
+
+/// How many places the lists hold, and how many of them are nowhere in the source.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct Places {
+    written: usize,
+    missing: usize,
+}
+
+impl Sources {
+    /// Whether a character starts at this place.
+    fn has(&self, place: &Value) -> bool {
+        let number = |key: &str| place[key].as_u64().and_then(|n| usize::try_from(n).ok());
+        let file = place["path"].as_str().and_then(|path| self.0.get(path));
+        let (Some((_, source)), Some(line), Some(column)) =
+            (file, number("line"), number("column"))
+        else {
+            return false;
+        };
+        let mut lines = source.split(|byte| *byte == b'\n');
+        let line = line.checked_sub(1).and_then(|before| lines.nth(before));
+        let line = line.map(|line| line.strip_suffix(b"\r").unwrap_or(line));
+        let first = line.and_then(|line| line.get(column.checked_sub(1)?));
+        first.is_some_and(|byte| byte & 0xc0 != 0x80)
+    }
+
+    /// Counts every place in one line of a list, however deep it is in there.
+    fn count(&self, line: &Value, found: &mut Places) {
+        // The engine names a whole file by its first place, even if the file is empty.
+        let whole_file = line["module"] == json!(true);
+        let values: Vec<(&str, &Value)> = match line {
+            Value::Array(all) => all.iter().map(|value| ("", value)).collect(),
+            Value::Object(all) => all.iter().map(|(key, value)| (&**key, value)).collect(),
+            _ => return,
+        };
+        for (key, value) in values {
+            let Some(path) = value.get("path") else {
+                self.count(value, found);
+                continue;
+            };
+            let file = path.as_str().is_some_and(|path| self.0.contains_key(path));
+            let there = self.has(value) || whole_file && key == "target" && file;
+            found.written += 1;
+            found.missing += usize::from(!there);
+        }
+    }
+}
+
 /// One repository with an index that was made for this run.
 pub struct Repository {
     engine: Engine,
+    sources: Sources,
     /// Links and submodules. The engine never reads them, by design.
     links: BTreeSet<String>,
 }
@@ -101,7 +151,17 @@ impl Repository {
         let listing = listing.map_err(|_| "the files could not be listed")?;
         let is_link = |entry: &Entry| matches!(entry, Entry::Link { .. } | Entry::Submodule { .. });
         let links = listing.entries.iter().filter(|(_, entry)| is_link(entry));
+        // If a file changes after this, the engine says so in its next answer, and the run stops.
+        let mut sources = BTreeMap::new();
+        for (path, entry) in &listing.entries {
+            if let (Entry::File { sha256 }, Some(grammar)) = (entry, Grammar::from_path(path)) {
+                let bytes = worktree.bytes(path, sha256);
+                let bytes = bytes.ok_or("a file changed during the run")?;
+                sources.insert(path.clone(), (grammar, bytes));
+            }
+        }
         Ok(Repository {
+            sources: Sources(sources),
             links: links.map(|(path, _)| path.clone()).collect(),
             engine: Engine {
                 worktree,
@@ -112,25 +172,15 @@ impl Repository {
     }
 
     /// Every file in a supported language with each name that it defines.
-    pub fn names(&self) -> Result<BTreeSet<(String, String)>> {
-        let worktree = &self.engine.worktree;
-        let listing = worktree.check(None, &mut Known::default());
-        let listing = listing.map_err(|_| "the files could not be listed")?;
-        let (mut paths, mut files) = (Vec::new(), Vec::new());
-        for (path, entry) in &listing.entries {
-            if let (Entry::File { sha256 }, Some(grammar)) = (entry, Grammar::from_path(path)) {
-                let bytes = worktree.bytes(path, sha256);
-                files.push((grammar, bytes.ok_or("a file changed during the run")?));
-                paths.push(path);
-            }
-        }
-        let files: Vec<_> = files.iter().map(|(g, bytes)| (*g, &bytes[..])).collect();
+    pub fn names(&self) -> BTreeSet<(String, String)> {
+        let files = self.sources.0.values();
+        let files: Vec<_> = files.map(|(g, bytes)| (*g, &bytes[..])).collect();
         let mut names = BTreeSet::new();
-        for (path, facts) in paths.into_iter().zip(extract_all(&files)) {
+        for (path, facts) in self.sources.0.keys().zip(extract_all(&files)) {
             let own = facts.definitions.into_iter().map(|d| d.name.text);
             names.extend(own.map(|name| (path.clone(), name)));
         }
-        Ok(names)
+        names
     }
 
     /// The engine's answer, or an error if it cannot stand in a list.
@@ -214,6 +264,9 @@ struct Uses {
     complete: usize,
     /// Answers that name links or submodules, which the engine never follows.
     with_links: usize,
+    /// In `lines`, and in `reported`, which is written for the whole repository only.
+    places: Places,
+    in_reported: Places,
 }
 
 impl Uses {
@@ -264,7 +317,9 @@ fn uses(
                 "evidence": site.evidence.class,
             });
             found.push(pair["site"].clone());
-            uses.reported.insert(pair.to_string());
+            if uses.reported.insert(pair.to_string()) {
+                repository.sources.count(&pair, &mut uses.in_reported);
+            }
         }
         if complete {
             // To grade the claim, one has to know what it was about and what it held.
@@ -285,6 +340,7 @@ fn uses(
                 line["unresolved"] = json!({"sites": sites.collect::<Value>(), "total": total});
             }
         }
+        repository.sources.count(&line, &mut uses.places);
         uses.lines.push(line.to_string());
         uses.complete += usize::from(complete);
         let skipped = |gap: &&Gap| matches!(gap, Gap::SkippedFiles { .. });
@@ -294,11 +350,14 @@ fn uses(
 }
 
 /// Every definition that the engine gives for the names, as lines of `definitions.jsonl`.
-fn definitions(repository: &Repository, names: &BTreeSet<&str>) -> Result<BTreeSet<String>> {
+fn definitions(
+    repository: &Repository,
+    names: &BTreeSet<&str>,
+) -> Result<(BTreeSet<String>, Places)> {
     let request =
         |name: &&str| json!({"version": 1, "operation": "definitions", "target": {"name": name}});
     let requests: Vec<Value> = names.iter().map(request).collect();
-    let mut found = BTreeSet::new();
+    let (mut found, mut places) = (BTreeSet::new(), Places::default());
     for (name, result) in names.iter().zip(repository.ask_all(&requests)?) {
         let Some(Answer::Definitions { symbols }) = &result.answer else {
             return Err("an answer is not about definitions".into());
@@ -306,10 +365,12 @@ fn definitions(repository: &Repository, names: &BTreeSet<&str>) -> Result<BTreeS
         for symbol in symbols {
             let line = json!({"name": name, "definition": place(&symbol.citation.path, symbol.name_at),
                 "kind": symbol.kind, "evidence": symbol.evidence.class});
-            found.insert(line.to_string());
+            if found.insert(line.to_string()) {
+                repository.sources.count(&line, &mut places);
+            }
         }
     }
-    Ok(found)
+    Ok((found, places))
 }
 
 /// The folder that holds a file, or nothing for one at the top of the repository.
@@ -338,12 +399,12 @@ pub fn sample(repository: &Path, copy: &Path, work: &Path, out: &Path) -> Result
         ],
     )?;
     let whole = Repository::new(repository, work.join("index-whole"))?;
-    let defined = whole.names()?;
+    let defined = whole.names();
     let names: BTreeSet<&str> = defined.iter().map(|(_, name)| &**name).collect();
     let everywhere: Vec<_> = names.iter().map(|name| (None, *name)).collect();
     let scope = |scope: &'static str| move |_: Option<&str>, name: &str| json!({"name": name, "scope": scope});
     let in_whole = uses(&whole, &everywhere, scope("whole"))?;
-    let found = definitions(&whole, &names)?;
+    let (found, places) = definitions(&whole, &names)?;
     // A file at the top has no folder of its own to ask about.
     let folders = defined.iter().filter(|(file, _)| folder_of(file).is_some());
     let folders: Vec<_> = folders.map(|(f, name)| (Some(&**f), &**name)).collect();
@@ -354,7 +415,7 @@ pub fn sample(repository: &Path, copy: &Path, work: &Path, out: &Path) -> Result
     )?;
 
     let copy = Repository::new(copy, work.join("index-copy"))?;
-    if copy.names()? != defined {
+    if copy.names() != defined {
         return Err("the copy defines other names than the repository".into());
     }
     let in_copy = uses(&copy, &everywhere, scope("copy"))?;
@@ -367,8 +428,17 @@ pub fn sample(repository: &Path, copy: &Path, work: &Path, out: &Path) -> Result
         ("folders.jsonl", text(&in_folders.lines)),
         ("definitions.jsonl", text(&found)),
     ];
+    let all = [
+        in_whole.in_reported,
+        in_whole.places,
+        places,
+        in_folders.places,
+        in_copy.places,
+    ];
     let counts = json!({"reported": in_whole.reported.len(), "definitions": found.len(), "whole": in_whole.counts(),
-        "copy": in_copy.counts(), "folders": in_folders.counts()});
+        "copy": in_copy.counts(), "folders": in_folders.counts(),
+        "places": all.iter().map(|p| p.written).sum::<usize>(),
+        "places_that_do_not_exist": all.iter().map(|p| p.missing).sum::<usize>()});
     record(out, &files, counts)
 }
 
@@ -463,6 +533,63 @@ mod tests {
             wall_ms: None,
         };
         QueryResult::answered("a".into(), None, None, answer, gaps, usage)
+    }
+
+    #[test]
+    fn exp_acc_001_a_place_that_is_not_in_the_source_is_counted() {
+        let source = "# \u{e9}\r\nload()\n".as_bytes().to_vec();
+        let files = [("a.py", source), ("empty.py", Vec::new())];
+        let files = files.map(|(path, bytes)| (path.to_string(), (Grammar::Python, bytes)));
+        let sources = Sources(files.into());
+        let at = |path: &str, line: u64, column: u64| json!({"path": path, "line": line, "column": column});
+        let missing = |line: Value| {
+            let mut found = Places::default();
+            sources.count(&line, &mut found);
+            (found.written, found.missing)
+        };
+        for there in [
+            at("a.py", 1, 1),
+            at("a.py", 1, 3),
+            at("a.py", 2, 1),
+            at("a.py", 2, 6),
+        ] {
+            assert_eq!(missing(json!({"site": there})), (1, 0), "{there}");
+        }
+        let nowhere = [
+            at("gone.py", 1, 1),
+            at("a.py", 0, 1),
+            at("a.py", 2, 0),
+            // Inside the letter, at the end of a line with CR and LF, and after the end of a line.
+            at("a.py", 1, 4),
+            at("a.py", 1, 5),
+            at("a.py", 2, 7),
+            // After the last line, and in an empty file.
+            at("a.py", 3, 1),
+            at("a.py", 9, 1),
+            at("empty.py", 1, 1),
+            json!({"path": "a.py"}),
+        ];
+        for place in nowhere {
+            assert_eq!(missing(json!({"site": place})), (1, 1), "{place}");
+        }
+
+        // A whole file is there even if it is empty, but only as a target.
+        let pair =
+            |site: Value, target: Value| json!({"site": site, "target": target, "module": true});
+        assert_eq!(
+            missing(pair(at("a.py", 2, 1), at("empty.py", 1, 1))),
+            (2, 0)
+        );
+        assert_eq!(
+            missing(pair(at("empty.py", 1, 1), at("gone.py", 1, 1))),
+            (2, 2)
+        );
+
+        // Every place in a line counts.
+        let (good, bad) = (at("a.py", 2, 1), at("a.py", 7, 1));
+        let line = json!({"name": "load", "definition": bad, "uses": [good, bad],
+            "unresolved": {"sites": [bad, good], "total": 2}});
+        assert_eq!(missing(line), (5, 3));
     }
 
     /// A list that stops early must not look like one without more uses.
