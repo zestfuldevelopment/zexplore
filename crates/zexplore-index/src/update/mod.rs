@@ -12,6 +12,7 @@ use crate::worktree::{in_parallel, sha256};
 use std::cell::OnceCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
+use std::time::Instant;
 use zexplore_syntax::facts::FileFacts;
 use zexplore_syntax::lang::{Grammar, extract_all};
 use zexplore_syntax::resolve::{Project, resolve};
@@ -26,6 +27,15 @@ pub struct Updater {
     pub worktree: Worktree,
     /// The directory that holds the index. It is made if it is missing.
     pub index: PathBuf,
+}
+
+/// What an update may take on, for a caller that waits for an answer.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Allowed {
+    /// How many files may have changed.
+    pub files: Option<usize>,
+    /// When finding out which files changed has to be done.
+    pub check_until: Option<Instant>,
 }
 
 /// What an update did.
@@ -200,22 +210,21 @@ impl Updater {
         Sha256::try_from(digits.concat()).expect("two halves of a digest")
     }
 
-    /// Makes the index describe the files as they are now, or changes nothing. `most` is how many
-    /// changed files it may take on, for a caller that waits for an answer.
-    pub fn update(&self, most: Option<usize>) -> Result<Updated, UpdateError> {
-        self.update_after(most, || ())
+    /// Makes the index describe the files as they are now, or changes nothing.
+    pub fn update(&self, allowed: Allowed) -> Result<Updated, UpdateError> {
+        self.update_after(allowed, || ())
     }
 
     /// `checked` runs each time the files were compared with the index. A test changes them there.
     fn update_after(
         &self,
-        most: Option<usize>,
+        allowed: Allowed,
         mut checked: impl FnMut(),
     ) -> Result<Updated, UpdateError> {
         std::fs::create_dir_all(&self.index).map_err(OpenError::Io)?;
         let mut writer = Writer::open(&self.index, &self.configuration())?;
         for _ in 0..ATTEMPTS {
-            if let Some(updated) = self.update_once(&mut writer, most, &mut checked)? {
+            if let Some(updated) = self.update_once(&mut writer, allowed, &mut checked)? {
                 return Ok(updated);
             }
         }
@@ -226,7 +235,7 @@ impl Updater {
     fn update_once(
         &self,
         writer: &mut Writer,
-        most: Option<usize>,
+        allowed: Allowed,
         checked: &mut impl FnMut(),
     ) -> Result<Option<Updated>, UpdateError> {
         let view = writer.view()?;
@@ -237,14 +246,15 @@ impl Updater {
         let records = records.map(|f| (f.path.clone(), f.entry.clone(), f.check_record.clone()));
         let context = before.context.as_deref().unwrap_or_default();
         let mut known = Known::restore(self.worktree.grant.clone(), context, records);
-        let listing = self.worktree.check(None, &mut known);
+        let until = allowed.check_until;
+        let listing = self.worktree.check_until(None, &mut known, until);
         let listing = listing.map_err(UpdateError::List)?;
         checked();
 
         let mut changed = changes(&old, &listing.entries);
         // A file that still cannot be read is not news.
         changed.retain(|path, _| old.get(path) != listing.entries.get(path));
-        if most.is_some_and(|most| changed.len() > most) {
+        if allowed.files.is_some_and(|most| changed.len() > most) {
             return Err(UpdateError::TooMany(changed));
         }
         let same_files = before.number > 0 && changed.is_empty();
