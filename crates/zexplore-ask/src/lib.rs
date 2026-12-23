@@ -255,33 +255,43 @@ impl Repository {
 
     /// The same for a part of them.
     fn ask_some(&self, requests: &[Value], part: Range<usize>) -> Result<Vec<QueryResult>> {
-        let (next, stop) = (AtomicUsize::new(part.start), AtomicBool::new(false));
-        let work = || {
-            let mut own = Vec::new();
-            while !stop.load(Ordering::Relaxed) {
-                let at = next.fetch_add(1, Ordering::Relaxed);
-                let Some(request) = requests[..part.end].get(at) else {
-                    break;
-                };
-                let answer = self.ask(request);
-                if answer.is_err() {
-                    stop.store(true, Ordering::Relaxed);
-                }
-                own.push((at, answer));
-            }
-            own
-        };
-        let mut all = std::thread::scope(|scope| {
-            let threads: Vec<_> = (0..self.threads).map(|_| scope.spawn(work)).collect();
-            let joined = threads.into_iter().map(|t| t.join().expect("no panic"));
-            joined.flatten().collect::<Vec<_>>()
-        });
-        all.sort_by_key(|(at, _)| *at);
-        let numbered = |(at, answer): (usize, Result<QueryResult>)| {
+        in_threads(self.threads, part, |at| {
+            let answer = self.ask(&requests[at]);
             answer.map_err(|why| format!("question {} of {}: {why}", at + 1, requests.len()))
-        };
-        all.into_iter().map(numbered).collect()
+        })
     }
+}
+
+/// Does the work for each number in this many threads, and gives the results in order. The first
+/// error ends the work.
+fn in_threads<T: Send>(
+    threads: usize,
+    numbers: Range<usize>,
+    work: impl Fn(usize) -> Result<T> + Sync,
+) -> Result<Vec<T>> {
+    let (next, stop) = (AtomicUsize::new(numbers.start), AtomicBool::new(false));
+    let some = || {
+        let mut own = Vec::new();
+        while !stop.load(Ordering::Relaxed) {
+            let at = next.fetch_add(1, Ordering::Relaxed);
+            if at >= numbers.end {
+                break;
+            }
+            let done = work(at);
+            if done.is_err() {
+                stop.store(true, Ordering::Relaxed);
+            }
+            own.push((at, done));
+        }
+        own
+    };
+    let mut all = std::thread::scope(|scope| {
+        let threads: Vec<_> = (0..threads).map(|_| scope.spawn(some)).collect();
+        let joined = threads.into_iter().map(|t| t.join().expect("no panic"));
+        joined.flatten().collect::<Vec<_>>()
+    });
+    all.sort_by_key(|(at, _)| *at);
+    all.into_iter().map(|(_, done)| done).collect()
 }
 
 /// Why an answer says nothing about the engine's accuracy. A partial answer usually does: what it
@@ -622,6 +632,26 @@ mod tests {
             wall_ms: None,
         };
         QueryResult::answered("a".into(), None, None, answer, gaps, usage)
+    }
+
+    /// Otherwise the test that the number of threads changes no byte would show nothing.
+    #[test]
+    fn exp_acc_001_as_many_threads_work_as_asked_for() {
+        for threads in [1, 4] {
+            let (now, most) = (AtomicUsize::new(0), AtomicUsize::new(0));
+            let results = in_threads(threads, 3..11, |at| {
+                most.fetch_max(now.fetch_add(1, Ordering::SeqCst) + 1, Ordering::SeqCst);
+                // Waits for the others, but not for ever if there are none.
+                let start = std::time::Instant::now();
+                while most.load(Ordering::SeqCst) < threads && start.elapsed().as_secs() < 5 {
+                    std::thread::yield_now();
+                }
+                now.fetch_sub(1, Ordering::SeqCst);
+                Ok(at)
+            });
+            assert_eq!(results, Ok((3..11).collect()));
+            assert_eq!(most.into_inner(), threads);
+        }
     }
 
     #[test]
