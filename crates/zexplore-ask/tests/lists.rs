@@ -360,3 +360,87 @@ fn exp_acc_005_every_question_gets_the_answer_of_the_engine() {
         json!({"line": 5, "column": 5})
     );
 }
+
+/// The scorer for the fixtures writes the questions and reads the answers, with no step between.
+/// The fixture is made up here, so no real one is graded.
+#[test]
+fn exp_acc_005_the_scorer_reads_the_answers_unchanged() {
+    const LIB: &str =
+        "def load(name):\n    return name\n\n\ndef load_all():\n    return load(\"a\")\n";
+    let f = Folder::new("scorer");
+    f.write("fixtures/tiny/files/lib.py", LIB);
+    let digest = |text: &str| format!("{:x}", Sha256::digest(text));
+    let tree = digest(&format!("{}  lib.py\n", digest(LIB)));
+    let manifest = json!({
+        "schema_version": 1, "id": "tiny", "description": "d", "requirements": ["EXP-ACC-005"],
+        "languages": ["python"], "source": {"type": "embedded", "root": "files"},
+        "file_count": 1, "tree_sha256": tree,
+        "files": [{"path": "lib.py", "bytes": LIB.len(), "sha256": digest(LIB),
+            "line_endings": "lf", "language": "python", "role": "source"}],
+        "excluded": [],
+        "filesystem": {"requires_case_sensitive": false, "requires_unicode_preserving": false,
+            "requires_symlinks": false, "longest_path_bytes": 6},
+    });
+    let symbol = |id: &str, name: &str, kind: &str, line: u32, column: u32, last: u32| {
+        json!({"id": id, "name": name, "kind": kind, "language": "python", "file": "lib.py",
+            "line": line, "column": column, "extent": [line, last], "container": null,
+            "requires": "syntax"})
+    };
+    let query = |id: &str, operation: &str, about: [&str; 2], results: Value| {
+        json!({"id": id, "operation": operation, about[0]: about[1],
+            "expected": {"completeness": "complete", "results": results, "blockers": []}})
+    };
+    let labels = json!({
+        "schema_version": 1, "corpus": "tiny", "tree_sha256": tree, "labelling": "exhaustive",
+        "derivation": {"method": "source_reading", "author": "test", "date": "2026-12-23"},
+        "symbols": [
+            symbol("lib.py#", "lib", "module", 1, 1, 6),
+            symbol("lib.py#load", "load", "function", 1, 5, 2),
+            symbol("lib.py#load_all", "load_all", "function", 5, 5, 6),
+        ],
+        "edges": [{"id": "e1", "kind": "calls", "from": "lib.py#load_all",
+            "site": {"file": "lib.py", "line": 6, "column": 12, "text": "load"},
+            "resolution": "exact", "to": "lib.py#load", "requires": "syntax"}],
+        "text_matches": [],
+        "queries": [
+            query("d", "definitions", ["name", "load"], json!([{"symbol": "lib.py#load"}])),
+            query("r", "references", ["subject", "lib.py#load"], json!([{"edge": "e1"}])),
+            query("none", "references", ["subject", "lib.py#load_all"], json!([])),
+        ],
+    });
+    let (manifest, labels) = (manifest.to_string(), labels.to_string());
+    f.write("fixtures/tiny/manifest.json", &manifest);
+    f.write("fixtures/tiny/labels.json", &labels);
+    let floors = json!({
+        "schema_version": 1, "version": 1,
+        "at_most": {"wrong": 0, "overclaimed": 0, "false_completeness": 0},
+        "languages": {"python": {
+            "definitions": {"labelled": 2, "required": 2, "may_be_missed": [],
+                "modules_left_out": 1},
+            "references": {"labelled": 1, "required": 1, "may_be_missed": [], "dispatch": 0},
+            "queries": {"complete": 3, "partial": 0},
+        }},
+        "complete_answers": {"python": {"at_least": 3, "of": ["tiny: d", "tiny: none", "tiny: r"],
+            "may_be_partial": {}}},
+        "fixtures": {"tiny": {
+            "manifest_sha256": digest(&manifest), "labels_sha256": digest(&labels),
+        }},
+    });
+    let floors = floors.to_string();
+    f.write("fixtures/floors.json", &floors);
+    f.write(
+        "fixtures/floors.sha256",
+        &format!("{}  floors.json\n", digest(&floors)),
+    );
+
+    let fixtures = f.0.join("fixtures");
+    let questions = zexplore_eval::score::questions(&fixtures).unwrap();
+    let text: String = questions.iter().map(|q| format!("{q}\n")).collect();
+    let [work, out] = ["work", "out"].map(|name| f.0.join(name));
+    zexplore_ask::answers(&text, &fixtures, &work, &out).unwrap();
+    let results = fs::read_to_string(out.join("results.jsonl")).unwrap();
+    let report = zexplore_eval::score::score(&fixtures, &results).unwrap();
+    let report = serde_json::to_value(report).unwrap();
+    assert_eq!(report["passed"], true, "{report:#}");
+    assert_eq!(report["languages"]["python"]["references"]["recall"], 1.0);
+}
