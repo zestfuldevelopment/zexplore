@@ -247,6 +247,9 @@ fn visit(b: &mut Builder, node: Node, scope: ScopeId, depth: u32, start: Option<
         "global_statement" | "nonlocal_statement" => {
             for child in children(node) {
                 let text = b.text(child);
+                if node.kind() == "global_statement" {
+                    b.globals.insert((scope, text.clone()));
+                }
                 b.elsewhere.insert((scope, text));
             }
         }
@@ -458,7 +461,8 @@ fn pattern(b: &mut Builder, node: Node, scope: ScopeId, depth: u32) {
 }
 
 /// `left = right` and the targets of `for`. An assignment to a new name declares a variable
-/// at module level and a field in a class body. Assigning to it again does not declare another.
+/// at module level and a field in a class body. Assigning to it again does not declare another,
+/// and nor does assigning to the name of a definition or an import.
 fn assignment(b: &mut Builder, node: Node, scope: ScopeId, depth: u32, first: u32) {
     let left = node.child_by_field_name("left");
     let ty = node
@@ -498,15 +502,26 @@ fn assignment(b: &mut Builder, node: Node, scope: ScopeId, depth: u32, first: u3
     let mut names = Vec::new();
     targets(b, left, scope, depth, &mut names);
     for name in names {
-        let again = b.facts.scopes[scope]
-            .names
-            .get(&b.text(name))
-            .is_some_and(|bound| {
-                bound.iter().any(|binding| {
-                    matches!(binding, Binding::Definition(d) if b.facts.definitions[*d].kind == kind)
-                })
-            });
-        if !again {
+        let text = b.text(name);
+        let bound = b.facts.scopes[scope].names.get(&text);
+        let bound: Vec<_> = bound.into_iter().flatten().collect();
+        let variable = |binding: &&Binding| matches!(binding, Binding::Definition(d) if b.facts.definitions[*d].kind == kind);
+        if bound.iter().copied().any(|binding| variable(&binding)) {
+            continue;
+        }
+        // It takes the name from a definition or an import, and is no symbol of its own.
+        if bound
+            .iter()
+            .any(|binding| !matches!(binding, Binding::Local { .. }))
+        {
+            let taken = Binding::Local {
+                written_type: None,
+                from: None,
+                or_constant: None,
+                holds: Holds::Unknown,
+            };
+            b.bind_name(scope, text, taken);
+        } else {
             b.define(kind, name, first, node, scope);
         }
     }

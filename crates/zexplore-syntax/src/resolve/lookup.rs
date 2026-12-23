@@ -5,6 +5,7 @@ use std::rc::Rc;
 
 use super::builtins;
 use super::modules::Module;
+use super::rebound::When;
 use super::{Item, Key, World};
 use crate::facts::{
     Binding, DefinitionId, ImportId, Language, Position, ScopeId, ScopeKind, SiteKind, SymbolKind,
@@ -43,7 +44,7 @@ impl Found {
     /// The only item, if there is one and no more.
     pub fn one(&self) -> Option<Item> {
         match self {
-            Found::Items(items) if items.len() == 1 => Some(items[0]),
+            Found::Items(items) if items.len() == 1 && items[0] != Item::Open => Some(items[0]),
             _ => None,
         }
     }
@@ -124,7 +125,7 @@ impl World<'_> {
     pub(super) fn kind_of(&self, item: Item) -> Option<SymbolKind> {
         match item {
             Item::Def(f, d) => Some(self.files[f].facts.definitions[d].kind),
-            Item::File(_) | Item::Dir(_) => None,
+            Item::File(_) | Item::Dir(_) | Item::Open => None,
         }
     }
 
@@ -173,10 +174,18 @@ impl World<'_> {
         let language = facts.language;
         let mut s = scope;
         let mut outside = false;
+        let mut in_function = false;
         loop {
             let here = &facts.scopes[s];
             if !self.members_only(file, s, scope, name) {
-                let own = self.bound(file, s, name, Some(at), trail);
+                let time = match in_function {
+                    true => When::In(at),
+                    false => When::At(at),
+                };
+                let own = match self.rebound(file, s, name, time, trail) {
+                    Some(found) => found,
+                    None => self.bound(file, s, name, Some(at), trail),
+                };
                 let own = own.or_else(|| self.beside(file, s, name, trail));
                 // An import that leads nowhere still takes the name.
                 if own == Some(Found::Missing) {
@@ -199,6 +208,7 @@ impl World<'_> {
             if language == Language::Rust && here.kind == ScopeKind::Module {
                 break;
             }
+            in_function |= here.kind == ScopeKind::Function;
             match here.parent {
                 Some(parent) => s = parent,
                 None => break,
@@ -646,7 +656,10 @@ impl World<'_> {
         if trail.cut {
             trail.seen.insert(key, found.clone());
         } else {
-            let keys = self.keys.borrow()[noted..].to_vec();
+            // Every later use copies them, and star imports look the same things up often.
+            let mut keys = self.keys.borrow()[noted..].to_vec();
+            keys.sort();
+            keys.dedup();
             let entry = (found.clone(), keys, trail.guessed);
             self.memo.borrow_mut().insert(key, entry);
         }
@@ -663,12 +676,16 @@ impl World<'_> {
                 Some(body) => (f, body),
                 None => return Found::Missing,
             },
+            Item::Open => return Found::Missing,
         };
         let language = self.files[file].facts.language;
         if language == Language::TypeScript && scope == 0 && self.has_exports(file) {
             return self.exported(file, name, trail);
         }
-        let mut own = self.bound(file, scope, name, None, trail);
+        let mut own = match self.rebound(file, scope, name, When::After, trail) {
+            Some(found) => found,
+            None => self.bound(file, scope, name, None, trail),
+        };
         if let Item::Def(_, d) = module {
             for more in &self.files[file].facts.definitions[d].merged {
                 own = match (own, self.bound(file, *more, name, None, trail)) {
@@ -692,7 +709,7 @@ impl World<'_> {
     }
 
     /// The module `name` inside the Python package at `dir`.
-    fn submodule(&self, dir: &str, name: &str) -> Found {
+    pub(super) fn submodule(&self, dir: &str, name: &str) -> Found {
         let Some(path) = super::config::join(dir, name) else {
             return Found::Missing;
         };
@@ -826,6 +843,9 @@ impl World<'_> {
         if let Item::Def(f, d) = ty {
             let written = &self.files[f].facts.definitions[d].name.text;
             self.note(Key::Members(written.clone()));
+        }
+        if let Some(last) = self.last_member(ty, name) {
+            return last;
         }
         let (inherent, by_trait) = self.own_members(ty, name);
         let mut members = match inherent.is_empty() {

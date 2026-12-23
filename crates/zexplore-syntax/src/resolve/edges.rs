@@ -48,7 +48,7 @@ impl World<'_> {
         let (file, qualified_name) = match item {
             Item::Def(f, d) => (f, self.files[f].facts.definitions[d].qualified_name.clone()),
             Item::File(f) => (f, String::new()),
-            Item::Dir(_) => return None,
+            Item::Dir(_) | Item::Open => return None,
         };
         Some(Target {
             path: self.files[file].path.clone(),
@@ -74,6 +74,7 @@ impl World<'_> {
                 let dir = &self.python_dirs[d];
                 dir.rsplit('/').next().unwrap_or_default().to_string()
             }
+            Item::Open => String::new(),
         }
     }
 
@@ -291,7 +292,10 @@ impl World<'_> {
                     Found::Local { scope, .. } if call => {
                         match self.runs_nothing_named(file, scope, name, at, trail) {
                             true => Answer::Nothing,
-                            false => Answer::Unresolved(Reason::FunctionValue),
+                            false => {
+                                let named = self.named_in(file, scope, name, trail);
+                                Answer::Among(Reason::FunctionValue, named)
+                            }
                         }
                     }
                     Found::Local { .. } => Answer::Nothing,
@@ -410,6 +414,26 @@ impl World<'_> {
         }
     }
 
+    /// What the definitions and imports among the bindings of a local name stand for.
+    fn named_in(&self, file: usize, scope: ScopeId, name: &str, trail: &mut Trail) -> Vec<Item> {
+        let bound = self.files[file].facts.scopes[scope].names.get(name);
+        let mut items = Vec::new();
+        for binding in bound.into_iter().flatten() {
+            match binding {
+                Binding::Definition(d) => items.push(Item::Def(file, *d)),
+                Binding::Import(i) => {
+                    if let Found::Items(found) = self.import(file, *i, trail) {
+                        items.extend(found);
+                    }
+                }
+                Binding::Local { .. } => {}
+            }
+        }
+        items.sort();
+        items.dedup();
+        items
+    }
+
     /// Whether a call of this local can only run a function written in place or one from
     /// outside, so that it is no use of any symbol.
     fn runs_nothing_named(
@@ -443,6 +467,11 @@ impl World<'_> {
         match facts.language {
             Language::Rust => locals.next_back().is_some_and(&mut harmless),
             _ => {
+                // A definition or an import of the name may be what runs.
+                let mut others = bound.into_iter().flatten();
+                if others.any(|binding| !matches!(binding, Binding::Local { .. })) {
+                    return false;
+                }
                 let all: Vec<_> = locals.collect();
                 !all.is_empty() && all.into_iter().all(harmless)
             }
@@ -641,6 +670,8 @@ impl World<'_> {
                         true => self.python_reaches(below, class, name, after),
                         false => own,
                     };
+                    // Its class body puts something else in the method's place.
+                    hidden |= members.contains(&Item::Open);
                     found.extend(
                         members
                             .into_iter()
@@ -758,6 +789,9 @@ impl World<'_> {
                 let [item] = items[..] else {
                     return Answer::Unresolved(Reason::Ambiguous);
                 };
+                if item == Item::Open {
+                    return Answer::Unresolved(Reason::UntypedReceiver);
+                }
                 let kind = self.kind_of(item);
                 let module = matches!(kind, None | Some(SymbolKind::Module));
                 match self.member(item, name, want, trail) {
@@ -804,6 +838,9 @@ impl World<'_> {
         let [item] = items[..] else {
             return Answer::To(items, Syntactic);
         };
+        if item == Item::Open {
+            return Answer::To(items, Syntactic);
+        }
         // In an object of a subtype, another class can come in between.
         let (reached, _) = self.reached_below(class, name, true);
         let others: Vec<Item> = reached.iter().copied().filter(|o| *o != item).collect();
@@ -826,6 +863,7 @@ impl World<'_> {
         use SymbolKind::*;
         if let Answer::To(items, evidence) = &answer
             && let [item] = items[..]
+            && item != Item::Open
             && (self.is_property(item)
                 || !matches!(
                     self.kind_of(item),
@@ -877,7 +915,7 @@ impl World<'_> {
                 EvidenceClass::Unresolved,
             ),
             Answer::To(items, class) => match items[..] {
-                [item] => match self.target(item) {
+                [item] if item != Item::Open => match self.target(item) {
                     Some(to) => (Outcome::Exact { to }, class),
                     None => return,
                 },

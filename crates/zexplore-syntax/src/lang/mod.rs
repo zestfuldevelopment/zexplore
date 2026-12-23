@@ -4,6 +4,7 @@
 //! input gives fewer facts and says so in [`Gaps`] (EXP-COV-002).
 
 mod python;
+mod python_bindings;
 mod rust;
 mod typescript;
 
@@ -122,6 +123,7 @@ fn on_this_thread(grammar: Grammar, source: &[u8]) -> FileFacts {
         object: None,
         walrus: None,
         elsewhere: HashSet::new(),
+        globals: HashSet::new(),
         bare: Vec::new(),
         is_static: false,
         own_this: HashSet::new(),
@@ -143,6 +145,7 @@ fn on_this_thread(grammar: Grammar, source: &[u8]) -> FileFacts {
             exports: Vec::new(),
             assigned_members: BTreeSet::new(),
             replaced_properties: BTreeSet::new(),
+            rebound: Vec::new(),
             gaps: Gaps {
                 parse_errors: count_errors(&tree),
                 ..Gaps::default()
@@ -161,6 +164,9 @@ fn on_this_thread(grammar: Grammar, source: &[u8]) -> FileFacts {
     b.settle_assignments();
     b.settle_properties();
     drop_nameless(&mut b.facts);
+    if grammar == Grammar::Python {
+        python_bindings::record(&mut b.facts, source, root);
+    }
     b.facts
 }
 
@@ -268,6 +274,8 @@ struct Builder<'a> {
     walrus: Option<ScopeId>,
     /// Names that a Python `global` or `nonlocal` keeps out of a function's scope.
     elsewhere: HashSet<(ScopeId, String)>,
+    /// Those of them that a Python `global` names.
+    globals: HashSet<(ScopeId, String)>,
     /// Bare names in Rust patterns that cannot fail, to judge when the whole file is read.
     /// The last number is the place of the binding among those of its name.
     bare: Vec<(ScopeId, Token, usize)>,
@@ -505,9 +513,11 @@ impl Builder<'_> {
     ) {
         let text = self.text(name);
         if self.elsewhere.contains(&(scope, text.clone())) {
-            // `nonlocal x` and then `x = ..` changes what an outer function's `x` is, and
-            // `global x` can put something else in a function's or a class's place.
-            self.facts.assigned_members.insert(text.clone());
+            // `nonlocal x` and then `x = ..` changes what an outer function's `x` is. What
+            // `global x` binds is in `FileFacts::rebound`.
+            if !self.globals.contains(&(scope, text.clone())) {
+                self.facts.assigned_members.insert(text.clone());
+            }
             self.assigned.push((scope, text, Holds::Unknown));
         } else {
             let binding = Binding::Local {
