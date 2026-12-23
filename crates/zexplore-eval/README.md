@@ -10,11 +10,13 @@ cargo run -p zexplore-eval -- verify corpus/fixtures/*/manifest.json
 cargo run -p zexplore-eval -- usage claude stream.jsonl
 cargo run -p zexplore-eval -- usage codex stream.jsonl session-*.jsonl
 
-# Run one session. Linux with bubblewrap only.
+# Run one session. Linux with bubblewrap only. With a login it also needs
+# --go-ahead <json>, the recorded go-ahead described below.
 cargo run -p zexplore-eval -- session config.json --out /somewhere/outside/any/repository
 
-# Try to break the isolation from a shell, a subagent and an MCP server.
-cargo run -p zexplore-eval -- control claude --binary <native binary> --model <name> --run-id <id> --out <dir>
+# Try to break the isolation from a shell, a subagent and an MCP server. This
+# uses a login, so it always needs the go-ahead.
+cargo run -p zexplore-eval -- control claude --binary <native binary> --model <name> --run-id <id> --out <dir> --go-ahead <json>
 ```
 
 Exit status: 0 passed, 1 failed, 2 could not run, 3 blocked by this host.
@@ -44,7 +46,7 @@ The last command prints `"status": "pass"` for each of the five fixtures and exi
 
 Leave out `manifest` for a session without tools or files, as the closed-book screen and the graders need. Set `grading` for a grading request: its complete reply is kept even if Codex reconnected, where a run would be invalid. The workspace is then empty, `corpus` in the record is an empty string, and any setting that would add a tool or a file is refused. The run is contaminated if the agent calls a tool, even one that is refused, if the CLI offered a tool it should not have, or if the list of tools is missing or cannot be read. `findings.tool_attempts` shows whether there were any calls. It can undercount when different calls were recorded in different places. Codex 0.179 cannot switch off four tools. `exec` and `wait` are refused when called. `request_user_input_async` and `send_message_to_user_async` only write to Codex's own output.
 
-**A session with a login needs a go-ahead.** `session` and `control` refuse to start one without `--go-ahead <json>`. A study does not use it, because its ledger holds its limits. The file says who allowed what:
+**A session with a login needs a go-ahead.** `session` and `control` refuse to start one without `--go-ahead <json>`. `study` does not read this file, but it needs explore-lead's recorded go-ahead all the same ([protocol section 10](../../docs/evaluation/protocol.md#10-staged-plan)). A ledger with room left is no permission. The file says who allowed what:
 
 ```json
 {
@@ -154,7 +156,7 @@ Linux only. One study file says what runs on this host. Relative paths are from 
   "tools": {"search-control": "<package dir>", "codegraph": "<package dir>"},
   "repositories": {"<corpus id>": {"git_dir": "<clone with the pinned commit>"}},
   "controls": {"claude": "<control report>", "codex": "<control report>"},
-  "earlier": {"<session>": <tokens>}
+  "earlier": {"claude-2011": 44821}
 }
 ```
 
@@ -162,8 +164,8 @@ Linux only. One study file says what runs on this host. Relative paths are from 
 zexplore-eval study freeze study.json                  # the digest to record
 zexplore-eval study plan study.json pilot              # the order, nothing starts
 zexplore-eval study init study.json <dir>              # starts the ledger
-zexplore-eval study charge <dir> <id> <tokens> <why>   # each session in `earlier`
-zexplore-eval study charge-control <dir> <control report>
+zexplore-eval study charge <dir> <id> <tokens> <why>   # each session in `earlier`, by the same <id>
+zexplore-eval study charge-control <dir> <control report>  # right after each control
 zexplore-eval study run study.json <dir> screen        # until complete or stopped
 zexplore-eval study grade study.json <dir> <grading dir>  # after `grade prepare`
 zexplore-eval study select study.json <dir> <grading dir>/grades.json
@@ -181,7 +183,16 @@ zexplore-eval study resume <dir> <why>
 - **Order** follows from the seed: blocks are shuffled, and the arms within each block. A plan is fixed by its first run, and a changed seed, arm, binary, prompt or digest is refused afterwards.
 - **Tools** are checked before every session by asking about a definition taken from that repository. A failed check starts no session and pauses the study.
 - **Limits**: 230 starts and 25 million tokens, grading included. 200 starts are the planned runs' first ones. 30 are for repeats and for blocks made again, counted apart. A block that no longer fits is not begun. A run that needs a 31st extra start stops everything. A limit reported past 80% pauses until it resets. Overage, a failed isolation check or two invalid attempts in a row pause until `resume`. A stop is saved in the same ledger line as what called for it.
-- **Earlier use** counts towards the 25 million, and a new ledger starts at zero. So no real session starts, grading included, until every session in `earlier` and every control in `controls` is charged with at least what it used. Other charges do not make up for a missing one, and each `<id>` can be charged once. `charge-control` takes the figure from the control's report and tells controls apart by that file, so one made again under the same run ID is charged too. Charge a failed control the same way: `controls` does not name it, so nothing notices if it is left out.
+- **Go-ahead**: the screen, the pilot and each isolation control need explore-lead's recorded go-ahead (protocol section 10). The runner checks one only for `session` and `control`.
+- **Order for each isolation control**: `control` neither reads nor writes the ledger, so these steps are the operator's.
+  1. Start the ledger and charge the 14 earlier sessions, 598,649 tokens together. Section 10 lists them. Each is an entry in `earlier`, and its key is the `<id>` it is charged under.
+  2. Check that the tokens left cover the control.
+  3. Run the control with its go-ahead.
+  4. Charge it as soon as it ends, passed or not, before anything else starts.
+  5. If its use is unknown, start nothing until explore-lead records a figure, and give that to `charge-control`.
+  6. If Codex reconnected, give `charge-control` the measured tokens. Then charge the estimate apart with `charge`, under its own `<id>`: for each reconnect, the largest input of any one request in that session. If no request recorded its input, the estimate is unknown, and step 5 applies.
+  7. Do not repeat a control that failed or cannot be judged without a new go-ahead.
+- **Earlier use** counts towards the 25 million, and a new ledger starts at zero. So no real session starts, grading included, until every session in `earlier` and every control in `controls` is charged with at least what it used. Other charges do not make up for a missing one, and each `<id>` can be charged once. `charge-control` takes the figure from the control's report and tells controls apart by that file, so one made again under the same run ID is charged too. `controls` does not name a failed control, so nothing notices if its charge is left out.
 - **Lost Codex responses**: for each reconnect Codex reports, the largest input of any one request in that session is counted again, apart from measured use. With no request on record the use is unknown.
 - **Codex** is read before and after every request with `account/rateLimits/read`, in the sandbox with a lent token and no model request.
   - Nothing starts at 80%, or without a current reading that has a usable window.
