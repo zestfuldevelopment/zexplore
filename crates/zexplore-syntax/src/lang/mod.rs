@@ -154,6 +154,7 @@ fn on_this_thread(grammar: Grammar, source: &[u8]) -> FileFacts {
         Grammar::Python => python::walk(&mut b, root, 0, 0),
     }
     b.settle_assignments();
+    b.facts.required = crate::passed_on::required(root, b.facts.language, source);
     drop_nameless(&mut b.facts);
     b.facts
 }

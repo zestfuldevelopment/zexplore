@@ -1104,8 +1104,12 @@ impl World<'_> {
 
     /// `require("./m")` imports the module, whatever the file then does with it.
     fn required_edges(&self, file: usize, out: &mut Vec<Edge>) {
-        for path in &self.files[file].facts.required {
-            let module = self.typescript_module(file, &path.text);
+        let facts = self.files[file].facts;
+        for path in &facts.required {
+            let module = match facts.language {
+                Language::Python => self.python_module(file, &path.text),
+                _ => self.typescript_module(file, &path.text),
+            };
             if let super::modules::Module::Found { item, .. } = module {
                 let answer = Answer::To(vec![item], Syntactic);
                 self.emit(EdgeKind::Imports, path, None, answer, out);
