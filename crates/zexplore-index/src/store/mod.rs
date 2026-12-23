@@ -160,10 +160,14 @@ impl View<'_> {
     ) -> Result<First<StoredSite>, OpenError> {
         tables::open_sites(&self.tx, which, limit, in_file)
     }
-    /// The definition's name and its aliases. An open site or a data file with any of them may
-    /// mean this definition.
-    pub fn names(&self, of: DefinitionKey) -> Result<Vec<String>, OpenError> {
-        tables::names(&self.tx, of)
+    /// The definition's name and the aliases that files passing `in_file` give it. An open site or
+    /// a data file with any of them may mean this definition.
+    pub fn names(
+        &self,
+        of: DefinitionKey,
+        in_file: impl Fn(&str) -> bool,
+    ) -> Result<Vec<String>, OpenError> {
+        tables::names(&self.tx, of, in_file)
     }
     /// The files that keep an answer from being complete and pass `in_file`, up to `limit` of them.
     pub fn problem_files(
