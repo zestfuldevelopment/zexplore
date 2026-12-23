@@ -67,6 +67,7 @@ enum SymbolKind {
     Constant,
     Variable,
     Field,
+    EnumMember,
     Macro,
 }
 
