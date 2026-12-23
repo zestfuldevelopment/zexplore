@@ -1,0 +1,7 @@
+# A lifetime, a loop label and the placeholder `_` are no use of anything. A function has
+# the name of the lifetime and the label.
+src/lib.rs:4 outer none
+src/lib.rs:5 outer none
+src/lib.rs:6 outer none
+src/lib.rs:7 _ none
+src/lib.rs:8 outer calls Syntactic -> src/lib.rs#outer

@@ -279,7 +279,7 @@ struct Builder<'a> {
     walrus: Option<ScopeId>,
     /// Names that a Python `global` or `nonlocal` keeps out of a function's scope.
     elsewhere: HashSet<(ScopeId, String)>,
-    /// Those of them that a Python `global` names.
+    /// Those of them that are declared `global`.
     globals: HashSet<(ScopeId, String)>,
     /// The only decorator of the Python class that comes next: its text, its place, and whether
     /// it would write an `__init__` if it is `dataclass`.
@@ -529,10 +529,17 @@ impl Builder<'_> {
         if self.elsewhere.contains(&(scope, text.clone())) {
             // `nonlocal x` and then `x = ..` changes what an outer function's `x` is. What
             // `global x` binds is in `FileFacts::rebound`.
-            if !self.globals.contains(&(scope, text.clone())) {
+            let global = self.globals.contains(&(scope, text.clone()));
+            if !global {
                 self.facts.assigned_members.insert(text.clone());
             }
             self.assigned.push((scope, text, Holds::Unknown));
+            // The write is a use of that name.
+            let q = match global {
+                true => Qualifier::Global { write: true },
+                false => Qualifier::Write,
+            };
+            self.site(SiteKind::Reference, name, q, scope);
         } else {
             let binding = Binding::Local {
                 name_at: self.token(name).at,
@@ -568,7 +575,9 @@ impl Builder<'_> {
                         if !rust && !written {
                             *written_type = None;
                         }
-                        if !(*of == Holds::Function && holds == Holds::Function) {
+                        // What these two hold says what they are, not what was given to them.
+                        let kept = matches!(*of, Holds::Type | Holds::Property);
+                        if !(kept || *of == Holds::Function && holds == Holds::Function) {
                             *of = Holds::Unknown;
                         }
                     }
@@ -669,10 +678,13 @@ impl Builder<'_> {
         }
     }
 
-    fn site(&mut self, kind: SiteKind, name: Node, qualifier: Qualifier, scope: ScopeId) {
+    fn site(&mut self, kind: SiteKind, name: Node, mut qualifier: Qualifier, scope: ScopeId) {
         let name = self.token(name);
         if name.text.is_empty() {
             return;
+        }
+        if qualifier == Qualifier::None && self.globals.contains(&(scope, name.text.clone())) {
+            qualifier = Qualifier::Global { write: false };
         }
         self.facts.sites.push(Site {
             kind,
@@ -708,7 +720,34 @@ impl Builder<'_> {
             local_name,
             scope,
             re_export,
+            reads: false,
         });
+    }
+
+    /// `const { member: local } = ns`, where `ns` is the module `module`.
+    fn destructured(
+        &mut self,
+        at: Node,
+        module: String,
+        member: Node,
+        local: Node,
+        scope: ScopeId,
+    ) {
+        let (member, local) = (self.token(member), self.token(local));
+        let id = self.facts.imports.len();
+        self.import(at, module, Some(member), Some(local), scope, false);
+        if let Some(import) = self.facts.imports.get_mut(id) {
+            import.reads = true;
+        }
+    }
+
+    /// Says what the local that `name` has just bound in `scope` holds.
+    fn local_holds(&mut self, scope: ScopeId, name: Node, holds: Holds) {
+        let name = self.text(name);
+        let bound = self.facts.scopes[scope].names.get_mut(&name);
+        if let Some(Binding::Local { holds: of, .. }) = bound.and_then(|b| b.last_mut()) {
+            *of = holds;
+        }
     }
 
     /// A call whose callee is not a name. It is marked at the callee's first token.
