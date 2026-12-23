@@ -313,6 +313,7 @@ impl World<'_> {
                 from,
                 or_constant,
                 holds,
+                ..
             } if from.is_none_or(|from| at.is_none_or(|at| from <= at))
                 && (!types || *holds == Holds::Type) =>
             {
