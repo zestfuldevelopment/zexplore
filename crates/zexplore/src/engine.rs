@@ -676,9 +676,7 @@ impl Work<'_> {
             holders.extend(held_by);
         }
         // A module that is loaded by a computed name may be any of them.
-        let mut computed = self.computed_loads(&holders)?;
-        computed.sort();
-        computed.dedup();
+        let computed = self.computed_loads(&holders)?;
         let (mut in_data, mut open) = (BTreeSet::new(), vec![]);
         for name in names {
             // A name is stored as the identifiers in it, and a file has to have all of them.
