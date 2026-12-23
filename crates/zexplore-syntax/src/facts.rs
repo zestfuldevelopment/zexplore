@@ -50,6 +50,7 @@ pub enum SymbolKind {
     Constant,
     Variable,
     Field,
+    EnumMember,
     Macro,
 }
 
@@ -91,6 +92,19 @@ pub enum Binding {
     /// A parameter or local, with its written type if it has one. It hides outer names.
     Local {
         written_type: Option<String>,
+        /// Where it starts to be seen, for a Rust `let`: after its initializer. A site before
+        /// this, in this scope or one inside it, does not see the binding. None: the whole
+        /// scope sees it.
+        from: Option<Position>,
+        /// Set for a bare name in a Rust pattern that may instead name a constant, unit struct
+        /// or variant: it does if one of that name is visible outside this binding, and binds a
+        /// local only if not. Set in every pattern that can fail to match, and in others where
+        /// the file declares or imports the name or imports by glob. Never set after `mut` or
+        /// `ref`, or before `@`, which can only bind.
+        ///
+        /// It is the position of the name in the pattern, where there is also a [`Site`]. That
+        /// site is a use only if the name turns out to be a constant's. Drop it otherwise.
+        or_constant: Option<Position>,
     },
 }
 
@@ -102,7 +116,7 @@ pub struct Scope {
     pub definition: Option<DefinitionId>,
     /// The type whose members these are, for a type body or a Rust `impl` block.
     pub type_name: Option<String>,
-    /// Supertypes as written.
+    /// Supertypes as written. For a Rust `impl Trait for Type` block, the trait.
     pub bases: Vec<String>,
     /// Every declaration of a name, in source order. `if` and `else`, or two `#[cfg]` items, can
     /// declare one name twice, and the resolver then gives no edge.
@@ -146,12 +160,16 @@ pub struct Import {
     /// Where the imported path starts. A glob has no other position.
     pub at: Position,
     /// The module as written: `crate::a`, `./a` or `.a`.
+    /// Python `import a.b` has module `a.b` and local name `a`, which stands for the package `a`. A
+    /// Rust `mod x;` is an import of `self::x`: the module's symbol is its file's.
     pub module: String,
     /// The member taken from it, or `None` for the module itself or a glob.
     pub member: Option<Token>,
     /// The name it gets here, or `None` for a glob.
     pub local_name: Option<Token>,
     pub scope: ScopeId,
+    /// Every Python `from` import is marked. It re-exports only in a package's `__init__`, and
+    /// the facts do not know the file's name.
     pub re_export: bool,
 }
 
@@ -169,6 +187,8 @@ pub struct Gaps {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FileFacts {
     pub language: Language,
+    /// Lines in the file, at least 1. The file's module spans them all.
+    pub lines: u32,
     pub definitions: Vec<Definition>,
     pub scopes: Vec<Scope>,
     pub sites: Vec<Site>,
