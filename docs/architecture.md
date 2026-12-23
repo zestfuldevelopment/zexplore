@@ -221,12 +221,13 @@ Values come from built-in defaults, the user's settings, the repository's settin
 
 An index is built only from the files in one grant (EXP-ISO-001). Filtering a wider index would not be enough. The resolver would have used the hidden files too, so a visible call to a hidden function would have a known target. In a repository that never contained the hidden file it has none.
 
-- **The grant, not the request.** The index follows the grant from the launch. A request that narrows its scope uses the same index, because its caller may see the rest.
+- **The grant, not the request.** The index follows the grant: what the launch and all [settings that limit access](#settings) allow together. If one of them changes, the grant changes too. A request that narrows its scope uses the same index, because its caller may see the rest.
 - **Same grant, same index.** The grant is part of the [digest in the file name](#index-format-version), in one fixed form: the paths sorted, without any that lie inside another granted path. Two ways of writing a grant therefore share one index. Paths are compared as text, so `src` and `Src` are two grants, even where the disk treats them as one.
 - **Never a wider one.** If there is no index for this grant, build it or use the [fallback](#local-code-graph-and-model-routing), which reads files inside the grant only. Never open the index of a wider grant and filter it. The query engine still checks every path against the grant, as a second line of defence.
+- **When the old index may go on serving.** After a change of parser version, or of a launch setting that does not decide which files are read, the old index serves until the new one commits. After a change of the grant or of the launcher's ignore rules it never does, whether the change narrows or widens them. Build the new index or use the fallback. An ignore file inside the grant is different: it is not an access limit, and an edit of it is an ordinary update.
 - **No hints.** An index file is named by its digest. The name shows no path and does not say that it belongs to a grant. zexplore never tells a caller with a limited grant about other indexes. The rules for [`status`](#index-format-version) and [cleanup](#cleaning-up-old-indexes) stay as they are.
 - **The files themselves are not protected.** Whoever can read the directory that holds the indexes can open each of them. Give a sandboxed caller only an [export](decisions/0001-index-storage.md#snapshot-and-file-identity) of the index for its own grant.
-- **Removing old files.** zexplore removes an index of its own format by itself only if it was built for the same grant. Each index therefore records the digest of its grant.
+- **Removing old files.** zexplore removes an index of its own format by itself only if it was built for the same grant and the same ignore rules from the launcher. Each index therefore records a digest of these two. The same digest shows whether an old index may go on serving.
 - **The price.** Every different grant costs its own build time and disk space. An index that nobody needs any more stays until the user removes it with the cleanup command (EXP-RES-007).
 
 ### Index format version
@@ -239,7 +240,6 @@ An index is built only from the files in one grant (EXP-ISO-001). Filtering a wi
 | The configuration digest in an answer | All of that, and the contents of the configuration and ignore files inside the grant, such as `.gitignore` and `tsconfig.json`. It is stored with each generation. | An ordinary update of the same index. Unchanged files are not parsed again. The updater resolves again whatever the change can reach, and everything if it cannot tell. |
 
 Until that update, the edited file is stale. Every answer whose scope contains it is partial and names it. If the request leaves that file out of its scope, the answer is partial too, because the change can reach files that did not change. It then has the reason `stale_files` with an incomplete list, and does not name the file.
-
 
 Another version of zexplore may be using an index in the same directory, so a version that cannot read an index leaves it alone (EXP-RES-008). A first release without this rule could not be fixed later, because the older program is the one that has to refuse.
 
