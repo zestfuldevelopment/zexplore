@@ -1336,7 +1336,7 @@ fn exp_acc_005_the_copy_is_undetermined_if_the_use_may_be_linked_elsewhere() {
     );
     assert!(says(
         &report,
-        "perhaps because it is linked through a file that is not there: 1."
+        "through a file that is not there: 1. That does not meet the floor."
     ));
     // The site itself, or the symbol, is not in the copy.
     for file in ["b.py", "a.py"] {

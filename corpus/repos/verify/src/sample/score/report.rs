@@ -188,14 +188,6 @@ fn claimed(found: &[Claims; 2]) -> Status {
     }
 }
 
-/// More that left something out is worse, and then fewer tests.
-fn badness(found: &[Claims; 2]) -> i64 {
-    let each = found
-        .iter()
-        .map(|f| 1000 * (f.incomplete + f.elsewhere) as i64 - f.tests as i64);
-    each.sum()
-}
-
 /// The sentence about complete claims, with the bound for the number that was really tested.
 fn claims_say(status: Status, found: &[Claims; 2]) -> String {
     let sum = |of: fn(&Claims) -> usize| of(&found[0]) + of(&found[1]);
@@ -215,7 +207,7 @@ fn claims_say(status: Status, found: &[Claims; 2]) -> String {
     if open > 0 {
         says += &format!(
             "Complete answers that lack a use which another sample labelled, perhaps because it \
-             is linked through a file that is not there: {open}. "
+             is linked through a file that is not there: {open}. That does not meet the floor. "
         );
         if complete == 0 {
             return says.trim_end().to_string();
@@ -274,7 +266,8 @@ fn whole(both: &[Repository; 2], scope: &str, corrected: bool) -> Result<Part> {
             let via = found.each_ref().map(|f| f.via);
             value["uses_that_the_copy_cannot_link"] = json!(via.to_vec());
         }
-        Ok(((status, badness(&found)), value, says))
+        // The strict result comes first and is never better, so equal ones need no order.
+        Ok(((status, 0), value, says))
     })?;
     let place = if scope == "copy" {
         COPY
@@ -318,7 +311,8 @@ fn folder(both: &[Repository; 2], corrected: bool) -> Result<Part> {
             value["repositories"][at] = own;
         }
         let says = claims_say(status, &found);
-        Ok(((status, badness(&found)), value, says))
+        // The strict result comes first and is never better, so equal ones need no order.
+        Ok(((status, 0), value, says))
     })?;
     let says = format!(
         "Complete answers about references, in one folder and never in the repository: {}",
