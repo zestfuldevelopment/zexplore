@@ -85,9 +85,8 @@ pub enum ScopeKind {
     /// own scope.
     /// It sees what the scope around it declares, also in a class body.
     TypeParameters,
-    /// The annotations and default values of a Python function, which are read outside its body
-    /// and belong to it.
-    /// It sees what the scope around the `def` sees.
+    /// The annotations and default values of a Python function, which are read outside its
+    /// body and belong to it. It sees what the scope around the `def` sees.
     Annotations,
 }
 
