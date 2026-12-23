@@ -12,9 +12,14 @@ use zexplore_syntax::edges::{Edge, Outcome, Target};
 use zexplore_syntax::facts::{FileFacts, Position, Token};
 use zexplore_syntax::lang::extract;
 
+#[path = "search_tests.rs"]
+mod search;
+
 struct Project {
     dir: PathBuf,
     engine: Engine,
+    /// Indexes the last file and the last edge first.
+    reversed: bool,
 }
 
 impl Drop for Project {
@@ -54,7 +59,11 @@ impl Project {
             index: dir.join("index"),
             configuration: Sha256::try_from("c".repeat(64)).unwrap(),
         };
-        Project { dir, engine }
+        Project {
+            dir,
+            engine,
+            reversed: false,
+        }
     }
     fn new(name: &str, files: &[(&str, &str)], edges: &[Value]) -> Project {
         let project = Project::empty(name);
@@ -64,7 +73,7 @@ impl Project {
         project.index(edges);
         project
     }
-    fn write(&self, path: &str, text: &str) {
+    fn write(&self, path: &str, text: impl AsRef<[u8]>) {
         let path = self.engine.worktree.root.join(path);
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         fs::write(path, text).unwrap();
@@ -112,7 +121,13 @@ impl Project {
         };
         let mut writer = Writer::open(&self.engine.index, &self.engine.configuration).unwrap();
         let publish = |update: &zexplore_index::store::Update| {
-            for (path, entry, check_record) in known.records() {
+            let mut records: Vec<_> = known.records().collect();
+            let mut code: Vec<_> = facts.iter().collect();
+            if self.reversed {
+                records.reverse();
+                code.reverse();
+            }
+            for (path, entry, check_record) in records {
                 let file = StoredFile {
                     path: path.into(),
                     entry: entry.clone(),
@@ -135,9 +150,12 @@ impl Project {
                 };
                 update.put_file(&file, content)?;
             }
-            for (path, facts) in &facts {
+            for (path, facts) in code {
                 let here = edges.iter().filter(|e| e["site"]["file"] == **path);
-                let here: Vec<Edge> = here.map(|e| from_label(e, facts)).collect();
+                let mut here: Vec<Edge> = here.map(|e| from_label(e, facts)).collect();
+                if self.reversed {
+                    here.reverse();
+                }
                 update.put_edges(path, facts, &here)?;
             }
             Ok::<_, OpenError>(())
@@ -254,6 +272,9 @@ fn definitions(name: &str) -> Value {
 }
 fn references(name: &str) -> Value {
     json!({"operation": "references", "target": {"name": name}})
+}
+fn search(text: &str) -> Value {
+    json!({"operation": "search", "target": {"text": text}})
 }
 fn with(mut request: Value, field: &str, value: Value) -> Value {
     request[field] = value;
@@ -641,6 +662,9 @@ fn exp_iso_001_an_answer_tells_nothing_from_outside_the_grant() {
             json!(["src/config.py"]),
         ),
         with(references("parse_config"), "limits", json!({"results": 1})),
+        search("parse_config"),
+        // Only hidden files have this text.
+        search("eval"),
     ];
     let answers = |project: &mut Project| {
         project.engine.worktree.grant = Scope::paths(&["src"]).unwrap();
@@ -650,15 +674,25 @@ fn exp_iso_001_an_answer_tells_nothing_from_outside_the_grant() {
             serde_json::to_string(&result).unwrap()
         })
     };
-    let expected = answers(&mut Project::new("iso", &shown, &visible));
-    assert!(expected[0].contains("\"complete\"") && expected[6].contains("\"complete\""));
-    for (i, (what, (name, text), edges)) in hidden.into_iter().enumerate() {
-        let path = format!("secret/{name}");
-        let files = [&shown[..], &[(&path[..], text)]].concat();
-        let edges = [&visible[..], &edges[..]].concat();
-        let found = answers(&mut Project::new(&format!("iso-{i}"), &files, &edges));
-        for (found, expected) in found.iter().zip(&expected) {
-            assert_eq!(found, expected, "{what}");
+    // An unsupported file with one of the hidden names keeps every answer but a search partial.
+    let script = [("src/run.sh", "load\nstore\n")];
+    for (round, shown) in [shown.to_vec(), [&shown[..], &script].concat()]
+        .into_iter()
+        .enumerate()
+    {
+        let expected = answers(&mut Project::new("iso", &shown, &visible));
+        for i in [0, 6, 9, 10] {
+            let complete = expected[i].contains("\"status\":\"complete\"");
+            assert_eq!(complete, round == 0 || i > 8, "{}", expected[i]);
+        }
+        for (i, (what, (name, text), edges)) in hidden.iter().enumerate() {
+            let path = format!("secret/{name}");
+            let files = [&shown[..], &[(&path[..], *text)]].concat();
+            let edges = [&visible[..], &edges[..]].concat();
+            let found = answers(&mut Project::new(&format!("iso-{i}"), &files, &edges));
+            for (found, expected) in found.iter().zip(&expected) {
+                assert_eq!(found, expected, "{what}");
+            }
         }
     }
 }
@@ -888,7 +922,11 @@ fn exp_cov_003_no_answer_is_complete_if_the_content_state_is_unknown() {
         project.git(&["commit", "-q", "-m", "x"]);
         change(&project);
         project.index(&uses());
-        for request in [definitions("absent"), in_file("parse_config", "config.py")] {
+        for request in [
+            definitions("absent"),
+            in_file("parse_config", "config.py"),
+            json!({"operation": "search", "target": {"text": "absent"}}),
+        ] {
             let result = project.ask(request);
             let state = result.snapshot.unwrap().content_state;
             let is_known = state != ContentState::Unknown;
@@ -1321,7 +1359,11 @@ fn exp_res_004_limits_end_the_work_and_are_named() {
 fn exp_fresh_006_without_an_index_nothing_is_known() {
     let project = Project::empty("none");
     project.write("config.py", CONFIG);
-    for request in [definitions("parse_config"), references("parse_config")] {
+    for request in [
+        definitions("parse_config"),
+        references("parse_config"),
+        search("parse_config"),
+    ] {
         let result = project.ask(request);
         let unknown = Gap::StaleFiles {
             paths: vec![],
@@ -1330,9 +1372,6 @@ fn exp_fresh_006_without_an_index_nothing_is_known() {
         assert_eq!(gaps(&result), [unknown]);
         assert_eq!((result.status, result.snapshot), (Status::Partial, None));
     }
-    let search = json!({"operation": "search", "target": {"text": "parse"}});
-    let failure = project.ask(search).failure.unwrap();
-    assert_eq!(failure.part, Some(Part::Operation));
 }
 
 /// EXP-RES-001: an answer comes from the generation that the query started with, and the next

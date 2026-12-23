@@ -7,11 +7,16 @@
 //!
 //! Results are limited to the scope of the request, and so is the subject of a references query: a
 //! symbol defined outside the scope is not found.
-use crate::request::{Accepted, Limits, Part, Query, Refusal, Refused};
+//!
+//! A text search reads the files on disk. The index keeps no text, and it says which bytes to
+//! expect.
+use crate::request::{Accepted, Limits, Query};
 use crate::result::{
     Answer, Citation, FailureCode, Gap, QueryResult, Reference, Symbol, TextMatch, UnsupportedFile,
     Usage,
 };
+use crate::text::{Encoding, Looked, Names, look_at, places};
+use memchr::memmem::Finder;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::time::Instant;
@@ -25,7 +30,7 @@ use zexplore_index::worktree::{
 };
 use zexplore_syntax::edges::{EdgeKind, Reason};
 use zexplore_syntax::evidence::{Evidence, EvidenceClass};
-use zexplore_syntax::facts::{Gaps, Language, Lines};
+use zexplore_syntax::facts::{Gaps, Language, Lines, Position};
 use zexplore_syntax::lang::Grammar;
 
 /// How many files or sites a reason lists. Its total counts all of them.
@@ -62,17 +67,29 @@ impl<E: Into<Failed>> From<E> for Stop {
 
 type Answered = (Option<Snapshot>, Answer, Vec<Gap>);
 
+/// Which files keep an answer from being complete depends on what was asked.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Need {
+    Definitions,
+    References,
+    /// Every text file, whatever its format.
+    Text,
+}
+
+impl Need {
+    fn of(query: &Query) -> Need {
+        match query {
+            Query::Definitions { .. } => Need::Definitions,
+            Query::References { .. } => Need::References,
+            Query::Search { .. } => Need::Text,
+        }
+    }
+}
+
 impl Engine {
     pub fn answer(&self, request_id: String, accepted: Accepted) -> QueryResult {
         let started = Instant::now();
         let id = accepted.correlation_id.clone();
-        if let Query::Search { .. } = accepted.query {
-            let refusal = Refusal {
-                refused: Refused::Unsupported(Part::Operation),
-                correlation_id: id,
-            };
-            return QueryResult::refused(request_id, refusal);
-        }
         let answered = self.run(&accepted, started, || ());
         let usage = Usage {
             // The change check does not say how much it read.
@@ -94,10 +111,10 @@ impl Engine {
         started: Instant,
         checked: impl FnOnce(),
     ) -> Result<Answered, Failed> {
-        let (name, path, references) = match &accepted.query {
-            Query::Definitions { name, path } => (name, path, false),
-            Query::References { name, path } => (name, path, true),
-            Query::Search { .. } => unreachable!("refused before"),
+        let need = Need::of(&accepted.query);
+        let path = match &accepted.query {
+            Query::Definitions { path, .. } | Query::References { path, .. } => path.as_ref(),
+            Query::Search { .. } => None,
         };
         let bad_scope = |_| {
             Failed(
@@ -110,7 +127,7 @@ impl Engine {
             Some(paths) => grant.narrow(paths).map_err(bad_scope)?,
             None => grant.clone(),
         };
-        let defined_in = path.as_ref().map(|path| Scope::paths(&[path]));
+        let defined_in = path.map(|path| Scope::paths(&[path]));
         let defined_in = defined_in.transpose().map_err(bad_scope)?;
 
         let mut reader = match Reader::open(&self.index, &self.configuration) {
@@ -120,7 +137,7 @@ impl Engine {
                     paths: vec![],
                     list_complete: false,
                 };
-                return Ok((None, empty(references), vec![gap]));
+                return Ok((None, empty(need), vec![gap]));
             }
             reader => reader?,
         };
@@ -148,7 +165,7 @@ impl Engine {
         // The target of a use can depend on any file in the grant, such as one that passes the
         // name on. A definition comes from its own file.
         let mut elsewhere = Elsewhere::default();
-        if references && narrowed.is_some() {
+        if need == Need::References && narrowed.is_some() {
             let (indexed, listing) = compare(grant, None)?;
             let outside = |path: &str| grant.contains(path) && !scope.contains(path);
             let changed = changes(&indexed, &listing.entries);
@@ -200,7 +217,14 @@ impl Engine {
         };
         // Each round that ends early has to add one changed file, so this ends.
         loop {
-            match work.answer(name, references) {
+            let answered = match &accepted.query {
+                _ if work.is_late() => Ok((empty(need), vec![limit("wall_ms")])),
+                Query::Definitions { name, .. } | Query::References { name, .. } => {
+                    work.answer(name, need)
+                }
+                Query::Search { text } => work.search(text),
+            };
+            match answered {
                 Ok((answer, mut gaps)) => {
                     let snapshot = work.snapshot();
                     // Some causes have no path here, such as a recorded submodule that has no
@@ -225,14 +249,14 @@ impl Engine {
     }
 }
 
-fn empty(references: bool) -> Answer {
-    if references {
-        Answer::References {
+fn empty(need: Need) -> Answer {
+    match need {
+        Need::Definitions => Answer::Definitions { symbols: vec![] },
+        Need::References => Answer::References {
             subjects: vec![],
             sites: vec![],
-        }
-    } else {
-        Answer::Definitions { symbols: vec![] }
+        },
+        Need::Text => Answer::Search { matches: vec![] },
     }
 }
 
@@ -299,15 +323,21 @@ struct Work<'a> {
 }
 
 impl Work<'_> {
-    fn answer(&mut self, name: &str, references: bool) -> Result<(Answer, Vec<Gap>), Stop> {
-        if self.is_late() {
-            return Ok((empty(references), vec![limit("wall_ms")]));
-        }
+    fn answer(&mut self, name: &str, need: Need) -> Result<(Answer, Vec<Gap>), Stop> {
+        let references = need == Need::References;
         let mut definitions = self.view.definitions(name)?;
         definitions.retain(|d| {
             self.is_current(&d.path) && self.defined_in.as_ref().is_none_or(|p| p.contains(&d.path))
         });
-        let mut gaps = self.file_gaps(references)?;
+        let mut names = BTreeSet::from([name.to_owned()]);
+        if references {
+            for definition in &definitions {
+                // An import outside the requested scope counts too, and one outside the grant does not.
+                let in_grant = |path: &str| self.engine.worktree.grant.contains(path);
+                names.extend(self.view.names(definition.key, in_grant)?);
+            }
+        }
+        let mut gaps = self.file_gaps(need, &names, BTreeSet::new())?;
         let mut sites = vec![];
         if references {
             for (subject, definition) in definitions.iter().enumerate() {
@@ -323,7 +353,7 @@ impl Work<'_> {
                 gaps.push(Gap::SeveralSymbols);
             }
             if !definitions.is_empty() {
-                gaps.extend(self.uses_that_are_not_known(&definitions)?);
+                gaps.extend(self.uses_that_are_not_known(&definitions, &names)?);
             }
         } else {
             let evaluated = self.open_sites(Open::ForAnySubject, u32::MAX)?.rows;
@@ -332,8 +362,7 @@ impl Work<'_> {
             gaps.extend(unresolved(evaluated, None));
         }
 
-        let most = self.limits.results.unwrap_or(u64::MAX);
-        let most = usize::try_from(most).unwrap_or(usize::MAX);
+        let most = self.most_results();
         if definitions.len() + sites.len() > most {
             gaps.push(limit("results"));
             definitions.truncate(most);
@@ -374,10 +403,81 @@ impl Work<'_> {
         Ok((answer, gaps))
     }
 
+    /// Finds text as it is written, whatever the format of the file.
+    fn search(&mut self, text: &str) -> Result<(Answer, Vec<Gap>), Stop> {
+        let most = self.most_results();
+        // One more than the limit shows that there are more.
+        let (finder, enough) = (Finder::new(text), most.saturating_add(1));
+        let find = |path: &str, bytes: &[u8]| {
+            let encoding = Encoding::of(bytes, Grammar::from_path(path).is_some());
+            // Binary files are not text, so the answer leaves them out without a reason.
+            let is_missed = encoding != Encoding::Binary && !encoding.can_find(text);
+            let found = match encoding {
+                Encoding::Binary | Encoding::Wide => vec![],
+                Encoding::Utf8 | Encoding::Other => places(bytes, &finder, enough),
+            };
+            (found, is_missed)
+        };
+        let (mut matches, mut not_searched) = (vec![], BTreeSet::new());
+        let files: Vec<String> = self.indexed.keys().cloned().collect();
+        for (path, looked) in self.look_at(files, find) {
+            match looked {
+                Looked::At((found, is_missed)) => {
+                    if is_missed {
+                        not_searched.insert(path.clone());
+                    }
+                    let left = enough - matches.len();
+                    matches.extend(found.into_iter().take(left).map(|at| TextMatch {
+                        citation: line(path.clone(), at),
+                        at,
+                    }));
+                }
+                Looked::TooLarge => _ = not_searched.insert(path),
+                Looked::Changed => _ = self.changed.insert(path),
+                Looked::Late => {}
+            }
+        }
+        let mut gaps = self.file_gaps(Need::Text, &BTreeSet::new(), not_searched)?;
+        if matches.len() > most {
+            matches.truncate(most);
+            gaps.push(limit("results"));
+        }
+        if self.is_late() {
+            gaps.push(limit("wall_ms"));
+        }
+        Ok((Answer::Search { matches }, gaps))
+    }
+
+    /// Looks at the bytes of those of these files that still are what was indexed.
+    fn look_at<T: Send>(
+        &self,
+        paths: Vec<String>,
+        look: impl Fn(&str, &[u8]) -> T + Sync,
+    ) -> Vec<(String, Looked<T>)> {
+        let digest = |path: String| match self.indexed.get(&path) {
+            Some(Entry::File { sha256 }) if self.is_current(&path) => Some((path, sha256)),
+            _ => None,
+        };
+        let files: Vec<_> = paths.into_iter().filter_map(digest).collect();
+        let (wall_ms, started) = (self.limits.wall_ms, self.started);
+        let looked = look_at(
+            &self.engine.worktree,
+            &files,
+            || is_late(wall_ms, started),
+            look,
+        );
+        let paths = files.into_iter().map(|(path, _)| path);
+        paths.zip(looked).collect()
+    }
+
+    fn most_results(&self) -> usize {
+        let most = self.limits.results.unwrap_or(u64::MAX);
+        usize::try_from(most).unwrap_or(usize::MAX)
+    }
+
     /// The limit is looked at between steps, so a step that is running is not cut short.
     fn is_late(&self) -> bool {
-        let limit = self.limits.wall_ms;
-        limit.is_some_and(|ms| self.started.elapsed().as_millis() >= u128::from(ms))
+        is_late(self.limits.wall_ms, self.started)
     }
 
     /// Whether the index still says what is at a path that the caller may ask about.
@@ -410,8 +510,36 @@ impl Work<'_> {
         Ok(())
     }
 
-    /// The files that keep an answer from being complete, whatever its subject is.
-    fn file_gaps(&self, references: bool) -> Result<Vec<Gap>, Stop> {
+    /// The files that keep an answer from being complete. Those that are not in a supported
+    /// language are searched for `names`. The caller adds what it did not search to `skipped`.
+    fn file_gaps(
+        &mut self,
+        need: Need,
+        names: &BTreeSet<String>,
+        mut skipped: BTreeSet<String>,
+    ) -> Result<Vec<Gap>, Stop> {
+        let (mut badly_parsed, mut unsupported) = (vec![], vec![]);
+        let current = |path: &str| self.is_current(path);
+        for (path, problem) in self.view.problem_files(u32::MAX, current)?.rows {
+            match problem {
+                Problem::Unread => _ = skipped.insert(path),
+                // A text search needs no parser.
+                _ if need == Need::Text => {}
+                Problem::Unsupported => unsupported.push(path),
+                // A data file defines nothing.
+                Problem::UndecodedData if need == Need::References => badly_parsed.push(path),
+                Problem::UndecodedData => {}
+                Problem::Gaps(Gaps {
+                    parse_errors: 0,
+                    depth_cutoffs: 0,
+                    ..
+                }) => {}
+                Problem::Gaps(_) => badly_parsed.push(path),
+            }
+        }
+        // This can find that more files changed, so it comes before the list of those.
+        let unsupported = self.with_name(unsupported, names);
+
         let entries = &self.listing.entries;
         let unread = |path: &String| entries.get(path) == Some(&Entry::Unread);
         let stale: Vec<String> = self
@@ -423,26 +551,9 @@ impl Work<'_> {
         // Without Git, a file that is tracked and also ignored is not on the new list.
         let all_listed = self.listing.git_error.is_none();
 
-        let mut skipped = not_indexed(&self.listing);
+        skipped.extend(not_indexed(&self.listing));
         skipped.retain(|path| self.scope.contains(path));
         skipped.extend(self.missing.iter().cloned());
-        let (mut badly_parsed, mut unsupported) = (vec![], vec![]);
-        let current = |path: &str| self.is_current(path);
-        for (path, problem) in self.view.problem_files(u32::MAX, current)?.rows {
-            match problem {
-                Problem::Unread => _ = skipped.insert(path),
-                Problem::Unsupported => unsupported.push(path),
-                // A data file defines nothing.
-                Problem::UndecodedData if references => badly_parsed.push(path),
-                Problem::UndecodedData => {}
-                Problem::Gaps(Gaps {
-                    parse_errors: 0,
-                    depth_cutoffs: 0,
-                    ..
-                }) => {}
-                Problem::Gaps(_) => badly_parsed.push(path),
-            }
-        }
         let is_rust = |path: &str| {
             let grammar = Grammar::from_path(path);
             grammar.is_some_and(|grammar| grammar.language() == Language::Rust)
@@ -451,6 +562,7 @@ impl Work<'_> {
         let files = files.filter(|(path, entry)| {
             matches!(entry, Entry::File { .. }) && self.is_current(path) && is_rust(path)
         });
+        let files = files.filter(|_| need != Need::Text);
         let macros = files.map(|(path, _)| path.clone()).collect();
 
         let mut gaps = vec![];
@@ -468,25 +580,13 @@ impl Work<'_> {
         if total > 0 {
             gaps.push(Gap::SkippedFiles { paths, total });
         }
+        gaps.extend(unsupported);
         let mut add = |paths: Vec<String>, gap: fn(Vec<String>, u64) -> Gap| {
             if !paths.is_empty() {
                 let (paths, total) = first(paths);
                 gaps.push(gap(paths, total));
             }
         };
-        add(unsupported, |paths, total| Gap::UnsupportedFiles {
-            files: paths
-                .into_iter()
-                .map(|path| UnsupportedFile {
-                    path,
-                    name_found_as_text: None,
-                })
-                .collect(),
-            total,
-            with_name: 0,
-            without_name: 0,
-            not_searched: total,
-        });
         add(badly_parsed, |paths, total| Gap::ParseErrors {
             paths,
             total,
@@ -498,17 +598,54 @@ impl Work<'_> {
         Ok(gaps)
     }
 
+    /// Searches unsupported files for the names as text. This is a hint for the reader. It can miss
+    /// a use, so the answer stays partial whatever it finds.
+    fn with_name(&mut self, unsupported: Vec<String>, names: &BTreeSet<String>) -> Option<Gap> {
+        let names = Names::new(names);
+        let mut files = vec![];
+        for (path, looked) in self.look_at(unsupported, |_, bytes| names.are_in(bytes)) {
+            let name_found_as_text = match looked {
+                Looked::At(found) => found,
+                Looked::TooLarge | Looked::Late => None,
+                Looked::Changed => {
+                    self.changed.insert(path);
+                    continue;
+                }
+            };
+            files.push(UnsupportedFile {
+                path,
+                name_found_as_text,
+            });
+        }
+        let count = |found| {
+            let files = files.iter().filter(|file| file.name_found_as_text == found);
+            files.count() as u64
+        };
+        let (with_name, without_name) = (count(Some(true)), count(Some(false)));
+        let not_searched = count(None);
+        files.sort_by_key(|file| file.name_found_as_text != Some(true));
+        let (files, total) = first(files);
+        (total > 0).then_some(Gap::UnsupportedFiles {
+            files,
+            total,
+            with_name,
+            without_name,
+            not_searched,
+        })
+    }
+
     /// What may use one of the subjects without the index knowing it.
-    fn uses_that_are_not_known(&mut self, subjects: &[StoredDefinition]) -> Result<Vec<Gap>, Stop> {
-        let (mut names, mut escapes) = (BTreeSet::new(), false);
+    fn uses_that_are_not_known(
+        &mut self,
+        subjects: &[StoredDefinition],
+        names: &BTreeSet<String>,
+    ) -> Result<Vec<Gap>, Stop> {
+        let mut escapes = false;
         for subject in subjects {
-            // An import outside the requested scope counts too, and one outside the grant does not.
-            let in_grant = |path: &str| self.engine.worktree.grant.contains(path);
-            names.extend(self.view.names(subject.key, in_grant)?);
             escapes |= self.escapes(subject)?;
         }
         let (mut in_data, mut open) = (BTreeSet::new(), vec![]);
-        for name in &names {
+        for name in names {
             // A name is stored as the identifiers in it, and a file has to have all of them.
             let mut files: Option<BTreeSet<String>> = None;
             for part in identifiers(name) {
@@ -608,6 +745,10 @@ fn unresolved(sites: impl IntoIterator<Item = StoredSite>, total: Option<u64>) -
     (total > 0).then_some(Gap::UnresolvedSites { sites, total })
 }
 
+fn is_late(wall_ms: Option<u64>, started: Instant) -> bool {
+    wall_ms.is_some_and(|ms| started.elapsed().as_millis() >= u128::from(ms))
+}
+
 fn limit(name: &str) -> Gap {
     Gap::LimitReached { limit: name.into() }
 }
@@ -620,12 +761,15 @@ fn first<T>(mut all: Vec<T>) -> (Vec<T>, u64) {
 }
 
 fn line_of(site: StoredSite) -> Citation {
-    let line = site.name.at.line;
+    line(site.path, site.name.at)
+}
+
+fn line(path: String, at: Position) -> Citation {
     Citation {
-        path: site.path,
+        path,
         lines: Lines {
-            first: line,
-            last: line,
+            first: at.line,
+            last: at.line,
         },
     }
 }
