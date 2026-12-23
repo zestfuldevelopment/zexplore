@@ -685,8 +685,8 @@ fn literal(b: &Builder, node: Node) -> Option<String> {
     (node.kind() == "string" && !inner.is_empty()).then(|| inner.to_string())
 }
 
-/// Records what `Object.defineProperty`, `Reflect.set` or `Object.assign` assigns by a
-/// name that is written out.
+/// Records what `Object.assign`, `Object.defineProperty` and their like assign by a name
+/// that is written out.
 fn set_members(b: &mut Builder, function: Node, arguments: Node, scope: ScopeId) {
     let callee = b.text(function);
     let mut cursor = arguments.walk();
@@ -696,10 +696,13 @@ fn set_members(b: &mut Builder, function: Node, arguments: Node, scope: ScopeId)
         .collect();
     let mut members = Vec::new();
     match (callee.as_str(), &values[..]) {
-        ("Object.defineProperty" | "Reflect.set", [object, name, ..]) => {
+        (
+            "Object.defineProperty" | "Reflect.defineProperty" | "Reflect.set",
+            [object, name, ..],
+        ) => {
             members.extend(literal(b, *name).map(|member| (*object, member)));
         }
-        ("Object.assign", [object, sources @ ..]) => {
+        ("Object.assign" | "Object.defineProperties", [object, sources @ ..]) => {
             for source in sources.iter().filter(|s| s.kind() == "object") {
                 for entry in children(*source) {
                     let key = match entry.kind() {

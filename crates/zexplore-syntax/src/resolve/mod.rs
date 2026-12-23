@@ -186,8 +186,9 @@ struct World<'a> {
     macros: HashMap<&'a str, Vec<Item>>,
     /// The classes whose methods assign each member on their own object.
     assigns: HashMap<&'a str, Vec<Item>>,
-    /// The members that some file assigns on an object other than its own.
-    assigned_outside: HashSet<&'a str>,
+    /// The members that some file assigns on an object that is not of a class known by
+    /// name, with the language of the file.
+    assigned_outside: HashSet<(Language, &'a str)>,
     /// Every name that a definition, an import or an export introduces.
     declared: HashSet<&'a str>,
     impls: HashMap<Item, Vec<Impl>>,
@@ -273,15 +274,22 @@ impl<'a> World<'a> {
                     self.bases.entry((f, site.scope)).or_default().push(i);
                 }
             }
+            let language = facts.language;
+            let elsewhere = facts.assigned_members.iter();
             self.assigned_outside
-                .extend(facts.assigned_members.iter().map(String::as_str));
+                .extend(elsewhere.map(|member| (language, member.as_str())));
             for scope in &facts.scopes {
-                let Some(class) = scope.definition else {
-                    continue;
-                };
                 for member in &scope.reassigned {
-                    let classes = self.assigns.entry(member).or_default();
-                    classes.push(Item::Def(f, class));
+                    match scope.definition {
+                        Some(class) => {
+                            let classes = self.assigns.entry(member).or_default();
+                            classes.push(Item::Def(f, class));
+                        }
+                        // A class without a name, as one that a function returns.
+                        None => {
+                            self.assigned_outside.insert((language, member));
+                        }
+                    }
                 }
             }
             for (d, definition) in facts.definitions.iter().enumerate() {

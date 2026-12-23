@@ -519,11 +519,20 @@ impl World<'_> {
             return false;
         }
         self.note(Key::Replaced(name.to_string()));
-        self.assigned_outside.contains(name) || !in_module && self.assigns.contains_key(name)
+        let language = self.files[f].facts.language;
+        let same_language = |class: &Item| matches!(class, Item::Def(f, _) if self.files[*f].facts.language == language);
+        self.assigned_outside.contains(&(language, name))
+            || !in_module
+                && self
+                    .assigns
+                    .get(name)
+                    .is_some_and(|classes| classes.iter().any(same_language))
     }
 
     /// Whether a method of `class`, of a base of it or of a type below it assigns `name`.
     fn replaced(&self, class: Item, name: &str) -> bool {
+        // Also where nothing assigns it yet, and the edge is `inferred` anyway.
+        self.note(Key::Replaced(name.to_string()));
         let Some(assigners) = self.assigns.get(name) else {
             return false;
         };

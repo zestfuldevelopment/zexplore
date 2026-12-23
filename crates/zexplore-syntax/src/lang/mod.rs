@@ -473,7 +473,8 @@ impl Builder<'_> {
         }
     }
 
-    /// A method assigns `member` on its own object, somewhere in `scope`.
+    /// A method assigns `member` on its own object, somewhere in `scope`. Where no type is
+    /// around it, the object may be anything.
     fn replaces(&mut self, scope: ScopeId, member: String) {
         let mut at = Some(scope);
         while let Some(s) = at {
@@ -483,6 +484,7 @@ impl Builder<'_> {
             }
             at = self.facts.scopes[s].parent;
         }
+        self.facts.assigned_members.insert(member);
     }
 
     /// Records what the local that was just bound as `name` is given.

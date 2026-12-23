@@ -552,29 +552,58 @@ fn is_own_object(b: &Builder, object: Node, scope: ScopeId) -> bool {
     matches!(name.as_str(), "self" | "cls") && is_receiver(b, scope, &name)
 }
 
-/// Records what `setattr(object, "name", value)` assigns, also as a method of a helper such
-/// as `monkeypatch`. A name that is computed is not seen.
+/// Records what `setattr(object, "name", value)` or `object.__setattr__` assigns by a name
+/// that is written out, also as a method of a helper such as pytest's `monkeypatch`, which
+/// takes `"module.name"` too.
 fn set_attribute(b: &mut Builder, function: Node, arguments: Node, scope: ScopeId) {
-    let callee = function
-        .child_by_field_name("attribute")
-        .unwrap_or(function);
-    if b.text(callee) != "setattr" {
+    let attribute = function.child_by_field_name("attribute");
+    let callee = b.text(attribute.unwrap_or(function));
+    if callee != "setattr" && callee != "__setattr__" {
         return;
     }
     let mut cursor = arguments.walk();
-    let values: Vec<Node> = arguments
-        .named_children(&mut cursor)
-        .filter(|a| a.kind() != "comment")
-        .collect();
-    let [object, name, _, ..] = values[..] else {
-        return;
-    };
-    let text = b.text(name);
-    let member = text.trim_matches(['"', '\'']);
-    if name.kind() == "string" && !member.is_empty() && !member.contains(['{', '"', '\'']) {
-        let own = is_own_object(b, object, scope);
-        b.assigns_member(scope, member.to_string(), own);
+    let mut positional = Vec::new();
+    let (mut target, mut name) = (None, None);
+    for argument in arguments.named_children(&mut cursor) {
+        if argument.kind() == "keyword_argument" {
+            let keyword = argument.child_by_field_name("name").map(|k| b.text(k));
+            let value = argument.child_by_field_name("value");
+            match keyword.as_deref() {
+                Some("target") => target = value,
+                Some("name") => name = value,
+                _ => {}
+            }
+        } else if argument.kind() != "comment" {
+            positional.push(argument);
+        }
     }
+    // `object.__setattr__(name, value)` has the object before the dot.
+    let bound = callee == "__setattr__" && positional.len() == 2;
+    let object = match bound {
+        true => function.child_by_field_name("object"),
+        false => target.or_else(|| positional.first().copied()),
+    };
+    let dotted = object
+        .filter(|_| name.is_none())
+        .and_then(|o| written(b, o))
+        .and_then(|path| path.rsplit_once('.').map(|(_, last)| last.to_string()));
+    let at = usize::from(!bound);
+    let member = dotted.clone().or_else(|| {
+        let name = name.or_else(|| positional.get(at).copied());
+        name.and_then(|n| written(b, n))
+    });
+    if let (Some(object), Some(member)) = (object, member) {
+        let own = dotted.is_none() && is_own_object(b, object, scope);
+        b.assigns_member(scope, member, own);
+    }
+}
+
+/// The text of a string that is written out, with nothing computed in it.
+fn written(b: &Builder, node: Node) -> Option<String> {
+    let text = b.text(node);
+    let inner = text.trim_matches(['"', '\'']);
+    let plain = !inner.is_empty() && !inner.contains(['{', '"', '\'']);
+    (node.kind() == "string" && plain).then(|| inner.to_string())
 }
 
 /// The keywords of a call, which may name fields of the class that is called.
