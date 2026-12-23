@@ -1,0 +1,97 @@
+{
+  "version": 1,
+  "request_id": "00000000-0000-4000-8000-000000000001",
+  "correlation_id": "00000000-0000-4000-8000-000000000100",
+  "status": "complete",
+  "snapshot": {
+    "rule": "zexplore-worktree-1",
+    "digest": "a3b99dae89bde0411c1688b55f79c43e769c319204db9670393e4e0792660040",
+    "configuration_digest": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+    "uncommitted_changes": null,
+    "content_state": "not_git"
+  },
+  "answer": {
+    "operation": "references",
+    "subjects": [
+      {
+        "qualified_name": "parse_config",
+        "kind": "function",
+        "language": "python",
+        "name_at": {
+          "line": 1,
+          "column": 5
+        },
+        "citation": {
+          "path": "config.py",
+          "lines": {
+            "first": 1,
+            "last": 2
+          }
+        },
+        "evidence": {
+          "class": "syntactic",
+          "producer": {
+            "name": "tree-sitter-python",
+            "version": "0.25.0"
+          }
+        }
+      }
+    ],
+    "sites": [
+      {
+        "kind": "imports",
+        "from": "",
+        "to": 0,
+        "at": {
+          "line": 1,
+          "column": 20
+        },
+        "citation": {
+          "path": "main.py",
+          "lines": {
+            "first": 1,
+            "last": 1
+          }
+        },
+        "evidence": {
+          "class": "syntactic",
+          "producer": {
+            "name": "tree-sitter-python",
+            "version": "0.25.0"
+          }
+        }
+      },
+      {
+        "kind": "calls",
+        "from": "run",
+        "to": 0,
+        "at": {
+          "line": 4,
+          "column": 12
+        },
+        "citation": {
+          "path": "main.py",
+          "lines": {
+            "first": 4,
+            "last": 4
+          }
+        },
+        "evidence": {
+          "class": "syntactic",
+          "producer": {
+            "name": "tree-sitter-python",
+            "version": "0.25.0"
+          }
+        }
+      }
+    ]
+  },
+  "completeness": {
+    "complete": true,
+    "reasons": []
+  },
+  "usage": {
+    "bytes_read": null,
+    "wall_ms": 1
+  }
+}

@@ -1,0 +1,13 @@
+{
+  "version": 1,
+  "request_id": "00000000-0000-4000-8000-000000000004",
+  "status": "failed",
+  "failure": {
+    "code": "made_up_code",
+    "text": "this version does not offer it"
+  },
+  "usage": {
+    "bytes_read": null,
+    "wall_ms": 1
+  }
+}

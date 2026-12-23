@@ -1,0 +1,14 @@
+{
+  "version": 1,
+  "request_id": "00000000-0000-4000-8000-000000000003",
+  "status": "denied",
+  "failure": {
+    "code": "not_permitted",
+    "part": "path",
+    "text": "this is outside what the launcher allowed"
+  },
+  "usage": {
+    "bytes_read": 0,
+    "wall_ms": 0
+  }
+}
