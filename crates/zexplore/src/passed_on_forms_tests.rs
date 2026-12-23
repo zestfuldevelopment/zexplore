@@ -1,0 +1,557 @@
+//! Many ways to hand a module on, each as a project of its own (ZEXP-107, EXP-COV-002,
+//! EXP-COV-003). `load` and `save` are similarly named, and `o.go()` in each project names neither.
+//! If the module can reach that call, the answer about `load` must not be complete.
+
+use super::records::resolved;
+use super::*;
+
+/// A name, the files beside `a` and `main`, the code of `main`, and whether the answer about
+/// `load` in `a` stays open.
+type Case<'a> = (&'a str, &'a [(&'a str, &'a str)], &'a str, bool);
+
+const PYTHON: &str = "def load():\n    pass\n\ndef save():\n    pass\n\n";
+const PYTHON_RUN: &str = "def run(o):\n    o.go()\n";
+const TYPESCRIPT: &str = "export function load() {}\nexport function save() {}\n";
+const TYPESCRIPT_RUN: &str = "export function run(o: any) { o.go(); }\n";
+/// `m` is one of two modules.
+const EITHER: &str = "try:\n    import a as m\nexcept ImportError:\n    import b as m\n";
+
+/// Whether the answer about `load` in the first file is open. The status has to say the same as
+/// the list of open places.
+fn is_open(files: &[(&str, &str)]) -> bool {
+    let result = resolved("forms", files).ask(in_file("load", files[0].0));
+    let (places, _) = unresolved(&result);
+    assert_eq!(
+        result.status == Status::Complete,
+        places.is_empty(),
+        "{places:?}"
+    );
+    !places.is_empty()
+}
+
+/// The cases with another answer than the expected one.
+fn wrong(cases: &[Case], module: &str, run: &str, extension: &str) -> Vec<String> {
+    let (first, last) = (format!("a.{extension}"), format!("main.{extension}"));
+    let mut wrong = vec![];
+    for (name, others, main, expected) in cases {
+        let main = format!("{main}{run}");
+        let mut files = vec![(first.as_str(), module)];
+        files.extend(others.iter().copied());
+        files.push((last.as_str(), main.as_str()));
+        if is_open(&files) != *expected {
+            wrong.push(format!("{name}: expected open = {expected}"));
+        }
+    }
+    wrong
+}
+
+#[test]
+fn exp_cov_002_each_way_to_hand_a_python_module_on_keeps_the_answer_open() {
+    let b = ("b.py", PYTHON);
+    let cases: &[Case] = &[
+        ("control: member only", &[], "import a\na.save()\n", false),
+        ("control: import only", &[], "import a\n", false),
+        (
+            "control: from import of the other",
+            &[],
+            "from a import save\nregister(save)\n",
+            false,
+        ),
+        (
+            "cautious: getattr of the other",
+            &[],
+            "import a\ngetattr(a, 'save')()\n",
+            true,
+        ),
+        (
+            "either, chain of two",
+            &[
+                b,
+                ("pkg.py", EITHER),
+                ("mid.py", "from pkg import m\n"),
+                ("top.py", "from mid import m\n"),
+            ],
+            "import top\nregister(top)\n",
+            true,
+        ),
+        (
+            "either, star import",
+            &[b, ("pkg.py", EITHER), ("mid.py", "from pkg import *\n")],
+            "import mid\nregister(mid)\n",
+            true,
+        ),
+        (
+            "either, as a member",
+            &[b, ("pkg.py", EITHER)],
+            "import pkg\nregister(pkg.m)\n",
+            true,
+        ),
+        (
+            "either, in a condition",
+            &[b],
+            "import a as m\nif x:\n    import b as m\nregister(m)\n",
+            true,
+        ),
+        (
+            "either, from a package",
+            &[("pkg/__init__.py", ""), ("pkg/x.py", "")],
+            "if y:\n    import a as m\nelse:\n    from pkg import x as m\nregister(m)\n",
+            true,
+        ),
+        (
+            "module or None",
+            &[],
+            "try:\n    import a\nexcept ImportError:\n    a = None\nregister(a)\n",
+            true,
+        ),
+        ("assigned", &[], "import a\nx = a\nregister(x)\n", true),
+        (
+            "walrus",
+            &[],
+            "import a\nif (m := a):\n    register(m)\n",
+            true,
+        ),
+        ("list", &[], "import a\nregister([a])\n", true),
+        ("dict value", &[], "import a\nT = {'a': a}\n", true),
+        (
+            "returned",
+            &[],
+            "import a\ndef get():\n    return a\n",
+            true,
+        ),
+        ("lambda", &[], "import a\nget = lambda: a\n", true),
+        (
+            "default argument",
+            &[],
+            "import a\ndef get(m=a):\n    pass\n",
+            true,
+        ),
+        ("keyword argument", &[], "import a\nregister(m=a)\n", true),
+        (
+            "class attribute",
+            &[],
+            "import a\nclass C:\n    mod = a\n",
+            true,
+        ),
+        (
+            "on self",
+            &[],
+            "import a\nclass C:\n    def __init__(self):\n        self.mod = a\n",
+            true,
+        ),
+        (
+            "in a function",
+            &[],
+            "def get():\n    import a as m\n    return m\n",
+            true,
+        ),
+        (
+            "vars",
+            &[],
+            "import a\nfor f in vars(a).values():\n    f()\n",
+            true,
+        ),
+        (
+            "dict",
+            &[],
+            "import a\nfor f in a.__dict__.values():\n    f()\n",
+            true,
+        ),
+        (
+            "computed getattr",
+            &[],
+            "import a\ndef call(n):\n    getattr(a, n)()\n",
+            true,
+        ),
+        (
+            "conditional value",
+            &[],
+            "import a\nregister(a if x else None)\n",
+            true,
+        ),
+        ("or", &[], "import a\nregister(x or a)\n", true),
+        (
+            "tuple unpacked",
+            &[],
+            "import a\nm, n = a, 1\nregister(m)\n",
+            true,
+        ),
+        (
+            "import_module",
+            &[],
+            "import importlib\nregister(importlib.import_module('a'))\n",
+            true,
+        ),
+        (
+            "import_module, module renamed",
+            &[],
+            "import importlib as il\nregister(il.import_module('a'))\n",
+            true,
+        ),
+        (
+            "import_module, renamed",
+            &[],
+            "from importlib import import_module as im\nregister(im('a'))\n",
+            true,
+        ),
+        (
+            "import_module, computed and renamed",
+            &[],
+            "from importlib import import_module as im\ndef get(n):\n    return im(n)\n",
+            true,
+        ),
+        (
+            "import_module as a value",
+            &[],
+            "from importlib import import_module\nall = map(import_module, names)\n",
+            true,
+        ),
+        (
+            "sys.modules renamed",
+            &[],
+            "from sys import modules as mods\nregister(mods['a'])\n",
+            true,
+        ),
+        (
+            "sys renamed",
+            &[],
+            "import sys as s\nregister(s.modules['a'])\n",
+            true,
+        ),
+        (
+            "runpy",
+            &[],
+            "import runpy\nregister(runpy.run_module('a'))\n",
+            true,
+        ),
+        (
+            "star import and globals",
+            &[],
+            "from a import *\nregister(globals())\n",
+            true,
+        ),
+        (
+            "reload",
+            &[],
+            "import a, importlib\nregister(importlib.reload(a))\n",
+            true,
+        ),
+        (
+            "package, submodule",
+            &[
+                ("pkg/__init__.py", "from . import sub\n"),
+                ("pkg/sub.py", "from a import load\n"),
+            ],
+            "import pkg\nregister(pkg)\n",
+            true,
+        ),
+        (
+            "inside a package, relative",
+            &[
+                ("pkg/__init__.py", ""),
+                ("pkg/sub.py", "import a\n"),
+                ("pkg/use.py", "from . import sub\nregister(sub)\n"),
+            ],
+            "import pkg.use\n",
+            true,
+        ),
+        ("cautious: a type annotation", &[], "import a\nx: a\n", true),
+        (
+            "import_module, module renamed and computed",
+            &[],
+            "import importlib as il\ndef get(n):\n    return il.import_module(n)\n",
+            true,
+        ),
+        (
+            "import_module handed on",
+            &[],
+            "from importlib import import_module\ncheck(import_module)('x')\n",
+            true,
+        ),
+        (
+            "runpy, a path",
+            &[],
+            "import runpy\nregister(runpy.run_path(p))\n",
+            true,
+        ),
+        (
+            "runpy, from import",
+            &[],
+            "from runpy import run_module\nregister(run_module('a'))\n",
+            true,
+        ),
+    ];
+    assert_eq!(wrong(cases, PYTHON, PYTHON_RUN, "py"), [""; 0]);
+}
+
+#[test]
+fn exp_cov_002_each_way_to_hand_on_a_python_modules_own_names_keeps_the_answer_open() {
+    let cases = [
+        ("nothing", "", false),
+        (
+            "a computed name",
+            "def call(n):\n    return globals()[n]()\n",
+            true,
+        ),
+        ("passed on", "register(globals())\n", true),
+        ("values", "for f in globals().values():\n    f()\n", true),
+        ("get", "def call(n):\n    return globals().get(n)\n", true),
+        ("spread", "run_code({**globals()})\n", true),
+        ("only written to", "globals()['x'] = 1\n", false),
+        (
+            "only asked for a name",
+            "if 'x' in globals():\n    save()\n",
+            false,
+        ),
+        ("vars", "register(vars())\n", true),
+        ("locals", "register(locals())\n", true),
+        (
+            "its own entry in sys.modules",
+            "import sys\nregister(sys.modules[__name__])\n",
+            true,
+        ),
+    ];
+    let mut wrong = vec![];
+    for (name, own, expected) in cases {
+        let module = format!("{PYTHON}{own}{PYTHON_RUN}");
+        if is_open(&[("a.py", &module)]) != expected {
+            wrong.push(format!("{name}: expected open = {expected}"));
+        }
+    }
+    assert_eq!(wrong, [""; 0]);
+}
+
+#[test]
+fn exp_cov_002_each_way_to_hand_a_typescript_module_on_keeps_the_answer_open() {
+    let cases: &[Case] = &[
+        (
+            "control: member only",
+            &[],
+            "import * as ns from './a';\nns.save();\n",
+            false,
+        ),
+        (
+            "control: optional member",
+            &[],
+            "import * as ns from './a';\nns?.save();\n",
+            false,
+        ),
+        (
+            "control: type query",
+            &[],
+            "import * as ns from './a';\nlet x: typeof ns;\n",
+            false,
+        ),
+        (
+            "default export",
+            &[("mid.ts", "import * as ns from './a';\nexport default ns;\n")],
+            "import x from './mid';\nregister(x);\n",
+            true,
+        ),
+        (
+            "exported as default",
+            &[(
+                "mid.ts",
+                "import * as ns from './a';\nexport { ns as default };\n",
+            )],
+            "import x from './mid';\nregister(x);\n",
+            true,
+        ),
+        (
+            "export assignment",
+            &[],
+            "import * as ns from './a';\nexport = ns;\n",
+            true,
+        ),
+        (
+            "module.exports",
+            &[],
+            "import * as ns from './a';\nmodule.exports = ns;\n",
+            true,
+        ),
+        (
+            "shorthand",
+            &[],
+            "import * as ns from './a';\nexport const all = { ns };\n",
+            true,
+        ),
+        (
+            "array",
+            &[],
+            "import * as ns from './a';\nregister([ns]);\n",
+            true,
+        ),
+        (
+            "as any",
+            &[],
+            "import * as ns from './a';\nregister(ns as any);\n",
+            true,
+        ),
+        (
+            "non-null",
+            &[],
+            "import * as ns from './a';\nregister(ns!);\n",
+            true,
+        ),
+        (
+            "angle cast",
+            &[],
+            "import * as ns from './a';\nregister(<any>ns);\n",
+            true,
+        ),
+        (
+            "satisfies",
+            &[],
+            "import * as ns from './a';\nregister(ns satisfies object);\n",
+            true,
+        ),
+        (
+            "computed member",
+            &[],
+            "import * as ns from './a';\nexport function call(k: string) { (ns as any)[k](); }\n",
+            true,
+        ),
+        (
+            "computed member, bare",
+            &[],
+            "import * as ns from './a';\nexport function call(k: 'load') { ns[k](); }\n",
+            true,
+        ),
+        (
+            "for in",
+            &[],
+            "import * as ns from './a';\nfor (const k in ns) register(k);\n",
+            true,
+        ),
+        (
+            "arrow",
+            &[],
+            "import * as ns from './a';\nexport const get = () => ns;\n",
+            true,
+        ),
+        (
+            "class field",
+            &[],
+            "import * as ns from './a';\nclass C { mod = ns; }\n",
+            true,
+        ),
+        (
+            "nested pattern",
+            &[],
+            "import * as ns from './a';\nconst { ...rest } = ns;\n",
+            true,
+        ),
+        (
+            "assigned pattern with a rest",
+            &[],
+            "import * as ns from './a';\nlet rest: any;\n({ ...rest } = ns);\n",
+            true,
+        ),
+        (
+            "parameter default",
+            &[],
+            "import * as ns from './a';\nexport function f(m = ns) {}\n",
+            true,
+        ),
+        (
+            "dynamic, then",
+            &[],
+            "import('./a').then(m => register(m));\n",
+            true,
+        ),
+        (
+            "dynamic, then a pattern with a rest",
+            &[],
+            "import('./a').then(({ ...m }) => register(m));\n",
+            true,
+        ),
+        (
+            "dynamic, kept",
+            &[],
+            "const m = await import('./a');\nregister(m);\n",
+            true,
+        ),
+        (
+            "dynamic, promise in a list",
+            &[],
+            "register(Promise.all([import('./a')]));\n",
+            true,
+        ),
+        (
+            "dynamic, template",
+            &[],
+            "register(await import(`./a`));\n",
+            true,
+        ),
+        (
+            "dynamic, computed",
+            &[],
+            "export const get = (n: string) => import('./' + n);\n",
+            true,
+        ),
+        (
+            "lazy",
+            &[],
+            "export const get = () => import('./a');\n",
+            true,
+        ),
+        (
+            "require renamed",
+            &[],
+            "import { createRequire } from 'module';\nconst req = createRequire('x');\nregister(req('./a'));\n",
+            true,
+        ),
+        (
+            "require as a value",
+            &[],
+            "declare const names: string[];\nregister(names.map(require));\n",
+            true,
+        ),
+        (
+            "namespace value",
+            &[],
+            "import * as ns from './a';\nconst x = ns;\nregister(x);\n",
+            true,
+        ),
+        (
+            "export import",
+            &[],
+            "import * as ns from './a';\nexport import x = ns;\n",
+            true,
+        ),
+        (
+            "star of a star",
+            &[
+                ("i.ts", "export * from './a';\n"),
+                ("j.ts", "export * from './i';\n"),
+            ],
+            "import * as ns from './j';\nregister(ns);\n",
+            true,
+        ),
+        (
+            "named again and passed on",
+            &[("i.ts", "export { load as l } from './a';\n")],
+            "import * as ns from './i';\nregister(ns);\n",
+            true,
+        ),
+        (
+            "a sibling is named again",
+            &[("i.ts", "export { save } from './a';\n")],
+            "import * as ns from './i';\nregister(ns);\n",
+            false,
+        ),
+        (
+            "namespace of the namespace",
+            &[("i.ts", "export * as inner from './a';\n")],
+            "import * as ns from './i';\nregister(ns);\n",
+            true,
+        ),
+        (
+            "vi.mock only",
+            &[],
+            "import * as ns from './a';\nns.save();\nvi.mock('./a');\n",
+            false,
+        ),
+    ];
+    assert_eq!(wrong(cases, TYPESCRIPT, TYPESCRIPT_RUN, "ts"), [""; 0]);
+}
