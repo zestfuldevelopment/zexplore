@@ -703,10 +703,15 @@ pub(super) fn open_sites(
     limit: u32,
     in_file: impl Fn(&str) -> bool,
 ) -> Result<First<StoredSite>, OpenError> {
-    let (condition, name) = match which {
-        Open::Named(name) => ("e.open > 0 AND e.open = 1 AND e.name = ?1", name),
-        Open::ForAnySubject => ("e.open = 2 AND ?1 = ''", ""),
-        Open::All => ("e.open > 0 AND ?1 = ''", ""),
+    // SQLite would look through all edges of a file for the few that can reach any subject.
+    let (index, condition, name) = match which {
+        Open::Named(name) => (
+            "INDEXED BY edge_open",
+            "e.open > 0 AND e.open = 1 AND e.name = ?1",
+            name,
+        ),
+        Open::ForAnySubject => ("INDEXED BY edge_any_subject", "e.open = 2 AND ?1 = ''", ""),
+        Open::All => ("", "e.open > 0 AND ?1 = ''", ""),
     };
     let count = match which {
         Open::All => "SELECT id, path, open_sites FROM file WHERE open_sites > 0 AND ?1 = ''
@@ -715,13 +720,14 @@ pub(super) fn open_sites(
         _ => format!(
             "SELECT f.id, f.path, c.sites FROM
                  (SELECT file, count(*) AS sites FROM
-                     (SELECT DISTINCT e.file, e.line, e.column FROM edge e WHERE {condition})
+                     (SELECT DISTINCT e.file, e.line, e.column FROM edge e {index}
+                      WHERE {condition})
                   GROUP BY file) c
              JOIN file f ON f.id = c.file ORDER BY f.path"
         ),
     };
     let mut find = db.prepare_cached(&format!(
-        "SELECT {SITE} FROM edge e JOIN file f ON f.id = e.file
+        "SELECT {SITE} FROM edge e {index} JOIN file f ON f.id = e.file
          WHERE {condition} AND e.file = ?2 ORDER BY e.line, e.column, e.kind, e.n"
     ))?;
     let mut count = db.prepare_cached(&count)?;
