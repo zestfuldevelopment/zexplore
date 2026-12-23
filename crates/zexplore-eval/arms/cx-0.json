@@ -1,0 +1,10 @@
+{
+  "id": "CX-0",
+  "cli": "codex",
+  "cli_version": "0.179.0",
+  "model": "gpt-6.3-astra",
+  "effort": "medium",
+  "codex_sandbox": "read-only",
+  "subagents": true,
+  "timeout_secs": 600
+}

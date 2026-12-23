@@ -1,0 +1,168 @@
+# Accuracy on unseen code
+
+[Requirements](../requirements.md) · [Verification](../verification-matrix.md) · [Graph semantics](../design/graph-semantics.md)
+
+**Plan, version 1. Nothing has been drawn, labelled or scored.** It covers part of the evidence for [EXP-ACC-001](../requirements.md#exp-acc-001), [EXP-ACC-002](../requirements.md#exp-acc-002) and [EXP-ACC-005](../requirements.md#exp-acc-005) in ZE-M1.
+
+The labelled fixtures are tiny, and the parser spike was tuned on them. Passing them shows no known error. This sample estimates how often the ZE-M1 engine is right on real code that nobody tuned it on. For each language it asks:
+
+1. **How often is a reported reference wrong?** This has a floor.
+2. **How many references and definitions does the engine find?** This is published without a floor.
+3. **Does it call an answer complete that left something out?** This has a floor.
+
+## New repositories, not the nine pinned ones
+
+The nine pinned repositories have been seen. The spike ran on all of them, and [three resolver defects](tree-sitter-scip.md#defects-found-by-running-on-real-repositories) were found and fixed that way. Hiding which lines we label would not undo that. The ZE-M0 questions also ask about them, so using others keeps this work away from the frozen answer key.
+
+explore-corpus chooses **six new public repositories, two for each language**: one with 10,000 to 100,000 lines of the language, and one with more. Each one
+
+- has a licence that allows publishing paths, positions and names from it
+- is not a pinned repository, a fork or copy of one, or a package in a committed `Cargo.lock`
+- is not named in this repository, nor on the project board as far as explore-corpus knows.
+
+**So that nobody can pick an easy one:**
+
+1. For each of the six places, write down one public search query, run it once and keep every result. Record the digest of the six queries and result lists here before looking at any repository.
+2. Order each list by the SHA-256 of `<that digest>:<URL>`. Write URLs as `https://github.com/<owner>/<name>` in lower case, without a suffix.
+3. Take the first that meets the conditions, at the head of its default branch. Note why each earlier one was passed over.
+
+## Who may see what
+
+| Who | Repositories and positions | Labels |
+| --- | --- | --- |
+| explore-corpus, first labeller | Yes | Yes |
+| explore-research, second labeller | Yes | Only their own, until both are finished |
+| explore-review, who settles differences and checks labels | Yes | After both are finished |
+| explore-parsers, explore-index, explore-graph | Not before scoring | Not before scoring |
+| explore-eval, who writes the draw and the scorer | Not before scoring | Not before scoring |
+| explore-lead, who names the engine commit | Not before scoring | Not before scoring |
+
+explore-graph is included because they are expected to write the query engine. explore-review also reviews engine changes, and must not use what they know about the sample there.
+
+All strands share one machine and one account, so this rests on people keeping to it. Nothing enforces it. Those who know the names tell nobody else, on the board or elsewhere. Anyone who sees them early says so, and the report repeats it. The sealed files stay in one durable folder outside every worktree, which the ticket names.
+
+## Order of work
+
+1. **Trial** on a pinned repository, to measure the effort (below).
+2. **Freeze the tools.** The draw tool and the scorer are merged, with tests.
+3. **Seal the repositories.** Record the digest of the six URLs and commits here. It is the seed of every draw.
+4. **Freeze the engine.** explore-lead names a commit on `main`. explore-corpus runs it on the six repositories and records the digest of its whole output, without opening it.
+5. **Draw and label.** Record the digest of the labels here before anything is compared.
+6. **Score once,** then check the labels as described below. Publish the repositories, draws, labels, engine output and results together, whatever they show.
+
+If the engine changes afterwards, this sample has been seen, and a new claim needs a new sample.
+
+## What is drawn
+
+The draws cover files of the repository's language, tests included. Files that the repository marks as generated or vendored are left out and listed.
+
+- An **identifier** is a whole name in code, outside comments and strings. Reserved words do not count, and neither does code inside an interpolated string.
+- A **line** is a physical line that holds at least one identifier.
+- The draw tool finds both with its own small lexer, not with the engine's parser.
+- **Order:** sort by the SHA-256 of `<seed>:<draw>:<URL>:<path>:<line>:<column>`, with column 0 for a line. Break ties by path, line and column.
+
+| Sample | Drawn from | For each repository | For each language |
+| --- | --- | --- | --- |
+| **A. Reported references** | Every reference in the frozen output, as a pair of site and target | 77 | 154 |
+| **B. References in the source** | Identifiers, in order | Until 50 are references to a symbol in the repository | 100 |
+| **C. Definitions in the source** | Lines, in order | Until 20 hold a definition | 40 |
+| **D. Whole answers** | The lines from C that hold a definition, in order | 10 symbols | 20 |
+
+- **A is drawn with replacement,** each time from all of the repository's reported references. One that is drawn twice is labelled once and counted twice. Candidates that the engine offers for an unresolved site are not reported references. This keeps the draws independent, which the floor needs.
+- **B and C skip nothing.** Every unit up to the last one gets a label, if only "local", "external" or "no definition". B says nothing about wrong reports: stopping at the 50th true reference would make them look rarer than they are.
+- **In C the unit is the line.** It counts as found only if the engine finds every definition on it. The report says how many lines hold more than one.
+- **D takes the first definition on each line** and asks for all its references. A symbol whose name appears more than 60 times in the repository's code is passed over, so common names are under-represented. If fewer than 10 are left, C's draw continues for D only.
+
+The labellers get A and B as one mixed list of positions. They are not told which draw a position came from, or what the engine said. The draw tool writes only positions. Its messages and errors never show engine output or name the draw. It hands out positions in batches, reads the labels, and says only whether more are needed. All of A is in the first batch, which is made large enough, from the trial, that B rarely needs another.
+
+## Labelling
+
+- Follow [graph semantics](../design/graph-semantics.md): kind, target, resolution and `requires`. Labels come from reading the source. A text search may find places to read. The output of zexplore, the spike, SCIP, a compiler or a language server may not be used.
+- **Unresolvable and `dispatch` sites** are labelled as such, without a list of candidates. If the engine offered candidates there, explore-review judges those after scoring.
+- **Whole answers** list every site that names the symbol, including uses through import aliases and re-exports, which a search for the name misses.
+- **The second labeller** labels one unit in five again, the first in a new hash order, without seeing the first labels. That covers every kind of unit, including "local" and "no definition".
+
+**Agreement** is published for each language in two parts: whether a unit is a reference or definition in the repository, over all units labelled twice, and which target it has, over those that at least one labeller called a reference or definition. A unit that only one of them called that is a disagreement in both.
+
+**explore-review settles the differences** from the source. Both labellers run on the same model, so they can share a mistake that their agreement hides. explore-review runs on a different one, and also checks a random 10% of the labels nobody disagreed on, at least 40 for each language. Half of those are labelled references or definitions.
+
+**Only the settled labels fill the quotas.** After the differences are settled and the check is done, the draw tool counts again from the start of the order. B is the first 50 identifiers that qualify, C the first 20 lines, and D the first 10 symbols from those lines. If too few qualify, the next units in order go through both labelling steps, the settling and the check, until the quota is full. If more qualify, the later ones are published but not counted. If a repository runs out of units, take all it has and use the interval for unequal numbers below. Then the labels are sealed. Nothing is added or dropped after that.
+
+**If there are fewer cases to check than asked for,** check all of them, and fill the gap from the other half where there is one. The report gives the number asked for and the number checked. This also holds for the check after scoring.
+
+If target agreement is under 90% in a language, or more than 5% of the checked labels are wrong, find the cause, correct the rule and label that language again in full, before scoring.
+
+**After scoring,** a label error would count against the engine, and the floor allows only three wrong answers. So explore-review reads the source again for every answer in A and D that was graded wrong or overclaimed, and sees both targets without being told which is the engine's. To avoid correcting only in the engine's favour, they do the same for as many answers graded right, and for at least 20 in each language. If one of those turns out wrong, they check all of A in that language. Every correction is listed beside the original label, and the result is published before and after the corrections. A correction applies wherever that position is used. If one changes whether a unit in B or C qualifies, the unit leaves the count and is not replaced.
+
+## Trial
+
+On a pinned repository, label 50 identifiers, 100 lines and 2 whole answers. Measure the yield, the tokens for each kind of unit and how clear the rules are. The trial is not part of the result.
+
+A rough count in the pinned repositories, by explore-corpus, suggests 600 to 2,500 identifiers for B and 1,300 to 6,000 lines for C over all six repositories. That is workable only if a unit that is neither takes one short entry.
+
+Labelling uses the same subscriptions as the other work. explore-lead gets the measured effort and sets a budget at which labelling stops, before it starts. If the sizes are not practical, change this plan before the draw.
+
+## Floors
+
+explore-lead accepted both floors on 2026-12-22, before anything was drawn. The wording here is narrower for the second one, as its paragraph says.
+
+**Wrong or overclaimed references: under 5%, with 95% confidence, in each language.** With 154 draws, that means **at most 3**. The share is the average of the two repositories, each counting the same whatever its size. The exact one-sided binomial bound holds for that average even if one repository is much worse than the other.
+
+| True share of wrong references | Chance of meeting the floor |
+| ---: | ---: |
+| 0.5% | 99% |
+| 1% | 93% |
+| 2% | 63% |
+| 5% | 5% |
+
+**Each repository is also shown on its own.** A language can pass while one repository is worse than 5%, and 77 draws are too few to rule that out unless none is wrong: one wrong answer already puts that repository's own upper bound at 6%. So the report says plainly, for each repository whose own bound is not under 5%, that it was "not shown to be under 5%, which is not the same as shown to be worse". The sentence stands next to the figures.
+
+If the engine fails on a repository or reports no reference in it, the language is **undetermined**, which does not meet the floor.
+
+**Complete answers that left something out: none in D.** This is only one kind of false completeness. An answer can also be wrong to claim `complete` because of an unresolved call that might reach the symbol, and D does not label those. The fixtures do. With 20 answers in a language, finding none still allows a rate of up to 14% of queries. Over all 60 it allows up to 5%.
+
+**References and definitions found: no floor.** We have no labelled evidence of what is achievable on real code, so any number would be a guess. The measured figures can support a floor for a later sample.
+
+The 5% is a judgement: an agent that follows a wrong reference loses more than one that is told the answer is unknown. Missing a floor means that ZE-M1 cannot claim this accuracy. explore-lead then takes the result to the project owner with a recommendation. It does not allow a second scoring of the same sample.
+
+## What is reported
+
+Always with counts:
+
+- **A:** wrong, and right with overclaimed evidence, by evidence class, for each language and each repository
+- **B and C:** found, over all labels and over those that need only syntax. A target given only as `inferred` is counted apart, and so are disclosed and silent misses
+- **D:** complete answers that left something out, as a share of all queries, and apart from that as a share of the complete claims
+- the agreement, the checks and every corrected label
+- the results before and after corrections, side by side. If a language passes only because of corrections, the headline says so.
+
+If the engine fails on a repository, everything there counts as missed in B and C, and the cause is reported.
+
+**Every figure for a language is the average of its two repositories' shares,** each with the same weight. A share over both together is not reported where the two numbers of cases differ, because it would answer another question: 10 of 10 and 20 of 40 average 75%, but together they are 60%.
+
+| Figure | Two-sided 95% interval | Kind |
+| --- | --- | --- |
+| One repository, any figure | Clopper-Pearson on its own cases | Exact for independent draws |
+| A language, where both repositories have the full quota: A over all draws, B and C over all labels, D over all queries | Clopper-Pearson on both together | Approximate, because the two shares can differ |
+| A language, any subset: an evidence class, labels that need only syntax, complete claims, or a quota that is not full | The average of the two lower ends and of the two upper ends of each repository's 97.5% interval | Conservative |
+| Agreement, the check and the check after scoring | None. Counts and shares only | Descriptive |
+
+- **The second kind** covered the true average at least 95.1% of the time for every pair of shares in steps of one point, with 10, 20, 50 and 77 cases in each repository. That is a numerical check, not a proof.
+- **The third kind** is used for every subset, even if the two numbers happen to be equal. It is wide: 10 of 10 and 20 of 40 give 48% to 84%.
+- **An empty subset** has no share. If one repository has no such case, the language figure is "undefined" and only the other repository is shown. If neither has one, both are undefined.
+- **B, C and D are drawn without replacement,** so their draws are not quite independent. The intervals ignore that. For a subset they take its number of cases as given.
+- **The floor for wrong references does not use this table.** It is the one-sided test described above, on the 154 draws.
+
+These are the intervals for figures with a full quota:
+
+| Share found | One repository, 50 references | A language, 100 references | A language, 40 definition lines |
+| ---: | --- | --- | --- |
+| 50% | 36% to 64% | 40% to 60% | 34% to 66% |
+| 80% | 66% to 90% | 71% to 87% | 64% to 91% |
+| 90% | 78% to 97% | 82% to 95% | 76% to 97% |
+
+## Limitations
+
+- The results describe these six repositories. Two for each language are too few to say how much repositories differ, or to speak for all code in a language.
+- The labels are readings by language models. The check by a different model makes a shared mistake less likely, but does not rule it out.
+- Wrong reports of definitions are not sampled. References inside comments, strings and interpolated strings are missing from B. If the engine reports one, A can draw it.
+- The secrecy rests on trust.

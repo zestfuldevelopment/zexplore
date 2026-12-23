@@ -13,6 +13,7 @@ The matrix entries stay Pending until this evidence is reviewed.
 | `corpus/repos/corpus.lock.json` | Hash of every manifest, question and task file |
 | `corpus/repos/verify/` | Rust tool that rebuilds and checks all of the above |
 | `corpus/questions/` | Questions with expected answers, and coding tasks |
+| `corpus/perf/` | [The fixed query list](../../corpus/perf/README.md) for the speed target |
 | `corpus/planted/` | [Answers with known grades](../../corpus/planted/README.md) that test the graders |
 
 No third-party source is stored here.
@@ -66,13 +67,25 @@ files, committed reference patches and the lock. `write` recomputes the derived 
 
 `corpus.lock.json` hashes every manifest, the selection record, and every question, task, check and
 reference file. `corpus_sha256` changes when any label or unsupported marker changes. The protocol's step 1
-digest also covers the screening and grading instructions:
+digest also covers the screening and grading instructions, five files in this order:
 
 ```sh
-cargo run --release --manifest-path corpus/repos/verify/Cargo.toml -- --cache <dir> freeze docs/evaluation/protocol.md
+P=crates/zexplore-eval/prompts
+cargo run --release --manifest-path corpus/repos/verify/Cargo.toml -- --cache <dir> freeze \
+  $P/grade-quality.md $P/grade-review.md $P/grade-support.md $P/question.txt $P/screen.txt
 ```
 
-No digest is frozen yet. Freeze after this corpus merges, before the closed-book screen.
+`zexplore-eval study freeze` prints the same value. The protocol is not part of it: each run records
+`protocol_commit`.
+
+### Recorded digests
+
+| Recorded | From `main` | Covers | SHA-256 |
+| --- | --- | --- | --- |
+| 2026-12-22 | `fc498b7` | Step 1 answer key, as above | `012085864c84f4bc2f8fb839d590fe2d90f95b8b7d5d2b8b18528f793f29085b` |
+| 2026-12-22 | `fc498b7` | [Planted answers](../../corpus/planted/README.md), `freeze` over their four files | `0374023ebe8cc475b8b39e72b2a0026a0f65f775518d7f1ff60ac05d46aafed3` |
+
+A correction to a label or an instruction gets a new row. An old row is never edited.
 
 ## Rules for measured runs
 
@@ -153,6 +166,12 @@ These four were not derived again.
 The second agent was from the same model family as the authors, and its blinding was an instruction, not
 a sandbox. It reported reading only the exported sources and the prompts. Its session also loaded
 `AGENTS.md`, commit titles and ticket notes, which it reported held no answers.
+
+On 2026-12-22 five helper agents with `claude-sonnet-5-6` worked on the corpus: three drafted the
+candidate questions for Rust, TypeScript and Python, one answered the 29 questions above without the
+labels, and one marked the 40 [planted answers](../../corpus/planted/README.md) without the marks.
+Together they used 72,224,490 tokens, of which 68,946,342 were cache reads, as counted from the session
+transcripts.
 
 ## Coding tasks
 

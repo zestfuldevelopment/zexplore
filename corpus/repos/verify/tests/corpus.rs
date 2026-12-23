@@ -206,3 +206,12 @@ fn exp_eval_001_freeze_digest_follows_labels_and_markers() {
     }
     assert_eq!(digest(), before);
 }
+
+#[test]
+fn exp_perf_001_a_corpus_too_small_for_the_rule_gives_no_list() {
+    let f = Fixture::new("queries");
+    f.run(true);
+    assert!(zexplore_corpus::queries(&f.root, &f.cache)
+        .unwrap_err()
+        .contains("too few names"));
+}

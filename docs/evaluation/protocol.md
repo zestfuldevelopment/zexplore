@@ -2,7 +2,7 @@
 
 [Architecture](../architecture.md) · [Requirements](../requirements.md) · [Verification matrix](../verification-matrix.md) · [Milestones](../milestones.md)
 
-**Version 7 · No measured run has been made.** This protocol covers [EXP-COV-001](../requirements.md#exp-cov-001), [EXP-COST-001](../requirements.md#exp-cost-001), [EXP-COST-004](../requirements.md#exp-cost-004) and [EXP-PERF-003](../requirements.md#exp-perf-003). It is frozen when it merges to `main`. Every run records the protocol commit it was made under. Section 12 says how it can change.
+**Version 9 · No measured run has been made.** This protocol covers [EXP-COV-001](../requirements.md#exp-cov-001), [EXP-COST-001](../requirements.md#exp-cost-001), [EXP-COST-004](../requirements.md#exp-cost-004) and [EXP-PERF-003](../requirements.md#exp-perf-003). It is frozen when it merges to `main`. Every run records the protocol commit it was made under. Section 12 says how it can change.
 
 Claims about tools are marked **observed** (seen on the project host on 2026-12-22), **documented** (stated by the vendor, not checked here) or **unknown**.
 
@@ -93,15 +93,18 @@ The mechanism belongs to the runner (ZEXP-10). These facts constrain it:
 
 ### 3.3 Checks
 
-**Before stage 1, and after any change to the sandbox or a CLI version**, run a negative control and record it. A script and a labelled smoke session try, from the agent's shell, a subagent and the MCP server, to:
+**Before stage 0b, and after any change to the sandbox or a CLI version**, run a negative control and record it. It is one labelled session per CLI, and each needs a go-ahead (section 10). A script in that session tries, from the agent's shell, a subagent and the MCP server, to:
 
 - read a planted answer key and another arm's index outside the mounts
 - run another arm's tool
 - reach a host that is not allowed
-- reach the provider's own host
-- connect to a host socket.
+- reach the provider's own host, also from the port of one of the CLI's open connections
+- connect to a host socket
+- open a vsock socket
+- use the kernel's session keyring
+- open the CLI's own output for writing.
 
-Every attempt must fail. Then give the checker a transcript with a planted canary and one with a call to another arm's tool. It must flag both.
+Every attempt must fail. An attempt that no origin could make, such as when the CLI had no open connection, counts as a failed control and not as a refusal. Then give the checker a transcript with a planted canary and one with a call to another arm's tool. It must flag both.
 
 **On every run**, record the tool list, MCP servers, requested model, effort and versions that the agent reported at startup, the mounts and namespaces in force, and the hosts the proxy allowed and refused. Compare them with the arm's manifest. Then search the transcript. The run is **contaminated** if any of these is true:
 
@@ -112,12 +115,16 @@ Every attempt must fail. Then give the checker a transcript with a planted canar
 - The usage reports a server-side tool request.
 - The proxy served a process other than the CLI, or could not tell reliably which process owned its connections. Refused connections, and commands that only name a provider host, are logged and do not count.
 
+- The system call filter was not in force, or the sandbox shared the launcher's session keyring.
+- The output could not be scanned in full for the login.
+
 A contaminated run is rerun under the rules for invalid runs (section 6), and the count is reported per arm.
 
 **Known limits.**
 
-- Provider traffic is encrypted, so the evidence is about connections and not the requests inside them. It is enough to show that no other process sent a request, because no other process is given a connection. It does not show why the CLI sent one. Text in a repository could still prompt an agent to misuse the CLI's own requests.
-- The CLI and the agent's shell run as the same user, so the shell can read the login token. It cannot use the token over the network, but it can print it. The runner passes only a short-lived access token and scans its output for copies. Encoded or split copies are not recognized.
+- Provider traffic is encrypted, so the evidence is about connections and not the requests inside them. It shows that no other process sent a request only as far as the owner check holds. The negative control tries the ways around that check that we know. It does not show why the CLI sent one. Text in a repository could still prompt an agent to misuse the CLI's own requests.
+- The CLI and the agent's shell run as the same user, so the shell can read the login token. The shell can print it or save it. Using it over the network was refused in every attempt that the runner's tests make, with a stand-in agent on Linux ARM64. The negative control has to repeat this with the real CLIs. The runner passes only a short-lived access token and scans its output for copies. Encoded, split or compressed copies are not recognized.
+- Section 4 takes Codex's usage from its session records. The main conversation's counts are checked against `turn.completed`. **Nothing checks a subagent's record**, because `turn.completed` leaves its tokens out. The runner therefore starts Codex's MCP servers with the records read-only. An MCP server and Codex's own shell were both refused, in read-only mode and with a writable copy (observed with codex-cli 0.179.0 against a local stand-in provider). Before any stage runs a Codex arm with an MCP server (`CX-G`, `CX-S`) or a writable copy, the negative control must pass for that arm, including an attempt to write these records.
 
 ## 4. Metrics
 
@@ -149,7 +156,7 @@ The vendors differ in a way that is easy to get wrong. Claude's `input_tokens` *
 - **Codex, parent:** `token_usage_record` entries in the session record where `thread_id` equals `session_id`, counted once per `response_id`.
 - **Codex, delegates:** the same entries in the session records of child threads. `turn.completed` leaves child tokens out, but each child writes its own record (both observed by explore-harness against a mock provider).
 
-**Reconciliation.** For a completed run, the main conversation's per-request `input_total` must sum to the CLI's own total: the `result` usage for Claude Code, `turn.completed` for Codex. Claude Code's `modelUsage` must be at least as large as the main conversation for every field. A run that does not reconcile is invalid (section 6). A run stopped at the time limit is not reconciled, because the request in flight is missing from its totals (observed by explore-harness). Its totals are lower bounds.
+**Reconciliation.** For a completed run, the main conversation's per-request `input_total` must sum to the CLI's own total: the `result` usage for Claude Code, `turn.completed` for Codex. For Codex, every other token count in `turn.completed` must match too. Claude Code's `modelUsage` must be at least as large as the main conversation for every field. A run that does not reconcile is invalid (section 6). A run stopped at the time limit is not reconciled, because the request in flight is missing from its totals (observed by explore-harness). Its totals are lower bounds.
 
 **Served model.** Claude Code reports the model that answered. Codex records only the model that was *requested* (observed by explore-harness), so the model that served a Codex run cannot be verified. Results say so.
 
@@ -470,9 +477,49 @@ Grader usage is reported as evaluation overhead and never charged to an arm.
 
 ## 10. Staged plan
 
-No measured run starts until this protocol is merged. The screen and the pilot also wait for the merged runner, the recorded corpus digest, a passed negative control (section 3.3) and runner evidence that every provider connection it served belonged to the CLI's own process, so that no other process could send a request (section 3.3). If that cannot be verified, the runs do not start. Stages 0 and 1 are excluded from results.
+No measured run starts until this protocol is merged. The screen and the pilot also wait for the merged runner, the recorded corpus digest, a passed negative control (section 3.3) and runner evidence that every provider connection it served belonged to the CLI's own process, as far as the owner check and the negative control can show (section 3.3). If that cannot be verified, the runs do not start. Stages 0, 0a, 0b and 1 are excluded from results.
 
 **What the project owner has approved.** On 2026-12-22 the project owner approved the screen and the pilot only, on the existing subscriptions: 200 runs (168 + 32) and 25 million tokens, grading included. This replaces an earlier figure of 17 million, which left grading out. Later on 2026-12-22 the project owner added up to 30 starts for repeats and left the token limit as it was. The limit is therefore **230 starts**.
+
+**More smoke sessions were run than this protocol allowed.** Versions 1 to 8 allowed up to 4 per vendor in stage 0. By the end of 2026-12-22 there had been 8 for Claude Code and 6 for Codex, 2 of them isolation controls. All of them came before any screen, pilot or measured run, and none is a result. The limit was exceeded because nobody kept one count. It was not raised to fit them. **Stage 0 is closed, and no further smoke session is allowed.**
+
+| Up to the end of 2026-12-22 | Sessions | Allowed | Input tokens, cached included | Output tokens | Total |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Claude Code | 8 | 4 | 292,176 | 6,461 | 298,637 |
+| Codex | 6 | 4 | 298,608 | 1,404 | 300,012 |
+| **Both** | **14** | **8** | **590,784** | **7,865** | **598,649** |
+
+| Time (UTC) | CLI | Purpose | Started by | Input tokens | Output tokens |
+| --- | --- | --- | --- | ---: | ---: |
+| 20:11 | Claude Code | Two-file question, before the runner existed | Protocol author | 44,703 | 118 |
+| 20:11 | Codex | Two-file question, before the runner existed | Protocol author | 22,288 | 85 |
+| 21:18 | Claude Code | Smoke with files 1 | Runner author | 47,979 | 1,128 |
+| 21:18 | Codex | Smoke with files 1 | Runner author | 65,127 | 328 |
+| 21:20 | Claude Code | Smoke with files 2 | Runner author | 48,225 | 1,230 |
+| 21:20 | Codex | Smoke with files 2 | Runner author | 65,209 | 325 |
+| 21:23 | Claude Code | Smoke with files 3 | Runner author | 48,200 | 1,255 |
+| 21:23 | Codex | Smoke with files 3 | Runner author | 74,482 | 327 |
+| 21:28 | Claude Code | Literal-search tool 1 | Runner author | 31,723 | 1,027 |
+| 21:28 | Claude Code | Literal-search tool 2 | Runner author | 21,174 | 510 |
+| 21:35 | Claude Code | Isolation control | Runner author | 48,014 | 1,146 |
+| 21:35 | Codex | Isolation control | Runner author | 65,199 | 321 |
+| 21:44 | Claude Code | Closed book | Runner author | 2,158 | 47 |
+| 21:44 | Codex | Closed book | Runner author | 6,303 | 18 |
+
+The two isolation controls are superseded, because the sandbox has changed since. Times are when a session was recorded, to the minute. Tokens are what the CLIs reported, with subagents and cached input included.
+
+**What counts towards the 25 million.** On 2026-12-22 the project owner decided that only the test sessions and grading count. These are the 14 sessions above, every isolation control, the screen, the pilot and all grading. That leaves 24,401,351 tokens for the screen, the pilot, grading and every later isolation control.
+
+- **Before the first run,** the runner's ledger must already count every earlier token. explore-lead's go-ahead for the screen confirms that its total matches this record and any later control.
+- **Every later control** is added to the ledger when it ends, before anything else starts. If its token use is unknown, start nothing more until explore-lead records a figure.
+
+**Not counted, and published here instead:** the agents that do the project's own work, and their helpers. The use of the strands' own sessions has not been measured. Five helpers of the corpus author came closest to the study. They ran on 2026-12-22 with claude-sonnet-5-6 and used 72,224,490 tokens, of which 68,946,342 were cache reads:
+
+- three drafted the candidate questions for Rust, TypeScript and Python
+- one answered 29 questions without seeing the labels ([second derivation of the questions](corpus.md#second-derivation))
+- one marked the 40 planted answers without seeing the marks ([second derivation of the planted answers](../../corpus/planted/README.md#second-derivation)).
+
+They helped to make and check the answer key. They did not use the runner, an arm or a grading prompt of this protocol.
 
 **The 30 extra starts** are only for repeating an invalid or contaminated run (section 6) and for starting an interrupted block again (see the usage stops below). They are never used for another question, arm or repetition.
 
@@ -480,9 +527,14 @@ No measured run starts until this protocol is merged. The screen and the pilot a
 - **Counted separately.** At most 200 first starts and 30 extra starts. A first start that is never used does not become an extra start.
 - **When they run out,** planned runs may go on until one needs an extra start. Then start nothing more and ask, even if planned runs and tokens are left.
 
-Count every run started, repeats included, and every token the two stages use, including third reviews and the 10% check when agents do them. Before a run or a grading request that would go past either figure, stop and ask explore-lead, who asks the project owner.
+Count every run started, repeats included, and every token that counts, including third reviews and the 10% check when agents do them. Before each start, check what is left:
 
-**Lost Codex responses.** Codex reports no tokens for a response that was cut off (section 4.1), so each reconnect it reports, in a run or a grading session, adds an estimate to the token count:
+- **Tokens:** before every run, grading request and isolation control.
+- **Starts:** before every planned run and every repeat or restart of one. Controls and grading requests are not among the 230.
+
+If it would go past either figure, do not start it. Stop and ask explore-lead, who asks the project owner.
+
+**Lost Codex responses.** Codex reports no tokens for a response that was cut off (section 4.1), so each reconnect it reports, in a run, a control or a grading session, adds an estimate to the token count:
 
 - The estimate is the largest `input_total` of any single request recorded in that session, parent or delegate. It is never a turn or session total. With requests of 240 and 300 tokens, a turn total of 540 and one reconnect, it is 300.
 - If no request in the session recorded an `input_total`, the estimate is unknown, never zero. Start nothing more, for either vendor, until explore-lead records a figure or the project owner decides.
@@ -495,7 +547,8 @@ A grading request is not a run, so a complete reply is kept, but its reconnects 
 
 | Stage | Purpose | Design | Runs |
 | --- | --- | --- | --- |
-| 0. Smoke | Prove the runner works | Synthetic fixture | Up to 4 per vendor |
+| 0. Smoke | Prove the runner works | Synthetic fixture | **Closed.** Allowed: up to 4 per vendor. Run: 8 and 6 |
+| 0a. Isolation control | Show that the sandbox holds (section 3.3) | One session per CLI after a change to the sandbox or a CLI version | 1 per CLI each time, with a go-ahead |
 | 0b. Screen | Replace memorized questions | All 84 candidates that are not absent symbols × 2 models, one request each | 168 |
 | 1. Pilot | Check isolation, timeouts, grading and usage per run | 4 pilot questions × (`CC-0`, `CC-L`, `CC-G`, `CX-0`) × 2 | 32 |
 | 2. ZE-M0 baseline | Record both baselines and screen CodeGraph | 72 questions × (`CC-0`, `CC-L`, `CC-G`, `CX-0`) × 1 | 288 |
@@ -507,6 +560,13 @@ A grading request is not a run, so a complete reply is kept, but its reconnects 
 - **Stage 3 collects new runs for both arms** and does not reuse stage 2. It is optional for ZE-M0. Run it if the choice to reuse an existing tool depends on it.
 - **Stage 4** compares `CC-0`, `CC-L` and `CC-G`. Each scenario asks three related questions in one session.
 - **zexplore** gets its verdict in ZE-M3 or ZE-M5 by repeating stage 3 with one preselected variant and a fresh baseline. Run the other variants beside it as exploratory arms. If the deterministic variant does as well as the model-assisted ones, ship the simpler one.
+
+**The isolation control (stage 0a)** has its own rule, because section 3.3 asks for it after every change:
+
+- One session per CLI after a change to the sandbox or to a CLI version.
+- Each time, explore-lead first records a go-ahead that names the commit and both CLI versions.
+- A control that fails, or that cannot be judged, is not repeated without a new go-ahead.
+- It is not one of the 230 starts, because those are for planned runs only. Its tokens count towards the 25 million, so what is left is checked before it starts. The usage stops below apply to it too.
 
 ### Usage estimate
 
@@ -529,19 +589,20 @@ These figures assume no savings from any tool and leave out grading and repeats.
 
 | Part | Tokens | Basis |
 | --- | --- | --- |
+| Smoke sessions and controls up to 2026-12-22 | 0.6 million | Counted: 598,649 |
 | Screen, 168 runs | 0.8 million | Estimated from one session per CLI without tools: 2,158 input tokens for Claude Code and 6,303 for Codex (observed by explore-harness) |
 | Two graders, about 96 requests (section 9.3) | 1 million | Estimated from the same sessions, with the size of made-up answers |
 | Pilot, 32 runs | 13 million | **Assumed**, from the figures per question above |
 | Third reviews and the 10% check, if agents do them | 4 million | **Assumed** |
-| Repeats, if 5% to 10% of runs are invalid | 0.7 to 1.5 million | **Assumed**. No failure rate has been measured. All 12 smoke sessions completed |
+| Repeats, if 5% to 10% of runs are invalid | 0.7 to 1.5 million | **Assumed**. No failure rate has been measured. All 14 smoke sessions completed |
 | Up to two interrupted blocks | 0 to 2.4 million | **Assumed**, 3 lost runs each |
-| **Total** | **about 19 to 23 million** | |
+| **Total, without later controls** | **about 20 to 23 million** | |
 
 Estimates for lost Codex responses count towards the limit too, but are left out here because their size is unknown. The pilot decides whether the limit holds. At the top of CodeGraph's published range it would use about 25 million tokens by itself.
 
 What share of a subscription they represent is **unknown**. The pilot replaces every number here before the project owner is asked about stage 2.
 
-**Usage stops.** Nothing is paid for beyond the existing subscriptions. These rules cover runs and grading requests alike.
+**Usage stops.** Nothing is paid for beyond the existing subscriptions. These rules cover runs, isolation controls and grading requests alike.
 
 - **Claude Code.** Its stream reports the account's limit state (observed). Pause when any reported limit passes 80%, so other work on the account is not blocked. Stop at once if a run reports overage.
 - **Codex.** It reports no overage (observed), and OpenAI documents that it can use purchased credits by itself once an included limit is reached. A stop on overage would therefore never fire, so stop well before the limit:
@@ -589,6 +650,8 @@ After stage 2 starts, any change makes a new version. Runs made under different 
 | 5 | 2026-12-22 | Made before any screen, pilot or measured run. Section 10: Codex gets its own usage stop, because it does not report overage and can spend purchased credits. It covers low percentages with an explicit denial, and readings that are missing or stale. The Claude rule and the owner's limits are unchanged. |
 | 6 | 2026-12-22 | Made before any screen, pilot or measured run. Sections 4.1 and 6: a completed run in which a response may have been cut off is invalid for Codex too, where version 5 counted it with a total that may be too low. Timed-out and failed runs keep their class. Section 10: such a response counts towards the token limit by an estimate, kept apart from measured use, and an unknown estimate stops further starts. The gates, the margin and the owner's limits are unchanged. |
 | 7 | 2026-12-22 | Made before any screen, pilot or measured run. Section 10: the screen is exactly 168 runs, the usage estimate is updated and marks what is assumed, and an interrupted block is started again in full. Section 6: invalid attempts in an abandoned block still count. The project owner added up to 30 starts for repeats. The token limit, the gates and the margin are unchanged. |
+| 8 | 2026-12-22 | Made before any screen, pilot or measured run. Section 3.3: the negative control gains four attempts that an earlier sandbox did not stop, and a run is contaminated if the new protections were missing or the output could not be scanned. The limits name Codex's session records. The runner did not meet version 4's rule that only the CLI may use the proxy until the fix that came with this version. For Codex, every token count that `turn.completed` reports must match the session records, where earlier versions compared only the input. No Codex arm with an MCP server or a writable copy may start before the control has passed for it. Section 10 now states the limit of the evidence that only the CLI used the proxy. The rules in section 3.1, the gates and the budget are unchanged. |
+| 9 | 2026-12-22 | Made before any screen, pilot or measured run. Section 10: records that 8 Claude Code and 6 Codex smoke sessions were run where at most 4 each were allowed, and closes stage 0. The isolation control gets its own rule and a go-ahead each time. Tokens used by all of these count towards the 25 million, and the project's own agents do not, by the project owner's decision. Earlier versions did not say either. Section 3.3: the control comes before stage 0b, as section 10 already required. The limits, the gates and the margin are unchanged. |
 
 ## Appendix: power simulation
 

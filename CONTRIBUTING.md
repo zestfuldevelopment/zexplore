@@ -15,15 +15,15 @@ You need Rust through [rustup](https://rustup.rs), which reads the compiler vers
 | Crate | Purpose | Owner |
 | --- | --- | --- |
 | [zexplore](crates/zexplore/src/lib.rs) | The product: requests, results and, later, the query engine | explore-graph |
-| [zexplore-index](crates/zexplore-index/src/lib.rs) | The product: snapshot identity and, later, the change check, index store and updater | explore-index; change check, explore-graph |
+| [zexplore-index](crates/zexplore-index/src/lib.rs) | The product: snapshot identity, the change check and, later, the index store and updater | explore-index; change check, explore-graph |
 | [zexplore-syntax](crates/zexplore-syntax/src/lib.rs) | The product: facts from one file and, later, the parsers and resolver. It may not depend on SQLite, open files or know the other two. | explore-parsers |
-| [zexplore-eval](crates/zexplore-eval/README.md) | Evaluation tool, not the product: checks fixtures, counts usage, runs isolated agent sessions and grades answers | explore-harness; grading, explore-eval |
+| [zexplore-eval](crates/zexplore-eval/README.md) | Evaluation tool, not the product: checks fixtures, counts usage, runs isolated agent sessions and grades answers | explore-harness; grading, explore-eval; scheduling, explore-research |
 | [zexplore-search-control](crates/zexplore-search-control/README.md) | Evaluation tool, not the product: the literal-search control arm | explore-harness |
 | [zexplore-corpus](docs/evaluation/corpus.md) | Rebuilds and checks the pinned evaluation corpus | explore-corpus |
 
-Owners are roles in the project's squad. The product crates hold types only so far, and nothing indexes or answers yet. Dependencies go one way: `zexplore` may use `zexplore-index`, and both may use `zexplore-syntax`.
+Owners are roles in the project's squad. So far the product crates hold types and the listing of a worktree's files. Nothing indexes or answers yet. Dependencies go one way: `zexplore` may use `zexplore-index`, and both may use `zexplore-syntax`.
 
-**Build and test.** Follow [Check it alone](crates/zexplore-eval/README.md#check-it-alone), which works from a fresh clone with no account. It passes `--no-default-features` to leave out the session tests in `crates/zexplore-eval/tests/session.rs`, because they start real sandboxes and need bubblewrap. On Linux with bubblewrap installed, `cargo test --workspace --locked` runs them too.
+**Build and test.** Follow [Check it alone](crates/zexplore-eval/README.md#check-it-alone), which works from a fresh clone with no account. It passes `--no-default-features` to leave out the tests in `crates/zexplore-eval/tests/session.rs` and `tests/study.rs`, because they start real sandboxes and need bubblewrap. On Linux with bubblewrap installed, `cargo test --workspace --locked` runs them too.
 
 **Lint and format.**
 
