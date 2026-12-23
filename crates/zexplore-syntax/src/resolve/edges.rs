@@ -1107,6 +1107,12 @@ impl World<'_> {
         let facts = self.files[file].facts;
         for path in &facts.required {
             let module = match facts.language {
+                Language::Python if path.text == "__name__" => {
+                    let item = Item::File(file);
+                    let answer = Answer::To(vec![item], Syntactic);
+                    self.emit(EdgeKind::Imports, path, None, answer, out);
+                    continue;
+                }
                 Language::Python => self.python_module(file, &path.text),
                 _ => self.typescript_module(file, &path.text),
             };

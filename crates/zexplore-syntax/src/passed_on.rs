@@ -90,7 +90,8 @@ fn position(node: Node) -> Position {
 
 /// The module path that `node` loads by, and the string that writes it: `require(..)`,
 /// `import(..)`, `import x = require(..)`, `importlib.import_module(..)`, `__import__(..)` or
-/// `sys.modules[..]`. A path that no string writes out is an open site of its own.
+/// `sys.modules[..]`, also with `__name__` for the module itself. A path that no string writes
+/// out is an open site of its own.
 fn loaded<'t>(node: Node<'t>, language: Language, source: &[u8]) -> Option<(String, Node<'t>)> {
     let text = |n: Node| std::str::from_utf8(&source[n.byte_range()]).unwrap_or_default();
     // The value of a string that is written out in full.
@@ -137,8 +138,15 @@ fn loaded<'t>(node: Node<'t>, language: Language, source: &[u8]) -> Option<(Stri
         }
         (Language::Python, "subscript") => {
             let value = text(node.child_by_field_name("value")?);
-            let loads = matches!(value, "sys.modules" | "modules");
-            string(node.child_by_field_name("subscript")?).filter(|_| loads)
+            let key = node.child_by_field_name("subscript")?;
+            if !matches!(value, "sys.modules" | "modules") {
+                return None;
+            }
+            // The module itself. No name stands at the bracket.
+            if text(key) == "__name__" {
+                return Some(("__name__".to_owned(), node.child(1)?));
+            }
+            string(key)
         }
         _ => None,
     }

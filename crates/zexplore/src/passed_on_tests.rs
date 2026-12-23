@@ -229,6 +229,31 @@ fn exp_cov_002_a_module_that_is_passed_on_takes_its_symbols_with_it() {
         }
     }
 
+    // A module can pass itself on.
+    for (name, itself, is_open) in [
+        ("itself", "register(sys.modules[__name__])\n", true),
+        (
+            "itself by getattr",
+            "getattr(sys.modules[__name__], 'x')\n",
+            true,
+        ),
+        (
+            "itself, one member",
+            "sys.modules[__name__].save()\n",
+            false,
+        ),
+    ] {
+        let module =
+            format!("import sys\ndef load():\n    pass\n\ndef save():\n    pass\n{itself}");
+        let files = [
+            ("plugins.py", module.as_str()),
+            ("main.py", "def run(o):\n    o.go()\n"),
+        ];
+        if open_places(&files).is_empty() == is_open {
+            wrong.push(format!("python {name}"));
+        }
+    }
+
     // A question limited to a folder: a file outside it passes the module on.
     for (name, language, main) in [
         (
