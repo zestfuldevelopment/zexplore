@@ -168,7 +168,7 @@ A destination is a provider that receives data from the request. From ZE-M3 a re
 
 ### Snapshot identity
 
-Every result from an index names the bytes that were indexed (EXP-FRESH-005): a snapshot digest with its rule name, a configuration digest, whether the authorized scope has uncommitted changes, and its [content state](#content-state). A caller granted the whole repository also gets the base revision, its Git tree ID and the Git object format. The configuration digest covers parser versions, launch settings, and the configuration and ignore files inside the grant. Files outside the grant are not read for this, so the launcher supplies any ignore rules that live there. A local generation number never appears in a citation.
+Every result from an index names the bytes that were indexed (EXP-FRESH-005): a snapshot digest with its rule name, a configuration digest, whether the authorized scope has uncommitted changes, and its [content state](#content-state). A caller granted the whole repository also gets the base revision, its Git tree ID and the Git object format. The configuration digest covers parser versions, launch settings including the [grant](#one-index-for-each-grant), and the configuration and ignore files inside the grant. Files outside the grant are not read for this, so the launcher supplies any ignore rules that live there. A local generation number never appears in a citation.
 
 The merged [tree digest](design/graph-semantics.md#what-the-tree-digest-covers) covers pinned commits and fixtures. A working tree uses a second rule, `zexplore-worktree-1`. It is SHA-256 over the line `zexplore-worktree-1\n`, then one line per entry sorted by the UTF-8 bytes of the path:
 
@@ -231,7 +231,32 @@ Values come from built-in defaults, the user's settings, the repository's settin
 - **Version.** Every stored settings file carries a format version. If it is missing or unknown, zexplore refuses to run and changes nothing (EXP-CFG-001). It does not fall back to defaults, because that could drop a limit the user had set. The refusal names the source, and gives the path only if the file is inside the grant.
 - **Turning repository settings off.** A cloned repository could otherwise stop zexplore with an unknown version. The user can launch with repository settings turned off. The user's own limits still apply, and every result says that repository settings were turned off, whether or not such a file exists. Neither the repository nor a request can turn them off.
 
+### One index for each grant
+
+An index is built only from the files in one grant (EXP-ISO-001). Filtering a wider index would not be enough. The resolver would have used the hidden files too, so a visible call to a hidden function would have a known target. In a repository that never contained the hidden file it has none.
+
+- **The grant, not the request.** The index follows the grant: what the launch and all [settings that limit access](#settings) allow together. If one of them changes, the grant changes too. A request that narrows its scope uses the same index, because its caller may see the rest.
+- **Same grant, same index.** The grant is part of the [digest in the file name](#index-format-version), in one fixed form: the paths sorted, without any that lie inside another granted path. Two ways of writing a grant therefore share one index. Paths are compared as text, so `src` and `Src` are two grants, even where the disk treats them as one.
+- **Never a wider one.** If there is no index for this grant, build it or use the [fallback](#local-code-graph-and-model-routing), which reads files inside the grant only. Never open the index of a wider grant and filter it. The query engine still checks every path against the grant, as a second line of defence.
+- **When the old index may go on serving.** After a change of parser version, or of a launch setting that does not decide which files are read, the old index serves until the new one commits. After a change of the grant or of the launcher's ignore rules it never does, whether the change narrows or widens them. Build the new index or use the fallback. An ignore file inside the grant is different: it is not an access limit, and an edit of it is an ordinary update.
+- **No hints.** An index file is named by its digest. The name shows no path and does not say that it belongs to a grant. zexplore never tells a caller with a limited grant about other indexes. The rules for [`status`](#index-format-version) and [cleanup](#cleaning-up-old-indexes) stay as they are.
+- **The files themselves are not protected.** Whoever can read the directory that holds the indexes can open each of them. Give a sandboxed caller only an [export](decisions/0001-index-storage.md#snapshot-and-file-identity) of the index for its own grant.
+- **Removing old files.** ZE-M1 removes no index by itself. A later version may remove one of its own format, but only if it was built for the same grant and the same ignore rules from the launcher. Each index therefore records a digest of these two. The same digest shows whether an old index may go on serving.
+- **The price.** Every different grant costs its own build time and disk space. An index that nobody needs any more stays until the user removes it with the cleanup command (EXP-RES-007).
+
 ### Index format version
+
+**Two digests.** An index has one for its file name and one for its answers:
+
+| Digest | Covers | When it changes |
+| --- | --- | --- |
+| In the file name | What makes an index unusable as a whole: parser versions, launch settings and the grant | zexplore uses another index |
+| The configuration digest in an answer | All of that, and the contents of the configuration and ignore files inside the grant, such as `.gitignore` and `tsconfig.json`. It is stored with each generation. | An ordinary update of the same index. Unchanged files are not parsed again. The updater resolves again whatever the change can reach, and everything if it cannot tell. |
+
+Until that update, the edited file is stale. Every answer whose scope contains it is partial and names it. If the request leaves that file out of its scope, it depends on the question:
+
+- **An answer about uses is partial.** The change can give a use in an unchanged file another target. The reason is `stale_files` with an incomplete list, and the file is not named.
+- **`definitions` and `search` depend only on the files in scope.** An edited ignore file can add or remove such a file, also from outside the scope. The answer is then partial and names the file that was added or removed. If nothing in scope changed, the answer can be complete.
 
 Another version of zexplore may be using an index in the same directory, so a version that cannot read an index leaves it alone (EXP-RES-008). A first release without this rule could not be fixed later, because the older program is the one that has to refuse.
 
@@ -256,7 +281,7 @@ Another version of zexplore may be using an index in the same directory, so a ve
 - **What ZE-M1 needs.** A version without the command finds no index at `X`, so it needs to know only one rule: a build uses no name that has companions or a `.removing` file.
 - **Unknown.** Power loss is not tested, and neither is whether Windows can sync a directory this way.
 - **Who can start it.** Never a repository's settings or an MCP request. An agent that can run shell commands can run this one too, and zexplore cannot tell it from the user.
-- **No automatic cleanup of other versions' files.** A wrong removal costs a rebuild, and compiler data must be imported again. A read-only consumer cannot rebuild at all. The lock and the time of last use keep this possible later, as a setting that is off by default. zexplore's removal of old files in its own format takes the same exclusive lock.
+- **No automatic cleanup of other versions' files.** A wrong removal costs a rebuild, and compiler data must be imported again. A read-only consumer cannot rebuild at all. The lock and the time of last use keep this possible later, as a setting that is off by default. zexplore's removal of old files in its own format takes the same exclusive lock, and leaves [indexes for other grants](#one-index-for-each-grant) alone.
 
 ## Local code graph and model routing
 
@@ -269,7 +294,7 @@ Build a reusable index of definitions, references, imports, calls and test relat
 - **What the check writes.** Before zexplore reads a file on Linux, it asks the kernel to write that file's unsaved pages to the disk. Otherwise a program with an open memory mapping could change the file again without a new time. This changes no byte of the file and only does early what the kernel does anyway. A file that is taken as unchanged is not read, so nothing is written for it. After a large checkout or build the first check writes the files in scope that the kernel had not yet written.
 - **What another process can use again.** The result of a check can be saved and used until the machine restarts. After a crash a file can have new bytes and its old time, so everything is read once after a restart.
 - **Git's settings run nothing.** A repository can name commands in its own settings, such as a file monitor or a clean filter. zexplore turns the monitor off, never asks Git to compare file contents and never runs a filter. If a file that has a filter differs from the commit, `uncommitted_changes` is `null`.
-- **Sharing.** From ZE-M4, share immutable base indexes by repository, revision and indexer configuration. Apply a private overlay for changed, new and deleted files in each worktree. Include the overlay identity in citations and cache keys.
+- **Sharing.** From ZE-M4, share immutable base indexes by repository, revision and indexer configuration, which includes the grant. Apply a private overlay for changed, new and deleted files in each worktree. Include the overlay identity in citations and cache keys.
 - **Fallback.** When the index is missing, locked or stale, a bounded search of the current bytes may answer instead (EXP-FRESH-006). If it does not, the partial result gives the reason and the same stale list and flag. It is a separate result that gives the digest of each file it cites, because it does not read the whole scope. It reports text matches and claims no graph edges, and an empty one is always unknown.
 - **Access.** Scope queries and cached results to the caller's authorized repositories and paths before traversal. Prevent cross-project disclosure through edge labels, counts and snippets. Never publish private overlays to the shared index.
 - **Comparison.** Measure [CodeGraph](https://github.com/colbymchenry/codegraph), which runs locally over MCP, as the external graph baseline. Compare [SpannerCG](https://github.com/cloudspannerecosystem/spannercg), which derives from CodeGraph, from its source and documentation only. The project owner decided on 2026-12-22 not to run it. The [protocol](evaluation/protocol.md#2-arms) gives the reason. [Google's benchmark](https://cloud.google.com/blog/products/databases/cut-ai-coding-agent-token-costs-with-code-graphs-on-spanner) reports best-case savings. Our median target requires independent measurement. The [report on both tools](evaluation/spannercg-codegraph.md) recommends building on neither.
