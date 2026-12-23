@@ -64,7 +64,7 @@ If the engine changes afterwards, this sample has been seen, and a new claim nee
 
 **Three things are not measured,** and the report says so:
 
-- **Modules,** in import paths and elsewhere, TypeScript namespaces included. Their members are measured. Uses of a module are references, but the labels do not cover them. In `from a.b import c`, only `c` can count, and only if it is not a module.
+- **Modules,** in import paths and elsewhere, including TypeScript namespaces and Rust modules with their body in the same file. Their members are measured. Uses of a module are references, but the labels do not cover them. In `from a.b import c`, only `c` can count, and only if it is not a module.
 - **Attributes that only a method assigns,** such as `self.x = …` in Python. They are common, but no single place defines them.
 - **Keys of an object literal that have a value,** such as `{ m: f }`, if they name no declared field. A method with a body, `{ m() { … } }`, is a symbol.
 
@@ -72,12 +72,13 @@ A name is **unmeasured** only if the labeller finds no measured symbol that it r
 
 **One name can refer to two symbols,** as in the shorthand literal `{ name }`, which can name a value and a field. The label lists both. In A, either is right. In B, the name counts as found only if the engine finds both. A name can also define one symbol and refer to another: in `const { name } = c` at the top level of a file, `name` is a new constant and can be a use of a field. The label says both, and the unit counts as a reference.
 
-**A call through a field or key gets two entries,** one for the name and one for the call. The call is always `unresolvable`, even if only one function is ever stored there.
+**A call through a field, a key or a computed key gets two entries,** one for the name and one for the call. The call is always `unresolvable`, even if only one function is ever stored there.
 
 | Call | Entries | In A, the engine is |
 | --- | --- | --- |
 | `self.handler(text)`, where the class declares `handler` | A reference to the field, and `unresolvable` | Right if it names the field, wrong if it names a stored function as certain |
 | `handlers.yaml(text)`, where `yaml` is a key that no type declares | `unmeasured`, and `unresolvable` | Left out if it names the key, wrong if it names a stored function as certain |
+| `handlers[name](text)`, where `handlers` is a constant and `name` is computed | A reference to the constant, and `unresolvable` | Right if it names the constant, wrong if it names a stored function as certain |
 
 ## What is drawn
 
