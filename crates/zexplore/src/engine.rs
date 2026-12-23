@@ -669,14 +669,17 @@ impl Work<'_> {
         names: &BTreeSet<String>,
         is_default: bool,
     ) -> Result<Vec<Gap>, Stop> {
-        let (mut escapes, mut holders) = (false, Vec::new());
+        // The languages in which a module hands a subject on.
+        let (mut escapes, mut held) = (false, Vec::new());
         for subject in subjects {
-            let held_by = self.holders(subject)?;
-            escapes |= self.escapes(subject)? || self.is_passed_on(&held_by)?;
-            holders.extend(held_by);
+            let around = self.modules_around(subject)?;
+            if !around.is_empty() {
+                held.push(grammar(&subject.path)?.language());
+            }
+            escapes |= self.escapes(subject)? || self.is_passed_on(subject, around)?;
         }
         // A module that is loaded by a computed name may be any of them.
-        let computed = self.computed_loads(&holders)?;
+        let computed = self.computed_loads(&held)?;
         let (mut in_data, mut open) = (BTreeSet::new(), vec![]);
         for name in names {
             // A name is stored as the identifiers in it, and a file has to have all of them.
@@ -899,19 +902,14 @@ impl Work<'_> {
         Ok(uses.iter().any(as_value) || self.is_decorated(subject)?)
     }
 
-    /// The modules that can hand the symbol on: the one of its file, the namespaces around it,
-    /// and those that import or export it again. A Rust module is no value, and what stands in a
+    /// The module of the symbol's file and the namespaces around it, as path and name. It is
+    /// empty if no module hands the symbol on: a Rust module is no value, and what stands in a
     /// class or an object is reached through that and not through a module.
-    fn holders(&self, subject: &StoredDefinition) -> Result<Vec<StoredDefinition>, Stop> {
-        use EdgeKind::{Imports, ReExports};
+    fn modules_around(&self, subject: &StoredDefinition) -> Result<Vec<(String, String)>, Stop> {
         let language = grammar(&subject.path)?.language();
         if language == Language::Rust || subject.qualified_name.is_empty() {
             return Ok(Vec::new());
         }
-        let grant = &self.engine.worktree.grant;
-        // In Python an imported name is one of the module's own.
-        let offers =
-            |kind: EdgeKind| kind == ReExports || language == Language::Python && kind == Imports;
         let mut modules = vec![(subject.path.clone(), String::new())];
         for (end, _) in subject.qualified_name.match_indices('.') {
             let around = &subject.qualified_name[..end];
@@ -921,16 +919,37 @@ impl Work<'_> {
             };
             modules.push((around.path, around.qualified_name));
         }
-        let elsewhere = self.view.references(subject.key)?.into_iter();
-        let elsewhere = elsewhere.filter(|s| grant.contains(&s.path) && offers(s.kind));
-        modules.extend(elsewhere.map(|s| (s.path, String::new())));
-        let (mut seen, mut holders) = (BTreeSet::new(), Vec::new());
+        Ok(modules)
+    }
+
+    /// Whether a module that can hand the symbol on is used other than as `module.name`, an
+    /// import or a re-export. Each symbol that it offers is then used as a value (ZEXP-107,
+    /// EXP-COV-002). The modules are those around it, and those that import or export it or one
+    /// of them again. A use outside the requested scope counts too.
+    fn is_passed_on(
+        &self,
+        subject: &StoredDefinition,
+        mut modules: Vec<(String, String)>,
+    ) -> Result<bool, Stop> {
+        if modules.is_empty() {
+            return Ok(false);
+        }
+        let grant = &self.engine.worktree.grant;
+        // In Python an imported name is one of the module's own.
+        let python = grammar(&subject.path)?.language() == Language::Python;
+        let offering = |key| -> Result<_, Stop> {
+            let paths = self.view.offered_by(key, python)?.into_iter();
+            let paths = paths.filter(|path| grant.contains(path));
+            Ok(paths.map(|path| (path, String::new())))
+        };
+        modules.extend(offering(subject.key)?);
+        let mut seen = BTreeSet::new();
         while let Some((path, name)) = modules.pop() {
             if !seen.insert((path.clone(), name.clone())) {
                 continue;
             }
             // A Python package has its modules as attributes.
-            if language == Language::Python && name.is_empty() {
+            if python && name.is_empty() {
                 let folders = path.match_indices('/').map(|(end, _)| &path[..end]);
                 for folder in folders.chain([""]) {
                     let package = match folder {
@@ -945,38 +964,18 @@ impl Work<'_> {
             let Some(module) = self.view.definition(&path, &name)? else {
                 continue;
             };
-            let sites = self.view.references(module.key)?.into_iter();
-            let sites = sites.filter(|s| grant.contains(&s.path) && offers(s.kind));
-            modules.extend(sites.map(|s| (s.path, String::new())));
-            holders.push(module);
-        }
-        Ok(holders)
-    }
-
-    /// Whether one of the modules is used other than as `module.name`, an import or a
-    /// re-export. Each symbol that it offers is then used as a value (ZEXP-107, EXP-COV-002). A
-    /// use outside the requested scope counts too.
-    fn is_passed_on(&self, holders: &[StoredDefinition]) -> Result<bool, Stop> {
-        let grant = &self.engine.worktree.grant;
-        for module in holders {
             let sites = self.view.passed_on(module.key)?;
             if sites.iter().any(|s| grant.contains(&s.path)) {
                 return Ok(true);
             }
+            modules.extend(offering(module.key)?);
         }
         Ok(false)
     }
 
-    /// The places that load a module by a computed path, of the languages of those holders. Any
-    /// module may be reached through one, so it counts as a written path of each does.
-    fn computed_loads(
-        &self,
-        holders: &[StoredDefinition],
-    ) -> Result<Vec<(String, Position)>, Stop> {
-        let mut languages = Vec::new();
-        for module in holders {
-            languages.push(grammar(&module.path)?.language());
-        }
+    /// The places that load a module of one of these languages by a computed path. Any module of
+    /// the language may be reached through one, so it counts as a written path of each does.
+    fn computed_loads(&self, languages: &[Language]) -> Result<Vec<(String, Position)>, Stop> {
         if languages.is_empty() {
             return Ok(Vec::new());
         }

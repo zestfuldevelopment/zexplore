@@ -777,6 +777,26 @@ fn first_sites(
     Ok(found)
 }
 
+/// The files that export this target again, each once, and with `imports` also those that
+/// import it. Far fewer rows than all the sites of a module that much code uses.
+pub(super) fn offered_by(
+    db: &Connection,
+    target: DefinitionKey,
+    imports: bool,
+) -> Result<Vec<String>, OpenError> {
+    let again = number(&KINDS, EdgeKind::ReExports);
+    let taken = match imports {
+        true => number(&KINDS, EdgeKind::Imports),
+        false => again,
+    };
+    let mut find = db.prepare_cached(
+        "SELECT DISTINCT f.path FROM edge e JOIN file f ON f.id = e.file
+         WHERE e.target = ? AND e.kind IN (?, ?)",
+    )?;
+    let paths = find.query_map(params![target.0, again, taken], |r| r.get(0))?;
+    Ok(paths.collect::<Result<_, _>>()?)
+}
+
 /// The sites where a module is passed on, with this one as the target or as a candidate. A
 /// dispatch can come twice, and the order is not fixed.
 pub(super) fn passed_on(

@@ -158,6 +158,11 @@ fn exp_cov_002_a_module_that_is_passed_on_takes_its_symbols_with_it() {
             "import pkg.plugins\nregister(pkg.plugins)\n",
             true,
         ),
+        (
+            "dotted known",
+            "import pkg.plugins\npkg.plugins.save()\n",
+            false,
+        ),
         ("renamed", "import pkg.plugins as p\nregister(p)\n", true),
         (
             "relative",
