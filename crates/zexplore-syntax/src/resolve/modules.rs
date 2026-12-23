@@ -105,6 +105,9 @@ impl World<'_> {
     /// The TypeScript source that `path` stands for, as a file, a directory or built output.
     fn typescript_at(&self, path: &str) -> Option<usize> {
         let ts = Language::TypeScript;
+        // This order is right only while JavaScript is not read. Where `a.js` and `a.ts` both
+        // exist, `./a.js` means `a.ts`: once `.js` files are read, the literal file must be
+        // tried after the TypeScript ones.
         if let Some(f) = self.file_at(path, ts) {
             return Some(f);
         }

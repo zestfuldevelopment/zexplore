@@ -573,3 +573,19 @@ fn exp_acc_001_a_method_does_not_hide_a_builtin_from_its_neighbours() {
         "{edges:?}"
     );
 }
+
+/// Passes today because `a.js` is not read. It guards the day that it is.
+#[test]
+fn exp_acc_001_a_js_specifier_means_the_ts_file_when_a_js_and_a_ts_both_exist() {
+    let files = [
+        ("a.ts", "export function read() {}\n"),
+        ("a.js", "export function read() {}\n"),
+        (
+            "b.ts",
+            "import { read } from './a.js';\nexport function f() { read(); }\n",
+        ),
+    ];
+    let edges = of(&files, "b.ts");
+    let want = "read calls Syntactic -> a.ts#read";
+    assert!(edges.iter().any(|e| e.ends_with(want)), "{edges:?}");
+}
