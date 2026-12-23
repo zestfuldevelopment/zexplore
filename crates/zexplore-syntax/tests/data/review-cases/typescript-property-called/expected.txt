@@ -1,0 +1,4 @@
+# The property is read, and what it returns is called.
+a.ts:4 handler references Syntactic -> a.ts#Box.handler
+a.ts:4 handler calls Unresolved unresolved FunctionValue
+a.ts:5 handlers calls Syntactic -> a.ts#Box.handlers

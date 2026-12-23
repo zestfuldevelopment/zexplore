@@ -13,8 +13,8 @@
 use crate::records::{Subject, Wanted, without_record};
 use crate::request::{Accepted, Limits, Query};
 use crate::result::{
-    Answer, Citation, FailureCode, Gap, QueryResult, Reference, Symbol, TextMatch, UnsupportedFile,
-    Usage,
+    Answer, Citation, Declaration, FailureCode, Gap, QueryResult, Reference, Symbol, TextMatch,
+    UnsupportedFile, Usage,
 };
 use crate::text::{Encoding, Looked, Names, look_at, places};
 use memchr::memmem::Finder;
@@ -408,7 +408,9 @@ impl Work<'_> {
             Gap::UnresolvedSites { sites, .. } => sites.as_slice(),
             _ => &[],
         });
+        let declared = symbols.iter().flat_map(|s| &s.declarations);
         let cited: Vec<Citation> = (symbols.iter().map(|s| &s.citation))
+            .chain(declared.map(|d| &d.citation))
             .chain(sites.iter().map(|s| &s.citation))
             .chain(open.map(|s| &s.citation))
             .cloned()
@@ -963,14 +965,21 @@ impl Work<'_> {
     }
 
     /// Whether a decorator or an attribute may have received the symbol. The index does not record
-    /// it, so this looks for its sign between the start of the definition and the name. It also
-    /// takes a sign in a comment there for one, which is cautious.
+    /// it, so this looks for its sign between the start of each declaration and the name in it. It
+    /// also takes a sign in a comment there for one, which is cautious.
     fn is_decorated(&mut self, subject: &StoredDefinition) -> Result<bool, Stop> {
-        let (first, last) = (subject.extent.first as usize, subject.name.at.line as usize);
-        let mut lines = self.bytes(&subject.path)?.split(|&b| b == b'\n');
-        let before = lines.by_ref().skip(first.saturating_sub(1));
-        let mut before = before.take((last + 1).saturating_sub(first));
-        Ok(before.any(|line| line.contains(&b'@') || line.windows(2).any(|two| two == b"#[")))
+        let others = subject.declarations.iter();
+        let others = others.map(|d| (d.extent.first, d.at.line));
+        let mut places = vec![(subject.extent.first, subject.name.at.line)];
+        places.extend(others);
+        let lines = self.bytes(&subject.path)?.split(|&b| b == b'\n');
+        let is_sign = |line: &[u8]| line.contains(&b'@') || line.windows(2).any(|two| two == b"#[");
+        let mut signs = (1..).zip(lines).filter(|(_, line)| is_sign(line));
+        Ok(signs.any(|(n, _)| {
+            places
+                .iter()
+                .any(|(first, last)| (*first..=*last).contains(&n))
+        }))
     }
 
     /// The bytes that were indexed, for the files in scope only (EXP-ISO-001).
@@ -1053,7 +1062,16 @@ fn with_rules(mut producer: Producer) -> Producer {
 
 fn symbol(definition: StoredDefinition) -> Result<Symbol, Failed> {
     let grammar = grammar(&definition.path)?;
+    let declaration = |d: zexplore_syntax::facts::Declaration| Declaration {
+        name_at: d.at,
+        citation: Citation {
+            path: definition.path.clone(),
+            lines: d.extent,
+        },
+    };
+    let declarations = definition.declarations.into_iter().map(declaration);
     Ok(Symbol {
+        declarations: declarations.collect(),
         qualified_name: definition.qualified_name,
         kind: definition.kind,
         language: grammar.language(),

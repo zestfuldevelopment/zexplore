@@ -215,6 +215,11 @@ impl Project {
             let text = line(&symbol.citation.path, symbol.name_at.line);
             assert!(text[symbol.name_at.column as usize - 1..].starts_with(name));
             line(&symbol.citation.path, symbol.citation.lines.last);
+            for more in &symbol.declarations {
+                let text = line(&more.citation.path, more.name_at.line);
+                assert!(text[more.name_at.column as usize - 1..].starts_with(name));
+                line(&more.citation.path, more.citation.lines.last);
+            }
         }
     }
 }
@@ -1003,7 +1008,9 @@ fn samples() -> Vec<(&'static str, String)> {
     let number = |n: u32| format!("00000000-0000-4000-8000-{n:012}");
     let text = |n, mut result: QueryResult| {
         result.request_id = number(n);
-        result.usage.wall_ms = result.usage.wall_ms.map(|ms| ms.min(1));
+        // How long it really took differs from run to run.
+        let made_up = u64::from(result.answer.is_some());
+        result.usage.wall_ms = result.usage.wall_ms.map(|_| made_up);
         let text = serde_json::to_string_pretty(&result).unwrap() + "\n";
         // The real ones change with nearly every change of the code.
         text.replace(&RULES[..12], "0123456789ab")
@@ -1051,6 +1058,12 @@ fn samples() -> Vec<(&'static str, String)> {
         json!({"version": 1, "operation": "callers", "target": target}),
     );
 
+    let code = "class Box:\n    @property\n    def size(self):\n        return self._size\n\n    \
+                def sizes(self):\n        return [self.size]\n\n    @size.setter\n    \
+                def size(self, value):\n        self._size = value\n";
+    let property = Project::new("sample-declarations", &[("box.py", code)], &[]);
+    let declarations = text(5, property.ask(definitions("size")));
+
     // The rest is made up, each by changing one real result.
     let edit = |text: &str, old: &str, new: &str| {
         assert_eq!(text.matches(old).count(), 1, "{old}");
@@ -1079,6 +1092,7 @@ fn samples() -> Vec<(&'static str, String)> {
     vec![
         ("complete", complete),
         ("partial", partial),
+        ("declarations", declarations),
         ("denied", denied),
         ("unsupported", unsupported),
         ("unknown-version", version),
@@ -1265,6 +1279,34 @@ fn exp_cov_003_a_value_may_be_reached_under_any_name() {
         );
     }
     assert_eq!(project.ask(references("plain")).status, Status::Complete);
+}
+
+/// EXP-COV-003: a decorator on the setter receives the property too, beside the getter or apart
+/// from it. `values` has none.
+#[test]
+fn exp_cov_003_a_decorated_setter_may_be_reached_under_any_name() {
+    for (id, between) in [("beside", ""), ("apart", "  other() {}\n")] {
+        let box_ts = format!(
+            "export class Box {{\n  get value() {{ return 1; }}\n{between}  @register\n  \
+             set value(x) {{}}\n  get values() {{ return 1; }}\n}}\nfunction call(f) {{ f(1); }}\n"
+        );
+        let line = 7 + between.lines().count() as u32;
+        let call = edge(
+            "calls",
+            "box.ts#call",
+            ("box.ts", line, 20, "f"),
+            unknown("function_value"),
+        );
+        let id = format!("decorated-setter-{id}");
+        let project = Project::new(&id, &[("box.ts", &box_ts)], &[call]);
+        let place = format!("box.ts:{line}:20");
+        assert_eq!(
+            unresolved(&project.ask(references("value"))),
+            (vec![place], 1),
+            "{id}"
+        );
+        assert_eq!(project.ask(references("values")).status, Status::Complete);
+    }
 }
 
 /// EXP-COV-002, EXP-DET-001: first the sites with the name or an alias, then those that may reach
@@ -1464,4 +1506,35 @@ fn exp_plat_003_mixed_line_endings_and_unicode_cite_the_right_lines() {
         assert_eq!(symbols[0].citation.lines, Lines { first, last });
         assert_eq!(symbols[0].citation.path, path);
     }
+}
+
+/// A setter that stands apart from its getter is part of the one symbol, and is cited.
+#[test]
+fn exp_acc_001_a_property_is_one_subject_that_says_where_its_setter_is() {
+    let box_ts = "export class Box {\n  get value() { return 1; }\n  values() {}\n  \
+                  set value(x) {}\n  grow() { this.value = 2; }\n}\n";
+    let use_of = edge(
+        "references",
+        "box.ts#Box.grow",
+        ("box.ts", 5, 17, "value"),
+        exact("box.ts#Box.value"),
+    );
+    let project = Project::new("property", &[("box.ts", box_ts)], &[use_of]);
+    let result = project.ask(references("value"));
+    assert_eq!(subjects(&result), ["box.ts#Box.value"]);
+    assert_eq!(sites(&result), ["references box.ts:5:17"]);
+    assert!(!codes(&result).contains(&"several_symbols".to_owned()));
+    let json = serde_json::to_value(&result).unwrap();
+    let property = &json["answer"]["subjects"][0];
+    assert_eq!(
+        property["citation"]["lines"],
+        json!({"first": 2, "last": 2})
+    );
+    assert_eq!(
+        property["declarations"],
+        json!([{"name_at": {"line": 4, "column": 7},
+            "citation": {"path": "box.ts", "lines": {"first": 4, "last": 4}}}])
+    );
+    let other = serde_json::to_value(project.ask(definitions("values"))).unwrap();
+    assert!(other["answer"]["symbols"][0].get("declarations").is_none());
 }

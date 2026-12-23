@@ -32,12 +32,6 @@ const WITHOUT_RECORD: &[(Language, &str, &str, &str)] = &[
         "the label of a loop names no item",
     ),
     (
-        Language::TypeScript,
-        "identifier",
-        "function_signature",
-        "an overload of the function below it, to be listed with its declarations (ZEXP-95)",
-    ),
-    (
         Language::Python,
         "identifier",
         "dotted_name",
@@ -125,7 +119,6 @@ fn unrecorded(root: &Path) -> Vec<String> {
             let allowed = WITHOUT_RECORD.iter().any(|(language, kind, of, _)| {
                 *language == facts.language && *kind == node.kind() && *of == parent
             }) && stands_so(node);
-            let allowed = allowed || facts.language == Language::Python && overload(node, source);
             // It rebinds the file's own name: `run = None` where `run` is an import, a
             // function, a class or a type alias of the file. What is written there is none of
             // those, and what it is beside them cannot be told.
@@ -157,28 +150,20 @@ fn stands_so(node: tree_sitter::Node) -> bool {
     }
 }
 
-/// The name of a Python `@overload` signature: like a TypeScript one, an overload of the
-/// function below it, to be listed with its declarations (ZEXP-95).
-fn overload(name: tree_sitter::Node, source: &[u8]) -> bool {
-    let function = name.parent().filter(|p| p.kind() == "function_definition");
-    let signature = function.filter(|f| f.child_by_field_name("name") == Some(name));
-    let Some(decorated) = signature.and_then(|f| f.parent()) else {
-        return false;
-    };
-    let mut cursor = decorated.walk();
-    decorated
-        .children(&mut cursor)
-        .any(|c| c.kind() == "decorator" && source[c.byte_range()].ends_with(b"overload"))
-}
-
 fn recorded(facts: &FileFacts) -> BTreeSet<(u32, u32)> {
     let sites = facts.sites.iter().map(|s| s.name.at);
-    let definitions = facts.definitions.iter().map(|d| d.name.at);
+    // Its other declarations are overload signatures, accessors and what merged with it.
+    let definitions = facts.definitions.iter().flat_map(|d| {
+        [d.name.at]
+            .into_iter()
+            .chain(d.declarations.iter().map(|o| o.at))
+    });
+    let exports = facts.exports.iter().map(|e| e.local.at);
     let imports = facts.imports.iter().flat_map(|i| {
         let tokens = i.member.iter().chain(&i.local_name).map(|t| t.at);
         tokens.chain([i.at])
     });
-    let all = sites.chain(definitions).chain(imports);
+    let all = sites.chain(definitions).chain(imports).chain(exports);
     all.map(|at| (at.line, at.column)).collect()
 }
 

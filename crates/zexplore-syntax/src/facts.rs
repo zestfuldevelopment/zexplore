@@ -64,6 +64,9 @@ pub type ImportId = usize;
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Definition {
     pub kind: SymbolKind,
+    /// A method that runs when the name is read or assigned: a getter, a setter or both.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub property: bool,
     pub name: Token,
     /// The name with its containers, as in the label IDs: `<FileSource as Source>.read`.
     pub qualified_name: String,
@@ -72,6 +75,18 @@ pub struct Definition {
     pub scope: ScopeId,
     /// The scope that holds its members, if it has any.
     pub body: Option<ScopeId>,
+    /// The other places that declare it, in source order: overload signatures, and the other
+    /// accessors of a property.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub declarations: Vec<Declaration>,
+}
+
+/// One more place that declares a symbol.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct Declaration {
+    /// Where the name is.
+    pub at: Position,
+    pub extent: Lines,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -283,5 +298,10 @@ pub struct FileFacts {
     /// The modules that this file loads by a string, as with `require(..)` or
     /// `sys.modules[..]`, each at the string. The resolver binds no name to them.
     pub required: Vec<Token>,
+    /// The names of members that this file sets in a way that replaces a property of that name
+    /// too, as `Object.defineProperty(A.prototype, "size", ..)` or, on a Python class, `A.size = f`
+    /// does. An assignment on an object only runs the property's setter.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub replaced_properties: BTreeSet<String>,
     pub gaps: Gaps,
 }

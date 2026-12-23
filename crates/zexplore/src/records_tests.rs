@@ -757,3 +757,25 @@ fn exp_iso_001_a_new_name_outside_the_grant_leaves_no_trace() {
     assert_eq!(seen["status"], "partial");
     assert!(!seen.to_string().contains("lib/b"), "{seen}");
 }
+
+/// The setter of `size` stands apart from its getter. An answer about `size` lists it in
+/// `declarations`, so it is no place without a record. `sizes` has a similar name.
+#[test]
+fn exp_cov_003_another_declaration_of_the_symbol_has_a_record() {
+    let typescript = "export class Box {\n  get size() {\n    return 1;\n  }\n  sizes() {}\n  \
+                      set size(n: number) {}\n}\n";
+    let python = "class Box:\n    @property\n    def size(self): pass\n    def sizes(self): pass\n    \
+                  @size.setter\n    def size(self, n): pass\n";
+    let decorator = edge(
+        "references",
+        "box.py#",
+        ("box.py", 5, 6, "size"),
+        exact("box.py#Box.size"),
+    );
+    for (id, file, source, edges) in [
+        ("setter-ts", "box.ts", typescript, vec![]),
+        ("setter-py", "box.py", python, vec![decorator]),
+    ] {
+        assert_eq!(missing(id, &[(file, source)], &edges, "size"), [""; 0]);
+    }
+}

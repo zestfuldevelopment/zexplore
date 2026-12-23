@@ -18,6 +18,24 @@ fn declared(b: &Builder, node: Node) -> Option<String> {
         .flatten()
 }
 
+/// What a decorator makes of a function in a class body.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Accessor {
+    /// `@property`
+    First,
+    /// `@name.setter` or `@name.deleter`, where `name` is the function's own name.
+    More,
+}
+
+fn accessor(b: &Builder, decorator: Node, name: &str) -> Option<Accessor> {
+    let text = b.text(decorator.named_child(0)?);
+    match text.rsplit_once('.') {
+        None if text == "property" => Some(Accessor::First),
+        Some((of, "setter" | "deleter")) if of == name => Some(Accessor::More),
+        _ => None,
+    }
+}
+
 /// Whether `node` is a `typing.overload` signature of what follows it.
 fn overloads(b: &Builder, node: Node, next: Node) -> bool {
     node.kind() == "decorated_definition"
@@ -36,6 +54,7 @@ fn walk_children(b: &mut Builder, node: Node, scope: ScopeId, depth: u32) {
         .filter(|c| c.kind() != "comment")
         .collect();
     let mut start = None;
+    let mut signatures = Vec::new();
     for (i, child) in list.iter().enumerate() {
         if list
             .get(i + 1)
@@ -48,12 +67,18 @@ fn walk_children(b: &mut Builder, node: Node, scope: ScopeId, depth: u32) {
                 if part.kind() == "decorator" {
                     walk(b, part, scope, depth);
                 } else {
+                    if let Some(name) = part.child_by_field_name("name") {
+                        let signature = Builder::declaration(name, line_of(*child), *child);
+                        signatures.push(signature);
+                    }
                     function_parts(b, part, inner, depth);
                 }
             }
         } else {
+            b.signatures = std::mem::take(&mut signatures);
             visit(b, *child, scope, depth, start);
             start = None;
+            b.signatures.clear();
         }
     }
 }
@@ -73,8 +98,21 @@ fn visit(b: &mut Builder, node: Node, scope: ScopeId, depth: u32, start: Option<
                     && c.named_child(0)
                         .is_some_and(|e| b.text(e) == "staticmethod")
             });
+            // Also `abc.abstractclassmethod`.
+            let is_class_method = children(node).iter().any(|c| {
+                c.kind() == "decorator"
+                    && c.named_child(0)
+                        .is_some_and(|e| b.text(e).ends_with("classmethod"))
+            });
+            let name = declared(b, node).unwrap_or_default();
+            let decorators = children(node).into_iter();
+            let accessor = decorators
+                .filter(|c| c.kind() == "decorator")
+                .find_map(|c| accessor(b, c, &name));
             for child in children(node) {
                 b.is_static = is_static && child.kind() == "function_definition";
+                b.is_class_method = is_class_method && child.kind() == "function_definition";
+                b.accessor = accessor.filter(|_| child.kind() == "function_definition");
                 visit(b, child, scope, d, Some(first));
             }
         }
@@ -85,10 +123,28 @@ fn visit(b: &mut Builder, node: Node, scope: ScopeId, depth: u32, start: Option<
             } else {
                 SymbolKind::Function
             };
-            let def = b.define(kind, name, first, node, scope);
-            let inner = b.body(def, ScopeKind::Function);
+            let accessor = b.accessor.take().filter(|_| kind == SymbolKind::Method);
+            // The property that the name means where the decorator stands.
+            let property = accessor
+                .filter(|a| *a == Accessor::More)
+                .and_then(|_| b.facts.scopes[scope].names.get(&b.text(name))?.last())
+                .and_then(|binding| match binding {
+                    Binding::Definition(d) if b.facts.definitions[*d].property => Some(*d),
+                    _ => None,
+                });
+            let inner = match property {
+                Some(def) => b.accessor(def, name, first, node),
+                None => {
+                    let def = b.define(kind, name, first, node, scope);
+                    b.facts.definitions[def].property = accessor == Some(Accessor::First);
+                    b.body(def, ScopeKind::Function)
+                }
+            };
             if std::mem::take(&mut b.is_static) {
                 b.own_this.insert(inner);
+            }
+            if std::mem::take(&mut b.is_class_method) {
+                b.class_methods.insert(inner);
             }
             function_parts(b, node, inner, d);
         }
@@ -240,6 +296,12 @@ fn visit(b: &mut Builder, node: Node, scope: ScopeId, depth: u32, start: Option<
                 keywords(b, node, args, scope);
                 if let Some(f) = node.child_by_field_name("function") {
                     set_attribute(b, f, args, scope);
+                    // `patch = classmethod(patch)`
+                    if b.text(f).ends_with("classmethod")
+                        && let Some(of) = args.named_child(0)
+                    {
+                        b.made_class_methods.insert((scope, b.text(of)));
+                    }
                 }
                 walk(b, args, scope, d);
             }
@@ -668,7 +730,33 @@ fn assigned_member(b: &mut Builder, target: Node, scope: ScopeId) {
     };
     let member = b.text(attribute);
     let own = is_own_object(b, object, scope);
+    sets_property(b, object, member.clone(), scope);
     b.assigns_member(scope, member, own);
+}
+
+/// Records that `object.member` is set, for the case that it is a property.
+fn sets_property(b: &mut Builder, object: Node, member: String, scope: ScopeId) {
+    match object.kind() {
+        "identifier" => {
+            let object = b.text(object);
+            b.assigned_on.push((scope, object, member));
+        }
+        // `Box().size = 1`
+        _ if constructed(b, object).is_some_and(|ty| is_class_name(&ty)) => {}
+        _ => _ = b.facts.replaced_properties.insert(member),
+    }
+}
+
+/// Whether a value of this written type is an instance, as far as the name of the type tells.
+/// A value of the type `type[Box]` or `Any` may be a class.
+pub(super) fn is_class_name(ty: &str) -> bool {
+    let name = ty.trim_matches(['"', '\'']);
+    let name = name.strip_suffix("| None").unwrap_or(name).trim_end();
+    let last = name.rsplit('.').next().unwrap_or(name);
+    name.chars()
+        .all(|c| c.is_alphanumeric() || c == '_' || c == '.')
+        && last.starts_with(char::is_uppercase)
+        && !matches!(last, "Any" | "Type")
 }
 
 fn is_own_object(b: &Builder, object: Node, scope: ScopeId) -> bool {
@@ -718,6 +806,10 @@ fn set_attribute(b: &mut Builder, function: Node, arguments: Node, scope: ScopeI
     });
     if let (Some(object), Some(member)) = (object, member) {
         let own = dotted.is_none() && is_own_object(b, object, scope);
+        match dotted {
+            Some(_) => _ = b.facts.replaced_properties.insert(member.clone()),
+            None => sets_property(b, object, member.clone(), scope),
+        }
         b.assigns_member(scope, member, own);
     }
 }
