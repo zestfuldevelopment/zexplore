@@ -120,7 +120,8 @@ fn exp_cov_003_every_place_in_typescript_is_sorted() {
             ("const { a: parse } = b", Some(Declares)),
             ("const { parse = 1 } = b", Some(Member)),
             ("const { parse } = b", Some(Member)),
-            ("({ parse } = b)", Some(Member)),
+            // It writes a variable and reads a member.
+            ("({ parse } = b)", Some(VariableAndKey)),
             ("function f({ parse }: a) {}", Some(Member)),
             ("const [, ...parse] = b", Some(Declares)),
             ("function f(parse: number) {}", Some(Declares)),

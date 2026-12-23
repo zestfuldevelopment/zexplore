@@ -1,0 +1,18 @@
+# Each name in a path is a use of its module or type, with generic arguments too. A
+# generic parameter is no symbol, and no token names a file's own module. Two modules have
+# a `State`, and so has a module written in place.
+src/lib.rs:7 a none
+src/lib.rs:7 State references Syntactic -> src/a.rs#State
+src/lib.rs:7 On references Syntactic -> src/a.rs#State.On
+src/lib.rs:8 b none
+src/lib.rs:8 State references Syntactic -> src/b.rs#State
+src/lib.rs:8 new calls Syntactic -> src/b.rs#State.new
+src/lib.rs:9 a none
+src/lib.rs:9 Context references Syntactic -> src/a.rs#Context
+src/lib.rs:9 Query references Syntactic -> src/lib.rs#Query
+src/lib.rs:9 new calls Syntactic -> src/a.rs#Context.new
+src/lib.rs:10 Query references Syntactic -> src/lib.rs#Query
+src/lib.rs:10 parse calls Syntactic -> src/lib.rs#parse
+src/lib.rs:13 State none
+src/lib.rs:16 inline references Syntactic -> src/lib.rs#inline
+src/lib.rs:16 State references Syntactic -> src/lib.rs#inline.State

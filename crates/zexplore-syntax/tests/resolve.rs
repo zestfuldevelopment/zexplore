@@ -704,3 +704,35 @@ fn exp_acc_001_an_annotation_belongs_to_its_function() {
     assert_eq!(from("Config"), Some("load"));
     assert_eq!(from("Other"), Some("load"));
 }
+
+#[test]
+fn exp_acc_001_a_default_value_belongs_to_its_function() {
+    let project = Memory::of(&[
+        (
+            "a.py",
+            "LIMIT = 1\nLIMITS = 2\ndef load(x=LIMIT):\n    LIMIT = 3\n\ndef loads(y: int = LIMITS):\n    pass\n",
+        ),
+        (
+            "b.ts",
+            "export const LIMIT = 1;\nexport const LIMITS = 2;\n\
+             export function load(x = LIMIT) {}\nexport function loads({ y = LIMITS }: any) {}\n",
+        ),
+    ]);
+    let resolved = resolve(&project);
+    for path in ["a.py", "b.ts"] {
+        let facts = &project.facts[path];
+        for (name, function) in [("LIMIT", "load"), ("LIMITS", "loads")] {
+            let mut edges = resolved[path].edges.iter();
+            let edge = edges.find(|e| e.name.text == name).expect(name);
+            let from = edge
+                .from
+                .map(|d| facts.definitions[d].qualified_name.as_str());
+            assert_eq!(from, Some(function), "{path} {name}");
+            // Python reads it outside the body, so the body's local is not it.
+            assert!(
+                matches!(edge.outcome, Outcome::Exact { .. }),
+                "{path} {name}"
+            );
+        }
+    }
+}

@@ -1,0 +1,2 @@
+# The bounds in the `where` clause of an `impl` are uses. Two traits have similar names.
+src/lib.rs:6 Make references Syntactic -> src/lib.rs#Make
