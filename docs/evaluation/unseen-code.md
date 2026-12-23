@@ -2,7 +2,7 @@
 
 [Requirements](../requirements.md) · [Verification](../verification-matrix.md) · [Graph semantics](../design/graph-semantics.md)
 
-**Plan, version 4. Nothing has been drawn, labelled or scored.** [What changed](#versions) is at the end. It covers part of the evidence for [EXP-ACC-001](../requirements.md#exp-acc-001), [EXP-ACC-002](../requirements.md#exp-acc-002) and [EXP-ACC-005](../requirements.md#exp-acc-005) in ZE-M1.
+**Plan, version 5. Nothing has been drawn, labelled or scored.** [What changed](#versions) is at the end. It covers part of the evidence for [EXP-ACC-001](../requirements.md#exp-acc-001), [EXP-ACC-002](../requirements.md#exp-acc-002) and [EXP-ACC-005](../requirements.md#exp-acc-005) in ZE-M1.
 
 The labelled fixtures are tiny, and the parser spike was tuned on them. Passing them shows no known error. This sample estimates how often the ZE-M1 engine is right on real code that nobody tuned it on. For each language it asks:
 
@@ -47,10 +47,10 @@ All strands share one machine and one account, so this rests on people keeping t
 1. **Trial** on a pinned repository, to measure the effort (below).
 2. **Freeze the tools.** The draw tool and the scorer are merged, with tests.
 3. **Seal the repositories.** Record the digest of the six URLs and commits here. It is the seed of every draw.
-4. **Freeze the engine.** explore-lead names a commit on `main`. explore-corpus runs it on the six repositories, and on the copies for D, and records the digest of its whole output, without opening it. For TypeScript and Python they then run `claims` in each repository, which says [whether D can show anything](#too-few-complete-answers).
+4. **Freeze the engine.** explore-lead names a commit on `main`. explore-corpus runs it on the six repositories, and on the copies for D, and records the digests of its whole output, which `run.json` lists, without opening the answers. For TypeScript and Python they then run `claims` in each repository, which says [whether D can show anything](#too-few-complete-answers).
 5. **Draw and label,** one language at a time, TypeScript first and [within its limits](#budget-and-start). Record the digest of the labels here before anything is compared.
-6. **Ask the questions of D,** in the TypeScript and Python repositories, unless D was left out. The frozen engine answers them once the labels are sealed. Record the digest of its answers here, without opening them.
-7. **Score once,** then check the labels as described below. Publish the repositories, draws, labels, engine output and results together, whatever they show.
+6. **Compare the engine's files** with the digests from step 4. They already hold the answers to every question of D and E, so the engine is not asked again.
+7. **Score once,** then [check the labels](#labelling) and work the result out again with the corrections. The report gives both. Publish the repositories, draws, labels, engine output and results together, whatever they show.
 
 If the engine changes afterwards, this sample has been seen, and a new claim needs a new sample.
 
@@ -302,7 +302,7 @@ The labellers get A and B as one mixed list of positions. They are not told whic
 
 If agreement on the target or on what is needed is under 90% in a language, or more than 5% of the checked labels are wrong, find the cause. The rule that caused it is then clarified in a new version of this plan, because labelling again by the same rule would only repeat the error. After that, and only if the project owner agrees, that language is labelled again in full, before scoring.
 
-**After scoring,** a label error would count against the engine, and the floor allows only three wrong answers. So explore-review reads the source again for every answer in A, D and E that was graded wrong or overclaimed in any of the three results, and sees both targets without being told which is the engine's. To avoid correcting only in the engine's favour, they do the same for as many answers graded right, and for at least 20 in each language. If one of those turns out wrong, they check all of A in that language. Every correction is listed beside the original label, and the result is published before and after the corrections. A correction applies wherever that position is used. If one changes whether a unit in B or C qualifies, the unit leaves the count and is not replaced.
+**After scoring,** a label error would count against the engine, and the floor allows only three wrong answers. So explore-review reads the source again for every answer in A, D and E that was graded wrong or overclaimed in any of the three results, and for every label that proves a complete answer false, and sees both targets without being told which is the engine's. To avoid correcting only in the engine's favour, they do the same for as many answers graded right, and for at least 20 in each language. If one of those turns out wrong, they check all of A in that language. Every correction is listed beside the original label, and the result is published before and after the corrections. A correction applies wherever that position is used. If one changes whether a unit in B or C qualifies, the unit leaves the count and is not replaced.
 
 **In A, a correction never removes or replaces a draw.** If it changes whether a draw counts, that draw is wrong in the corrected result, once for each time it was drawn:
 
@@ -352,6 +352,9 @@ explore-corpus runs every command, in the one sealed folder of each repository: 
 | 8 | `cost`, `claims`, then `check whole-first`, `check whole-second` | Only once step 7 is done in both repositories. If the [tokens are not enough](#budget-and-start), or `claims` says that there are too few, D stops here. Otherwise explore-corpus answers `sheets/whole.txt` as `whole-first.txt`, and the second labeller `sheets/whole-second.txt` as `whole-second.txt`. For each `same`, the check asks explore-corpus for one more symbol and adds it to the sheet. |
 | 9 | `compare whole`, then `check whole-reader-1`, `check whole-reader-2` and `compare whole-readers` | As in step 3, with `sheets/whole-differences.txt`, `whole-reader-1.txt` and `whole-reader-2.txt`. explore-review alone checks `sheets/whole-check.txt`. The result is `whole-settled.txt`, made as in step 4. If the readers were asked about a `same` and both found it right, or did not agree, it stays or gets the first reader's answer as in step 4. **If a `same` is replaced by an answer,** the symbol that had taken its place is no longer needed. Its entry can stay in the file, and the sealed file leaves it out. If the readers change the answer that a `same` stands for, they settle both symbols. |
 | 10 | `next`, then `seal` | `next` says whether anything is missing. `seal` prints the digest to record here. |
+| 11 | `score <other folder>` | Only once both repositories are sealed, and explore-lead has said so. explore-corpus runs it and keeps the report. Nobody tells explore-review what it says before step 12 is done. |
+| 12 | `again <other folder>` | It writes the answers that are read again as `sheets/again.txt`, `sheets/again-whole.txt` and `sheets/again-folder.txt` in both folders. explore-review alone opens them, and returns the changed entries as `corrected.txt`, `whole-corrected.txt` and `folder-corrected.txt`, in the form of the settled files. |
+| 13 | `score <other folder>` again | It gives the results before and after the corrections. If it says that a label behind a right answer was wrong, `again <other folder> all` adds the rest of A to the sheets, and steps 12 and 13 are done once more. |
 
 **Before and after every session,** `cost <other folder>` adds up the tokens of both repositories.
 
@@ -359,9 +362,11 @@ explore-corpus runs every command, in the one sealed folder of each repository: 
 
 **Files that must stay closed,** until the labels are sealed:
 
-- **For both labellers:** `reported.jsonl`, `complete.jsonl`, `folders.jsonl`, `sheets/targets.txt` and `targets.txt`. They show what the engine said. explore-corpus puts them in place without opening them.
+- **For both labellers:** `reported.jsonl`, `complete.jsonl`, `folders.jsonl`, `definitions.jsonl`, `sheets/targets.txt` and `targets.txt`. They show what the engine said. explore-corpus puts them in place without opening them.
+- **`run.json` is not closed for explore-corpus.** It names the engine's commit and gives the digest of each file and how many answers there are, but no name. The other labeller does not get it. If the engine fails on a repository, `failed.txt` says why, and `reported.jsonl` and `folders.jsonl` are empty.
 - **For explore-corpus also:** `second.txt` and the sheets `second-*.txt` until their own `first.txt` passes its check, `folder-second.txt` and `sheets/folder-second.txt` until `folder-first.txt` does, and `whole-second.txt` and `sheets/whole-second.txt` until `whole-first.txt` does. The sheets would show which units someone else labels too. The second labeller opens their sheets and puts both files in place, and `check` shows only unit numbers and causes.
 - **For the second labeller also:** everything that comes from the first labels. That is `first.txt`, `settled.txt`, `fixed.txt`, `folder-first.txt`, `folder-settled.txt`, `whole-first.txt`, `whole-settled.txt`, the readers' files, and the sheets for differences and checks.
+- **After the labels are sealed,** the sheets `again*.txt` are for explore-review only.
 - **For both readers:** the files of the two labellers, and the other reader's file until both digests are published. `sheets/check.txt`, `sheets/folder-check.txt` and `sheets/whole-check.txt` show only the first labeller's answers, so explore-research does not open them. explore-review opens them after publishing their own digest.
 
 **In the trial** nobody settles anything, but `next` still reads `settled.txt`. So explore-corpus copies `first.txt` to it. There are no quotas, no `reported.jsonl`, and only 2 whole answers.
@@ -428,7 +433,7 @@ A rough count in the pinned repositories, by explore-corpus, suggests 600 to 2,5
 1. The ZE-M1 engine is finished, and its commit is frozen and recorded. explore-lead decides in writing if a planned part stays out.
 2. This version of the plan and its tools are merged, with explore-review's approval.
 3. explore-lead has approved the next version of the fixture floors and the new fixtures. No score is made before that.
-4. The scorer is merged and works on the frozen output. So is the tool that asks the engine and writes `reported.jsonl`, `complete.jsonl` and `folders.jsonl`, because nobody may open them.
+4. The scorer is merged and works on the frozen output. So is the tool that asks the engine and writes `reported.jsonl`, `complete.jsonl`, `folders.jsonl`, `definitions.jsonl` and `run.json`, because nobody may open them.
 5. Less than 60% of the weekly Claude limit is used. Labelling pauses if it passes that, because the baseline runs go first.
 6. explore-lead has given their word for that repository. The draw waits for their word too, even if everything else is true.
 
@@ -477,11 +482,19 @@ If the engine fails on a repository, or fewer than 77 draws there count in any o
 
 | Result | When |
 | --- | --- |
-| **Not met** | At least one complete claim left out a labelled use |
+| **Not met** | At least one complete claim left out a labelled use, in this sample or [in another](#floors) |
 | **Met, with the number of complete claims that were a test** | At least 5 complete claims in each repository were a test, and none left anything out |
 | **Not shown, with the number** | None left anything out, but fewer than 5 were a test in one of the repositories. That includes none at all. |
 
 **The same three results are given for E,** the complete answers in a folder, apart from D. They cover the folder only and never the repository, and the report says so in the same sentence. A false one fails the floor for false completeness like one in D.
+
+**A labelled use that is missing from any complete answer fails the floor too,** whichever sample labelled it. Such an answer is proven false, and it cannot matter which sample found it. So the scorer compares every use that a label in A, B, D or E names with every answer that the engine called complete: about the whole repository, about the copy, and about a folder.
+
+- **If one of the two readers names the use, it counts.** The three results are worked out as for everything else.
+- **It never counts as a test.** Only D and E decide whether the floor was tested enough. If B finds no false answer, that adds nothing to the 5.
+- **C cannot show one.** Its labels are definitions, and the engine's files hold no claim that a list of definitions is complete.
+- **In the copy, a use from A or B may be unproven.** Their labels do not say whether it is linked through a file that the copy lacks. If the copy lacks any file, the result there is then "undetermined", which does not meet the floor. "Not met" would claim more than is known. The labels of D and E do say it, so they prove it.
+- **For Rust too:** if a labelled use is missing from a complete answer, the floor is not met, and the report no longer says that it was not tested.
 
 **A complete claim is a test only if the labels list at least one use that the answer should contain,** and those of both readers do where they do not agree. Without one there is nothing to leave out, so the claim cannot fail. The report lists such claims on a line of their own.
 
@@ -493,7 +506,7 @@ For Rust it gives the [sentence above](#no-whole-answers-for-rust).
 
 - **It gives the bound for the number that was really tested,** such as "none of 10 false, up to 26% possible". It never gives the bound for 20 if fewer were tested.
 - **It gives the whole repositories and the copies apart,** and says in plain words that a copy is an easier case than what a user has. If only the copies reach the number, the sentence is "shown only where every file can be read", and the floor for whole repositories is "not shown".
-- **A false complete answer in either one or in a folder fails the floor,** also if fewer than 5 were tested there.
+- **A false complete answer in either one or in a folder fails the floor,** also if fewer than 5 were tested there, and also if another sample found it.
 - **It gives the number of files that each copy lacks, by reason,** for each repository.
 
 - **With 20 complete claims that were a test,** finding no failure still allows a rate of up to 14% of such claims. With 10 it allows up to 26%, and with 5 up to 45%.
@@ -509,7 +522,7 @@ The 5% is a judgement: an agent that follows a wrong reference loses more than o
 Always with counts:
 
 - **A:** wrong, and right with overclaimed evidence, by evidence class, for each language and each repository
-- **B and C:** found, over all labels and over those that need only syntax. A target given only as `inferred` is counted apart, and so are disclosed and silent misses
+- **B and C:** found, over all labels and over those that need only syntax. A target given only as `inferred` is counted apart, and so are disclosed and silent misses. The engine lists at most 20 unresolved sites. If a missed one is not on a list that was cut, the report counts it as "not known", next to the other two
 - **D,** for TypeScript and Python: how many answers claimed to be complete, for the whole repositories and for the copies apart, and how many of those claims were a test. Then how many left something out, as a share of all queries and of the complete claims, and why the other answers were partial. If D gives a result, the report says beside it that it covers only names with one definition in the repository
 - **E,** for TypeScript and Python: how many of the 10 claims were a test and how many left something out, the share of folder answers that are complete, the number of questions left out because one file defines several symbols of the name, and the size of the folders
 - the agreement, the checks and every corrected label
@@ -562,4 +575,5 @@ These are the intervals for figures with a full quota:
 | 1 | 2026-12-22 | First plan |
 | 2 | 2026-12-23 | Made before anything was drawn. Says what counts as a reference and a definition and what is not measured, when a draw in A is left out, and how a label is written. D also asks in a copy without the files zexplore cannot read, and its floor is "not tested" where no answer claimed to be complete. The sizes and the limits of both floors are unchanged. |
 | 3 | 2026-12-23 | Made before anything was drawn. Rust gets no D, because the engine never calls a Rust answer complete, and the report says so. After the trial: at most 2 of the 10 symbols in D may be named nowhere else, and a complete claim counts as a test only if there was something to leave out. This makes the second floor harder to meet. Settles what the trial found unclear: external modules, keyword arguments, fields that a string declares, line units, members of instances, modules and classes, Python dicts and `export *`. The other sizes and the limits of both floors are unchanged. |
-| 4 | 2026-12-23 | Made before anything was drawn, and the last version before the draw. After the second trial: each entry repeats the marked name, the second labeller runs on another model, and two readers on different models settle differences. Where they do not agree, every result is worked out for each reader and for both, and the worst one counts, which makes both floors harder to meet. After comparing every rule with graph semantics: the new name in an import is no reference, a symbol can have several declarations, and rules for two definitions with one name, TypeScript types and values that share one, module variables, constructors and definitions made by a macro. A labeller can be unsure, and the readers settle it. A language is labelled again only after the rule behind the error is clarified, and only if the project owner agrees. TypeScript is labelled first, within limits on tokens that the tool adds up after each session. The first session of each model stops after 20 units, to check the expected total. The second floor needs at least 5 complete claims that are a test in each repository, where one was enough before, and D is not labelled if the engine makes too few. D says that it speaks only about references. **E is new:** 10 answers about one folder in each repository, drawn from those that the engine calls complete, with the same minimum of 5 tests. It comes before D, and D is labelled only if the tokens are enough. The copy for D also leaves out data files that are not valid UTF-8, files with a zero byte, programs with the name of a data file, and XML with code or links, which makes a complete claim easier to reach there. Python and Rust wait for a new decision. The sizes and the limits of both floors are unchanged. |
+| 4 | 2026-12-23 | Made before anything was drawn, and meant as the last version before the draw. After the second trial: each entry repeats the marked name, the second labeller runs on another model, and two readers on different models settle differences. Where they do not agree, every result is worked out for each reader and for both, and the worst one counts, which makes both floors harder to meet. After comparing every rule with graph semantics: the new name in an import is no reference, a symbol can have several declarations, and rules for two definitions with one name, TypeScript types and values that share one, module variables, constructors and definitions made by a macro. A labeller can be unsure, and the readers settle it. A language is labelled again only after the rule behind the error is clarified, and only if the project owner agrees. TypeScript is labelled first, within limits on tokens that the tool adds up after each session. The first session of each model stops after 20 units, to check the expected total. The second floor needs at least 5 complete claims that are a test in each repository, where one was enough before, and D is not labelled if the engine makes too few. D says that it speaks only about references. **E is new:** 10 answers about one folder in each repository, drawn from those that the engine calls complete, with the same minimum of 5 tests. It comes before D, and D is labelled only if the tokens are enough. The copy for D also leaves out data files that are not valid UTF-8, files with a zero byte, programs with the name of a data file, and XML with code or links, which makes a complete claim easier to reach there. Python and Rust wait for a new decision. The sizes and the limits of both floors are unchanged. |
+| 5 | 2026-12-23 | Made before anything was drawn. **A labelled use that is missing from any complete answer now fails the floor for false completeness,** whichever sample labelled it. Before, only D and E could. The reason: such an answer is proven false, and a report that says "met" beside a proven failure would mislead. explore-lead decided this for B, and the same reason holds for the uses in A, D and E. It makes the floor harder to meet, and never counts as a test. The labels that prove it are read again after scoring. Misses that the engine's cut list leaves open are reported as "not known". The steps after sealing and the files that they need are now listed. The sizes and the limits of both floors are unchanged. |
