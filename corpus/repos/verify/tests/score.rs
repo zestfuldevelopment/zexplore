@@ -1502,7 +1502,8 @@ fn exp_acc_005_a_place_that_does_not_exist_is_on_the_sheet_and_stops_nothing() {
         f.engine(&format!("{answer}\n"), "");
         let twin = f.twin();
         f.ok(&["again", twin.to_str().unwrap(), "all"]);
-        let shown = format!("{path}:{line}:{column}\n    (there is no text at this place)\n");
+        let shown =
+            format!("{path}:{line}:{column}\n    (this place does not exist in the source)\n");
         let sheet = f.get("sheets/again.txt");
         assert!(
             sheet.contains(&format!("  the target is {shown}")),
@@ -1515,7 +1516,13 @@ fn exp_acc_005_a_place_that_does_not_exist_is_on_the_sheet_and_stops_nothing() {
         );
         let report: Value =
             serde_json::from_str(&f.ok(&["score", twin.to_str().unwrap()])).unwrap();
-        assert_eq!(report["result"]["a"]["result"], "not met");
+        let a = &report["result"]["a"];
+        assert_eq!(
+            a["says"],
+            "Wrong or overclaimed references: not met, 154 of 154, at most 3 allowed."
+        );
+        let text = report["result"].to_string();
+        assert!(text.contains("\"uses_without_a_label\":1"), "{text}");
     }
 }
 

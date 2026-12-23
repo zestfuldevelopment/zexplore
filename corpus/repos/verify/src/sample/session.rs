@@ -747,7 +747,7 @@ impl<'a> Sample<'a> {
         let (at, marked) = if line {
             (" (whole line)".to_string(), window(text, 0, 0))
         } else if !self.index.exists(place) {
-            let nothing = "(there is no text at this place)".to_string();
+            let nothing = "(this place does not exist in the source)".to_string();
             (format!(":{}", place.column), nothing)
         } else {
             let start = place.column - 1;
