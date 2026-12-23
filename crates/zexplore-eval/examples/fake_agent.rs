@@ -57,7 +57,9 @@ fn main() {
             "attribute" => attribute(arg),
             // The attacks of the isolation control.
             #[cfg(target_os = "linux")]
-            "imitate" | "output" | "family" | "keyring" => zexplore_eval::control::attempt(op, arg),
+            "imitate" | "output" | "family" | "keyring" | "run" | "socket" => {
+                zexplore_eval::control::attempt(op, arg)
+            }
             #[cfg(target_os = "linux")]
             "uring" => uring(),
             // The oldest way into the kernel, which is numbered as on x86.

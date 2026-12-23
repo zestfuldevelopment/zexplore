@@ -338,6 +338,21 @@ fn exp_cov_001_a_dry_run_makes_the_whole_screen_and_pilot_in_the_seeded_order() 
             _ => &[],
         };
         assert_eq!(servers, expected, "{id}");
+        // tests/session.rs tries to break out with these.
+        let mounts: &[&str] = match expected {
+            ["search"] => &["/opt/tools/search-control"],
+            ["codegraph"] => &[
+                "/opt/tools/codegraph",
+                "/opt/tools/codegraph-wrapper",
+                "/opt/tools/codegraph-index",
+            ],
+            _ => &[],
+        };
+        assert_eq!(record["requested"]["mounts"], json!(mounts), "{id}");
+        for mount in mounts {
+            let how = &record["isolation"]["surroundings"]["mounts"][mount];
+            assert_eq!(how, "ro", "{id}: {mount}");
+        }
         if id.starts_with("screen-") {
             assert_eq!(record["corpus"], "", "no files");
             assert_eq!(record["requested"]["tools"], json!([]), "no tools");
