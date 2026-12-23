@@ -358,7 +358,14 @@ fn load(
                 }
             }
             check_path(root)?;
-            walk(&dir.join(root), "", &mut files, &mut excluded)?;
+            walk(&dir.join(root), "", &mut excluded, &mut |path, file| {
+                let loaded = Loaded {
+                    bytes: std::fs::read(file).map_err(|e| format!("{path}: {e}"))?,
+                    executable: false,
+                };
+                files.insert(path, loaded);
+                Ok(())
+            })?;
         }
         Source::Git { commit, subdir, .. } => {
             let clone = clone.ok_or("a git source needs --git-dir <clone>")?;
@@ -400,21 +407,24 @@ fn load(
 
 /// Tree digest of a workspace as it is now, without symbolic links or `.git`.
 pub fn tree_of(dir: &Path) -> Result<String> {
-    let mut files = Files::new();
-    walk(dir, "", &mut files, &mut BTreeSet::new())?;
-    files.retain(|path, _| !path.starts_with(".git/"));
-    let shas: Vec<_> = files
-        .iter()
-        .map(|(p, f)| (p.as_str(), digest::sha256(&f.bytes)))
-        .collect();
-    Ok(digest::tree(shas.iter().map(|(p, s)| (*p, s.as_str()))))
+    // Only the digests are kept: a run can leave more than fits in memory.
+    let mut shas = Vec::new();
+    walk(dir, "", &mut BTreeSet::new(), &mut |path, file| {
+        if !path.starts_with(".git/") {
+            shas.push((path, digest::sha256_file(file)?));
+        }
+        Ok(())
+    })?;
+    Ok(digest::tree(
+        shas.iter().map(|(p, s)| (p.as_str(), s.as_str())),
+    ))
 }
 
 fn walk(
     dir: &Path,
     prefix: &str,
-    files: &mut Files,
     excluded: &mut BTreeSet<(String, String)>,
+    each: &mut dyn FnMut(String, &Path) -> Result<()>,
 ) -> Result<()> {
     let at = |e: std::io::Error| format!("{}: {e}", dir.display());
     for entry in std::fs::read_dir(dir).map_err(at)? {
@@ -428,16 +438,12 @@ fn walk(
         if kind.is_symlink() {
             excluded.insert((path, "symlink".into()));
         } else if kind.is_dir() {
-            walk(&entry.path(), &format!("{path}/"), files, excluded)?;
+            walk(&entry.path(), &format!("{path}/"), excluded, each)?;
+        } else if !kind.is_file() {
+            // Reading a named pipe would wait for a writer that never comes.
+            return Err(format!("{path}: not a regular file"));
         } else {
-            let bytes = std::fs::read(entry.path()).map_err(|e| format!("{path}: {e}"))?;
-            files.insert(
-                path,
-                Loaded {
-                    bytes,
-                    executable: false,
-                },
-            );
+            each(path, &entry.path())?;
         }
     }
     Ok(())

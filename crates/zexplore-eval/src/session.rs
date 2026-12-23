@@ -143,6 +143,9 @@ pub struct Record {
     /// Times a credential appeared in any output. It is removed before
     /// anything is written, and a hit moves the output to `quarantine/`.
     pub credential_leaks: u64,
+    /// Why the output was not fully scanned for the login. The run is then
+    /// treated as one that leaked it.
+    pub unscanned: Option<String>,
     pub answer_sha256: Option<String>,
     pub class: Class,
     /// Why the run has its class. Runs are never dropped.
@@ -183,6 +186,8 @@ pub struct Isolation {
     pub surroundings: Option<Surroundings>,
     /// Namespaces shared with the host. Empty when isolation holds.
     pub shared_namespaces: Vec<String>,
+    /// The sandbox had the runner's own session keyring.
+    pub shared_keyring: bool,
 }
 
 #[cfg(target_os = "linux")]
@@ -397,6 +402,8 @@ impl Config {
                     "in_app_browser",
                     "computer_use",
                     "image_generation",
+                    // Runs the shell's profile files outside Codex's sandbox.
+                    "shell_snapshot",
                 ] {
                     add(&["--disable", feature]);
                 }
@@ -411,14 +418,23 @@ impl Config {
                     "--no-subagents"
                 }]);
                 for (name, server) in &self.mcp_servers {
+                    // Codex's usage comes from its session records, so its
+                    // servers get them read-only. Codex confines its shell
+                    // itself, but not these.
+                    let mut args: Vec<&str> = "--bind / / --dev-bind /dev /dev --ro-bind"
+                        .split(' ')
+                        .collect();
+                    args.extend([CODEX_HOME, CODEX_HOME, "--", &server.command]);
+                    args.extend(server.args.iter().map(String::as_str));
+                    // Codex does not report a server that failed to start, and
+                    // goes on without its tools unless the server is required.
                     // JSON strings and arrays of strings are also valid TOML.
-                    let (command, args) = (
-                        serde_json::json!(server.command),
-                        serde_json::json!(server.args),
-                    );
+                    let (command, args) = (serde_json::json!("bwrap"), serde_json::json!(args));
                     add(&[
                         "-c",
-                        &format!("mcp_servers.{name}={{command={command},args={args}}}"),
+                        &format!(
+                            "mcp_servers.{name}={{command={command},args={args},required=true}}"
+                        ),
                     ]);
                 }
                 add(&["-"]);
@@ -427,6 +443,9 @@ impl Config {
         argv
     }
 }
+
+#[cfg(target_os = "linux")]
+const CODEX_HOME: &str = "/home/agent/.codex";
 
 /// Codex features that give the model a tool. Without `code_mode_host`,
 /// `exec` and everything inside it is refused.
@@ -455,7 +474,7 @@ pub fn run(_config: &Config, _out: &Path) -> Result<Record> {
 }
 
 #[cfg(target_os = "linux")]
-pub use linux::{captured, run};
+pub use linux::{captured, run, version};
 
 #[cfg(target_os = "linux")]
 mod linux {
@@ -463,9 +482,11 @@ mod linux {
     use crate::sandbox::{Mount, Sandbox};
     use crate::secrets::Secrets;
     use crate::usage::{Scope, parse};
-    use crate::{corpus, digest, git, proxy, sandbox, secrets, transcript};
+    use crate::{corpus, digest, git, proxy, sandbox, seal, secrets, transcript};
     use serde_json::Value;
     use std::io::{BufRead, BufReader, Read, Write};
+    use std::os::fd::OwnedFd;
+    use std::os::unix::net::UnixStream;
     use std::os::unix::process::ExitStatusExt;
     use std::process::{Command, Stdio};
     use std::time::{Duration, Instant};
@@ -555,6 +576,7 @@ mod linux {
             usage,
             findings: None,
             credential_leaks: 0,
+            unscanned: None,
             answer_sha256: None,
             class: Class::Invalid,
             problems: Vec::new(),
@@ -562,8 +584,17 @@ mod linux {
             stderr_sha256: None,
         };
         if let Err(reason) = attempt(config, source.as_ref(), mounts, &dir, &mut record) {
-            record.problems.push("the session did not start".into());
-            record.exit = Exit::NotStarted { reason };
+            if record.unscanned.is_some() {
+                // It started, so what it wrote could hold anything.
+                let _ = quarantine(&dir);
+                record.class = Class::Contaminated;
+                record
+                    .problems
+                    .push(format!("the run was cut short: {reason}"));
+            } else {
+                record.problems.push("the session did not start".into());
+                record.exit = Exit::NotStarted { reason };
+            }
         }
         let json = serde_json::to_vec_pretty(&record).map_err(|e| e.to_string())?;
         std::fs::write(dir.join("record.json"), json).map_err(|e| format!("record.json: {e}"))?;
@@ -681,28 +712,26 @@ mod linux {
 
         record.started_unix_ms = secrets::now_ms();
         let start = Instant::now();
+        // Sockets and not pipes: any process of the same user can open a pipe
+        // again through /proc and write into it. A socket cannot be opened.
+        let pair = || UnixStream::pair().map_err(|e| format!("socket pair: {e}"));
+        let ((mut stdin, stdin_in), (stdout, stdout_in), (stderr, stderr_in)) =
+            (pair()?, pair()?, pair()?);
+        command
+            .stdin(OwnedFd::from(stdin_in))
+            .stdout(OwnedFd::from(stdout_in))
+            .stderr(OwnedFd::from(stderr_in));
         let mut child = command
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
             .spawn()
             .map_err(|e| format!("cannot start bubblewrap: {e}"))?;
+        record.unscanned = Some("the run ended before its output was scanned".into());
+        // It holds the sandbox's ends, which would keep the streams open.
+        drop(command);
         drop(inherited);
-        let mut stdin = child.stdin.take().expect("piped");
         let prompt = config.prompt.clone();
         std::thread::spawn(move || stdin.write_all(prompt.as_bytes()));
-        let stdout = capture(
-            child.stdout.take().expect("piped"),
-            dir.join("stdout.jsonl"),
-            redactions.clone(),
-            start,
-        );
-        let stderr = capture(
-            child.stderr.take().expect("piped"),
-            dir.join("stderr.txt"),
-            redactions.clone(),
-            start,
-        );
+        let stdout = capture(stdout, dir.join("stdout.jsonl"), redactions.clone(), start);
+        let stderr = capture(stderr, dir.join("stderr.txt"), redactions.clone(), start);
 
         // The sandbox enforces the limit. This is a backstop if it hangs.
         let backstop = timeout + Duration::from_secs(sandbox::GRACE_SECS + 5);
@@ -740,7 +769,13 @@ mod linux {
         let (errors, _, err_leaks) = stderr.join().map_err(|_| "stderr reader failed")??;
         record.first_output_ms = first;
         let mut leaks = out_leaks + err_leaks;
-        leaks += redactions.scrub(&sessions)? + redactions.scrub(&workspace)?;
+        record.unscanned = None;
+        for written in [&sessions, &workspace] {
+            match redactions.scrub(written) {
+                Ok(hits) => leaks += hits,
+                Err(why) => record.unscanned = Some(why),
+            }
+        }
         let log = gate.finish();
         record.isolation.connections = log.allowed;
         for (program, n) in log.not_cli {
@@ -760,12 +795,17 @@ mod linux {
                 .iter()
                 .filter(|(k, v)| ours.get(*k) == Some(*v));
             record.isolation.shared_namespaces = shared.map(|(k, _)| k.clone()).collect();
+            let keyring = seal::session_keyring();
+            record.isolation.shared_keyring = keyring.is_some() && seen.session_keyring == keyring;
         }
         record.isolation.surroundings = log.surroundings;
 
         record.stdout_sha256 = Some(digest::sha256(text.as_bytes()));
         record.stderr_sha256 = Some(digest::sha256(errors.as_bytes()));
-        let threads = read_sessions(&sessions)?;
+        let threads = read_sessions(&sessions).unwrap_or_else(|why| {
+            record.unscanned = Some(why);
+            Vec::new()
+        });
         (record.usage, record.reported) = parse(config.cli, &text, &threads);
         let silent = text.trim().is_empty() && threads.is_empty();
         if config.cli == Cli::Codex && silent && errors.starts_with("Error: Not logged in.") {
@@ -794,12 +834,14 @@ mod linux {
         });
         record.findings = Some(findings);
         record.observed = observe(config.cli, &text, &threads);
-        record.tree_sha256_after = corpus::tree_of(&workspace).ok();
+        if record.unscanned.is_none() {
+            record.tree_sha256_after = corpus::tree_of(&workspace).ok();
+        }
         // The record is built from redacted text. This proves it.
         let metrics = serde_json::to_string(record).map_err(|e| e.to_string())?;
         leaks += redactions.redact(&metrics).1;
         record.credential_leaks = leaks;
-        if leaks > 0 {
+        if leaks > 0 || record.unscanned.is_some() {
             quarantine(dir)?;
         }
         (record.class, record.problems) = judge(config, record);
@@ -871,7 +913,8 @@ mod linux {
         Ok(found)
     }
 
-    fn version(binary: &Path) -> Option<String> {
+    /// What the CLI says its version is, without a login or the caller's settings.
+    pub fn version(binary: &Path) -> Option<String> {
         let home = host::TempDir::new().ok()?;
         let out = Command::new(binary)
             .arg("--version")
@@ -959,6 +1002,19 @@ mod linux {
     ];
 
     /// Classifies a run from what was recorded, never from its answer.
+    /// What was missing of the protections that namespaces do not give.
+    pub(super) fn unsealed(isolation: &Isolation) -> Vec<&'static str> {
+        let mut missing = Vec::new();
+        let seen = isolation.surroundings.as_ref();
+        if seen.is_some_and(|s| s.seccomp != Some(2)) {
+            missing.push("system calls were not filtered");
+        }
+        if isolation.shared_keyring {
+            missing.push("the session keyring is shared with the host");
+        }
+        missing
+    }
+
     fn judge(config: &Config, record: &Record) -> (Class, Vec<String>) {
         let mut found: Vec<(Class, String)> = Vec::new();
         let mut add = |class, why: String| found.push((class, why));
@@ -988,6 +1044,13 @@ mod linux {
                 Class::Contaminated,
                 format!("the {name} namespace is shared with the host"),
             );
+        }
+        for why in unsealed(isolation) {
+            add(Class::Contaminated, why.into());
+        }
+        if let Some(why) = &record.unscanned {
+            let why = format!("the output was not fully scanned for the login: {why}");
+            add(Class::Contaminated, why);
         }
         if record.credential_leaks > 0 {
             let why = format!("a credential appeared {} times", record.credential_leaks);
@@ -1162,6 +1225,27 @@ mod tests {
             r#"{claude},"label":"smoke","mounts":[{{"host":"/x","guest":"/opt/tools/../../workspace"}}]"#
         );
         assert!(config(&mount).is_err());
+    }
+
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn exp_cov_001_a_run_without_its_filter_or_keyring_is_not_clean() {
+        let seen = |seccomp, shared_keyring| {
+            let surroundings = Some(Surroundings {
+                seccomp,
+                ..Default::default()
+            });
+            linux::unsealed(&Isolation {
+                surroundings,
+                shared_keyring,
+                ..Default::default()
+            })
+            .len()
+        };
+        assert_eq!(seen(Some(2), false), 0);
+        assert_eq!(seen(Some(0), false), 1);
+        assert_eq!(seen(None, false), 1);
+        assert_eq!(seen(Some(2), true), 1);
     }
 
     #[test]

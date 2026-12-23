@@ -69,6 +69,47 @@ pub struct Study {
     /// For each CLI, the report `control` printed for this binary.
     #[serde(default)]
     pub controls: BTreeMap<String, PathBuf>,
+    /// The tokens of each session before this study that the approved limit
+    /// covers, by the ID it is charged under. The protocol lists them. The
+    /// controls above are not among them. Real sessions need it.
+    pub earlier: Option<BTreeMap<String, u64>>,
+}
+
+/// What the report of an isolation control says that it used.
+pub struct ControlUse {
+    /// From the report's own bytes: another control can have the same run ID.
+    pub id: String,
+    pub run_id: String,
+    /// None if the report does not give all of it.
+    pub tokens: Option<u64>,
+    pub at_least: u64,
+}
+
+impl ControlUse {
+    pub fn read(path: &Path) -> Result<Self> {
+        let at = |e: &dyn std::fmt::Display| format!("{}: {e}", path.display());
+        let bytes = std::fs::read(path).map_err(|e| at(&e))?;
+        let report: Value = serde_json::from_slice(&bytes).map_err(|e| at(&e))?;
+        let record = &report["record"];
+        let run_id = record["run_id"]
+            .as_str()
+            .ok_or_else(|| at(&"it is not the report of a control"))?;
+        let usage = &record["usage"];
+        let field = |name: &str| usage["tree"][name].as_u64();
+        let (input, output) = (field("input_total"), field("output"));
+        let at_least = input.unwrap_or(0).saturating_add(output.unwrap_or(0));
+        // Codex leaves out a response that it lost.
+        let whole = usage["basis"] == "final"
+            && usage["retries_seen"].as_u64().unwrap_or(0) == 0
+            && input.is_some()
+            && output.is_some();
+        Ok(Self {
+            id: format!("control-{}", digest::sha256(&bytes)),
+            run_id: run_id.into(),
+            tokens: whole.then_some(at_least),
+            at_least,
+        })
+    }
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -351,6 +392,7 @@ impl Runner {
     /// What has to be true before a real session, and what the stage needs.
     fn require(&mut self, stage: Stage, plan: &[Planned]) -> Result<()> {
         self.require_digests(Some(stage))?;
+        self.require_charges()?;
         let mut clis = BTreeMap::new();
         for planned in plan {
             let arm = schedule::parent_arm(&planned.arm)?;
@@ -427,6 +469,41 @@ impl Runner {
                 return Err("the pilot needs selection_sha256, made by `study select`".into());
             }
             None => {}
+        }
+        Ok(())
+    }
+
+    /// A ledger starts at zero, so real sessions wait until the use before
+    /// them is in it: each earlier session the study lists, and each control
+    /// it names (protocol section 10, EXP-COST-001).
+    fn require_charges(&self) -> Result<()> {
+        if !self.study.real() {
+            return Ok(());
+        }
+        let charges = self.ledger.entries().iter().filter_map(|e| match e {
+            Entry::External { id, tokens, .. } => Some((id.as_str(), *tokens)),
+            _ => None,
+        });
+        let charged: BTreeMap<&str, u64> = charges.collect();
+        let covers = |id: &str, name: &str, used: u64| match charged.get(id) {
+            None => Err(format!("{name} is not charged to the ledger")),
+            Some(given) if *given < used => Err(format!(
+                "{name} is charged with {given} tokens and used {used}"
+            )),
+            Some(_) => Ok(()),
+        };
+        let earlier = self.study.earlier.as_ref().filter(|e| !e.is_empty());
+        let earlier = earlier.ok_or(
+            "real sessions need `earlier`: each session before this study and its tokens, \
+             from the protocol",
+        )?;
+        for (id, used) in earlier {
+            covers(id, &format!("the earlier session {id}"), *used)?;
+        }
+        for path in self.study.controls.values() {
+            let control = ControlUse::read(path)?;
+            let name = format!("the control in {}", path.display());
+            covers(&control.id, &name, control.at_least.max(1))?;
         }
         Ok(())
     }
@@ -1160,8 +1237,10 @@ impl Sender for Runner {
             Cli::Claude => arms::get("CC-0"),
             Cli::Codex => arms::get("CX-0"),
         };
-        self.require_cli(&arm.map_err(Stop::Refused)?)
-            .and_then(|()| self.require_digests(None))
+        let arm = arm.map_err(Stop::Refused)?;
+        self.require_digests(None)
+            .and_then(|()| self.require_charges())
+            .and_then(|()| self.require_cli(&arm))
             .map_err(Stop::Refused)?;
         self.ledger
             .may_start(Kind::Grading, now_s())
