@@ -172,20 +172,111 @@ fn exp_cov_002_a_module_that_is_passed_on_takes_its_symbols_with_it() {
             wrong.push(format!("python {name}"));
         }
     }
-    // A question limited to a folder: a file outside it passes the module on.
-    let main = "import * as ns from '../app/plugins';\nregister(ns);\n";
-    let run = "export function run(o: any) { o.go(); }\n";
+    // A module that another one holds, and forms that do not write the names they take.
     let module = "export function load() {}\nexport function save() {}\n";
-    let files = [
-        ("app/plugins.ts", module),
-        ("app/run.ts", run),
-        ("lib/main.ts", main),
-    ];
-    let project = resolved("passed-on", &files);
-    let question = in_file("load", "app/plugins.ts");
-    let in_folder = project.ask(with(question, "scope", json!(["app"])));
-    if unresolved(&in_folder).0.is_empty() {
-        wrong.push("typescript outside the folder".into());
+    let run = "export function run(o: any) { o.go(); }\n";
+    let barrel = "export * as inner from './plugins';\n";
+    let through = "import * as ns from './index';\n";
+    let ns = "import * as ns from './plugins';\n";
+    let default = "import * as ns from './plugins';\nexport default ns;\n";
+    let await_ = "const ns = await import('./plugins');\n";
+    for (name, index, main, is_open) in [
+        (
+            "computed key",
+            "",
+            format!("{ns}const {{ [key]: f }} = ns;\nf();\n"),
+            true,
+        ),
+        (
+            "taken namespace",
+            barrel,
+            format!("{through}const {{ inner }} = ns;\nregister(inner);\n"),
+            true,
+        ),
+        (
+            "nested rest",
+            barrel,
+            format!("{through}const {{ inner: {{ ...rest }} }} = ns;\n"),
+            true,
+        ),
+        (
+            "default export",
+            default,
+            "import all from './index';\nregister(all);\n".into(),
+            true,
+        ),
+        (
+            "then",
+            "",
+            "import('./plugins').then(register);\n".into(),
+            true,
+        ),
+        (
+            "awaited",
+            "",
+            format!("export async function all() {{ {await_}register(ns); }}\n"),
+            true,
+        ),
+    ] {
+        let main = format!("{main}{run}");
+        let files = [
+            ("plugins.ts", module),
+            ("index.ts", index),
+            ("main.ts", main.as_str()),
+        ];
+        if open_places(&files).is_empty() == is_open {
+            wrong.push(format!("typescript {name}"));
+        }
+    }
+
+    // A question limited to a folder: a file outside it passes the module on.
+    for (name, language, main) in [
+        (
+            "namespace",
+            "ts",
+            "import * as ns from '../app/plugins';\nregister(ns);\n",
+        ),
+        ("then", "ts", "import('../app/plugins').then(register);\n"),
+        (
+            "awaited",
+            "ts",
+            "export async function all() { register(await import('../app/plugins')); }\n",
+        ),
+        ("require", "ts", "register(require('../app/plugins'));\n"),
+        (
+            "import_module",
+            "py",
+            "import importlib\nregister(importlib.import_module('app.plugins'))\n",
+        ),
+        (
+            "sys.modules",
+            "py",
+            "import sys\nregister(sys.modules['app.plugins'])\n",
+        ),
+    ] {
+        let (module, run) = match language {
+            "ts" => (module, run),
+            _ => (
+                "def load():\n    pass\n\ndef save():\n    pass\n",
+                "def run(o):\n    o.go()\n",
+            ),
+        };
+        let [plugins, user, outside] =
+            ["app/plugins", "app/run", "lib/main"].map(|path| format!("{path}.{language}"));
+        let files = [
+            (plugins.as_str(), module),
+            (user.as_str(), run),
+            (outside.as_str(), main),
+        ];
+        let project = resolved("passed-on", &files);
+        let question = in_file("load", &plugins);
+        let in_folder = project.ask(with(question.clone(), "scope", json!(["app"])));
+        if unresolved(&in_folder).0.is_empty() {
+            wrong.push(format!("{language} {name} outside the folder"));
+        }
+        if unresolved(&project.ask(question)).0.is_empty() {
+            wrong.push(format!("{language} {name}, the whole repository"));
+        }
     }
     assert!(wrong.is_empty(), "{wrong:#?}");
 }

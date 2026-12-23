@@ -859,7 +859,6 @@ impl Work<'_> {
         Ok(false)
     }
 
-    /// Open sites in the files that the caller may ask about, and their number there.
     /// The indexed bytes of a file that the grant shows, inside the requested scope or outside
     /// it, or `None` if they are no longer there.
     fn bytes_anywhere(&mut self, path: &str) -> Result<Option<Vec<u8>>, Stop> {
@@ -871,6 +870,7 @@ impl Work<'_> {
         }
     }
 
+    /// Open sites in the files that the caller may ask about, and their number there.
     fn open_sites(&self, which: Open, limit: u32) -> Result<First<StoredSite>, Stop> {
         let current = |path: &str| self.is_current(path);
         Ok(self.view.open_sites(which, limit, current)?)
