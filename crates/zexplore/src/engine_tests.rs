@@ -12,9 +12,14 @@ use zexplore_syntax::edges::{Edge, Outcome, Target};
 use zexplore_syntax::facts::{FileFacts, Position, Token};
 use zexplore_syntax::lang::extract;
 
+#[path = "search_tests.rs"]
+mod search;
+
 struct Project {
     dir: PathBuf,
     engine: Engine,
+    /// Indexes the last file and the last edge first.
+    reversed: bool,
 }
 
 impl Drop for Project {
@@ -54,7 +59,11 @@ impl Project {
             index: dir.join("index"),
             configuration: Sha256::try_from("c".repeat(64)).unwrap(),
         };
-        Project { dir, engine }
+        Project {
+            dir,
+            engine,
+            reversed: false,
+        }
     }
     fn new(name: &str, files: &[(&str, &str)], edges: &[Value]) -> Project {
         let project = Project::empty(name);
@@ -64,7 +73,7 @@ impl Project {
         project.index(edges);
         project
     }
-    fn write(&self, path: &str, text: &str) {
+    fn write(&self, path: &str, text: impl AsRef<[u8]>) {
         let path = self.engine.worktree.root.join(path);
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         fs::write(path, text).unwrap();
@@ -91,7 +100,13 @@ impl Project {
         };
         let mut writer = Writer::open(&self.engine.index, &self.engine.configuration).unwrap();
         let publish = |update: &zexplore_index::store::Update| {
-            for (path, entry, check_record) in known.records() {
+            let mut records: Vec<_> = known.records().collect();
+            let mut code: Vec<_> = facts.iter().collect();
+            if self.reversed {
+                records.reverse();
+                code.reverse();
+            }
+            for (path, entry, check_record) in records {
                 let file = StoredFile {
                     path: path.into(),
                     entry: entry.clone(),
@@ -112,9 +127,12 @@ impl Project {
                 };
                 update.put_file(&file, content)?;
             }
-            for (path, facts) in &facts {
+            for (path, facts) in code {
                 let here = edges.iter().filter(|e| e["site"]["file"] == **path);
-                let here: Vec<Edge> = here.map(|e| from_label(e, facts)).collect();
+                let mut here: Vec<Edge> = here.map(|e| from_label(e, facts)).collect();
+                if self.reversed {
+                    here.reverse();
+                }
                 update.put_edges(path, facts, &here)?;
             }
             Ok::<_, OpenError>(())
@@ -225,6 +243,9 @@ fn definitions(name: &str) -> Value {
 }
 fn references(name: &str) -> Value {
     json!({"operation": "references", "target": {"name": name}})
+}
+fn search(text: &str) -> Value {
+    json!({"operation": "search", "target": {"text": text}})
 }
 fn with(mut request: Value, field: &str, value: Value) -> Value {
     request[field] = value;
@@ -519,7 +540,11 @@ fn exp_fresh_004_a_file_that_changes_during_the_query_is_not_cited() {
 #[test]
 fn exp_iso_001_an_answer_tells_nothing_from_outside_the_grant() {
     let secret = "from src.config import parse_config\nparse_config(1)\neval(x)\n";
-    let shown = [("src/config.py", CONFIG), ("src/main.py", MAIN)];
+    let shown = [
+        ("src/config.py", CONFIG),
+        ("src/main.py", MAIN),
+        ("src/notes.md", "load it first\n"),
+    ];
     let hidden = [
         ("secret/use.py", secret),
         ("secret/config.py", CONFIG),
@@ -536,11 +561,12 @@ fn exp_iso_001_an_answer_tells_nothing_from_outside_the_grant() {
     );
     let outside = [
         inside.clone(),
+        // The new name is in a file that the caller may see, and must not explain anything there.
         edge(
-            "references",
+            "imports",
             "secret/use.py#",
             ("secret/use.py", 1, 24, "parse_config"),
-            to(),
+            with(to(), "alias", json!("load")),
         ),
         edge(
             "calls",
@@ -559,6 +585,8 @@ fn exp_iso_001_an_answer_tells_nothing_from_outside_the_grant() {
         definitions("parse_config"),
         references("parse_config"),
         definitions("no"),
+        search("parse_config"),
+        search("eval"),
     ] {
         let [a, b] = [&less, &more].map(|project| {
             let mut result = project.ask(request.clone());
@@ -773,7 +801,11 @@ fn exp_res_004_limits_end_the_work_and_are_named() {
 fn exp_fresh_006_without_an_index_nothing_is_known() {
     let project = Project::empty("none");
     project.write("config.py", CONFIG);
-    for request in [definitions("parse_config"), references("parse_config")] {
+    for request in [
+        definitions("parse_config"),
+        references("parse_config"),
+        search("parse_config"),
+    ] {
         let result = project.ask(request);
         let unknown = Gap::StaleFiles {
             paths: vec![],
@@ -782,9 +814,6 @@ fn exp_fresh_006_without_an_index_nothing_is_known() {
         assert_eq!(gaps(&result), [unknown]);
         assert_eq!((result.status, result.snapshot), (Status::Partial, None));
     }
-    let search = json!({"operation": "search", "target": {"text": "parse"}});
-    let failure = project.ask(search).failure.unwrap();
-    assert_eq!(failure.part, Some(Part::Operation));
 }
 
 /// EXP-RES-001: an answer comes from the generation that the query started with, and the next

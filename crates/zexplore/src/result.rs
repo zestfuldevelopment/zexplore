@@ -89,7 +89,7 @@ impl Answer {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct UnsupportedFile {
     pub path: String,
-    /// What a text search for the name found. It can miss a name that is written with an escape
+    /// Whether the name is there as a whole word. This can miss one that is written with an escape
     /// or put together at run time. `None` is not searched and is written as `null`.
     pub name_found_as_text: Option<bool>,
 }
@@ -110,7 +110,7 @@ pub enum Gap {
         paths: Vec<String>,
         list_complete: bool,
     },
-    /// These files were not read, for example because of their size. A submodule is one path here,
+    /// These files were not read, or not searched because of their size or encoding. A submodule is one path here,
     /// because none of its files are indexed. A requested path that is a link, or goes through
     /// one, is here as it was requested, without the link's target.
     SkippedFiles {
@@ -134,8 +134,7 @@ pub enum Gap {
         total: u64,
     },
     /// Macros in these files were not expanded. One can define a name or use the subject without
-    /// the index knowing it. Every Rust file counts, because the index does not say which have
-    /// macros.
+    /// the index knowing it. Every Rust file counts.
     UnexpandedMacros {
         paths: Vec<String>,
         total: u64,

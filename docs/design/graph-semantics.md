@@ -207,7 +207,7 @@ A tool may claim `complete` only when every rule for the operation holds:
 | Rule | Operations that start from one symbol | `definitions` | `search` |
 | --- | --- | --- | --- |
 | 1. Subject | The name resolved to exactly one symbol | None, one or several symbols may match. No unexpanded macro or evaluated code in scope could define the name. | Needs no symbol |
-| 2. Files | Every source file in scope was read, is in a supported language and parsed without errors. [Data files](#data-files) follow their own rule. | The same | Every text file in scope was read, whatever its format or language. It does not have to parse. |
+| 2. Files | Every source file in scope was read, is in a supported language and parsed without errors. [Data files](#data-files) follow their own rule. | The same | Every text file in scope was searched, whatever its format or language. It does not have to parse. A file with a zero byte is not text, unless it is in a supported language. |
 | 3. Freshness | The index matches the bytes of the snapshot | The same | The same |
 | 4. Limits | No limit, timeout or cancellation cut the work short | The same | The same |
 | 5. Unresolved sites | None in scope may reach the subject or any symbol the search expanded | Does not apply | Does not apply |
@@ -351,6 +351,7 @@ The fixtures need no case-sensitive filesystem, no Unicode paths and no symlinks
 
 ## Not covered yet
 
+- **Open question: can compiler data settle Rust macros?** A compiler has expanded them, so SCIP data that the user supplies could show the names that they define and use. Until that is shown, [no answer about Rust symbols is complete](../architecture.md#why-an-answer-is-partial). No work on it is planned before the importer exists.
 - Imports of modules, and modules named in a path such as `config::parse_config`, are not labelled. They are references all the same, so a score that leaves them out must say so.
 - No fixture has an enum, a field, a TypeScript namespace, a method in an object literal, or a module variable that is assigned again or bound together with others. The rules for them are untested.
 - No fixture has a broken or unsupported file (EXP-COV-002), an excluded scope (EXP-ISO-001) or paired LF and CRLF copies (EXP-PLAT-003).

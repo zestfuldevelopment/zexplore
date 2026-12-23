@@ -171,7 +171,7 @@ pub fn names(path: &str, bytes: &[u8]) -> Option<DataNames> {
 /// `$a` and `a`. To look a symbol up, take the identifiers of its name. A file may use the symbol if
 /// it has all of them. A name such as `foo-bar` has two.
 pub fn identifiers(text: &str) -> BTreeSet<String> {
-    let mut found: BTreeSet<&str> = text.split(|c| !inside(c)).collect();
+    let mut found: BTreeSet<&str> = text.split(|c| !is_in_name(c)).collect();
     let parts: Vec<&str> = found.iter().flat_map(|name| name.split('$')).collect();
     found.extend(parts);
     found.remove("");
@@ -183,7 +183,7 @@ pub fn identifiers(text: &str) -> BTreeSet<String> {
 }
 
 /// Whether a character can stand in a name. Zero-width joiners can in TypeScript.
-fn inside(c: char) -> bool {
+pub fn is_in_name(c: char) -> bool {
     is_xid_continue(c) || matches!(c, '$' | '\u{200c}' | '\u{200d}')
 }
 
@@ -205,8 +205,8 @@ fn joins_values(text: &str) -> bool {
             let after = text[at..]
                 .find(close)
                 .map(|end| &text[at + end + close.len()..]);
-            text[..at].chars().next_back().is_some_and(inside)
-                || after.is_some_and(|rest| rest.starts_with(inside) || rest.starts_with(open))
+            text[..at].chars().next_back().is_some_and(is_in_name)
+                || after.is_some_and(|rest| rest.starts_with(is_in_name) || rest.starts_with(open))
         })
     })
 }
@@ -351,12 +351,12 @@ impl Markup {
         let text = &self.without_tags;
         let mut cuts = self.cuts.as_slice();
         while let Some(&first) = cuts.first() {
-            let start = text[..first].rfind(|c| !inside(c));
+            let start = text[..first].rfind(|c| !is_in_name(c));
             let start = start.map_or(0, |at| {
                 at + text[at..].chars().next().map_or(0, char::len_utf8)
             });
             let end = text[first..]
-                .find(|c| !inside(c))
+                .find(|c| !is_in_name(c))
                 .map_or(text.len(), |at| first + at);
             let here = cuts.partition_point(|cut| *cut <= end);
             let mut ends: Vec<usize> = cuts[..here].to_vec();
