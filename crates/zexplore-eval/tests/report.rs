@@ -1098,8 +1098,7 @@ fn exp_cost_001_a_reading_from_before_any_stop_is_not_current() {
         tokens: 1,
         why: "ok".into(),
     };
-    let mut resolved = session(Kind::Broad, None, None, &[]);
-    resolved.push(resolve);
+    let unknown = session(Kind::Broad, None, None, &[]);
     let mut started = vec![read()];
     started.extend(ended(None, &[]));
     let unhealthy = Entry::Unhealthy {
@@ -1117,7 +1116,9 @@ fn exp_cost_001_a_reading_from_before_any_stop_is_not_current() {
             true,
         ),
         ("a stop after a reading", vec![reading(true, halt())], true),
-        ("a session of unknown use", resolved, true),
+        // The ledger always has both. Each is enough.
+        ("a session of unknown use", unknown, true),
+        ("a figure for unknown use", vec![resolve], true),
         ("a figure entered by a person", vec![charge], true),
         ("a new block", vec![block("b1-r1")], false),
         (
