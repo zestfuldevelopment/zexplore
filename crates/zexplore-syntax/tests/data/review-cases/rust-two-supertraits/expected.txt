@@ -1,0 +1,2 @@
+# Two supertraits with close. The source does not say which is meant.
+src/lib.rs:4 close calls Unresolved unresolved Ambiguous [src/lib.rs#Read.close, src/lib.rs#Write.close]

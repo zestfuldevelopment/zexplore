@@ -175,9 +175,7 @@ impl World<'_> {
         let mut outside = false;
         loop {
             let here = &facts.scopes[s];
-            // A Python method does not see the names of its class without `self`.
-            let hidden = language == Language::Python && here.kind == ScopeKind::Type && s != scope;
-            if !hidden {
+            if !self.members_only(file, s, scope, name) {
                 let own = self.bound(file, s, name, Some(at), trail);
                 // An import that leads nowhere still takes the name.
                 if own == Some(Found::Missing) {
@@ -211,16 +209,40 @@ impl World<'_> {
         }
     }
 
+    /// Whether `s`, seen from `from` inside it, has `name` as a member only, which a bare
+    /// name does not reach: `self.name` or `Self::name` does.
+    fn members_only(&self, file: usize, s: ScopeId, from: ScopeId, name: &str) -> bool {
+        let facts = self.files[file].facts;
+        let here = &facts.scopes[s];
+        if here.kind != ScopeKind::Type {
+            return false;
+        }
+        match facts.language {
+            // A Python class body sees its own names, and its methods do not.
+            Language::Python => s != from,
+            // A type parameter is a name there, and a TypeScript enum's members are in its
+            // initializers.
+            language => {
+                let mut bound = here.names.get(name).into_iter().flatten();
+                let of_enum = here.definition.is_some_and(|d| {
+                    language == Language::TypeScript
+                        && facts.definitions[d].kind == SymbolKind::Enum
+                });
+                !of_enum && !bound.any(|b| matches!(b, Binding::Local { .. }))
+            }
+        }
+    }
+
     /// Whether a declaration or an import in reach takes `name`, wherever it leads.
     pub(super) fn takes(&self, file: usize, scope: ScopeId, name: &str) -> bool {
         let facts = self.files[file].facts;
         let mut s = scope;
         loop {
             let here = &facts.scopes[s];
-            let hidden =
-                facts.language == Language::Python && here.kind == ScopeKind::Type && s != scope;
             let taken = here.names.get(name).into_iter().flatten();
-            if !hidden && { taken }.any(|b| !matches!(b, Binding::Local { .. })) {
+            if !self.members_only(file, s, scope, name) && { taken }
+                .any(|b| !matches!(b, Binding::Local { .. }))
+            {
                 return true;
             }
             if facts.language == Language::Rust && here.kind == ScopeKind::Module {
@@ -267,11 +289,11 @@ impl World<'_> {
             _ => None,
         });
         let mut local = locals.next();
-        // A Rust `let` hides the one before it. Elsewhere any assignment may have been the
-        // last to run, so the type holds only if all of them state it.
+        // A Rust `let` hides the one before it. Elsewhere any other binding of the name may
+        // have been the last to run, so none of their types holds.
         if facts.language != Language::Rust
+            && bindings.len() > 1
             && let Some((written_type, _)) = &mut local
-            && locals.any(|(other, _)| other != *written_type)
         {
             *written_type = &None;
         }
@@ -725,16 +747,23 @@ impl World<'_> {
         if !trail.enter(Step::Supertypes(ty)) {
             return Found::Missing;
         }
-        let mut found = Found::Missing;
+        let (mut from_classes, mut from_others) = (Vec::new(), Vec::new());
         for base in self.supertypes(ty, trail) {
             let Some(base) = base.one() else { continue };
-            found = self.type_member(base, name, want, trail);
-            if found != Found::Missing {
-                break;
+            if let Found::Items(items) = self.type_member(base, name, want, trail) {
+                match self.kind_of(base) {
+                    Some(SymbolKind::Class) => from_classes.extend(items),
+                    _ => from_others.extend(items),
+                }
             }
         }
         trail.leave();
-        found
+        // What a base class has is what runs. Interfaces and supertraits that both have the
+        // name leave it open which is meant.
+        match from_classes.is_empty() {
+            true => Found::items(from_others),
+            false => Found::items(from_classes),
+        }
     }
 
     /// The members that the type declares itself, by what the use of the name can mean.

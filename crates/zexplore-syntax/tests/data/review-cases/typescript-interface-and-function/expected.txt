@@ -1,0 +1,2 @@
+# An interface and a function called Config. Only the function can be called.
+a.ts:3 Config calls Syntactic -> a.ts#Config~2

@@ -279,15 +279,38 @@ fn visit(b: &mut Builder, node: Node, scope: ScopeId, depth: u32, attribute: Opt
         }
         "assignment_expression" => {
             let left = node.child_by_field_name("left");
-            if let (Some(left), Some(value)) = (left, node.child_by_field_name("right"))
-                && left.kind() == "identifier"
-            {
-                let holds = match is_function(value) {
+            if let (Some(left), Some(value)) = (left, node.child_by_field_name("right")) {
+                let holds = match left.kind() == "identifier" && is_function(value) {
                     true => Holds::Function,
                     false => Holds::Unknown,
                 };
-                let name = b.text(left);
-                b.assigned.push((scope, name, None, holds));
+                // `(f, g) = (a, b)` assigns to each.
+                let mut targets = vec![left];
+                while let Some(target) = targets.pop() {
+                    match target.kind() {
+                        "identifier" => {
+                            let name = b.text(target);
+                            b.assigned.push((scope, name, holds.clone()));
+                        }
+                        "tuple_expression" | "array_expression" => {
+                            targets.extend(children(target));
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            walk_children(b, node, scope, d);
+        }
+        // What is lent with `&mut` can be assigned where it goes.
+        "reference_expression" => {
+            if children(node)
+                .iter()
+                .any(|c| c.kind() == "mutable_specifier")
+                && let Some(value) = node.child_by_field_name("value")
+                && value.kind() == "identifier"
+            {
+                let name = b.text(value);
+                b.assigned.push((scope, name, Holds::Unknown));
             }
             walk_children(b, node, scope, d);
         }

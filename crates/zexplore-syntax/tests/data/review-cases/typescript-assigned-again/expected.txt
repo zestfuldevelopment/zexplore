@@ -1,0 +1,10 @@
+# F.read and M.read, and functions held by locals. An assigned local keeps a written
+# type, but no type of a constructor. A call of what it may have been given stays open.
+a.ts:4 read calls Unresolved unresolved UntypedReceiver
+a.ts:5 read calls Inferred -> a.ts#F.read
+a.ts:6 read calls Inferred -> a.ts#F.read
+a.ts:7 f calls Unresolved unresolved FunctionValue
+a.ts:8 g calls Unresolved unresolved FunctionValue
+a.ts:9 h none
+a.ts:10 i calls Unresolved unresolved FunctionValue
+a.ts:11 j calls Unresolved unresolved FunctionValue

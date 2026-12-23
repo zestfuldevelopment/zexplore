@@ -1,0 +1,3 @@
+# A function and methods called load. A bare name does not reach a method.
+src/lib.rs:5 load calls Syntactic -> src/lib.rs#load
+src/lib.rs:9 load calls Syntactic -> src/lib.rs#load

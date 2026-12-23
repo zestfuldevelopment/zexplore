@@ -3,7 +3,7 @@
 //! An index keeps these for every file. After an edit it reads one file again and resolves with
 //! the stored facts of the others, so everything the resolver needs has to be here.
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -136,6 +136,10 @@ pub struct Scope {
     /// Every declaration of a name, in source order. `if` and `else`, or two `#[cfg]` items, can
     /// declare one name twice, and the resolver then gives no edge.
     pub names: BTreeMap<String, Vec<Binding>>,
+    /// In a type's body: the members that a method assigns on its own object, as in
+    /// `self.read = f`. A method of that name may not be what runs.
+    #[serde(default)]
+    pub reassigned: BTreeSet<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
