@@ -1,0 +1,41 @@
+# A path that starts with `::` begins with a crate, never with a module of the file. A
+# turbofish in a pattern is a use of its types, and `{self as d}` brings in the module, also
+# between braces that are nested.
+src/lib.rs:5 State imports Syntactic external
+src/lib.rs:6 State references Syntactic external
+src/lib.rs:6 On imports Syntactic external
+src/lib.rs:7 kinds references Syntactic -> src/lib.rs#kinds
+src/lib.rs:7 d none
+src/lib.rs:7 deep imports Syntactic -> src/lib.rs#kinds.deep
+src/lib.rs:9 d references Syntactic -> src/lib.rs#kinds.deep
+src/lib.rs:9 Query references Syntactic -> src/lib.rs#kinds.deep.Query
+src/lib.rs:10 d references Syntactic -> src/lib.rs#kinds.deep
+src/lib.rs:10 Quern references Syntactic -> src/lib.rs#kinds.deep.Quern
+src/lib.rs:12 kinds references Syntactic -> src/lib.rs#kinds
+src/lib.rs:12 deep imports Syntactic -> src/lib.rs#kinds.deep
+src/lib.rs:12 e none
+src/lib.rs:13 deep imports Syntactic -> src/lib.rs#kinds.deep
+src/lib.rs:14 e references Syntactic -> src/lib.rs#kinds.deep
+src/lib.rs:14 Query references Syntactic -> src/lib.rs#kinds.deep.Query
+src/lib.rs:14 deep references Syntactic -> src/lib.rs#kinds.deep
+src/lib.rs:14 Quern references Syntactic -> src/lib.rs#kinds.deep.Quern
+src/lib.rs:16 outer references Syntactic -> src/lib.rs#outer
+src/lib.rs:16 mid references Syntactic -> src/lib.rs#outer.mid
+src/lib.rs:16 leaf imports Syntactic -> src/lib.rs#outer.mid.leaf
+src/lib.rs:16 Item imports Syntactic -> src/lib.rs#outer.mid.leaf.Item
+src/lib.rs:17 outer references Syntactic -> src/lib.rs#outer
+src/lib.rs:17 mid references Syntactic -> src/lib.rs#outer.mid
+src/lib.rs:17 leaf imports Syntactic -> src/lib.rs#outer.mid.leaf
+src/lib.rs:17 f none
+src/lib.rs:17 Itex imports Syntactic -> src/lib.rs#outer.mid.leaf.Itex
+src/lib.rs:17 G none
+src/lib.rs:18 leaf references Syntactic -> src/lib.rs#outer.mid.leaf
+src/lib.rs:18 Item references Syntactic -> src/lib.rs#outer.mid.leaf.Item
+src/lib.rs:18 f references Syntactic -> src/lib.rs#outer.mid.leaf
+src/lib.rs:18 Itex references Syntactic -> src/lib.rs#outer.mid.leaf.Itex
+src/lib.rs:18 Item references Syntactic -> src/lib.rs#outer.mid.leaf.Item
+src/lib.rs:18 G references Syntactic -> src/lib.rs#outer.mid.leaf.Itex
+src/lib.rs:20 outer references Syntactic -> src/lib.rs#outer
+src/lib.rs:20 mid references Syntactic -> src/lib.rs#outer.mid
+src/lib.rs:21 leaf references Syntactic -> src/lib.rs#outer.mid.leaf
+src/lib.rs:21 Itex references Syntactic -> src/lib.rs#outer.mid.leaf.Itex

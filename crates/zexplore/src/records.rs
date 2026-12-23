@@ -220,8 +220,10 @@ impl File<'_> {
             // One token can use two symbols, and the resolver can know one of them only. A local
             // has no edge. A field has one if its type is known, so an edge can be the field's.
             let is_type = place.what == What::Type;
-            let is_local =
-                |site: &&&Site| site.qualifier == Qualifier::None && self.is_local(site, is_type);
+            let is_local = |site: &&&Site| {
+                matches!(site.qualifier, Qualifier::None | Qualifier::Type)
+                    && self.is_local(site, is_type)
+            };
             let not_local: Vec<_> = sites.iter().filter(|site| !is_local(site)).collect();
             let is_key = |site: &&&Site| matches!(site.qualifier, Qualifier::Field(_));
             return not_local.len() <= uses.len()
