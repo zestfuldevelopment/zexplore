@@ -66,12 +66,25 @@ answer is grouped, which times count and what to report. Its rules are not repea
 For this list: run the 10 warm-up requests, then the 75 timed ones once each, in file order. A time
 runs from query sent to full response received, so it includes the freshness check before each query
 (EXP-FRESH-004). The reference asks for at least 50 timed queries; the 50 in protocol 4.8 belongs to
-the evaluation's own warm lookup. The median of the 60 that count uses the 30th and 31st times
-and the 95th percentile is the 57th. **This median decides, for each repository.**
+the evaluation's own warm lookup. With all 60 that count, the median uses the 30th and 31st times
+and the 95th percentile is the 57th. With fewer, the positions follow protocol 4.8. **This median
+decides, for each repository.**
 
-A counted request can still find nothing, because the scan is not a parser. If the engine finds no
-symbol or no text for it, it does not count either, and the report names it. At least 50 have to
-remain. If fewer do, the run gives no result for that repository.
+**Leaving a request out.** The scan is not a parser, so it can take a word for a definition. A
+`definitions` or `references` request does not count if its name is no symbol under the
+[graph semantics](../../docs/design/graph-semantics.md) on any line where the scan saw it defined.
+For a `references` request those are the lines in its `target.path`. This is decided from the source
+and never from the engine's answer. The report names each one, with the lines and the reason. At
+least 50 requests have to remain. If fewer do, the run gives no result for that repository.
+
+Every other request counts, whatever the engine finds:
+
+- The answer is put in its group first. One that failed, is wrong or was cut short counts as slower
+  than every timed answer, also if it is empty.
+- If the engine misses a real symbol, the answer is wrong.
+- A `search` request that finds nothing is wrong, because the scan saw the text in the file.
+- A symbol without any use counts with its time. An empty list of uses is an answer.
+- A name with several symbols counts too, as a partial answer.
 
 The run also reports, beyond what the reference asks:
 
@@ -106,13 +119,14 @@ corpus or the rule shows up there. Do not rewrite the list after any timing has 
 ## Limitations
 
 - The `path` of a `references` request is a file in which the lexical scan saw the name defined. Some
-  may be wrong. The answer is then partial with `subject_not_found`, which is usually fast, so many
-  wrong paths would make the list look easier than it is. That is why the run reports their number.
+  may be wrong. The answer is then partial with `subject_not_found`, which is usually fast. Such a
+  request is [left out](#timing) if the source confirms it. The run reports how many answers were of
+  this kind.
 - Some paths may still define the name more than once, where every defining file does or the scan
   missed a definition. Such a request gets only candidates back and counts as `several_symbols`.
 - The scan is not a parser. It misses methods and fields declared without a keyword, such as
   TypeScript class methods, and it can take a word for a definition in code it reads wrongly, such as
   a TypeScript regular expression that holds a quote.
-- A defined name is not always a symbol under the graph semantics. Such a query has an empty answer
-  and does not count.
+- A defined name is not always a symbol under the graph semantics. Such a request is
+  [left out](#timing), and only the source decides that.
 - `search` reads files, so it is likely to dominate a pooled figure. Read the per-operation ones.
