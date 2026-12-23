@@ -378,9 +378,6 @@ fn label_kinds_and_edges_have_types() {
         serde_json::from_value::<Language>(symbol["language"].clone()).unwrap();
     }
     for edge in labels["edges"].as_array().unwrap() {
-        // A references answer leaves `overrides` out.
-        if edge["kind"] != "overrides" {
-            serde_json::from_value::<EdgeKind>(edge["kind"].clone()).unwrap();
-        }
+        serde_json::from_value::<EdgeKind>(edge["kind"].clone()).unwrap();
     }
 }

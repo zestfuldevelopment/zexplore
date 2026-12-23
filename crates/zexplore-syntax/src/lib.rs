@@ -3,5 +3,6 @@
 //! This crate opens no files and knows no database. Callers pass bytes in, and the resolver will
 //! ask for other files' definitions through a trait. `tests/dependencies.rs` keeps SQLite out.
 
+pub mod edges;
 pub mod evidence;
 pub mod facts;

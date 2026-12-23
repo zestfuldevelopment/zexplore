@@ -7,9 +7,9 @@ use std::path::PathBuf;
 use std::time::SystemTime;
 
 /// A new directory that is removed again.
-struct Dir(PathBuf);
+pub(super) struct Dir(pub(super) PathBuf);
 impl Dir {
-    fn new(name: &str) -> Dir {
+    pub(super) fn new(name: &str) -> Dir {
         let dir = std::env::temp_dir().join(format!("zx-store-{}-{name}", std::process::id()));
         fs::create_dir(&dir).unwrap();
         Dir(dir)
@@ -36,10 +36,10 @@ impl Drop for Dir {
     }
 }
 
-fn configuration() -> Sha256 {
+pub(super) fn configuration() -> Sha256 {
     Sha256::try_from("c".repeat(64)).unwrap()
 }
-fn snapshot(digit: &str) -> Snapshot {
+pub(super) fn snapshot(digit: &str) -> Snapshot {
     Snapshot {
         rule: WORKTREE_RULE.into(),
         digest: Sha256::try_from(digit.repeat(64)).unwrap(),
@@ -49,10 +49,10 @@ fn snapshot(digit: &str) -> Snapshot {
         base: None,
     }
 }
-fn nothing(_: &Transaction) -> Result<(), OpenError> {
+fn nothing(_: &Update) -> Result<(), OpenError> {
     Ok(())
 }
-fn writer(dir: &Dir) -> Writer {
+pub(super) fn writer(dir: &Dir) -> Writer {
     Writer::open_within(&dir.0, &configuration(), Duration::from_millis(100)).unwrap()
 }
 fn read(dir: &Dir) -> Result<(u64, Snapshot), OpenError> {
@@ -77,18 +77,18 @@ fn sqlite_file(path: &Path, application_id: u32, version: u32) {
 fn exp_res_001_a_reader_sees_one_whole_generation() {
     let dir = Dir::new("generation");
     let mut w = writer(&dir);
-    assert_eq!(w.publish(&snapshot("1"), nothing).unwrap(), 1);
+    assert_eq!(w.publish(&snapshot("1"), None, nothing).unwrap(), 1);
     let mut reader = Reader::open(&dir.0, &configuration()).unwrap();
     let held = reader.view().unwrap();
-    assert_eq!(w.publish(&snapshot("2"), nothing).unwrap(), 2);
+    assert_eq!(w.publish(&snapshot("2"), None, nothing).unwrap(), 2);
     assert_eq!((held.number, &held.snapshot), (1, &snapshot("1")));
     drop(held);
     let next = reader.view().unwrap();
     assert_eq!((next.number, &next.snapshot), (2, &snapshot("2")));
 
     // A change that fails publishes nothing.
-    let failed = w.publish(&snapshot("3"), |tx| {
-        tx.execute_batch("DELETE FROM generation").unwrap();
+    let failed = w.publish(&snapshot("3"), None, |update| {
+        update.0.execute_batch("DELETE FROM generation").unwrap();
         Err(OpenError::Damaged("on purpose".into()))
     });
     assert!(failed.is_err());
@@ -106,7 +106,7 @@ fn exp_cov_003_an_index_that_never_published_is_no_index() {
     let dir = Dir::new("empty");
     File::create(dir.index("")).unwrap();
     assert!(matches!(read(&dir), Err(OpenError::NoIndex)));
-    writer(&dir).publish(&snapshot("1"), nothing).unwrap();
+    writer(&dir).publish(&snapshot("1"), None, nothing).unwrap();
     assert_eq!(read(&dir).unwrap().0, 1);
     assert!(!dir.index("-2").exists());
 }
@@ -116,14 +116,14 @@ fn exp_plat_004_a_second_writer_gets_an_error_and_not_a_wrong_answer() {
     let dir = Dir::new("writers");
     let (mut first, mut second) = (writer(&dir), writer(&dir));
     first
-        .publish(&snapshot("1"), |_| {
-            let busy = second.publish(&snapshot("2"), nothing);
+        .publish(&snapshot("1"), None, |_| {
+            let busy = second.publish(&snapshot("2"), None, nothing);
             assert!(matches!(busy, Err(OpenError::Locked)), "{busy:?}");
             assert!(matches!(read(&dir), Err(OpenError::NoIndex)));
             Ok::<_, OpenError>(())
         })
         .unwrap();
-    assert_eq!(second.publish(&snapshot("2"), nothing).unwrap(), 2);
+    assert_eq!(second.publish(&snapshot("2"), None, nothing).unwrap(), 2);
     assert_eq!(read(&dir).unwrap(), (2, snapshot("2")));
 }
 
@@ -141,7 +141,7 @@ fn exp_res_008_files_of_other_versions_keep_every_byte() {
     assert!(matches!(found, OpenError::Unusable { .. }), "{found:?}");
     assert_eq!(dir.all(), before);
 
-    writer(&dir).publish(&snapshot("1"), nothing).unwrap();
+    writer(&dir).publish(&snapshot("1"), None, nothing).unwrap();
     assert_eq!(read(&dir).unwrap(), (1, snapshot("1")));
     assert!(dir.index("-5").exists());
     let after = dir.all();
@@ -175,7 +175,7 @@ fn exp_res_006_a_build_uses_no_name_with_leftovers() {
         let dir = Dir::new(&format!("leftover{suffix}"));
         let leftover = beside(&dir.index(""), suffix);
         fs::write(&leftover, "leftover").unwrap();
-        writer(&dir).publish(&snapshot("1"), nothing).unwrap();
+        writer(&dir).publish(&snapshot("1"), None, nothing).unwrap();
         assert!(!dir.index("").exists() && dir.index("-2").exists());
         assert_eq!(fs::read(&leftover).unwrap(), b"leftover");
         assert_eq!(read(&dir).unwrap().0, 1);
@@ -186,7 +186,7 @@ fn exp_res_006_a_build_uses_no_name_with_leftovers() {
 fn exp_res_006_the_lock_shows_use_until_the_index_is_closed() {
     let dir = Dir::new("lock");
     let mut w = writer(&dir);
-    w.publish(&snapshot("1"), nothing).unwrap();
+    w.publish(&snapshot("1"), None, nothing).unwrap();
     let reader = Reader::open(&dir.0, &configuration()).unwrap();
     let lock = File::open(lock_path(&dir.index(""))).unwrap();
     let busy = || matches!(lock.try_lock(), Err(TryLockError::WouldBlock));
@@ -204,7 +204,7 @@ fn exp_res_006_the_lock_shows_use_until_the_index_is_closed() {
 #[test]
 fn exp_res_006_an_index_removed_during_the_wait_is_gone() {
     let dir = Dir::new("removed");
-    writer(&dir).publish(&snapshot("1"), nothing).unwrap();
+    writer(&dir).publish(&snapshot("1"), None, nothing).unwrap();
     let index = dir.index("");
     let lock = File::open(lock_path(&index)).unwrap();
     lock.try_lock().unwrap();
@@ -220,7 +220,7 @@ fn exp_res_006_an_index_removed_during_the_wait_is_gone() {
         lock.unlock().unwrap();
         assert!(matches!(waiting.join().unwrap(), Err(OpenError::NoIndex)));
     });
-    writer(&dir).publish(&snapshot("2"), nothing).unwrap();
+    writer(&dir).publish(&snapshot("2"), None, nothing).unwrap();
     assert_eq!(read(&dir).unwrap(), (1, snapshot("2")));
 }
 
@@ -266,7 +266,7 @@ fn exp_res_006_last_use_advances_at_most_once_a_day() {
 fn exp_res_006_a_read_only_location_gains_no_file() {
     use std::os::unix::fs::PermissionsExt;
     let dir = Dir::new("read-only");
-    writer(&dir).publish(&snapshot("1"), nothing).unwrap();
+    writer(&dir).publish(&snapshot("1"), None, nothing).unwrap();
     let lock = lock_path(&dir.index(""));
     let set = |mode| {
         for file in fs::read_dir(&dir.0).unwrap() {
@@ -306,7 +306,7 @@ fn exp_res_006_a_read_only_location_gains_no_file() {
 #[test]
 fn a_damaged_index_is_not_an_empty_one() {
     let dir = Dir::new("damaged");
-    writer(&dir).publish(&snapshot("1"), nothing).unwrap();
+    writer(&dir).publish(&snapshot("1"), None, nothing).unwrap();
     for suffix in ["-wal", "-shm"] {
         let _ = fs::remove_file(beside(&dir.index(""), suffix));
     }

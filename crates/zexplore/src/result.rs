@@ -6,6 +6,7 @@
 use crate::request::{Part, Refusal, Refused};
 use serde::{Deserialize, Serialize};
 use zexplore_index::snapshot::Snapshot;
+pub use zexplore_syntax::edges::EdgeKind;
 use zexplore_syntax::evidence::Evidence;
 use zexplore_syntax::facts::{Language, Lines, Position, SymbolKind};
 
@@ -35,16 +36,6 @@ pub struct Symbol {
     pub name_at: Position,
     pub citation: Citation,
     pub evidence: Evidence,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum EdgeKind {
-    Calls,
-    References,
-    Imports,
-    ReExports,
-    Implements,
 }
 
 /// One site that names the subject.
