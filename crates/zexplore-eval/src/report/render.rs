@@ -489,7 +489,7 @@ fn relied_on(start: &Start) -> String {
 /// An upper bound, so it is rounded up.
 fn age(ms: u64) -> String {
     match ms.div_ceil(60_000) {
-        1 => "at most 1 minute".into(),
+        0 | 1 => "at most 1 minute".into(),
         minutes if minutes < 120 => format!("at most {minutes} minutes"),
         _ => format!("at most {:.1} hours", ms.div_ceil(360_000) as f64 / 10.0),
     }

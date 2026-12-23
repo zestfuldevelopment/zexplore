@@ -155,18 +155,20 @@ impl Made {
 
     /// What the scheduler records right before a Codex request.
     fn codex_reading(&mut self, id: &str) {
-        let windows = [("codex/primary", 0.2), ("opaque-name/primary", 0.3)];
+        let used = |id: &str, percent: u32| {
+            json!({"limitId": id, "primary":
+            {"usedPercent": percent, "windowDurationMins": 10080, "resetsAt": RESETS}})
+        };
+        let reply = json!({"ordinaryUsageAllowed": true, "rateLimits": used("codex", 20),
+            "rateLimitsByLimitId": {"opaque-name": used("opaque-name", 30)}});
+        let (limits, refusal) = limits::account(&reply, BEGAN_MS / 1000);
+        assert_eq!((limits.windows.len(), refusal), (2, None));
         let reading = Entry::Reading {
             id: id.into(),
             after: false,
             credit: None,
             moved: None,
-            limits: Limits {
-                reports: 2,
-                highest: Some(0.3),
-                windows: windows.map(|(n, used)| (n.into(), used)).into(),
-                ..Limits::default()
-            },
+            limits,
             halt: None,
         };
         self.ledger.append(reading).unwrap();
