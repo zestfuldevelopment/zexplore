@@ -18,6 +18,7 @@ use crate::usage::Cli;
 use crate::{Result, digest, session};
 
 mod render;
+mod starts;
 
 pub const HELP: &str = "\
   report collect <study dir> <out.json> [--stopped-early] [<stage>=<grades.json>...]
@@ -59,6 +60,8 @@ pub struct Metrics {
     /// lower bound. They are not in `tokens`.
     unknown_runs: BTreeMap<String, u64>,
     unknown_grading: BTreeMap<String, u64>,
+    /// Every session, grading included, with the limit reading it relied on.
+    starts: Vec<starts::Start>,
     stages: Vec<Stage>,
 }
 
@@ -392,6 +395,7 @@ fn collect(dir: &Path, early: bool, grades: &BTreeMap<String, Value>) -> Result<
         credit_falls,
         unknown_runs: unknown(false),
         unknown_grading: unknown(true),
+        starts: starts::starts(dir, &ledger),
         stages,
     })
 }
@@ -502,8 +506,6 @@ fn attempt(
     let from = dir.join("runs").join(id);
     let record = from.join("record.json");
     let record = record.exists().then(|| read_json(&record)).transpose()?;
-    let aside = from.join("quarantine");
-    let captured = session::captured(if aside.is_dir() { &aside } else { &from });
     Ok(Attempt {
         id: id.into(),
         run: run.into(),
@@ -512,7 +514,7 @@ fn attempt(
         class,
         problems: problems.iter().map(|p| without_paths(p)).collect(),
         success: None,
-        windows: captured.map_or_else(|_| Vec::new(), |(s, more)| windows(cli, &s, &more)),
+        windows: captured_windows(cli, &from),
         record: record.as_ref().map(publishable),
     })
 }
@@ -606,6 +608,13 @@ fn refuse_private(text: &str, dir: &Path) -> Result<()> {
         }
     }
     Ok(())
+}
+
+/// The usage limits in the raw output of the session kept in `from`.
+fn captured_windows(cli: Cli, from: &Path) -> Vec<Window> {
+    let aside = from.join("quarantine");
+    let captured = session::captured(if aside.is_dir() { &aside } else { from });
+    captured.map_or_else(|_| Vec::new(), |(s, more)| windows(cli, &s, &more))
 }
 
 /// Whether a limit was reset between two readings. Its time of reset is not
