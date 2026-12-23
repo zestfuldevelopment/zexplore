@@ -507,6 +507,18 @@ fn exp_iso_001_one_grant_written_in_two_ways_has_one_index() {
     assert_eq!(named(&["app/config.py", "app", "app"]), app);
     assert_ne!(named(&["app/config.py"]), app);
     assert_ne!(dir.whole().configuration(), app);
+
+    // The first digits are the grant and the launcher's ignore rules, and nothing else.
+    let access = |digest: &Sha256| digest.as_str()[..ACCESS_DIGITS].to_owned();
+    let mut whole = dir.whole();
+    let before = whole.configuration();
+    assert_ne!(access(&before), access(&app));
+    assert_eq!(
+        before.as_str()[ACCESS_DIGITS..],
+        app.as_str()[ACCESS_DIGITS..]
+    );
+    whole.worktree.outer_ignore_rules = "*.log\n".into();
+    assert_ne!(access(&whole.configuration()), access(&before));
 }
 
 #[test]

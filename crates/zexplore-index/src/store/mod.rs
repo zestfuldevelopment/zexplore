@@ -7,7 +7,7 @@ mod place;
 mod tables;
 
 use crate::snapshot::{Sha256, Snapshot};
-pub use place::{FORMAT, WAIT};
+pub use place::{ACCESS_DIGITS, FORMAT, WAIT};
 use place::{InUse, Place, Purpose};
 use rusqlite::{Connection, ErrorCode, FileControl, OpenFlags, Transaction, TransactionBehavior};
 use std::path::Path;
@@ -104,8 +104,31 @@ pub struct Reader {
 }
 
 impl Reader {
+    /// The index for this configuration. Until that one is published, an older one for the same
+    /// grant and the same ignore rules from the launcher serves, if there is one. Each answer
+    /// names the configuration that it came from.
     pub fn open(dir: &Path, configuration: &Sha256) -> Result<Reader, OpenError> {
-        let Place { path, in_use } = place::find(dir, configuration, Purpose::Read, WAIT)?;
+        let own = place::find(dir, configuration, Purpose::Read, WAIT).and_then(Reader::at);
+        match &own {
+            Ok(reader) if generation(&reader.db)?.is_some() => return own,
+            Ok(_) | Err(OpenError::NoIndex | OpenError::Unusable { .. }) => {}
+            Err(_) => return own,
+        }
+        for path in place::with_same_access(dir, configuration)? {
+            // One that cannot be read now is no reason to refuse: it is only a stand-in.
+            let Ok(Some(place)) = place::enter(&path) else {
+                continue;
+            };
+            if let Ok(reader) = Reader::at(place)
+                && let Ok(Some(_)) = generation(&reader.db)
+            {
+                return Ok(reader);
+            }
+        }
+        own
+    }
+
+    fn at(Place { path, in_use }: Place) -> Result<Reader, OpenError> {
         let db = connect(&path, OpenFlags::SQLITE_OPEN_READ_ONLY, WAIT)?;
         Ok(Reader {
             db,

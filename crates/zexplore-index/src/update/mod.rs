@@ -6,7 +6,7 @@
 //! files in the grant are listed, read and resolved (EXP-ISO-001).
 use crate::data;
 use crate::snapshot::{Sha256, Snapshot, WORKTREE_RULE};
-use crate::store::{Content, OpenError, StoredFile, Update, View, Writer};
+use crate::store::{ACCESS_DIGITS, Content, OpenError, StoredFile, Update, View, Writer};
 use crate::worktree::{Change, Entry, Known, ListError, Listing, Worktree, changes};
 use crate::worktree::{in_parallel, sha256};
 use std::cell::OnceCell;
@@ -177,19 +177,27 @@ fn read(worktree: &Worktree, files: &[(&String, &Entry)]) -> Option<BTreeMap<Str
 impl Updater {
     /// Names the index: all that makes one useless as a whole. Contents of files are not in it,
     /// because an edit is an ordinary update of the same index (EXP-FRESH-002).
+    ///
+    /// The first digits stand for what decides which files are read. An index that differs only in
+    /// the others may serve until this one is built.
     pub fn configuration(&self) -> Sha256 {
-        let mut text = format!("zexplore-index-1\nrules {}\n", env!("ZEXPLORE_RULES"));
+        let mut access = match self.worktree.grant.starts() {
+            None => "whole repository\n".to_owned(),
+            Some(paths) => paths.iter().map(|path| format!("path {path}\n")).collect(),
+        };
+        // Last, because it can hold any text.
+        access += &format!("ignore\n{}", self.worktree.outer_ignore_rules);
+        let mut rest = format!("rules {}\n", env!("ZEXPLORE_RULES"));
         for grammar in [Grammar::Rust, Grammar::TypeScript, Grammar::Python] {
             let parser = grammar.producer();
-            text += &format!("parser {} {}\n", parser.name, parser.version);
+            rest += &format!("parser {} {}\n", parser.name, parser.version);
         }
-        match self.worktree.grant.starts() {
-            None => text += "whole repository\n",
-            Some(paths) => text.extend(paths.iter().map(|path| format!("path {path}\n"))),
-        }
-        // Last, because it can hold any text.
-        text += &format!("ignore\n{}", self.worktree.outer_ignore_rules);
-        sha256(text.as_bytes())
+        let (access, rest) = (sha256(access.as_bytes()), sha256(rest.as_bytes()));
+        let digits = [
+            &access.as_str()[..ACCESS_DIGITS],
+            &rest.as_str()[ACCESS_DIGITS..],
+        ];
+        Sha256::try_from(digits.concat()).expect("two halves of a digest")
     }
 
     /// Makes the index describe the files as they are now, or changes nothing. `most` is how many

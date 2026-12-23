@@ -404,23 +404,77 @@ fn a_damaged_index_is_not_an_empty_one() {
 
 /// Two first builds at the same moment can leave two indexes: see "Known limit" in decision 0001.
 #[test]
-fn exp_res_006_readers_and_writers_use_the_first_of_two_own_indexes() {
+fn exp_res_006_readers_and_writers_agree_on_one_of_two_own_indexes() {
     let dir = Dir::new("two");
     fs::write(dir.index(""), "in the way").unwrap();
     writer(&dir).publish(&snapshot("2"), None, nothing).unwrap();
     fs::remove_file(dir.index("")).unwrap();
     // As if the other build had not seen the second one.
-    let aside = dir.0.join("aside");
-    fs::rename(dir.index("-2"), &aside).unwrap();
-    fs::remove_file(beside(&dir.index("-2"), "-wal")).unwrap();
-    fs::remove_file(beside(&dir.index("-2"), "-shm")).unwrap();
+    let aside = Dir::new("aside");
+    for suffix in ["", "-wal", "-shm"] {
+        fs::rename(
+            beside(&dir.index("-2"), suffix),
+            aside.0.join(format!("db{suffix}")),
+        )
+        .unwrap();
+    }
     drop(writer(&dir));
-    fs::rename(&aside, dir.index("-2")).unwrap();
-    assert!(dir.index("").exists() && dir.index("-2").exists());
+    for suffix in ["", "-wal", "-shm"] {
+        fs::rename(
+            aside.0.join(format!("db{suffix}")),
+            beside(&dir.index("-2"), suffix),
+        )
+        .unwrap();
+    }
 
-    // Nothing was published in the first. That is no answer, and never the wrong one, although the
-    // second has one: reading it while writers fill the first would give answers that go back.
-    assert!(matches!(read(&dir), Err(OpenError::NoIndex)));
-    let next = writer(&dir).publish(&snapshot("1"), None, nothing).unwrap();
-    assert_eq!((next, read(&dir).unwrap()), (1, (1, snapshot("1"))));
+    // Writers use the first. The second serves until something is published there, and never after.
+    assert_eq!(read(&dir).unwrap(), (1, snapshot("2")));
+    writer(&dir).publish(&snapshot("1"), None, nothing).unwrap();
+    assert_eq!(read(&dir).unwrap(), (1, snapshot("1")));
+    writer(&dir).publish(&snapshot("3"), None, nothing).unwrap();
+    assert_eq!(read(&dir).unwrap(), (2, snapshot("3")));
+}
+
+#[test]
+fn exp_iso_001_an_old_index_serves_only_for_the_same_access() {
+    let dir = Dir::new("access");
+    let named = |access: &str, rest: &str| {
+        let digits = [
+            access.repeat(ACCESS_DIGITS),
+            rest.repeat(64 - ACCESS_DIGITS),
+        ];
+        Sha256::try_from(digits.concat()).unwrap()
+    };
+    let publish = |configuration: &Sha256, digit| {
+        let mut writer = Writer::open(&dir.0, configuration).unwrap();
+        writer.publish(&snapshot(digit), None, nothing).unwrap();
+    };
+    let served = |configuration: &Sha256| {
+        let mut reader = Reader::open(&dir.0, configuration)?;
+        let view = reader.view()?;
+        Ok::<_, OpenError>(view.snapshot)
+    };
+    let (old, new) = (named("a", "1"), named("a", "2"));
+    publish(&old, "1");
+    let before = dir.all();
+    assert_eq!(served(&new).unwrap(), snapshot("1"));
+
+    // Another grant never sees it, and does not even touch its lock.
+    let other = named("b", "1");
+    let index = dir.0.join(format!("index-v{FORMAT}-{}.db", old.as_str()));
+    let lock = File::open(lock_path(&index)).unwrap();
+    lock_alone(&lock);
+    assert!(matches!(served(&other), Err(OpenError::NoIndex)));
+    lock.unlock().unwrap();
+
+    // A new one that was begun and not finished does not take over yet.
+    drop(Writer::open(&dir.0, &new).unwrap());
+    assert_eq!(served(&new).unwrap(), snapshot("1"));
+    publish(&new, "2");
+    assert_eq!(served(&new).unwrap(), snapshot("2"));
+    assert_eq!(served(&old).unwrap(), snapshot("1"));
+    assert!(matches!(served(&other), Err(OpenError::NoIndex)));
+    let after = dir.all();
+    let main = index.file_name().unwrap().to_str().unwrap();
+    assert_eq!(after[main], before[main]);
 }

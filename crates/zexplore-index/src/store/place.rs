@@ -19,6 +19,10 @@ pub const APPLICATION_ID: u32 = 0x7a78_706c;
 /// Longest wait for another process.
 pub const WAIT: Duration = Duration::from_secs(2);
 const DAY: Duration = Duration::from_secs(24 * 60 * 60);
+/// How many digits of the digest in a name stand for the grant and the launcher's ignore rules. The
+/// others stand for the rest, such as parser versions. So a name alone shows which indexes a caller
+/// may read, and none of another grant is ever opened (EXP-ISO-001).
+pub const ACCESS_DIGITS: usize = 32;
 /// Names tried before giving up. Each one is taken by a file that must not be touched.
 const NAMES: u32 = 100;
 
@@ -160,6 +164,44 @@ pub struct Place {
 pub enum Purpose {
     Read,
     Build,
+}
+
+/// The indexes for the same grant and the same ignore rules from the launcher, newest first.
+pub fn with_same_access(dir: &Path, configuration: &Sha256) -> std::io::Result<Vec<PathBuf>> {
+    let start = format!(
+        "index-v{FORMAT}-{}",
+        &configuration.as_str()[..ACCESS_DIGITS]
+    );
+    let entries = match std::fs::read_dir(dir) {
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(vec![]),
+        entries => entries?,
+    };
+    let mut found = Vec::new();
+    for entry in entries {
+        let entry = entry?;
+        let name = entry.file_name();
+        let is_one = |name: &str| name.starts_with(&start) && name.ends_with(".db");
+        if name.to_str().is_some_and(is_one) {
+            let path = entry.path();
+            // The main file changes only at a checkpoint.
+            let changed = |path: &Path| path.metadata().and_then(|m| m.modified()).ok();
+            let newest = changed(&path).max(changed(&with_suffix(&path, "-wal")));
+            found.push((newest, path));
+        }
+    }
+    found.sort();
+    Ok(found.into_iter().rev().map(|(_, path)| path).collect())
+}
+
+/// Takes the lock of an index that is there now, without waiting.
+pub fn enter(path: &Path) -> Result<Option<Place>, OpenError> {
+    if content(path)? != Content::Ours {
+        return Ok(None);
+    }
+    let (in_use, _) = lock(path, Duration::ZERO)?;
+    let path = path.to_path_buf();
+    // It may have been removed before this process had the lock.
+    Ok((content(&path)? == Content::Ours).then_some(Place { path, in_use }))
 }
 
 /// Finds the index of this format and configuration, or for [`Purpose::Build`] a free name for
