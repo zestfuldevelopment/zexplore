@@ -35,7 +35,11 @@ fn overloads(b: &Builder, signature: Node, next: Node) -> bool {
         _ => false,
     };
     let name = |n: Node| n.child_by_field_name("name").map(|name| b.text(name));
-    fits && name(signature) == name(next)
+    // Members with computed keys are no symbols, so there is nothing to make one of them.
+    let computed = signature
+        .child_by_field_name("name")
+        .is_some_and(is_computed);
+    fits && !computed && name(signature) == name(next)
 }
 
 /// Walks the children. A declaration is told the line where its decorators or earlier
@@ -92,8 +96,13 @@ fn visit(b: &mut Builder, node: Node, scope: ScopeId, depth: u32, start: Option<
             } else {
                 SymbolKind::Function
             };
-            let def = b.define(kind, written(name), first, node, scope);
-            let inner = b.body(def, ScopeKind::Function);
+            // A member with a computed key is no symbol.
+            let inner = if is_computed(name) {
+                b.scope(scope, ScopeKind::Function)
+            } else {
+                let def = b.define(kind, written(name), first, node, scope);
+                b.body(def, ScopeKind::Function)
+            };
             if kind == SymbolKind::Function {
                 b.own_this.insert(inner);
             }
@@ -272,7 +281,9 @@ fn visit(b: &mut Builder, node: Node, scope: ScopeId, depth: u32, start: Option<
         }
         "public_field_definition" => {
             if let Some(name) = name {
-                b.define(SymbolKind::Field, written(name), first, node, scope);
+                if !is_computed(name) {
+                    b.define(SymbolKind::Field, written(name), first, node, scope);
+                }
                 computed_name(b, name, scope, d);
                 for child in children(node) {
                     if child != name {
@@ -450,10 +461,14 @@ fn object(
         }
         match (child.kind(), name) {
             ("method_definition", Some(name)) => {
-                b.object = variable.map(str::to_string);
-                let method = written(name);
-                let def = b.declare(SymbolKind::Method, method, line_of(child), child, scope);
-                let inner = b.body(def, ScopeKind::Function);
+                let inner = if is_computed(name) {
+                    b.scope(scope, ScopeKind::Function)
+                } else {
+                    b.object = variable.map(str::to_string);
+                    let method = written(name);
+                    let def = b.declare(SymbolKind::Method, method, line_of(child), child, scope);
+                    b.body(def, ScopeKind::Function)
+                };
                 b.own_this.insert(inner);
                 computed_name(b, name, scope, depth + 1);
                 for part in children(child) {
@@ -483,6 +498,7 @@ fn variable(b: &mut Builder, node: Node, scope: ScopeId, depth: u32, first: u32)
     let holds_definition = function.is_some() || value.is_some_and(|v| v.kind() == "class");
     if top
         && holds_definition
+        && name.kind() == "identifier"
         && let Some(written_type) = node.child_by_field_name("type")
     {
         walk(b, written_type, scope, depth);
@@ -894,6 +910,10 @@ fn computed_name(b: &mut Builder, name: Node, scope: ScopeId, depth: u32) {
     if name.kind() == "computed_property_name" {
         walk(b, name, scope, depth);
     }
+}
+
+fn is_computed(name: Node) -> bool {
+    name.kind() == "computed_property_name"
 }
 
 /// Whether a member's name is written out, not computed.
