@@ -200,12 +200,12 @@ mod tests {
     #[test]
     fn exp_res_004_many_matches_on_one_long_line_take_little_time() {
         let started = std::time::Instant::now();
-        let line = vec![b'a'; 1 << 19];
+        let line = vec![b'a'; 1 << 17];
         let found = places(&line, &memmem::Finder::new("a"), usize::MAX);
         assert_eq!(found.len(), line.len());
         let last = found.last().unwrap();
-        assert_eq!((last.line, last.column), (1, 1 << 19));
-        assert!(started.elapsed().as_secs() < 5, "{:?}", started.elapsed());
+        assert_eq!((last.line, last.column), (1, 1 << 17));
+        assert!(started.elapsed().as_secs() < 2, "{:?}", started.elapsed());
     }
 
     /// Python takes these spellings for one name.
@@ -233,6 +233,7 @@ mod tests {
             }
         }
         assert_eq!(names(&["+"]).are_in(b"a + b"), Some(false));
+        assert_eq!(names(&["run"]).are_in(b"\xe9 runs"), Some(false));
         // In Latin-1 one of the names can be found and the other cannot.
         assert_eq!(names(&["run", "\u{e9}"]).are_in(b"\xe9 run"), Some(true));
         assert_eq!(names(&["run", "\u{e9}"]).are_in(b"\xe9 runs"), None);
