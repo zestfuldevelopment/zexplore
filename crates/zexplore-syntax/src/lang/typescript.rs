@@ -302,7 +302,11 @@ fn visit(b: &mut Builder, node: Node, scope: ScopeId, depth: u32, start: Option<
                 }
             }
             if let Some(p) = pattern {
-                let from = taken_from(b, node, node.child_by_field_name("value"), scope);
+                // `import("x").then(({ run }) => ..)` takes `run` out of the module.
+                let from = match then_module(b, node) {
+                    Some(module) => Qualifier::Imported(module),
+                    None => taken_from(b, node, node.child_by_field_name("value"), scope),
+                };
                 member_reads(b, p, &from, scope, d);
                 // `constructor(private x: T)` declares a field of the class as well.
                 let mut cursor = node.walk();
@@ -426,7 +430,10 @@ fn visit(b: &mut Builder, node: Node, scope: ScopeId, depth: u32, start: Option<
                 .child_by_field_name("function")
                 .or_else(|| node.child_by_field_name("constructor"));
             if let Some(f) = f {
-                callee(b, f, scope, d);
+                match fixed_import(b, node) {
+                    Some((path, module)) => import_call(b, node, path, module, scope),
+                    None => callee(b, f, scope, d),
+                }
             }
             if let (Some(f), Some(a)) = (f, node.child_by_field_name("arguments")) {
                 set_members(b, f, a, scope);
@@ -438,6 +445,16 @@ fn visit(b: &mut Builder, node: Node, scope: ScopeId, depth: u32, start: Option<
             }
         }
         "member_expression" => member(b, node, SiteKind::Reference, scope, d),
+        // `api["run"]` reads what `api.run` reads.
+        "subscript_expression" => {
+            if let (Some(key), Some(object)) =
+                (key_name(b, node), node.child_by_field_name("object"))
+            {
+                let q = receiver(b, object, scope);
+                b.site(SiteKind::Reference, key, q, scope);
+            }
+            walk_children(b, node, scope, d, start);
+        }
         "identifier" | "type_identifier" | "shorthand_property_identifier" => {
             b.site(SiteKind::Reference, node, written_as(node), scope);
         }
@@ -527,7 +544,7 @@ fn variable(b: &mut Builder, node: Node, scope: ScopeId, depth: u32, first: u32)
         let from = taken_from(b, node, value, scope);
         let module = value
             .filter(|_| fixed && !top && name.kind() == "object_pattern")
-            .and_then(|v| namespace(b, v, scope));
+            .and_then(|v| namespace(b, v, scope).or_else(|| imported_module(b, v)));
         if module.is_none() {
             member_reads(b, name, &from, scope, depth);
         }
@@ -690,8 +707,21 @@ fn callee(b: &mut Builder, f: Node, scope: ScopeId, depth: u32) {
         "member_expression" => member(b, f, SiteKind::Call, scope, depth + 1),
         // `super(..)` is the base constructor, which the class already names.
         "super" => {}
+        // `slots["run"](..)` is `slots.run(..)`.
+        "subscript_expression" if key_name(b, f).is_some() => {
+            let (Some(key), Some(object)) = (key_name(b, f), f.child_by_field_name("object"))
+            else {
+                return;
+            };
+            let q = receiver(b, object, scope);
+            b.site(SiteKind::Call, key, q, scope);
+            walk(b, object, scope, depth + 1);
+        }
         _ => {
             let kind = match f.kind() {
+                // `list[1](..)` can call any function that is stored as a value.
+                "subscript_expression" if has_number_key(b, f) => SiteKind::ValueCall,
+                "subscript_expression" if has_well_known_key(b, f) => SiteKind::SymbolCall,
                 "subscript_expression" | "import" => SiteKind::ComputedCall,
                 _ => SiteKind::ValueCall,
             };
@@ -716,6 +746,9 @@ fn member(b: &mut Builder, node: Node, kind: SiteKind, scope: ScopeId, depth: u3
 
 /// What a member of `object` is looked up on.
 fn receiver(b: &Builder, object: Node, scope: ScopeId) -> Qualifier {
+    if let Some(module) = imported_module(b, object) {
+        return Qualifier::Imported(module);
+    }
     match object.kind() {
         "this" if is_class_this(b, scope) => Qualifier::SelfReceiver,
         "super" => Qualifier::Name("super".into()),
@@ -723,6 +756,185 @@ fn receiver(b: &Builder, object: Node, scope: ScopeId) -> Qualifier {
         _ => b
             .chain(object, "member_expression", "object", "property")
             .map_or(Qualifier::Expression, Qualifier::Name),
+    }
+}
+
+/// The text of a string or template that has nothing to work out in it.
+fn fixed_text(node: Node) -> Option<Node> {
+    if !matches!(node.kind(), "string" | "template_string") {
+        return None;
+    }
+    match children(node).as_slice() {
+        [text] if text.kind() == "string_fragment" => Some(*text),
+        _ => None,
+    }
+}
+
+/// The token of a key that names a member, as `run` in `slots["run"]`. A number is none.
+fn key_name<'a>(b: &Builder, subscript: Node<'a>) -> Option<Node<'a>> {
+    let key = fixed_text(subscript.child_by_field_name("index")?)?;
+    b.text(key).parse::<f64>().is_err().then_some(key)
+}
+
+fn has_number_key(b: &Builder, subscript: Node) -> bool {
+    subscript
+        .child_by_field_name("index")
+        .is_some_and(|index| match fixed_text(index) {
+            Some(text) => b.text(text).parse::<f64>().is_ok(),
+            None => index.kind() == "number",
+        })
+}
+
+/// Whether the key is one of the symbols that the language itself names.
+fn has_well_known_key(b: &Builder, subscript: Node) -> bool {
+    const WELL_KNOWN: &[&str] = &[
+        "asyncDispose",
+        "asyncIterator",
+        "dispose",
+        "hasInstance",
+        "isConcatSpreadable",
+        "iterator",
+        "match",
+        "matchAll",
+        "replace",
+        "search",
+        "species",
+        "split",
+        "toPrimitive",
+        "toStringTag",
+        "unscopables",
+    ];
+    let index = subscript.child_by_field_name("index");
+    index.is_some_and(|i| {
+        let object = i.child_by_field_name("object");
+        let property = i.child_by_field_name("property");
+        i.kind() == "member_expression"
+            && object.is_some_and(|o| o.kind() == "identifier" && b.text(o) == "Symbol")
+            && property.is_some_and(|p| WELL_KNOWN.contains(&b.text(p).as_str()))
+    })
+}
+
+/// `import("x")` with a fixed path: the token of the path and the module.
+fn fixed_import<'a>(b: &Builder, call: Node<'a>) -> Option<(Node<'a>, String)> {
+    if call.kind() != "call_expression" || call.child_by_field_name("function")?.kind() != "import"
+    {
+        return None;
+    }
+    let path = fixed_text(call.child_by_field_name("arguments")?.named_child(0)?)?;
+    Some((path, b.text(path)))
+}
+
+fn without_parentheses(mut node: Node) -> Node {
+    while node.kind() == "parenthesized_expression"
+        && let Some(inner) = node.named_child(0)
+    {
+        node = inner;
+    }
+    node
+}
+
+/// Whether `node` stands in a type, where nothing runs.
+fn in_type(node: Node) -> bool {
+    std::iter::successors(node.parent(), |p| p.parent())
+        .any(|p| p.kind().contains("type") && p.kind() != "type_assertion")
+}
+
+/// The module that `value` is: `await import("x")`, or in a type `import("x")`.
+fn imported_module(b: &Builder, value: Node) -> Option<String> {
+    let value = without_parentheses(value);
+    let call = match value.kind() {
+        "await_expression" => without_parentheses(value.named_child(0)?),
+        "call_expression" if in_type(value) => value,
+        _ => return None,
+    };
+    fixed_import(b, call).map(|(_, module)| module)
+}
+
+/// Whether an object pattern names all that it takes.
+fn names_all(pattern: Node) -> bool {
+    pattern.kind() == "object_pattern"
+        && children(pattern)
+            .iter()
+            .all(|entry| entry.kind() != "rest_pattern")
+}
+
+/// The function that `import("x").then(..)` calls with the module, if it is written there.
+fn then_callback(import: Node) -> Option<Node> {
+    let member = import
+        .parent()
+        .filter(|p| p.kind() == "member_expression")?;
+    let call = member.parent().filter(|p| p.kind() == "call_expression")?;
+    let first = call.child_by_field_name("arguments")?.named_child(0)?;
+    matches!(first.kind(), "arrow_function" | "function_expression").then_some(first)
+}
+
+/// The module that the parameter `declaration` is taken apart from, as the first parameter of
+/// such a function.
+fn then_module(b: &Builder, declaration: Node) -> Option<String> {
+    let list = declaration.parent()?;
+    let function = list.parent()?;
+    let call = function.parent()?.parent()?;
+    let member = call.child_by_field_name("function")?;
+    if member.kind() != "member_expression"
+        || b.text(member.child_by_field_name("property")?) != "then"
+        || list.named_child(0)? != declaration
+    {
+        return None;
+    }
+    let import = member.child_by_field_name("object")?;
+    let (_, module) = fixed_import(b, import)?;
+    (then_callback(import)? == function).then_some(module)
+}
+
+/// Whether the source shows each member that is taken from the module that `call` imports.
+fn names_what_it_takes(b: &Builder, call: Node) -> bool {
+    if in_type(call) {
+        return true;
+    }
+    let parent = call.parent();
+    let awaited = parent.is_some_and(|p| p.kind() == "await_expression");
+    let mut value = if awaited {
+        parent.unwrap_or(call)
+    } else {
+        call
+    };
+    while let Some(outer) = value.parent()
+        && outer.kind() == "parenthesized_expression"
+    {
+        value = outer;
+    }
+    let Some(user) = value.parent() else {
+        return false;
+    };
+    match user.kind() {
+        // Only what loading the module does.
+        "expression_statement" => true,
+        "member_expression" if awaited => true,
+        "variable_declarator" if awaited => user.child_by_field_name("name").is_some_and(names_all),
+        "member_expression" => {
+            let then = user
+                .child_by_field_name("property")
+                .is_some_and(|p| b.text(p) == "then");
+            then && then_callback(call).is_some_and(|function| {
+                // With no parameter it takes nothing.
+                let lone = function.child_by_field_name("parameter");
+                let list = function.child_by_field_name("parameters");
+                let first = list.and_then(|l| l.named_child(0));
+                let pattern = first.and_then(|p| p.child_by_field_name("pattern"));
+                lone.is_none() && (first.is_none() || pattern.is_some_and(names_all))
+            })
+        }
+        _ => false,
+    }
+}
+
+/// An import of a fixed path. It is one by a computed name only where the module is passed on
+/// whole and is of the repository.
+fn import_call(b: &mut Builder, call: Node, path: Node, module: String, scope: ScopeId) {
+    if names_what_it_takes(b, call) {
+        b.import(path, module, None, None, scope, false);
+    } else if let Some(f) = call.child_by_field_name("function") {
+        b.site(SiteKind::ModuleValue, f, Qualifier::Imported(module), scope);
     }
 }
 

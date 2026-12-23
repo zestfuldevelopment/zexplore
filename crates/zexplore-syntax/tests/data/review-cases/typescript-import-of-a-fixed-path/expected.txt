@@ -1,0 +1,23 @@
+# `import("x")` with a fixed path is an import of that path, where the source shows what is
+# taken from the module. A repository module that is passed on whole, and a path that is
+# worked out, stay imports by a computed name.
+b.ts:1 import none
+b.ts:1 run references Syntactic -> a.ts#run
+b.ts:1 run calls Syntactic -> a.ts#run
+b.ts:2 import none
+b.ts:2 ran calls Syntactic -> a.ts#ran
+b.ts:3 import none
+b.ts:4 import none
+b.ts:4 Foo references Syntactic -> a.ts#Foo
+b.ts:5 import none
+b.ts:6 import none
+b.ts:6 default references Syntactic -> a.ts#Box
+b.ts:6 Case calls Syntactic -> a.ts#Box
+b.ts:7 import none
+b.ts:7 ran references Syntactic -> a.ts#ran
+b.ts:7 ran calls Unresolved unresolved FunctionValue
+b.ts:8 import calls Unresolved unresolved ComputedName
+b.ts:9 import calls Unresolved unresolved ComputedName
+b.ts:10 import calls Unresolved unresolved ComputedName
+b.ts:11 import none
+b.ts:12 import calls Unresolved unresolved ComputedName

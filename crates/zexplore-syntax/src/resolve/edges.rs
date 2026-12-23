@@ -5,6 +5,7 @@ use std::rc::Rc;
 
 use super::builtins::is_builtin;
 use super::lookup::{Ancestor, Found, Trail, Want};
+use super::modules::Module;
 use super::{Item, Key, World};
 use crate::edges::{Edge, EdgeKind, Outcome, Reason, Target};
 use crate::evidence::EvidenceClass;
@@ -137,6 +138,30 @@ impl World<'_> {
                 let reason = match site.kind {
                     SiteKind::ComputedCall => Reason::ComputedName,
                     _ => Reason::FunctionValue,
+                };
+                self.emit(EdgeKind::Calls, name, from, Answer::Unresolved(reason), out);
+                return;
+            }
+            SiteKind::ModuleValue => {
+                // A module outside the repository has no symbol of ours to call.
+                let outside = match &site.qualifier {
+                    Qualifier::Imported(module) => {
+                        matches!(self.typescript_module(file, module), Module::External)
+                    }
+                    _ => false,
+                };
+                if !outside {
+                    let answer = Answer::Unresolved(Reason::ComputedName);
+                    self.emit(EdgeKind::Calls, name, from, answer, out);
+                }
+                return;
+            }
+            SiteKind::SymbolCall => {
+                // A `Symbol` of the source can be any value.
+                let own = self.lexical(file, site.scope, "Symbol", name.at, Want::Value, trail);
+                let reason = match own {
+                    Found::Missing => Reason::FunctionValue,
+                    _ => Reason::ComputedName,
                 };
                 self.emit(EdgeKind::Calls, name, from, Answer::Unresolved(reason), out);
                 return;
@@ -319,6 +344,18 @@ impl World<'_> {
                     Found::Missing => self.unknown(file, site.scope, &site.name),
                 }
             }
+            Qualifier::Imported(module) => match self.typescript_module(file, module) {
+                Module::External => Answer::External,
+                Module::Missing => Answer::Unresolved(Reason::NotFound),
+                Module::Found { item, guessed } => {
+                    trail.guessed |= guessed;
+                    match self.member(item, name, want, trail) {
+                        Found::Items(items) => Answer::To(items, Syntactic),
+                        Found::External => Answer::External,
+                        _ => Answer::Unresolved(Reason::NotFound),
+                    }
+                }
+            },
             Qualifier::Write => self.written(file, site.scope, name),
             Qualifier::Global { write: true } => self.written(file, 0, name),
             Qualifier::Global { write: false } => {
@@ -970,9 +1007,9 @@ impl World<'_> {
         let found = match (&import.member, facts.language) {
             // `import a.b` imports `a.b`, though the name it binds is `a`.
             (None, Language::Python) => match self.python_module(file, &import.module) {
-                super::modules::Module::Found { item, .. } => Found::Items(vec![item]),
-                super::modules::Module::External => Found::External,
-                super::modules::Module::Missing => Found::Missing,
+                Module::Found { item, .. } => Found::Items(vec![item]),
+                Module::External => Found::External,
+                Module::Missing => Found::Missing,
             },
             _ => self.import(file, id, trail),
         };
