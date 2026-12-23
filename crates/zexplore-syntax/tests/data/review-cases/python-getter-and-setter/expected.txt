@@ -1,6 +1,9 @@
 # Getter, setter and deleter are one symbol. Assigning it runs the setter and replaces nothing.
 # For the method Bag.value the name alone is compared, so it may be replaced.
 a.py:5 value references Syntactic -> a.py#Box.value
+# The decorators call methods of Python's own property, which are no unknown calls.
+a.py:5 setter calls Syntactic external
+a.py:10 deleter calls Syntactic external
 a.py:7 store calls Syntactic -> a.py#Box.store
 a.py:10 value references Syntactic -> a.py#Box.value
 a.py:12 held calls Syntactic -> a.py#Box.held
