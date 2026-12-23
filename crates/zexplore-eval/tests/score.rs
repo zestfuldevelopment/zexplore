@@ -216,6 +216,8 @@ fn example(labelling: &str) -> TempDir {
                 "dispatch": 0},
             "queries": {"complete": 2, "partial": 1},
         }},
+        "complete_answers": {"python": {"at_least": 1, "of": ["tiny: define-load"],
+            "may_be_partial": {"tiny: references-load-all": "e5 needs types"}}},
         "fixtures": {"tiny": {
             "manifest_sha256": manifest_sha256, "labels_sha256": labels_sha256,
         }},
@@ -442,6 +444,8 @@ fn exp_cov_003_no_uses_of_a_symbol_that_was_not_found_is_not_complete() {
                 "expected": {"completeness": "complete", "results": [], "blockers": []}});
             labels["queries"].as_array_mut().unwrap().push(query);
             floors["languages"]["python"]["queries"]["complete"] = json!(3);
+            let floor = &mut floors["complete_answers"]["python"];
+            floor["may_be_partial"]["tiny: references-run"] = json!("only for this test");
         });
         let report = graded(example("exhaustive").path(), &results);
         // One is in the answers already, for a labelled question.
@@ -498,6 +502,8 @@ fn exp_acc_005_queries_with_one_request_are_asked_once() {
         query["id"] = json!("references-load-all-again");
         labels["queries"].as_array_mut().unwrap().push(query);
         floors["languages"]["python"]["queries"]["complete"] = json!(3);
+        let floor = &mut floors["complete_answers"]["python"];
+        floor["may_be_partial"]["tiny: references-load-all-again"] = json!("only for this test");
     });
     assert_eq!(questions(fixtures.path()).unwrap().len(), 8);
     let report = graded(fixtures.path(), &faulty());
@@ -874,18 +880,131 @@ fn exp_cov_003_false_completeness_is_counted_alone() {
         failures(&report),
         ["false completeness: 1, and at most 0 is allowed"]
     );
+}
 
-    // Claiming nothing passes the floor, and the count shows that nothing was tested.
-    let mut lines = perfect();
-    for line in &mut lines {
+/// An engine that never claims `complete` claims nothing false, and fails all the same.
+#[test]
+fn exp_cov_003_too_few_complete_answers_fail() {
+    // Everything is right, but only these labelled queries are answered `complete`.
+    let claiming = |claims: &dyn Fn(&str) -> bool| {
+        let mut lines = perfect();
         let partial = definitions(vec![], vec![unresolved(&[], 0)]);
-        for part in parts {
-            line["result"][part] = partial[part].clone();
+        for line in &mut lines {
+            let fixture = line["fixture"].as_str().unwrap().to_string();
+            let labels = labels(&fixture);
+            let target = &line["request"]["target"];
+            let asks = |q: &&Value| {
+                let id = |s: &&Value| s["id"] == q["subject"];
+                let subject = list(&labels, "symbols").iter().find(id);
+                q["operation"] == line["request"]["operation"]
+                    && match subject {
+                        Some(s) => s["name"] == target["name"] && s["file"] == target["path"],
+                        None => q["name"] == target["name"],
+                    }
+            };
+            let query = list(&labels, "queries").iter().find(asks);
+            let kept =
+                query.is_some_and(|q| claims(&format!("{fixture}: {}", q["id"].as_str().unwrap())));
+            for part in ["status", "completeness"].into_iter().filter(|_| !kept) {
+                line["result"][part] = partial[part].clone();
+            }
+        }
+        graded(&corpus(), &lines)
+    };
+    let floors: Value =
+        serde_json::from_slice(&std::fs::read(corpus().join("floors.json")).unwrap()).unwrap();
+    let floors = &floors["complete_answers"];
+    let listed: Vec<&str> = ["python", "typescript"]
+        .iter()
+        .flat_map(|language| list(&floors[language], "of"))
+        .map(|id| id.as_str().unwrap())
+        .collect();
+
+    let report = claiming(&|_| false);
+    assert_eq!(report["complete_claims"], json!({"count": 0, "of": 65}));
+    let too_few = "complete answers: 0 of the 16 listed, and at least 15 are needed";
+    assert_eq!(failures(&report), [too_few, too_few]);
+    // Without compiler data no Rust answer is complete, so nothing is asked for there.
+    assert_eq!(report["languages"]["rust"]["passed"], true);
+
+    // The listed ones are enough, and one of them may be missing in each language.
+    let report = claiming(&|id| listed.contains(&id));
+    assert_eq!(report["passed"], true, "{:?}", failures(&report));
+    let python = "python-members: define-area";
+    let typescript = [
+        "typescript-members: references-member",
+        "typescript-members: define-area",
+    ];
+    let report = claiming(&|id| listed.contains(&id) && ![python, typescript[0]].contains(&id));
+    assert_eq!(report["passed"], true, "{:?}", failures(&report));
+    let of = |language: &str| report["languages"][language]["complete_claims"].clone();
+    assert_eq!(
+        of("python"),
+        json!({"definitions": {"count": 7, "of": 8},
+        "references": {"count": 8, "of": 13}, "listed": {"count": 15, "of": 16},
+        "at_least": 15, "not_complete": [python]})
+    );
+    assert_eq!(
+        of("typescript"),
+        json!({"definitions": {"count": 10, "of": 10},
+        "references": {"count": 5, "of": 22}, "listed": {"count": 15, "of": 16},
+        "at_least": 15, "not_complete": [typescript[0]]})
+    );
+
+    // Complete answers that are not on the list do not make up for two that are.
+    let report = claiming(&|id| !typescript.contains(&id));
+    let failed = "complete answers: 14 of the 16 listed, and at least 15 are needed";
+    assert_eq!(failures(&report), [failed]);
+    assert_eq!(report["passed"], false);
+
+    // A false claim is not counted as one.
+    let mut lines = perfect();
+    for (operation, target) in [
+        (
+            "references",
+            json!({"name": "Left", "path": "src/shapes.ts"}),
+        ),
+        ("definitions", json!({"name": "area"})),
+    ] {
+        let answer = answer(&mut lines, "typescript-members", operation, target);
+        for part in ["symbols", "sites"] {
+            if answer["answer"][part].is_array() {
+                answer["answer"][part] = json!([]);
+            }
         }
     }
     let report = graded(&corpus(), &lines);
-    assert_eq!(report["complete_claims"], json!({"count": 0, "of": 65}));
-    assert_eq!(report["passed"], true);
+    assert!(failures(&report).contains(&failed.to_string()));
+}
+
+/// Every answer that may be complete is either asked for or left out with a reason.
+#[test]
+fn exp_cov_003_the_floor_for_complete_answers_lists_each_once() {
+    let of = json!(["tiny: define-load", "tiny: references-load-all"]);
+    for (what, change) in [
+        (
+            "missing",
+            json!({"at_least": 1, "of": ["tiny: define-load"], "may_be_partial": {}}),
+        ),
+        (
+            "twice",
+            json!({"at_least": 1, "of": of,
+            "may_be_partial": {"tiny: references-load-all": "r"}}),
+        ),
+        (
+            "too many",
+            json!({"at_least": 3, "of": of, "may_be_partial": {}}),
+        ),
+        (
+            "unknown",
+            json!({"at_least": 1, "of": of, "may_be_partial": {"tiny: other": "r"}}),
+        ),
+    ] {
+        let fixtures =
+            relabelled(|_, floors| floors["complete_answers"]["python"] = change.clone());
+        let message = refused(fixtures.path(), &faulty());
+        assert!(message.contains("complete answers"), "{what}: {message}");
+    }
 }
 
 #[test]

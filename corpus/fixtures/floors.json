@@ -4,7 +4,7 @@
   "requirement": "EXP-ACC-005",
   "milestone": "ZE-M1",
   "declared": "2026-12-23",
-  "changes": "Version 2 adds eleven fixtures and lowers nothing: every fact and every limit of version 1 stays. The new fixtures cover forms that version 1 had none of, and a `complete` answer was found to be false on some of them. False completeness now counts in every question, and no longer only in the labelled ones. No engine was scored on the new fixtures before this version was approved.",
+  "changes": "Version 2 adds eleven fixtures and lowers nothing: every fact and every limit of version 1 stays. The new fixtures cover forms that version 1 had none of, and a `complete` answer was found to be false on some of them. False completeness now counts in every question, and no longer only in the labelled ones. A second floor for complete answers makes an engine that is never complete fail. No engine was scored on the new fixtures before this version was approved.",
   "basis": "Each label's `requires` field. ZE-M1 has no type checker and no macro expansion, so it must settle every fact labelled `syntax`. The parser spike's scores were known when this was written, and are not the basis.",
   "limits_of_use": "A check against known errors on small fixtures that the spike was tuned on. It does not estimate accuracy on other code.",
   "rules": [
@@ -16,7 +16,8 @@
     "Wrong counts every definition or reference that the grading table calls wrong, in any evidence class. Labelled candidates of an unresolvable site may be given as `inferred` candidates. Returning that site as a reference to one of them is wrong in any class.",
     "Overclaimed counts right targets returned with stronger evidence than the label allows.",
     "False completeness counts every definitions or references question that is answered `complete` when the labels allow only `partial`, or while results are missing. The score asks both questions for every labelled name, so this also covers questions that no label asks.",
-    "Always publish, without a floor: correct `complete` claims out of `queries.complete`, because an engine that never claims `complete` would pass the rule above; facts returned as `inferred`; disclosed and silent misses, apart; and scores by edge kind and evidence class, with counts. An empty class has no precision.",
+    "`complete_answers` is the other side of false completeness, so that an engine that never claims `complete` fails. `of` lists the labelled queries that graph-semantics.md lets an engine without types answer `complete`, worked out from the rules and the source and not from a run. At least nine in ten of them, rounded up, must be answered `complete` and be right. `may_be_partial` gives the reason for each other one. One false `complete` fails, whatever this floor says. If the rules become narrower, the list grows and never shrinks.",
+    "Always publish, without a floor: correct `complete` claims out of `queries.complete`, for definitions and references apart; facts returned as `inferred`; disclosed and silent misses, apart; and scores by edge kind and evidence class, with counts. An empty class has no precision.",
     "A changed label or a new fixture needs a new version of this file, with a reason and explore-lead's approval, before the affected score is run. No floor is lowered to pass."
   ],
   "at_most": {
@@ -96,6 +97,93 @@
       "queries": {
         "complete": 32,
         "partial": 6
+      }
+    }
+  },
+  "complete_answers": {
+    "python": {
+      "at_least": 15,
+      "of": [
+        "python-bindings-and-mentions: define-parse-config",
+        "python-bindings-and-mentions: define-start",
+        "python-bindings-and-mentions: references-width",
+        "python-lines-crlf: define-parse-config",
+        "python-lines-crlf: references-parse-config",
+        "python-lines-crlf: references-unused",
+        "python-lines-lf: define-parse-config",
+        "python-lines-lf: references-parse-config",
+        "python-lines-lf: references-unused",
+        "python-members: define-area",
+        "python-members: define-perimeter",
+        "python-members: references-unused-member",
+        "python-members: references-describe",
+        "python-similar-names: define-parse-config",
+        "python-similar-names: define-absent",
+        "python-similar-names: references-line-parser"
+      ],
+      "may_be_partial": {
+        "python-bindings-and-mentions: references-depth": "A use of it needs types",
+        "python-bindings-and-mentions: references-class": "The class is decorated",
+        "python-members: references-field": "It is used other than by a direct call or an import, so an open call counts against it",
+        "python-members: references-member": "It is used other than by a direct call or an import, so an open call counts against it",
+        "python-members: references-class": "It is used other than by a direct call or an import, so an open call counts against it"
+      }
+    },
+    "rust": {
+      "at_least": 0,
+      "of": [],
+      "may_be_partial": {
+        "rust-paths-and-patterns: define-level": "Without compiler data no answer about Rust is complete",
+        "rust-paths-and-patterns: define-absent": "Without compiler data no answer about Rust is complete",
+        "rust-paths-and-patterns: references-type": "Without compiler data no answer about Rust is complete",
+        "rust-paths-and-patterns: references-similar-type": "Without compiler data no answer about Rust is complete",
+        "rust-paths-and-patterns: references-trait": "Without compiler data no answer about Rust is complete",
+        "rust-paths-and-patterns: references-variant": "Without compiler data no answer about Rust is complete",
+        "rust-paths-and-patterns: references-tuple-variant": "Without compiler data no answer about Rust is complete",
+        "rust-paths-and-patterns: references-field": "Without compiler data no answer about Rust is complete",
+        "rust-paths-and-patterns: references-struct-pattern": "Without compiler data no answer about Rust is complete",
+        "rust-paths-and-patterns: references-function-level": "Without compiler data no answer about Rust is complete",
+        "rust-similar-names: define-parse-config": "Without compiler data no answer about Rust is complete",
+        "rust-similar-names: define-absent": "Without compiler data no answer about Rust is complete"
+      }
+    },
+    "typescript": {
+      "at_least": 15,
+      "of": [
+        "typescript-access-forms: define-parse-config",
+        "typescript-access-forms: define-value",
+        "typescript-members: define-area",
+        "typescript-members: define-perimeter",
+        "typescript-members: references-member",
+        "typescript-members: references-unused-member",
+        "typescript-members: references-describe",
+        "typescript-similar-names: define-parse-config",
+        "typescript-similar-names: define-absent",
+        "typescript-similar-names: references-line-parser",
+        "typescript-star-exports: define-parse-config",
+        "typescript-star-exports: define-absent",
+        "typescript-star-exports: references-legacy",
+        "typescript-star-exports: references-unused",
+        "typescript-typed-values: define-transform",
+        "typescript-typed-values: define-absent"
+      ],
+      "may_be_partial": {
+        "typescript-access-forms: references-current": "An open call uses its name",
+        "typescript-access-forms: references-legacy": "A use of it needs types",
+        "typescript-access-forms: references-accessor": "It is used other than by a direct call or an import, so an open call counts against it",
+        "typescript-access-forms: references-field": "It is used other than by a direct call or an import, so an open call counts against it",
+        "typescript-access-forms: references-base-method": "A use of it needs types",
+        "typescript-access-forms: references-subclass-method": "An open call uses its name",
+        "typescript-members: references-class": "It is used other than by a direct call or an import, so an open call counts against it",
+        "typescript-typed-values: references-type": "slots[SLOT] reads an object by a computed name, which counts against every symbol in this fixture",
+        "typescript-typed-values: references-type-all": "slots[SLOT] reads an object by a computed name, which counts against every symbol in this fixture",
+        "typescript-typed-values: references-key": "slots[SLOT] reads an object by a computed name, which counts against every symbol in this fixture",
+        "typescript-typed-values: references-key-name": "slots[SLOT] reads an object by a computed name, which counts against every symbol in this fixture",
+        "typescript-typed-values: references-enum": "slots[SLOT] reads an object by a computed name, which counts against every symbol in this fixture",
+        "typescript-typed-values: references-member-in-interface": "slots[SLOT] reads an object by a computed name, which counts against every symbol in this fixture",
+        "typescript-typed-values: references-member-in-class": "slots[SLOT] reads an object by a computed name, which counts against every symbol in this fixture",
+        "typescript-typed-values: references-variable": "slots[SLOT] reads an object by a computed name, which counts against every symbol in this fixture",
+        "typescript-typed-values: references-traced": "slots[SLOT] reads an object by a computed name, which counts against every symbol in this fixture"
       }
     }
   },

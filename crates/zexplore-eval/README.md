@@ -145,7 +145,7 @@ zexplore-eval score results results.jsonl --fixtures corpus/fixtures
 - **Precision** counts an overclaimed target as not right. It is `null` where nothing was claimed. The floors compare whole numbers and never the rates.
 - **False completeness** counts in every question, also in those that no label asks. One is enough to fail.
 - **Shown without a floor:** a right target with another edge or symbol kind.
-- **`complete_claims`** counts the correct complete answers. If it is 0, the floor for false completeness is met and shows nothing.
+- **`complete_claims`** counts the correct complete answers, for definitions and references apart. An engine that never claims `complete` would claim nothing false, so `floors.json` also lists the answers that the rules allow without types, and says how many of them must be complete. An answer counts only if it is right. For Rust none is asked for, because no answer about it is complete without compiler data.
 
 The labels and the floors are read when it runs. Do not build them into this program: an agent under test can read the program.
 
