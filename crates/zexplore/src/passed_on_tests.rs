@@ -97,6 +97,32 @@ fn exp_cov_002_a_module_that_is_passed_on_takes_its_symbols_with_it() {
         }
     }
 
+    // `export * as ns` offers the module under a name of its own.
+    let barrel = "export * as ns from './plugins';\n";
+    for (name, main) in [
+        (
+            "named namespace",
+            "import { ns } from './index';\nregister(ns);\n",
+        ),
+        (
+            "holder of a namespace",
+            "import * as all from './index';\nregister(all);\n",
+        ),
+    ] {
+        let main = format!("{main}{run}");
+        let files = [
+            (
+                "plugins.ts",
+                "export function load() {}\nexport function save() {}\n",
+            ),
+            ("index.ts", barrel),
+            ("main.ts", main.as_str()),
+        ];
+        if open_places(&files).is_empty() {
+            wrong.push(format!("typescript {name}"));
+        }
+    }
+
     let module = "def load():\n    pass\n\ndef save():\n    pass\n";
     let run = "def run(o):\n    o.go()\n";
     let python = [
@@ -132,6 +158,8 @@ fn exp_cov_002_a_module_that_is_passed_on_takes_its_symbols_with_it() {
             "from . import plugins\nregister(plugins)\n",
             true,
         ),
+        // The package has the module as an attribute.
+        ("package", "import pkg.plugins\nregister(pkg)\n", true),
     ];
     for (name, main, is_open) in python {
         let main = format!("{main}{run}");
