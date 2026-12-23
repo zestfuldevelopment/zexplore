@@ -60,7 +60,8 @@ The check scripts exit with an error on any outcome they do not expect. Known fa
 
 **What this does not show**
 
-- **It is only the store.** Parsing, resolving, the check for changes and the CLI and MCP layers are not in the query times. The target covers all of them.
+- **It is only the store.** Parsing, resolving, the check for changes, building the answer and the CLI and MCP layers are not in the query times. The target covers all that a warm query does.
+- **An edit of a very large file could make the next query take over 100 ms.** Storing django's largest file took 48.7 ms. The product's change check took 27 ms on django in a separate run, so the two come to about 76 ms before parsing and resolving. The target is a median of warm queries and does not include an update. ZEXP-64 is to measure the whole update.
 - **The product stores more.** The spike keeps a line and not a column, no parser facts and no candidates, so its database is smaller than the real one will be.
 - **Most uses have no target.** On django that is 486,582 of 627,959. The spike's resolver leaves them open, and the product's will give other numbers.
 - **Files were in the page cache.** A first query after a restart is slower and was not measured.
