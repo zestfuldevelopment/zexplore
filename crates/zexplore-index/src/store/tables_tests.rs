@@ -176,7 +176,7 @@ fn everything(dir: &Dir) -> String {
         let mut all = format!("{:?}\n{:?}\n", view.files().unwrap(), view.facts().unwrap());
         for name in ["parse_config", "run", "load"] {
             for d in view.definitions(name).unwrap() {
-                all += &format!("{:?}\n", view.names(d.key).unwrap());
+                all += &format!("{:?}\n", view.names(d.key, |_| true).unwrap());
                 let sites = view.references(d.key).unwrap();
                 all += &format!(
                     "{}#{} {:?} {sites:?}\n",
@@ -604,7 +604,7 @@ fn exp_cov_003_an_alias_is_a_name_of_its_target_only() {
             let found = view.definitions("parse_config").unwrap();
             found
                 .iter()
-                .map(|d| view.names(d.key).unwrap())
+                .map(|d| view.names(d.key, |_| true).unwrap())
                 .collect::<Vec<_>>()
         })
     };
@@ -742,7 +742,10 @@ fn exp_acc_001_a_file_is_a_module_that_only_its_path_finds() {
         assert_eq!((module.extent.first, module.extent.last), (1, 40));
         let uses = shown(&view.references(module.key).unwrap());
         assert_eq!(uses, ["src/main.py:2:8 Imports module"]);
-        assert_eq!(view.names(module.key).unwrap(), ["old"]);
+        assert_eq!(view.names(module.key, |_| true).unwrap(), ["old"]);
+        // An alias in another file is not given to someone who may not see that file (EXP-ISO-001).
+        let elsewhere = view.names(module.key, |path| path != "src/main.py");
+        assert!(elsewhere.unwrap().is_empty());
         // No token names it.
         assert!(view.definitions("").unwrap().is_empty());
         assert!(view.definitions("legacy").unwrap().is_empty());
