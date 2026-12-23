@@ -830,4 +830,8 @@ fn exp_acc_001_typescript_declarations_that_merge_are_one_symbol() {
     let exported: Vec<_> = f.exports.iter().filter(|e| e.scope == 0).collect();
     assert_eq!(exported.len(), 1);
     assert_eq!(exported[0].exported.text, "A");
+    // `namespace f.inner` exports `inner` from `f`.
+    let inner = f.exports.iter().find(|e| e.exported.text == "inner");
+    let holder = f.scopes[inner.unwrap().scope].definition.unwrap();
+    assert_eq!(f.definitions[holder].qualified_name, "f");
 }

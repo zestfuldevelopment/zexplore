@@ -8,8 +8,8 @@ use super::modules::Module;
 use super::rebound::When;
 use super::{Item, Key, World};
 use crate::facts::{
-    Binding, DefinitionId, Holds, ImportId, Language, Position, ScopeId, ScopeKind, SiteKind,
-    SymbolKind,
+    Binding, DefinitionId, Export, Holds, ImportId, Language, Position, Qualifier, ScopeId,
+    ScopeKind, SiteKind, SymbolKind,
 };
 
 /// How many imports, re-exports and supertypes a lookup follows one inside another.
@@ -251,24 +251,121 @@ impl World<'_> {
             return None;
         }
         let is_enum = facts.definitions[d].kind == SymbolKind::Enum;
-        let path = &self.files[file].path;
-        let all_exported = [".d.ts", ".d.mts", ".d.cts"]
-            .iter()
-            .any(|end| path.ends_with(end));
-        let shows = |other: &ScopeId| match facts.scopes[*other].kind {
-            ScopeKind::Module => {
-                let mut exports = facts.exports.iter();
-                all_exported || exports.any(|e| e.scope == *other && e.local.text == name)
-            }
-            ScopeKind::Type => is_enum,
-            _ => false,
-        };
         let others = self.bodies(file, d).filter(|other| *other != s);
-        let mut found = others
-            .filter(shows)
-            .filter_map(|other| self.bound(file, other, name, None, false, trail));
-        let first = found.next()?;
-        Some(found.fold(first, Found::and))
+        let found = others.filter_map(|other| match facts.scopes[other].kind {
+            ScopeKind::Module => self.shown(file, other, name, trail),
+            ScopeKind::Type if is_enum => self.bound(file, other, name, None, false, trail),
+            _ => None,
+        });
+        found.reduce(Found::and)
+    }
+
+    /// What the TypeScript namespaces that belong to a definition offer as `name` to code
+    /// outside them, all blocks together.
+    fn of_namespaces(
+        &self,
+        file: usize,
+        d: DefinitionId,
+        name: &str,
+        trail: &mut Trail,
+    ) -> Option<Found> {
+        let scopes = &self.files[file].facts.scopes;
+        self.bodies(file, d)
+            .filter(|s| scopes[*s].kind == ScopeKind::Module)
+            .filter_map(|s| self.shown(file, s, name, trail))
+            .reduce(Found::and)
+    }
+
+    /// What one block of a TypeScript namespace offers as `name` to code outside it: only what
+    /// it exports. In a declaration file that is all of it.
+    fn shown(&self, file: usize, s: ScopeId, name: &str, trail: &mut Trail) -> Option<Found> {
+        let path = &self.files[file].path;
+        let ends = [".d.ts", ".d.mts", ".d.cts"];
+        if ends.iter().any(|end| path.ends_with(end)) {
+            return self.bound(file, s, name, None, false, trail);
+        }
+        self.note(Key::Name {
+            path: path.clone(),
+            name: name.to_string(),
+        });
+        let facts = self.files[file].facts;
+        let of_name = |e: &&Export| e.scope == s && e.exported.text == name;
+        let exports: Vec<&Export> = facts.exports.iter().filter(of_name).collect();
+        let mut locals: Vec<&str> = exports.iter().map(|e| e.local.text.as_str()).collect();
+        locals.sort();
+        locals.dedup();
+        // An interface can be exported beside a function of its name that is not.
+        let is_exported = |item: &Item| match *item {
+            Item::Def(f, d) if f == file => {
+                let at = facts.definitions[d].name.at;
+                exports.iter().any(|e| e.clause || e.local.at == at)
+            }
+            _ => true,
+        };
+        let found = locals.into_iter().filter_map(|local| {
+            match self.bound(file, s, local, None, false, trail)? {
+                Found::Items(mut items) => {
+                    items.retain(is_exported);
+                    (!items.is_empty()).then_some(Found::Items(items))
+                }
+                found => Some(found),
+            }
+        });
+        found.reduce(Found::and)
+    }
+
+    /// What `name` means on a TypeScript class itself through a namespace that merged with it or
+    /// with a class above it, unless a member in between can hide that one. The facts do not
+    /// say whether such a member is static, so the answer is then a guess.
+    fn beside_class(
+        &self,
+        class: Item,
+        name: &str,
+        want: Want,
+        trail: &mut Trail,
+    ) -> Option<Found> {
+        let Item::Def(f, d) = class else { return None };
+        let facts = self.files[f].facts;
+        let definition = &facts.definitions[d];
+        if facts.language != Language::TypeScript || definition.kind != SymbolKind::Class {
+            return None;
+        }
+        self.note(Key::Members(definition.name.text.clone()));
+        let found = self.of_namespaces(f, d, name, trail);
+        let found = found.and_then(|found| self.filter(found, want, Language::TypeScript));
+        if found.is_some() || !trail.enter(Step::Supertypes(class)) {
+            return found;
+        }
+        let mut above = None;
+        for body in self.bodies(f, d) {
+            for &site in self.bases.get(&(f, body)).into_iter().flatten() {
+                // What a class only implements gives it nothing.
+                let named = &facts.sites[site].qualifier;
+                let extends = !matches!(named, Qualifier::Type | Qualifier::TypeMember(_));
+                if let Some(base) = self.base(f, site, trail).one().filter(|_| extends) {
+                    above = above.or_else(|| self.beside_class(base, name, want, trail));
+                }
+            }
+        }
+        trail.leave();
+        if above.is_some() && !self.own_members(class, name).0.is_empty() {
+            trail.guessed = true;
+            return None;
+        }
+        above
+    }
+
+    /// What `this.name` or `super.name` means where the object is a `ty`. In a static method
+    /// of a TypeScript class it is the class itself, which has what its namespaces export. The
+    /// facts do not say which it is, so the answer is a guess where both have the name.
+    pub(super) fn on_this(&self, ty: Item, name: &str, want: Want, trail: &mut Trail) -> Found {
+        let beside = self.beside_class(ty, name, want, trail);
+        let found = self.type_member(ty, name, want, trail);
+        trail.guessed |= beside.is_some();
+        match beside {
+            Some(beside) if found == Found::Missing => beside,
+            _ => found,
+        }
     }
 
     /// Whether `s`, seen from `from` inside it, has `name` as a member only, which a bare
@@ -661,11 +758,19 @@ impl World<'_> {
         let definition = &facts.definitions[d];
         let found = match definition.kind {
             SymbolKind::Module => self.module_member(container, name, trail),
+            SymbolKind::Enum if !definition.merged.is_empty() => {
+                let named = self.of_namespaces(f, d, name, trail);
+                let named = named.and_then(|found| self.filter(found, want, facts.language));
+                named.unwrap_or_else(|| self.type_member(container, name, want, trail))
+            }
             SymbolKind::Struct
             | SymbolKind::Enum
             | SymbolKind::Class
             | SymbolKind::Interface
-            | SymbolKind::EnumMember => self.type_member(container, name, want, trail),
+            | SymbolKind::EnumMember => match self.beside_class(container, name, want, trail) {
+                Some(found) => found,
+                None => self.type_member(container, name, want, trail),
+            },
             // A method of an object literal is named after the variable that holds it.
             SymbolKind::Constant | SymbolKind::Variable => {
                 let qualified = format!("{}.{name}", definition.qualified_name);
@@ -674,8 +779,7 @@ impl World<'_> {
             }
             // Of a TypeScript function, only the namespaces that merged with it.
             SymbolKind::Function if !definition.merged.is_empty() => {
-                let bound = |s: &ScopeId| self.bound(f, *s, name, None, false, trail);
-                let found = definition.merged.iter().find_map(bound);
+                let found = self.of_namespaces(f, d, name, trail);
                 found.unwrap_or(Found::Missing)
             }
             _ => Found::Missing,
@@ -734,18 +838,14 @@ impl World<'_> {
         if language == Language::TypeScript && scope == 0 && self.has_exports(file) {
             return self.exported(file, name, trail);
         }
-        let mut own = match self.rebound(file, scope, name, When::After, trail) {
+        if let (Item::Def(_, d), Language::TypeScript) = (module, language) {
+            let found = self.of_namespaces(file, d, name, trail);
+            return found.unwrap_or(Found::Missing);
+        }
+        let own = match self.rebound(file, scope, name, When::After, trail) {
             Some(found) => found,
             None => self.bound(file, scope, name, None, false, trail),
         };
-        if let Item::Def(_, d) = module {
-            for more in &self.files[file].facts.definitions[d].merged {
-                own = match (own, self.bound(file, *more, name, None, false, trail)) {
-                    (Some(one), Some(other)) => Some(one.and(other)),
-                    (one, other) => one.or(other),
-                };
-            }
-        }
         let found = own.or_else(|| self.globbed(file, scope, name, Want::Value, trail));
         let package = match module {
             Item::File(f) => self.files[f].path.strip_suffix("__init__.py"),
@@ -834,7 +934,11 @@ impl World<'_> {
             return (inherent, by_trait);
         };
         let mut scopes = Vec::new();
-        scopes.extend(self.bodies(f, d).map(|body| (f, body, false)));
+        // What a namespace beside a TypeScript class has is no member of its instances.
+        let kinds = &self.files[f].facts.scopes;
+        let bodies = self.bodies(f, d);
+        let bodies = bodies.filter(|body| kinds[*body].kind != ScopeKind::Module);
+        scopes.extend(bodies.map(|body| (f, body, false)));
         for block in self.impls.get(&ty).into_iter().flatten() {
             scopes.push((block.file, block.scope, block.of.is_some()));
         }
