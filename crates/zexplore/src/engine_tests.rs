@@ -84,7 +84,8 @@ impl Project {
         let snapshot = Snapshot {
             rule: WORKTREE_RULE.into(),
             digest: listing.digest.clone(),
-            configuration_digest: self.engine.configuration.clone(),
+            // Not the one that chose the index file: files such as `.gitignore` count here too.
+            configuration_digest: Sha256::try_from("d".repeat(64)).unwrap(),
             uncommitted_changes: listing.uncommitted_changes,
             content_state: listing.content_state,
             base: None,
@@ -647,6 +648,58 @@ fn exp_iso_001_a_narrowed_scope_limits_results_and_reasons() {
     let elsewhere = with(references("parse_config"), "scope", json!(["main.py"]));
     let elsewhere = project.ask(elsewhere);
     assert_eq!(codes(&elsewhere), ["subject_not_found"]);
+}
+
+/// EXP-FRESH-004: a target can depend on a file that the request leaves out, such as one that
+/// passes a name on or a `tsconfig.json`. If that file changed, a use may be wrong or missing.
+#[test]
+fn exp_fresh_004_a_change_outside_the_requested_scope_can_move_a_reference() {
+    let main =
+        "from between import parse_config\n\ndef run(text):\n    return parse_config(text)\n";
+    let files = [
+        ("config.py", CONFIG),
+        ("legacy.py", LEGACY),
+        ("between.py", "from config import parse_config\n"),
+        ("main.py", main),
+    ];
+    let use_of_it = edge(
+        "calls",
+        "main.py#run",
+        ("main.py", 4, 12, "parse_config"),
+        exact("config.py#parse_config"),
+    );
+    let project = Project::new("moved", &files, &[use_of_it]);
+    let some = |request| {
+        with(
+            request,
+            "scope",
+            json!(["config.py", "legacy.py", "main.py"]),
+        )
+    };
+    let of = |path| project.ask(some(in_file("parse_config", path)));
+    assert_eq!(of("config.py").status, Status::Complete);
+    assert_eq!(of("legacy.py").status, Status::Complete);
+
+    // Now `main.py` calls the other one, and none of the requested files changed.
+    project.write("between.py", "from legacy import parse_config\n");
+    let elsewhere = [Gap::StaleFiles {
+        paths: vec![],
+        list_complete: false,
+    }];
+    for path in ["config.py", "legacy.py"] {
+        let result = of(path);
+        assert_eq!(gaps(&result), elsewhere, "{path}");
+        assert!(!serde_json::to_string(&result).unwrap().contains("between"));
+    }
+    // A definition comes from its own file only.
+    let defined = project.ask(some(definitions("parse_config")));
+    assert_eq!(defined.status, Status::Complete);
+    // The digest is the one of the generation (EXP-FRESH-002).
+    let of_generation = defined.snapshot.unwrap().configuration_digest;
+    assert_eq!(of_generation, Sha256::try_from("d".repeat(64)).unwrap());
+    // What nobody asked about stays complete once it is indexed again.
+    project.index(&[]);
+    assert_eq!(of("legacy.py").status, Status::Complete);
 }
 
 /// EXP-COV-002: a path that leads nowhere, or through a link, is not a verified "none".

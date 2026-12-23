@@ -18,7 +18,7 @@ use std::time::Instant;
 use zexplore_index::data::identifiers;
 use zexplore_index::snapshot::{ContentState, Sha256, Snapshot, WORKTREE_RULE};
 use zexplore_index::store::{
-    First, Open, OpenError, Problem, Reader, StoredDefinition, StoredSite, View,
+    First, Open, OpenError, Problem, Reader, StoredDefinition, StoredFile, StoredSite, View,
 };
 use zexplore_index::worktree::{
     Entry, Known, ListError, Listing, Scope, Worktree, changes, digest,
@@ -125,26 +125,37 @@ impl Engine {
             reader => reader?,
         };
         let view = reader.view()?;
-        let files = view.files()?.into_iter();
-        let files: Vec<_> = files.filter(|file| scope.contains(&file.path)).collect();
-        let indexed: BTreeMap<String, Entry> = files
-            .iter()
-            .map(|file| (file.path.clone(), file.entry.clone()))
-            .collect();
+        let files = view.files()?;
         let context = view.check_context()?.unwrap_or_default();
-        let records = files.into_iter().map(|f| (f.path, f.entry, f.check_record));
-        let mut known = Known::restore(scope.clone(), &context, records);
-        let narrowed = accepted.scope.as_deref();
-        let listing = self
-            .worktree
-            .check(narrowed, &mut known)
-            .map_err(|e| match e {
+        // What was indexed in a scope, and what is there now.
+        let compare = |scope: &Scope, narrowed| {
+            let files = files.iter().filter(|file| scope.contains(&file.path));
+            let entry = |file: &StoredFile| (file.path.clone(), file.entry.clone());
+            let indexed: BTreeMap<String, Entry> = files.clone().map(entry).collect();
+            let record = |f: &StoredFile| (f.path.clone(), f.entry.clone(), f.check_record.clone());
+            let mut known = Known::restore(scope.clone(), &context, files.map(record));
+            let listing = self.worktree.check(narrowed, &mut known);
+            let listing = listing.map_err(|e| match e {
                 ListError::Scope(e) => bad_scope(e),
                 ListError::Moving => {
                     let text = "the repository kept changing, try again";
                     Failed(FailureCode::ReadError, text.into())
                 }
             })?;
+            Ok::<_, Failed>((indexed, listing))
+        };
+        let narrowed = accepted.scope.as_deref();
+        // The target of a use can depend on any file in the grant, such as one that passes the
+        // name on. A definition comes from its own file.
+        let mut moved = false;
+        if references && narrowed.is_some() {
+            let (indexed, listing) = compare(grant, None)?;
+            let unread = |path: &String| indexed.get(path) == Some(&Entry::Unread);
+            let mut changed = changes(&indexed, &listing.entries).into_keys();
+            moved = listing.git_error.is_some()
+                || changed.any(|path| !scope.contains(&path) && !unread(&path));
+        }
+        let (indexed, listing) = compare(&scope, narrowed)?;
 
         checked();
         let requested = [narrowed, path.as_ref().map(std::slice::from_ref)];
@@ -157,6 +168,7 @@ impl Engine {
             defined_in,
             indexed,
             listing,
+            moved,
             read: BTreeMap::new(),
             limits: &accepted.limits,
             started,
@@ -199,6 +211,8 @@ struct Work<'a> {
     indexed: BTreeMap<String, Entry>,
     /// What is there now.
     listing: Listing,
+    /// Whether a file changed that the request leaves out, so that a target may be another one.
+    moved: bool,
     /// Paths that differ between the two, or that differed when a citation was opened.
     changed: BTreeSet<String>,
     /// The bytes of the files that were opened.
@@ -378,10 +392,10 @@ impl Work<'_> {
         let macros = files.map(|(path, _)| path.clone()).collect();
 
         let mut gaps = vec![];
-        if !stale.is_empty() || !all_listed {
+        if !stale.is_empty() || !all_listed || self.moved {
             let (paths, total) = first(stale);
             gaps.push(Gap::StaleFiles {
-                list_complete: all_listed && paths.len() as u64 == total,
+                list_complete: all_listed && !self.moved && paths.len() as u64 == total,
                 paths,
             });
         }
@@ -501,7 +515,7 @@ impl Work<'_> {
         Snapshot {
             rule: WORKTREE_RULE.into(),
             digest: digest(&self.indexed),
-            configuration_digest: self.engine.configuration.clone(),
+            configuration_digest: then.configuration_digest.clone(),
             // These compare the files on disk with the commit, and not the indexed ones.
             uncommitted_changes: now.uncommitted_changes.filter(|_| same),
             content_state: if same {
