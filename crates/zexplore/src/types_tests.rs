@@ -198,3 +198,38 @@ fn exp_cov_003_the_rule_for_types_covers_nothing_else() {
         assert_eq!(places, ["run.ts:2:3"], "{line}");
     }
 }
+
+/// A type gets another name only where its own is written, or through `default` and `export =`.
+/// Each of these can hide a use that is no call, so the rule must not make them complete.
+#[test]
+fn exp_cov_003_a_type_with_another_name_is_not_ruled_out() {
+    let own = ("app/turn.ts", "export interface Turn { size: number }\n");
+    let name = "import { Turn } from \"../app/turn\";\n";
+    let all = "import * as t from \"../app/turn\";\n";
+    for (gives, takes) in [
+        (
+            format!("{name}export = Turn;\n"),
+            "import Any = require(\"../lib/b\");",
+        ),
+        (
+            format!("{name}export default Turn;\n"),
+            "import Any from \"../lib/missing\";",
+        ),
+        (
+            "export { Turn as Any } from \"../app/turn\";\n".into(),
+            "import { Any } from \"../lib/missing\";",
+        ),
+        (
+            format!("{all}export import Any = t.Turn;\n"),
+            "import { Any } from \"../lib/b\";",
+        ),
+    ] {
+        let takes = format!("{takes}\nexport const run = (f: any, o: Any) => f(o);\n");
+        let files = [own, ("lib/b.ts", gives.as_str()), ("app/use.ts", &takes)];
+        let project = records::resolved("types-renamed", &files);
+        for scope in [json!(["app"]), json!(["app", "lib"])] {
+            let result = project.ask(with(references("Turn"), "scope", scope));
+            assert_eq!(result.status, Status::Partial, "{gives}{takes}");
+        }
+    }
+}

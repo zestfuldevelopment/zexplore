@@ -350,10 +350,12 @@ Any other place makes the answer partial, and the reason names it. That the reso
 
 - **A member in a pattern,** as in `const { parse } = config`. It reads a member and declares a variable.
 - **Both uses in `{ parse }`,** the variable and the field.
-- **`import x from "./a"`,** if the subject is a default export. It takes what `./a` calls `default` and can give it any name.
+- **`import x from "./a"`,** if any file makes the subject its default export. It takes what `./a` calls `default` and can give it any name.
 - **`export = parse`** always makes the answer partial, because the resolver does not follow `import x = require("./a")`.
 
 **A string that is only the name, or a path with it, also makes the answer partial:** `ForeignKey("Article")`, `patch("app.Article")`, `load("./parse")`. Something may turn it into a use, as with a name in a [data file](#data-files). So does any string with the name in a Python annotation, such as `"list[Article]"`. The names in Python's `__all__` do not, because the resolver follows them. None of this makes the string an edge or changes a label.
+
+**A question limited to a folder** also needs the other files that the caller may read. One of them can give the subject a new name, as in `export import Other = t.Turn`, and the folder then uses only that name. So look for the subject's names there too. Each place must be one of those listed above, or a direct call, which gives no name. Any other place makes the answer partial. The answer then points at the definition and never names the file outside the folder. A file that the caller may not read changes nothing.
 
 **What this cannot see:** a name that is put together when the program runs, such as `"Art" + "icle"` or `f"{kind}cle"`.
 
