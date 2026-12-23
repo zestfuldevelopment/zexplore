@@ -98,6 +98,12 @@ fn visit(b: &mut Builder, node: Node, scope: ScopeId, depth: u32, start: Option<
                     && c.named_child(0)
                         .is_some_and(|e| b.text(e) == "staticmethod")
             });
+            // Also `abc.abstractclassmethod`.
+            let is_class_method = children(node).iter().any(|c| {
+                c.kind() == "decorator"
+                    && c.named_child(0)
+                        .is_some_and(|e| b.text(e).ends_with("classmethod"))
+            });
             let name = declared(b, node).unwrap_or_default();
             let decorators = children(node).into_iter();
             let accessor = decorators
@@ -105,6 +111,7 @@ fn visit(b: &mut Builder, node: Node, scope: ScopeId, depth: u32, start: Option<
                 .find_map(|c| accessor(b, c, &name));
             for child in children(node) {
                 b.is_static = is_static && child.kind() == "function_definition";
+                b.is_class_method = is_class_method && child.kind() == "function_definition";
                 b.accessor = accessor.filter(|_| child.kind() == "function_definition");
                 visit(b, child, scope, d, Some(first));
             }
@@ -135,6 +142,9 @@ fn visit(b: &mut Builder, node: Node, scope: ScopeId, depth: u32, start: Option<
             };
             if std::mem::take(&mut b.is_static) {
                 b.own_this.insert(inner);
+            }
+            if std::mem::take(&mut b.is_class_method) {
+                b.class_methods.insert(inner);
             }
             function_parts(b, node, inner, d);
         }
@@ -247,6 +257,9 @@ fn visit(b: &mut Builder, node: Node, scope: ScopeId, depth: u32, start: Option<
         "global_statement" | "nonlocal_statement" => {
             for child in children(node) {
                 let text = b.text(child);
+                if node.kind() == "global_statement" {
+                    b.globals.insert((scope, text.clone()));
+                }
                 b.elsewhere.insert((scope, text));
             }
         }
@@ -273,6 +286,12 @@ fn visit(b: &mut Builder, node: Node, scope: ScopeId, depth: u32, start: Option<
                 keywords(b, node, args, scope);
                 if let Some(f) = node.child_by_field_name("function") {
                     set_attribute(b, f, args, scope);
+                    // `patch = classmethod(patch)`
+                    if b.text(f).ends_with("classmethod")
+                        && let Some(of) = args.named_child(0)
+                    {
+                        b.made_class_methods.insert((scope, b.text(of)));
+                    }
                 }
                 walk(b, args, scope, d);
             }
@@ -683,7 +702,6 @@ fn assigned_member(b: &mut Builder, target: Node, scope: ScopeId) {
 /// Records that `object.member` is set, for the case that it is a property.
 fn sets_property(b: &mut Builder, object: Node, member: String, scope: ScopeId) {
     match object.kind() {
-        "identifier" if is_own_object(b, object, scope) && b.text(object) == "self" => {}
         "identifier" => {
             let object = b.text(object);
             b.assigned_on.push((scope, object, member));

@@ -880,14 +880,21 @@ impl Work<'_> {
     }
 
     /// Whether a decorator or an attribute may have received the symbol. The index does not record
-    /// it, so this looks for its sign between the start of the definition and the name. It also
-    /// takes a sign in a comment there for one, which is cautious.
+    /// it, so this looks for its sign between the start of each declaration and the name in it. It
+    /// also takes a sign in a comment there for one, which is cautious.
     fn is_decorated(&mut self, subject: &StoredDefinition) -> Result<bool, Stop> {
-        let (first, last) = (subject.extent.first as usize, subject.name.at.line as usize);
-        let mut lines = self.bytes(&subject.path)?.split(|&b| b == b'\n');
-        let before = lines.by_ref().skip(first.saturating_sub(1));
-        let mut before = before.take((last + 1).saturating_sub(first));
-        Ok(before.any(|line| line.contains(&b'@') || line.windows(2).any(|two| two == b"#[")))
+        let others = subject.declarations.iter();
+        let others = others.map(|d| (d.extent.first, d.at.line));
+        let mut places = vec![(subject.extent.first, subject.name.at.line)];
+        places.extend(others);
+        let lines = self.bytes(&subject.path)?.split(|&b| b == b'\n');
+        let is_sign = |line: &[u8]| line.contains(&b'@') || line.windows(2).any(|two| two == b"#[");
+        let mut signs = (1..).zip(lines).filter(|(_, line)| is_sign(line));
+        Ok(signs.any(|(n, _)| {
+            places
+                .iter()
+                .any(|(first, last)| (*first..=*last).contains(&n))
+        }))
     }
 
     /// The bytes that were indexed, for the files in scope only (EXP-ISO-001).
