@@ -68,7 +68,7 @@ When no work started, zexplore read no file of the repository except its own set
 
 ### Why an answer is partial
 
-A partial answer lists every reason that applies. A reason with a list of files or sites gives the first ones and the total number in scope. The [completeness rules](design/graph-semantics.md#completeness) say when an answer may be complete. As with reason codes, new ones can be added.
+A partial answer lists every reason that applies. A reason with a list of files or sites gives the first ones and the total number in scope. The exception is `stale_files`: its list can be incomplete because the number is not known, and its flag says so. The [completeness rules](design/graph-semantics.md#completeness) say when an answer may be complete. As with reason codes, new ones can be added.
 
 | Code | Meaning |
 | --- | --- |
