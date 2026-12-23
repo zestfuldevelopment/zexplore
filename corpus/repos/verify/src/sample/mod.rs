@@ -4,6 +4,7 @@
 pub mod commands;
 pub mod cost;
 pub mod draw;
+pub mod folder;
 pub mod labels;
 pub mod lex;
 pub mod readable;

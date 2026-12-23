@@ -20,7 +20,7 @@ const NAMES: usize = 50;
 const LINES: usize = 20;
 pub const SYMBOLS: usize = 10;
 /// A symbol whose name appears more often is passed over in D.
-const MOST_USES: usize = 60;
+pub const MOST_USES: usize = 60;
 /// Fewer complete claims that are a test, in one repository, show nothing about the others.
 pub const TESTS: usize = 5;
 
@@ -77,7 +77,7 @@ pub struct Sample<'a> {
     counts: BTreeMap<&'a str, usize>,
 }
 
-fn place(value: &Value) -> Option<Place> {
+pub(super) fn place(value: &Value) -> Option<Place> {
     let number = |key: &str| usize::try_from(value[key].as_u64()?).ok();
     Some(Place {
         path: value["path"].as_str()?.to_string(),
@@ -86,7 +86,7 @@ fn place(value: &Value) -> Option<Place> {
     })
 }
 
-fn shown(place: &Place) -> Value {
+pub(super) fn shown(place: &Place) -> Value {
     json!({"path": place.path, "line": place.line, "column": place.column})
 }
 

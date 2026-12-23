@@ -8,7 +8,8 @@ const USAGE: &str = "usage: zexplore-corpus --cache <dir> [--root <repo>] <comma
   queries             write the query list for the speed target and print its digest
   freeze <file>...    print the digest of the corpus plus these instruction files
   sample <folder> units | check <labels> | compare units | compare readers | compare whole |
-                  compare whole-readers | next | seal | copy <dir> | claims | cost [<folder>...]
+                  compare whole-readers | next | seal | copy <dir> | claims |
+                  folders | compare folder | compare folder-readers | cost [<folder>...]
                       the accuracy sample, see docs/evaluation/unseen-code.md";
 
 fn run(mut args: Vec<String>) -> Result<bool, String> {

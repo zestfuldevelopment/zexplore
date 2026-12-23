@@ -75,6 +75,13 @@ impl<'a> Index<'a> {
             })
     }
 
+    /// The files of one language, also those without a name.
+    pub fn paths(&self, language: &str) -> Vec<&'a str> {
+        let of = |path: &str| readable::grammar(path).map(|(language, _)| language);
+        let paths = self.names.keys().copied();
+        paths.filter(|path| of(path) == Some(language)).collect()
+    }
+
     pub fn line(&self, path: &str, line: usize) -> Option<&'a str> {
         let text = self
             .files
@@ -212,6 +219,8 @@ pub enum Cause {
     Ambiguous,
     /// The entry does not start with the marked name.
     OtherName,
+    /// A use outside the folder that the question is about.
+    OtherFolder,
     /// The settled label is not the decision of the two readers.
     NotDecided,
     Fixed,
@@ -225,6 +234,7 @@ impl fmt::Display for Cause {
             Cause::NoPlace => "no such place",
             Cause::Ambiguous => "ambiguous, give the column",
             Cause::OtherName => "does not repeat the marked name",
+            Cause::OtherFolder => "not in the folder",
             Cause::NotDecided => "not what the readers decided",
             Cause::Fixed => "changed after it was fixed",
         })

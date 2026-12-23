@@ -10,9 +10,11 @@
 //! | `first.txt`, `second.txt`, `settled.txt` | Labels of the units |
 //! | `reader-1.txt`, `reader-2.txt` | How each reader settles the units on `sheets/differences.txt` |
 //! | `complete.jsonl` | Whether the engine called its answer complete, for each name that the repository defines, in the whole repository and in the copy: `{"name", "scope": "whole" or "copy", "complete"}` on each line |
+//! | `folders.jsonl` | The answers to the questions in a folder: `{"folder", "name", "operation": "references", "complete"}` on each line. A complete one also has the `definition` and the `uses` that the engine gave, as places |
 //! | `targets.txt` | `<path>:<line>:<column> symbol`, `nothing` or `unsure` on each line |
 //! | `whole-first.txt`, `whole-second.txt`, `whole-settled.txt` | Whole answers |
 //! | `whole-reader-1.txt`, `whole-reader-2.txt` | How each reader settles `sheets/whole-differences.txt` |
+//! | `folder-first.txt`, `folder-second.txt`, `folder-reader-1.txt`, `folder-reader-2.txt`, `folder-settled.txt` | The same for the questions in a folder |
 //! | `fixed.txt`, `sealed.json`, `sheets/` | Written by these commands |
 //!
 //! Use a release build. On a large repository a debug build is ten times slower.
@@ -32,6 +34,7 @@ use serde_json::{json, Value};
 
 use super::cost;
 use super::draw::Place;
+use super::folder::Folders;
 use super::labels::{self, Cause, Fault, Role, Whole};
 use super::readable;
 use super::session::{
@@ -54,7 +57,7 @@ struct Config {
     batches: Vec<Batch>,
 }
 
-fn load(folder: &Path, name: &str) -> Result<String> {
+pub(super) fn load(folder: &Path, name: &str) -> Result<String> {
     fs::read_to_string(folder.join(name)).map_err(|e| format!("{name}: {e}"))
 }
 
@@ -67,7 +70,7 @@ fn load_if_any(folder: &Path, name: &str) -> Result<String> {
     }
 }
 
-fn save(folder: &Path, name: &str, text: &str) -> Result<()> {
+pub(super) fn save(folder: &Path, name: &str, text: &str) -> Result<()> {
     let path = folder.join(name);
     fs::create_dir_all(path.parent().expect("has parent")).map_err(|e| e.to_string())?;
     fs::write(path, text).map_err(|e| format!("{name}: {e}"))
@@ -176,7 +179,7 @@ fn outside_worktrees(path: &Path) -> Result<()> {
     Ok(())
 }
 
-fn told(name: &str, faults: Vec<Fault>) -> Result<()> {
+pub(super) fn told(name: &str, faults: Vec<Fault>) -> Result<()> {
     if faults.is_empty() {
         return Ok(());
     }
@@ -184,11 +187,11 @@ fn told(name: &str, faults: Vec<Fault>) -> Result<()> {
     Err(format!("{name}:{}", lines.collect::<String>()))
 }
 
-fn facts<'t>(name: &str, text: &'t str) -> Result<labels::Facts<'t>> {
+pub(super) fn facts<'t>(name: &str, text: &'t str) -> Result<labels::Facts<'t>> {
     labels::facts(text).or_else(|faults| told(name, faults).map(|()| BTreeMap::new()))
 }
 
-fn not_decided(unit: usize) -> Fault {
+pub(super) fn not_decided(unit: usize) -> Fault {
     Fault {
         at: format!("unit {unit}"),
         cause: Cause::NotDecided,
@@ -196,7 +199,7 @@ fn not_decided(unit: usize) -> Fault {
 }
 
 /// The entries of one unit as written, with their notes.
-fn written(text: &str, unit: usize) -> String {
+pub(super) fn written(text: &str, unit: usize) -> String {
     let number = unit.to_string();
     let own = |line: &&str| line.split_whitespace().next() == Some(&number);
     text.lines()
@@ -264,7 +267,7 @@ fn claims(text: &str) -> Result<BTreeMap<(String, &'static str), bool>> {
 }
 
 /// Takes the mark from whole answers that end with `end unsure`, and says which they were.
-fn unsure_ends(entries: &mut labels::Facts) -> BTreeSet<usize> {
+pub(super) fn unsure_ends(entries: &mut labels::Facts) -> BTreeSet<usize> {
     let mut unsure = BTreeSet::new();
     for (unit, entries) in entries {
         let last = entries
@@ -466,7 +469,7 @@ struct WholeReaders {
 
 /// How often the readers agreed, and how often they then rejected each labeller's answer. The two
 /// labellers run on different models, so this shows errors that one model alone does not see.
-fn decided(readers: &[[bool; 3]]) -> Value {
+pub(super) fn decided(readers: &[[bool; 3]]) -> Value {
     let count = |at: usize| readers.iter().filter(|r| r[0] && r[at]).count();
     json!({
         "differences": readers.len(), "readers_agree": count(0),
@@ -475,7 +478,7 @@ fn decided(readers: &[[bool; 3]]) -> Value {
 }
 
 /// The two answers to one unit, without saying whose they are.
-fn either(sample: &Sample, unit: usize, first: &str, second: &str) -> String {
+pub(super) fn either(sample: &Sample, unit: usize, first: &str, second: &str) -> String {
     let (mut one, mut two) = (written(first, unit), written(second, unit));
     if sample.swapped(unit) {
         std::mem::swap(&mut one, &mut two);
@@ -493,6 +496,7 @@ fn either(sample: &Sample, unit: usize, first: &str, second: &str) -> String {
 enum Step {
     Targets(usize),
     More(&'static str),
+    Folders,
     Whole,
     Done(Value),
 }
@@ -501,11 +505,19 @@ struct Session<'a> {
     folder: &'a Path,
     trial: bool,
     no_whole: Option<String>,
+    /// Not in Rust, where no answer is complete, and not in a trial.
+    folders: Option<Folders>,
     sample: Sample<'a>,
     units: BTreeMap<usize, Unit>,
 }
 
 impl Session<'_> {
+    /// The questions in a folder, if any are labelled here.
+    fn folders(&self) -> Result<&Folders> {
+        let none = "there are no questions in a folder here";
+        self.folders.as_ref().ok_or_else(|| none.into())
+    }
+
     fn sheet(&self, name: &str, text: &str) -> Result<()> {
         save(self.folder, &format!("sheets/{name}.txt"), text)
     }
@@ -889,6 +901,14 @@ impl Session<'_> {
         if !self.trial && progress.more_lines {
             return Ok(Step::More("lines"));
         }
+        // Before the whole answers, which are labelled only if the tokens are enough for them.
+        let mut folders = Value::Null;
+        if let Some(asked) = &self.folders {
+            let Some(answers) = asked.sealed(&self.sample, self.folder)? else {
+                return Ok(Step::Folders);
+            };
+            folders = answers;
+        }
         let (mut whole, mut agreement) = (BTreeMap::new(), Value::Null);
         let mut whole_disputed = BTreeMap::new();
         if self.no_whole.is_none() {
@@ -944,6 +964,7 @@ impl Session<'_> {
             &whole_disputed,
         );
         sealed["agreement"] = json!({"units": counts, "whole": agreement});
+        sealed["e"] = folders;
         if let Some(reason) = &self.no_whole {
             // Not an empty list: nobody was asked.
             sealed["d"] = Value::Null;
@@ -1158,7 +1179,16 @@ pub fn run(cache: &Path, folder: &Path, command: &[&str]) -> Result<String> {
             batches: config.batches,
         },
     )?;
+    let folders = if config.trial || config.language == "rust" {
+        None
+    } else {
+        let draw = (&*config.seed, &*config.url, &*config.language);
+        let text = load(folder, "folders.jsonl")?;
+        let drawn_from = |path: &str| own(path) && !left_out.contains(path);
+        Some(Folders::draw(&text, &sample, draw, drawn_from)?)
+    };
     let session = Session {
+        folders,
         folder,
         trial: config.trial,
         no_whole: config.no_whole,
@@ -1172,6 +1202,19 @@ pub fn run(cache: &Path, folder: &Path, command: &[&str]) -> Result<String> {
         {
             let reason = session.no_whole.unwrap_or_default();
             Err(format!("there are no whole answers here: {reason}"))
+        }
+        ["folders"] | ["compare", "folder" | "folder-readers"] => {
+            let folders = session.folders()?;
+            match command {
+                ["folders"] => folders.write_sheets(&session.sample, folder),
+                ["compare", "folder"] => folders.compare(&session.sample, folder),
+                _ => folders.compare_readers(&session.sample, folder),
+            }
+        }
+        ["check", name @ ("folder-first" | "folder-second" | "folder-settled" | "folder-reader-1"
+        | "folder-reader-2")] => {
+            let folders = session.folders()?;
+            folders.check(&session.sample, folder, name)
         }
         ["units"] => session.write_units(),
         ["check", name] => session.check(name),
@@ -1192,6 +1235,7 @@ pub fn run(cache: &Path, folder: &Path, command: &[&str]) -> Result<String> {
                  The labels of all units so far are now fixed."
             ),
             Step::More(what) => format!("More {what} are needed. Add a batch to draw.json."),
+            Step::Folders => "Answers in a folder are needed, see sheets/folder.txt.".into(),
             Step::Whole => {
                 "Whole answers are needed, see sheets/whole.txt. Run `claims` first.".into()
             }

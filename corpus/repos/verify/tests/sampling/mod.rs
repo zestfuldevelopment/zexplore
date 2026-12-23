@@ -63,7 +63,9 @@ impl Fixture {
         let source = base.join("source");
         fs::create_dir_all(&source).unwrap();
         for (path, bytes) in files {
-            fs::write(source.join(path), bytes).unwrap();
+            let path = source.join(path);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, bytes).unwrap();
         }
         git(&source, &["init", "-q"]);
         git(&source, &["add", "-A", "-f"]);
@@ -89,6 +91,7 @@ impl Fixture {
             "language": "python", "trial": trial,
             "batches": [{"pairs": 385, "names": 10, "lines": 3}]});
         fixture.put("draw.json", &draw.to_string());
+        fixture.put("folders.jsonl", "");
         fixture
     }
 
