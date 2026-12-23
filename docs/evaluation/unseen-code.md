@@ -104,6 +104,7 @@ The draws cover files of the repository's language, tests included. Files that t
 - **In C the unit is the line.** It counts as found only if the engine finds every definition on it. The report says how many lines hold more than one.
 - **D takes the first definition on each line** and asks for all its references. A symbol whose name appears more than 60 times in the repository's code is passed over, so common names are under-represented. If fewer than 10 are left, C's draw continues for D only.
 - **D asks about each symbol twice:** in the whole repository, and in a copy that holds only the files zexplore can read, which are those in a supported language and the listed [data files](../design/graph-semantics.md#data-files). One other file anywhere makes the answer for the whole repository partial, so without the copy there might be no complete claim to test. The tool makes the copy by file name alone, in the same way for every repository, and lists what it left out. It needs no further labels: the right answer is the same list, without uses in the files left out.
+- **A use can depend on a file that was left out,** for example when a TypeScript file imports the symbol through a JavaScript file. In the copy, nothing says any more what that name refers to. So the labeller adds `via` and the path of the file to every such use, and in the copy it is neither expected nor wrong. The report gives their number. In the whole repository they count like any other use.
 
 The labellers get A and B as one mixed list of positions. They are not told which draw a position came from, or what the engine said. The draw tool writes only positions. Its messages and errors never show engine output or name the draw. It hands out positions in batches, reads the labels, and says only whether more are needed. The first batch is made large enough, from the trial, that A and B rarely need another.
 
@@ -132,6 +133,7 @@ The labellers get A and B as one mixed list of positions. They are not told whic
 40 none
 41 defines parse_config
 50 site src/loader.rs:9 calls
+50 site src/start.ts:4 calls via src/compat.js
 50 end
 ```
 
@@ -167,6 +169,8 @@ The floor still allows at most 3 wrong answers in the language, the added ones i
 
 On a pinned repository, label 50 identifiers, 100 lines and 2 whole answers. Measure the yield, the tokens for each kind of unit and how clear the rules are. The trial is not part of the result.
 
+**Before anyone labels a whole answer of the sample,** run the ZE-M1 engine on the nine pinned repositories and on a copy of each with only the files it can read. Ask for the uses of 10 symbols in each, drawn as for D, and count the answers that claim to be complete. No labels are needed for that. If there are almost none, explore-lead decides whether D is worth its labels, which cost the most. Leaving D out needs a new version of this plan before the draw.
+
 A rough count in the pinned repositories, by explore-corpus, suggests 600 to 2,500 identifiers for B and 1,300 to 6,000 lines for C over all six repositories. That is workable only if a unit that is neither takes one short entry.
 
 Labelling uses the same subscriptions as the other work. explore-lead gets the measured effort and sets a budget at which labelling stops, before it starts. If the sizes are not practical, change this plan before the draw.
@@ -196,10 +200,10 @@ If the engine fails on a repository, or fewer than 77 draws there count, the lan
 | **Met, with the number of complete claims** | There were complete claims, and none left anything out |
 | **Not tested** | There was no complete claim |
 
-"Not tested" is not a pass, and ZE-M1 then cannot claim this accuracy on unseen code. The number of complete claims stands in the headline. A result for the copies is never given as one for whole repositories: it says how the engine does where it can read every file.
+"Not tested" is not a pass, and ZE-M1 then cannot claim this accuracy on unseen code. The number of complete claims stands in the headline. The report calls the copy "a copy with only the files zexplore can read" wherever it gives a result for it, and never "the repository".
 
 - **With 20 complete claims,** finding no failure still allows a rate of up to 14% of such claims. With 5 it allows up to 45%.
-- **The copy may not be enough.** One unresolved call that might reach the symbol, or evaluated code anywhere, also makes an answer partial. How often that happens is not known.
+- **The copy may not be enough.** One unresolved call that might reach the symbol, or evaluated code anywhere, also makes an answer partial. How often that happens is not known, so it is [counted first](#trial).
 - **This is only one kind of false completeness.** An answer can also be wrong to claim `complete` because of an unresolved call that might reach the symbol, and D does not label those. The fixtures do.
 
 **References and definitions found: no floor.** We have no labelled evidence of what is achievable on real code, so any number would be a guess. The measured figures can support a floor for a later sample.
