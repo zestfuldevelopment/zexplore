@@ -715,17 +715,15 @@ fn written(b: &Builder, node: Node) -> Option<String> {
 
 /// The keywords of a call, which may name fields of the class that is called.
 fn keywords(b: &mut Builder, call: Node, arguments: Node, scope: ScopeId) {
-    let Some(callee) = call
+    // None for `table[kind](..)` and `super().__init__(..)`, where the source does not name it.
+    let callee = call
         .child_by_field_name("function")
-        .and_then(|f| b.chain(f, "attribute", "object", "attribute"))
-    else {
-        return;
-    };
+        .and_then(|f| b.chain(f, "attribute", "object", "attribute"));
     for argument in children(arguments) {
         if argument.kind() == "keyword_argument"
             && let Some(name) = argument.child_by_field_name("name")
         {
-            let q = Qualifier::Field(Some(callee.clone()));
+            let q = Qualifier::Field(callee.clone());
             b.site(SiteKind::Reference, name, q, scope);
         }
     }
