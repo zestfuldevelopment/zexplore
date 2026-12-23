@@ -1,0 +1,217 @@
+# 2026-12-23T00:32:11Z Linux aarch64, 20 CPUs, git version 2.43.0
+sqlite-normal	cargo-codesign-rs	host_load_before	1	4.65			
+sqlite-normal	cargo-codesign-rs	tracked_files	1	84			files
+sqlite-normal	cargo-codesign-rs	tracked_size	1	956			KiB
+sqlite-normal	cargo-codesign-rs	check_size_and_time	21	0.084	0.088	0.101	ms
+sqlite-normal	cargo-codesign-rs	check_git_status	21	5.472	5.849	6.018	ms
+sqlite-normal	cargo-codesign-rs	check_full_hash	21	0.888	1.065	1.347	ms
+sqlite-normal	cargo-codesign-rs	indexed_files	1	34			rows
+sqlite-normal	cargo-codesign-rs	definitions	1	668			rows
+sqlite-normal	cargo-codesign-rs	references	1	6717			rows
+sqlite-normal	cargo-codesign-rs	references_without_target	1	5673			rows
+sqlite-normal	cargo-codesign-rs	bulk_load	3	41.126	45.214	45.214	ms
+sqlite-normal	cargo-codesign-rs	database_size	1	544			KiB
+sqlite-normal	cargo-codesign-rs	open_and_first_references	100	0.262	0.356	0.486	ms
+sqlite-normal	cargo-codesign-rs	query_definitions	2000	0.003	0.006	0.011	ms
+sqlite-normal	cargo-codesign-rs	query_references	2000	0.008	0.040	0.043	ms
+# cargo-codesign-rs: most used name `data`: 2 definitions, 0 resolved uses, 161 without target
+sqlite-normal	cargo-codesign-rs	references_most_used_name	50	0.039	0.040	0.041	ms
+sqlite-normal	cargo-codesign-rs	store_edit_of_one_file	34	0.448	7.483	11.259	ms
+sqlite-normal	cargo-codesign-rs	largest_file	1	1248			rows
+sqlite-normal	cargo-codesign-rs	store_edit_of_largest_file	20	1.875	8.599	13.520	ms
+sqlite-normal	cargo-codesign-rs	uses_of_renamed_symbol	1	40			rows
+sqlite-normal	cargo-codesign-rs	store_rename_of_most_used_symbol	11	0.461	10.221	10.221	ms
+sqlite-normal	cargo-codesign-rs	matches_expected_rows_after_edits	1	true			
+sqlite-normal	cargo-codesign-rs	host_load_after	1	4.65			
+sqlite-normal	tellus	host_load_before	1	4.65			
+sqlite-normal	tellus	tracked_files	1	319			files
+sqlite-normal	tellus	tracked_size	1	4549			KiB
+sqlite-normal	tellus	check_size_and_time	21	0.348	0.371	0.407	ms
+sqlite-normal	tellus	check_git_status	21	15.201	15.625	16.646	ms
+sqlite-normal	tellus	check_full_hash	21	4.484	4.786	5.363	ms
+sqlite-normal	tellus	indexed_files	1	162			rows
+sqlite-normal	tellus	definitions	1	10585			rows
+sqlite-normal	tellus	references	1	92026			rows
+sqlite-normal	tellus	references_without_target	1	64894			rows
+sqlite-normal	tellus	bulk_load	3	114.599	117.460	117.460	ms
+sqlite-normal	tellus	database_size	1	7520			KiB
+sqlite-normal	tellus	open_and_first_references	100	0.242	1.084	2.040	ms
+sqlite-normal	tellus	query_definitions	2000	0.004	0.081	0.225	ms
+sqlite-normal	tellus	query_references	2000	0.061	1.213	1.343	ms
+# tellus: most used name `new`: 110 definitions, 1957 resolved uses, 1300 without target
+sqlite-normal	tellus	references_most_used_name	50	1.166	1.209	1.228	ms
+sqlite-normal	tellus	store_edit_of_one_file	162	3.561	15.808	38.177	ms
+sqlite-normal	tellus	largest_file	1	9532			rows
+sqlite-normal	tellus	store_edit_of_largest_file	20	22.618	29.519	29.972	ms
+sqlite-normal	tellus	uses_of_renamed_symbol	1	615			rows
+sqlite-normal	tellus	store_rename_of_most_used_symbol	11	8.804	14.939	14.939	ms
+sqlite-normal	tellus	matches_expected_rows_after_edits	1	true			
+sqlite-normal	tellus	host_load_after	1	5.64			
+sqlite-normal	tokio	host_load_before	1	5.64			
+sqlite-normal	tokio	tracked_files	1	900			files
+sqlite-normal	tokio	tracked_size	1	6561			KiB
+sqlite-normal	tokio	check_size_and_time	21	0.526	0.562	0.656	ms
+sqlite-normal	tokio	check_git_status	21	16.486	29.074	29.089	ms
+sqlite-normal	tokio	check_full_hash	21	5.813	6.209	7.071	ms
+sqlite-normal	tokio	indexed_files	1	824			rows
+sqlite-normal	tokio	definitions	1	12530			rows
+sqlite-normal	tokio	references	1	112443			rows
+sqlite-normal	tokio	references_without_target	1	99048			rows
+sqlite-normal	tokio	bulk_load	3	121.360	122.267	122.267	ms
+sqlite-normal	tokio	database_size	1	8348			KiB
+sqlite-normal	tokio	open_and_first_references	100	0.269	1.221	2.450	ms
+sqlite-normal	tokio	query_definitions	2000	0.005	0.121	0.246	ms
+sqlite-normal	tokio	query_references	2000	0.086	0.637	1.536	ms
+# tokio: most used name `new`: 313 definitions, 636 resolved uses, 2601 without target
+sqlite-normal	tokio	references_most_used_name	50	1.294	1.335	1.377	ms
+sqlite-normal	tokio	store_edit_of_one_file	200	0.288	8.667	11.604	ms
+sqlite-normal	tokio	largest_file	1	1768			rows
+sqlite-normal	tokio	store_edit_of_largest_file	20	6.857	12.852	13.542	ms
+sqlite-normal	tokio	uses_of_renamed_symbol	1	537			rows
+sqlite-normal	tokio	store_rename_of_most_used_symbol	11	5.162	11.353	11.353	ms
+sqlite-normal	tokio	matches_expected_rows_after_edits	1	true			
+sqlite-normal	tokio	host_load_after	1	5.64			
+sqlite-normal	vercel-error	host_load_before	1	5.64			
+sqlite-normal	vercel-error	tracked_files	1	96			files
+sqlite-normal	vercel-error	tracked_size	1	393			KiB
+sqlite-normal	vercel-error	check_size_and_time	21	0.053	0.056	0.067	ms
+sqlite-normal	vercel-error	check_git_status	21	3.589	4.325	4.578	ms
+sqlite-normal	vercel-error	check_full_hash	21	0.398	0.446	0.554	ms
+sqlite-normal	vercel-error	indexed_files	1	42			rows
+sqlite-normal	vercel-error	definitions	1	240			rows
+sqlite-normal	vercel-error	references	1	4669			rows
+sqlite-normal	vercel-error	references_without_target	1	3645			rows
+sqlite-normal	vercel-error	bulk_load	3	26.851	26.890	26.890	ms
+sqlite-normal	vercel-error	database_size	1	328			KiB
+sqlite-normal	vercel-error	open_and_first_references	100	0.280	0.424	0.465	ms
+sqlite-normal	vercel-error	query_definitions	2000	0.003	0.004	0.008	ms
+sqlite-normal	vercel-error	query_references	2000	0.012	0.067	0.072	ms
+# vercel-error: most used name `error`: 2 definitions, 6 resolved uses, 275 without target
+sqlite-normal	vercel-error	references_most_used_name	50	0.065	0.068	0.068	ms
+sqlite-normal	vercel-error	store_edit_of_one_file	42	0.192	3.711	7.828	ms
+sqlite-normal	vercel-error	largest_file	1	509			rows
+sqlite-normal	vercel-error	store_edit_of_largest_file	20	0.710	0.768	0.857	ms
+sqlite-normal	vercel-error	uses_of_renamed_symbol	1	91			rows
+sqlite-normal	vercel-error	store_rename_of_most_used_symbol	11	0.345	7.503	7.503	ms
+sqlite-normal	vercel-error	matches_expected_rows_after_edits	1	true			
+sqlite-normal	vercel-error	host_load_after	1	5.64			
+sqlite-normal	glm-acp-agent	host_load_before	1	5.74			
+sqlite-normal	glm-acp-agent	tracked_files	1	101			files
+sqlite-normal	glm-acp-agent	tracked_size	1	1792			KiB
+sqlite-normal	glm-acp-agent	check_size_and_time	21	0.056	0.061	0.067	ms
+sqlite-normal	glm-acp-agent	check_git_status	21	4.967	8.543	8.557	ms
+sqlite-normal	glm-acp-agent	check_full_hash	21	1.451	1.551	1.927	ms
+sqlite-normal	glm-acp-agent	indexed_files	1	83			rows
+sqlite-normal	glm-acp-agent	definitions	1	1534			rows
+sqlite-normal	glm-acp-agent	references	1	53115			rows
+sqlite-normal	glm-acp-agent	references_without_target	1	45547			rows
+sqlite-normal	glm-acp-agent	bulk_load	3	59.679	76.246	76.246	ms
+sqlite-normal	glm-acp-agent	database_size	1	3084			KiB
+sqlite-normal	glm-acp-agent	open_and_first_references	100	0.170	0.416	0.463	ms
+sqlite-normal	glm-acp-agent	query_definitions	2000	0.003	0.005	0.092	ms
+sqlite-normal	glm-acp-agent	query_references	2000	0.046	0.258	0.270	ms
+# glm-acp-agent: most used name `agent`: 1 definitions, 7 resolved uses, 1029 without target
+sqlite-normal	glm-acp-agent	references_most_used_name	50	0.253	0.257	0.260	ms
+sqlite-normal	glm-acp-agent	store_edit_of_one_file	83	0.875	10.538	16.766	ms
+sqlite-normal	glm-acp-agent	largest_file	1	6470			rows
+sqlite-normal	glm-acp-agent	store_edit_of_largest_file	20	13.806	19.197	19.387	ms
+sqlite-normal	glm-acp-agent	uses_of_renamed_symbol	1	306			rows
+sqlite-normal	glm-acp-agent	store_rename_of_most_used_symbol	11	11.566	17.745	17.745	ms
+sqlite-normal	glm-acp-agent	matches_expected_rows_after_edits	1	true			
+sqlite-normal	glm-acp-agent	host_load_after	1	5.74			
+sqlite-normal	vue-core	host_load_before	1	5.74			
+sqlite-normal	vue-core	tracked_files	1	705			files
+sqlite-normal	vue-core	tracked_size	1	6735			KiB
+sqlite-normal	vue-core	check_size_and_time	21	0.821	0.932	0.987	ms
+sqlite-normal	vue-core	check_git_status	21	16.092	28.429	28.743	ms
+sqlite-normal	vue-core	check_full_hash	21	5.641	5.968	6.768	ms
+sqlite-normal	vue-core	indexed_files	1	493			rows
+sqlite-normal	vue-core	definitions	1	6361			rows
+sqlite-normal	vue-core	references	1	169170			rows
+sqlite-normal	vue-core	references_without_target	1	142200			rows
+sqlite-normal	vue-core	bulk_load	3	156.923	159.549	159.549	ms
+sqlite-normal	vue-core	database_size	1	10256			KiB
+sqlite-normal	vue-core	open_and_first_references	100	0.302	1.624	1.892	ms
+sqlite-normal	vue-core	query_definitions	2000	0.004	0.019	0.692	ms
+sqlite-normal	vue-core	query_references	2000	0.122	1.082	1.117	ms
+# vue-core: most used name `value`: 17 definitions, 17 resolved uses, 3962 without target
+sqlite-normal	vue-core	references_most_used_name	50	1.050	1.071	1.080	ms
+sqlite-normal	vue-core	store_edit_of_one_file	200	0.434	9.946	12.937	ms
+sqlite-normal	vue-core	largest_file	1	7575			rows
+sqlite-normal	vue-core	store_edit_of_largest_file	20	16.360	22.448	22.609	ms
+sqlite-normal	vue-core	uses_of_renamed_symbol	1	1113			rows
+sqlite-normal	vue-core	store_rename_of_most_used_symbol	11	7.197	12.993	12.993	ms
+sqlite-normal	vue-core	matches_expected_rows_after_edits	1	true			
+sqlite-normal	vue-core	host_load_after	1	5.44			
+sqlite-normal	chibi-yomi	host_load_before	1	5.44			
+sqlite-normal	chibi-yomi	tracked_files	1	46			files
+sqlite-normal	chibi-yomi	tracked_size	1	1182			KiB
+sqlite-normal	chibi-yomi	check_size_and_time	21	0.025	0.026	0.026	ms
+sqlite-normal	chibi-yomi	check_git_status	21	5.506	6.102	6.259	ms
+sqlite-normal	chibi-yomi	check_full_hash	21	0.698	0.766	1.004	ms
+sqlite-normal	chibi-yomi	indexed_files	1	27			rows
+sqlite-normal	chibi-yomi	definitions	1	294			rows
+sqlite-normal	chibi-yomi	references	1	5793			rows
+sqlite-normal	chibi-yomi	references_without_target	1	5088			rows
+sqlite-normal	chibi-yomi	bulk_load	3	23.752	25.698	25.698	ms
+sqlite-normal	chibi-yomi	database_size	1	424			KiB
+sqlite-normal	chibi-yomi	open_and_first_references	100	0.092	0.104	0.210	ms
+sqlite-normal	chibi-yomi	query_definitions	2000	0.003	0.004	0.007	ms
+sqlite-normal	chibi-yomi	query_references	2000	0.008	0.012	0.016	ms
+# chibi-yomi: most used name `words`: 1 definitions, 1 resolved uses, 33 without target
+sqlite-normal	chibi-yomi	references_most_used_name	50	0.011	0.012	0.012	ms
+sqlite-normal	chibi-yomi	store_edit_of_one_file	26	0.468	4.595	8.383	ms
+sqlite-normal	chibi-yomi	largest_file	1	773			rows
+sqlite-normal	chibi-yomi	store_edit_of_largest_file	20	1.111	4.357	8.808	ms
+sqlite-normal	chibi-yomi	uses_of_renamed_symbol	1	33			rows
+sqlite-normal	chibi-yomi	store_rename_of_most_used_symbol	11	0.632	4.789	4.789	ms
+sqlite-normal	chibi-yomi	matches_expected_rows_after_edits	1	true			
+sqlite-normal	chibi-yomi	host_load_after	1	5.44			
+sqlite-normal	s7commplus	host_load_before	1	5.44			
+sqlite-normal	s7commplus	tracked_files	1	257			files
+sqlite-normal	s7commplus	tracked_size	1	3510			KiB
+sqlite-normal	s7commplus	check_size_and_time	21	0.141	0.144	0.157	ms
+sqlite-normal	s7commplus	check_git_status	21	22.057	34.466	34.474	ms
+sqlite-normal	s7commplus	check_full_hash	21	3.332	3.522	4.161	ms
+sqlite-normal	s7commplus	indexed_files	1	174			rows
+sqlite-normal	s7commplus	definitions	1	5152			rows
+sqlite-normal	s7commplus	references	1	88226			rows
+sqlite-normal	s7commplus	references_without_target	1	67915			rows
+sqlite-normal	s7commplus	bulk_load	3	95.986	98.438	98.438	ms
+sqlite-normal	s7commplus	database_size	1	6380			KiB
+sqlite-normal	s7commplus	open_and_first_references	100	0.139	0.531	0.645	ms
+sqlite-normal	s7commplus	query_definitions	2000	0.003	0.007	0.042	ms
+sqlite-normal	s7commplus	query_references	2000	0.032	0.239	0.886	ms
+# s7commplus: most used name `DataType`: 1 definitions, 1000 resolved uses, 0 without target
+sqlite-normal	s7commplus	references_most_used_name	50	0.314	0.330	0.341	ms
+sqlite-normal	s7commplus	store_edit_of_one_file	170	1.130	10.995	19.967	ms
+sqlite-normal	s7commplus	largest_file	1	5501			rows
+sqlite-normal	s7commplus	store_edit_of_largest_file	20	14.270	20.069	20.305	ms
+sqlite-normal	s7commplus	uses_of_renamed_symbol	1	1000			rows
+sqlite-normal	s7commplus	store_rename_of_most_used_symbol	11	6.195	12.404	12.404	ms
+sqlite-normal	s7commplus	matches_expected_rows_after_edits	1	true			
+sqlite-normal	s7commplus	host_load_after	1	5.44			
+sqlite-normal	django	host_load_before	1	5.25			
+sqlite-normal	django	tracked_files	1	7109			files
+sqlite-normal	django	tracked_size	1	45421			KiB
+sqlite-normal	django	check_size_and_time	21	7.959	8.834	8.928	ms
+sqlite-normal	django	check_git_status	21	62.489	76.282	84.201	ms
+sqlite-normal	django	check_full_hash	21	51.157	51.531	53.756	ms
+sqlite-normal	django	indexed_files	1	2942			rows
+sqlite-normal	django	definitions	1	47347			rows
+sqlite-normal	django	references	1	627959			rows
+sqlite-normal	django	references_without_target	1	486582			rows
+sqlite-normal	django	bulk_load	3	688.387	708.055	708.055	ms
+sqlite-normal	django	database_size	1	48292			KiB
+sqlite-normal	django	open_and_first_references	100	0.472	2.146	3.697	ms
+sqlite-normal	django	query_definitions	2000	0.004	0.043	0.925	ms
+sqlite-normal	django	query_references	2000	0.230	1.663	2.036	ms
+# django: most used name `create`: 15 definitions, 30 resolved uses, 5486 without target
+sqlite-normal	django	references_most_used_name	50	1.564	1.602	1.653	ms
+sqlite-normal	django	store_edit_of_one_file	200	0.566	12.374	26.521	ms
+sqlite-normal	django	largest_file	1	15063			rows
+sqlite-normal	django	store_edit_of_largest_file	20	47.836	49.284	49.971	ms
+sqlite-normal	django	uses_of_renamed_symbol	1	2833			rows
+sqlite-normal	django	store_rename_of_most_used_symbol	11	11.256	20.475	20.475	ms
+sqlite-normal	django	matches_expected_rows_after_edits	1	true			
+sqlite-normal	django	host_load_after	1	4.91			

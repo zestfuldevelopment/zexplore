@@ -57,6 +57,10 @@ pub trait Reader {
     fn def(&self, sym: u64) -> Res<Option<Def>>;
     fn path(&self, fid: u32) -> Res<String>;
     fn callers(&self, target: u64) -> Res<Vec<Caller>>;
+    /// Places that use this name and have no target. Only SQLite offers it.
+    fn unresolved(&self, _key: u64) -> Res<Vec<(u32, u32)>> {
+        Err("this store does not offer it".into())
+    }
     fn export(&self) -> Res<Rows>;
 }
 
