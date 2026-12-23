@@ -126,8 +126,9 @@ The site is the token that names the target. For a call whose callee has no name
 | `{ name }` in a literal, where `name` is a local and the type is declared | One to the field |
 | `{ name }` in a pattern, where the type is declared | One to the field. The new name is a local, or at module level a symbol that is defined at this same token. |
 | `handler` in `c.handler(text)`, where it is a declared field that holds a function | `references` to the field, and `calls` for the function that runs. That call is `unresolvable` with the reason `function_value`. |
+| `handlers` in `handlers[name](text)`, where it is a constant and `name` is computed | `references` to the constant, and `calls` for the function that runs. That call is `unresolvable` with the reason `computed_name`. |
 
-The last row is how the fixtures label `handlers[name](text)`. The call stays `unresolvable` even if only one function is ever stored there, and `candidates` then lists that one.
+The last row is in the fixture `typescript-similar-names`, as edges `e19` and `e18`. In the row before it, the call stays `unresolvable` even if only one function is ever stored in the field, and `candidates` then lists that one.
 
 A name in a comment, a string or a hidden local is a **text match**, never an edge (EXP-ACC-002).
 
@@ -325,7 +326,7 @@ Each of the first three also holds a comment, a string and a hidden local that c
 uv run corpus/schema/check.py --self-test
 ```
 
-The checker validates both files against their schemas, compares every digest and position with the bytes on disk, and finds any use of a labelled name that has no label. It recomputes each expected answer from the labelled edges. The self-test breaks a copy of each fixture in ten ways, or eleven if it has a `dispatch` edge, and requires a rejection for the right reason. The checker reads files only. It never runs fixture code.
+The checker validates both files against their schemas, compares every digest and position with the bytes on disk, and finds any use of a labelled name that has no label. It recomputes each expected answer from the labelled edges. The self-test breaks copies of each fixture in different ways, with one more for a fixture that has a `dispatch` edge, and requires a rejection for the right reason. The checker reads files only. It never runs fixture code.
 
 The checker is an authoring aid. Evidence for EXP-PLAT-001 comes from the Rust reader (ZEXP-10), and both must agree on every fixture.
 
