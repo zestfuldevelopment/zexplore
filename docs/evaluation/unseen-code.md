@@ -69,7 +69,7 @@ If the engine changes afterwards, this sample has been seen, and a new claim nee
 
 A name is **unmeasured** only if the labeller finds no measured symbol that it refers to. How it looks does not decide. A key can name a declared field, and `self.x` can name an attribute or method that the class or a base class declares. Then it is an ordinary reference.
 
-**One name can refer to two symbols,** as in the shorthand `{ name }`, which names a value and a field. The label lists both. In A, either is right. In B, the name counts as found only if the engine finds both.
+**One name can refer to two symbols,** as in the shorthand literal `{ name }`, which can name a value and a field. The label lists both. In A, either is right. In B, the name counts as found only if the engine finds both.
 
 ## What is drawn
 
@@ -78,7 +78,7 @@ The draws cover files of the repository's language, tests included. Files that t
 - An **identifier** is a whole name in code, outside comments and strings. Reserved words do not count, and neither does code inside an interpolated string.
 - A **line** is a physical line that holds at least one identifier.
 - The draw tool finds both with its own small lexer, not with the engine's parser.
-- **Order:** sort by the SHA-256 of `<seed>:<draw>:<URL>:<path>:<line>:<column>`, with column 0 for a line. Break ties by path, line and column.
+- **Order of B and C:** sort by the SHA-256 of `<seed>:<draw>:<URL>:<path>:<line>:<column>`, with column 0 for a line. Break ties by path, line and column.
 
 | Sample | Drawn from | For each repository | For each language |
 | --- | --- | --- | --- |
@@ -87,9 +87,11 @@ The draws cover files of the repository's language, tests included. Files that t
 | **C. Definitions in the source** | Lines, in order | Until 20 hold a definition | 40 |
 | **D. Whole answers** | The lines from C that hold a definition, in order | 10 symbols | 20 |
 
+- **A has its own order.** List every distinct pair of site and target once, sorted by the path, line and column of the site and then of the target. Draw number `i`, from 1, takes the pair at position `h mod N`, counted from 0. `h` is the SHA-256 of `<seed>:A:<URL>:<i>` read as one big-endian number, and `N` is the number of pairs. If the engine reports a pair more than once, its strongest evidence class is graded.
 - **A is drawn with replacement,** each time from all of the repository's reported references. One that is drawn twice is labelled once and counted twice. Candidates that the engine offers for an unresolved site are not reported references. This keeps the draws independent, which the floor needs.
-- **A leaves a draw out only if both are true:** the name at the site is unmeasured, and the place the engine points to holds no measured symbol. If only the first is true, the engine has named a wrong target, and the draw counts as wrong. The draws go on in order until 77 count. The report gives the number left out.
+- **A leaves a draw out only if both are true:** the name at the site is unmeasured, and the place the engine points to holds no measured symbol. If only the first is true, the engine has named a wrong target, and the draw counts as wrong. The draws go on in order until 77 count. The report gives the number left out, and says that the floor speaks only for the reported references that count.
 - **That does not favour the engine.** Whether a draw is left out depends only on that reported reference, not on the draws before it. So the first 77 that count are still independent draws from all reported references that count. A draw that is wrong because it names a measured symbol is never left out.
+- **A stops after 385 draws in a repository,** five times the quota. If fewer than 77 count by then, the repository is undetermined, and what was found is published without a claim. If a quarter of the reported references count, 385 draws reach 77 about 99% of the time. If only a fifth do, about half the time.
 - **B and C skip nothing.** Every unit up to the last one gets a label, if only "local", "external" or "no definition". B says nothing about wrong reports: stopping at the 50th true reference would make them look rarer than they are.
 - **In C the unit is the line.** It counts as found only if the engine finds every definition on it. The report says how many lines hold more than one.
 - **D takes the first definition on each line** and asks for all its references. A symbol whose name appears more than 60 times in the repository's code is passed over, so common names are under-represented. If fewer than 10 are left, C's draw continues for D only.
@@ -133,13 +135,22 @@ The labellers get A and B as one mixed list of positions. They are not told whic
 
 **Only the settled labels fill the quotas.** After the differences are settled and the check is done, the draw tool counts again from the start of the order. A is the first 77 draws that count, B the first 50 identifiers that qualify, C the first 20 lines, and D the first 10 symbols from those lines. If too few qualify, the next units in order go through both labelling steps, the settling and the check, until the quota is full. If more qualify, the later ones are published but not counted. If a repository runs out of units, take all it has and use the interval for unequal numbers below. Then the labels are sealed. Nothing is added or dropped after that.
 
-**The places that A's unmeasured sites point to** are looked at once those sites are settled, because the labellers must not see them. For a module, the tool compares the file and the kind that the engine reported, since a module has no name of its own to point at. For the rest, explore-review gets only the places, without the sites, and says for each whether it holds a measured symbol. The labels of those sites cannot change after that. If fewer than 77 draws then count, the next ones go through the same steps.
+**The places that A's unmeasured sites point to** are looked at once those sites are settled, because the labellers must not see them. For a module, the tool compares the file and the kind that the engine reported, since a module has no name of its own to point at. For the rest, explore-review gets each place once, in random order, without the sites or how often it was drawn, and says whether it holds a measured symbol. That answer is used again if the place comes up in a later batch. The tool keeps the link between places and sites to itself. A place that cannot be settled is not evidence that nothing is there, so its draws count, as wrong. The labels of those sites cannot change after that. If fewer than 77 draws then count, the next ones go through the same steps.
 
 **If there are fewer cases to check than asked for,** check all of them, and fill the gap from the other half where there is one. The report gives the number asked for and the number checked. This also holds for the check after scoring.
 
 If target agreement is under 90% in a language, or more than 5% of the checked labels are wrong, find the cause, correct the rule and label that language again in full, before scoring.
 
 **After scoring,** a label error would count against the engine, and the floor allows only three wrong answers. So explore-review reads the source again for every answer in A and D that was graded wrong or overclaimed, and sees both targets without being told which is the engine's. To avoid correcting only in the engine's favour, they do the same for as many answers graded right, and for at least 20 in each language. If one of those turns out wrong, they check all of A in that language. Every correction is listed beside the original label, and the result is published before and after the corrections. A correction applies wherever that position is used. If one changes whether a unit in B or C qualifies, the unit leaves the count and is not replaced.
+
+**In A, a correction never removes or replaces a draw.** If it changes whether a draw counts, that draw is wrong in the corrected result, once for each time it was drawn:
+
+| Correction | In the corrected result |
+| --- | --- |
+| A draw that counted no longer does | It stays among the 77, as wrong. That is the worst that a replacement could have been. |
+| A draw that was left out does count | It is added to the wrong answers, even if the engine turns out to be right, and the 77 stay as they are. This is stricter than needed, so that no judgement after scoring can help the engine. |
+
+The floor still allows at most 3 wrong answers in the language, the added ones included. So a change in what counts can only make the corrected result worse.
 
 ## Trial
 
@@ -164,7 +175,7 @@ explore-lead accepted both floors on 2026-12-22, before anything was drawn. The 
 
 **Each repository is also shown on its own.** A language can pass while one repository is worse than 5%, and 77 draws are too few to rule that out unless none is wrong: one wrong answer already puts that repository's own upper bound at 6%. So the report says plainly, for each repository whose own bound is not under 5%, that it was "not shown to be under 5%, which is not the same as shown to be worse". The sentence stands next to the figures.
 
-If the engine fails on a repository, or reports no reference in it that counts, the language is **undetermined**, which does not meet the floor.
+If the engine fails on a repository, or fewer than 77 draws there count, the language is **undetermined**, which does not meet the floor.
 
 **Complete answers that left something out: none in D.** This is only one kind of false completeness. An answer can also be wrong to claim `complete` because of an unresolved call that might reach the symbol, and D does not label those. The fixtures do. With 20 answers in a language, finding none still allows a rate of up to 14% of queries. Over all 60 it allows up to 5%.
 
