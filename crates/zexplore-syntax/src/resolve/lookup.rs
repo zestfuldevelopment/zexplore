@@ -1111,7 +1111,7 @@ impl World<'_> {
             let here = &facts.scopes[s];
             // A namespace that merged with a function is not run by a call of it.
             if let Some(d) = here.definition
-                && here.kind == ScopeKind::Function
+                && here.kind != ScopeKind::Module
                 && matches!(
                     facts.definitions[d].kind,
                     SymbolKind::Function | SymbolKind::Method
