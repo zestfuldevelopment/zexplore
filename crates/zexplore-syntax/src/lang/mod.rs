@@ -145,7 +145,45 @@ fn on_this_thread(grammar: Grammar, source: &[u8]) -> FileFacts {
         Grammar::TypeScript | Grammar::Tsx => typescript::walk(&mut b, root, 0, 0),
         Grammar::Python => python::walk(&mut b, root, 0, 0),
     }
+    drop_nameless(&mut b.facts);
     b.facts
+}
+
+/// Error recovery can invent a name that has no text. Nothing can mean it, and a definition of
+/// it would pass for the file's own module. The builder records no binding, site or import of
+/// one; this takes out its definitions. The parse error that made it is still counted
+/// (EXP-COV-002).
+fn drop_nameless(facts: &mut FileFacts) {
+    // The new id of each definition that stays.
+    let mut kept = 0;
+    let ids: Vec<Option<DefinitionId>> = facts
+        .definitions
+        .iter()
+        .map(|d| {
+            (!d.name.text.is_empty()).then(|| {
+                kept += 1;
+                kept - 1
+            })
+        })
+        .collect();
+    facts.definitions.retain(|d| !d.name.text.is_empty());
+    for scope in &mut facts.scopes {
+        scope.definition = scope.definition.and_then(|d| ids[d]);
+        scope.type_name.take_if(|t| t.is_empty());
+        scope.bases.retain(|t| !t.is_empty());
+        for bound in scope.names.values_mut() {
+            bound.retain_mut(|binding| match binding {
+                // `export default` can point to a definition that goes.
+                Binding::Definition(d) => ids[*d].map(|id| *d = id).is_some(),
+                Binding::Local { written_type, .. } => {
+                    written_type.take_if(|t| t.is_empty());
+                    true
+                }
+                Binding::Import(_) => true,
+            });
+        }
+        scope.names.retain(|_, bound| !bound.is_empty());
+    }
 }
 
 fn count_errors(tree: &Tree) -> u32 {
@@ -237,17 +275,19 @@ impl Builder<'_> {
     /// The name of `name` declared in `scope`, with its containers, as in the label IDs.
     fn qualify(&mut self, scope: ScopeId, name: &str) -> String {
         let mut parts = vec![name.to_string()];
-        parts.extend(self.object.take());
+        parts.extend(self.object.take().filter(|o| !o.is_empty()));
         let mut at = Some(scope);
         while let Some(s) = at {
             let scope = &self.facts.scopes[s];
-            if let Some(d) = scope.definition {
+            // A container without a name adds nothing: it will not be there.
+            let named = |d: &DefinitionId| !self.facts.definitions[*d].name.text.is_empty();
+            if let Some(d) = scope.definition.filter(named) {
                 // This already carries the containers above it.
                 parts.push(self.facts.definitions[d].qualified_name.clone());
                 break;
             }
-            if let Some(ty) = &scope.type_name {
-                parts.push(match scope.bases.first() {
+            if let Some(ty) = scope.type_name.as_ref().filter(|t| !t.is_empty()) {
+                parts.push(match scope.bases.first().filter(|of| !of.is_empty()) {
                     Some(of) => format!("<{ty} as {of}>"),
                     None => ty.clone(),
                 });
@@ -309,6 +349,9 @@ impl Builder<'_> {
     }
 
     fn bind_name(&mut self, scope: ScopeId, name: String, binding: Binding) {
+        if name.is_empty() {
+            return;
+        }
         self.facts.scopes[scope]
             .names
             .entry(name)
@@ -349,6 +392,9 @@ impl Builder<'_> {
 
     fn site(&mut self, kind: SiteKind, name: Node, qualifier: Qualifier, scope: ScopeId) {
         let name = self.token(name);
+        if name.text.is_empty() {
+            return;
+        }
         self.facts.sites.push(Site {
             kind,
             name,
@@ -368,6 +414,10 @@ impl Builder<'_> {
         scope: ScopeId,
         re_export: bool,
     ) {
+        if member.as_ref().is_some_and(|m| m.text.is_empty()) {
+            return;
+        }
+        let local_name = local_name.filter(|n| !n.text.is_empty());
         let id = self.facts.imports.len();
         if let Some(name) = &local_name {
             self.bind_name(scope, name.text.clone(), Binding::Import(id));

@@ -67,6 +67,7 @@ enum SymbolKind {
     Constant,
     Variable,
     Field,
+    EnumMember,
     Macro,
 }
 
@@ -97,6 +98,14 @@ pub struct Symbol {
     #[serde(default)]
     declarations: Vec<Site>,
     note: Option<String>,
+}
+
+impl Symbol {
+    /// A file's own module has no name in the source. A named module, such as a TypeScript
+    /// namespace, has one and is checked like any other symbol.
+    fn is_file_module(&self) -> bool {
+        self.kind == SymbolKind::Module && self.id.strip_suffix('#') == Some(self.file.as_str())
+    }
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -383,8 +392,7 @@ impl Labels {
                     s.id
                 ));
             }
-            // A module is its file, so no token names it.
-            if s.kind == SymbolKind::Module {
+            if s.is_file_module() {
                 continue;
             }
             names.entry(&s.name).or_default().insert(&s.id);
@@ -510,7 +518,7 @@ impl Labels {
             (Operation::Definitions, Some(name), None, None) => {
                 let named = self.symbols.iter();
                 let mut ids: Vec<_> = named
-                    .filter(|s| s.name == *name && s.kind != SymbolKind::Module)
+                    .filter(|s| s.name == *name && !s.is_file_module())
                     .map(|s| s.id.as_str())
                     .collect();
                 ids.sort_by_key(|id| self.position(id));

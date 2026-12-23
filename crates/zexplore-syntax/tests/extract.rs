@@ -517,3 +517,109 @@ fn exp_acc_002_a_default_in_a_pattern_is_a_use_and_binds_nothing() {
     let bound: Vec<_> = f.scopes.iter().flat_map(|s| s.names.keys()).collect();
     assert_eq!(bound, ["a", "b", "f", "c"]);
 }
+
+/// No name is empty, and every reference between the parts of the facts holds.
+fn assert_sound(f: &FileFacts, source: &[u8]) {
+    let shown = String::from_utf8_lossy(source);
+    for d in &f.definitions {
+        // An empty qualified name is the file's own module's.
+        assert!(!d.name.text.is_empty(), "{shown}");
+        assert!(!d.qualified_name.is_empty(), "{shown}");
+        let parts = &d.qualified_name;
+        assert!(!parts.contains("..") && !parts.ends_with('.'), "{shown}");
+        if let Some(body) = d.body {
+            let owner = f.scopes[body].definition.map(|o| &f.definitions[o]);
+            assert_eq!(owner, Some(d), "{shown}");
+        }
+    }
+    for scope in &f.scopes {
+        assert!(scope.definition.is_none_or(|d| d < f.definitions.len()));
+        assert_ne!(scope.type_name.as_deref(), Some(""), "{shown}");
+        assert!(scope.bases.iter().all(|b| !b.is_empty()), "{shown}");
+        for (name, bound) in &scope.names {
+            assert!(!name.is_empty() && !bound.is_empty(), "{shown}");
+            for binding in bound {
+                match binding {
+                    Binding::Definition(d) if name != "default" => {
+                        assert_eq!(&f.definitions[*d].name.text, name, "{shown}");
+                    }
+                    Binding::Definition(d) => assert!(*d < f.definitions.len()),
+                    Binding::Import(i) => assert!(*i < f.imports.len()),
+                    Binding::Local { written_type, .. } => {
+                        assert_ne!(written_type.as_deref(), Some(""), "{shown}");
+                    }
+                }
+            }
+        }
+    }
+    assert!(f.sites.iter().all(|s| !s.name.text.is_empty()), "{shown}");
+    for i in &f.imports {
+        for token in [&i.member, &i.local_name].into_iter().flatten() {
+            assert!(!token.text.is_empty(), "{shown}");
+        }
+    }
+}
+
+/// Error recovery can invent a name that has no text. What is beside it, and inside what it
+/// would have named, is still read.
+#[test]
+fn exp_cov_002_a_name_that_error_recovery_invents_is_left_out() {
+    let cases: [(Grammar, &str, &[&str], &str); 7] = [
+        (
+            Grammar::TypeScript,
+            "x({ () { helper(); } });\nfunction near() {}\n",
+            &["near"],
+            "helper",
+        ),
+        (
+            Grammar::TypeScript,
+            "class C { () { helper(); } near() {} }",
+            &["C", "C.near"],
+            "helper",
+        ),
+        (
+            Grammar::TypeScript,
+            "export default { () { helper(); } };",
+            &[],
+            "helper",
+        ),
+        (Grammar::TypeScript, "x = !;", &[], "x"),
+        (
+            Grammar::TypeScript,
+            "import { helper as } from 'x';",
+            &[],
+            "",
+        ),
+        (Grammar::Rust, "fn f(a: &) { helper(a); }", &["f"], "helper"),
+        (
+            Grammar::Python,
+            "@a.(b)\ndef near():\n    pass\n",
+            &["near"],
+            "b",
+        ),
+    ];
+    for (grammar, source, definitions, site) in cases {
+        let f = facts(grammar, source);
+        assert!(f.gaps.parse_errors > 0, "{source}");
+        assert_sound(&f, source.as_bytes());
+        let found: Vec<_> = f.definitions.iter().map(|d| &d.qualified_name).collect();
+        assert_eq!(found, definitions, "{source}");
+        assert!(
+            site.is_empty() || f.sites.iter().any(|s| s.name.text == site),
+            "{source}"
+        );
+    }
+    // Each fixture cut off anywhere, and without each of its words.
+    for (_, grammar, bytes) in sources() {
+        for start in 0..bytes.len() {
+            let word = bytes[start..]
+                .iter()
+                .take_while(|b| b.is_ascii_alphanumeric() || **b == b'_')
+                .count();
+            let rest = &bytes[start + word.max(1)..];
+            for source in [bytes[..start].to_vec(), [&bytes[..start], rest].concat()] {
+                assert_sound(&extract(grammar, &source), &source);
+            }
+        }
+    }
+}

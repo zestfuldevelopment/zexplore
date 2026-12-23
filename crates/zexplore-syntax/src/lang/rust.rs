@@ -405,8 +405,11 @@ fn bind(b: &mut Builder, pattern: Node, scope: ScopeId, ty: Option<String>, how:
                 b.local_from(scope, pattern, ty, how.from, Some(name.at));
             } else {
                 b.local_from(scope, pattern, ty, how.from, None);
-                if !how.binds {
-                    let index = b.facts.scopes[scope].names[&name.text].len() - 1;
+                // A name that error recovery invented is not bound.
+                if !how.binds
+                    && let Some(bound) = b.facts.scopes[scope].names.get(&name.text)
+                {
+                    let index = bound.len() - 1;
                     b.bare.push((scope, name, index));
                 }
             }
@@ -459,7 +462,7 @@ fn open_names(facts: &FileFacts, bare: &[(ScopeId, Token, usize)]) -> Vec<bool> 
     let globs: HashSet<ScopeId> = facts
         .imports
         .iter()
-        .filter(|i| i.local_name.is_none())
+        .filter(|i| i.local_name.is_none() && i.member.is_none())
         .map(|i| i.scope)
         .collect();
     let mut declared = HashSet::new();

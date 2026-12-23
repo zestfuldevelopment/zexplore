@@ -165,7 +165,7 @@ pub struct Import {
     pub module: String,
     /// The member taken from it, or `None` for the module itself or a glob.
     pub member: Option<Token>,
-    /// The name it gets here, or `None` for a glob.
+    /// The name it gets here, or `None` for a glob, and where a broken line gives no name.
     pub local_name: Option<Token>,
     pub scope: ScopeId,
     /// Every Python `from` import is marked. It re-exports only in a package's `__init__`, and
