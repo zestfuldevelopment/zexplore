@@ -777,9 +777,8 @@ fn first_sites(
     Ok(found)
 }
 
-/// The sites whose target is this definition. A site that has it only as a candidate names
-/// something else, and an override is not a use.
-/// The sites where a module is passed on, with this one as the target or as a candidate.
+/// The sites where a module is passed on, with this one as the target or as a candidate. A
+/// dispatch can come twice, and the order is not fixed.
 pub(super) fn passed_on(
     db: &Connection,
     module: DefinitionKey,
@@ -812,6 +811,8 @@ pub(super) fn computed_loads(db: &Connection) -> Result<Vec<(String, Position)>,
     Ok(loads.collect::<Result<_, _>>()?)
 }
 
+/// The sites whose target is this definition. A site that has it only as a candidate names
+/// something else, and an override is not a use.
 pub(super) fn references(
     db: &Connection,
     target: DefinitionKey,

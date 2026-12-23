@@ -36,11 +36,10 @@ pub(crate) fn modules(root: Node, language: Language, source: &[u8]) -> ModuleUs
             }
             _ => {}
         }
-        // An import says what a name stands for and passes nothing on.
-        let is_import = matches!(
-            node.kind(),
-            "import_statement" | "import_from_statement" | "import_alias"
-        ) || node.kind() == "export_statement"
+        // An import says what a name stands for and passes nothing on. `import a = b.c` does
+        // count, as the resolver does not follow `a`.
+        let is_import = matches!(node.kind(), "import_statement" | "import_from_statement")
+            || node.kind() == "export_statement"
             && node.child_by_field_name("source").is_some()
             // A type passes no value on.
             || matches!(node.kind(), "type_query" | "nested_type_identifier");
@@ -372,9 +371,10 @@ fn names_its_members(pattern: Node, depth: u32) -> bool {
 
 /// Whether the name, or the chain that it ends, is written only to read a member from it.
 fn is_only_read_from(name: At, language: Language, source: &[u8]) -> bool {
-    let (access, member) = match language {
-        Language::Python => ("attribute", "attribute"),
-        _ => ("member_expression", "property"),
+    // TypeScript writes the dot in `import a = b.c` as a node of its own.
+    let (access, member): (&[&str], &str) = match language {
+        Language::Python => (&["attribute"], "attribute"),
+        _ => (&["member_expression", "nested_identifier"], "property"),
     };
     let is = |parent: Node, field: &str, node: Node| {
         parent.child_by_field_name(field).map(|n| n.id()) == Some(node.id())
@@ -382,7 +382,7 @@ fn is_only_read_from(name: At, language: Language, source: &[u8]) -> bool {
     let mut whole = name;
     // `a.b` in `a.b.c` stands for the module `b` as `b` alone does.
     if let Some(parent) = whole.parent()
-        && parent.node.kind() == access
+        && access.contains(&parent.node.kind())
         && is(parent.node, member, whole.node)
     {
         whole = parent;
@@ -392,7 +392,7 @@ fn is_only_read_from(name: At, language: Language, source: &[u8]) -> bool {
     };
     let (parent, whole) = (parent.node, whole.node);
     match parent.kind() {
-        kind if kind == access && is(parent, "object", whole) => {
+        kind if access.contains(&kind) && is(parent, "object", whole) => {
             // `module.__dict__` gives each attribute of it.
             let read = parent.child_by_field_name(member);
             let read = read.map(|n| &source[n.byte_range()]);

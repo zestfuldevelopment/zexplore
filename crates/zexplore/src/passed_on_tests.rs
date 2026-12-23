@@ -52,6 +52,12 @@ fn exp_cov_002_a_module_that_is_passed_on_takes_its_symbols_with_it() {
             "import ns = require('./plugins');\nregister(ns);\n".into(),
             true,
         ),
+        // A name that stands for a namespace which another name stands for.
+        (
+            "aliased",
+            "import * as ns from './plugins';\nimport all = ns;\nregister(all);\n".into(),
+            true,
+        ),
         // `require` as a call, which the resolver does not bind.
         (
             "required member",
@@ -334,6 +340,37 @@ fn exp_cov_002_a_module_that_is_passed_on_takes_its_symbols_with_it() {
         if unresolved(&project.ask(question)).0.is_empty() {
             wrong.push(format!("{language} {name}, the whole repository"));
         }
+    }
+    // Bare names that stand for a module by a namespace of the file and by a star import. Not
+    // covered: `import A = N.M` has no site at `M`, so passing `A` on goes unseen.
+    let inner = "export namespace Inner { export function load() {} }\n";
+    let main = "namespace N { export function load() {} }\nregister(N);\n\
+                export function run(o: any) { o.go(); }\n";
+    if open_places(&[("main.ts", main)]).is_empty() {
+        wrong.push("typescript a namespace of the file".into());
+    }
+    let files = [
+        ("plugins.ts", inner),
+        ("index.ts", "export * from './plugins';\n"),
+        (
+            "main.ts",
+            "import * as all from './index';\nexport * from './index';\nregister(all.Inner);\n\
+             export function run(o: any) { o.go(); }\n",
+        ),
+    ];
+    if open_places(&files).is_empty() {
+        wrong.push("typescript a namespace of another module".into());
+    }
+    let files = [
+        ("pkg/plugins.py", "def load():\n    pass\n"),
+        ("pkg/__init__.py", "from . import plugins\n"),
+        (
+            "pkg/main.py",
+            "from pkg import *\nregister(plugins)\ndef run(o):\n    o.go()\n",
+        ),
+    ];
+    if open_places(&files).is_empty() {
+        wrong.push("python through a star import".into());
     }
     // A module that is only one of the candidates of a name.
     let either = "try:\n    import a as m\nexcept ImportError:\n    import b as m\nregister(m)\n";

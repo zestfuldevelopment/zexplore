@@ -170,10 +170,26 @@ fn on_this_thread(grammar: Grammar, source: &[u8]) -> FileFacts {
     b.facts
 }
 
-/// Keeps the places of `whole` where a site, an export or a load stands. Only they can have an
-/// edge.
+/// Keeps the places of `whole` where an edge to a module can stand. The rest would only make the
+/// stored facts larger.
 fn written_at_uses(facts: &FileFacts, mut modules: ModuleUses) -> ModuleUses {
-    let sites = facts.sites.iter().map(|s| s.name.at);
+    // What a bare name can stand for a module by: an import or a namespace of the file, and any
+    // name if the file has a star import.
+    let has_star = facts.imports.iter().any(|i| i.local_name.is_none());
+    let imported = facts.imports.iter().filter_map(|i| i.local_name.as_ref());
+    let namespaces = facts.definitions.iter();
+    let namespaces = namespaces.filter(|d| d.kind == SymbolKind::Module);
+    let bound: HashSet<&str> = imported
+        .chain(namespaces.map(|d| &d.name))
+        .map(|name| name.text.as_str())
+        .collect();
+    let sites = facts.sites.iter().filter(|site| {
+        let is_bare = site.qualifier == Qualifier::None;
+        // A module cannot be called.
+        site.kind != SiteKind::Call
+            && (!is_bare || has_star || bound.contains(site.name.text.as_str()))
+    });
+    let sites = sites.map(|s| s.name.at);
     let exports = facts.exports.iter().map(|e| e.local.at);
     let loads = modules.required.iter().map(|r| r.at);
     let uses = sites.chain(exports).chain(loads);

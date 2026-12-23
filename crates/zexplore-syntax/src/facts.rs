@@ -278,7 +278,8 @@ pub struct ModuleUses {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub required: Vec<Token>,
     /// The places of sites, exports and loads where the name, or the path string, is written
-    /// for all that it stands for. A module that is written there is passed on.
+    /// for all that it stands for and may stand for a module. A module that is written there is
+    /// passed on.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub whole: BTreeSet<Position>,
     /// The places that load a module by a path that is put together at run time, and keep it
@@ -318,7 +319,7 @@ pub struct FileFacts {
     /// `obj.read = f` or `setattr(A, "read", f)`. A method of such a name may not be what
     /// runs.
     pub assigned_members: BTreeSet<String>,
-    /// Kept in a box, because most files of most languages say nothing of the kind.
+    /// In a box, so that these lists add little to the size of `FileFacts`.
     #[serde(default, skip_serializing_if = "ModuleUses::is_empty")]
     pub modules: Box<ModuleUses>,
     /// The names of members that this file sets in a way that replaces a property of that name
