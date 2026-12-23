@@ -131,9 +131,10 @@ pub enum Gap {
         /// Those with the name come first.
         files: Vec<UnsupportedFile>,
         total: u64,
-        /// How many of all of them contain the name as text.
-        containing_name: u64,
-        /// How many of all of them were not searched for it.
+        /// How many of all of them contain the name as text, do not contain it, and were not
+        /// searched. The list can end before the first file of a kind, so each kind has a number.
+        with_name: u64,
+        without_name: u64,
         not_searched: u64,
     },
     ParseErrors {

@@ -443,7 +443,8 @@ fn exp_cov_003_unsupported_files_have_their_own_reason() {
     let gap = Gap::UnsupportedFiles {
         files: vec![file("run.sh", Some(true)), file("big.sql", None)],
         total: 7,
-        containing_name: 1,
+        with_name: 1,
+        without_name: 5,
         not_searched: 1,
     };
     let result = answered(Answer::Search { matches: vec![] }, vec![gap]);
@@ -452,7 +453,7 @@ fn exp_cov_003_unsupported_files_have_their_own_reason() {
     assert_eq!(
         json["completeness"],
         json!({"complete": false, "empty": "unknown", "reasons": [{
-            "code": "unsupported_files", "total": 7, "containing_name": 1, "not_searched": 1,
+            "code": "unsupported_files", "total": 7, "with_name": 1, "without_name": 5, "not_searched": 1,
             "files": [{"path": "run.sh", "name_found_as_text": true},
                 {"path": "big.sql", "name_found_as_text": null}]}]})
     );
