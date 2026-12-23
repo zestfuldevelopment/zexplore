@@ -82,7 +82,7 @@ A name is **unmeasured** only if the labeller finds no measured symbol that it r
 
 ## What is drawn
 
-The draws cover files of the repository's language, tests included. Files that the repository marks as generated or vendored are left out and listed.
+The draws cover files of the repository's language, tests included. Files that the repository's `.gitattributes` marks as `linguist-generated` or `linguist-vendored` are left out and listed. Nothing else decides that, so nobody has to judge it.
 
 - An **identifier** is a whole name in code, outside comments and strings. Reserved words do not count, and neither does code inside an interpolated string.
 - A **line** is a physical line that holds at least one identifier.
@@ -91,7 +91,7 @@ The draws cover files of the repository's language, tests included. Files that t
 
 | Sample | Drawn from | For each repository | For each language |
 | --- | --- | --- | --- |
-| **A. Reported references** | Every reference in the frozen output to a place in the repository, as a pair of site and target | Until 77 count | 154 |
+| **A. Reported references** | Every reference in the frozen output from one of these files to a place in the repository, as a pair of site and target | Until 77 count | 154 |
 | **B. References in the source** | Identifiers, in order | Until 50 are references to a measured symbol | 100 |
 | **C. Definitions in the source** | Lines, in order | Until 20 hold a definition | 40 |
 | **D. Whole answers** | The lines from C that hold a definition, in order | 10 symbols | 20 |
@@ -114,7 +114,7 @@ The labellers get A and B as one mixed list of positions. They are not told whic
 - Follow [graph semantics](../design/graph-semantics.md): kind, target, resolution and `requires`. Labels come from reading the source. A text search may find places to read. The output of zexplore, the spike, SCIP, a compiler or a language server may not be used.
 - **Unresolvable and `dispatch` sites** are labelled as such, without a list of candidates. If the engine offered candidates there, explore-review judges those after scoring.
 - **Whole answers** list every site that names the symbol, including uses through import aliases and re-exports, which a search for the name misses.
-- **The second labeller** labels one unit in five again, the first in a new hash order, without seeing the first labels. That covers every kind of unit, including "local" and "no definition".
+- **The second labeller** labels one unit in five again, the first in a new hash order, without seeing the first labels. That covers every kind of unit, including "local" and "no definition". Of the whole answers, it is every fifth in the order of D, from the first.
 
 **Each unit gets a short entry.** The tool numbers the units and shows each with its source line and the place marked. It reads a plain text file with one line for each fact:
 
@@ -136,20 +136,24 @@ The labellers get A and B as one mixed list of positions. They are not told whic
 50 site src/loader.rs:9 calls
 50 site src/start.ts:4 calls via src/compat.js
 50 end
+51 same 50
 ```
 
-- **17 to 26 are identifiers.** `definition` is the name in a definition, and `none` is a keyword. 25 refers to two symbols. 26 is a call through a field. **40 and 41 are lines.** A line that holds two definitions has two entries. **50 is a whole answer,** closed by `end`.
+- **17 to 26 are identifiers.** `definition` is the name in a definition, and `none` is a keyword. 25 refers to two symbols. 26 is a call through a field. **40 and 41 are lines.** A line that holds two definitions has two entries. **50 is a whole answer,** closed by `end`. **51 is another declaration of the symbol in 50,** such as an overload. It does not count, and the next symbol takes its place.
+- **A definition** is `defines name`, or `defines name:column` if the name occurs more than once on the line.
 - **A place** is `path:line` if the name occurs once on that line, `path:line name` if the name there differs from the one at the site, and `path:line:column` if that is still ambiguous. The tool works out the column.
 - **A note** after `#` is not scored. explore-review sees it when settling.
-- **An error** gives the unit number and one of three causes: no entry, no such place, or ambiguous.
+- **An error** gives the unit number and one of five causes: no entry, not a valid entry, no such place, ambiguous, or changed after it was fixed.
 
 **Agreement** is published for each language in two parts: whether a unit is a reference or definition in the repository, over all units labelled twice, and which target it has, over those that at least one labeller called a reference or definition. A unit that only one of them called that is a disagreement in both.
 
-**explore-review settles the differences** from the source. Both labellers run on the same model, so they can share a mistake that their agreement hides. explore-review runs on a different one, and also checks a random 10% of the labels nobody disagreed on, at least 40 for each language. Half of those are labelled references or definitions.
+**explore-review settles the differences** from the source. Both labellers run on the same model, so they can share a mistake that their agreement hides. explore-review runs on a different one, and also checks a random 10% of the labels nobody disagreed on, at least 40 for each language, which is 20 for each repository. Half of those are labelled references or definitions. Of the whole answers that only one labeller gave, they check one in ten.
 
 **Only the settled labels fill the quotas.** After the differences are settled and the check is done, the draw tool counts again from the start of the order. A is the first 77 draws that count, B the first 50 identifiers that qualify, C the first 20 lines, and D the first 10 symbols from those lines. If too few qualify, the next units in order go through both labelling steps, the settling and the check, until the quota is full. If more qualify, the later ones are published but not counted. If a repository runs out of units, take all it has and use the interval for unequal numbers below. Then the labels are sealed. Nothing is added or dropped after that.
 
-**The places that A's unmeasured sites point to** are looked at once those sites are settled, because the labellers must not see them. If the engine reported the kind `module` at line 1, column 1, it means the whole file, and the tool takes that as unmeasured. A namespace has a name, so it is looked at like any other place. For the rest, explore-review gets each place once, in random order, without the sites or how often it was drawn, and says whether it holds a measured symbol. That answer is used again if the place comes up in a later batch. The tool keeps the link between places and sites to itself. A place that cannot be settled is not evidence that nothing is there, so its draws count, as wrong. The labels of those sites cannot change after that. If fewer than 77 draws then count, the next ones go through the same steps.
+**The places that A's unmeasured sites point to** are looked at once those sites are settled, because the labellers must not see them. If the engine reported the kind `module` at line 1, column 1, it means the whole file, and the tool takes that as unmeasured. A namespace has a name, so it is looked at like any other place. For the rest, explore-review gets each place once, in random order, without the sites or how often it was drawn, and says whether it holds a measured symbol. That answer is used again if the place comes up in a later batch. The tool keeps the link between places and sites to itself. A place that cannot be settled is not evidence that nothing is there, so its draws count, as wrong. The labels of those sites cannot change after that. Naming only those would show which they are, so the tool fixes the labels of every unit handed out so far. If fewer than 77 draws then count, the next ones go through the same steps.
+
+**The tool** is `sample` in [the corpus program](../../corpus/repos/verify/src/sample/commands.rs), which lists its files and commands. It counts the agreement, prepares what explore-review looks at, says what is still missing, and seals the labels. It refuses a folder inside a Git worktree. If a label changed that was neither in dispute nor checked, the sealed file says how many did.
 
 **If there are fewer cases to check than asked for,** check all of them, and fill the gap from the other half where there is one. The report gives the number asked for and the number checked. This also holds for the check after scoring.
 

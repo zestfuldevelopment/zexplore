@@ -6,8 +6,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use sha2::{Digest, Sha256};
 
-use super::lex;
-use crate::{hex, language, Result};
+use super::{lex, readable};
+use crate::{hex, Result};
 
 /// A place in a repository. Lines and columns start at 1, and columns count
 /// bytes. A whole line has column 0.
@@ -39,7 +39,11 @@ pub fn units(
     }
     let mut units = Units::default();
     for (path, bytes) in files {
-        if language(path) != Some(wanted) || left_out.contains(path) {
+        let Some((_, jsx)) = readable::grammar(path).filter(|(language, _)| *language == wanted)
+        else {
+            continue;
+        };
+        if left_out.contains(path) {
             continue;
         }
         let Ok(source) = std::str::from_utf8(bytes) else {
@@ -52,7 +56,7 @@ pub fn units(
             column,
         };
         let (mut line, mut start) = (1, 0);
-        for (from, _) in lex::names(wanted, path.ends_with(".tsx"), source) {
+        for (from, _) in lex::names(wanted, jsx, source) {
             while let Some(end) = source[start..from].find('\n') {
                 line += 1;
                 start += end + 1;
