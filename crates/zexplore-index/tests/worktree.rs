@@ -109,19 +109,26 @@ impl Dir {
         // A request cannot name every file, such as one with a line break in its name.
         let on_disk = on_disk.iter().filter(|path| Scope::paths(&[path]).is_ok());
         for path in on_disk.filter(|path| grant.contains(path)) {
-            let part = std::slice::from_ref(path);
-            let all = worktree.list(None).unwrap();
-            let once = worktree.check_with(part, &mut Known::default());
-            let (listing, in_part) = once.unwrap();
-            assert_eq!(listing, all, "with {path}");
-            match in_part {
-                Some(in_part) => assert_eq!(in_part, worktree.list(Some(part)).unwrap(), "{path}"),
-                None => alone.push(path.clone()),
+            if !tells_in_one_pass(&worktree, path) {
+                alone.push(path.clone());
             }
         }
         alone.sort();
         alone
     }
+}
+
+/// Whether one pass over the grant tells about a path. Then it says the same as a pass of its own.
+fn tells_in_one_pass(worktree: &Worktree, path: &str) -> bool {
+    let part = [path.to_owned()];
+    let all = worktree.list(None).unwrap();
+    let once = worktree.check_with(&part, &mut Known::default());
+    let (listing, in_part) = once.unwrap();
+    assert_eq!(listing, all, "with {path}");
+    if let Some(in_part) = &in_part {
+        assert_eq!(in_part, &worktree.list(Some(&part)).unwrap(), "{path}");
+    }
+    in_part.is_some()
 }
 
 impl Drop for Dir {
@@ -983,4 +990,61 @@ fn exp_fresh_004_one_pass_keeps_what_git_recorded_apart() {
         .check_with(&src, &mut Known::default());
     let part = part.unwrap().1.unwrap();
     assert_eq!(state(&part), (Some(false), ExactCommit));
+}
+
+/// An ignored directory with a tracked file is entered, so nothing above decides about its files.
+#[test]
+fn exp_fresh_004_one_pass_enters_an_ignored_directory_with_tracked_files() {
+    let dir = Dir::repository();
+    dir.write("out/kept.rs", "fn k() {}\n");
+    dir.git(&["add", "-f", "out/kept.rs"]);
+    dir.commit();
+    dir.write("out/new.rs", "fn n() {}\n");
+    dir.write("out/more/m.rs", "fn m() {}\n");
+    fs::create_dir_all(dir.0.join("out/empty")).unwrap();
+    assert_eq!(dir.same_in_one_pass(Scope::whole()), ["out/more/m.rs"]);
+}
+
+#[cfg(unix)]
+#[test]
+fn exp_fresh_004_one_pass_cannot_tell_what_lies_below_a_link_or_a_closed_directory() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = Dir::repository();
+    dir.write("src/deep/c.rs", "fn c() {}\n");
+    dir.commit();
+    link("src", &dir.0.join("linked"));
+    let worktree = dir.worktree(Scope::whole());
+    assert!(tells_in_one_pass(&worktree, "linked"));
+    assert!(!tells_in_one_pass(&worktree, "linked/deep"));
+    assert!(tells_in_one_pass(&worktree, "src/deep"));
+
+    let src = dir.0.join("src");
+    for mode in [0o111, 0o000] {
+        fs::set_permissions(&src, fs::Permissions::from_mode(mode)).unwrap();
+        let locked = fs::read_dir(&src).is_err();
+        let below = locked.then(|| tells_in_one_pass(&worktree, "src/deep"));
+        let beside = tells_in_one_pass(&worktree, "docs");
+        fs::set_permissions(&src, fs::Permissions::from_mode(0o755)).unwrap();
+        match below {
+            Some(below) => assert!(!below, "{mode:o}"),
+            None => eprintln!("NOT TESTED: this user can list every directory"),
+        }
+        assert!(beside);
+    }
+}
+
+/// Enough ignored directories for several threads. Only one of them has a file.
+#[test]
+fn exp_fresh_005_a_file_in_one_of_many_ignored_directories_is_found() {
+    let dir = Dir::repository();
+    dir.write(".gitignore", "cache*/\n");
+    dir.commit();
+    for n in 0..200 {
+        fs::create_dir_all(dir.0.join(format!("cache{n}/empty"))).unwrap();
+    }
+    let worktree = dir.worktree(Scope::whole());
+    let state = || worktree.list(None).unwrap().content_state;
+    assert_eq!(state(), ExactCommit);
+    dir.write("cache137/empty/f", "1");
+    assert_ne!(state(), ExactCommit);
 }

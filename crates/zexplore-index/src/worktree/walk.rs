@@ -3,6 +3,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use ignore::gitignore::{Gitignore, GitignoreBuilder};
 
@@ -33,11 +34,23 @@ pub(crate) struct Ignored {
     is_directory: bool,
 }
 
-impl Ignored {
-    /// Whether there is an ignored file at all. An empty directory is none.
-    pub fn is_file(&self, root: &Path) -> bool {
-        !self.is_directory || holds_a_file(&root.join(&self.path))
+/// Whether there is an ignored file at all. An empty directory is none.
+pub(crate) fn any_file(ignored: &[Ignored], root: &Path) -> bool {
+    if ignored.iter().any(|i| !i.is_directory) {
+        return true;
     }
+    let found = AtomicBool::new(false);
+    in_parallel(ignored, 64, |part| {
+        for directory in part {
+            if found.load(Ordering::Relaxed) {
+                return;
+            }
+            if holds_a_file(&root.join(&directory.path)) {
+                found.store(true, Ordering::Relaxed);
+            }
+        }
+    });
+    found.into_inner()
 }
 
 /// The rules of one `.gitignore`, for paths below its directory, and those that it can override.

@@ -466,7 +466,7 @@ impl Worktree {
             }
             let whole_grant = self.grant.is_whole();
             let compare = Compare { git, whole_grant };
-            let ignored = || pass.ignored.iter().any(|i| i.is_file(&self.root));
+            let ignored = || walk::any_file(&pass.ignored, &self.root);
             listing.content_state =
                 compare::content_state(facts, &pass.readings, &listing, ignored);
             listing.uncommitted_changes = compare.uncommitted(facts, &mut pass.readings, &listing);
