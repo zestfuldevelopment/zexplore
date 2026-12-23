@@ -15,7 +15,7 @@ It puts one synthetic code graph into six store configurations and compares them
 ## Run it
 
 ```sh
-cargo build --release --locked -j 6
+cargo build --release --locked -j 4
 cargo test --release --locked            # labelled fixture, incremental against clean, path spellings
 ./run-checks.sh <work dir> [jobs]        # kills, contention, held snapshots, open-file replacement
 ./run-read-only-mount.sh <work dir>      # Linux, needs bubblewrap
@@ -26,6 +26,7 @@ python3 format-version.py <empty work dir>                   # where SQLite keep
 target/release/storage-spike scan <work dir> M
 target/release/removal-race <work dir>                       # about a minute
 python3 lock-probe.py <empty work dir>                       # Linux
+./run-real-repos.sh <work dir> [out.tsv]                     # 30 s after the first fetch of nine public repositories
 ```
 
 Timing rows are `store, scale, metric, samples, median, p95, max, unit`. Scales are S (1,000 files), M (10,000) and L (50,000). Each file has 20 definitions and 100 references.
@@ -33,6 +34,37 @@ Timing rows are `store, scale, metric, samples, median, p95, max, unit`. Scales 
 [`results/`](results) holds the output behind the decision record.
 
 The check scripts exit with an error on any outcome they do not expect. Known failures of a store, such as redb refusing readers after a kill, are the expected outcome for that store. LMDB behind a live read-only mount is damaged only now and then, so those rows can say `UNEXPECTED damaged`. That is a finding about LMDB and not a broken script.
+
+## Real repositories
+
+`run-real-repos.sh` loads the parser spike's facts of the [nine pinned repositories](../parsers/repos.tsv) into the chosen store, `sqlite-normal`, and times it (ZEXP-55). It reads the repositories and runs none of their code. This is early evidence for EXP-PERF-001. No verification matrix entry changes.
+
+**The store takes a small part of the 100 ms target on all nine, so nothing here reopens decision 0001.** These are the higher values of [two runs](results/real-repos-linux-arm64.md) on 2026-12-23, as median / p95 in milliseconds:
+
+| Repository | References | Database MiB | Find definitions | Find references | Open the index, then find references | Store an edit of one file | Store an edit of the largest file |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| cargo-codesign-rs | 6,717 | 0.5 | 0.003 / 0.006 | 0.008 / 0.040 | 0.26 / 0.36 | 0.45 / 7.48 | 1.88 / 8.60 |
+| tellus | 92,026 | 7.3 | 0.004 / 0.082 | 0.063 / 1.22 | 0.25 / 1.16 | 3.56 / 16.8 | 22.9 / 30.8 |
+| tokio | 112,443 | 8.2 | 0.005 / 0.12 | 0.086 / 0.64 | 0.27 / 1.22 | 0.29 / 8.67 | 7.05 / 12.9 |
+| vercel-error | 4,669 | 0.3 | 0.003 / 0.004 | 0.013 / 0.068 | 0.28 / 0.42 | 0.20 / 3.71 | 0.71 / 0.77 |
+| glm-acp-agent | 53,115 | 3.0 | 0.003 / 0.005 | 0.047 / 0.26 | 0.17 / 0.42 | 0.94 / 12.1 | 13.8 / 19.2 |
+| vue-core | 169,170 | 10.0 | 0.004 / 0.019 | 0.14 / 1.10 | 0.36 / 1.88 | 0.43 / 10.5 | 16.8 / 22.4 |
+| chibi-yomi | 5,793 | 0.4 | 0.003 / 0.004 | 0.008 / 0.013 | 0.092 / 0.11 | 0.47 / 7.28 | 1.11 / 4.36 |
+| s7commplus | 88,226 | 6.2 | 0.003 / 0.007 | 0.034 / 0.24 | 0.14 / 0.53 | 1.16 / 11.0 | 14.3 / 20.1 |
+| django | 627,959 | 47.2 | 0.004 / 0.043 | 0.23 / 1.66 | 0.47 / 2.15 | 0.58 / 12.4 | 48.7 / 53.3 |
+
+- **How it was sampled.** Queries: 2,000 draws per repository from the names that it defines, each as often as its code uses it. The queries that open the index: 100 draws. Edits: up to 200 files, whose lines all move by one. Each edit replaces every row of its file, also where little changed.
+- **Every answer is checked.** Each sampled query must return the counts found in the parser's rows. After the edits, the whole database must equal the expected rows. Both runs passed for all nine.
+- **Checking the disk costs more than the query.** On django, `git status` took 63 ms (p95 81), reading size and time of the 7,109 tracked files 9 ms (p95 12), and hashing all of them 51 ms (p95 52).
+- **Host.** Shared Linux ARM64, 20 CPUs. The load was 3.9 before the first run, 4.9 after the second and 5.7 at most, so other programs ran too. Between the runs, two of the store's medians below 0.3 ms differed by up to 2.8 times, and no other by more than 1.7.
+
+**What this does not show**
+
+- **It is only the store.** Parsing, resolving, the check for changes and the CLI and MCP layers are not in the query times. The target covers all of them.
+- **The product stores more.** The spike keeps a line and not a column, no parser facts and no candidates, so its database is smaller than the real one will be.
+- **Most uses have no target.** On django that is 486,582 of 627,959. The spike's resolver leaves them open, and the product's will give other numbers.
+- **Files were in the page cache.** A first query after a restart is slower and was not measured.
+- **One host.** macOS, Windows and Linux x86-64 were not timed.
 
 ## Removing an index that others may open
 
