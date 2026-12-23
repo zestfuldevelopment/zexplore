@@ -1,0 +1,933 @@
+{
+  "schema_version": 1,
+  "corpus": "rust-paths-and-patterns",
+  "tree_sha256": "47d11506fccd35c3607768be7ccb8667e58aede52650c07c32cefc64f66204ea",
+  "labelling": "exhaustive",
+  "derivation": {
+    "method": "source_reading",
+    "author": "explore-eval",
+    "date": "2026-12-23",
+    "notes": "Facts were decided by reading the source. A script turned each chosen token into its line and column, and worked out the expected answers from the edges. No parser, indexer or language server output was used."
+  },
+  "symbols": [
+    {
+      "id": "src/lib.rs#",
+      "name": "lib",
+      "kind": "module",
+      "language": "rust",
+      "file": "src/lib.rs",
+      "line": 1,
+      "column": 1,
+      "extent": [1, 5],
+      "container": null,
+      "requires": "syntax"
+    },
+    {
+      "id": "src/runtime.rs#",
+      "name": "runtime",
+      "kind": "module",
+      "language": "rust",
+      "file": "src/runtime.rs",
+      "line": 1,
+      "column": 1,
+      "extent": [1, 19],
+      "container": null,
+      "requires": "syntax"
+    },
+    {
+      "id": "src/runtime.rs#Builder",
+      "name": "Builder",
+      "kind": "struct",
+      "language": "rust",
+      "file": "src/runtime.rs",
+      "line": 3,
+      "column": 12,
+      "extent": [3, 3],
+      "container": "src/runtime.rs#",
+      "requires": "syntax"
+    },
+    {
+      "id": "src/runtime.rs#Builder.LIMIT",
+      "name": "LIMIT",
+      "kind": "constant",
+      "language": "rust",
+      "file": "src/runtime.rs",
+      "line": 6,
+      "column": 15,
+      "extent": [6, 6],
+      "container": "src/runtime.rs#Builder",
+      "requires": "syntax"
+    },
+    {
+      "id": "src/runtime.rs#Builder.new",
+      "name": "new",
+      "kind": "method",
+      "language": "rust",
+      "file": "src/runtime.rs",
+      "line": 8,
+      "column": 12,
+      "extent": [8, 10],
+      "container": "src/runtime.rs#Builder",
+      "requires": "syntax"
+    },
+    {
+      "id": "src/runtime.rs#Builder.limit",
+      "name": "limit",
+      "kind": "method",
+      "language": "rust",
+      "file": "src/runtime.rs",
+      "line": 12,
+      "column": 12,
+      "extent": [12, 14],
+      "container": "src/runtime.rs#Builder",
+      "requires": "syntax"
+    },
+    {
+      "id": "src/runtime.rs#Builder.first",
+      "name": "first",
+      "kind": "method",
+      "language": "rust",
+      "file": "src/runtime.rs",
+      "line": 16,
+      "column": 12,
+      "extent": [16, 18],
+      "container": "src/runtime.rs#Builder",
+      "requires": "syntax"
+    },
+    {
+      "id": "src/state.rs#",
+      "name": "state",
+      "kind": "module",
+      "language": "rust",
+      "file": "src/state.rs",
+      "line": 1,
+      "column": 1,
+      "extent": [1, 21],
+      "container": null,
+      "requires": "syntax"
+    },
+    {
+      "id": "src/state.rs#State",
+      "name": "State",
+      "kind": "enum",
+      "language": "rust",
+      "file": "src/state.rs",
+      "line": 1,
+      "column": 10,
+      "extent": [1, 5],
+      "container": "src/state.rs#",
+      "requires": "syntax"
+    },
+    {
+      "id": "src/state.rs#State.On",
+      "name": "On",
+      "kind": "enum_member",
+      "language": "rust",
+      "file": "src/state.rs",
+      "line": 2,
+      "column": 5,
+      "extent": [2, 2],
+      "container": "src/state.rs#State",
+      "requires": "syntax"
+    },
+    {
+      "id": "src/state.rs#State.Off",
+      "name": "Off",
+      "kind": "enum_member",
+      "language": "rust",
+      "file": "src/state.rs",
+      "line": 3,
+      "column": 5,
+      "extent": [3, 3],
+      "container": "src/state.rs#State",
+      "requires": "syntax"
+    },
+    {
+      "id": "src/state.rs#State.Held",
+      "name": "Held",
+      "kind": "enum_member",
+      "language": "rust",
+      "file": "src/state.rs",
+      "line": 4,
+      "column": 5,
+      "extent": [4, 4],
+      "container": "src/state.rs#State",
+      "requires": "syntax"
+    },
+    {
+      "id": "src/state.rs#State.Held.by",
+      "name": "by",
+      "kind": "field",
+      "language": "rust",
+      "file": "src/state.rs",
+      "line": 4,
+      "column": 12,
+      "extent": [4, 4],
+      "container": "src/state.rs#State.Held",
+      "requires": "syntax"
+    },
+    {
+      "id": "src/state.rs#StateLog",
+      "name": "StateLog",
+      "kind": "struct",
+      "language": "rust",
+      "file": "src/state.rs",
+      "line": 7,
+      "column": 12,
+      "extent": [7, 9],
+      "container": "src/state.rs#",
+      "requires": "syntax"
+    },
+    {
+      "id": "src/state.rs#StateLog.at",
+      "name": "at",
+      "kind": "field",
+      "language": "rust",
+      "file": "src/state.rs",
+      "line": 8,
+      "column": 9,
+      "extent": [8, 8],
+      "container": "src/state.rs#StateLog",
+      "requires": "syntax"
+    },
+    {
+      "id": "src/state.rs#Stamped",
+      "name": "Stamped",
+      "kind": "struct",
+      "language": "rust",
+      "file": "src/state.rs",
+      "line": 11,
+      "column": 12,
+      "extent": [11, 11],
+      "container": "src/state.rs#",
+      "requires": "syntax"
+    },
+    {
+      "id": "src/state.rs#Mode",
+      "name": "Mode",
+      "kind": "interface",
+      "language": "rust",
+      "file": "src/state.rs",
+      "line": 13,
+      "column": 11,
+      "extent": [13, 15],
+      "container": "src/state.rs#",
+      "requires": "syntax"
+    },
+    {
+      "id": "src/state.rs#Mode.level",
+      "name": "level",
+      "kind": "method",
+      "language": "rust",
+      "file": "src/state.rs",
+      "line": 14,
+      "column": 8,
+      "extent": [14, 14],
+      "container": "src/state.rs#Mode",
+      "requires": "syntax"
+    },
+    {
+      "id": "src/state.rs#<StateLog as Mode>.level",
+      "name": "level",
+      "kind": "method",
+      "language": "rust",
+      "file": "src/state.rs",
+      "line": 18,
+      "column": 8,
+      "extent": [18, 20],
+      "container": "src/state.rs#StateLog",
+      "requires": "syntax"
+    },
+    {
+      "id": "src/uses.rs#",
+      "name": "uses",
+      "kind": "module",
+      "language": "rust",
+      "file": "src/uses.rs",
+      "line": 1,
+      "column": 1,
+      "extent": [1, 47],
+      "container": null,
+      "requires": "syntax"
+    },
+    {
+      "id": "src/uses.rs#code",
+      "name": "code",
+      "kind": "function",
+      "language": "rust",
+      "file": "src/uses.rs",
+      "line": 4,
+      "column": 8,
+      "extent": [4, 10],
+      "container": "src/uses.rs#",
+      "requires": "syntax"
+    },
+    {
+      "id": "src/uses.rs#first",
+      "name": "first",
+      "kind": "function",
+      "language": "rust",
+      "file": "src/uses.rs",
+      "line": 12,
+      "column": 8,
+      "extent": [12, 15],
+      "container": "src/uses.rs#",
+      "requires": "syntax"
+    },
+    {
+      "id": "src/uses.rs#unwrap_stamp",
+      "name": "unwrap_stamp",
+      "kind": "function",
+      "language": "rust",
+      "file": "src/uses.rs",
+      "line": 17,
+      "column": 8,
+      "extent": [17, 20],
+      "container": "src/uses.rs#",
+      "requires": "syntax"
+    },
+    {
+      "id": "src/uses.rs#build",
+      "name": "build",
+      "kind": "function",
+      "language": "rust",
+      "file": "src/uses.rs",
+      "line": 22,
+      "column": 8,
+      "extent": [22, 24],
+      "container": "src/uses.rs#",
+      "requires": "syntax"
+    },
+    {
+      "id": "src/uses.rs#empty",
+      "name": "empty",
+      "kind": "function",
+      "language": "rust",
+      "file": "src/uses.rs",
+      "line": 26,
+      "column": 8,
+      "extent": [26, 28],
+      "container": "src/uses.rs#",
+      "requires": "syntax"
+    },
+    {
+      "id": "src/uses.rs#level",
+      "name": "level",
+      "kind": "function",
+      "language": "rust",
+      "file": "src/uses.rs",
+      "line": 30,
+      "column": 8,
+      "extent": [30, 32],
+      "container": "src/uses.rs#",
+      "requires": "syntax"
+    },
+    {
+      "id": "src/uses.rs#level_where",
+      "name": "level_where",
+      "kind": "function",
+      "language": "rust",
+      "file": "src/uses.rs",
+      "line": 34,
+      "column": 8,
+      "extent": [34, 39],
+      "container": "src/uses.rs#",
+      "requires": "syntax"
+    },
+    {
+      "id": "src/uses.rs#run",
+      "name": "run",
+      "kind": "function",
+      "language": "rust",
+      "file": "src/uses.rs",
+      "line": 41,
+      "column": 8,
+      "extent": [41, 43],
+      "container": "src/uses.rs#",
+      "requires": "syntax"
+    },
+    {
+      "id": "src/uses.rs#run_code",
+      "name": "run_code",
+      "kind": "function",
+      "language": "rust",
+      "file": "src/uses.rs",
+      "line": 45,
+      "column": 8,
+      "extent": [45, 47],
+      "container": "src/uses.rs#",
+      "requires": "syntax"
+    }
+  ],
+  "edges": [
+    {
+      "id": "e1",
+      "kind": "imports",
+      "from": "src/runtime.rs#",
+      "site": {"file": "src/runtime.rs", "line": 1, "column": 19, "text": "State"},
+      "resolution": "exact",
+      "to": "src/state.rs#State",
+      "requires": "syntax"
+    },
+    {
+      "id": "e2",
+      "kind": "references",
+      "from": "src/runtime.rs#",
+      "site": {"file": "src/runtime.rs", "line": 5, "column": 6, "text": "Builder"},
+      "resolution": "exact",
+      "to": "src/runtime.rs#Builder",
+      "requires": "syntax"
+    },
+    {
+      "id": "e3",
+      "kind": "references",
+      "from": "src/runtime.rs#Builder.new",
+      "site": {"file": "src/runtime.rs", "line": 8, "column": 21, "text": "Builder"},
+      "resolution": "exact",
+      "to": "src/runtime.rs#Builder",
+      "requires": "syntax"
+    },
+    {
+      "id": "e4",
+      "kind": "references",
+      "from": "src/runtime.rs#Builder.new",
+      "site": {"file": "src/runtime.rs", "line": 9, "column": 9, "text": "Builder"},
+      "resolution": "exact",
+      "to": "src/runtime.rs#Builder",
+      "requires": "syntax"
+    },
+    {
+      "id": "e5",
+      "kind": "references",
+      "from": "src/runtime.rs#Builder.limit",
+      "site": {"file": "src/runtime.rs", "line": 13, "column": 15, "text": "LIMIT"},
+      "resolution": "exact",
+      "to": "src/runtime.rs#Builder.LIMIT",
+      "requires": "syntax"
+    },
+    {
+      "id": "e6",
+      "kind": "references",
+      "from": "src/runtime.rs#Builder.limit",
+      "site": {"file": "src/runtime.rs", "line": 13, "column": 23, "text": "Builder"},
+      "resolution": "exact",
+      "to": "src/runtime.rs#Builder",
+      "requires": "syntax"
+    },
+    {
+      "id": "e7",
+      "kind": "references",
+      "from": "src/runtime.rs#Builder.limit",
+      "site": {"file": "src/runtime.rs", "line": 13, "column": 32, "text": "LIMIT"},
+      "resolution": "exact",
+      "to": "src/runtime.rs#Builder.LIMIT",
+      "requires": "syntax"
+    },
+    {
+      "id": "e8",
+      "kind": "references",
+      "from": "src/runtime.rs#Builder.first",
+      "site": {"file": "src/runtime.rs", "line": 16, "column": 28, "text": "State"},
+      "resolution": "exact",
+      "to": "src/state.rs#State",
+      "requires": "syntax"
+    },
+    {
+      "id": "e9",
+      "kind": "references",
+      "from": "src/runtime.rs#Builder.first",
+      "site": {"file": "src/runtime.rs", "line": 17, "column": 9, "text": "State"},
+      "resolution": "exact",
+      "to": "src/state.rs#State",
+      "requires": "syntax",
+      "note": "The type at the front of a path."
+    },
+    {
+      "id": "e10",
+      "kind": "references",
+      "from": "src/runtime.rs#Builder.first",
+      "site": {"file": "src/runtime.rs", "line": 17, "column": 16, "text": "On"},
+      "resolution": "exact",
+      "to": "src/state.rs#State.On",
+      "requires": "syntax"
+    },
+    {
+      "id": "e11",
+      "kind": "implements",
+      "from": "src/state.rs#StateLog",
+      "site": {"file": "src/state.rs", "line": 17, "column": 6, "text": "Mode"},
+      "resolution": "exact",
+      "to": "src/state.rs#Mode",
+      "requires": "syntax"
+    },
+    {
+      "id": "e12",
+      "kind": "references",
+      "from": "src/state.rs#",
+      "site": {"file": "src/state.rs", "line": 17, "column": 15, "text": "StateLog"},
+      "resolution": "exact",
+      "to": "src/state.rs#StateLog",
+      "requires": "syntax"
+    },
+    {
+      "id": "e13",
+      "kind": "overrides",
+      "from": "src/state.rs#<StateLog as Mode>.level",
+      "site": {"file": "src/state.rs", "line": 18, "column": 8, "text": "level"},
+      "resolution": "exact",
+      "to": "src/state.rs#Mode.level",
+      "requires": "syntax"
+    },
+    {
+      "id": "e14",
+      "kind": "references",
+      "from": "src/state.rs#<StateLog as Mode>.level",
+      "site": {"file": "src/state.rs", "line": 19, "column": 14, "text": "at"},
+      "resolution": "exact",
+      "to": "src/state.rs#StateLog.at",
+      "requires": "syntax"
+    },
+    {
+      "id": "e15",
+      "kind": "imports",
+      "from": "src/uses.rs#",
+      "site": {"file": "src/uses.rs", "line": 2, "column": 20, "text": "Mode"},
+      "resolution": "exact",
+      "to": "src/state.rs#Mode",
+      "requires": "syntax"
+    },
+    {
+      "id": "e16",
+      "kind": "imports",
+      "from": "src/uses.rs#",
+      "site": {"file": "src/uses.rs", "line": 2, "column": 26, "text": "Stamped"},
+      "resolution": "exact",
+      "to": "src/state.rs#Stamped",
+      "requires": "syntax"
+    },
+    {
+      "id": "e17",
+      "kind": "imports",
+      "from": "src/uses.rs#",
+      "site": {"file": "src/uses.rs", "line": 2, "column": 35, "text": "State"},
+      "resolution": "exact",
+      "to": "src/state.rs#State",
+      "requires": "syntax"
+    },
+    {
+      "id": "e18",
+      "kind": "imports",
+      "from": "src/uses.rs#",
+      "site": {"file": "src/uses.rs", "line": 2, "column": 42, "text": "StateLog"},
+      "resolution": "exact",
+      "to": "src/state.rs#StateLog",
+      "requires": "syntax"
+    },
+    {
+      "id": "e19",
+      "kind": "references",
+      "from": "src/uses.rs#code",
+      "site": {"file": "src/uses.rs", "line": 4, "column": 21, "text": "State"},
+      "resolution": "exact",
+      "to": "src/state.rs#State",
+      "requires": "syntax"
+    },
+    {
+      "id": "e20",
+      "kind": "references",
+      "from": "src/uses.rs#code",
+      "site": {"file": "src/uses.rs", "line": 6, "column": 9, "text": "State"},
+      "resolution": "exact",
+      "to": "src/state.rs#State",
+      "requires": "syntax"
+    },
+    {
+      "id": "e21",
+      "kind": "references",
+      "from": "src/uses.rs#code",
+      "site": {"file": "src/uses.rs", "line": 6, "column": 16, "text": "On"},
+      "resolution": "exact",
+      "to": "src/state.rs#State.On",
+      "requires": "syntax",
+      "note": "A variant without fields in a pattern."
+    },
+    {
+      "id": "e22",
+      "kind": "references",
+      "from": "src/uses.rs#code",
+      "site": {"file": "src/uses.rs", "line": 7, "column": 9, "text": "State"},
+      "resolution": "exact",
+      "to": "src/state.rs#State",
+      "requires": "syntax"
+    },
+    {
+      "id": "e23",
+      "kind": "references",
+      "from": "src/uses.rs#code",
+      "site": {"file": "src/uses.rs", "line": 7, "column": 16, "text": "Off"},
+      "resolution": "exact",
+      "to": "src/state.rs#State.Off",
+      "requires": "syntax",
+      "note": "A tuple variant in a pattern."
+    },
+    {
+      "id": "e24",
+      "kind": "references",
+      "from": "src/uses.rs#code",
+      "site": {"file": "src/uses.rs", "line": 8, "column": 9, "text": "State"},
+      "resolution": "exact",
+      "to": "src/state.rs#State",
+      "requires": "syntax"
+    },
+    {
+      "id": "e25",
+      "kind": "references",
+      "from": "src/uses.rs#code",
+      "site": {"file": "src/uses.rs", "line": 8, "column": 16, "text": "Held"},
+      "resolution": "exact",
+      "to": "src/state.rs#State.Held",
+      "requires": "syntax",
+      "note": "A variant with a named field in a pattern."
+    },
+    {
+      "id": "e26",
+      "kind": "references",
+      "from": "src/uses.rs#code",
+      "site": {"file": "src/uses.rs", "line": 8, "column": 23, "text": "by"},
+      "resolution": "exact",
+      "to": "src/state.rs#State.Held.by",
+      "requires": "syntax",
+      "note": "A field named in a pattern. The new name is a local."
+    },
+    {
+      "id": "e27",
+      "kind": "references",
+      "from": "src/uses.rs#first",
+      "site": {"file": "src/uses.rs", "line": 12, "column": 20, "text": "StateLog"},
+      "resolution": "exact",
+      "to": "src/state.rs#StateLog",
+      "requires": "syntax"
+    },
+    {
+      "id": "e28",
+      "kind": "references",
+      "from": "src/uses.rs#first",
+      "site": {"file": "src/uses.rs", "line": 13, "column": 9, "text": "StateLog"},
+      "resolution": "exact",
+      "to": "src/state.rs#StateLog",
+      "requires": "syntax",
+      "note": "A struct in a pattern."
+    },
+    {
+      "id": "e29",
+      "kind": "references",
+      "from": "src/uses.rs#first",
+      "site": {"file": "src/uses.rs", "line": 13, "column": 20, "text": "at"},
+      "resolution": "exact",
+      "to": "src/state.rs#StateLog.at",
+      "requires": "syntax"
+    },
+    {
+      "id": "e30",
+      "kind": "references",
+      "from": "src/uses.rs#unwrap_stamp",
+      "site": {"file": "src/uses.rs", "line": 17, "column": 28, "text": "Stamped"},
+      "resolution": "exact",
+      "to": "src/state.rs#Stamped",
+      "requires": "syntax"
+    },
+    {
+      "id": "e31",
+      "kind": "references",
+      "from": "src/uses.rs#unwrap_stamp",
+      "site": {"file": "src/uses.rs", "line": 18, "column": 9, "text": "Stamped"},
+      "resolution": "exact",
+      "to": "src/state.rs#Stamped",
+      "requires": "syntax",
+      "note": "A tuple struct in a pattern."
+    },
+    {
+      "id": "e32",
+      "kind": "references",
+      "from": "src/uses.rs#build",
+      "site": {"file": "src/uses.rs", "line": 22, "column": 28, "text": "Builder"},
+      "resolution": "exact",
+      "to": "src/runtime.rs#Builder",
+      "requires": "syntax"
+    },
+    {
+      "id": "e33",
+      "kind": "references",
+      "from": "src/uses.rs#build",
+      "site": {"file": "src/uses.rs", "line": 23, "column": 14, "text": "Builder"},
+      "resolution": "exact",
+      "to": "src/runtime.rs#Builder",
+      "requires": "syntax"
+    },
+    {
+      "id": "e34",
+      "kind": "calls",
+      "from": "src/uses.rs#build",
+      "site": {"file": "src/uses.rs", "line": 23, "column": 23, "text": "new"},
+      "resolution": "exact",
+      "to": "src/runtime.rs#Builder.new",
+      "requires": "syntax"
+    },
+    {
+      "id": "e35",
+      "kind": "references",
+      "from": "src/uses.rs#empty",
+      "site": {"file": "src/uses.rs", "line": 26, "column": 23, "text": "State"},
+      "resolution": "exact",
+      "to": "src/state.rs#State",
+      "requires": "syntax",
+      "note": "A type argument."
+    },
+    {
+      "id": "e36",
+      "kind": "references",
+      "from": "src/uses.rs#empty",
+      "site": {"file": "src/uses.rs", "line": 27, "column": 11, "text": "State"},
+      "resolution": "exact",
+      "to": "src/state.rs#State",
+      "requires": "syntax",
+      "note": "A type argument in the middle of a path."
+    },
+    {
+      "id": "e37",
+      "kind": "calls",
+      "from": "src/uses.rs#empty",
+      "site": {"file": "src/uses.rs", "line": 27, "column": 19, "text": "new"},
+      "resolution": "external",
+      "to": null,
+      "requires": "syntax",
+      "external": "std::vec::Vec::new"
+    },
+    {
+      "id": "e38",
+      "kind": "references",
+      "from": "src/uses.rs#level",
+      "site": {"file": "src/uses.rs", "line": 30, "column": 17, "text": "Mode"},
+      "resolution": "exact",
+      "to": "src/state.rs#Mode",
+      "requires": "syntax",
+      "note": "A trait bound."
+    },
+    {
+      "id": "e39",
+      "kind": "calls",
+      "from": "src/uses.rs#level",
+      "site": {"file": "src/uses.rs", "line": 31, "column": 10, "text": "level"},
+      "resolution": "dispatch",
+      "to": "src/state.rs#Mode.level",
+      "requires": "types",
+      "candidates": ["src/state.rs#<StateLog as Mode>.level"],
+      "candidates_complete": true
+    },
+    {
+      "id": "e40",
+      "kind": "references",
+      "from": "src/uses.rs#level_where",
+      "site": {"file": "src/uses.rs", "line": 36, "column": 8, "text": "Mode"},
+      "resolution": "exact",
+      "to": "src/state.rs#Mode",
+      "requires": "syntax",
+      "note": "A trait bound after where."
+    },
+    {
+      "id": "e41",
+      "kind": "calls",
+      "from": "src/uses.rs#level_where",
+      "site": {"file": "src/uses.rs", "line": 38, "column": 5, "text": "level"},
+      "resolution": "exact",
+      "to": "src/uses.rs#level",
+      "requires": "syntax"
+    },
+    {
+      "id": "e42",
+      "kind": "references",
+      "from": "src/uses.rs#run",
+      "site": {"file": "src/uses.rs", "line": 41, "column": 24, "text": "State"},
+      "resolution": "exact",
+      "to": "src/state.rs#State",
+      "requires": "syntax"
+    },
+    {
+      "id": "e43",
+      "kind": "references",
+      "from": "src/uses.rs#run",
+      "site": {"file": "src/uses.rs", "line": 41, "column": 47, "text": "State"},
+      "resolution": "exact",
+      "to": "src/state.rs#State",
+      "requires": "syntax"
+    },
+    {
+      "id": "e44",
+      "kind": "calls",
+      "from": "src/uses.rs#run",
+      "site": {"file": "src/uses.rs", "line": 42, "column": 5, "text": "reader"},
+      "resolution": "unresolvable",
+      "to": null,
+      "requires": "runtime",
+      "reason": "function_value",
+      "candidates": ["src/uses.rs#code"],
+      "candidates_complete": true,
+      "note": "The one call of run passes code. The site still names a parameter."
+    },
+    {
+      "id": "e45",
+      "kind": "references",
+      "from": "src/uses.rs#run_code",
+      "site": {"file": "src/uses.rs", "line": 45, "column": 25, "text": "State"},
+      "resolution": "exact",
+      "to": "src/state.rs#State",
+      "requires": "syntax"
+    },
+    {
+      "id": "e46",
+      "kind": "calls",
+      "from": "src/uses.rs#run_code",
+      "site": {"file": "src/uses.rs", "line": 46, "column": 5, "text": "run"},
+      "resolution": "exact",
+      "to": "src/uses.rs#run",
+      "requires": "syntax"
+    },
+    {
+      "id": "e47",
+      "kind": "references",
+      "from": "src/uses.rs#run_code",
+      "site": {"file": "src/uses.rs", "line": 46, "column": 9, "text": "code"},
+      "resolution": "exact",
+      "to": "src/uses.rs#code",
+      "requires": "syntax"
+    }
+  ],
+  "text_matches": [
+    {
+      "site": {"file": "src/uses.rs", "line": 8, "column": 32, "text": "by"},
+      "reason": "local_binding"
+    },
+    {
+      "site": {"file": "src/uses.rs", "line": 14, "column": 6, "text": "at"},
+      "reason": "local_binding"
+    }
+  ],
+  "queries": [
+    {
+      "id": "define-level",
+      "operation": "definitions",
+      "name": "level",
+      "expected": {
+        "completeness": "complete",
+        "results": [
+          {"symbol": "src/state.rs#Mode.level"},
+          {"symbol": "src/state.rs#<StateLog as Mode>.level"},
+          {"symbol": "src/uses.rs#level"}
+        ],
+        "blockers": []
+      }
+    },
+    {
+      "id": "define-absent",
+      "operation": "definitions",
+      "name": "StateLogs",
+      "expected": {"completeness": "complete", "results": [], "blockers": []},
+      "note": "Verified empty."
+    },
+    {
+      "id": "references-type",
+      "operation": "references",
+      "subject": "src/state.rs#State",
+      "expected": {
+        "completeness": "complete",
+        "results": [
+          {"edge": "e1"},
+          {"edge": "e8"},
+          {"edge": "e9"},
+          {"edge": "e17"},
+          {"edge": "e19"},
+          {"edge": "e20"},
+          {"edge": "e22"},
+          {"edge": "e24"},
+          {"edge": "e35"},
+          {"edge": "e36"},
+          {"edge": "e42"},
+          {"edge": "e43"},
+          {"edge": "e45"}
+        ],
+        "blockers": []
+      }
+    },
+    {
+      "id": "references-similar-type",
+      "operation": "references",
+      "subject": "src/state.rs#StateLog",
+      "expected": {
+        "completeness": "complete",
+        "results": [{"edge": "e12"}, {"edge": "e18"}, {"edge": "e27"}, {"edge": "e28"}],
+        "blockers": []
+      }
+    },
+    {
+      "id": "references-trait",
+      "operation": "references",
+      "subject": "src/state.rs#Mode",
+      "expected": {
+        "completeness": "complete",
+        "results": [{"edge": "e11"}, {"edge": "e15"}, {"edge": "e38"}, {"edge": "e40"}],
+        "blockers": []
+      }
+    },
+    {
+      "id": "references-variant",
+      "operation": "references",
+      "subject": "src/state.rs#State.On",
+      "expected": {"completeness": "complete", "results": [{"edge": "e10"}, {"edge": "e21"}], "blockers": []}
+    },
+    {
+      "id": "references-tuple-variant",
+      "operation": "references",
+      "subject": "src/state.rs#State.Off",
+      "expected": {"completeness": "complete", "results": [{"edge": "e23"}], "blockers": []}
+    },
+    {
+      "id": "references-field",
+      "operation": "references",
+      "subject": "src/state.rs#StateLog.at",
+      "expected": {"completeness": "complete", "results": [{"edge": "e14"}, {"edge": "e29"}], "blockers": []}
+    },
+    {
+      "id": "references-struct-pattern",
+      "operation": "references",
+      "subject": "src/state.rs#Stamped",
+      "expected": {
+        "completeness": "complete",
+        "results": [{"edge": "e16"}, {"edge": "e30"}, {"edge": "e31"}],
+        "blockers": []
+      }
+    },
+    {
+      "id": "references-function-level",
+      "operation": "references",
+      "subject": "src/uses.rs#level",
+      "expected": {"completeness": "complete", "results": [{"edge": "e41"}], "blockers": []}
+    },
+    {
+      "id": "references-code",
+      "operation": "references",
+      "subject": "src/uses.rs#code",
+      "expected": {"completeness": "partial", "results": [{"edge": "e47"}], "blockers": ["e44"]}
+    },
+    {
+      "id": "callers-trait-level",
+      "operation": "callers",
+      "subject": "src/state.rs#<StateLog as Mode>.level",
+      "depth": 1,
+      "expected": {
+        "completeness": "complete",
+        "results": [{"symbol": "src/uses.rs#level", "depth": 1, "certainty": "possible"}],
+        "blockers": []
+      }
+    }
+  ]
+}

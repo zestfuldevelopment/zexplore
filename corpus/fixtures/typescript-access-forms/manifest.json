@@ -1,0 +1,75 @@
+{
+  "schema_version": 1,
+  "id": "typescript-access-forms",
+  "description": "TypeScript uses that are easy to miss: a getter and setter of one name, a base method that a subclass replaces, an import() with a fixed path, a member named by a string, overloads and a local that hides the function. Two functions are named parseConfig.",
+  "requirements": ["EXP-COV-001", "EXP-ACC-001", "EXP-ACC-002", "EXP-ACC-003", "EXP-COV-003"],
+  "languages": ["typescript"],
+  "source": {"type": "embedded", "root": "files"},
+  "file_count": 7,
+  "tree_sha256": "ff926d7f0da2a6b8763089205ab3dd8c68377786e464a8a2a339cb471fd16b60",
+  "files": [
+    {
+      "path": "package.json",
+      "bytes": 90,
+      "sha256": "bb2589a891ab19d6e03133513ec29ab5ecce98ace4f26b671bd0da9ed74dbbba",
+      "line_endings": "lf",
+      "language": null,
+      "role": "config"
+    },
+    {
+      "path": "src/box.ts",
+      "bytes": 302,
+      "sha256": "60f6d9fecba2e3b744f7322ff5dc68ff3576c211b5667bef88cccd4d9e468b71",
+      "line_endings": "lf",
+      "language": "typescript",
+      "role": "source"
+    },
+    {
+      "path": "src/config.ts",
+      "bytes": 339,
+      "sha256": "65aefeaa2d428853818b63f6f78bcfacc181ece3d2368bea05b635c12105940f",
+      "line_endings": "lf",
+      "language": "typescript",
+      "role": "source"
+    },
+    {
+      "path": "src/legacy.ts",
+      "bytes": 80,
+      "sha256": "7346a79f66498cb526ac9efa321b876300fdaead4d7f963984dab7db82395856",
+      "line_endings": "lf",
+      "language": "typescript",
+      "role": "source"
+    },
+    {
+      "path": "src/loud.ts",
+      "bytes": 106,
+      "sha256": "bb843c23978d9ead2829b27cab7811aeab65e38c62590fce7bf3d3de07f9ddeb",
+      "line_endings": "lf",
+      "language": "typescript",
+      "role": "source"
+    },
+    {
+      "path": "src/uses.ts",
+      "bytes": 397,
+      "sha256": "8e057c833d6b96c09de994606924ad3c376a085b99efe7cfb25efc740a6db6d0",
+      "line_endings": "lf",
+      "language": "typescript",
+      "role": "source"
+    },
+    {
+      "path": "tsconfig.json",
+      "bytes": 192,
+      "sha256": "cb1a4d1aa6ef78fd55b5edd6293052ff488fe37d0afae66c99e19a09a089f965",
+      "line_endings": "lf",
+      "language": null,
+      "role": "config"
+    }
+  ],
+  "excluded": [],
+  "filesystem": {
+    "requires_case_sensitive": false,
+    "requires_unicode_preserving": false,
+    "requires_symlinks": false,
+    "longest_path_bytes": 13
+  }
+}

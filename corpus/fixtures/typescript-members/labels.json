@@ -1,0 +1,703 @@
+{
+  "schema_version": 1,
+  "corpus": "typescript-members",
+  "tree_sha256": "334dc48125525878181f62b872657d4afb63d7b6fe87a7c619b3493a991f7e2e",
+  "labelling": "exhaustive",
+  "derivation": {
+    "method": "source_reading",
+    "author": "explore-eval",
+    "date": "2026-12-23",
+    "notes": "Facts were decided by reading the source. A script turned each chosen token into its line and column, and worked out the expected answers from the edges. No parser, indexer or language server output was used."
+  },
+  "symbols": [
+    {
+      "id": "src/geometry.ts#",
+      "name": "geometry",
+      "kind": "module",
+      "language": "typescript",
+      "file": "src/geometry.ts",
+      "line": 1,
+      "column": 1,
+      "extent": [1, 13],
+      "container": null,
+      "requires": "syntax"
+    },
+    {
+      "id": "src/geometry.ts#geometry",
+      "name": "geometry",
+      "kind": "module",
+      "language": "typescript",
+      "file": "src/geometry.ts",
+      "line": 1,
+      "column": 18,
+      "extent": [1, 7],
+      "container": "src/geometry.ts#",
+      "requires": "syntax"
+    },
+    {
+      "id": "src/geometry.ts#geometry.unit",
+      "name": "unit",
+      "kind": "constant",
+      "language": "typescript",
+      "file": "src/geometry.ts",
+      "line": 2,
+      "column": 16,
+      "extent": [2, 2],
+      "container": "src/geometry.ts#geometry",
+      "requires": "syntax"
+    },
+    {
+      "id": "src/geometry.ts#geometry.area",
+      "name": "area",
+      "kind": "function",
+      "language": "typescript",
+      "file": "src/geometry.ts",
+      "line": 4,
+      "column": 19,
+      "extent": [4, 6],
+      "container": "src/geometry.ts#geometry",
+      "requires": "syntax"
+    },
+    {
+      "id": "src/geometry.ts#layout",
+      "name": "layout",
+      "kind": "module",
+      "language": "typescript",
+      "file": "src/geometry.ts",
+      "line": 9,
+      "column": 18,
+      "extent": [9, 13],
+      "container": "src/geometry.ts#",
+      "requires": "syntax"
+    },
+    {
+      "id": "src/geometry.ts#layout.area",
+      "name": "area",
+      "kind": "function",
+      "language": "typescript",
+      "file": "src/geometry.ts",
+      "line": 10,
+      "column": 19,
+      "extent": [10, 12],
+      "container": "src/geometry.ts#layout",
+      "requires": "syntax"
+    },
+    {
+      "id": "src/shapes.ts#",
+      "name": "shapes",
+      "kind": "module",
+      "language": "typescript",
+      "file": "src/shapes.ts",
+      "line": 1,
+      "column": 1,
+      "extent": [1, 32],
+      "container": null,
+      "requires": "syntax"
+    },
+    {
+      "id": "src/shapes.ts#Side",
+      "name": "Side",
+      "kind": "enum",
+      "language": "typescript",
+      "file": "src/shapes.ts",
+      "line": 1,
+      "column": 13,
+      "extent": [1, 4],
+      "container": "src/shapes.ts#",
+      "requires": "syntax"
+    },
+    {
+      "id": "src/shapes.ts#Side.Left",
+      "name": "Left",
+      "kind": "enum_member",
+      "language": "typescript",
+      "file": "src/shapes.ts",
+      "line": 2,
+      "column": 3,
+      "extent": [2, 2],
+      "container": "src/shapes.ts#Side",
+      "requires": "syntax"
+    },
+    {
+      "id": "src/shapes.ts#Side.Right",
+      "name": "Right",
+      "kind": "enum_member",
+      "language": "typescript",
+      "file": "src/shapes.ts",
+      "line": 3,
+      "column": 3,
+      "extent": [3, 3],
+      "container": "src/shapes.ts#Side",
+      "requires": "syntax"
+    },
+    {
+      "id": "src/shapes.ts#Shape",
+      "name": "Shape",
+      "kind": "class",
+      "language": "typescript",
+      "file": "src/shapes.ts",
+      "line": 6,
+      "column": 14,
+      "extent": [6, 22],
+      "container": "src/shapes.ts#",
+      "requires": "syntax"
+    },
+    {
+      "id": "src/shapes.ts#Shape.count",
+      "name": "count",
+      "kind": "field",
+      "language": "typescript",
+      "file": "src/shapes.ts",
+      "line": 7,
+      "column": 10,
+      "extent": [7, 7],
+      "container": "src/shapes.ts#Shape",
+      "requires": "syntax"
+    },
+    {
+      "id": "src/shapes.ts#Shape.title",
+      "name": "title",
+      "kind": "field",
+      "language": "typescript",
+      "file": "src/shapes.ts",
+      "line": 8,
+      "column": 3,
+      "extent": [8, 8],
+      "container": "src/shapes.ts#Shape",
+      "requires": "syntax"
+    },
+    {
+      "id": "src/shapes.ts#Shape.create",
+      "name": "create",
+      "kind": "method",
+      "language": "typescript",
+      "file": "src/shapes.ts",
+      "line": 10,
+      "column": 10,
+      "extent": [10, 13],
+      "container": "src/shapes.ts#Shape",
+      "requires": "syntax"
+    },
+    {
+      "id": "src/shapes.ts#Shape.area",
+      "name": "area",
+      "kind": "method",
+      "language": "typescript",
+      "file": "src/shapes.ts",
+      "line": 15,
+      "column": 3,
+      "extent": [15, 17],
+      "container": "src/shapes.ts#Shape",
+      "requires": "syntax"
+    },
+    {
+      "id": "src/shapes.ts#Shape.describe",
+      "name": "describe",
+      "kind": "method",
+      "language": "typescript",
+      "file": "src/shapes.ts",
+      "line": 19,
+      "column": 3,
+      "extent": [19, 21],
+      "container": "src/shapes.ts#Shape",
+      "requires": "syntax"
+    },
+    {
+      "id": "src/shapes.ts#Square",
+      "name": "Square",
+      "kind": "class",
+      "language": "typescript",
+      "file": "src/shapes.ts",
+      "line": 24,
+      "column": 14,
+      "extent": [24, 32],
+      "container": "src/shapes.ts#",
+      "requires": "syntax"
+    },
+    {
+      "id": "src/shapes.ts#Square.area",
+      "name": "area",
+      "kind": "method",
+      "language": "typescript",
+      "file": "src/shapes.ts",
+      "line": 25,
+      "column": 3,
+      "extent": [25, 27],
+      "container": "src/shapes.ts#Square",
+      "requires": "syntax"
+    },
+    {
+      "id": "src/shapes.ts#Square.label",
+      "name": "label",
+      "kind": "method",
+      "language": "typescript",
+      "file": "src/shapes.ts",
+      "line": 29,
+      "column": 3,
+      "extent": [29, 31],
+      "container": "src/shapes.ts#Square",
+      "requires": "syntax"
+    },
+    {
+      "id": "src/uses.ts#",
+      "name": "uses",
+      "kind": "module",
+      "language": "typescript",
+      "file": "src/uses.ts",
+      "line": 1,
+      "column": 1,
+      "extent": [1, 18],
+      "container": null,
+      "requires": "syntax"
+    },
+    {
+      "id": "src/uses.ts#total",
+      "name": "total",
+      "kind": "function",
+      "language": "typescript",
+      "file": "src/uses.ts",
+      "line": 4,
+      "column": 17,
+      "extent": [4, 6],
+      "container": "src/uses.ts#",
+      "requires": "syntax"
+    },
+    {
+      "id": "src/uses.ts#isLeft",
+      "name": "isLeft",
+      "kind": "function",
+      "language": "typescript",
+      "file": "src/uses.ts",
+      "line": 8,
+      "column": 17,
+      "extent": [8, 10],
+      "container": "src/uses.ts#",
+      "requires": "syntax"
+    },
+    {
+      "id": "src/uses.ts#make",
+      "name": "make",
+      "kind": "function",
+      "language": "typescript",
+      "file": "src/uses.ts",
+      "line": 12,
+      "column": 17,
+      "extent": [12, 14],
+      "container": "src/uses.ts#",
+      "requires": "syntax"
+    },
+    {
+      "id": "src/uses.ts#measure",
+      "name": "measure",
+      "kind": "function",
+      "language": "typescript",
+      "file": "src/uses.ts",
+      "line": 16,
+      "column": 17,
+      "extent": [16, 18],
+      "container": "src/uses.ts#",
+      "requires": "syntax"
+    }
+  ],
+  "edges": [
+    {
+      "id": "e1",
+      "kind": "references",
+      "from": "src/geometry.ts#geometry.area",
+      "site": {"file": "src/geometry.ts", "line": 5, "column": 26, "text": "unit"},
+      "resolution": "exact",
+      "to": "src/geometry.ts#geometry.unit",
+      "requires": "syntax"
+    },
+    {
+      "id": "e2",
+      "kind": "references",
+      "from": "src/geometry.ts#layout.area",
+      "site": {"file": "src/geometry.ts", "line": 11, "column": 19, "text": "geometry"},
+      "resolution": "exact",
+      "to": "src/geometry.ts#geometry",
+      "requires": "syntax"
+    },
+    {
+      "id": "e3",
+      "kind": "calls",
+      "from": "src/geometry.ts#layout.area",
+      "site": {"file": "src/geometry.ts", "line": 11, "column": 28, "text": "area"},
+      "resolution": "exact",
+      "to": "src/geometry.ts#geometry.area",
+      "requires": "syntax"
+    },
+    {
+      "id": "e4",
+      "kind": "references",
+      "from": "src/shapes.ts#Shape.create",
+      "site": {"file": "src/shapes.ts", "line": 10, "column": 20, "text": "Shape"},
+      "resolution": "exact",
+      "to": "src/shapes.ts#Shape",
+      "requires": "syntax"
+    },
+    {
+      "id": "e5",
+      "kind": "references",
+      "from": "src/shapes.ts#Shape.create",
+      "site": {"file": "src/shapes.ts", "line": 11, "column": 5, "text": "Shape"},
+      "resolution": "exact",
+      "to": "src/shapes.ts#Shape",
+      "requires": "syntax"
+    },
+    {
+      "id": "e6",
+      "kind": "references",
+      "from": "src/shapes.ts#Shape.create",
+      "site": {"file": "src/shapes.ts", "line": 11, "column": 11, "text": "count"},
+      "resolution": "exact",
+      "to": "src/shapes.ts#Shape.count",
+      "requires": "syntax"
+    },
+    {
+      "id": "e7",
+      "kind": "calls",
+      "from": "src/shapes.ts#Shape.create",
+      "site": {"file": "src/shapes.ts", "line": 12, "column": 16, "text": "Shape"},
+      "resolution": "exact",
+      "to": "src/shapes.ts#Shape",
+      "requires": "syntax",
+      "note": "Construction is a call to the class."
+    },
+    {
+      "id": "e8",
+      "kind": "references",
+      "from": "src/shapes.ts#Shape.describe",
+      "site": {"file": "src/shapes.ts", "line": 20, "column": 17, "text": "title"},
+      "resolution": "exact",
+      "to": "src/shapes.ts#Shape.title",
+      "requires": "syntax"
+    },
+    {
+      "id": "e9",
+      "kind": "calls",
+      "from": "src/shapes.ts#Shape.describe",
+      "site": {"file": "src/shapes.ts", "line": 20, "column": 30, "text": "area"},
+      "resolution": "dispatch",
+      "to": "src/shapes.ts#Shape.area",
+      "requires": "syntax",
+      "candidates": ["src/shapes.ts#Shape.area", "src/shapes.ts#Square.area"],
+      "candidates_complete": true,
+      "note": "this can be a Square, which has its own area."
+    },
+    {
+      "id": "e10",
+      "kind": "implements",
+      "from": "src/shapes.ts#Square",
+      "site": {"file": "src/shapes.ts", "line": 24, "column": 29, "text": "Shape"},
+      "resolution": "exact",
+      "to": "src/shapes.ts#Shape",
+      "requires": "syntax"
+    },
+    {
+      "id": "e11",
+      "kind": "overrides",
+      "from": "src/shapes.ts#Square.area",
+      "site": {"file": "src/shapes.ts", "line": 25, "column": 3, "text": "area"},
+      "resolution": "exact",
+      "to": "src/shapes.ts#Shape.area",
+      "requires": "syntax"
+    },
+    {
+      "id": "e12",
+      "kind": "calls",
+      "from": "src/shapes.ts#Square.area",
+      "site": {"file": "src/shapes.ts", "line": 26, "column": 18, "text": "area"},
+      "resolution": "exact",
+      "to": "src/shapes.ts#Shape.area",
+      "requires": "syntax",
+      "note": "super is never the subclass, so nothing else can run."
+    },
+    {
+      "id": "e13",
+      "kind": "calls",
+      "from": "src/shapes.ts#Square.label",
+      "site": {"file": "src/shapes.ts", "line": 30, "column": 17, "text": "describe"},
+      "resolution": "exact",
+      "to": "src/shapes.ts#Shape.describe",
+      "requires": "syntax",
+      "note": "Inherited, and no subclass replaces it."
+    },
+    {
+      "id": "e14",
+      "kind": "imports",
+      "from": "src/uses.ts#",
+      "site": {"file": "src/uses.ts", "line": 1, "column": 10, "text": "geometry"},
+      "resolution": "exact",
+      "to": "src/geometry.ts#geometry",
+      "requires": "syntax"
+    },
+    {
+      "id": "e15",
+      "kind": "imports",
+      "from": "src/uses.ts#",
+      "site": {"file": "src/uses.ts", "line": 1, "column": 20, "text": "layout"},
+      "resolution": "exact",
+      "to": "src/geometry.ts#layout",
+      "requires": "syntax"
+    },
+    {
+      "id": "e16",
+      "kind": "imports",
+      "from": "src/uses.ts#",
+      "site": {"file": "src/uses.ts", "line": 2, "column": 10, "text": "Shape"},
+      "resolution": "exact",
+      "to": "src/shapes.ts#Shape",
+      "requires": "syntax"
+    },
+    {
+      "id": "e17",
+      "kind": "imports",
+      "from": "src/uses.ts#",
+      "site": {"file": "src/uses.ts", "line": 2, "column": 17, "text": "Side"},
+      "resolution": "exact",
+      "to": "src/shapes.ts#Side",
+      "requires": "syntax"
+    },
+    {
+      "id": "e18",
+      "kind": "imports",
+      "from": "src/uses.ts#",
+      "site": {"file": "src/uses.ts", "line": 2, "column": 23, "text": "Square"},
+      "resolution": "exact",
+      "to": "src/shapes.ts#Square",
+      "requires": "syntax"
+    },
+    {
+      "id": "e19",
+      "kind": "references",
+      "from": "src/uses.ts#total",
+      "site": {"file": "src/uses.ts", "line": 4, "column": 31, "text": "Square"},
+      "resolution": "exact",
+      "to": "src/shapes.ts#Square",
+      "requires": "syntax"
+    },
+    {
+      "id": "e20",
+      "kind": "references",
+      "from": "src/uses.ts#total",
+      "site": {"file": "src/uses.ts", "line": 5, "column": 10, "text": "geometry"},
+      "resolution": "exact",
+      "to": "src/geometry.ts#geometry",
+      "requires": "syntax"
+    },
+    {
+      "id": "e21",
+      "kind": "calls",
+      "from": "src/uses.ts#total",
+      "site": {"file": "src/uses.ts", "line": 5, "column": 19, "text": "area"},
+      "resolution": "exact",
+      "to": "src/geometry.ts#geometry.area",
+      "requires": "syntax"
+    },
+    {
+      "id": "e22",
+      "kind": "references",
+      "from": "src/uses.ts#total",
+      "site": {"file": "src/uses.ts", "line": 5, "column": 29, "text": "layout"},
+      "resolution": "exact",
+      "to": "src/geometry.ts#layout",
+      "requires": "syntax"
+    },
+    {
+      "id": "e23",
+      "kind": "calls",
+      "from": "src/uses.ts#total",
+      "site": {"file": "src/uses.ts", "line": 5, "column": 36, "text": "area"},
+      "resolution": "exact",
+      "to": "src/geometry.ts#layout.area",
+      "requires": "syntax"
+    },
+    {
+      "id": "e24",
+      "kind": "calls",
+      "from": "src/uses.ts#total",
+      "site": {"file": "src/uses.ts", "line": 5, "column": 53, "text": "area"},
+      "resolution": "exact",
+      "to": "src/shapes.ts#Square.area",
+      "requires": "types"
+    },
+    {
+      "id": "e25",
+      "kind": "references",
+      "from": "src/uses.ts#isLeft",
+      "site": {"file": "src/uses.ts", "line": 8, "column": 30, "text": "Side"},
+      "resolution": "exact",
+      "to": "src/shapes.ts#Side",
+      "requires": "syntax"
+    },
+    {
+      "id": "e26",
+      "kind": "references",
+      "from": "src/uses.ts#isLeft",
+      "site": {"file": "src/uses.ts", "line": 9, "column": 19, "text": "Side"},
+      "resolution": "exact",
+      "to": "src/shapes.ts#Side",
+      "requires": "syntax"
+    },
+    {
+      "id": "e27",
+      "kind": "references",
+      "from": "src/uses.ts#isLeft",
+      "site": {"file": "src/uses.ts", "line": 9, "column": 24, "text": "Left"},
+      "resolution": "exact",
+      "to": "src/shapes.ts#Side.Left",
+      "requires": "syntax"
+    },
+    {
+      "id": "e28",
+      "kind": "references",
+      "from": "src/uses.ts#make",
+      "site": {"file": "src/uses.ts", "line": 12, "column": 25, "text": "Shape"},
+      "resolution": "exact",
+      "to": "src/shapes.ts#Shape",
+      "requires": "syntax"
+    },
+    {
+      "id": "e29",
+      "kind": "references",
+      "from": "src/uses.ts#make",
+      "site": {"file": "src/uses.ts", "line": 13, "column": 10, "text": "Shape"},
+      "resolution": "exact",
+      "to": "src/shapes.ts#Shape",
+      "requires": "syntax"
+    },
+    {
+      "id": "e30",
+      "kind": "calls",
+      "from": "src/uses.ts#make",
+      "site": {"file": "src/uses.ts", "line": 13, "column": 16, "text": "create"},
+      "resolution": "exact",
+      "to": "src/shapes.ts#Shape.create",
+      "requires": "syntax"
+    },
+    {
+      "id": "e31",
+      "kind": "calls",
+      "from": "src/uses.ts#measure",
+      "site": {"file": "src/uses.ts", "line": 17, "column": 16, "text": "area"},
+      "resolution": "unresolvable",
+      "to": null,
+      "requires": "runtime",
+      "reason": "untyped_receiver",
+      "candidates": [
+        "src/geometry.ts#geometry.area",
+        "src/geometry.ts#layout.area",
+        "src/shapes.ts#Shape.area",
+        "src/shapes.ts#Square.area"
+      ],
+      "candidates_complete": true,
+      "note": "thing is any, and nothing in the snapshot calls measure. By the closed-world rule it is an instance of a class here, or a namespace object, with this member."
+    }
+  ],
+  "text_matches": [
+    {
+      "site": {"file": "src/uses.ts", "line": 1, "column": 37, "text": "geometry"},
+      "reason": "string"
+    }
+  ],
+  "queries": [
+    {
+      "id": "define-area",
+      "operation": "definitions",
+      "name": "area",
+      "expected": {
+        "completeness": "complete",
+        "results": [
+          {"symbol": "src/geometry.ts#geometry.area"},
+          {"symbol": "src/geometry.ts#layout.area"},
+          {"symbol": "src/shapes.ts#Shape.area"},
+          {"symbol": "src/shapes.ts#Square.area"}
+        ],
+        "blockers": []
+      }
+    },
+    {
+      "id": "define-perimeter",
+      "operation": "definitions",
+      "name": "perimeter",
+      "expected": {"completeness": "complete", "results": [], "blockers": []},
+      "note": "Verified empty."
+    },
+    {
+      "id": "references-class-area",
+      "operation": "references",
+      "subject": "src/shapes.ts#Shape.area",
+      "expected": {"completeness": "partial", "results": [{"edge": "e9"}, {"edge": "e12"}], "blockers": ["e31"]}
+    },
+    {
+      "id": "references-namespace-area",
+      "operation": "references",
+      "subject": "src/geometry.ts#geometry.area",
+      "expected": {"completeness": "partial", "results": [{"edge": "e3"}, {"edge": "e21"}], "blockers": ["e31"]}
+    },
+    {
+      "id": "references-member",
+      "operation": "references",
+      "subject": "src/shapes.ts#Side.Left",
+      "expected": {"completeness": "complete", "results": [{"edge": "e27"}], "blockers": []}
+    },
+    {
+      "id": "references-unused-member",
+      "operation": "references",
+      "subject": "src/shapes.ts#Side.Right",
+      "expected": {"completeness": "complete", "results": [], "blockers": []},
+      "note": "Verified empty."
+    },
+    {
+      "id": "references-describe",
+      "operation": "references",
+      "subject": "src/shapes.ts#Shape.describe",
+      "expected": {"completeness": "complete", "results": [{"edge": "e13"}], "blockers": []}
+    },
+    {
+      "id": "references-class",
+      "operation": "references",
+      "subject": "src/shapes.ts#Shape",
+      "expected": {
+        "completeness": "complete",
+        "results": [
+          {"edge": "e4"},
+          {"edge": "e5"},
+          {"edge": "e7"},
+          {"edge": "e10"},
+          {"edge": "e16"},
+          {"edge": "e28"},
+          {"edge": "e29"}
+        ],
+        "blockers": []
+      }
+    },
+    {
+      "id": "callers-subclass-area",
+      "operation": "callers",
+      "subject": "src/shapes.ts#Square.area",
+      "depth": 1,
+      "expected": {
+        "completeness": "partial",
+        "results": [
+          {"symbol": "src/shapes.ts#Shape.describe", "depth": 1, "certainty": "possible"},
+          {"symbol": "src/uses.ts#total", "depth": 1, "certainty": "certain"},
+          {"symbol": "src/uses.ts#measure", "depth": 1, "certainty": "possible"}
+        ],
+        "blockers": ["e31"]
+      }
+    },
+    {
+      "id": "callers-create",
+      "operation": "callers",
+      "subject": "src/shapes.ts#Shape.create",
+      "depth": 1,
+      "expected": {
+        "completeness": "complete",
+        "results": [{"symbol": "src/uses.ts#make", "depth": 1, "certainty": "certain"}],
+        "blockers": []
+      }
+    }
+  ]
+}
