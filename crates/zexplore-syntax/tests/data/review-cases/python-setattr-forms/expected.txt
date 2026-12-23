@@ -1,0 +1,9 @@
+# The ways to name what is replaced: pytest's dotted name, name= and __setattr__.
+# close is not replaced. load() is a function of m.py.
+a.py:8 read calls Inferred -> a.py#A.read
+a.py:9 seek calls Inferred -> a.py#A.seek
+a.py:10 tell calls Inferred -> a.py#A.tell
+a.py:11 wipe calls Inferred -> a.py#A.wipe
+a.py:12 close calls Syntactic -> a.py#A.close
+m.py:4 load calls Inferred -> m.py#load
+m.py:5 save calls Syntactic -> m.py#save

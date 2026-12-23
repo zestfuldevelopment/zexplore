@@ -138,7 +138,6 @@ pub struct Scope {
     pub names: BTreeMap<String, Vec<Binding>>,
     /// In a type's body: the members that a method assigns on its own object, as in
     /// `self.read = f`. A method of that name may not be what runs.
-    #[serde(default)]
     pub reassigned: BTreeSet<String>,
 }
 
@@ -239,5 +238,9 @@ pub struct FileFacts {
     pub sites: Vec<Site>,
     pub imports: Vec<Import>,
     pub exports: Vec<Export>,
+    /// The names of members that this file assigns on an object other than its own, as in
+    /// `obj.read = f` or `setattr(A, "read", f)`. A method of such a name may not be what
+    /// runs.
+    pub assigned_members: BTreeSet<String>,
     pub gaps: Gaps,
 }

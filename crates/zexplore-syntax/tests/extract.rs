@@ -244,6 +244,20 @@ fn exp_det_001_the_same_bytes_give_the_same_facts() {
 }
 
 #[test]
+fn exp_acc_001_facts_that_do_not_say_what_is_replaced_are_refused() {
+    let source = "class A:\n    def read(self): pass\n";
+    let all = serde_json::to_value(extract(Grammar::Python, source.as_bytes())).unwrap();
+    // Read as empty, either would let a replaced method be claimed as certain.
+    for field in ["/assigned_members", "/scopes/0/reassigned"] {
+        let mut old = all.clone();
+        let (parent, name) = field.rsplit_once('/').unwrap();
+        let object = old.pointer_mut(parent).unwrap().as_object_mut().unwrap();
+        assert!(object.remove(name).is_some(), "{field}");
+        assert!(serde_json::from_value::<FileFacts>(old).is_err(), "{field}");
+    }
+}
+
+#[test]
 fn exp_cov_002_any_bytes_give_facts_and_no_panic() {
     for (_, grammar, bytes) in sources() {
         // Cut off anywhere, in the middle of a character too.

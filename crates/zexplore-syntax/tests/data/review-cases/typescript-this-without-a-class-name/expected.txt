@@ -1,0 +1,6 @@
+# read, seek and tell are assigned on `this` where no class has a name: in a class that a
+# function returns, at the top of a module and in an arrow there. close is not assigned.
+a.ts:6 read calls Inferred -> a.ts#A.read
+a.ts:6 seek calls Inferred -> a.ts#A.seek
+a.ts:6 tell calls Inferred -> a.ts#A.tell
+a.ts:6 close calls Syntactic -> a.ts#A.close
