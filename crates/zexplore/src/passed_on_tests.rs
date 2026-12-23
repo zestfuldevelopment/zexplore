@@ -684,6 +684,20 @@ fn exp_cov_002_a_module_that_is_loaded_by_a_computed_name_may_be_any_of_them() {
     if with_a_load("ToolExecutor", "ts", main).0 != ["unresolved_sites"] {
         wrong.push("the name that is taken".into());
     }
+    // A name read from a computed key of the table is open by that name. That `load` stays
+    // complete there is the case "table member".
+    let files = [
+        (
+            "app/plugins.py",
+            "def load():\n    pass\n\ndef save():\n    pass\n",
+        ),
+        ("lib/main.py", "import sys\nsys.modules[name].save()\n"),
+    ];
+    let project = resolved("computed-load", &files);
+    let question = with(in_file("save", "app/plugins.py"), "scope", json!(["app"]));
+    if codes(&project.ask(question)) != ["unresolved_sites"] {
+        wrong.push("a member of a computed key of the table".into());
+    }
     // A load in one language says nothing of the modules of another.
     let files = [
         ("app/plugins.ts", "export function load() {}\n"),
