@@ -582,7 +582,13 @@ impl World<'_> {
         let language = self.files[f].facts.language;
         // Assigning a property on an object runs its setter and leaves it in place.
         if definition.property {
-            return self.replaced_properties.contains(&(language, name));
+            let on_a_class = |class: &Item| self.may_be_metaclass(*class);
+            return self.replaced_properties.contains(&(language, name))
+                || language == Language::Python
+                    && self
+                        .assigns
+                        .get(name)
+                        .is_some_and(|classes| classes.iter().any(on_a_class));
         }
         let same_language = |class: &Item| matches!(class, Item::Def(f, _) if self.files[*f].facts.language == language);
         self.assigned_outside.contains(&(language, name))
@@ -591,6 +597,24 @@ impl World<'_> {
                     .assigns
                     .get(name)
                     .is_some_and(|classes| classes.iter().any(same_language))
+    }
+
+    /// Whether `self` in a method of this Python class is a class itself: one of its bases is
+    /// `type`, or by its name a metaclass from outside.
+    fn may_be_metaclass(&self, class: Item) -> bool {
+        let named = |base: &String| {
+            let last = base.rsplit('.').next().unwrap_or(base);
+            // `metaclass=Meta` names no base.
+            !base.contains('=')
+                && (last == "type" || last.ends_with("Meta") || last.ends_with("Type"))
+        };
+        self.above(class).iter().any(|item| {
+            let Item::Def(f, d) = *item else { return false };
+            let facts = self.files[f].facts;
+            let body = facts.definitions[d].body;
+            facts.language == Language::Python
+                && body.is_some_and(|body| facts.scopes[body].bases.iter().any(named))
+        })
     }
 
     /// Whether a method of `class`, of a base of it or of a type below it assigns `name`.
