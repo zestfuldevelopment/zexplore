@@ -154,34 +154,42 @@ impl Engine {
         };
         let files = view.files()?;
         let context = view.check_context()?.unwrap_or_default();
-        // What was indexed in a scope, and what is there now.
-        let compare = |scope: &Scope, narrowed| {
+        // What was indexed in a scope, and what is known about its files from then.
+        let indexed_in = |scope: &Scope| -> BTreeMap<String, Entry> {
             let files = files.iter().filter(|file| scope.contains(&file.path));
-            let entry = |file: &StoredFile| (file.path.clone(), file.entry.clone());
-            let indexed: BTreeMap<String, Entry> = files.clone().map(entry).collect();
+            files.map(|f| (f.path.clone(), f.entry.clone())).collect()
+        };
+        let known_in = |scope: &Scope| {
+            let files = files.iter().filter(|file| scope.contains(&file.path));
             let record = |f: &StoredFile| (f.path.clone(), f.entry.clone(), f.check_record.clone());
-            let mut known = Known::restore(scope.clone(), &context, files.map(record));
-            let listing = self.worktree.check(narrowed, &mut known);
-            let listing = listing.map_err(|e| match e {
-                ListError::Scope(e) => bad_scope(e),
-                ListError::Moving => {
-                    let text = "the repository kept changing, try again";
-                    Failed(FailureCode::ReadError, text.into())
-                }
-                // Only a check with a time limit stops, and this one has none.
-                ListError::Stopped => {
-                    let text = "the time to compare the files with the index was up";
-                    Failed(FailureCode::ReadError, text.into())
-                }
-            })?;
-            Ok::<_, Failed>((indexed, listing))
+            Known::restore(scope.clone(), &context, files.map(record))
+        };
+        let failed = |e| match e {
+            ListError::Scope(e) => bad_scope(e),
+            ListError::Moving => {
+                let text = "the repository kept changing, try again";
+                Failed(FailureCode::ReadError, text.into())
+            }
+            // Only a check with a time limit stops, and this one has none.
+            ListError::Stopped => {
+                let text = "the time to compare the files with the index was up";
+                Failed(FailureCode::ReadError, text.into())
+            }
+        };
+        let list = |scope: &Scope, narrowed| {
+            let listing = self.worktree.check(narrowed, &mut known_in(scope));
+            listing.map_err(failed)
         };
         let narrowed = accepted.scope.as_deref();
         // The target of a use can depend on any file in the grant, such as one that passes the
         // name on. A definition comes from its own file.
         let mut elsewhere = Elsewhere::default();
-        if need == Need::References && narrowed.is_some() {
-            let (indexed, listing) = compare(grant, None)?;
+        let mut of_folder = None;
+        if let (Need::References, Some(paths)) = (need, narrowed) {
+            let listings = self.worktree.check_with(paths, &mut known_in(grant));
+            let (listing, inside) = listings.map_err(failed)?;
+            of_folder = inside;
+            let indexed = indexed_in(grant);
             let outside = |path: &str| grant.contains(path) && !scope.contains(path);
             let changed = changes(&indexed, &listing.entries);
             let mut skipped = not_indexed(&listing);
@@ -199,7 +207,11 @@ impl Engine {
                 || changed.keys().any(|path| outside(path) && !unread(path));
             elsewhere.indexed = indexed.into_iter().filter(|e| current(&e.0)).collect();
         }
-        let (indexed, listing) = compare(&scope, narrowed)?;
+        let indexed = indexed_in(&scope);
+        let listing = match of_folder {
+            Some(listing) => listing,
+            None => list(&scope, narrowed)?,
+        };
 
         checked();
         let requested = narrowed.into_iter().flatten().chain(path);
@@ -211,7 +223,7 @@ impl Engine {
                 // The path of the target. It does not have to lie in the requested scope.
                 let only = std::slice::from_ref(path);
                 let at = grant.narrow(only).map_err(bad_scope)?;
-                is_file_or_directory(&compare(&at, Some(only))?.1, path)
+                is_file_or_directory(&list(&at, Some(only))?, path)
             };
             if !is_there {
                 missing.insert(path.clone());

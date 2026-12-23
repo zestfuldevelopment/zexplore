@@ -67,12 +67,60 @@ impl Dir {
     }
 
     fn list(&self) -> Listing {
+        self.same_in_one_pass(Scope::whole());
         self.worktree(Scope::whole()).list(None).unwrap()
     }
 
     fn list_under(&self, grant: &[&str]) -> Listing {
         let grant = Scope::paths(grant).unwrap();
+        self.same_in_one_pass(grant.clone());
         self.worktree(grant).list(None).unwrap()
+    }
+
+    /// Everything on disk without Git's own files, and a name that is not there.
+    fn on_disk(&self) -> Vec<String> {
+        let mut found = vec!["not-there".to_owned()];
+        let mut next = vec![self.0.clone()];
+        while let Some(directory) = next.pop() {
+            let Ok(entries) = fs::read_dir(directory) else {
+                continue;
+            };
+            for entry in entries.map(Result::unwrap) {
+                let path = entry.path();
+                let relative = path.strip_prefix(&self.0).unwrap().to_str();
+                let Some(relative) = relative.filter(|_| entry.file_name() != ".git") else {
+                    continue;
+                };
+                found.push(relative.replace('\\', "/"));
+                if entry.file_type().unwrap().is_dir() {
+                    next.push(path);
+                }
+            }
+        }
+        found
+    }
+
+    /// Checks for every path that one pass over the grant says the same about it as a pass of its
+    /// own (EXP-FRESH-004). Returns the paths for which only a pass of its own can tell.
+    fn same_in_one_pass(&self, grant: Scope) -> Vec<String> {
+        let worktree = self.worktree(grant.clone());
+        let mut alone = vec![];
+        let on_disk = self.on_disk();
+        // A request cannot name every file, such as one with a line break in its name.
+        let on_disk = on_disk.iter().filter(|path| Scope::paths(&[path]).is_ok());
+        for path in on_disk.filter(|path| grant.contains(path)) {
+            let part = std::slice::from_ref(path);
+            let all = worktree.list(None).unwrap();
+            let once = worktree.check_with(part, &mut Known::default());
+            let (listing, in_part) = once.unwrap();
+            assert_eq!(listing, all, "with {path}");
+            match in_part {
+                Some(in_part) => assert_eq!(in_part, worktree.list(Some(part)).unwrap(), "{path}"),
+                None => alone.push(path.clone()),
+            }
+        }
+        alone.sort();
+        alone
     }
 }
 
@@ -612,6 +660,9 @@ fn a_name_that_is_not_utf_8_is_reported() {
     let unsupported = |s: &zexplore_index::worktree::Skipped| s.why == Why::UnsupportedName;
     assert!(listing.skipped.iter().all(unsupported));
     assert_eq!(listing.content_state, Unknown);
+    // The same once Git has recorded them.
+    dir.commit();
+    assert_eq!(dir.list().skipped, listing.skipped);
 }
 
 /// Longer than the time in which two edits can look the same.
@@ -858,4 +909,78 @@ fn exp_fresh_004_nothing_is_reused_on_tmpfs() {
     mapped.write(1, b'x');
     assert_ne!(check(&dir, &mut known).digest, before.digest);
     assert_eq!(known.files_read, 1);
+}
+
+/// What lies above a folder can decide what is in it. Then one pass over the grant does not enter
+/// it, and only a pass of its own can tell.
+#[test]
+fn exp_fresh_004_one_pass_tells_about_a_folder_unless_something_above_it_decides() {
+    let dir = Dir::repository();
+    dir.write("src/deep/c.rs", "fn c() {}\n");
+    dir.write("src/deep/note.log", "ignored\n");
+    dir.write("out/kept/d.rs", "fn d() {}\n");
+    assert_eq!(
+        dir.same_in_one_pass(Scope::whole()),
+        ["out/kept", "out/kept/d.rs"]
+    );
+
+    let nested = Dir::repository();
+    nested.write("inner/src/e.rs", "fn e() {}\n");
+    nested.git(&["init", "-q", "inner"]);
+    assert_eq!(
+        nested.same_in_one_pass(Scope::whole()),
+        ["inner/src", "inner/src/e.rs"]
+    );
+}
+
+/// Two folders at once, and a change in one of them.
+#[test]
+fn exp_fresh_004_one_pass_takes_several_folders_and_what_is_known() {
+    let dir = Dir::repository();
+    dir.write("web/c.ts", "let c;\n");
+    dir.write("webs/d.ts", "let d;\n");
+    dir.commit();
+    settle();
+    let worktree = dir.worktree(Scope::whole());
+    let parts = ["src".to_owned(), "web".to_owned()];
+    let mut known = Known::default();
+    let (_, first) = worktree.check_with(&parts, &mut known).unwrap();
+    assert_eq!(paths(&first.unwrap()), ["src/a.rs", "web/c.ts"]);
+    dir.write("web/c.ts", "let changed;\n");
+    dir.write("webs/d.ts", "let changed;\n");
+    let (all, second) = worktree.check_with(&parts, &mut known).unwrap();
+    assert_eq!(all, worktree.list(None).unwrap());
+    assert_eq!(second.unwrap(), worktree.list(Some(&parts)).unwrap());
+    assert_eq!(known.files_read, 2);
+}
+
+/// A conflict, or a record that is no file, a link or a submodule, says something about its own
+/// folder only.
+#[test]
+fn exp_fresh_004_one_pass_keeps_what_git_recorded_apart() {
+    let dir = Dir::repository();
+    dir.git(&["checkout", "-q", "-b", "other"]);
+    dir.write("docs/b.md", "one\n");
+    dir.commit();
+    dir.git(&["checkout", "-q", "main"]);
+    dir.write("docs/b.md", "two\n");
+    dir.commit();
+    let merge = [
+        "-c",
+        "user.name=t",
+        "-c",
+        "user.email=t@example.invalid",
+        "merge",
+        "-q",
+        "other",
+    ];
+    let merged = Command::new("git").current_dir(&dir.0).args(merge).output();
+    assert!(!merged.unwrap().status.success());
+    assert_eq!(state(&dir.list()).0, Some(true));
+    let src = ["src".to_owned()];
+    let part = dir
+        .worktree(Scope::whole())
+        .check_with(&src, &mut Known::default());
+    let part = part.unwrap().1.unwrap();
+    assert_eq!(state(&part), (Some(false), ExactCommit));
 }

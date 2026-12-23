@@ -19,8 +19,8 @@ use git::{Facts, Git, Tree};
 pub(crate) use read::sha256;
 pub use scope::{Scope, ScopeError};
 use stamp::Stamp;
-use walk::Kind;
 pub(crate) use walk::in_parallel;
+use walk::{Ignored, Kind};
 
 /// What lies at one path.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -146,6 +146,14 @@ pub struct Known {
 const RECORDS: &str = "zexplore-known-1";
 
 impl Known {
+    /// Forgets everything if the last pass was over another scope.
+    fn keep_for(&mut self, scope: &Scope) {
+        if self.scope.as_ref() != Some(scope) {
+            *self = Known::default();
+            self.scope = Some(scope.clone());
+        }
+    }
+
     fn context_of(object_format: Option<&str>) -> Option<String> {
         let format = object_format.unwrap_or("-");
         Some(format!("{RECORDS} {format} {}", stamp::boot()?))
@@ -260,6 +268,43 @@ pub fn changes(
     changes
 }
 
+/// What one pass over the files found, before it is compared with Git's records.
+struct Pass {
+    facts: Option<Facts>,
+    git_error: Option<GitError>,
+    skipped: Vec<Skipped>,
+    ignored: Vec<Ignored>,
+    readings: BTreeMap<String, Reading>,
+}
+
+impl Pass {
+    /// Whether nothing above `part` was left out or could not be entered.
+    fn decides_inside(&self, part: &Scope) -> bool {
+        let starts = part.starts().unwrap_or_default();
+        let above = |path: &str| {
+            let is_above = |start: &String| start != path && scope::is_within(start, path);
+            // An empty path is the root, which could not be listed.
+            path.is_empty() || starts.iter().any(is_above)
+        };
+        !(self.skipped.iter().any(|s| above(&s.path))
+            || self.ignored.iter().any(|i| above(&i.path))
+            || self.readings.keys().any(|path| above(path)))
+    }
+
+    fn within(&self, part: &Scope) -> Pass {
+        let readings = self.readings.iter().filter(|(path, _)| part.contains(path));
+        let skipped = self.skipped.iter().filter(|s| part.contains(&s.path));
+        let ignored = self.ignored.iter().filter(|i| part.contains(&i.path));
+        Pass {
+            facts: self.facts.as_ref().map(|facts| facts.within(part)),
+            git_error: self.git_error.clone(),
+            skipped: skipped.cloned().collect(),
+            ignored: ignored.cloned().collect(),
+            readings: readings.map(|(p, r)| (p.clone(), r.clone())).collect(),
+        }
+    }
+}
+
 impl Worktree {
     /// Lists the files in `narrowed`, or in the whole grant, and reads every byte of them.
     pub fn list(&self, narrowed: Option<&[String]>) -> Result<Listing, ListError> {
@@ -287,13 +332,35 @@ impl Worktree {
             Some(paths) => self.grant.narrow(paths).map_err(ListError::Scope)?,
             None => self.grant.clone(),
         };
-        if known.scope.as_ref() != Some(&scope) {
-            *known = Known::default();
-            known.scope = Some(scope.clone());
-        }
+        known.keep_for(&scope);
+        Ok(self.settled_pass(&scope, None, known, until)?.0)
+    }
+
+    /// Like `check` for the whole grant, and also says what the same pass found in `narrowed`. That
+    /// is what `check(Some(narrowed), …)` would return if nothing changed in between.
+    ///
+    /// It is `None` if something above `narrowed` decides what is in it, such as an ignored
+    /// directory or a nested repository. Then only a pass of its own can tell.
+    pub fn check_with(
+        &self,
+        narrowed: &[String],
+        known: &mut Known,
+    ) -> Result<(Listing, Option<Listing>), ListError> {
+        let part = self.grant.narrow(narrowed).map_err(ListError::Scope)?;
+        known.keep_for(&self.grant);
+        self.settled_pass(&self.grant, Some(&part), known, None)
+    }
+
+    fn settled_pass(
+        &self,
+        scope: &Scope,
+        part: Option<&Scope>,
+        known: &mut Known,
+        until: Option<Instant>,
+    ) -> Result<(Listing, Option<Listing>), ListError> {
         for _ in 0..3 {
-            if let Some(listing) = self.check_once(&scope, known, until)? {
-                return Ok(listing);
+            if let Some(listings) = self.check_once(scope, part, known, until)? {
+                return Ok(listings);
             }
         }
         Err(ListError::Moving)
@@ -314,9 +381,10 @@ impl Worktree {
     fn check_once(
         &self,
         scope: &Scope,
+        part: Option<&Scope>,
         known: &mut Known,
         until: Option<Instant>,
-    ) -> Result<Option<Listing>, ListError> {
+    ) -> Result<Option<(Listing, Option<Listing>)>, ListError> {
         let git = Git { root: &self.root };
         // Without this test Git would look for a repository in the directories above.
         let is_git = std::fs::symlink_metadata(self.root.join(".git")).is_ok();
@@ -346,26 +414,49 @@ impl Worktree {
         let (root, grant) = (&self.root, &self.grant);
         let walk = walk::walk(root, grant, scope, tracked, &rules, ignore_case, &limit);
         let format = object_format.as_deref();
-        let (mut readings, files_read) = self.read(&walk.found, format, &known.readings, &limit);
+        let (readings, files_read) = self.read(&walk.found, format, &known.readings, &limit);
         if limit.is_reached() {
             return Err(ListError::Stopped);
         }
 
+        let mut pass = Pass {
+            facts,
+            git_error,
+            skipped: walk.skipped,
+            ignored: walk.ignored,
+            readings,
+        };
+        let listing = self.listing(&git, is_git, &mut pass);
+        let in_part = part.filter(|part| pass.decides_inside(part));
+        let in_part = in_part.map(|part| self.listing(&git, is_git, &mut pass.within(part)));
+        let still_holds = pass
+            .facts
+            .as_ref()
+            .is_none_or(|facts| git.still_hold(facts));
+        known.facts = pass.facts;
+        known.object_format = object_format;
+        known.readings = pass.readings;
+        known.files_read = files_read;
+        Ok(still_holds.then_some((listing, in_part)))
+    }
+
+    fn listing(&self, git: &Git, is_git: bool, pass: &mut Pass) -> Listing {
+        let nothing = Tree::new();
+        let tracked = pass.facts.as_ref().map_or(&nothing, |f| &f.index.tree);
         let mut listing = Listing {
             digest: read::sha256(b""),
             entries: BTreeMap::new(),
-            collisions: compare::collisions(tracked, &readings),
-            skipped: walk.skipped,
+            collisions: compare::collisions(tracked, &pass.readings),
+            skipped: pass.skipped.clone(),
             uncommitted_changes: None,
             content_state: ContentState::Unknown,
             base: None,
-            git_error,
+            git_error: pass.git_error.clone(),
         };
         if !is_git {
             listing.content_state = ContentState::NotGit;
         }
-        let mut still_holds = true;
-        if let Some(facts) = &facts {
+        if let Some(facts) = &pass.facts {
             for recording in [&facts.commit, &facts.index] {
                 let skipped = recording.unsupported.iter().map(|path| Skipped {
                     path: path.clone(),
@@ -374,27 +465,20 @@ impl Worktree {
                 listing.skipped.extend(skipped);
             }
             let whole_grant = self.grant.is_whole();
-            let compare = Compare {
-                git: &git,
-                whole_grant,
-            };
+            let compare = Compare { git, whole_grant };
+            let ignored = || pass.ignored.iter().any(|i| i.is_file(&self.root));
             listing.content_state =
-                compare::content_state(facts, &readings, &listing, walk.ignored);
-            listing.uncommitted_changes = compare.uncommitted(facts, &mut readings, &listing);
+                compare::content_state(facts, &pass.readings, &listing, ignored);
+            listing.uncommitted_changes = compare.uncommitted(facts, &mut pass.readings, &listing);
             listing.base = facts.head.base.clone().filter(|_| whole_grant);
-            still_holds = git.still_hold(facts);
         }
         listing.skipped.sort();
         listing.skipped.dedup();
-        let entries = readings.iter();
+        let entries = pass.readings.iter();
         let entries = entries.map(|(path, reading)| (path.clone(), reading.entry.clone()));
         listing.entries = entries.collect();
         listing.digest = digest(&listing.entries);
-        known.facts = facts;
-        known.object_format = object_format;
-        known.readings = readings;
-        known.files_read = files_read;
-        Ok(still_holds.then_some(listing))
+        listing
     }
 
     /// Also returns how many files had to be opened for their bytes.

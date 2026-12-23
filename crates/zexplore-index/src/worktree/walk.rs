@@ -23,8 +23,21 @@ pub(crate) enum Kind {
 pub(crate) struct Walk {
     pub found: Vec<(String, Kind)>,
     pub skipped: Vec<Skipped>,
-    /// Whether an ignored file lies in scope.
-    pub ignored: bool,
+    pub ignored: Vec<Ignored>,
+}
+
+/// An ignored file, or a directory that was not entered because it is ignored.
+#[derive(Clone, Debug)]
+pub(crate) struct Ignored {
+    pub path: String,
+    is_directory: bool,
+}
+
+impl Ignored {
+    /// Whether there is an ignored file at all. An empty directory is none.
+    pub fn is_file(&self, root: &Path) -> bool {
+        !self.is_directory || holds_a_file(&root.join(&self.path))
+    }
 }
 
 /// The rules of one `.gitignore`, for paths below its directory, and those that it can override.
@@ -99,7 +112,7 @@ pub(crate) fn walk(
         for (part, below) in parts {
             walk.found.extend(part.found);
             walk.skipped.extend(part.skipped);
-            walk.ignored |= part.ignored;
+            walk.ignored.extend(part.ignored);
             places.extend(below);
         }
     }
@@ -290,7 +303,8 @@ impl Walker<'_> {
             if self.is_submodule(&path) {
                 walk.found.push((path, Kind::Submodule));
             } else if ignored && !self.tracks_below(&path) {
-                walk.ignored = walk.ignored || holds_a_file(&self.on_disk(&path));
+                let is_directory = true;
+                walk.ignored.push(Ignored { path, is_directory });
             } else {
                 below.push(Place {
                     directory: path,
@@ -299,7 +313,8 @@ impl Walker<'_> {
                 });
             }
         } else if ignored && !self.tracked.contains_key(&path) {
-            walk.ignored = true;
+            let is_directory = false;
+            walk.ignored.push(Ignored { path, is_directory });
         } else if kind.is_symlink() {
             walk.found.push((path, Kind::Link));
         } else if kind.is_file() {

@@ -246,7 +246,7 @@ pub(crate) fn content_state(
     facts: &Facts,
     readings: &BTreeMap<String, Reading>,
     listing: &Listing,
-    ignored: bool,
+    ignored: impl Fn() -> bool,
 ) -> ContentState {
     let unknown = !listing.collisions.is_empty()
         || !listing.skipped.is_empty()
@@ -268,9 +268,9 @@ pub(crate) fn content_state(
         })
     };
     if facts.head.base.is_some()
-        && !ignored
         && readings.len() == facts.commit.tree.len()
         && facts.commit.tree.iter().all(same)
+        && !ignored()
     {
         ContentState::ExactCommit
     } else {

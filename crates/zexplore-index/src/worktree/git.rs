@@ -70,6 +70,23 @@ pub(crate) struct Recording {
     pub unsupported: Vec<String>,
 }
 
+impl Recording {
+    fn within(&self, part: &Scope) -> Recording {
+        let some = |paths: &BTreeSet<String>| {
+            let paths = paths.iter().filter(|path| part.contains(path));
+            paths.cloned().collect()
+        };
+        let tree = self.tree.iter().filter(|(path, _)| part.contains(path));
+        let unsupported = self.unsupported.iter().filter(|path| part.contains(path));
+        Recording {
+            tree: tree.map(|(p, r)| (p.clone(), r.clone())).collect(),
+            unmerged: some(&self.unmerged),
+            sparse: some(&self.sparse),
+            unsupported: unsupported.cloned().collect(),
+        }
+    }
+}
+
 /// What Git recorded in one scope, with what shows later that it still holds.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Facts {
@@ -79,6 +96,17 @@ pub(crate) struct Facts {
     pub settings: Settings,
     /// Of the bytes of the Git index file. `None` if it could not be read or is missing.
     index_digest: Option<Sha256>,
+}
+
+impl Facts {
+    /// The same for a part of the scope.
+    pub fn within(&self, part: &Scope) -> Facts {
+        Facts {
+            commit: Arc::new(self.commit.within(part)),
+            index: Arc::new(self.index.within(part)),
+            ..self.clone()
+        }
+    }
 }
 
 pub(crate) struct Git<'a> {
