@@ -8,7 +8,8 @@ use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 use common::{Memory, files_below};
-use zexplore_syntax::facts::{Binding, FileFacts, Language};
+use zexplore_syntax::facts::{Binding, FileFacts, Language, Qualifier, SymbolKind};
+use zexplore_syntax::resolve::resolve;
 
 /// The kind of node and of its parent that may have no record, and why.
 const WITHOUT_RECORD: &[(Language, &str, &str, &str)] = &[
@@ -70,10 +71,30 @@ fn unrecorded(root: &Path) -> Vec<String> {
         .values()
         .flat_map(|f| f.definitions.iter().map(|d| d.name.text.as_str()))
         .collect();
+    let resolved = resolve(&project);
     let mut found = Vec::new();
     for (path, facts) in &project.facts {
         let source = &project.sources[path];
-        let recorded = recorded(facts);
+        let mut recorded = recorded(facts);
+        // A write is a use only where it has a link.
+        let linked: BTreeSet<(u32, u32)> = resolved.get(path).map_or_else(BTreeSet::new, |r| {
+            let edges = r.edges.iter().map(|e| e.name.at);
+            edges.map(|at| (at.line, at.column)).collect()
+        });
+        let rebinding: BTreeSet<(u32, u32)> = facts
+            .sites
+            .iter()
+            .filter(|s| {
+                matches!(
+                    s.qualifier,
+                    Qualifier::Write | Qualifier::Global { write: true }
+                )
+            })
+            .map(|s| (s.name.at.line, s.name.at.column))
+            .filter(|at| !linked.contains(at))
+            .collect();
+        recorded.retain(|at| !rebinding.contains(at));
+        let own = own_names(facts);
         let locals = locals(facts);
         let grammar = match path.rsplit_once('.').map(|p| p.1) {
             Some("rs") => tree_sitter_rust::LANGUAGE,
@@ -105,6 +126,9 @@ fn unrecorded(root: &Path) -> Vec<String> {
                 *language == facts.language && *kind == node.kind() && *of == parent
             }) && stands_so(node);
             let allowed = allowed || facts.language == Language::Python && overload(node, source);
+            // It rebinds the file's own name: `run = None` where `run` is an import, a
+            // function or a class of the file. What is written there is none of those.
+            let allowed = allowed || rebinding.contains(&at) && own.contains(text);
             if !allowed && !recorded.contains(&at) {
                 let kind = node.kind();
                 found.push(format!(
@@ -155,6 +179,17 @@ fn recorded(facts: &FileFacts) -> BTreeSet<(u32, u32)> {
     });
     let all = sites.chain(definitions).chain(imports);
     all.map(|at| (at.line, at.column)).collect()
+}
+
+/// The names that the file binds by an import, a function or a class.
+fn own_names(facts: &FileFacts) -> BTreeSet<&str> {
+    let imported = facts.imports.iter().filter_map(|i| i.local_name.as_ref());
+    let defined = facts
+        .definitions
+        .iter()
+        .filter(|d| matches!(d.kind, SymbolKind::Function | SymbolKind::Class))
+        .map(|d| &d.name);
+    imported.chain(defined).map(|t| t.text.as_str()).collect()
 }
 
 fn locals(facts: &FileFacts) -> BTreeSet<&str> {
