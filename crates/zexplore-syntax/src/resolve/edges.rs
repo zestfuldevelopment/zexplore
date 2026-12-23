@@ -15,6 +15,9 @@ use crate::facts::{
 
 use EvidenceClass::{Inferred, Syntactic};
 
+/// What Python's own `property` offers on the class.
+const PROPERTY_MEMBERS: [&str; 6] = ["getter", "setter", "deleter", "fget", "fset", "fdel"];
+
 /// What the source shows about one use of a name.
 enum Answer {
     /// Not a use of any symbol, such as a local.
@@ -674,21 +677,36 @@ impl World<'_> {
     }
 
     /// Whether `self` in a method of this Python class may be a class itself: one of its bases
-    /// is `type`, or is not known and may derive from it.
+    /// is `type`, or is no known class and may derive from it.
     fn may_be_metaclass(&self, class: Item) -> bool {
         self.above(class).iter().any(|item| {
             let Item::Def(f, d) = *item else { return true };
             let facts = self.files[f].facts;
-            let Some(body) = facts.definitions[d].body else {
+            if facts.language != Language::Python {
                 return false;
+            }
+            // A variable may hold any class.
+            let Some(body) = facts.definitions[d].body else {
+                return true;
             };
-            let bases = self.bases.get(&(f, body)).into_iter().flatten();
-            facts.language == Language::Python
-                && bases.into_iter().any(|site| {
+            let sites = self.bases.get(&(f, body)).map_or(&[][..], Vec::as_slice);
+            // `make()`, `*bases` and `(Base)` are written there and name no base.
+            let is_keyword = |written: &String| {
+                let named = written.split_once('=').map(|(name, _)| name.trim());
+                written.starts_with("**")
+                    || named.is_some_and(|n| n.chars().all(|c| c.is_alphanumeric() || c == '_'))
+            };
+            let written = facts.scopes[body].bases.iter();
+            written.filter(|base| !is_keyword(base)).count() != sites.len()
+                || sites.iter().any(|site| {
+                    let base = &facts.sites[*site];
+                    let name = base.name.text.as_str();
                     // Every other class of the language itself makes objects.
-                    let name = facts.sites[*site].name.text.as_str();
-                    let makes_objects = name != "type" && is_builtin(Language::Python, name);
-                    !makes_objects && self.base(f, *site, &mut Trail::new()).one().is_none()
+                    let makes_objects = name != "type"
+                        && base.qualifier == Qualifier::None
+                        && self.builtin(f, facts.definitions[d].scope, name);
+                    let known = || self.base(f, *site, &mut Trail::new()).one().is_some();
+                    !makes_objects && (base.qualifier == Qualifier::Expression || !known())
                 })
         })
     }
@@ -923,6 +941,13 @@ impl World<'_> {
                     }
                     Found::External => Answer::External,
                     _ if module => Answer::Unresolved(Reason::NotFound),
+                    // `@value.setter` calls a method of the property itself.
+                    _ if language == Language::Python
+                        && self.is_property(item)
+                        && PROPERTY_MEMBERS.contains(&name) =>
+                    {
+                        Answer::External
+                    }
                     _ => Answer::Unresolved(Reason::UntypedReceiver),
                 }
             }

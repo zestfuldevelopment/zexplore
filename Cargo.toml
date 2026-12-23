@@ -2,6 +2,7 @@
 resolver = "3"
 members = [
   "crates/zexplore",
+  "crates/zexplore-ask",
   "crates/zexplore-eval",
   "crates/zexplore-index",
   "crates/zexplore-search-control",

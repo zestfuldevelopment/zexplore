@@ -732,11 +732,12 @@ fn join(prefix: Option<&str>, rest: &str) -> String {
     }
 }
 
-/// One part of a `use` declaration below the path `prefix`.
+/// One part of a `use` declaration below the path `prefix`: its text, where it starts and what
+/// is written last of it, which is nearer to `node` than the start is between nested braces.
 fn use_tree(
     b: &mut Builder,
     node: Node,
-    prefix: Option<(&str, Node)>,
+    prefix: Option<(&str, Node, Node)>,
     scope: ScopeId,
     public: bool,
     depth: u32,
@@ -751,8 +752,10 @@ fn use_tree(
     match node.kind() {
         "self" => {
             // `a::b::{self}` brings in `b` itself.
-            let Some((module, at)) = prefix else { return };
-            let local = at.child_by_field_name("name").unwrap_or(at);
+            let Some((module, at, last)) = prefix else {
+                return;
+            };
+            let local = last.child_by_field_name("name").unwrap_or(last);
             let local = b.token(local);
             b.import(at, module.to_string(), None, Some(local), scope, public);
         }
@@ -788,9 +791,20 @@ fn use_tree(
             };
             // `a::b::{self as c}` brings in `b` under another name.
             if target.kind() == "self" {
-                if let Some((module, at)) = prefix {
+                if let Some((module, at, last)) = prefix {
                     let alias = b.token(alias);
-                    b.import(at, module.to_string(), None, Some(alias), scope, public);
+                    // As `use a::b as c`: the use of `b` is where it is written.
+                    let name = last.child_by_field_name("name");
+                    let name = name.or_else(|| (last.kind() == "identifier").then_some(last));
+                    let (above, name) = match name {
+                        Some(name) => {
+                            let above = module.rsplit_once("::").map_or("", |(m, _)| m);
+                            let rooted = above.is_empty() && module.starts_with("::");
+                            (if rooted { "::" } else { above }, Some(b.token(name)))
+                        }
+                        None => (module, None),
+                    };
+                    b.import(at, above.to_string(), name, Some(alias), scope, public);
                 }
                 return;
             }
@@ -806,10 +820,13 @@ fn use_tree(
         }
         "scoped_use_list" => {
             let written = node.child_by_field_name("path");
-            let next = written.map(|p| (join(path, &b.text(p)), start.unwrap_or(p)));
+            let next = written.map(|p| (join(path, &b.text(p)), start.unwrap_or(p), p));
             if let Some(list) = node.child_by_field_name("list") {
-                // `a::b::{self}` records `b` itself as what is imported.
-                let itself = children(list).iter().any(|c| c.kind() == "self");
+                // `a::b::{self}` and `{self as c}` record `b` itself as what is imported.
+                let itself = children(list).iter().any(|c| {
+                    let renamed = c.child_by_field_name("path");
+                    c.kind() == "self" || renamed.is_some_and(|p| p.kind() == "self")
+                });
                 let through = match itself {
                     true => written.and_then(|p| p.child_by_field_name("path")),
                     false => written,
@@ -817,7 +834,10 @@ fn use_tree(
                 if let Some(p) = through {
                     path_uses(b, p, scope, &outer, 0);
                 }
-                let prefix = next.as_ref().map(|(p, n)| (p.as_str(), *n)).or(prefix);
+                let prefix = next
+                    .as_ref()
+                    .map(|(p, start, last)| (p.as_str(), *start, *last))
+                    .or(prefix);
                 use_tree(b, list, prefix, scope, public, depth + 1);
             }
         }

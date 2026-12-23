@@ -1,0 +1,6 @@
+# A module that `*` brings in starts a path like any other. Where one `doc` re-exports a crate
+# and the other declares the module, no source says which is built.
+src/lib.rs:6 leaf references Syntactic -> src/lib.rs#outer.mid.leaf
+src/lib.rs:6 Itex references Syntactic -> src/lib.rs#outer.mid.leaf.Itex
+src/lib.rs:16 pipes references Inferred -> src/lib.rs#sys.doc~2.pipes
+src/lib.rs:16 Pipe references Inferred -> src/lib.rs#sys.doc~2.pipes.Pipe

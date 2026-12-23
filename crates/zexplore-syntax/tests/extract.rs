@@ -1,12 +1,17 @@
 //! Extraction from one file's bytes: ZEXP-61. Input for EXP-ACC-001, EXP-ACC-002 and
 //! EXP-COV-002.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use serde_json::Value;
 use zexplore_syntax::facts::{Binding, Definition, FileFacts, Holds, Lines, SiteKind};
 use zexplore_syntax::lang::{Grammar, extract, extract_all};
+
+/// Definitions that the parser gets wrong so far, and the ticket that changes that. The parser
+/// changes and not the label, so this list only gets shorter. It is empty before the engine is
+/// frozen for the accuracy sample.
+const KNOWN_FAILURES: [(&str, &str, &str); 0] = [];
 
 fn fixtures() -> Vec<PathBuf> {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../corpus/fixtures");
@@ -15,7 +20,7 @@ fn fixtures() -> Vec<PathBuf> {
         .map(|e| e.unwrap().path())
         .filter(|p| p.join("labels.json").is_file())
         .collect();
-    assert_eq!(found.len(), 5, "{found:?}");
+    assert_eq!(found.len(), 16, "{found:?}");
     found
 }
 
@@ -53,6 +58,7 @@ fn names(f: &FileFacts) -> Vec<&str> {
 fn exp_acc_001_every_labelled_definition_is_found_where_it_is_labelled() {
     let mut checked = 0;
     let mut beyond_syntax = Vec::new();
+    let mut failures = BTreeSet::new();
     for fixture in fixtures() {
         let labels: Value =
             serde_json::from_slice(&std::fs::read(fixture.join("labels.json")).unwrap()).unwrap();
@@ -100,8 +106,12 @@ fn exp_acc_001_every_labelled_definition_is_found_where_it_is_labelled() {
             };
             assert_eq!(d.name.text, label["name"].as_str().unwrap(), "{id}");
             assert_eq!(d.qualified_name, id.split_once('#').unwrap().1, "{id}");
-            assert_eq!((d.extent.first, d.extent.last), extent, "{id}");
-            assert_eq!(serde_json::to_value(d.kind).unwrap(), label["kind"], "{id}");
+            if (d.extent.first, d.extent.last) != extent {
+                failures.insert((id.to_string(), "other lines"));
+            }
+            if serde_json::to_value(d.kind).unwrap() != label["kind"] {
+                failures.insert((id.to_string(), "another kind"));
+            }
         }
     }
     assert!(checked > 90, "{checked}");
@@ -122,11 +132,16 @@ fn exp_acc_001_every_labelled_definition_is_found_where_it_is_labelled() {
             let file = file.to_str().unwrap().replace('\\', "/");
             for d in extract(grammar, &bytes).definitions {
                 let id = format!("{file}#{}", d.qualified_name);
-                assert!(labelled.contains(&id.as_str()), "not labelled: {id}");
+                if !labelled.contains(&id.as_str()) {
+                    failures.insert((id, "not labelled"));
+                }
             }
         }
     }
     assert_eq!(beyond_syntax, ["src/generated.rs#parse_config_fast"]);
+    // Exactly these, so that a repaired one has to leave the list.
+    let known = KNOWN_FAILURES.map(|(id, what, _)| (id.to_string(), what));
+    assert_eq!(failures, BTreeSet::from(known));
 }
 
 #[test]
