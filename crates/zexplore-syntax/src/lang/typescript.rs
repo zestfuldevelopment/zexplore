@@ -59,7 +59,11 @@ fn overloads(b: &Builder, signature: Node, next: Node) -> bool {
         _ => false,
     };
     let name = |n: Node| n.child_by_field_name("name").map(|name| b.text(name));
-    fits && name(signature) == name(next) && accessor(signature).is_none()
+    // Members with computed keys are no symbols, so there is nothing to make one of them.
+    let computed = signature
+        .child_by_field_name("name")
+        .is_some_and(is_computed);
+    fits && !computed && name(signature) == name(next) && accessor(signature).is_none()
 }
 
 /// Declarations of one name in one list of statements that are one symbol. The numbers are
@@ -256,6 +260,8 @@ fn visit(b: &mut Builder, node: Node, scope: ScopeId, depth: u32, start: Option<
                 accessor(node).map(|is_static| (scope, is_static, b.text(written(name))));
             let property = accessor.as_ref().and_then(|key| b.accessors.get(key));
             let inner = match property {
+                // A member with a computed key is no symbol.
+                _ if is_computed(name) => b.scope(scope, ScopeKind::Function),
                 Some(def) => b.accessor(*def, written(name), first, node),
                 None => {
                     let def = b.define_or_merge(kind, written(name), first, node, scope);
@@ -444,7 +450,9 @@ fn visit(b: &mut Builder, node: Node, scope: ScopeId, depth: u32, start: Option<
         }
         "public_field_definition" => {
             if let Some(name) = name {
-                b.define(SymbolKind::Field, written(name), first, node, scope);
+                if !is_computed(name) {
+                    b.define(SymbolKind::Field, written(name), first, node, scope);
+                }
                 computed_name(b, name, scope, d);
                 for child in children(node) {
                     if child != name {
@@ -637,6 +645,7 @@ fn object(
                 let first = line_of(child);
                 let property = accessor.as_ref().and_then(|name| properties.get(name));
                 let inner = match property {
+                    _ if is_computed(name) => b.scope(scope, ScopeKind::Function),
                     Some(def) => b.accessor(*def, method, first, child),
                     None => {
                         b.object = variable.map(str::to_string);
@@ -666,17 +675,26 @@ fn variable(b: &mut Builder, node: Node, scope: ScopeId, depth: u32, first: u32)
     let Some(name) = node.child_by_field_name("name") else {
         return;
     };
-    // A function held by a variable is a definition at module level only. Inside a function
-    // it is a local that shadows.
+    // A function held by a `const` of a module is a definition. A `let` or `var` stays a
+    // variable, because it can get another value. Inside a function it is a local that shadows.
     let top = b.facts.scopes[scope].kind == ScopeKind::Module;
-    let function =
-        value.filter(|v| top && matches!(v.kind(), "arrow_function" | "function_expression"));
+    let fixed = node
+        .parent()
+        .and_then(|p| p.child_by_field_name("kind"))
+        .is_some_and(|k| b.text(k) == "const");
+    let function = value
+        .filter(|v| top && fixed && matches!(v.kind(), "arrow_function" | "function_expression"));
     let ty = annotation(b, node).or_else(|| value.and_then(|v| constructed(b, v)));
+    let held = match fixed {
+        true => SymbolKind::Constant,
+        false => SymbolKind::Variable,
+    };
     // A function's or a class's definition is all that is read below, so its variable's
     // written type is read here.
     let holds_definition = function.is_some() || value.is_some_and(|v| v.kind() == "class");
     if top
         && holds_definition
+        && name.kind() == "identifier"
         && let Some(written_type) = node.child_by_field_name("type")
     {
         walk(b, written_type, scope, depth);
@@ -686,7 +704,7 @@ fn variable(b: &mut Builder, node: Node, scope: ScopeId, depth: u32, first: u32)
             let mut names = Vec::new();
             targets(b, name, scope, depth, &mut names);
             for bound in names {
-                b.define(SymbolKind::Constant, bound, first, node, scope);
+                b.define(held, bound, first, node, scope);
             }
         } else {
             bind(b, name, scope, None, depth);
@@ -697,7 +715,7 @@ fn variable(b: &mut Builder, node: Node, scope: ScopeId, depth: u32, first: u32)
         walk(b, f, inner, depth);
         return;
     } else if top {
-        let def = b.define(SymbolKind::Constant, name, first, node, scope);
+        let def = b.define(held, name, first, node, scope);
         if let Some(class) = value.filter(|v| v.kind() == "class") {
             let inner = b.body(def, ScopeKind::Type);
             class_value(b, class, inner, depth);
@@ -1117,6 +1135,10 @@ fn computed_name(b: &mut Builder, name: Node, scope: ScopeId, depth: u32) {
     if name.kind() == "computed_property_name" {
         walk(b, name, scope, depth);
     }
+}
+
+fn is_computed(name: Node) -> bool {
+    name.kind() == "computed_property_name"
 }
 
 /// Whether a member's name is written out, not computed.

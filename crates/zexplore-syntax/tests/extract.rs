@@ -398,7 +398,7 @@ fn exp_acc_001_each_kind_of_declaration_is_a_symbol_or_not() {
             Grammar::Python,
             "X = 1\nX = 2\nclass C:\n    a = 1\n    b: int\n    c, d = 1, 2\n    a = 3\n    a, b = 2, 3\n    (a, b) = 4, 5\n\
              \x20   def f(self):\n        self.e = 1\ndef g():\n    h = 1\n    class I:\n        pass\n\
-             p, (q, *r) = 1, (2, 3)\nX, s = 1, 2\nfor t in []:\n    pass\n",
+             p, (q, *r) = 1, (2, 3)\nX, s = 1, 2\nfor t in []:\n    pass\ntype Al = int\n",
             &[
                 "X variable",
                 "C class",
@@ -413,6 +413,7 @@ fn exp_acc_001_each_kind_of_declaration_is_a_symbol_or_not() {
                 "q variable",
                 "r variable",
                 "s variable",
+                "Al type_alias",
             ],
         ),
         (
@@ -424,7 +425,10 @@ fn exp_acc_001_each_kind_of_declaration_is_a_symbol_or_not() {
              function p() { const x = () => 1; const y = function z() {}; interface J { q: A } }\n\
              const { u: v, w = 1, ...rest } = y; const [z0] = y;\n\
              namespace geo.shapes { export function area() {} }\n\
-             interface K { \"read\": string; \"go\"(): void; [k]: number }\n",
+             interface K { \"read\": string; \"go\"(): void; [k]: number }\n\
+             class M { [x]() {} [y] = 1; #z = 1; #w() {} } interface L { [x](): void }\n\
+             const ob = { [x]() {} };\n\
+             let la = () => 1; var va = function () {}; let [de] = y; var n2 = 1;\n",
             &[
                 "I interface",
                 "I.a field",
@@ -455,6 +459,15 @@ fn exp_acc_001_each_kind_of_declaration_is_a_symbol_or_not() {
                 "K interface",
                 "K.read field",
                 "K.go method",
+                "M class",
+                "M.#z field",
+                "M.#w method",
+                "L interface",
+                "ob constant",
+                "la variable",
+                "va variable",
+                "de variable",
+                "n2 variable",
             ],
         ),
         (
