@@ -1,0 +1,541 @@
+{
+  "schema_version": 1,
+  "corpus": "python-members",
+  "tree_sha256": "10a5804397875d04a2c1c9cd1e5ac33a9ef0aab1f175087c4ed703e80d51c010",
+  "labelling": "exhaustive",
+  "derivation": {
+    "method": "source_reading",
+    "author": "explore-eval",
+    "date": "2026-12-23",
+    "notes": "Facts were decided by reading the source. A script turned each chosen token into its line and column, and worked out the expected answers from the edges. No parser, indexer or language server output was used."
+  },
+  "symbols": [
+    {
+      "id": "shapes.py#",
+      "name": "shapes",
+      "kind": "module",
+      "language": "python",
+      "file": "shapes.py",
+      "line": 1,
+      "column": 1,
+      "extent": [1, 31],
+      "container": null,
+      "requires": "syntax"
+    },
+    {
+      "id": "shapes.py#Side",
+      "name": "Side",
+      "kind": "class",
+      "language": "python",
+      "file": "shapes.py",
+      "line": 4,
+      "column": 7,
+      "extent": [4, 6],
+      "container": "shapes.py#",
+      "requires": "syntax"
+    },
+    {
+      "id": "shapes.py#Side.LEFT",
+      "name": "LEFT",
+      "kind": "field",
+      "language": "python",
+      "file": "shapes.py",
+      "line": 5,
+      "column": 5,
+      "extent": [5, 5],
+      "container": "shapes.py#Side",
+      "requires": "syntax"
+    },
+    {
+      "id": "shapes.py#Side.RIGHT",
+      "name": "RIGHT",
+      "kind": "field",
+      "language": "python",
+      "file": "shapes.py",
+      "line": 6,
+      "column": 5,
+      "extent": [6, 6],
+      "container": "shapes.py#Side",
+      "requires": "syntax"
+    },
+    {
+      "id": "shapes.py#Shape",
+      "name": "Shape",
+      "kind": "class",
+      "language": "python",
+      "file": "shapes.py",
+      "line": 9,
+      "column": 7,
+      "extent": [9, 20],
+      "container": "shapes.py#",
+      "requires": "syntax"
+    },
+    {
+      "id": "shapes.py#Shape.sides",
+      "name": "sides",
+      "kind": "field",
+      "language": "python",
+      "file": "shapes.py",
+      "line": 10,
+      "column": 5,
+      "extent": [10, 10],
+      "container": "shapes.py#Shape",
+      "requires": "syntax"
+    },
+    {
+      "id": "shapes.py#Shape.create",
+      "name": "create",
+      "kind": "method",
+      "language": "python",
+      "file": "shapes.py",
+      "line": 13,
+      "column": 9,
+      "extent": [12, 14],
+      "container": "shapes.py#Shape",
+      "requires": "syntax"
+    },
+    {
+      "id": "shapes.py#Shape.area",
+      "name": "area",
+      "kind": "method",
+      "language": "python",
+      "file": "shapes.py",
+      "line": 16,
+      "column": 9,
+      "extent": [16, 17],
+      "container": "shapes.py#Shape",
+      "requires": "syntax"
+    },
+    {
+      "id": "shapes.py#Shape.describe",
+      "name": "describe",
+      "kind": "method",
+      "language": "python",
+      "file": "shapes.py",
+      "line": 19,
+      "column": 9,
+      "extent": [19, 20],
+      "container": "shapes.py#Shape",
+      "requires": "syntax"
+    },
+    {
+      "id": "shapes.py#Square",
+      "name": "Square",
+      "kind": "class",
+      "language": "python",
+      "file": "shapes.py",
+      "line": 23,
+      "column": 7,
+      "extent": [23, 31],
+      "container": "shapes.py#",
+      "requires": "syntax"
+    },
+    {
+      "id": "shapes.py#Square.area",
+      "name": "area",
+      "kind": "method",
+      "language": "python",
+      "file": "shapes.py",
+      "line": 24,
+      "column": 9,
+      "extent": [24, 25],
+      "container": "shapes.py#Square",
+      "requires": "syntax"
+    },
+    {
+      "id": "shapes.py#Square.label",
+      "name": "label",
+      "kind": "method",
+      "language": "python",
+      "file": "shapes.py",
+      "line": 27,
+      "column": 9,
+      "extent": [27, 28],
+      "container": "shapes.py#Square",
+      "requires": "syntax"
+    },
+    {
+      "id": "shapes.py#Square.areas",
+      "name": "areas",
+      "kind": "method",
+      "language": "python",
+      "file": "shapes.py",
+      "line": 30,
+      "column": 9,
+      "extent": [30, 31],
+      "container": "shapes.py#Square",
+      "requires": "syntax"
+    },
+    {
+      "id": "uses.py#",
+      "name": "uses",
+      "kind": "module",
+      "language": "python",
+      "file": "uses.py",
+      "line": 1,
+      "column": 1,
+      "extent": [1, 21],
+      "container": null,
+      "requires": "syntax"
+    },
+    {
+      "id": "uses.py#area",
+      "name": "area",
+      "kind": "function",
+      "language": "python",
+      "file": "uses.py",
+      "line": 4,
+      "column": 5,
+      "extent": [4, 5],
+      "container": "uses.py#",
+      "requires": "syntax"
+    },
+    {
+      "id": "uses.py#total",
+      "name": "total",
+      "kind": "function",
+      "language": "python",
+      "file": "uses.py",
+      "line": 8,
+      "column": 5,
+      "extent": [8, 9],
+      "container": "uses.py#",
+      "requires": "syntax"
+    },
+    {
+      "id": "uses.py#is_left",
+      "name": "is_left",
+      "kind": "function",
+      "language": "python",
+      "file": "uses.py",
+      "line": 12,
+      "column": 5,
+      "extent": [12, 13],
+      "container": "uses.py#",
+      "requires": "syntax"
+    },
+    {
+      "id": "uses.py#make",
+      "name": "make",
+      "kind": "function",
+      "language": "python",
+      "file": "uses.py",
+      "line": 16,
+      "column": 5,
+      "extent": [16, 17],
+      "container": "uses.py#",
+      "requires": "syntax"
+    },
+    {
+      "id": "uses.py#measure",
+      "name": "measure",
+      "kind": "function",
+      "language": "python",
+      "file": "uses.py",
+      "line": 20,
+      "column": 5,
+      "extent": [20, 21],
+      "container": "uses.py#",
+      "requires": "syntax"
+    }
+  ],
+  "edges": [
+    {
+      "id": "e1",
+      "kind": "calls",
+      "from": "shapes.py#Shape.create",
+      "site": {"file": "shapes.py", "line": 14, "column": 16, "text": "Shape"},
+      "resolution": "exact",
+      "to": "shapes.py#Shape",
+      "requires": "syntax",
+      "note": "Construction is a call to the class."
+    },
+    {
+      "id": "e2",
+      "kind": "references",
+      "from": "shapes.py#Shape.area",
+      "site": {"file": "shapes.py", "line": 17, "column": 21, "text": "sides"},
+      "resolution": "exact",
+      "to": "shapes.py#Shape.sides",
+      "requires": "syntax"
+    },
+    {
+      "id": "e3",
+      "kind": "calls",
+      "from": "shapes.py#Shape.describe",
+      "site": {"file": "shapes.py", "line": 20, "column": 21, "text": "area"},
+      "resolution": "dispatch",
+      "to": "shapes.py#Shape.area",
+      "requires": "syntax",
+      "candidates": ["shapes.py#Shape.area", "shapes.py#Square.area"],
+      "candidates_complete": true,
+      "note": "self can be a Square, which has its own area."
+    },
+    {
+      "id": "e4",
+      "kind": "references",
+      "from": "shapes.py#Shape.describe",
+      "site": {"file": "shapes.py", "line": 20, "column": 30, "text": "Shape"},
+      "resolution": "exact",
+      "to": "shapes.py#Shape",
+      "requires": "syntax"
+    },
+    {
+      "id": "e5",
+      "kind": "references",
+      "from": "shapes.py#Shape.describe",
+      "site": {"file": "shapes.py", "line": 20, "column": 36, "text": "sides"},
+      "resolution": "exact",
+      "to": "shapes.py#Shape.sides",
+      "requires": "syntax"
+    },
+    {
+      "id": "e6",
+      "kind": "implements",
+      "from": "shapes.py#Square",
+      "site": {"file": "shapes.py", "line": 23, "column": 14, "text": "Shape"},
+      "resolution": "exact",
+      "to": "shapes.py#Shape",
+      "requires": "syntax"
+    },
+    {
+      "id": "e7",
+      "kind": "overrides",
+      "from": "shapes.py#Square.area",
+      "site": {"file": "shapes.py", "line": 24, "column": 9, "text": "area"},
+      "resolution": "exact",
+      "to": "shapes.py#Shape.area",
+      "requires": "syntax"
+    },
+    {
+      "id": "e8",
+      "kind": "calls",
+      "from": "shapes.py#Square.area",
+      "site": {"file": "shapes.py", "line": 25, "column": 24, "text": "area"},
+      "resolution": "exact",
+      "to": "shapes.py#Shape.area",
+      "requires": "syntax",
+      "note": "Square has no subclass, and Shape is its only base with this method."
+    },
+    {
+      "id": "e9",
+      "kind": "calls",
+      "from": "shapes.py#Square.label",
+      "site": {"file": "shapes.py", "line": 28, "column": 21, "text": "describe"},
+      "resolution": "exact",
+      "to": "shapes.py#Shape.describe",
+      "requires": "syntax",
+      "note": "Inherited, and no subclass replaces it."
+    },
+    {
+      "id": "e10",
+      "kind": "calls",
+      "from": "shapes.py#Square.areas",
+      "site": {"file": "shapes.py", "line": 31, "column": 22, "text": "area"},
+      "resolution": "exact",
+      "to": "shapes.py#Square.area",
+      "requires": "syntax"
+    },
+    {
+      "id": "e11",
+      "kind": "imports",
+      "from": "uses.py#",
+      "site": {"file": "uses.py", "line": 1, "column": 20, "text": "Shape"},
+      "resolution": "exact",
+      "to": "shapes.py#Shape",
+      "requires": "syntax"
+    },
+    {
+      "id": "e12",
+      "kind": "imports",
+      "from": "uses.py#",
+      "site": {"file": "uses.py", "line": 1, "column": 27, "text": "Side"},
+      "resolution": "exact",
+      "to": "shapes.py#Side",
+      "requires": "syntax"
+    },
+    {
+      "id": "e13",
+      "kind": "imports",
+      "from": "uses.py#",
+      "site": {"file": "uses.py", "line": 1, "column": 33, "text": "Square"},
+      "resolution": "exact",
+      "to": "shapes.py#Square",
+      "requires": "syntax"
+    },
+    {
+      "id": "e14",
+      "kind": "references",
+      "from": "uses.py#total",
+      "site": {"file": "uses.py", "line": 8, "column": 19, "text": "Square"},
+      "resolution": "exact",
+      "to": "shapes.py#Square",
+      "requires": "syntax"
+    },
+    {
+      "id": "e15",
+      "kind": "calls",
+      "from": "uses.py#total",
+      "site": {"file": "uses.py", "line": 9, "column": 19, "text": "area"},
+      "resolution": "exact",
+      "to": "shapes.py#Square.area",
+      "requires": "types"
+    },
+    {
+      "id": "e16",
+      "kind": "calls",
+      "from": "uses.py#total",
+      "site": {"file": "uses.py", "line": 9, "column": 28, "text": "area"},
+      "resolution": "exact",
+      "to": "uses.py#area",
+      "requires": "syntax"
+    },
+    {
+      "id": "e17",
+      "kind": "references",
+      "from": "uses.py#is_left",
+      "site": {"file": "uses.py", "line": 13, "column": 20, "text": "Side"},
+      "resolution": "exact",
+      "to": "shapes.py#Side",
+      "requires": "syntax"
+    },
+    {
+      "id": "e18",
+      "kind": "references",
+      "from": "uses.py#is_left",
+      "site": {"file": "uses.py", "line": 13, "column": 25, "text": "LEFT"},
+      "resolution": "exact",
+      "to": "shapes.py#Side.LEFT",
+      "requires": "syntax"
+    },
+    {
+      "id": "e19",
+      "kind": "references",
+      "from": "uses.py#make",
+      "site": {"file": "uses.py", "line": 17, "column": 12, "text": "Shape"},
+      "resolution": "exact",
+      "to": "shapes.py#Shape",
+      "requires": "syntax"
+    },
+    {
+      "id": "e20",
+      "kind": "calls",
+      "from": "uses.py#make",
+      "site": {"file": "uses.py", "line": 17, "column": 18, "text": "create"},
+      "resolution": "exact",
+      "to": "shapes.py#Shape.create",
+      "requires": "syntax"
+    },
+    {
+      "id": "e21",
+      "kind": "calls",
+      "from": "uses.py#measure",
+      "site": {"file": "uses.py", "line": 21, "column": 18, "text": "area"},
+      "resolution": "unresolvable",
+      "to": null,
+      "requires": "runtime",
+      "reason": "untyped_receiver",
+      "candidates": ["shapes.py#Shape.area", "shapes.py#Square.area", "uses.py#area"],
+      "candidates_complete": true,
+      "note": "Nothing in the snapshot calls measure. By the closed-world rule, thing is an instance of a class here with this method, or the module uses."
+    }
+  ],
+  "text_matches": [],
+  "queries": [
+    {
+      "id": "define-area",
+      "operation": "definitions",
+      "name": "area",
+      "expected": {
+        "completeness": "complete",
+        "results": [
+          {"symbol": "shapes.py#Shape.area"},
+          {"symbol": "shapes.py#Square.area"},
+          {"symbol": "uses.py#area"}
+        ],
+        "blockers": []
+      }
+    },
+    {
+      "id": "define-perimeter",
+      "operation": "definitions",
+      "name": "perimeter",
+      "expected": {"completeness": "complete", "results": [], "blockers": []},
+      "note": "Verified empty."
+    },
+    {
+      "id": "references-class-area",
+      "operation": "references",
+      "subject": "shapes.py#Shape.area",
+      "expected": {"completeness": "partial", "results": [{"edge": "e3"}, {"edge": "e8"}], "blockers": ["e21"]}
+    },
+    {
+      "id": "references-function-area",
+      "operation": "references",
+      "subject": "uses.py#area",
+      "expected": {"completeness": "partial", "results": [{"edge": "e16"}], "blockers": ["e21"]}
+    },
+    {
+      "id": "references-field",
+      "operation": "references",
+      "subject": "shapes.py#Shape.sides",
+      "expected": {"completeness": "complete", "results": [{"edge": "e2"}, {"edge": "e5"}], "blockers": []}
+    },
+    {
+      "id": "references-member",
+      "operation": "references",
+      "subject": "shapes.py#Side.LEFT",
+      "expected": {"completeness": "complete", "results": [{"edge": "e18"}], "blockers": []}
+    },
+    {
+      "id": "references-unused-member",
+      "operation": "references",
+      "subject": "shapes.py#Side.RIGHT",
+      "expected": {"completeness": "complete", "results": [], "blockers": []},
+      "note": "Verified empty."
+    },
+    {
+      "id": "references-describe",
+      "operation": "references",
+      "subject": "shapes.py#Shape.describe",
+      "expected": {"completeness": "complete", "results": [{"edge": "e9"}], "blockers": []}
+    },
+    {
+      "id": "references-class",
+      "operation": "references",
+      "subject": "shapes.py#Shape",
+      "expected": {
+        "completeness": "complete",
+        "results": [{"edge": "e1"}, {"edge": "e4"}, {"edge": "e6"}, {"edge": "e11"}, {"edge": "e19"}],
+        "blockers": []
+      }
+    },
+    {
+      "id": "callers-subclass-area",
+      "operation": "callers",
+      "subject": "shapes.py#Square.area",
+      "depth": 1,
+      "expected": {
+        "completeness": "partial",
+        "results": [
+          {"symbol": "shapes.py#Shape.describe", "depth": 1, "certainty": "possible"},
+          {"symbol": "shapes.py#Square.areas", "depth": 1, "certainty": "certain"},
+          {"symbol": "uses.py#total", "depth": 1, "certainty": "certain"},
+          {"symbol": "uses.py#measure", "depth": 1, "certainty": "possible"}
+        ],
+        "blockers": ["e21"]
+      }
+    },
+    {
+      "id": "callers-create",
+      "operation": "callers",
+      "subject": "shapes.py#Shape.create",
+      "depth": 1,
+      "expected": {
+        "completeness": "complete",
+        "results": [{"symbol": "uses.py#make", "depth": 1, "certainty": "certain"}],
+        "blockers": []
+      }
+    }
+  ]
+}
