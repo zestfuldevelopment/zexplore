@@ -438,7 +438,10 @@ fn exp_acc_001_globs_and_reexports_that_go_round_end() {
     ];
     assert_eq!(
         of(&rust, "src/lib.rs"),
-        ["x calls Unresolved unresolved NotFound"]
+        [
+            "a references Syntactic -> src/a.rs#",
+            "x calls Unresolved unresolved NotFound",
+        ]
     );
 }
 

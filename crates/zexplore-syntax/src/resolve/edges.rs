@@ -300,6 +300,18 @@ impl World<'_> {
                     Found::Missing => self.unknown(file, site.scope, &site.name),
                 }
             }
+            Qualifier::Head => {
+                let lexical = self.lexical(file, site.scope, name, at, Want::Container, trail);
+                // A generic parameter is no symbol.
+                if matches!(lexical, Found::Local { .. }) {
+                    return Answer::Nothing;
+                }
+                match self.rust_path(file, site.scope, &[name], at, trail) {
+                    Found::Items(items) => Answer::To(items, Syntactic),
+                    Found::External => Answer::External,
+                    _ => self.unknown(file, site.scope, &site.name),
+                }
+            }
             Qualifier::Path(path) => {
                 let path: Vec<&str> = path.iter().map(String::as_str).collect();
                 let container = self.rust_path(file, site.scope, &path, at, trail);

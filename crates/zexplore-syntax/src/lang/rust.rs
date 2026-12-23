@@ -391,11 +391,59 @@ fn use_of(b: &mut Builder, kind: SiteKind, node: Node, scope: ScopeId) {
             };
             let path = node
                 .child_by_field_name("path")
-                .map(|p| segments(&b.text(p)))
+                .map(|p| path_uses(b, p, scope, 0))
                 .unwrap_or_default();
             b.site(kind, name, Qualifier::Path(path), scope);
         }
         _ => b.site(kind, node, Qualifier::None, scope),
+    }
+}
+
+/// The names of the path `node`, in order. Each module or type that one of them names is used
+/// there, as `State` is in `State::On`. A path that starts with `::` begins with an empty name.
+fn path_uses(b: &mut Builder, node: Node, scope: ScopeId, depth: u32) -> Vec<String> {
+    if depth > MAX_DEPTH {
+        b.cut_off();
+        return Vec::new();
+    }
+    match node.kind() {
+        "scoped_identifier" | "scoped_type_identifier" => {
+            let mut names = match node.child_by_field_name("path") {
+                Some(p) => path_uses(b, p, scope, depth + 1),
+                None => vec![String::new()],
+            };
+            if let Some(name) = node.child_by_field_name("name") {
+                let q = Qualifier::Path(names.clone());
+                names.push(b.text(name));
+                if b.text(name) != "Self" {
+                    b.site(SiteKind::Reference, name, q, scope);
+                }
+            }
+            names
+        }
+        // `Context::<u32>::new`.
+        "generic_type" | "generic_type_with_turbofish" => {
+            if let Some(arguments) = node.child_by_field_name("type_arguments") {
+                walk(b, arguments, scope, depth + 1);
+            }
+            match node.child_by_field_name("type") {
+                Some(t) => path_uses(b, t, scope, depth + 1),
+                None => Vec::new(),
+            }
+        }
+        "identifier" | "type_identifier" => {
+            let name = b.text(node);
+            if name != "Self" {
+                b.site(SiteKind::Reference, node, Qualifier::Head, scope);
+            }
+            vec![name]
+        }
+        "crate" | "self" | "super" => vec![b.text(node)],
+        // `<T as Trait>` and what the grammar gives other names.
+        _ => {
+            walk(b, node, scope, depth + 1);
+            segments(&b.text(node))
+        }
     }
 }
 
@@ -463,6 +511,9 @@ fn callee(b: &mut Builder, f: Node, scope: ScopeId, depth: u32) {
         "identifier" | "scoped_identifier" => use_of(b, SiteKind::Call, f, scope),
         "field_expression" => member(b, f, SiteKind::Call, scope, depth + 1),
         "generic_function" => {
+            if let Some(arguments) = f.child_by_field_name("type_arguments") {
+                walk(b, arguments, scope, depth + 1);
+            }
             if let Some(inner) = f.child_by_field_name("function") {
                 callee(b, inner, scope, depth + 1);
             }
@@ -546,7 +597,15 @@ fn bind(b: &mut Builder, pattern: Node, scope: ScopeId, ty: Option<String>, how:
             }
         }
         "shorthand_field_identifier" => b.local_from(scope, pattern, ty, how.from, None),
-        "scoped_identifier" | "type_identifier" => {}
+        // A path names what is matched: a variant, a constant or a type.
+        "scoped_identifier" => walk(b, pattern, scope, depth + 1),
+        "type_identifier" => {}
+        // The bounds of `A..=B` are values to compare with.
+        "range_pattern" => {
+            for bound in children(pattern) {
+                walk(b, bound, scope, depth + 1);
+            }
+        }
         kind => {
             let skip = pattern.child_by_field_name("type");
             if kind == "struct_pattern" {
@@ -559,6 +618,10 @@ fn bind(b: &mut Builder, pattern: Node, scope: ScopeId, ty: Option<String>, how:
                         b.site(SiteKind::Reference, name, q, scope);
                     }
                 }
+            }
+            // The type of `Name { .. }` and `Name(..)` is a use of it.
+            if let Some(ty) = skip {
+                walk(b, ty, scope, depth + 1);
             }
             for (i, child) in children(pattern).into_iter().enumerate() {
                 if Some(child) != skip {

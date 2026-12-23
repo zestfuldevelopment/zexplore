@@ -171,6 +171,8 @@ pub enum Qualifier {
     None,
     /// `a::b::name`
     Path(Vec<String>),
+    /// The first name of a Rust path, `a` in `a::name`: a module, a crate or a type.
+    Head,
     /// `self.name` or `this.name`
     SelfReceiver,
     /// `value.name`, or in Python and TypeScript a chain of names, `a.b.name`.

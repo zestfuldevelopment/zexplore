@@ -380,14 +380,13 @@ fn pattern(b: &mut Builder, node: Node, scope: ScopeId, depth: u32) {
         "dotted_name" => match (node.named_child_count(), node.named_child(0)) {
             (1, Some(id)) => b.local(scope, id, None),
             // `a.b` is a value to compare with, not a capture.
-            (_, Some(id)) => b.site(SiteKind::Reference, id, Qualifier::None, scope),
-            _ => {}
+            _ => dotted_use(b, node, scope),
         },
         "identifier" => b.local(scope, node, None),
         "class_pattern" => {
             for (i, child) in children(node).into_iter().enumerate() {
                 if i == 0 {
-                    walk(b, child, scope, d);
+                    dotted_use(b, child, scope);
                 } else {
                     pattern(b, child, scope, d);
                 }
@@ -419,7 +418,10 @@ fn pattern(b: &mut Builder, node: Node, scope: ScopeId, depth: u32) {
             let keys: Vec<_> = node.children_by_field_name("key", &mut cursor).collect();
             for child in children(node) {
                 if keys.contains(&child) {
-                    walk(b, child, scope, d);
+                    match child.kind() {
+                        "dotted_name" => dotted_use(b, child, scope),
+                        _ => walk(b, child, scope, d),
+                    }
                 } else {
                     pattern(b, child, scope, d);
                 }
@@ -432,6 +434,19 @@ fn pattern(b: &mut Builder, node: Node, scope: ScopeId, depth: u32) {
             }
         }
         _ => walk(b, node, scope, d),
+    }
+}
+
+/// `a.b.c` in a pattern: a use of `a`, then of each member.
+fn dotted_use(b: &mut Builder, node: Node, scope: ScopeId) {
+    let mut before = Vec::new();
+    for part in children(node) {
+        let qualifier = match before.is_empty() {
+            true => Qualifier::None,
+            false => Qualifier::Name(before.join(".")),
+        };
+        b.site(SiteKind::Reference, part, qualifier, scope);
+        before.push(b.text(part));
     }
 }
 
