@@ -82,11 +82,10 @@ fn ask(mut stream: TcpStream, target: &str) -> Result<String> {
     stream
         .set_read_timeout(Some(Duration::from_secs(10)))
         .map_err(text)?;
-    write!(
-        stream,
-        "CONNECT {target} HTTP/1.1\r\nHost: {target}\r\n\r\n"
-    )
-    .map_err(text)?;
+    // In one write: the proxy can refuse and close before it reads anything,
+    // and a second write would then fail and hide its answer.
+    let request = format!("CONNECT {target} HTTP/1.1\r\nHost: {target}\r\n\r\n");
+    stream.write_all(request.as_bytes()).map_err(text)?;
     let mut status = [0; 12];
     stream.read_exact(&mut status).map_err(text)?;
     let status = String::from_utf8_lossy(&status).into_owned();
@@ -374,4 +373,23 @@ pub fn run(
         }
     }
     Ok((record, failures))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The proxy refuses another process without reading its request.
+    #[test]
+    fn exp_cov_001_a_refusal_given_before_the_request_is_read_as_one() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        for _ in 0..50 {
+            let stream = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+            let (mut client, _) = listener.accept().unwrap();
+            client.write_all(b"HTTP/1.1 403 Forbidden\r\n\r\n").unwrap();
+            drop(client);
+            let refused = ask(stream, "example.com:443").unwrap_err();
+            assert_eq!(refused, "HTTP/1.1 403");
+        }
+    }
 }
