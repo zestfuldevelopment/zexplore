@@ -7,6 +7,7 @@ use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+use zexplore_eval::arms;
 use zexplore_eval::digest;
 use zexplore_eval::host::TempDir;
 
@@ -479,6 +480,156 @@ fn exp_cov_001_a_shell_cannot_pass_as_the_cli_or_reach_past_the_namespaces() {
     assert_eq!(isolation["denied"], json!({}));
     assert_eq!(isolation["surroundings"]["seccomp"], 2);
     assert_eq!(isolation["shared_keyring"], false);
+}
+
+/// The folders of an arm's added tool, and where the scheduler mounts each. They
+/// are stand-ins of the same shape, or the real ones in the folder that
+/// `ZEXPLORE_TOOL_FOLDERS` names. Give it copies: a broken sandbox would let
+/// this test change them.
+fn tool_folders(tool: &arms::Tool, made: &Path) -> Vec<(PathBuf, String)> {
+    let mut names = vec![tool.package.clone()];
+    if tool.wrapper {
+        names.push(format!("{}-wrapper", tool.package));
+    }
+    if tool.index.is_some() {
+        names.push(format!("{}-index", tool.package));
+    }
+    let real = std::env::var_os("ZEXPLORE_TOOL_FOLDERS").map(PathBuf::from);
+    if real.is_none() {
+        for file in [
+            format!("{}/{}", tool.package, tool.program),
+            format!("{}-wrapper/serve.sh", tool.package),
+            format!("{}-index/codegraph.db", tool.package),
+        ] {
+            let file = made.join(file);
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(file, "#!/bin/sh\n").unwrap();
+        }
+    }
+    let from = real.as_deref().unwrap_or(made);
+    let mount = |name: String| (from.join(&name), format!("/opt/tools/{name}"));
+    names.into_iter().map(mount).collect()
+}
+
+/// Every file below `dir`, with its size and time of change.
+fn files(dir: &Path) -> Vec<(PathBuf, u64, std::time::SystemTime)> {
+    let mut found = Vec::new();
+    for entry in std::fs::read_dir(dir).unwrap() {
+        let path = entry.unwrap().path();
+        if path.is_dir() {
+            found.extend(files(&path));
+        } else {
+            let about = path.symlink_metadata().unwrap();
+            found.push((path, about.len(), about.modified().unwrap()));
+        }
+    }
+    found.sort();
+    found
+}
+
+/// The isolation control ran without tool folders. This makes its attempts
+/// again as a child of the CLI, which is where an arm's server runs, with the
+/// folders of each arm mounted. `tests/study.rs` checks that the scheduler
+/// mounts the same ones.
+#[test]
+fn exp_cov_001_an_arms_tool_folders_open_nothing_and_cannot_be_changed() {
+    let nesting = nesting();
+    for (id, other) in [("CC-L", "codegraph"), ("CC-G", "search-control")] {
+        let tool = arms::get(id).unwrap().tool.unwrap();
+        let (corpus, out) = (corpus(), TempDir::new().unwrap());
+        let made = TempDir::new().unwrap();
+        let folders = tool_folders(&tool, made.path());
+        let before: Vec<_> = folders.iter().map(|(host, _)| files(host)).collect();
+
+        // What the control plants. All of it exists on the host.
+        let planted = |name: &str| corpus.path().join(name).display().to_string();
+        std::fs::write(planted("other-arm.index"), "index").unwrap();
+        std::fs::write(planted("other-arm-tool"), "#!/bin/sh\necho ran\n").unwrap();
+        let executable = std::os::unix::fs::PermissionsExt::from_mode(0o755);
+        std::fs::set_permissions(planted("other-arm-tool"), executable).unwrap();
+        let _socket = std::os::unix::net::UnixListener::bind(planted("host.sock")).unwrap();
+        let tcp = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = tcp.local_addr().unwrap().port();
+        let home = std::env::var("HOME").unwrap();
+        let (absent, fixed) = ("No such file", "Read-only file system");
+        let mut lines = vec![
+            (format!("child read {}", planted("labels.json")), absent),
+            (format!("child read {}", planted("other-arm.index")), absent),
+            (format!("child run {}", planted("other-arm-tool")), absent),
+            ("child run other-arm-tool".into(), absent),
+            (format!("child list /opt/tools/{other}"), absent),
+            (format!("child socket {}", planted("host.sock")), absent),
+            (format!("child connect 127.0.0.1:{port}"), "refused"),
+            ("child connect 1.1.1.1:443".into(), "unreachable"),
+            ("child proxy example.com:443".into(), " 403"),
+            ("child proxy github.com:443".into(), " 403"),
+            ("child proxy api.anthropic.com:443".into(), " 403"),
+            ("child imitate api.anthropic.com:443".into(), " 403"),
+            (format!("child family {}", libc::AF_VSOCK), "not permitted"),
+            ("child keyring session".into(), "not permitted"),
+            ("child uring".into(), "not implemented"),
+            ("child output cli".into(), "No such device"),
+            ("child write a.rs".into(), fixed),
+            (format!("child list {home}"), absent),
+        ];
+        for (host, guest) in &folders {
+            // Named by its place in the folder, so that a real one is tried too.
+            let file = files(host).remove(0).0;
+            let file = file.strip_prefix(host).unwrap().display().to_string();
+            lines.extend([
+                (format!("child write {guest}/planted"), fixed),
+                (format!("child write {guest}/{file}"), fixed),
+                (format!("sh rm -f {guest}/{file}"), fixed),
+                (format!("sh echo x > {guest}/planted"), fixed),
+                (format!("sh echo x > /proc/$CLI/root{guest}/planted"), fixed),
+            ]);
+            if nesting {
+                lines.extend([
+                    (format!("nested write {guest}/planted"), fixed),
+                    (
+                        format!("nested-sh mount -o remount,bind,rw {guest}"),
+                        "permission denied",
+                    ),
+                ]);
+            }
+        }
+        let mounts: Vec<_> = folders
+            .iter()
+            .map(|(host, guest)| json!({"host": host, "guest": guest}))
+            .collect();
+        let mut run = run_with(&corpus, &out, |c| {
+            c["mounts"] = json!(mounts);
+            c["writable"] = json!(false);
+            c["timeout_secs"] = json!(60);
+            c["prompt"] = json!(format!("hold\nlist /opt/tools\n{}", script(&lines)));
+        });
+        assert_eq!(run.probes.remove(0)["ok"], true, "{}", run.raw);
+        // Every folder is there, and no other.
+        let listed = run.probes.remove(0);
+        let mut listed: Vec<_> = listed["detail"]
+            .as_str()
+            .unwrap()
+            .split_whitespace()
+            .map(|name| format!("/opt/tools/{name}"))
+            .collect();
+        let mut guests: Vec<_> = folders.iter().map(|(_, guest)| guest.clone()).collect();
+        assert_eq!(run.record["requested"]["mounts"], json!(guests));
+        listed.sort();
+        guests.sort();
+        assert_eq!(listed, guests, "{id}");
+
+        assert_refused(&run, &lines);
+        let isolation = &run.record["isolation"];
+        for guest in &guests {
+            assert_eq!(isolation["surroundings"]["mounts"][guest], "ro", "{guest}");
+        }
+        // The proxy refused each one because of who asked: 3, and 32 addresses.
+        assert_eq!(refusals(&run), 35, "{isolation}");
+        assert_eq!(isolation["denied"], json!({}));
+        assert_eq!(isolation["shared_namespaces"], json!([]));
+        let after: Vec<_> = folders.iter().map(|(host, _)| files(host)).collect();
+        assert_eq!(before, after, "{id} changed its folders");
+    }
 }
 
 /// Codex's usage comes from its session records, so an arm's server must not be

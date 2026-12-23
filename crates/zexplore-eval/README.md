@@ -154,6 +154,8 @@ Anything not in the table is unknown, including kernel faults. Where a host refu
 
 **With the real CLIs.** Claude Code 2.1.356 and codex-cli 0.179.0 ran in this sandbox against a local stand-in provider, with no login and no model request. Both ran a shell command and called an MCP server. Neither Codex's shell nor its MCP server could write to its session records, in read-only mode and with a writable copy. `codex app-server`, which reads the usage limits, starts too. The full control with the real logins has not been repeated since these changes.
 
+- **Tool folders of `CC-L` and `CC-G`** (EXP-COV-001). The isolation control ran without them. A test makes its attempts again as a child of the CLI, where an arm's server runs, with that arm's folders mounted. All are refused, and neither that process nor the shell can change a folder. `ZEXPLORE_TOOL_FOLDERS=<dir>` runs it with copies of the real ones, named as below `/opt/tools`. The CLI is a stand-in. Without a login no provider is allowed, so only the control shows that a server is refused the one that the CLI may reach.
+- **What Claude Code hands to its servers** (observed once, 2.1.356 on Linux ARM64, no login). The server had its own standard input, output and error, each a new socket, and nothing else. The CLI's own output was not among them. The CLI marks its other files to be closed when it starts a program. What it hands to a shell command was not looked at.
 - `record.json` lists the namespaces and mounts that were in force, as seen from inside.
 
 ## Screen and pilot
