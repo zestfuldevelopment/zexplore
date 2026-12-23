@@ -749,15 +749,28 @@ pub(super) fn open_sites(
     Ok(First { total, rows })
 }
 
-/// The name of a definition and every alias that an import or re-export gives it, sorted. The
-/// file's own module has only aliases.
-pub(super) fn names(db: &Connection, of: DefinitionKey) -> Result<Vec<String>, OpenError> {
+/// The name of a definition and every alias that an import or re-export in one of the files gives
+/// it, sorted. The file's own module has only aliases.
+pub(super) fn names(
+    db: &Connection,
+    of: DefinitionKey,
+    in_file: impl Fn(&str) -> bool,
+) -> Result<Vec<String>, OpenError> {
     let mut find = db.prepare_cached(
-        "SELECT name FROM definition WHERE id = ?1 AND qualified_name != ''
-         UNION SELECT alias FROM edge WHERE target = ?1 AND alias IS NOT NULL ORDER BY 1",
+        "SELECT name, NULL FROM definition WHERE id = ?1 AND qualified_name != ''
+         UNION SELECT e.alias, f.path FROM edge e JOIN file f ON f.id = e.file
+         WHERE e.target = ?1 AND e.alias IS NOT NULL ORDER BY 1",
     )?;
-    let names = find.query_map([of.0], |r| r.get(0))?;
-    Ok(names.collect::<Result<_, _>>()?)
+    let mut rows = find.query([of.0])?;
+    let mut names = Vec::new();
+    while let Some(r) = rows.next()? {
+        let path: Option<String> = r.get(1)?;
+        if path.is_none_or(|path| in_file(&path)) {
+            names.push(r.get(0)?);
+        }
+    }
+    names.dedup();
+    Ok(names)
 }
 
 /// The files that keep an answer from being complete.
