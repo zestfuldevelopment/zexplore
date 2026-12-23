@@ -10,6 +10,7 @@ use std::collections::BTreeSet;
 use std::sync::Mutex;
 use zexplore_index::store::{StoredDefinition, StoredEdge, View};
 use zexplore_index::update::{Allowed, Updater};
+use zexplore_syntax::lang::extract_all;
 use zexplore_syntax::written::What;
 
 const SEED: &str = "zexp-100-left-out-1";
@@ -58,7 +59,15 @@ fn leave_out(root: &Path, name: &str, most: usize) -> Found {
     updater.update(Allowed::default()).unwrap();
     let mut reader = Reader::open(&updater.index, &updater.configuration()).unwrap();
     let view = reader.view().unwrap();
-    let facts: BTreeMap<String, FileFacts> = view.facts().unwrap().into_iter().collect();
+    let read = |path: &str| fs::read(root.join(path)).unwrap();
+    let files = view.files().unwrap().into_iter().map(|file| file.path);
+    let files: Vec<_> = files
+        .filter_map(|path| Some((Grammar::from_path(&path)?, read(&path), path)))
+        .collect();
+    let sources: Vec<_> = files.iter().map(|(g, bytes, _)| (*g, &bytes[..])).collect();
+    let facts: BTreeMap<String, FileFacts> = (files.iter().map(|(_, _, path)| path.clone()))
+        .zip(extract_all(&sources))
+        .collect();
     let edges: BTreeMap<&str, Vec<StoredEdge>> = facts
         .keys()
         .map(|path| (path.as_str(), view.edges(path).unwrap()))
@@ -71,7 +80,6 @@ fn leave_out(root: &Path, name: &str, most: usize) -> Found {
         }
     }
 
-    let read = |path: &str| fs::read(root.join(path)).unwrap();
     let mut groups: BTreeMap<String, Vec<Case>> = BTreeMap::new();
     for (path, edges) in &edges {
         let grammar = Grammar::from_path(path).unwrap();

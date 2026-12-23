@@ -100,7 +100,7 @@ Two definitions with the same qualified name in one file get `~2`, `~3` and so o
 
 ## Edges
 
-Each edge has a source symbol (`from`), a site and a target (`to`). The source is the innermost named function or method that contains the site. Closures belong to the function around them. Top-level code belongs to the module.
+Each edge has a source symbol (`from`), a site and a target (`to`). The source is the innermost named function or method that contains the site. Closures belong to the function around them. Top-level code belongs to the module. An annotation or a default value in a function's head belongs to that function, and a decorator to the code that runs the definition.
 
 | Kind | Meaning |
 | --- | --- |
