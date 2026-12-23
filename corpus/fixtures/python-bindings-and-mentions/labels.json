@@ -1,0 +1,350 @@
+{
+  "schema_version": 1,
+  "corpus": "python-bindings-and-mentions",
+  "tree_sha256": "29cdcce54aa816cb7e0db2f2be728e7e508629e87113a432f50953e6ea610034",
+  "labelling": "exhaustive",
+  "derivation": {
+    "method": "source_reading",
+    "author": "explore-eval",
+    "date": "2026-12-23",
+    "notes": "Facts were decided by reading the source. A script turned each chosen token into its line and column, and worked out the expected answers from the edges. No parser, indexer or language server output was used."
+  },
+  "symbols": [
+    {
+      "id": "app.py#",
+      "name": "app",
+      "kind": "module",
+      "language": "python",
+      "file": "app.py",
+      "line": 1,
+      "column": 1,
+      "extent": [1, 32],
+      "container": null,
+      "requires": "syntax"
+    },
+    {
+      "id": "app.py#parse_config",
+      "name": "parse_config",
+      "kind": "function",
+      "language": "python",
+      "file": "app.py",
+      "line": 6,
+      "column": 9,
+      "extent": [6, 7],
+      "container": "app.py#",
+      "requires": "syntax"
+    },
+    {
+      "id": "app.py#HOOKS",
+      "name": "HOOKS",
+      "kind": "variable",
+      "language": "python",
+      "file": "app.py",
+      "line": 9,
+      "column": 1,
+      "extent": [9, 9],
+      "container": "app.py#",
+      "requires": "syntax"
+    },
+    {
+      "id": "app.py#Options",
+      "name": "Options",
+      "kind": "class",
+      "language": "python",
+      "file": "app.py",
+      "line": 13,
+      "column": 7,
+      "extent": [12, 15],
+      "container": "app.py#",
+      "requires": "syntax"
+    },
+    {
+      "id": "app.py#Options.depth",
+      "name": "depth",
+      "kind": "field",
+      "language": "python",
+      "file": "app.py",
+      "line": 14,
+      "column": 5,
+      "extent": [14, 14],
+      "container": "app.py#Options",
+      "requires": "syntax"
+    },
+    {
+      "id": "app.py#Options.width",
+      "name": "width",
+      "kind": "field",
+      "language": "python",
+      "file": "app.py",
+      "line": 15,
+      "column": 5,
+      "extent": [15, 15],
+      "container": "app.py#Options",
+      "requires": "syntax"
+    },
+    {
+      "id": "app.py#load",
+      "name": "load",
+      "kind": "function",
+      "language": "python",
+      "file": "app.py",
+      "line": 18,
+      "column": 5,
+      "extent": [18, 19],
+      "container": "app.py#",
+      "requires": "syntax"
+    },
+    {
+      "id": "app.py#shadowed",
+      "name": "shadowed",
+      "kind": "function",
+      "language": "python",
+      "file": "app.py",
+      "line": 22,
+      "column": 5,
+      "extent": [22, 24],
+      "container": "app.py#",
+      "requires": "syntax"
+    },
+    {
+      "id": "app.py#start",
+      "name": "start",
+      "kind": "function",
+      "language": "python",
+      "file": "app.py",
+      "line": 27,
+      "column": 5,
+      "extent": [27, 28],
+      "container": "app.py#",
+      "requires": "syntax"
+    },
+    {
+      "id": "app.py#deepen",
+      "name": "deepen",
+      "kind": "function",
+      "language": "python",
+      "file": "app.py",
+      "line": 31,
+      "column": 5,
+      "extent": [31, 32],
+      "container": "app.py#",
+      "requires": "syntax"
+    },
+    {
+      "id": "fast.py#",
+      "name": "fast",
+      "kind": "module",
+      "language": "python",
+      "file": "fast.py",
+      "line": 1,
+      "column": 1,
+      "extent": [1, 6],
+      "container": null,
+      "requires": "syntax"
+    },
+    {
+      "id": "fast.py#parse_config",
+      "name": "parse_config",
+      "kind": "function",
+      "language": "python",
+      "file": "fast.py",
+      "line": 1,
+      "column": 5,
+      "extent": [1, 2],
+      "container": "fast.py#",
+      "requires": "syntax"
+    },
+    {
+      "id": "fast.py#parse_config_line",
+      "name": "parse_config_line",
+      "kind": "function",
+      "language": "python",
+      "file": "fast.py",
+      "line": 5,
+      "column": 5,
+      "extent": [5, 6],
+      "container": "fast.py#",
+      "requires": "syntax"
+    }
+  ],
+  "edges": [
+    {
+      "id": "e1",
+      "kind": "imports",
+      "from": "app.py#",
+      "site": {"file": "app.py", "line": 4, "column": 22, "text": "parse_config"},
+      "resolution": "exact",
+      "to": "fast.py#parse_config",
+      "requires": "syntax"
+    },
+    {
+      "id": "e2",
+      "kind": "calls",
+      "from": "app.py#load",
+      "site": {"file": "app.py", "line": 19, "column": 12, "text": "parse_config"},
+      "resolution": "unresolvable",
+      "to": null,
+      "requires": "runtime",
+      "reason": "several_definitions",
+      "candidates": ["app.py#parse_config", "fast.py#parse_config"],
+      "candidates_complete": true,
+      "note": "The import binds the name, or the function below it does. The source does not say which."
+    },
+    {
+      "id": "e3",
+      "kind": "calls",
+      "from": "app.py#start",
+      "site": {"file": "app.py", "line": 28, "column": 12, "text": "deepen"},
+      "resolution": "exact",
+      "to": "app.py#deepen",
+      "requires": "syntax"
+    },
+    {
+      "id": "e4",
+      "kind": "calls",
+      "from": "app.py#start",
+      "site": {"file": "app.py", "line": 28, "column": 19, "text": "Options"},
+      "resolution": "exact",
+      "to": "app.py#Options",
+      "requires": "syntax",
+      "note": "Construction is a call to the class."
+    },
+    {
+      "id": "e5",
+      "kind": "references",
+      "from": "app.py#start",
+      "site": {"file": "app.py", "line": 28, "column": 27, "text": "depth"},
+      "resolution": "exact",
+      "to": "app.py#Options.depth",
+      "requires": "syntax",
+      "note": "A keyword argument that sets a field of a dataclass."
+    },
+    {
+      "id": "e6",
+      "kind": "references",
+      "from": "app.py#deepen",
+      "site": {"file": "app.py", "line": 31, "column": 20, "text": "Options"},
+      "resolution": "exact",
+      "to": "app.py#Options",
+      "requires": "syntax"
+    },
+    {
+      "id": "e7",
+      "kind": "references",
+      "from": "app.py#deepen",
+      "site": {"file": "app.py", "line": 32, "column": 19, "text": "depth"},
+      "resolution": "exact",
+      "to": "app.py#Options.depth",
+      "requires": "types"
+    },
+    {
+      "id": "e8",
+      "kind": "calls",
+      "from": "fast.py#parse_config",
+      "site": {"file": "fast.py", "line": 2, "column": 12, "text": "parse_config_line"},
+      "resolution": "exact",
+      "to": "fast.py#parse_config_line",
+      "requires": "syntax"
+    }
+  ],
+  "text_matches": [
+    {
+      "site": {"file": "app.py", "line": 9, "column": 16, "text": "parse_config_line"},
+      "reason": "string",
+      "note": "The whole string is a path that ends in the name, so something may look it up."
+    },
+    {
+      "site": {"file": "app.py", "line": 23, "column": 5, "text": "parse_config"},
+      "reason": "local_binding"
+    },
+    {
+      "site": {"file": "app.py", "line": 24, "column": 12, "text": "parse_config"},
+      "reason": "local_binding"
+    }
+  ],
+  "queries": [
+    {
+      "id": "define-parse-config",
+      "operation": "definitions",
+      "name": "parse_config",
+      "expected": {
+        "completeness": "complete",
+        "results": [{"symbol": "app.py#parse_config"}, {"symbol": "fast.py#parse_config"}],
+        "blockers": []
+      }
+    },
+    {
+      "id": "define-start",
+      "operation": "definitions",
+      "name": "start",
+      "expected": {"completeness": "complete", "results": [{"symbol": "app.py#start"}], "blockers": []}
+    },
+    {
+      "id": "references-fast",
+      "operation": "references",
+      "subject": "fast.py#parse_config",
+      "expected": {"completeness": "partial", "results": [{"edge": "e1"}], "blockers": ["e2"]}
+    },
+    {
+      "id": "references-fallback",
+      "operation": "references",
+      "subject": "app.py#parse_config",
+      "expected": {"completeness": "partial", "results": [], "blockers": ["e2"]},
+      "note": "No certain use, and one that may be."
+    },
+    {
+      "id": "references-line-parser",
+      "operation": "references",
+      "subject": "fast.py#parse_config_line",
+      "expected": {"completeness": "partial", "results": [{"edge": "e8"}], "blockers": []},
+      "note": "The call is certain. A string names the function too."
+    },
+    {
+      "id": "references-start",
+      "operation": "references",
+      "subject": "app.py#start",
+      "expected": {"completeness": "partial", "results": [], "blockers": []},
+      "note": "Unknown, not verified empty. A data file names it."
+    },
+    {
+      "id": "references-depth",
+      "operation": "references",
+      "subject": "app.py#Options.depth",
+      "expected": {"completeness": "complete", "results": [{"edge": "e5"}, {"edge": "e7"}], "blockers": []}
+    },
+    {
+      "id": "references-width",
+      "operation": "references",
+      "subject": "app.py#Options.width",
+      "expected": {"completeness": "complete", "results": [], "blockers": []},
+      "note": "Verified empty."
+    },
+    {
+      "id": "references-class",
+      "operation": "references",
+      "subject": "app.py#Options",
+      "expected": {"completeness": "complete", "results": [{"edge": "e4"}, {"edge": "e6"}], "blockers": []}
+    },
+    {
+      "id": "callers-deepen",
+      "operation": "callers",
+      "subject": "app.py#deepen",
+      "depth": 1,
+      "expected": {
+        "completeness": "complete",
+        "results": [{"symbol": "app.py#start", "depth": 1, "certainty": "certain"}],
+        "blockers": []
+      }
+    }
+  ],
+  "other_blockers": [
+    {
+      "why": "name_in_string",
+      "site": {"file": "app.py", "line": 9, "column": 16, "text": "parse_config_line"}
+    },
+    {
+      "why": "name_in_data_file",
+      "site": {"file": "pyproject.toml", "line": 6, "column": 17, "text": "start"}
+    }
+  ]
+}

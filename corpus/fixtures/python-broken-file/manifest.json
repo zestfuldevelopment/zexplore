@@ -1,0 +1,43 @@
+{
+  "schema_version": 1,
+  "id": "python-broken-file",
+  "description": "Two Python functions named parse_config, and a third file that ends inside an open bracket. No answer over it is complete.",
+  "requirements": ["EXP-COV-001", "EXP-COV-002", "EXP-COV-003"],
+  "languages": ["python"],
+  "source": {"type": "embedded", "root": "files"},
+  "file_count": 3,
+  "tree_sha256": "1b8d5e39b617d089a5f8ac6a806f4810ee90fb6a9d1147588deae2455f5ea249",
+  "files": [
+    {
+      "path": "broken.py",
+      "bytes": 103,
+      "sha256": "827e599d43a1bd84ec61f0e2899e6160bf5bb43773eb0bb1c23a949470414084",
+      "line_endings": "lf",
+      "language": "python",
+      "role": "source"
+    },
+    {
+      "path": "config.py",
+      "bytes": 151,
+      "sha256": "7edf1392af4b638ff0f96c4404c3d1e0761da428284bf505239869d19199acb9",
+      "line_endings": "lf",
+      "language": "python",
+      "role": "source"
+    },
+    {
+      "path": "legacy.py",
+      "bytes": 153,
+      "sha256": "e8d09d1dd729c52e57a091e565408de11015ce93844f1529e9ac00658aba99c2",
+      "line_endings": "lf",
+      "language": "python",
+      "role": "source"
+    }
+  ],
+  "excluded": [],
+  "filesystem": {
+    "requires_case_sensitive": false,
+    "requires_unicode_preserving": false,
+    "requires_symlinks": false,
+    "longest_path_bytes": 9
+  }
+}

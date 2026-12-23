@@ -1,0 +1,780 @@
+{
+  "schema_version": 1,
+  "corpus": "typescript-typed-values",
+  "tree_sha256": "eff216a85394030239274823cc8ff331d5c549e01b14a0105c5048b91d8e4426",
+  "labelling": "exhaustive",
+  "derivation": {
+    "method": "source_reading",
+    "author": "explore-eval",
+    "date": "2026-12-23",
+    "notes": "Facts were decided by reading the source. A script turned each chosen token into its line and column, and worked out the expected answers from the edges. No parser, indexer or language server output was used."
+  },
+  "symbols": [
+    {
+      "id": "src/keys.ts#",
+      "name": "keys",
+      "kind": "module",
+      "language": "typescript",
+      "file": "src/keys.ts",
+      "line": 1,
+      "column": 1,
+      "extent": [1, 7],
+      "container": null,
+      "requires": "syntax"
+    },
+    {
+      "id": "src/keys.ts#SLOT",
+      "name": "SLOT",
+      "kind": "constant",
+      "language": "typescript",
+      "file": "src/keys.ts",
+      "line": 1,
+      "column": 14,
+      "extent": [1, 1],
+      "container": "src/keys.ts#",
+      "requires": "syntax"
+    },
+    {
+      "id": "src/keys.ts#SLOT_NAME",
+      "name": "SLOT_NAME",
+      "kind": "constant",
+      "language": "typescript",
+      "file": "src/keys.ts",
+      "line": 2,
+      "column": 14,
+      "extent": [2, 2],
+      "container": "src/keys.ts#",
+      "requires": "syntax"
+    },
+    {
+      "id": "src/keys.ts#Flag",
+      "name": "Flag",
+      "kind": "enum",
+      "language": "typescript",
+      "file": "src/keys.ts",
+      "line": 4,
+      "column": 13,
+      "extent": [4, 7],
+      "container": "src/keys.ts#",
+      "requires": "syntax"
+    },
+    {
+      "id": "src/keys.ts#Flag.Skip",
+      "name": "Skip",
+      "kind": "enum_member",
+      "language": "typescript",
+      "file": "src/keys.ts",
+      "line": 5,
+      "column": 3,
+      "extent": [5, 5],
+      "container": "src/keys.ts#Flag",
+      "requires": "syntax"
+    },
+    {
+      "id": "src/keys.ts#Flag.Raw",
+      "name": "Raw",
+      "kind": "enum_member",
+      "language": "typescript",
+      "file": "src/keys.ts",
+      "line": 6,
+      "column": 3,
+      "extent": [6, 6],
+      "container": "src/keys.ts#Flag",
+      "requires": "syntax"
+    },
+    {
+      "id": "src/slots.ts#",
+      "name": "slots",
+      "kind": "module",
+      "language": "typescript",
+      "file": "src/slots.ts",
+      "line": 1,
+      "column": 1,
+      "extent": [1, 29],
+      "container": null,
+      "requires": "syntax"
+    },
+    {
+      "id": "src/slots.ts#Slots",
+      "name": "Slots",
+      "kind": "type_alias",
+      "language": "typescript",
+      "file": "src/slots.ts",
+      "line": 5,
+      "column": 13,
+      "extent": [5, 5],
+      "container": "src/slots.ts#",
+      "requires": "syntax"
+    },
+    {
+      "id": "src/slots.ts#Target",
+      "name": "Target",
+      "kind": "interface",
+      "language": "typescript",
+      "file": "src/slots.ts",
+      "line": 7,
+      "column": 18,
+      "extent": [7, 9],
+      "container": "src/slots.ts#",
+      "requires": "syntax"
+    },
+    {
+      "id": "src/slots.ts#Marked",
+      "name": "Marked",
+      "kind": "class",
+      "language": "typescript",
+      "file": "src/slots.ts",
+      "line": 11,
+      "column": 14,
+      "extent": [11, 13],
+      "container": "src/slots.ts#",
+      "requires": "syntax"
+    },
+    {
+      "id": "src/slots.ts#filled",
+      "name": "filled",
+      "kind": "constant",
+      "language": "typescript",
+      "file": "src/slots.ts",
+      "line": 15,
+      "column": 14,
+      "extent": [15, 15],
+      "container": "src/slots.ts#",
+      "requires": "syntax"
+    },
+    {
+      "id": "src/slots.ts#names",
+      "name": "names",
+      "kind": "constant",
+      "language": "typescript",
+      "file": "src/slots.ts",
+      "line": 17,
+      "column": 14,
+      "extent": [17, 17],
+      "container": "src/slots.ts#",
+      "requires": "syntax"
+    },
+    {
+      "id": "src/slots.ts#read",
+      "name": "read",
+      "kind": "function",
+      "language": "typescript",
+      "file": "src/slots.ts",
+      "line": 19,
+      "column": 17,
+      "extent": [19, 21],
+      "container": "src/slots.ts#",
+      "requires": "syntax"
+    },
+    {
+      "id": "src/slots.ts#apply",
+      "name": "apply",
+      "kind": "function",
+      "language": "typescript",
+      "file": "src/slots.ts",
+      "line": 23,
+      "column": 17,
+      "extent": [23, 25],
+      "container": "src/slots.ts#",
+      "requires": "syntax"
+    },
+    {
+      "id": "src/slots.ts#four",
+      "name": "four",
+      "kind": "function",
+      "language": "typescript",
+      "file": "src/slots.ts",
+      "line": 27,
+      "column": 17,
+      "extent": [27, 29],
+      "container": "src/slots.ts#",
+      "requires": "syntax"
+    },
+    {
+      "id": "src/transform.ts#",
+      "name": "transform",
+      "kind": "module",
+      "language": "typescript",
+      "file": "src/transform.ts",
+      "line": 1,
+      "column": 1,
+      "extent": [1, 10],
+      "container": null,
+      "requires": "syntax"
+    },
+    {
+      "id": "src/transform.ts#Transform",
+      "name": "Transform",
+      "kind": "type_alias",
+      "language": "typescript",
+      "file": "src/transform.ts",
+      "line": 1,
+      "column": 13,
+      "extent": [1, 1],
+      "container": "src/transform.ts#",
+      "requires": "syntax"
+    },
+    {
+      "id": "src/transform.ts#TransformAll",
+      "name": "TransformAll",
+      "kind": "type_alias",
+      "language": "typescript",
+      "file": "src/transform.ts",
+      "line": 2,
+      "column": 13,
+      "extent": [2, 2],
+      "container": "src/transform.ts#",
+      "requires": "syntax"
+    },
+    {
+      "id": "src/transform.ts#twice",
+      "name": "twice",
+      "kind": "function",
+      "language": "typescript",
+      "file": "src/transform.ts",
+      "line": 4,
+      "column": 14,
+      "extent": [4, 4],
+      "container": "src/transform.ts#",
+      "requires": "syntax"
+    },
+    {
+      "id": "src/transform.ts#twiceAll",
+      "name": "twiceAll",
+      "kind": "function",
+      "language": "typescript",
+      "file": "src/transform.ts",
+      "line": 6,
+      "column": 14,
+      "extent": [6, 8],
+      "container": "src/transform.ts#",
+      "requires": "syntax"
+    },
+    {
+      "id": "src/transform.ts#other",
+      "name": "other",
+      "kind": "constant",
+      "language": "typescript",
+      "file": "src/transform.ts",
+      "line": 10,
+      "column": 14,
+      "extent": [10, 10],
+      "container": "src/transform.ts#",
+      "requires": "syntax"
+    },
+    {
+      "id": "src/wrapped.ts#",
+      "name": "wrapped",
+      "kind": "module",
+      "language": "typescript",
+      "file": "src/wrapped.ts",
+      "line": 1,
+      "column": 1,
+      "extent": [1, 14],
+      "container": null,
+      "requires": "syntax"
+    },
+    {
+      "id": "src/wrapped.ts#traced",
+      "name": "traced",
+      "kind": "function",
+      "language": "typescript",
+      "file": "src/wrapped.ts",
+      "line": 4,
+      "column": 10,
+      "extent": [4, 6],
+      "container": "src/wrapped.ts#",
+      "requires": "syntax"
+    },
+    {
+      "id": "src/wrapped.ts#current",
+      "name": "current",
+      "kind": "variable",
+      "language": "typescript",
+      "file": "src/wrapped.ts",
+      "line": 8,
+      "column": 12,
+      "extent": [8, 8],
+      "container": "src/wrapped.ts#",
+      "requires": "syntax"
+    },
+    {
+      "id": "src/wrapped.ts#wrapped",
+      "name": "wrapped",
+      "kind": "constant",
+      "language": "typescript",
+      "file": "src/wrapped.ts",
+      "line": 10,
+      "column": 14,
+      "extent": [10, 10],
+      "container": "src/wrapped.ts#",
+      "requires": "syntax"
+    },
+    {
+      "id": "src/wrapped.ts#reset",
+      "name": "reset",
+      "kind": "function",
+      "language": "typescript",
+      "file": "src/wrapped.ts",
+      "line": 12,
+      "column": 17,
+      "extent": [12, 14],
+      "container": "src/wrapped.ts#",
+      "requires": "syntax"
+    }
+  ],
+  "edges": [
+    {
+      "id": "e1",
+      "kind": "imports",
+      "from": "src/slots.ts#",
+      "site": {"file": "src/slots.ts", "line": 1, "column": 10, "text": "Flag"},
+      "resolution": "exact",
+      "to": "src/keys.ts#Flag",
+      "requires": "syntax"
+    },
+    {
+      "id": "e2",
+      "kind": "imports",
+      "from": "src/slots.ts#",
+      "site": {"file": "src/slots.ts", "line": 1, "column": 16, "text": "SLOT"},
+      "resolution": "exact",
+      "to": "src/keys.ts#SLOT",
+      "requires": "syntax"
+    },
+    {
+      "id": "e3",
+      "kind": "imports",
+      "from": "src/slots.ts#",
+      "site": {"file": "src/slots.ts", "line": 1, "column": 22, "text": "SLOT_NAME"},
+      "resolution": "exact",
+      "to": "src/keys.ts#SLOT_NAME",
+      "requires": "syntax"
+    },
+    {
+      "id": "e4",
+      "kind": "imports",
+      "from": "src/slots.ts#",
+      "site": {"file": "src/slots.ts", "line": 2, "column": 10, "text": "twice"},
+      "resolution": "exact",
+      "to": "src/transform.ts#twice",
+      "requires": "syntax"
+    },
+    {
+      "id": "e5",
+      "kind": "imports",
+      "from": "src/slots.ts#",
+      "site": {"file": "src/slots.ts", "line": 3, "column": 15, "text": "Transform"},
+      "resolution": "exact",
+      "to": "src/transform.ts#Transform",
+      "requires": "syntax"
+    },
+    {
+      "id": "e6",
+      "kind": "references",
+      "from": "src/slots.ts#",
+      "site": {"file": "src/slots.ts", "line": 5, "column": 24, "text": "SLOT"},
+      "resolution": "exact",
+      "to": "src/keys.ts#SLOT",
+      "requires": "syntax",
+      "note": "A constant as a computed key in a type."
+    },
+    {
+      "id": "e7",
+      "kind": "references",
+      "from": "src/slots.ts#",
+      "site": {"file": "src/slots.ts", "line": 8, "column": 13, "text": "Flag"},
+      "resolution": "exact",
+      "to": "src/keys.ts#Flag",
+      "requires": "syntax"
+    },
+    {
+      "id": "e8",
+      "kind": "references",
+      "from": "src/slots.ts#",
+      "site": {"file": "src/slots.ts", "line": 8, "column": 18, "text": "Skip"},
+      "resolution": "exact",
+      "to": "src/keys.ts#Flag.Skip",
+      "requires": "syntax",
+      "note": "An enum member as a computed key in an interface."
+    },
+    {
+      "id": "e9",
+      "kind": "references",
+      "from": "src/slots.ts#",
+      "site": {"file": "src/slots.ts", "line": 12, "column": 13, "text": "Flag"},
+      "resolution": "exact",
+      "to": "src/keys.ts#Flag",
+      "requires": "syntax"
+    },
+    {
+      "id": "e10",
+      "kind": "references",
+      "from": "src/slots.ts#",
+      "site": {"file": "src/slots.ts", "line": 12, "column": 18, "text": "Raw"},
+      "resolution": "exact",
+      "to": "src/keys.ts#Flag.Raw",
+      "requires": "syntax",
+      "note": "An enum member as a computed key in a class."
+    },
+    {
+      "id": "e11",
+      "kind": "references",
+      "from": "src/slots.ts#",
+      "site": {"file": "src/slots.ts", "line": 15, "column": 22, "text": "Slots"},
+      "resolution": "exact",
+      "to": "src/slots.ts#Slots",
+      "requires": "syntax"
+    },
+    {
+      "id": "e12",
+      "kind": "references",
+      "from": "src/slots.ts#",
+      "site": {"file": "src/slots.ts", "line": 15, "column": 33, "text": "SLOT"},
+      "resolution": "exact",
+      "to": "src/keys.ts#SLOT",
+      "requires": "syntax"
+    },
+    {
+      "id": "e13",
+      "kind": "references",
+      "from": "src/slots.ts#",
+      "site": {"file": "src/slots.ts", "line": 17, "column": 25, "text": "SLOT_NAME"},
+      "resolution": "exact",
+      "to": "src/keys.ts#SLOT_NAME",
+      "requires": "syntax"
+    },
+    {
+      "id": "e14",
+      "kind": "references",
+      "from": "src/slots.ts#read",
+      "site": {"file": "src/slots.ts", "line": 19, "column": 29, "text": "Slots"},
+      "resolution": "exact",
+      "to": "src/slots.ts#Slots",
+      "requires": "syntax"
+    },
+    {
+      "id": "e15",
+      "kind": "references",
+      "from": "src/slots.ts#read",
+      "site": {"file": "src/slots.ts", "line": 20, "column": 16, "text": "SLOT"},
+      "resolution": "exact",
+      "to": "src/keys.ts#SLOT",
+      "requires": "syntax"
+    },
+    {
+      "id": "e16",
+      "kind": "references",
+      "from": "src/slots.ts#apply",
+      "site": {"file": "src/slots.ts", "line": 23, "column": 31, "text": "Transform"},
+      "resolution": "exact",
+      "to": "src/transform.ts#Transform",
+      "requires": "syntax"
+    },
+    {
+      "id": "e17",
+      "kind": "calls",
+      "from": "src/slots.ts#apply",
+      "site": {"file": "src/slots.ts", "line": 24, "column": 10, "text": "change"},
+      "resolution": "unresolvable",
+      "to": null,
+      "requires": "runtime",
+      "reason": "function_value",
+      "candidates": ["src/transform.ts#twice"],
+      "candidates_complete": true,
+      "note": "The one call of apply passes twice. The site still names a parameter."
+    },
+    {
+      "id": "e18",
+      "kind": "calls",
+      "from": "src/slots.ts#four",
+      "site": {"file": "src/slots.ts", "line": 28, "column": 10, "text": "apply"},
+      "resolution": "exact",
+      "to": "src/slots.ts#apply",
+      "requires": "syntax"
+    },
+    {
+      "id": "e19",
+      "kind": "references",
+      "from": "src/slots.ts#four",
+      "site": {"file": "src/slots.ts", "line": 28, "column": 16, "text": "twice"},
+      "resolution": "exact",
+      "to": "src/transform.ts#twice",
+      "requires": "syntax"
+    },
+    {
+      "id": "e20",
+      "kind": "references",
+      "from": "src/transform.ts#",
+      "site": {"file": "src/transform.ts", "line": 4, "column": 21, "text": "Transform"},
+      "resolution": "exact",
+      "to": "src/transform.ts#Transform",
+      "requires": "syntax",
+      "note": "The written type stands outside the function, so it belongs to the module."
+    },
+    {
+      "id": "e21",
+      "kind": "references",
+      "from": "src/transform.ts#",
+      "site": {"file": "src/transform.ts", "line": 6, "column": 24, "text": "TransformAll"},
+      "resolution": "exact",
+      "to": "src/transform.ts#TransformAll",
+      "requires": "syntax",
+      "note": "The written type stands outside the function, so it belongs to the module."
+    },
+    {
+      "id": "e22",
+      "kind": "references",
+      "from": "src/transform.ts#twiceAll",
+      "site": {"file": "src/transform.ts", "line": 7, "column": 21, "text": "twice"},
+      "resolution": "exact",
+      "to": "src/transform.ts#twice",
+      "requires": "syntax"
+    },
+    {
+      "id": "e23",
+      "kind": "references",
+      "from": "src/transform.ts#",
+      "site": {"file": "src/transform.ts", "line": 10, "column": 21, "text": "Transform"},
+      "resolution": "exact",
+      "to": "src/transform.ts#Transform",
+      "requires": "syntax"
+    },
+    {
+      "id": "e24",
+      "kind": "references",
+      "from": "src/transform.ts#",
+      "site": {"file": "src/transform.ts", "line": 10, "column": 33, "text": "twice"},
+      "resolution": "exact",
+      "to": "src/transform.ts#twice",
+      "requires": "syntax"
+    },
+    {
+      "id": "e25",
+      "kind": "imports",
+      "from": "src/wrapped.ts#",
+      "site": {"file": "src/wrapped.ts", "line": 1, "column": 10, "text": "twice"},
+      "resolution": "exact",
+      "to": "src/transform.ts#twice",
+      "requires": "syntax"
+    },
+    {
+      "id": "e26",
+      "kind": "imports",
+      "from": "src/wrapped.ts#",
+      "site": {"file": "src/wrapped.ts", "line": 2, "column": 15, "text": "Transform"},
+      "resolution": "exact",
+      "to": "src/transform.ts#Transform",
+      "requires": "syntax"
+    },
+    {
+      "id": "e27",
+      "kind": "references",
+      "from": "src/wrapped.ts#traced",
+      "site": {"file": "src/wrapped.ts", "line": 4, "column": 25, "text": "Transform"},
+      "resolution": "exact",
+      "to": "src/transform.ts#Transform",
+      "requires": "syntax"
+    },
+    {
+      "id": "e28",
+      "kind": "references",
+      "from": "src/wrapped.ts#traced",
+      "site": {"file": "src/wrapped.ts", "line": 4, "column": 37, "text": "Transform"},
+      "resolution": "exact",
+      "to": "src/transform.ts#Transform",
+      "requires": "syntax"
+    },
+    {
+      "id": "e29",
+      "kind": "references",
+      "from": "src/wrapped.ts#",
+      "site": {"file": "src/wrapped.ts", "line": 8, "column": 21, "text": "Transform"},
+      "resolution": "exact",
+      "to": "src/transform.ts#Transform",
+      "requires": "syntax"
+    },
+    {
+      "id": "e30",
+      "kind": "calls",
+      "from": "src/wrapped.ts#",
+      "site": {"file": "src/wrapped.ts", "line": 8, "column": 44, "text": "twice"},
+      "resolution": "exact",
+      "to": "src/transform.ts#twice",
+      "requires": "syntax",
+      "note": "A variable declared with let is no function, even if its first value is one. So the module contains this call."
+    },
+    {
+      "id": "e31",
+      "kind": "calls",
+      "from": "src/wrapped.ts#",
+      "site": {"file": "src/wrapped.ts", "line": 10, "column": 24, "text": "traced"},
+      "resolution": "exact",
+      "to": "src/wrapped.ts#traced",
+      "requires": "syntax"
+    },
+    {
+      "id": "e32",
+      "kind": "calls",
+      "from": "src/wrapped.ts#",
+      "site": {"file": "src/wrapped.ts", "line": 10, "column": 42, "text": "twice"},
+      "resolution": "exact",
+      "to": "src/transform.ts#twice",
+      "requires": "syntax",
+      "note": "wrapped is what traced returns, and no function of its own. So the module contains this call."
+    },
+    {
+      "id": "e33",
+      "kind": "references",
+      "from": "src/wrapped.ts#reset",
+      "site": {"file": "src/wrapped.ts", "line": 13, "column": 3, "text": "current"},
+      "resolution": "exact",
+      "to": "src/wrapped.ts#current",
+      "requires": "syntax"
+    },
+    {
+      "id": "e34",
+      "kind": "references",
+      "from": "src/wrapped.ts#reset",
+      "site": {"file": "src/wrapped.ts", "line": 13, "column": 13, "text": "twice"},
+      "resolution": "exact",
+      "to": "src/transform.ts#twice",
+      "requires": "syntax"
+    }
+  ],
+  "text_matches": [],
+  "queries": [
+    {
+      "id": "define-transform",
+      "operation": "definitions",
+      "name": "Transform",
+      "expected": {"completeness": "complete", "results": [{"symbol": "src/transform.ts#Transform"}], "blockers": []}
+    },
+    {
+      "id": "define-absent",
+      "operation": "definitions",
+      "name": "Transformer",
+      "expected": {"completeness": "complete", "results": [], "blockers": []},
+      "note": "Verified empty."
+    },
+    {
+      "id": "references-type",
+      "operation": "references",
+      "subject": "src/transform.ts#Transform",
+      "expected": {
+        "completeness": "complete",
+        "results": [
+          {"edge": "e5"},
+          {"edge": "e16"},
+          {"edge": "e20"},
+          {"edge": "e23"},
+          {"edge": "e26"},
+          {"edge": "e27"},
+          {"edge": "e28"},
+          {"edge": "e29"}
+        ],
+        "blockers": []
+      }
+    },
+    {
+      "id": "references-type-all",
+      "operation": "references",
+      "subject": "src/transform.ts#TransformAll",
+      "expected": {"completeness": "complete", "results": [{"edge": "e21"}], "blockers": []}
+    },
+    {
+      "id": "references-key",
+      "operation": "references",
+      "subject": "src/keys.ts#SLOT",
+      "expected": {
+        "completeness": "complete",
+        "results": [{"edge": "e2"}, {"edge": "e6"}, {"edge": "e12"}, {"edge": "e15"}],
+        "blockers": []
+      }
+    },
+    {
+      "id": "references-key-name",
+      "operation": "references",
+      "subject": "src/keys.ts#SLOT_NAME",
+      "expected": {"completeness": "complete", "results": [{"edge": "e3"}, {"edge": "e13"}], "blockers": []}
+    },
+    {
+      "id": "references-enum",
+      "operation": "references",
+      "subject": "src/keys.ts#Flag",
+      "expected": {
+        "completeness": "complete",
+        "results": [{"edge": "e1"}, {"edge": "e7"}, {"edge": "e9"}],
+        "blockers": []
+      }
+    },
+    {
+      "id": "references-member-in-interface",
+      "operation": "references",
+      "subject": "src/keys.ts#Flag.Skip",
+      "expected": {"completeness": "complete", "results": [{"edge": "e8"}], "blockers": []}
+    },
+    {
+      "id": "references-member-in-class",
+      "operation": "references",
+      "subject": "src/keys.ts#Flag.Raw",
+      "expected": {"completeness": "complete", "results": [{"edge": "e10"}], "blockers": []}
+    },
+    {
+      "id": "references-function-value",
+      "operation": "references",
+      "subject": "src/transform.ts#twice",
+      "expected": {
+        "completeness": "partial",
+        "results": [
+          {"edge": "e4"},
+          {"edge": "e19"},
+          {"edge": "e22"},
+          {"edge": "e24"},
+          {"edge": "e25"},
+          {"edge": "e30"},
+          {"edge": "e32"},
+          {"edge": "e34"}
+        ],
+        "blockers": ["e17"]
+      }
+    },
+    {
+      "id": "callers-twice",
+      "operation": "callers",
+      "subject": "src/transform.ts#twice",
+      "depth": 1,
+      "expected": {
+        "completeness": "partial",
+        "results": [
+          {"symbol": "src/slots.ts#apply", "depth": 1, "certainty": "possible"},
+          {"symbol": "src/wrapped.ts#", "depth": 1, "certainty": "certain"}
+        ],
+        "blockers": ["e17"]
+      }
+    },
+    {
+      "id": "references-variable",
+      "operation": "references",
+      "subject": "src/wrapped.ts#current",
+      "expected": {"completeness": "complete", "results": [{"edge": "e33"}], "blockers": []}
+    },
+    {
+      "id": "references-traced",
+      "operation": "references",
+      "subject": "src/wrapped.ts#traced",
+      "expected": {"completeness": "complete", "results": [{"edge": "e31"}], "blockers": []}
+    },
+    {
+      "id": "callers-apply",
+      "operation": "callers",
+      "subject": "src/slots.ts#apply",
+      "depth": 1,
+      "expected": {
+        "completeness": "complete",
+        "results": [{"symbol": "src/slots.ts#four", "depth": 1, "certainty": "certain"}],
+        "blockers": []
+      }
+    }
+  ]
+}

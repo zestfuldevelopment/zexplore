@@ -144,6 +144,13 @@ def traverse(edges, start, depth, direction):
     return {s: (d, "certain" if s in certain else "possible") for s, d in distances(False).items()}
 
 
+def blocked_otherwise(labels, asked):
+    """Whether something that is no edge keeps an answer partial. `asked` holds the symbols whose users it lists."""
+    names = {s["name"] for s in labels["symbols"] if s["id"] in asked}
+    names |= {e["alias"] for e in labels["edges"] if "alias" in e and e["to"] in asked}
+    return any("site" not in b or b["site"]["text"] in names for b in labels.get("other_blockers", []))
+
+
 def expected_answer(labels, query):
     """Recompute a query's answer from the labelled symbols and edges."""
     symbols = {s["id"]: s for s in labels["symbols"]}
@@ -159,7 +166,7 @@ def expected_answer(labels, query):
         s = symbols[symbol_id]
         return path_key(s["file"]), s["line"], s["column"], path_key(symbol_id)
 
-    operation = query["operation"]
+    operation, asked = query["operation"], set()
     if operation == "definitions":
         ids = [s["id"] for s in labels["symbols"] if s["name"] == query["name"] and not is_file_module(s)]
         results = [{"symbol": i} for i in sorted(ids, key=position)]
@@ -168,14 +175,19 @@ def expected_answer(labels, query):
         hits = [e for e in edges if e["kind"] != "overrides" and e["to"] == query["subject"]]
         hits.sort(key=lambda e: (path_key(e["site"]["file"]), e["site"]["line"], e["site"]["column"], int(e["id"][1:])))
         results = [{"edge": e["id"]} for e in hits]
-        blockers = may_reach({query["subject"]})
+        asked = {query["subject"]}
+        blockers = may_reach(asked)
     else:
         found = traverse(edges, query["subject"], query["depth"], operation)
         order = sorted(found, key=lambda s: (found[s][0], position(s)))
         results = [{"symbol": s, "depth": found[s][0], "certainty": found[s][1]} for s in order]
         expanded = {query["subject"]} | {s for s in found if found[s][0] < query["depth"]}
-        blockers = may_reach(expanded) if operation == "callers" else [e for e in uncertain if e["from"] in expanded]
-    return {"completeness": "partial" if blockers else "complete", "results": results,
+        if operation == "callers":
+            asked, blockers = expanded, may_reach(expanded)
+        else:
+            blockers = [e for e in uncertain if e["from"] in expanded]
+    partial = blockers or blocked_otherwise(labels, asked)
+    return {"completeness": "partial" if partial else "complete", "results": results,
             "blockers": sorted((e["id"] for e in blockers), key=lambda i: int(i[1:]))}
 
 
@@ -245,6 +257,18 @@ def check_labels(manifest, labels, contents):
             if at < 0:
                 errors.append(f"{what}: alias is not on the line")
             accounted.add((site["file"], site["line"], at + 1))
+    code = {f["path"]: f["language"] is not None for f in manifest["files"]}
+    strings = [m["site"] for m in labels["text_matches"] if m["reason"] == "string"]
+    for b in labels.get("other_blockers", []):
+        path = b["site"]["file"] if "site" in b else b["file"]
+        if code.get(path) is not (b["why"] in ("parse_errors", "name_in_string")):
+            errors.append(f"other blocker: {b['why']} does not fit {path}")
+        if "site" in b:
+            check_site(b["site"], "other blocker")
+            if b["site"]["text"] not in names:
+                errors.append(f"other blocker: {b['site']['text']!r} is not a labelled name")
+        if b["why"] == "name_in_string" and b["site"] not in strings:
+            errors.append(f"other blocker: {path}:{b['site']['line']} is not labelled as a string")
     for m in labels["text_matches"]:
         check_site(m["site"], "text match")
         where = (m["site"]["file"], m["site"]["line"], m["site"]["column"])
@@ -285,7 +309,7 @@ def check_fixture(directory):
 def self_test(directory):
     """Break a copy of one fixture in known ways. Each must be rejected for the stated reason."""
     _, manifest, labels = check_fixture(directory)
-    source = next(f["path"] for f in manifest["files"] if f["language"])
+    source, stored = next((f["path"], f["line_endings"]) for f in manifest["files"] if f["language"])
 
     def flip_byte(root, _):
         path = root / "files" / source
@@ -295,7 +319,8 @@ def self_test(directory):
 
     def convert_line_endings(root, _):
         path = root / "files" / source
-        path.write_bytes(path.read_bytes().replace(b"\n", b"\r\n"))
+        data = path.read_bytes().replace(b"\r\n", b"\n")
+        path.write_bytes(data if stored == "crlf" else data.replace(b"\n", b"\r\n"))
 
     def add_file(root, _):
         (root / "files" / "extra.txt").write_bytes(b"extra\n")
@@ -321,7 +346,7 @@ def self_test(directory):
     empty = next(i for i, q in enumerate(labels["queries"]) if not q["expected"]["results"])
     cases = [
         ("changed byte", flip_byte, "sha256 is"),
-        ("converted line endings", convert_line_endings, "line_endings is crlf"),
+        ("converted line endings", convert_line_endings, f"line_endings is {'lf' if stored == 'crlf' else 'crlf'}"),
         ("extra file", add_file, "not in manifest"),
         ("stale labels", edit(lambda d: d["labels"].update(tree_sha256="0" * 64)), "stale"),
         ("shifted column", edit(lambda d: d["labels"]["edges"][first_exact]["site"].update(column=99)), "is not at"),
@@ -335,6 +360,12 @@ def self_test(directory):
         ("named module left out of definitions", edit(lambda d: add_named_module(d)), "#zz-named"),
         ("definition passed off as its file's module", edit(lambda d: add_named_module(
             d, id=first_named["file"] + "#", kind="function", column=99)), f"#: {first_named['name']!r} is not at"),
+        ("broken file that is not there", edit(lambda d: d["labels"].update(
+            other_blockers=[{"why": "parse_errors", "file": "no-such-file"}])), "parse_errors does not fit no-such-file"),
+        ("source file called unsupported", edit(lambda d: d["labels"].update(
+            other_blockers=[{"why": "unsupported_file", "file": source}])), f"unsupported_file does not fit {source}"),
+        ("string that is not labelled as one", edit(lambda d: d["labels"].update(other_blockers=[{
+            "why": "name_in_string", "site": d["labels"]["edges"][first_exact]["site"]}])), "is not labelled as a string"),
         ("unknown field", edit(lambda d: d["manifest"].update(extra=1)), "manifest.schema.json"),
     ]
     dispatch = next((i for i, e in enumerate(labels["edges"]) if e["resolution"] == "dispatch"), None)
@@ -342,13 +373,14 @@ def self_test(directory):
         def hide_implementation(documents):
             """Drop one implementation from an incomplete list, then claim that it has no callers."""
             edge = documents["labels"]["edges"][dispatch]
-            hidden = edge["candidates"].pop(0)
+            hidden = next(c for c in edge["candidates"] if c != edge["to"])
+            edge["candidates"].remove(hidden)
             edge["candidates_complete"] = False
             documents["labels"]["queries"] = [{
                 "id": "false-empty", "operation": "callers", "subject": hidden, "depth": 1,
                 "expected": {"completeness": "complete", "results": [], "blockers": []}}]
         cases.append(("incomplete dispatch claimed as verified empty", edit(hide_implementation),
-                      f'query false-empty: edges give {{"completeness": "partial", "results": [], "blockers": ["{labels["edges"][dispatch]["id"]}"]}}'))
+                      f'"blockers": ["{labels["edges"][dispatch]["id"]}"'))
     failed = 0
     for name, breaker, reason in cases:
         with tempfile.TemporaryDirectory() as scratch:
