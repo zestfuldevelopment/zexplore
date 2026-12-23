@@ -7,7 +7,8 @@ use super::builtins;
 use super::modules::Module;
 use super::{Item, Key, World};
 use crate::facts::{
-    Binding, DefinitionId, ImportId, Language, Position, ScopeId, ScopeKind, SiteKind, SymbolKind,
+    Binding, DefinitionId, Holds, ImportId, Language, Position, ScopeId, ScopeKind, SiteKind,
+    SymbolKind,
 };
 
 /// How many imports, re-exports and supertypes a lookup follows one inside another.
@@ -970,6 +971,11 @@ impl World<'_> {
                 };
             }
             crate::facts::Qualifier::Name(chain) => format!("{chain}.{}", site.name.text),
+            // A value of the same name does not hide an interface.
+            crate::facts::Qualifier::Type => {
+                let (name, at) = (&site.name.text, site.name.at);
+                return self.lexical(file, outside, name, at, Want::Type, trail);
+            }
             _ => site.name.text.clone(),
         };
         self.named_type(file, outside, &written, site.name.at, trail)

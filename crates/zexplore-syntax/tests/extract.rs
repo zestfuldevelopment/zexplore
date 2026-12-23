@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use serde_json::Value;
-use zexplore_syntax::facts::{Binding, FileFacts, SiteKind};
+use zexplore_syntax::facts::{Binding, FileFacts, Holds, SiteKind};
 use zexplore_syntax::lang::{Grammar, extract, extract_all};
 
 fn fixtures() -> Vec<PathBuf> {
@@ -534,13 +534,32 @@ fn exp_acc_001_a_symbol_is_where_its_name_is_first_written() {
 }
 
 #[test]
+fn exp_cov_002_a_parameter_property_is_one_declaration() {
+    let f = facts(
+        Grammar::TypeScript,
+        "class Box { constructor(private port: number, host: string) {} }\n",
+    );
+    let held: Vec<_> = f
+        .scopes
+        .iter()
+        .flat_map(|s| &s.names)
+        .filter_map(|(name, bound)| match bound[..] {
+            [Binding::Local { ref holds, .. }] => Some((name.as_str(), holds.clone())),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(held, [("host", Holds::Unknown), ("port", Holds::Property)]);
+}
+
+#[test]
 fn exp_acc_002_a_default_in_a_pattern_is_a_use_and_binds_nothing() {
     let f = facts(
         Grammar::TypeScript,
         "const { a = first(), [key]: b } = x;\nfunction f([c = second]) {}\n",
     );
     let sites: Vec<_> = f.sites.iter().map(|s| s.name.text.as_str()).collect();
-    assert_eq!(sites, ["first", "key", "x", "second"]);
+    // `a` is read from `x`. What a computed key reads has no name.
+    assert_eq!(sites, ["a", "first", "key", "x", "second"]);
     let bound: Vec<_> = f.scopes.iter().flat_map(|s| s.names.keys()).collect();
     assert_eq!(bound, ["a", "b", "f", "c"]);
 }

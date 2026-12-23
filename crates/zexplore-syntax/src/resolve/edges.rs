@@ -468,7 +468,7 @@ impl World<'_> {
             });
         let mut harmless = |holds: &Holds| match holds {
             Holds::Function => true,
-            Holds::Unknown => false,
+            Holds::Unknown | Holds::Type | Holds::Property => false,
             Holds::Name(of) => {
                 let found = self.lexical(file, scope, of, at, Want::Value, trail);
                 found == Found::External || found == Found::Missing && self.builtin(file, scope, of)
