@@ -22,17 +22,17 @@ pub struct Labels {
     schema_version: u32,
     corpus: String,
     tree_sha256: String,
-    labelling: Labelling,
+    pub(crate) labelling: Labelling,
     derivation: Derivation,
     pub symbols: Vec<Symbol>,
     pub edges: Vec<Edge>,
-    text_matches: Vec<TextMatch>,
+    pub(crate) text_matches: Vec<TextMatch>,
     pub queries: Vec<Query>,
 }
 
 #[derive(Debug, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "snake_case")]
-enum Labelling {
+pub(crate) enum Labelling {
     Exhaustive,
     Selected,
 }
@@ -55,7 +55,7 @@ enum Method {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-enum SymbolKind {
+pub(crate) enum SymbolKind {
     Module,
     Function,
     Method,
@@ -73,7 +73,7 @@ enum SymbolKind {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "snake_case")]
-enum Requires {
+pub(crate) enum Requires {
     Syntax,
     Types,
     Expansion,
@@ -85,41 +85,41 @@ enum Requires {
 #[allow(dead_code, reason = "some fields are checked for shape only")]
 pub struct Symbol {
     pub id: String,
-    name: String,
-    kind: SymbolKind,
+    pub(crate) name: String,
+    pub(crate) kind: SymbolKind,
     language: String,
-    file: String,
-    line: usize,
-    column: usize,
+    pub(crate) file: String,
+    pub(crate) line: usize,
+    pub(crate) column: usize,
     extent: (usize, usize),
     #[serde(deserialize_with = "nullable")]
     container: Option<String>,
-    requires: Requires,
+    pub(crate) requires: Requires,
     #[serde(default)]
-    declarations: Vec<Site>,
+    pub(crate) declarations: Vec<Site>,
     note: Option<String>,
 }
 
 impl Symbol {
     /// A file's own module has no name in the source. A named module, such as a TypeScript
     /// namespace, has one and is checked like any other symbol.
-    fn is_file_module(&self) -> bool {
+    pub(crate) fn is_file_module(&self) -> bool {
         self.kind == SymbolKind::Module && self.id.strip_suffix('#') == Some(self.file.as_str())
     }
 }
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Site {
-    file: String,
-    line: usize,
-    column: usize,
-    text: String,
+pub(crate) struct Site {
+    pub(crate) file: String,
+    pub(crate) line: usize,
+    pub(crate) column: usize,
+    pub(crate) text: String,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-enum EdgeKind {
+pub(crate) enum EdgeKind {
     Calls,
     References,
     Imports,
@@ -130,7 +130,7 @@ enum EdgeKind {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-enum Resolution {
+pub(crate) enum Resolution {
     Exact,
     Dispatch,
     External,
@@ -150,18 +150,18 @@ enum Reason {
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Edge {
-    id: String,
-    kind: EdgeKind,
+    pub(crate) id: String,
+    pub(crate) kind: EdgeKind,
     from: String,
-    site: Site,
-    resolution: Resolution,
+    pub(crate) site: Site,
+    pub(crate) resolution: Resolution,
     #[serde(deserialize_with = "nullable")]
-    to: Option<String>,
-    requires: Requires,
+    pub(crate) to: Option<String>,
+    pub(crate) requires: Requires,
     candidates: Option<Vec<String>>,
     candidates_complete: Option<bool>,
     external: Option<String>,
-    alias: Option<String>,
+    pub(crate) alias: Option<String>,
     reason: Option<Reason>,
     #[allow(dead_code, reason = "free text")]
     note: Option<String>,
@@ -169,8 +169,8 @@ pub struct Edge {
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct TextMatch {
-    site: Site,
+pub(crate) struct TextMatch {
+    pub(crate) site: Site,
     #[allow(dead_code, reason = "checked for shape only")]
     reason: MatchReason,
     #[allow(dead_code, reason = "free text")]
@@ -189,7 +189,7 @@ enum MatchReason {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-enum Operation {
+pub(crate) enum Operation {
     Definitions,
     References,
     Callers,
@@ -199,41 +199,41 @@ enum Operation {
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Query {
-    id: String,
-    operation: Operation,
-    name: Option<String>,
-    subject: Option<String>,
-    depth: Option<u32>,
-    expected: Answer,
+    pub(crate) id: String,
+    pub(crate) operation: Operation,
+    pub(crate) name: Option<String>,
+    pub(crate) subject: Option<String>,
+    pub(crate) depth: Option<u32>,
+    pub(crate) expected: Answer,
     #[allow(dead_code, reason = "free text")]
-    note: Option<String>,
+    pub(crate) note: Option<String>,
 }
 
 #[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Answer {
-    completeness: Completeness,
-    results: Vec<Hit>,
-    blockers: Vec<String>,
+pub(crate) struct Answer {
+    pub(crate) completeness: Completeness,
+    pub(crate) results: Vec<Hit>,
+    pub(crate) blockers: Vec<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-enum Completeness {
+pub(crate) enum Completeness {
     Complete,
     Partial,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-enum Certainty {
+pub(crate) enum Certainty {
     Possible,
     Certain,
 }
 
 #[derive(Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Hit {
+pub(crate) struct Hit {
     #[serde(skip_serializing_if = "Option::is_none")]
     symbol: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -245,7 +245,7 @@ struct Hit {
 }
 
 impl Edge {
-    fn candidates(&self) -> &[String] {
+    pub(crate) fn candidates(&self) -> &[String] {
         self.candidates.as_deref().unwrap_or_default()
     }
 
@@ -501,7 +501,7 @@ impl Labels {
     }
 
     /// The answer the labelled facts support, or None for a malformed query.
-    fn answer(&self, q: &Query) -> Option<Answer> {
+    pub(crate) fn answer(&self, q: &Query) -> Option<Answer> {
         let uncertain: Vec<_> = self.edges.iter().filter(|e| e.uncertain()).collect();
         // Uncertain edges that might also point at one of `targets`.
         let hiding = |targets: &BTreeSet<&str>| -> Vec<&Edge> {

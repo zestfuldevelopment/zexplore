@@ -127,6 +127,26 @@ Known limits:
 - A saved batch must match the frozen table in its items and prompt. An edited *reply* is not detected, so protect `private/`.
 - A citation of a very long range puts all of those lines in the request.
 
+## Accuracy on the fixtures
+
+`score` grades definitions and references on the labelled fixtures against `corpus/fixtures/floors.json` (EXP-ACC-005). It works offline on any host and never runs an engine. It reads recorded answers. It is not used for the screen or the pilot.
+
+```sh
+zexplore-eval score questions corpus/fixtures > questions.jsonl
+zexplore-eval score results results.jsonl --fixtures corpus/fixtures
+```
+
+`questions` prints one line for each question, with the fixture and the request. To answer one, add zexplore's result to its line as `result` and change nothing else. `results` exits with 0 if every floor is met, 1 if one is not, and 2 if it could not grade.
+
+- **What is graded:** the rules in `floors.json` and the [grading table](../../docs/design/graph-semantics.md#grading). A claim made in two answers counts once. A label that several questions should return gets the worst grade of them.
+- **What stops it:** labels, sources or floors that are not the recorded ones, an answer that contradicts itself, and an answer to a question that was not asked. A question without an answer is a miss.
+- **How a miss is reported:** `disclosed` if the answer lists the site as unresolved, `file_named` if it only says that something in that file may be missing, `silent` if it says nothing, and `not_known` if a list was cut short.
+- **Precision** counts an overclaimed target as not right. It is `null` where nothing was claimed. The floors compare whole numbers and never the rates.
+- **Shown without a floor:** a right target with another edge or symbol kind, and false completeness in questions that no label asks.
+- **`complete_claims`** counts the correct complete answers. If it is 0, the floor for false completeness is met and shows nothing.
+
+The labels and the floors are read when it runs. Do not build them into this program: an agent under test can read the program.
+
 ## Isolation
 
 - The CLI runs in its own namespaces with an empty home. The host's home, checkouts and `/tmp` do not exist there.
