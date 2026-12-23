@@ -1,0 +1,681 @@
+//! The resolver against the labelled fixtures: ZEXP-62. EXP-ACC-001, EXP-ACC-002 and
+//! EXP-ACC-006.
+//!
+//! Edges are graded by "Grading" in docs/design/graph-semantics.md. A tool's target is matched
+//! to a label by the position of its name, never by the text of its ID.
+
+mod common;
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
+
+use common::{Memory, files_below};
+use serde_json::Value;
+use zexplore_syntax::edges::{Edge, EdgeKind, Outcome, Target};
+use zexplore_syntax::evidence::EvidenceClass;
+use zexplore_syntax::facts::{Position, SymbolKind};
+use zexplore_syntax::resolve::{Key, Resolved, resolve};
+
+const FIXTURES: [&str; 5] = [
+    "python-renamed-value",
+    "python-similar-names",
+    "python-unknown-empty",
+    "rust-similar-names",
+    "typescript-similar-names",
+];
+
+fn corpus() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../corpus/fixtures")
+}
+
+fn json(path: PathBuf) -> Value {
+    serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap()
+}
+
+fn text(v: &Value) -> &str {
+    v.as_str().unwrap_or_default()
+}
+
+fn position(v: &Value) -> Position {
+    Position {
+        line: v["line"].as_u64().unwrap() as u32,
+        column: v["column"].as_u64().unwrap() as u32,
+    }
+}
+
+type Place = (String, Position);
+
+fn kind_name(kind: EdgeKind) -> &'static str {
+    match kind {
+        EdgeKind::Calls => "calls",
+        EdgeKind::References => "references",
+        EdgeKind::Imports => "imports",
+        EdgeKind::ReExports => "re_exports",
+        EdgeKind::Implements => "implements",
+        EdgeKind::Overrides => "overrides",
+    }
+}
+
+/// Where the target's name is, and whether it is a module.
+fn place_of(project: &Memory, target: &Target) -> (Place, bool) {
+    let facts = &project.facts[&target.path];
+    if target.qualified_name.is_empty() {
+        let at = Position { line: 1, column: 1 };
+        return ((target.path.clone(), at), true);
+    }
+    let definition = facts
+        .definitions
+        .iter()
+        .find(|d| d.qualified_name == target.qualified_name)
+        .unwrap_or_else(|| panic!("no such target: {target:?}"));
+    let module = definition.kind == SymbolKind::Module;
+    ((target.path.clone(), definition.name.at), module)
+}
+
+fn targets(edge: &Edge) -> Vec<&Target> {
+    match &edge.outcome {
+        Outcome::Exact { to } => vec![to],
+        Outcome::Dispatch { to, candidates, .. } => std::iter::once(to).chain(candidates).collect(),
+        Outcome::Unresolved { candidates, .. } => candidates.iter().collect(),
+        Outcome::External => Vec::new(),
+    }
+}
+
+/// The edge's one target, if it claims one.
+fn claimed(edge: &Edge) -> Option<&Target> {
+    match &edge.outcome {
+        Outcome::Exact { to } | Outcome::Dispatch { to, .. } => Some(to),
+        _ => None,
+    }
+}
+
+fn shown(path: &str, edge: &Edge) -> String {
+    let name = &edge.name;
+    format!(
+        "{path}:{}:{} {} {} {:?} {}",
+        name.at.line,
+        name.at.column,
+        name.text,
+        kind_name(edge.kind),
+        edge.class,
+        match &edge.outcome {
+            Outcome::Exact { to } => format!("-> {}#{}", to.path, to.qualified_name),
+            Outcome::Dispatch { to, .. } => format!("~> {}#{}", to.path, to.qualified_name),
+            Outcome::External => "external".into(),
+            Outcome::Unresolved { reason, .. } => format!("unresolved {reason:?}"),
+        }
+    )
+}
+
+#[derive(Default)]
+struct Grade {
+    correct: u32,
+    inferred: Vec<String>,
+    disclosed: Vec<String>,
+    silent: Vec<String>,
+    wrong: Vec<String>,
+    overclaimed: Vec<String>,
+}
+
+fn grade(root: &Path, grade: &mut Grade) {
+    let fixture = root.file_name().unwrap().to_str().unwrap();
+    let labels = json(root.join("labels.json"));
+    let project = Memory::read(&files_below(&root.join("files")));
+    let resolved = resolve(&project);
+
+    // Where each labelled symbol's name is.
+    let symbols: BTreeMap<&str, Place> = labels["symbols"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| (text(&s["id"]), (text(&s["file"]).into(), position(s))))
+        .collect();
+    let at_site: BTreeMap<Place, Vec<&Edge>> = resolved
+        .iter()
+        .flat_map(|(path, r)| r.edges.iter().map(move |e| ((path.clone(), e.name.at), e)))
+        .fold(BTreeMap::new(), |mut map, (place, edge)| {
+            map.entry(place).or_default().push(edge);
+            map
+        });
+    let mut labelled: BTreeSet<(Place, &str)> = BTreeSet::new();
+    let mut alias_tokens: BTreeMap<Place, Place> = BTreeMap::new();
+
+    for label in labels["edges"].as_array().unwrap() {
+        let site = &label["site"];
+        let place: Place = (text(&site["file"]).into(), position(site));
+        let kind = text(&label["kind"]);
+        let id = format!("{fixture} {}", text(&label["id"]));
+        labelled.insert((place.clone(), kind));
+        let to = label["to"].as_str().map(|to| symbols[to].clone());
+        let candidates: Vec<&Place> = label["candidates"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|c| &symbols[text(c)])
+            .collect();
+        if let (Some(alias), Some(to)) = (label["alias"].as_str(), &to) {
+            let source = &project.sources[&place.0];
+            let line = source.split(|b| *b == b'\n').nth(place.1.line as usize - 1);
+            let line = String::from_utf8_lossy(line.unwrap());
+            let after = place.1.column as usize - 1 + text(&site["text"]).len();
+            // An alias that is the site's own token has no second one.
+            if let Some(found) = line[after..].find(alias) {
+                let column = (after + found) as u32 + 1;
+                let at = Position {
+                    line: place.1.line,
+                    column,
+                };
+                alias_tokens.insert((place.0.clone(), at), to.clone());
+            }
+        }
+        let here: Vec<&Edge> = at_site
+            .get(&place)
+            .into_iter()
+            .flatten()
+            .copied()
+            .filter(|e| kind_name(e.kind) == kind)
+            .collect();
+        let types = text(&label["requires"]) != "syntax";
+        let resolution = text(&label["resolution"]);
+        let mut found = false;
+        for edge in &here {
+            for target in targets(edge) {
+                let at = place_of(&project, target).0;
+                let declared = matches!(resolution, "exact" | "dispatch");
+                if Some(&at) != to.as_ref() && !candidates.contains(&&at) {
+                    grade.wrong.push(format!("{id}: {}", shown(&place.0, edge)));
+                } else if declared && claimed(edge) == Some(target) && Some(&at) == to.as_ref() {
+                    found = true;
+                    match edge.class {
+                        EvidenceClass::Inferred => grade.inferred.push(id.clone()),
+                        _ if types => grade.overclaimed.push(id.clone()),
+                        _ => grade.correct += 1,
+                    }
+                }
+            }
+            if resolution == "unresolvable" {
+                match (&edge.outcome, claimed(edge)) {
+                    (Outcome::Unresolved { .. }, _) => {
+                        found = true;
+                        grade.correct += 1;
+                    }
+                    (_, Some(_)) if edge.class != EvidenceClass::Inferred => {
+                        grade.wrong.push(format!("{id}: {}", shown(&place.0, edge)));
+                    }
+                    _ => {}
+                }
+            }
+        }
+        if !found {
+            let disclosed = here
+                .iter()
+                .any(|e| matches!(e.outcome, Outcome::Unresolved { .. }));
+            match disclosed {
+                true => grade.disclosed.push(id),
+                false => grade.silent.push(id),
+            }
+        }
+    }
+
+    // Every labelling here is exhaustive: a target anywhere else is a false positive.
+    for (place, edges) in &at_site {
+        for edge in edges {
+            if labelled.contains(&(place.clone(), kind_name(edge.kind))) {
+                continue;
+            }
+            let Some(target) = claimed(edge) else {
+                continue;
+            };
+            let (at, module) = place_of(&project, target);
+            if !module && alias_tokens.get(place) != Some(&at) {
+                grade
+                    .wrong
+                    .push(format!("{fixture} unlabelled: {}", shown(&place.0, edge)));
+            }
+        }
+    }
+    // A name in a comment, a string or a hidden local has no edge of any kind.
+    for matched in labels["text_matches"].as_array().unwrap() {
+        let site = &matched["site"];
+        let place: Place = (text(&site["file"]).into(), position(site));
+        for edge in at_site.get(&place).into_iter().flatten() {
+            grade
+                .wrong
+                .push(format!("{fixture} text match: {}", shown(&place.0, edge)));
+        }
+    }
+}
+
+#[test]
+fn exp_acc_001_the_fixtures_have_no_wrong_and_no_overclaimed_edge() {
+    let mut all = Grade::default();
+    for fixture in FIXTURES {
+        grade(&corpus().join(fixture), &mut all);
+    }
+    println!("correct {}", all.correct);
+    println!("inferred {:?}", all.inferred);
+    println!("missed, disclosed {:?}", all.disclosed);
+    println!("missed, silent {:?}", all.silent);
+    assert_eq!(all.wrong, [""; 0]);
+    assert_eq!(all.overclaimed, [""; 0]);
+    // Only what the floors let through may be missing or merely `inferred`: every one of these
+    // needs types or macro expansion (corpus/fixtures/floors.json).
+    let floors = json(corpus().join("floors.json"));
+    let may: BTreeSet<String> = floors["languages"]
+        .as_object()
+        .unwrap()
+        .values()
+        .flat_map(|l| l["references"]["may_be_missed"].as_array().unwrap())
+        .map(|v| text(v).replace(':', ""))
+        .collect();
+    for id in all.inferred.iter().chain(&all.disclosed).chain(&all.silent) {
+        assert!(may.contains(id), "{id} is labelled syntax");
+    }
+    assert!(all.silent.iter().all(|id| may.contains(id)));
+}
+
+#[test]
+fn exp_acc_006_every_edge_has_the_class_that_its_outcome_allows() {
+    for fixture in FIXTURES {
+        let root = corpus().join(fixture).join("files");
+        let project = Memory::read(&files_below(&root));
+        for (path, resolved) in resolve(&project) {
+            for edge in &resolved.edges {
+                let unresolved = matches!(edge.outcome, Outcome::Unresolved { .. });
+                assert_eq!(
+                    edge.class == EvidenceClass::Unresolved,
+                    unresolved,
+                    "{}",
+                    shown(&path, edge)
+                );
+                assert_ne!(edge.class, EvidenceClass::CompilerConfirmed);
+            }
+        }
+    }
+}
+
+fn edges(resolved: &BTreeMap<String, Resolved>) -> Vec<String> {
+    resolved
+        .iter()
+        .flat_map(|(path, r)| r.edges.iter().map(move |e| shown(path, e)))
+        .collect()
+}
+
+#[test]
+fn exp_det_001_the_order_of_the_files_changes_nothing() {
+    for fixture in FIXTURES {
+        let root = corpus().join(fixture).join("files");
+        let mut project = Memory::read(&files_below(&root));
+        let first = resolve(&project);
+        assert!(!edges(&first).is_empty(), "{fixture}");
+        for turn in 1..project.order.len() {
+            project.order.rotate_left(1);
+            project.order.swap(0, turn);
+            assert_eq!(resolve(&project), first, "{fixture}");
+        }
+    }
+}
+
+#[test]
+fn exp_acc_001_a_lookup_is_recorded_for_the_site_that_made_it() {
+    let project = Memory::read(&files_below(&corpus().join("rust-similar-names/files")));
+    let resolved = resolve(&project);
+    let loader = &resolved["src/loader.rs"];
+    for edge in &loader.edges {
+        // Computed and indirect calls, and fields by name alone, look nothing up.
+        let looked = loader.lookups.values().any(|at| at.contains(&edge.name.at));
+        assert!(
+            looked || edge.class == EvidenceClass::Unresolved,
+            "{edge:?}"
+        );
+    }
+    assert!(!loader.lookups.is_empty());
+}
+
+fn data(name: &str) -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/data")
+        .join(name)
+}
+
+#[test]
+fn exp_acc_001_path_aliases_and_package_names_reach_the_right_function() {
+    let mut all = Grade::default();
+    grade(&data("typescript-aliases"), &mut all);
+    assert_eq!(all.wrong, [""; 0]);
+    assert_eq!(all.disclosed, [""; 0]);
+    assert_eq!(all.silent, [""; 0]);
+    // The two that only a convention reaches.
+    assert_eq!(
+        all.inferred,
+        ["typescript-aliases e9", "typescript-aliases e10"]
+    );
+    // The package that is not in the snapshot reaches neither function.
+    let project = Memory::read(&files_below(&data("typescript-aliases").join("files")));
+    let resolved = resolve(&project);
+    let outside = &resolved["packages/app/src/outside.ts"].edges;
+    assert_eq!(outside.len(), 2);
+    assert!(outside.iter().all(|e| e.outcome == Outcome::External));
+    // What was read to find the modules is recorded, for the configuration digest.
+    let load = &resolved["packages/app/src/load.ts"].lookups;
+    for read in ["packages/app/tsconfig.json", "tsconfig.base.json"] {
+        assert!(load.contains_key(&Key::File(read.into())), "{read}");
+    }
+}
+
+/// The edges of one file as short lines.
+fn of(files: &[(&str, &str)], path: &str) -> Vec<String> {
+    let resolved = resolve(&Memory::of(files));
+    resolved[path]
+        .edges
+        .iter()
+        .map(|e| {
+            let shown = shown(path, e);
+            shown.split_once(' ').unwrap().1.to_string()
+        })
+        .collect()
+}
+
+#[test]
+fn exp_acc_001_two_declarations_of_one_name_give_no_edge() {
+    let python =
+        "if x:\n    def read():\n        pass\nelse:\n    def read():\n        pass\nread()\n";
+    assert_eq!(
+        of(&[("a.py", python)], "a.py"),
+        ["read calls Unresolved unresolved Ambiguous"]
+    );
+    let rust = "#[cfg(unix)]\nfn read() {}\n#[cfg(windows)]\nfn read() {}\nfn f() { read(); }\n";
+    assert_eq!(
+        of(&[("src/lib.rs", rust)], "src/lib.rs"),
+        ["read calls Unresolved unresolved Ambiguous"]
+    );
+}
+
+#[test]
+fn exp_acc_001_globs_and_reexports_that_go_round_end() {
+    let typescript = [
+        (
+            "a.ts",
+            "export * from './b';\nexport { x as y } from './b';\n",
+        ),
+        (
+            "b.ts",
+            "export * from './a';\nexport { y as x } from './a';\n",
+        ),
+        ("c.ts", "import { x, z } from './a';\nx(); z();\n"),
+    ];
+    assert_eq!(
+        of(&typescript, "c.ts"),
+        [
+            "x imports Unresolved unresolved NotFound",
+            "z imports Unresolved unresolved NotFound",
+            "x calls Unresolved unresolved NotFound",
+            "z calls Unresolved unresolved NotFound",
+        ]
+    );
+    let python = [
+        ("p/__init__.py", "from .a import *\n"),
+        ("p/a.py", "from .b import *\n"),
+        (
+            "p/b.py",
+            "from .a import *\nfrom . import *\ndef real():\n    pass\n",
+        ),
+        ("c.py", "from p import real, absent\nreal()\nabsent()\n"),
+    ];
+    assert_eq!(
+        of(&python, "c.py"),
+        [
+            "real imports Syntactic -> p/b.py#real",
+            "absent imports Unresolved unresolved NotFound",
+            "real calls Syntactic -> p/b.py#real",
+            "absent calls Unresolved unresolved NotFound",
+        ]
+    );
+    let rust = [
+        ("src/lib.rs", "mod a;\nmod b;\nfn f() { a::x(); }\n"),
+        ("src/a.rs", "pub use crate::b::*;\n"),
+        ("src/b.rs", "pub use crate::a::*;\npub use crate::b::x;\n"),
+    ];
+    assert_eq!(
+        of(&rust, "src/lib.rs"),
+        ["x calls Unresolved unresolved NotFound"]
+    );
+}
+
+/// Source that refers to itself in every way that a lookup follows.
+#[test]
+fn exp_cov_002_hostile_input_ends() {
+    let cases: [&[(&str, &str)]; 4] = [
+        &[(
+            "a.py",
+            "class A(B):\n    def f(self):\n        self.g()\nclass B(A):\n    def f(self):\n        self.h.i()\nclass C(C):\n    pass\nC.x\nA.B.C.D()\n",
+        )],
+        &[(
+            "a.ts",
+            "import a = require('./a');\nexport { a as a } from './a';\nclass A extends A.B implements A { m() { this.n(); super.m(); } }\nA.A.A.A();\ninterface I extends I {}\n",
+        )],
+        &[
+            ("src/lib.rs", "mod a;\nuse a::a;\nuse self::b::b;\n"),
+            (
+                "src/a.rs",
+                "mod a;\nuse super::a;\nuse crate::*;\ntrait T: T { fn f(&self) { Self::g(); self.f(); } }\nimpl Self for Self { fn g(x: Self::Y) { x.z(); } }\nimpl T for T {}\n",
+            ),
+            ("src/a/a.rs", "mod a;\nuse super::super::super::super::x;\n"),
+        ],
+        &[("x.rs", "mod x;\nuse x::x;\nfn f() { x::x::x(); }\n")],
+    ];
+    for files in cases {
+        resolve(&Memory::of(files));
+    }
+    // Many modules that each import every other by glob: there are far too many ways through
+    // to follow them all.
+    let names: Vec<String> = (0..60).map(|i| format!("m{i}.py")).collect();
+    let body: String = (0..60).map(|i| format!("from m{i} import *\n")).collect();
+    let body = body + "absent()\n";
+    let files: Vec<(&str, &str)> = names.iter().map(|n| (n.as_str(), body.as_str())).collect();
+    assert_eq!(resolve(&Memory::of(&files)).len(), 60);
+}
+
+#[test]
+fn exp_acc_002_a_comment_a_string_and_a_hidden_local_are_no_edge() {
+    let python = "def parse():\n    pass\ndef f():\n    # parse()\n    x = \"parse()\"\n    parse = lambda: 1\n    return parse()\ndef g(parse):\n    return parse()\n";
+    assert_eq!(
+        of(&[("a.py", python)], "a.py"),
+        // A parameter's call runs a function that the source does not name.
+        ["parse calls Unresolved unresolved FunctionValue"]
+    );
+}
+
+#[test]
+fn exp_acc_006_every_file_names_the_producer_and_version_of_its_edges() {
+    let resolved = resolve(&Memory::of(&[("a.rs", ""), ("b.tsx", ""), ("c.py", "")]));
+    for (path, grammar) in [
+        ("a.rs", "tree-sitter-rust"),
+        ("b.tsx", "tree-sitter-typescript"),
+        ("c.py", "tree-sitter-python"),
+    ] {
+        let producer = &resolved[path].producer;
+        assert_eq!(producer.name, "zexplore-resolver");
+        assert!(producer.version.contains(grammar), "{path}");
+    }
+}
+
+#[test]
+fn exp_acc_001_a_type_parameter_is_not_the_type_of_the_same_name() {
+    let rust = "pub struct Item;\nimpl Item { pub fn new() -> Item { Item } }\nfn f<Item: Default>(x: Item) -> Item { Item::default() }\n";
+    let edges = of(&[("src/lib.rs", rust)], "src/lib.rs");
+    // Only the `impl` block's own uses reach the struct.
+    let reaching = edges.iter().filter(|e| e.ends_with("src/lib.rs#Item"));
+    assert!(reaching.clone().count() > 0);
+    let resolved = resolve(&Memory::of(&[("src/lib.rs", rust)]));
+    for edge in &resolved["src/lib.rs"].edges {
+        if edge.name.at.line == 3 {
+            assert_eq!(claimed(edge), None, "{edge:?}");
+        }
+    }
+    let typescript = "export class Item {}\nexport type A<Item> = Item[];\nexport function f<Item>(x: Item): Item { return x; }\nexport let g: <Item>(x: Item) => Item;\n";
+    assert_eq!(of(&[("a.ts", typescript)], "a.ts"), [""; 0]);
+}
+
+#[test]
+fn exp_acc_001_a_name_that_may_be_in_the_repository_is_not_external() {
+    let toml = "[package]\nname = \"demo\"\n[dependencies]\nserde = \"1\"\n";
+    let lib = "cfg_any! { pub mod hidden; pub struct Gate; }\npub mod user;\n";
+    let user = "use crate::hidden::Thing;\nfn f() {\n    Thing::make();\n    Gate::open();\n    serde::to();\n    Vec::new();\n}\n";
+    let files = [
+        ("Cargo.toml", toml),
+        ("src/lib.rs", lib),
+        ("src/user.rs", user),
+        ("src/hidden.rs", "pub struct Thing;\n"),
+    ];
+    let edges = of(&files, "src/user.rs");
+    let external = |name: &str| {
+        edges
+            .iter()
+            .filter(|e| e.starts_with(&format!("{name} calls ")))
+            .map(|e| e.ends_with(" external"))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(external("make"), [false], "{edges:?}");
+    assert_eq!(external("open"), [false], "{edges:?}");
+    assert_eq!(external("to"), [true], "{edges:?}");
+}
+
+#[test]
+fn exp_acc_001_super_is_looked_up_in_the_base_class() {
+    let python = "class Base:\n    def save(self):\n        pass\nclass Child(Base):\n    def save(self):\n        super().save()\n";
+    let edges = of(&[("a.py", python)], "a.py");
+    let want = "save calls Syntactic -> a.py#Base.save";
+    assert!(edges.iter().any(|e| e.ends_with(want)), "{edges:?}");
+}
+
+#[test]
+fn exp_acc_001_a_field_of_a_field_is_not_a_field_of_the_first() {
+    let typescript = "export interface B { n: number }\nexport interface A { b: B; x: number }\nexport function f(a: A) { return a.b.x; }\nexport class K { b: B; x: number; g() { return this.b.x; } }\n";
+    let rust = "pub struct B;\nimpl B { pub fn go(&self) {} }\npub struct A { b: B }\nimpl A { pub fn go(&self) {} pub fn f(&self) { self.b.go(); } }\npub fn g(a: A) { a.b.go(); }\n";
+    for (path, source, name) in [("a.ts", typescript, "x"), ("src/lib.rs", rust, "go")] {
+        let edges = of(&[(path, source)], path);
+        let uses: Vec<&String> = edges
+            .iter()
+            .filter(|e| e.starts_with(&format!("{name} ")))
+            .collect();
+        assert!(!uses.is_empty(), "{edges:?}");
+        assert!(uses.iter().all(|e| e.contains("unresolved")), "{edges:?}");
+    }
+}
+
+#[test]
+fn exp_acc_001_a_method_does_not_hide_a_builtin_from_its_neighbours() {
+    let python = "class C:\n    def tuple(self):\n        return tuple([1])\n";
+    let edges = of(&[("a.py", python)], "a.py");
+    assert!(
+        edges.iter().any(|e| e == "tuple calls Syntactic external"),
+        "{edges:?}"
+    );
+}
+
+/// Passes today because `a.js` is not read. It guards the day that it is.
+#[test]
+fn exp_acc_001_a_js_specifier_means_the_ts_file_when_a_js_and_a_ts_both_exist() {
+    let files = [
+        ("a.ts", "export function read() {}\n"),
+        ("a.js", "export function read() {}\n"),
+        (
+            "b.ts",
+            "import { read } from './a.js';\nexport function f() { read(); }\n",
+        ),
+    ];
+    let edges = of(&files, "b.ts");
+    let want = "read calls Syntactic -> a.ts#read";
+    assert!(edges.iter().any(|e| e.ends_with(want)), "{edges:?}");
+}
+
+/// An edge as the `expected.txt` of a case writes it, without its column, and with the other
+/// targets that it names.
+fn line_of(path: &str, edge: &Edge) -> String {
+    let shown = shown(path, edge);
+    let (place, rest) = shown.split_once(' ').unwrap();
+    let place = place.rsplit_once(':').unwrap().0;
+    let others = match &edge.outcome {
+        Outcome::Dispatch { candidates, .. } | Outcome::Unresolved { candidates, .. } => candidates,
+        _ => return format!("{place} {rest}"),
+    };
+    let others: Vec<String> = others
+        .iter()
+        .map(|t| format!("{}#{}", t.path, t.qualified_name))
+        .collect();
+    match others.is_empty() {
+        true => format!("{place} {rest}"),
+        false => format!("{place} {rest} [{}]", others.join(", ")),
+    }
+}
+
+/// The place and name of a line: `a.py:4 m`.
+fn site_of(line: &str) -> String {
+    line.split(' ').take(2).collect::<Vec<_>>().join(" ")
+}
+
+/// Each case that the review of PR 71 found, and its relatives in the other languages: two
+/// similarly named symbols, and in `expected.txt` the answer at each site that matters. A
+/// line that ends in `none` says that there is no edge.
+#[test]
+fn exp_acc_001_each_case_of_the_review_gives_its_labelled_answer() {
+    let mut cases: Vec<_> = std::fs::read_dir(data("review-cases"))
+        .unwrap()
+        .map(|c| c.unwrap().path())
+        .collect();
+    cases.sort();
+    let mut wrong = Vec::new();
+    for case in &cases {
+        let expected = std::fs::read_to_string(case.join("expected.txt")).unwrap();
+        let expected: Vec<&str> = expected.lines().filter(|l| !l.starts_with('#')).collect();
+        let sites: BTreeSet<String> = expected.iter().map(|l| site_of(l)).collect();
+        let resolved = resolve(&Memory::read(&files_below(&case.join("files"))));
+        let mut found: Vec<String> = resolved
+            .iter()
+            .flat_map(|(path, r)| r.edges.iter().map(move |e| line_of(path, e)))
+            .filter(|line| sites.contains(&site_of(line)))
+            .collect();
+        let mut wanted: Vec<&str> = expected
+            .into_iter()
+            .filter(|l| !l.ends_with(" none"))
+            .collect();
+        found.sort();
+        wanted.sort();
+        if found != wanted {
+            let name = case.file_name().unwrap().to_string_lossy();
+            wrong.push(format!("{name}\n  got {found:#?}\n  want {wanted:#?}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+#[test]
+fn exp_acc_001_the_lookups_name_every_type_below_and_every_file_a_mod_could_be() {
+    let files = [
+        (
+            "a.py",
+            "class Base:\n    def m(self): pass\n    def one(self): self.m()\n    \
+             def two(self): self.m()\n",
+        ),
+        ("b.py", "from a import Base\nclass Mid(Base): pass\n"),
+        ("c.py", "from b import Mid\nclass Leaf(Mid): pass\n"),
+        ("src/lib.rs", "mod sub;\n"),
+        ("pkg/__init__.py", ""),
+        ("pkg/use.py", "from . import sub\n"),
+        ("main.ts", "import { f } from './sub';\n"),
+    ];
+    let resolved = resolve(&Memory::of(&files));
+    // Both calls, though the second is answered from what the first worked out.
+    let leaf = &resolved["a.py"].lookups[&Key::Members("Leaf".into())];
+    assert_eq!(leaf.len(), 2, "{leaf:?}");
+    for path in ["src/sub.rs", "src/sub/mod.rs"] {
+        let lookups = &resolved["src/lib.rs"].lookups;
+        assert!(lookups.contains_key(&Key::File(path.into())), "{lookups:?}");
+    }
+    // The same for a module that a Python or TypeScript import does not find.
+    for (from, path) in [("pkg/use.py", "pkg/sub.py"), ("main.ts", "sub.ts")] {
+        let lookups = &resolved[from].lookups;
+        assert!(lookups.contains_key(&Key::File(path.into())), "{lookups:?}");
+    }
+}

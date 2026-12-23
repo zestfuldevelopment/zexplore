@@ -3,7 +3,7 @@
 //! An index keeps these for every file. After an edit it reads one file again and resolves with
 //! the stored facts of the others, so everything the resolver needs has to be here.
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -105,7 +105,22 @@ pub enum Binding {
         /// It is the position of the name in the pattern, where there is also a [`Site`]. That
         /// site is a use only if the name turns out to be a constant's. Drop it otherwise.
         or_constant: Option<Position>,
+        /// What it is given where it is bound, if that says what a call of it runs.
+        holds: Holds,
     },
+}
+
+/// What a local is bound to.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Holds {
+    /// A parameter, or a value that does not say what it is.
+    #[default]
+    Unknown,
+    /// A function written in place. What it calls is recorded where it is written.
+    Function,
+    /// The value of this name, as in `parse = len`.
+    Name(String),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -121,6 +136,10 @@ pub struct Scope {
     /// Every declaration of a name, in source order. `if` and `else`, or two `#[cfg]` items, can
     /// declare one name twice, and the resolver then gives no edge.
     pub names: BTreeMap<String, Vec<Binding>>,
+    /// In a type's body: the members that a method assigns on its own object, as in
+    /// `self.read = f`. A method of that name may not be what runs.
+    #[serde(default)]
+    pub reassigned: BTreeSet<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -129,6 +148,14 @@ pub enum SiteKind {
     Call,
     MacroCall,
     Reference,
+    /// A supertype: a base class, an implemented interface or trait, or a supertrait. Its scope
+    /// is the member scope of the type that declares it, and the name is looked up outside it.
+    Base,
+    /// A call whose callee is picked by a computed name, as in `handlers[name](x)`. The name
+    /// is the first token of the callee.
+    ComputedCall,
+    /// A call of any other value that no name stands for, as in `make()(x)`.
+    ValueCall,
 }
 
 /// What stands before the name.
@@ -140,10 +167,15 @@ pub enum Qualifier {
     Path(Vec<String>),
     /// `self.name` or `this.name`
     SelfReceiver,
-    /// `value.name`
+    /// `value.name`, or in Python and TypeScript a chain of names, `a.b.name`.
     Name(String),
+    /// `X().name`, `new X().name` or `X::new().name`: the text is `X`.
+    New(String),
     /// Any other expression.
     Expression,
+    /// A field named without a dot: a key of a literal or pattern, or a keyword argument. The
+    /// text is the type, or for a Python keyword the callee, if the source shows it.
+    Field(Option<String>),
 }
 
 /// A use of a name that is neither a definition nor an import.
@@ -173,6 +205,19 @@ pub struct Import {
     pub re_export: bool,
 }
 
+/// A name that a TypeScript module offers to others.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Export {
+    /// The name that others import, and where it is written.
+    pub exported: Token,
+    /// The name it has here. In `export { a as b }` this is `a`.
+    pub local: Token,
+    pub scope: ScopeId,
+    /// Written as `export { .. }` or `export default name`, so that the local name is a use of
+    /// it. Otherwise it is the declaration's own name.
+    pub clause: bool,
+}
+
 /// What the parser could not see (EXP-COV-002). Anything but zero makes the facts incomplete.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Gaps {
@@ -193,5 +238,6 @@ pub struct FileFacts {
     pub scopes: Vec<Scope>,
     pub sites: Vec<Site>,
     pub imports: Vec<Import>,
+    pub exports: Vec<Export>,
     pub gaps: Gaps,
 }

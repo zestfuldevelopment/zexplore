@@ -1,0 +1,10 @@
+{
+  // Comments and trailing commas are allowed here.
+  "compilerOptions": {
+    "baseUrl": ".",
+    "paths": {
+      "@app/*": ["packages/app/src/*"],
+      "@config": ["packages/core/src/config.ts"],
+    },
+  },
+}

@@ -1,0 +1,187 @@
+{
+ "description": "Two functions named parseConfig, reached through tsconfig paths that a file extends, and package names inside one repository. Labelled by reading.",
+ "callers": {
+  "packages/core/src/config.ts#parseConfig": [
+   "packages/app/src/load.ts#load",
+   "packages/app/src/reload.ts#reload"
+  ],
+  "packages/core/src/legacy.ts#parseConfig": [
+   "packages/app/src/migrate.ts#migrate"
+  ]
+ },
+ "not_resolved": "outside.ts imports parseConfig from a package that is not in the snapshot, so its import and call are external and reach neither function.",
+ "by_convention": "@demo/built names only dist/main.js. That src/main.ts builds it is a convention, so e9 and e10 can be no more than inferred.",
+ "symbols": [
+  {
+   "id": "packages/core/src/config.ts#parseConfig",
+   "file": "packages/core/src/config.ts",
+   "line": 1,
+   "column": 17
+  },
+  {
+   "id": "packages/core/src/legacy.ts#parseConfig",
+   "file": "packages/core/src/legacy.ts",
+   "line": 1,
+   "column": 17
+  },
+  {
+   "id": "packages/built/src/main.ts#format",
+   "file": "packages/built/src/main.ts",
+   "line": 1,
+   "column": 17
+  },
+  {
+   "id": "packages/app/src/load.ts#load",
+   "file": "packages/app/src/load.ts",
+   "line": 3,
+   "column": 17
+  }
+ ],
+ "edges": [
+  {
+   "id": "e1",
+   "kind": "re_exports",
+   "site": {
+    "file": "packages/core/src/index.ts",
+    "line": 2,
+    "column": 10,
+    "text": "parseConfig"
+   },
+   "resolution": "exact",
+   "to": "packages/core/src/legacy.ts#parseConfig",
+   "requires": "syntax",
+   "alias": "parseLegacyConfig"
+  },
+  {
+   "id": "e2",
+   "kind": "imports",
+   "site": {
+    "file": "packages/app/src/load.ts",
+    "line": 1,
+    "column": 10,
+    "text": "parseConfig"
+   },
+   "resolution": "exact",
+   "to": "packages/core/src/config.ts#parseConfig",
+   "requires": "syntax"
+  },
+  {
+   "id": "e3",
+   "kind": "calls",
+   "site": {
+    "file": "packages/app/src/load.ts",
+    "line": 4,
+    "column": 10,
+    "text": "parseConfig"
+   },
+   "resolution": "exact",
+   "to": "packages/core/src/config.ts#parseConfig",
+   "requires": "syntax"
+  },
+  {
+   "id": "e4",
+   "kind": "imports",
+   "site": {
+    "file": "packages/app/src/reload.ts",
+    "line": 1,
+    "column": 10,
+    "text": "parseConfig"
+   },
+   "resolution": "exact",
+   "to": "packages/core/src/config.ts#parseConfig",
+   "requires": "syntax"
+  },
+  {
+   "id": "e5",
+   "kind": "calls",
+   "site": {
+    "file": "packages/app/src/reload.ts",
+    "line": 4,
+    "column": 10,
+    "text": "parseConfig"
+   },
+   "resolution": "exact",
+   "to": "packages/core/src/config.ts#parseConfig",
+   "requires": "syntax"
+  },
+  {
+   "id": "e6",
+   "kind": "imports",
+   "site": {
+    "file": "packages/app/src/migrate.ts",
+    "line": 1,
+    "column": 10,
+    "text": "parseLegacyConfig"
+   },
+   "resolution": "exact",
+   "to": "packages/core/src/legacy.ts#parseConfig",
+   "requires": "syntax"
+  },
+  {
+   "id": "e7",
+   "kind": "calls",
+   "site": {
+    "file": "packages/app/src/migrate.ts",
+    "line": 4,
+    "column": 10,
+    "text": "parseLegacyConfig"
+   },
+   "resolution": "exact",
+   "to": "packages/core/src/legacy.ts#parseConfig",
+   "requires": "syntax"
+  },
+  {
+   "id": "e8",
+   "kind": "imports",
+   "site": {
+    "file": "packages/app/src/start.ts",
+    "line": 1,
+    "column": 10,
+    "text": "load"
+   },
+   "resolution": "exact",
+   "to": "packages/app/src/load.ts#load",
+   "requires": "syntax"
+  },
+  {
+   "id": "e9",
+   "kind": "imports",
+   "site": {
+    "file": "packages/app/src/start.ts",
+    "line": 2,
+    "column": 10,
+    "text": "format"
+   },
+   "resolution": "exact",
+   "to": "packages/built/src/main.ts#format",
+   "requires": "syntax"
+  },
+  {
+   "id": "e10",
+   "kind": "calls",
+   "site": {
+    "file": "packages/app/src/start.ts",
+    "line": 5,
+    "column": 10,
+    "text": "format"
+   },
+   "resolution": "exact",
+   "to": "packages/built/src/main.ts#format",
+   "requires": "syntax"
+  },
+  {
+   "id": "e11",
+   "kind": "calls",
+   "site": {
+    "file": "packages/app/src/start.ts",
+    "line": 5,
+    "column": 17,
+    "text": "load"
+   },
+   "resolution": "exact",
+   "to": "packages/app/src/load.ts#load",
+   "requires": "syntax"
+  }
+ ],
+ "text_matches": []
+}

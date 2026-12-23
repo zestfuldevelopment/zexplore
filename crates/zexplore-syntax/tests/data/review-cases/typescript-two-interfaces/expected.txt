@@ -1,0 +1,3 @@
+# Two interfaces and a class with close. A base class's method is what runs.
+a.ts:7 close calls Unresolved unresolved Ambiguous [a.ts#Reader.close, a.ts#Writer.close]
+a.ts:8 close calls Inferred -> a.ts#Base.close
