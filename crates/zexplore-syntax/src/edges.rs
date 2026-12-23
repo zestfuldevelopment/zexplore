@@ -64,8 +64,8 @@ pub struct Edge {
     pub kind: EdgeKind,
     /// The token at the site.
     pub name: Token,
-    /// The new name that an import or re-export gives its target, if it differs. An unresolved
-    /// use of this name may reach the target too.
+    /// The name that an import or re-export gives its target, if it is not the target's own name.
+    /// An unresolved use of this name may reach the target too.
     pub alias: Option<Token>,
     /// The innermost function or method around the site, or `None` for the module.
     pub from: Option<DefinitionId>,

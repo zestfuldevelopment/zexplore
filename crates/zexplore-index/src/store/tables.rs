@@ -60,7 +60,7 @@ CREATE TABLE IF NOT EXISTS edge(
 ) WITHOUT ROWID;
 CREATE INDEX IF NOT EXISTS edge_target ON edge(target) WHERE target IS NOT NULL;
 CREATE INDEX IF NOT EXISTS edge_from ON edge(from_definition) WHERE from_definition IS NOT NULL;
-CREATE INDEX IF NOT EXISTS edge_open ON edge(name) WHERE open > 0;
+CREATE INDEX IF NOT EXISTS edge_open ON edge(name, open) WHERE open > 0;
 CREATE INDEX IF NOT EXISTS edge_any_subject ON edge(file) WHERE open = 2;
 CREATE TABLE IF NOT EXISTS candidate(
     file INTEGER NOT NULL,
@@ -195,7 +195,7 @@ pub struct First<T> {
 /// or it is a dispatch whose candidates are not all known.
 #[derive(Clone, Copy, Debug)]
 pub enum Open<'a> {
-    /// Those with this name.
+    /// Those with this name, without the ones in `ForAnySubject`, so that no site counts twice.
     Named(&'a str),
     /// Those that may reach any subject: evaluated code and computed names.
     ForAnySubject,
@@ -605,7 +605,11 @@ pub(super) fn open_sites(
 ) -> Result<First<StoredSite>, OpenError> {
     // All of them can be most of the table, so that list is read in order from the start.
     let (from, condition, name) = match which {
-        Open::Named(name) => ("edge e JOIN file f", "e.open > 0 AND e.name = ?1", name),
+        Open::Named(name) => (
+            "edge e JOIN file f",
+            "e.open > 0 AND e.open = 1 AND e.name = ?1",
+            name,
+        ),
         Open::ForAnySubject => ("edge e JOIN file f", "e.open = 2 AND ?1 = ''", ""),
         Open::All => ("file f CROSS JOIN edge e", "e.open > 0 AND ?1 = ''", ""),
     };

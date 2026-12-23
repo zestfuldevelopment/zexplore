@@ -444,7 +444,7 @@ fn every_outcome_and_kind_can_be_stored() {
     code[2].2 = edges.clone();
     build(&dir, &code);
     with_view(&dir, |view| {
-        let mut found = shown(&named(view, "parse_config"));
+        let mut found = shown(&view.open_sites(Open::All, 99).unwrap().rows);
         found.retain(|s| s.starts_with("src/main.py"));
         assert_eq!(found, open);
         assert_eq!(view.facts().unwrap()[2].1, code[2].1);
@@ -479,6 +479,14 @@ fn exp_cov_003_an_unresolved_site_is_open_even_if_all_its_candidates_are_known()
         other(2, Reason::ComputedName),
         other(3, Reason::EvaluatedCode),
         other(4, Reason::FunctionValue),
+        // This one has the name too, and is listed only among those for any subject.
+        edge(
+            EdgeKind::Calls,
+            5,
+            1,
+            None,
+            unresolved(Reason::ComputedName),
+        ),
     ];
     build(&dir, &code);
     with_view(&dir, |view| {
@@ -492,17 +500,19 @@ fn exp_cov_003_an_unresolved_site_is_open_even_if_all_its_candidates_are_known()
         };
         let named = "src/main.py:1 Ambiguous, src/plugin.py:2 UntypedReceiver";
         assert_eq!(ask(Open::Named("parse_config"), 9), (2, named.into()));
-        let any = "src/main.py:2 ComputedName, src/main.py:3 EvaluatedCode";
-        assert_eq!(ask(Open::ForAnySubject, 9), (2, any.into()));
+        let any = "src/main.py:2 ComputedName, src/main.py:3 EvaluatedCode, \
+                   src/main.py:5 ComputedName";
+        assert_eq!(ask(Open::ForAnySubject, 9), (3, any.into()));
         let all = "src/main.py:1 Ambiguous, src/main.py:2 ComputedName, \
                    src/main.py:3 EvaluatedCode, src/main.py:4 FunctionValue, \
+                   src/main.py:5 ComputedName, \
                    src/plugin.py:2 UntypedReceiver";
-        assert_eq!(ask(Open::All, 9), (5, all.into()));
+        assert_eq!(ask(Open::All, 9), (6, all.into()));
         // A limit shortens the list and not the total.
         let first = "src/main.py:1 Ambiguous";
-        assert_eq!(ask(Open::All, 1), (5, first.into()));
+        assert_eq!(ask(Open::All, 1), (6, first.into()));
         assert_eq!(ask(Open::Named("parse_config"), 1), (2, first.into()));
-        assert_eq!(ask(Open::ForAnySubject, 0), (2, String::new()));
+        assert_eq!(ask(Open::ForAnySubject, 0), (3, String::new()));
     });
 }
 
