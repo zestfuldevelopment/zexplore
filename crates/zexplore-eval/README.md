@@ -143,7 +143,8 @@ zexplore-eval score results results.jsonl --fixtures corpus/fixtures
 - **What stops it:** labels, sources or floors that are not the recorded ones, an answer that contradicts itself, and an answer to a question that was not asked. A question without an answer is a miss.
 - **How a miss is reported:** `disclosed` if the answer lists the site as unresolved, `file_named` if it only says that something in that file may be missing, `silent` if it says nothing, and `not_known` if a list was cut short.
 - **Precision** counts an overclaimed target as not right. It is `null` where nothing was claimed. The floors compare whole numbers and never the rates.
-- **Shown without a floor:** a right target with another edge or symbol kind, and false completeness in questions that no label asks.
+- **False completeness** counts in every question, also in those that no label asks. One is enough to fail.
+- **Shown without a floor:** a right target with another edge or symbol kind.
 - **`complete_claims`** counts the correct complete answers. If it is 0, the floor for false completeness is met and shows nothing.
 
 The labels and the floors are read when it runs. Do not build them into this program: an agent under test can read the program.

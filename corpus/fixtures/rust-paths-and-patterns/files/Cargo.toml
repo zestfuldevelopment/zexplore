@@ -1,0 +1,11 @@
+[package]
+name = "paths-and-patterns"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[lib]
+path = "src/lib.rs"
+
+# Keeps the fixture out of any enclosing workspace.
+[workspace]

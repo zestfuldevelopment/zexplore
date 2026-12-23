@@ -650,7 +650,6 @@ struct Graded {
     left_out: BTreeSet<Claim>,
     complete_claims: usize,
     false_completeness: Vec<String>,
-    other_false_completeness: Vec<String>,
     unanswered: Vec<String>,
 }
 
@@ -773,7 +772,7 @@ impl Fixture {
             if !results_missing && self.may_be_complete(question) {
                 to.complete_claims += labels.len();
             } else if labels.is_empty() {
-                to.other_false_completeness.push(shown_question);
+                to.false_completeness.push(shown_question);
             } else {
                 let labels = labels.iter().map(|label| self.fact(label));
                 to.false_completeness.extend(labels);
@@ -936,9 +935,8 @@ pub struct Report {
     not_found: BTreeMap<String, Grade>,
     wrong: BTreeSet<Claim>,
     overclaimed: BTreeSet<Claim>,
+    /// By label, or by request where no label asks the question.
     false_completeness: Vec<String>,
-    /// The same fault in questions that no label asks. It has no floor.
-    false_completeness_elsewhere: Vec<String>,
     /// The right symbol or target, with another kind than the label. It has no floor.
     other_kind: BTreeSet<Claim>,
     /// Claims that are neither right nor wrong: alias tokens, modules and their uses, and places
@@ -1050,7 +1048,6 @@ pub fn score(fixtures: &Path, results: &str) -> Result<Report> {
         wrong: BTreeSet::new(),
         overclaimed: BTreeSet::new(),
         false_completeness: vec![],
-        false_completeness_elsewhere: vec![],
         other_kind: BTreeSet::new(),
         left_out: BTreeSet::new(),
         unanswered: vec![],
@@ -1132,8 +1129,6 @@ impl Report {
         self.other_kind.extend(graded.other_kind);
         self.left_out.extend(graded.left_out);
         self.false_completeness.extend(graded.false_completeness);
-        self.false_completeness_elsewhere
-            .extend(graded.other_false_completeness);
         self.unanswered.extend(graded.unanswered);
     }
 

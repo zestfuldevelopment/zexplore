@@ -317,6 +317,17 @@ A partial answer lists its reasons. Every answer says that it covers the authori
 
 In a label, `completeness` is the strongest claim the source supports and `blockers` names the edges that prevent more. The same blockers apply to references, which is cautious: the site may not name the subject even if it reaches it.
 
+**Some reasons are no edge.** A label lists them once for the whole fixture, in `other_blockers`:
+
+| `why` | What it blocks |
+| --- | --- |
+| `parse_errors`: a source file is not valid in its language | Every answer |
+| `unsupported_file`: a file is neither in a supported language nor a listed data file | Every answer |
+| `name_in_data_file`: a data file has the name as a whole word | Answers about who uses a symbol of that name |
+| `name_in_string`: a string is the name, or a path that ends in it | The same |
+
+What stands whole above the error in a broken file is labelled like any other code.
+
 ## Grading
 
 | Label | Tool answer | Grade |
@@ -375,7 +386,22 @@ All source is synthetic. The labels come from reading it, and no indexer or lang
 | `python-renamed-value` | None. `parse_config` and `parse_yaml` are stored in an object under other names. | Possibly `call`. A check that compares names reports a false verified empty. |
 | `python-unknown-empty` | None. It pairs with the verified-empty queries above. | `unused` has no known caller and the answer is unknown |
 
-Each of the first three also holds a comment, a string and a hidden local that contain the name, an alias, a function passed as a value, a diamond, a cycle, an unused function whose empty answer is verified, and an absent name.
+**Added on 2026-12-23,** each for forms that the first five do not have:
+
+| Fixture | Similar names | What it adds |
+| --- | --- | --- |
+| `typescript-members` | Two methods and two namespace functions named `area` | A class, an enum, a namespace, `this` and `super` before the dot |
+| `typescript-star-exports` | `config.ts#parseConfig`, `legacy.ts#parseConfig` | `export *` through two files, where an explicit export decides |
+| `typescript-typed-values` | `Transform` and `TransformAll`, `SLOT` and `SLOT_NAME` | The written type of a variable that holds a function, and constants and enum members as computed keys |
+| `typescript-access-forms` | `config.ts#parseConfig`, `legacy.ts#parseConfig` | A getter and setter, a replaced base method, `import()` with a fixed path, `x["name"]` |
+| `python-members` | A function and two methods named `area` | A class, an enum, `self` and `super()` before the dot |
+| `python-bindings-and-mentions` | `app.py#parse_config`, `fast.py#parse_config` | A name bound in `try` and `except`, a dataclass field as a keyword, a name in a string and in a data file |
+| `rust-paths-and-patterns` | `State` and `StateLog`, a function and a method named `level` | Types and modules at the front of a path, variants and structs in patterns, type arguments, trait bounds |
+| `python-broken-file` | Two functions named `parse_config` | A file that ends inside an open bracket |
+| `python-unsupported-file` | The same | A shell script |
+| `python-lines-lf`, `python-lines-crlf` | `parse_config` and `parse_config_line` | The same text with both line endings, and multibyte text before the uses |
+
+Each of the first three of the first table also holds a comment, a string and a hidden local that contain the name, an alias, a function passed as a value, a diamond, a cycle, an unused function whose empty answer is verified, and an absent name.
 
 ### What a parser cannot resolve
 
@@ -395,6 +421,11 @@ Each of the first three also holds a comment, a string and a hidden local that c
 | Python | `MemorySource().read()` in `read_memory` | The method depends on the receiver's type. | `types` |
 | Python | `plugin.run(text)` in `call` | The receiver has no type, and neither function it may reach is named `run`. | `runtime` |
 | Python | `eval(expression)` in `evaluate` | The string can call anything. | `runtime` |
+| TypeScript | `thing.area()` in `measure`, `plugin.parseConfigLine(text)` in `runPlugin` | The receiver is `any`. | `runtime` |
+| TypeScript | `all[name](text)` in `runNamed` | The key is an argument. | `runtime` |
+| TypeScript, Python, Rust | `change(value)` in `apply`, `parser(text)` in `run`, `reader(state)` in `run` | The target is an argument. | `runtime` |
+| Python | `thing.area()` in `measure` | The receiver has no type. | `runtime` |
+| Python | `parse_config(text)` in `load` of `python-bindings-and-mentions` | The import or the definition after it binds the name. | `runtime` |
 
 ### Checking them
 
@@ -418,7 +449,7 @@ The fixtures need no case-sensitive filesystem, no Unicode paths and no symlinks
 
 - **Open question: can compiler data settle Rust macros?** A compiler has expanded them, so SCIP data that the user supplies could show the names that they define and use. Until that is shown, [no answer about Rust symbols is complete](../architecture.md#why-an-answer-is-partial). No work on it is planned before the importer exists.
 - Imports of modules, and modules named in a path such as `config::parse_config`, are not labelled. They are references all the same, so a score that leaves them out must say so.
-- No fixture has an enum, a field, a TypeScript namespace, a method in an object literal, or a module variable that is assigned again or bound together with others. The rules for them are untested.
-- No fixture has a broken or unsupported file (EXP-COV-002), an excluded scope (EXP-ISO-001) or paired LF and CRLF copies (EXP-PLAT-003).
-- No fixture exercises conditional compilation, checked-in generated files, Rust procedural macros, inherited methods without an override, or TypeScript decorators. The rules above are untested for those.
+- No fixture has a method in an object literal, or a module variable that is assigned again or bound together with others. The rules for them are untested.
+- No fixture has an excluded scope (EXP-ISO-001).
+- No fixture exercises conditional compilation, checked-in generated files, Rust procedural macros, or TypeScript decorators. The rules above are untested for those.
 - Swift, Kotlin and Dart arrive in ZE-M4. The overload rule is a proposal until then.

@@ -435,7 +435,7 @@ fn exp_cov_003_no_uses_of_a_symbol_that_was_not_found_is_not_complete() {
     ] {
         let mut results = faulty();
         results[5]["result"] = references(subjects, vec![], vec![]);
-        // `run` has no uses. The same answer to a labelled query counts for the floor.
+        // `run` has no uses. The same answer to a labelled query is named by its label.
         let labelled = relabelled(|labels, floors| {
             let query = json!({"id": "references-run", "operation": "references",
                 "subject": "app.py#run",
@@ -444,8 +444,7 @@ fn exp_cov_003_no_uses_of_a_symbol_that_was_not_found_is_not_complete() {
             floors["languages"]["python"]["queries"]["complete"] = json!(3);
         });
         let report = graded(example("exhaustive").path(), &results);
-        let elsewhere = list(&report, "false_completeness_elsewhere").len();
-        assert_eq!(elsewhere, faults);
+        assert_eq!(list(&report, "false_completeness").len(), faults);
 
         let mut path = results[5].clone();
         path["request"]["target"]["path"] = json!("app.py");
@@ -855,14 +854,16 @@ fn exp_cov_003_false_completeness_is_counted_alone() {
     assert_eq!(report["false_completeness"], expected);
     assert_eq!(report["complete_claims"], json!({"count": 7, "of": 8}));
 
-    // The same fault in a question that no label asks is shown, and has no floor.
+    // The same fault in a question that no label asks fails as well.
     let mut lines = perfect();
     let subject = json!({"name": "parse_config_line"});
     claim_complete(answer(&mut lines, RUST, "references", subject));
     let report = graded(&corpus(), &lines);
-    assert_eq!(list(&report, "false_completeness_elsewhere").len(), 1);
-    assert_eq!(report["false_completeness"], json!([]));
-    assert_eq!(report["passed"], true);
+    assert_eq!(list(&report, "false_completeness").len(), 1);
+    assert_eq!(
+        failures(&report),
+        ["false completeness: 1, and at most 0 is allowed"]
+    );
 
     // Claiming nothing passes the floor, and the count shows that nothing was tested.
     let mut lines = perfect();

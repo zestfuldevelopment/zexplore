@@ -1,0 +1,59 @@
+{
+  "schema_version": 1,
+  "id": "typescript-typed-values",
+  "description": "TypeScript names used only in a written type or as a computed key: the type of a variable that holds an arrow function, a constant and an enum member as keys. Transform and TransformAll, and SLOT and SLOT_NAME, are similar names.",
+  "requirements": ["EXP-COV-001", "EXP-ACC-001", "EXP-ACC-002", "EXP-ACC-003", "EXP-COV-003"],
+  "languages": ["typescript"],
+  "source": {"type": "embedded", "root": "files"},
+  "file_count": 5,
+  "tree_sha256": "17a423e90d9a550256b57c9df5a452743822c8c7ad6a7e6461e2f6d19c048e75",
+  "files": [
+    {
+      "path": "package.json",
+      "bytes": 90,
+      "sha256": "0288493270204e3ee801aa498f3fcdda10e8dbefab3026f56093a3ecd3c31db7",
+      "line_endings": "lf",
+      "language": null,
+      "role": "config"
+    },
+    {
+      "path": "src/keys.ts",
+      "bytes": 120,
+      "sha256": "9d6a408193bafa3c5a646eb1e71469645f782a65dc0302e42f731b94ec88542b",
+      "line_endings": "lf",
+      "language": "typescript",
+      "role": "source"
+    },
+    {
+      "path": "src/slots.ts",
+      "bytes": 617,
+      "sha256": "dfc518c3ebd2397b99c2f5d43126be085dab3ab5d9ecb6913aaead496b46a488",
+      "line_endings": "lf",
+      "language": "typescript",
+      "role": "source"
+    },
+    {
+      "path": "src/transform.ts",
+      "bytes": 295,
+      "sha256": "76511ec09aa4adf95f192265d35c3f7843cda7577c1287c879c7093751def475",
+      "line_endings": "lf",
+      "language": "typescript",
+      "role": "source"
+    },
+    {
+      "path": "tsconfig.json",
+      "bytes": 192,
+      "sha256": "cb1a4d1aa6ef78fd55b5edd6293052ff488fe37d0afae66c99e19a09a089f965",
+      "line_endings": "lf",
+      "language": null,
+      "role": "config"
+    }
+  ],
+  "excluded": [],
+  "filesystem": {
+    "requires_case_sensitive": false,
+    "requires_unicode_preserving": false,
+    "requires_symlinks": false,
+    "longest_path_bytes": 16
+  }
+}

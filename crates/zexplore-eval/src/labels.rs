@@ -24,10 +24,24 @@ pub struct Labels {
     tree_sha256: String,
     pub(crate) labelling: Labelling,
     derivation: Derivation,
+    #[serde(default)]
+    other_blockers: Vec<OtherBlocker>,
     pub symbols: Vec<Symbol>,
     pub edges: Vec<Edge>,
     pub(crate) text_matches: Vec<TextMatch>,
     pub queries: Vec<Query>,
+}
+
+/// What makes answers partial and is no edge.
+#[derive(Debug, Deserialize)]
+#[serde(tag = "why", rename_all = "snake_case", deny_unknown_fields)]
+enum OtherBlocker {
+    // These block every answer.
+    ParseErrors { file: String },
+    UnsupportedFile { file: String },
+    // These block the answers about who uses a symbol of that name.
+    NameInDataFile { site: Site },
+    NameInString { site: Site },
 }
 
 #[derive(Debug, PartialEq, Eq, Deserialize)]
@@ -145,6 +159,7 @@ enum Reason {
     UntypedReceiver,
     RuntimeImport,
     EvaluatedCode,
+    SeveralDefinitions,
 }
 
 #[derive(Debug, Deserialize)]
@@ -462,6 +477,38 @@ impl Labels {
                 }
             }
         }
+        for blocker in &self.other_blockers {
+            let (path, is_source, site) = match blocker {
+                OtherBlocker::ParseErrors { file } => (file, true, None),
+                OtherBlocker::UnsupportedFile { file } => (file, false, None),
+                OtherBlocker::NameInDataFile { site } => (&site.file, false, Some(site)),
+                OtherBlocker::NameInString { site } => (&site.file, true, Some(site)),
+            };
+            if !source.files.contains_key(path.as_str())
+                || source.parsed.contains(&path.as_str()) != is_source
+            {
+                problems.push(format!("other blocker: its reason does not fit {path}"));
+            }
+            let Some(site) = site else { continue };
+            if !source.holds(site) {
+                problems.push(misplaced("other blocker", site));
+            }
+            if !names.contains_key(site.text.as_str()) {
+                problems.push(format!(
+                    "other blocker: {:?} is not a labelled name",
+                    site.text
+                ));
+            }
+            let as_string = |m: &TextMatch| {
+                m.reason == MatchReason::String
+                    && (&m.site.file, m.site.line, m.site.column)
+                        == (&site.file, site.line, site.column)
+            };
+            if is_source && !self.text_matches.iter().any(as_string) {
+                problems
+                    .push(misplaced("other blocker", site).replace("is not at", "is no string at"));
+            }
+        }
         for m in &self.text_matches {
             if !source.holds(&m.site) {
                 problems.push(misplaced("text match", &m.site));
@@ -513,6 +560,8 @@ impl Labels {
             uncertain.iter().filter(may).copied().collect()
         };
         let known = |id: &str| self.symbols.iter().any(|s| s.id == id);
+        // The symbols whose users the answer lists.
+        let mut asked: BTreeSet<&str> = BTreeSet::new();
 
         let (results, mut blockers) = match (q.operation, &q.name, &q.subject, q.depth) {
             (Operation::Definitions, Some(name), None, None) => {
@@ -541,10 +590,8 @@ impl Labels {
                     edge: Some(e.id.clone()),
                     ..Hit::default()
                 };
-                (
-                    hits.into_iter().map(hit).collect(),
-                    hiding(&[subject.as_str()].into()),
-                )
+                asked.insert(subject);
+                (hits.into_iter().map(hit).collect(), hiding(&asked))
             }
             (Operation::Callers | Operation::Callees, None, Some(subject), Some(depth))
                 if known(subject) && depth > 0 =>
@@ -567,7 +614,8 @@ impl Labels {
                 let inner = all.iter().filter(|(_, d)| **d < depth).map(|(id, _)| *id);
                 let expanded: BTreeSet<_> = inner.chain([subject.as_str()]).collect();
                 let blockers = if callers {
-                    hiding(&expanded)
+                    asked = expanded;
+                    hiding(&asked)
                 } else {
                     let inside = |e: &&&Edge| expanded.contains(e.from.as_str());
                     uncertain.iter().filter(inside).copied().collect()
@@ -578,12 +626,31 @@ impl Labels {
         };
         blockers.sort_by_key(|e| e.number());
         Some(Answer {
-            completeness: match blockers.is_empty() {
+            completeness: match blockers.is_empty() && !self.blocked_otherwise(&asked) {
                 true => Completeness::Complete,
                 false => Completeness::Partial,
             },
             results,
             blockers: blockers.into_iter().map(|e| e.id.clone()).collect(),
+        })
+    }
+
+    /// Whether something that is no edge keeps an answer partial. `asked` holds the symbols whose
+    /// users the answer lists.
+    fn blocked_otherwise(&self, asked: &BTreeSet<&str>) -> bool {
+        let named = |text: &str| {
+            let own = |s: &Symbol| s.name == text && asked.contains(s.id.as_str());
+            let renamed = |e: &Edge| {
+                e.alias.as_deref() == Some(text)
+                    && e.to.as_deref().is_some_and(|to| asked.contains(to))
+            };
+            self.symbols.iter().any(own) || self.edges.iter().any(renamed)
+        };
+        self.other_blockers.iter().any(|b| match b {
+            OtherBlocker::ParseErrors { .. } | OtherBlocker::UnsupportedFile { .. } => true,
+            OtherBlocker::NameInDataFile { site } | OtherBlocker::NameInString { site } => {
+                named(&site.text)
+            }
         })
     }
 
@@ -644,6 +711,15 @@ impl Labels {
         };
         let opt = |v: &Option<String>| v.clone().unwrap_or_else(|| "-".into());
         let num = |v: Option<u32>| v.map_or_else(|| "-".into(), |n| n.to_string());
+        for blocker in &self.other_blockers {
+            let (why, at) = match blocker {
+                OtherBlocker::ParseErrors { file } => ("parse_errors", file.clone()),
+                OtherBlocker::UnsupportedFile { file } => ("unsupported_file", file.clone()),
+                OtherBlocker::NameInDataFile { site } => ("name_in_data_file", place(site)),
+                OtherBlocker::NameInString { site } => ("name_in_string", place(site)),
+            };
+            line(&["blocker", why, &at]);
+        }
         for s in &self.symbols {
             let pos = format!("{}:{}:{}", s.file, s.line, s.column);
             line(&["symbol", &s.id, &word(&s.kind), &pos]);
@@ -685,6 +761,10 @@ impl Labels {
         }
         digest::sha256(out.as_bytes())
     }
+}
+
+fn place(site: &Site) -> String {
+    format!("{}:{}:{}", site.file, site.line, site.column)
 }
 
 /// The name a unit variant has in JSON.

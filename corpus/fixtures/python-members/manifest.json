@@ -1,0 +1,35 @@
+{
+  "schema_version": 1,
+  "id": "python-members",
+  "description": "A Python function and two methods named area, with a class, an enum, self and super() before the dot, and a receiver without a type.",
+  "requirements": ["EXP-COV-001", "EXP-ACC-001", "EXP-ACC-002", "EXP-ACC-003", "EXP-COV-003"],
+  "languages": ["python"],
+  "source": {"type": "embedded", "root": "files"},
+  "file_count": 2,
+  "tree_sha256": "10a5804397875d04a2c1c9cd1e5ac33a9ef0aab1f175087c4ed703e80d51c010",
+  "files": [
+    {
+      "path": "shapes.py",
+      "bytes": 492,
+      "sha256": "6b0c02ede78513142c9f89af614c5e242cea6e22340e0825efc8ffe2fdc2a502",
+      "line_endings": "lf",
+      "language": "python",
+      "role": "source"
+    },
+    {
+      "path": "uses.py",
+      "bytes": 295,
+      "sha256": "5269cd7b742535291acb4e71f69c33403b145042db748e8e4ab2100d65029a09",
+      "line_endings": "lf",
+      "language": "python",
+      "role": "source"
+    }
+  ],
+  "excluded": [],
+  "filesystem": {
+    "requires_case_sensitive": false,
+    "requires_unicode_preserving": false,
+    "requires_symlinks": false,
+    "longest_path_bytes": 9
+  }
+}
