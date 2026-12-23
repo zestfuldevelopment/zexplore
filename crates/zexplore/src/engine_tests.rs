@@ -17,6 +17,8 @@ use zexplore_syntax::lang::extract;
 mod records;
 #[path = "search_tests.rs"]
 mod search;
+#[path = "types_tests.rs"]
+mod types;
 
 struct Project {
     dir: PathBuf,
@@ -208,6 +210,7 @@ impl Project {
         };
         for symbol in symbols {
             let name = symbol.qualified_name.rsplit('.').next().unwrap();
+            let name = name.split('~').next().unwrap();
             let text = line(&symbol.citation.path, symbol.name_at.line);
             assert!(text[symbol.name_at.column as usize - 1..].starts_with(name));
             line(&symbol.citation.path, symbol.citation.lines.last);

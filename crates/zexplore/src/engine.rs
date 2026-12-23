@@ -31,7 +31,7 @@ use zexplore_index::worktree::{
 };
 use zexplore_syntax::edges::{EdgeKind, Reason};
 use zexplore_syntax::evidence::{Evidence, EvidenceClass};
-use zexplore_syntax::facts::{Gaps, Language, Lines, Position};
+use zexplore_syntax::facts::{Gaps, Language, Lines, Position, SymbolKind};
 use zexplore_syntax::lang::Grammar;
 
 /// How many files or sites a reason lists. Its total counts all of them.
@@ -652,7 +652,7 @@ impl Work<'_> {
     ) -> Result<Vec<Gap>, Stop> {
         let mut escapes = false;
         for subject in subjects {
-            escapes |= self.escapes(subject)?;
+            escapes |= !self.cannot_be_called(subject)? && self.escapes(subject)?;
         }
         let (mut in_data, mut open) = (BTreeSet::new(), vec![]);
         for name in names {
@@ -764,6 +764,26 @@ impl Work<'_> {
         Ok(self.view.open_sites(which, limit, current)?)
     }
 
+    /// Whether no call can reach the symbol, however it is passed on: a TypeScript interface, type
+    /// alias or enum member.
+    ///
+    /// Such a name can also stand for something that runs, as with `interface Turn` beside
+    /// `class Turn`. Then this is false, also where the rules call them two symbols.
+    fn cannot_be_called(&self, subject: &StoredDefinition) -> Result<bool, Stop> {
+        use SymbolKind::{EnumMember, Interface, TypeAlias};
+        let never_runs = |kind| matches!(kind, EnumMember | Interface | TypeAlias);
+        let language = Grammar::from_path(&subject.path).map(Grammar::language);
+        if language != Some(Language::TypeScript) || !never_runs(subject.kind) {
+            return Ok(false);
+        }
+        let place = without_numbers(&subject.qualified_name);
+        let named = self.view.definitions(&subject.name.text)?;
+        let mut here = named.iter().filter(|other| {
+            other.path == subject.path && without_numbers(&other.qualified_name) == place
+        });
+        Ok(here.all(|other| never_runs(other.kind)))
+    }
+
     /// Whether the symbol is used as a value, so that a call under any name may reach it.
     ///
     /// A use outside the requested scope counts too. It can bring the symbol to a call inside.
@@ -809,6 +829,15 @@ impl Work<'_> {
                 .filter(|_| is_whole),
         }
     }
+}
+
+/// The name without the `~2` that tells symbols of one name apart.
+fn without_numbers(qualified_name: &str) -> String {
+    let mut parts = qualified_name.split('~');
+    let first = parts.next().unwrap_or_default().to_owned();
+    parts.fold(first, |name, part| {
+        name + part.trim_start_matches(|c: char| c.is_ascii_digit())
+    })
 }
 
 /// The sites in the order given, each place once. `total` is their number if not all are given.

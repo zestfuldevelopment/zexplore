@@ -306,7 +306,7 @@ A data file holds no code, such as `Cargo.toml` or a README. It does not have to
 
 Rule 5 needs care, because comparing names is not enough. A function can reach an unknown receiver under another name: stored in a property, passed as an argument, or set with `setattr`. A tool may rule out the unresolved sites in scope for a symbol only when it can show all of these:
 
-- **It never escapes as a value.** Every use of its names and aliases is a direct call, an import or a re-export. Passing, storing, returning or decorating it is an escape. So is reading a method without calling it.
+- **It never escapes as a value.** Every use of its names and aliases is a direct call, an import or a re-export. Passing, storing, returning or decorating it is an escape. So is reading a method without calling it. This does not apply to [types and enum members](#types-and-enum-members).
 - **No unresolved site uses one of its names.** This covers its own name, its aliases and exported names, both for calls and for member reads on an unknown receiver.
 - **Nothing in scope reads or writes its module, its class or an object that holds it by a computed name.** Examples are `getattr`, `setattr`, `globals()` and `object[key]`. If the object being accessed is unknown, it counts.
 - **No evaluated code or import by a computed name is in scope.** These rule out nothing, so they make every caller and reference query over their scope partial.
@@ -318,6 +318,18 @@ An unresolvable site stays a blocker even when all its candidates are known, bec
 A partial answer lists its reasons. Every answer says that it covers the authorized scope, in the same words whether or not anything was left out. It never reveals that something was withheld, or any name, count or edge from outside the scope (EXP-ISO-001).
 
 In a label, `completeness` is the strongest claim the source supports and `blockers` names the edges that prevent more. The same blockers apply to references, which is cautious: the site may not name the subject even if it reaches it.
+
+#### Types and enum members
+
+**No open call reaches a TypeScript interface, type alias or enum member,** because none of them can be called. A type does not exist when the program runs. An enum member is a number or a string. So using one as a type or passing it on is no escape. The other three points still apply: an unresolved site with its name, a computed name and evaluated code all count.
+
+This covers the symbol itself and nothing else. These stay as they are:
+
+- **The members of an interface,** because a method declared there can be reached by a call.
+- **A name that also stands for something else** in the same file and container, such as `interface Turn` beside `class Turn` or `function Turn`. It is as cautious as the most cautious of them, also where they are [two symbols](#typescript-types-and-values).
+- **The enum itself, constants and fields,** and everything in Python and Rust. A constant can hold a class, and a Rust variant such as `Left(u8)` can be called.
+
+The proof relies on the check of [written places](#written-places). It names a use that the resolver does not know.
 
 ### Written places
 
