@@ -64,7 +64,7 @@ Objects that outside code could assemble are not considered. For example, a call
 
 A symbol is one definition in one snapshot. Its label ID is `<path>#<qualified name>`, for example `src/legacy.rs#parse_config`. Names are joined with `.`. A Rust trait method names its implementation, as in `src/source.rs#<FileSource as Source>.read`. A path followed by an empty name, `src/legacy.rs#`, is the file's module and owns top-level code.
 
-Two definitions with the same qualified name in one file get `~2`, `~3` and so on in source order. This covers conditional compilation and Python redefinition.
+Two definitions with the same qualified name in one file get `~2`, `~3` and so on in source order. This covers conditional compilation and Python redefinition. [Which one a use means](#several-definitions-with-one-name) depends on what the source shows.
 
 **Match a tool's definition to a label by the position of its name, never by the ID string.** Tools spell identities differently.
 
@@ -73,6 +73,9 @@ Two definitions with the same qualified name in one file get `~2`, `~3` and so o
 | Same name in two modules | Two symbols. |
 | Overloads that share one body (TypeScript, Python `typing.overload`) | One symbol at the implementation. The signatures are listed in `declarations`, and a match on any of them counts. |
 | Overloads with separate bodies (Swift, Kotlin) | One symbol each. |
+| Getter and setter of one property: `get value()` and `set value(n)` in TypeScript, `@property` with `@value.setter` or `@value.deleter` in Python | One symbol, a `method`, at the first of them. The others are listed in `declarations`, and a match on any of them counts. Reading and assigning the property both refer to it. In TypeScript a static property and one of the instance are two symbols. |
+| TypeScript declarations of one name that [merge](#typescript-types-and-values) | One symbol. The others are listed in `declarations`, and a match on any of them counts. |
+| TypeScript type and value of one name that do not merge, such as `interface Config` and `function Config` | [Two symbols](#typescript-types-and-values). |
 | Re-export or import alias | Not a symbol. It is another name for the same symbol. |
 | Decorated definition | One symbol: the function as written. A use of the name refers to it even if the decorator returns a wrapper. |
 | Definition produced by a macro | A symbol at the token that supplies its name, with `requires: expansion`. |
@@ -143,6 +146,67 @@ A name in a comment, a string or a hidden local is a **text match**, never an ed
 | `unresolvable` | No single target follows from the source. `candidates` lists what the source shows it may reach. |
 
 A `dispatch` label may also have an incomplete list, for example when an implementation is generated and absent. `candidates_complete` is true when the source shows that nothing else labelled can be reached. It is always false for evaluated code and for modules imported by a computed name.
+
+### Several definitions with one name
+
+A file can define `pick` and `pick~2`. **A use of `pick` is `exact` if, in every order in which the code as written can run, only one definition can be meant when the use runs.** If two or more can, it is `unresolvable`, and `candidates` lists all of them. This rule decides. The tables and examples below show common cases and are not complete.
+
+- **`unresolvable` says something about the source, not about the labeller.** A labeller who cannot decide a case marks it as unsure, and it is settled like a difference between two labellers.
+- **A tool that names one of several candidates as certain is wrong,** also when it happens to be the one that runs, because the source does not show that.
+- **A tool may be more cautious than this rule.** If it leaves an `exact` use unresolved, it misses a reference but states nothing false.
+
+#### Python names that are bound more than once
+
+Here every statement counts that binds the name: `def`, `class`, an import, an assignment and `del`, also inside a function through `global`. A star import counts if it can bring the name. Overloads that share one body, and the getter and setter of one property, count as one binding. So this can concern a name with one definition or none. A variable that is only ever assigned stays [one symbol](#symbols), and its uses are not affected.
+
+**A binding is unconditional** if it stands directly in the file or class body, outside `if`, `match`, `for`, `while`, `try` and `with`. Any condition can be true or false, and an exception can end a `try` or `with` block before the binding runs.
+
+| Use | Meant |
+| --- | --- |
+| Outside functions, in the same file. The use itself may stand in an `if`, such as `if __name__ == "__main__":` | The last binding above it, if that one is unconditional. Not in a loop that binds the name again |
+| In a function that stands below the last binding of the file | That binding, if it is unconditional |
+| In a function that stands above a later binding | `unresolvable`, because the function can run before or after it |
+| In another file, by an import or as `module.pick` | The last binding of the file, if it is unconditional and no chain of imports leads from that file back to the one with the use |
+| A method or attribute that a class body binds more than once, used outside that body | The last binding in the class body, if it is unconditional |
+
+If a function binds the name through `global`, only uses outside functions and above the first such function can still be `exact`. The rule above also decides what the table leaves out. In `if fast:` with `def pick` and a call below it in the same block, for example, the call means that `def`.
+
+**What the use means follows from the binding:**
+
+- **`def` or `class`:** that definition.
+- **An import:** what the import names, if that is `exact` itself.
+- **An assignment after a definition or import,** such as `pick = other`: the use is `unresolvable`, and `candidates` is incomplete unless the source shows what else the name can be. The assignment is not a symbol.
+
+#### Definitions under Rust `#[cfg]` conditions
+
+They are `unresolvable`, unless the conditions around the use imply the condition of one definition and rule out all the others. A call under `#[cfg(unix)]` is not enough for `#[cfg(target_os = "linux")]`, because macOS is also `unix`.
+
+#### Names that the language tells apart
+
+Not every `~2` is in doubt. These uses are `exact` by the ordinary rules of the language: functions of one name in two separate blocks, a Rust module and a function of one name, and Rust methods of one name in `impl` blocks for `Wrapper<u32>` and `Wrapper<String>` where the type of the receiver is known.
+
+#### TypeScript types and values
+
+**These merge into one symbol** if they are in the same file and the same scope:
+
+| Declarations | The symbol stands at |
+| --- | --- |
+| A class with interfaces, namespaces or both | The class |
+| A function or an enum with namespaces | The function or the first enum |
+| Several interfaces, several enums or several namespaces | The first |
+
+The members of all of them belong to that symbol.
+
+**Everything else that TypeScript allows is separate symbols:** an interface or type alias beside a function, a variable or a namespace, and a variable beside a namespace that holds only types. A variable here is any `const`, `let` or `var`. The later ones get `~2` and `~3`. The place of a use shows which one it means, so the use is `exact`:
+
+| Place | Means |
+| --- | --- |
+| A type: `x: Config`, `implements Config`, `interface A extends Config`, a type argument | The interface or type alias |
+| A value: `Config()`, `new Config()`, `class A extends Config`, and all of what follows `typeof`, as in `typeof Config` and `typeof Config.Part` | The function or variable, or a namespace that holds values |
+| Before a dot in a type without `typeof`, as in `x: Config.Part`, or in `import P = Config.Part` | The namespace |
+| An import, export or re-export of the name, also with `type` | Each of them, with one edge for each |
+
+If the one that is meant has merged with others, the target is their common symbol. A function that has merged with a namespace, for example, can still stand beside an interface of the same name.
 
 ### Least evidence
 
