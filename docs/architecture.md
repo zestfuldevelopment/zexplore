@@ -104,7 +104,7 @@ Every result has a `version`, a whole number that is now 1. That includes `denie
 | Any other value, such as the kind of a symbol | Shows that value as unknown. An `empty` value it does not know means `unknown`. |
 
 - **If parts of a result disagree, the weaker one counts.** With the status `complete` and a reason why the answer is partial, the answer is partial.
-- **A symbol can be declared in several places,** such as a property with a getter and a setter. Then it has a list `declarations` with the position of the name and a citation for each of the others. The list is left out if there are none.
+- **A symbol can be declared in several places,** such as a property with a getter and a setter. Its `name_at` and `citation` are its definition, and an answer is complete with them alone. `declarations` lists the further places, each with `name_at` and `citation`, and is left out if there are none. A reader that does not know the list can ignore it.
 - **A key that occurs twice in one object makes the result unreadable,** because JSON readers disagree about which one counts. The outcome is unknown.
 - **What zexplore may add without a new version:** a field that a reader can ignore without taking the result for more than it is, a reason code, a reason why an answer is partial, an evidence class, a note, or a kind of symbol or use. Anything else needs a new version, such as a new status or another meaning for something that exists.
 - **Not stable before ZE-M2.** Until the CLI and MCP return results, names can change while the version stays 1.

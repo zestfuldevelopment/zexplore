@@ -1037,6 +1037,12 @@ fn samples() -> Vec<(&'static str, String)> {
         json!({"version": 1, "operation": "callers", "target": target}),
     );
 
+    let code = "class Box:\n    @property\n    def size(self):\n        return self._size\n\n    \
+                def sizes(self):\n        return [self.size]\n\n    @size.setter\n    \
+                def size(self, value):\n        self._size = value\n";
+    let property = Project::new("sample-declarations", &[("box.py", code)], &[]);
+    let declarations = text(5, property.ask(definitions("size")));
+
     // The rest is made up, each by changing one real result.
     let edit = |text: &str, old: &str, new: &str| {
         assert_eq!(text.matches(old).count(), 1, "{old}");
@@ -1065,6 +1071,7 @@ fn samples() -> Vec<(&'static str, String)> {
     vec![
         ("complete", complete),
         ("partial", partial),
+        ("declarations", declarations),
         ("denied", denied),
         ("unsupported", unsupported),
         ("unknown-version", version),
