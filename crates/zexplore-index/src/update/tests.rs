@@ -93,7 +93,7 @@ fn rows(index: &Path) -> Vec<String> {
     let queries = [
         "SELECT 'snapshot', snapshot FROM generation".to_owned(),
         "SELECT 'file', path, entry, content, state, parse_errors, depth_cutoffs,
-             possible_macro_calls, problem, open_sites, hex(facts) FROM file"
+             possible_macro_calls, problem, open_sites, edges_digest, hex(facts) FROM file"
             .into(),
         format!(
             "SELECT 'definition', {own}, name, kind, line, column, first, last FROM definition"
@@ -401,6 +401,29 @@ fn exp_perf_002_no_edit_parses_nothing_and_one_edit_parses_one_file() {
         &dir.clean(Scope::whole()),
         "one edit",
     );
+}
+
+/// The edges of the file say the same before and after: "the first function here calls that one".
+#[test]
+fn exp_fresh_001_a_renamed_caller_is_named_although_its_edges_are_the_same() {
+    let dir = Dir::new(SIMILAR);
+    let updater = dir.whole();
+    updater.update(ANY).unwrap();
+    let caller = || {
+        let mut reader = Reader::open(&updater.index, &updater.configuration()).unwrap();
+        let view = reader.view().unwrap();
+        let of = view.definition("app/legacy.py", "parse_config").unwrap();
+        let sites = view.references(of.unwrap().key).unwrap();
+        sites.into_iter().find_map(|site| site.from).unwrap()
+    };
+    assert_eq!(caller(), "migrate");
+    dir.write(
+        "app/migrate.py",
+        &SIMILAR[4].1.replace("migrate", "convert"),
+    );
+    updater.update(ANY).unwrap();
+    assert_eq!(caller(), "convert");
+    assert_same(&rows(&updater.index), &dir.clean(Scope::whole()), "renamed");
 }
 
 #[test]
