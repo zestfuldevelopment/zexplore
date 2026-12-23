@@ -13,7 +13,8 @@ A grader gets the question, its label and the answer text, under an ID the harne
 the `id`, the mark, the reason or the `canary` from these files.
 
 The answers are not part of the answer key, so `corpus.lock.json` leaves them out. Record their own digest,
-which also binds the labels they were marked against, before a grader first sees them:
+which also binds the labels they were marked against, before a grader first sees them. The
+[recorded value](../../docs/evaluation/corpus.md#recorded-digests) comes from:
 
 ```sh
 cargo run --release --manifest-path corpus/repos/verify/Cargo.toml -- --cache <dir> freeze \

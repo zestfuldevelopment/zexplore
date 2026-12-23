@@ -53,7 +53,7 @@ Every failed result has a reason with a stable, machine-readable code and a text
 
 | Code | Meaning | Work started |
 | --- | --- | --- |
-| `unsupported` | Well formed, but this version does not offer it. The reason names the part: operation, target, depth, limits or version. | No |
+| `unsupported` | Well formed, but this version does not offer it. The reason names the part: operation, target, depth, limits, destinations or version. | No |
 | `invalid` | Malformed, such as a missing target, depth 0 or a correlation ID that is not a lowercase UUID | No |
 | `read_error`, `provider_error`, `internal_error` | Something failed after the request was accepted | Yes |
 
@@ -130,7 +130,7 @@ The first cause recorded ends the request. If several are pending at the same ch
 
 ### Destinations
 
-A destination is a provider that receives data from the request. From ZE-M3 a request can name the ones it permits, in a field called `destinations` (EXP-PRIV-005).
+A destination is a provider that receives data from the request. From ZE-M3 a request can name the ones it permits, in a field called `destinations` (EXP-PRIV-005). Before that, a request with this field is `unsupported`, also when the list is empty, because a caller must not believe that the list was checked.
 
 | `destinations` | Meaning |
 | --- | --- |
