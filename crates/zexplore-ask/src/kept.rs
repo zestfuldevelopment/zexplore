@@ -9,8 +9,10 @@ use std::fs::File;
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::ops::Range;
 use std::path::Path;
+use std::time::{Duration, Instant};
 
 const NAME: &str = "answers.jsonl";
+const PATIENCE: Duration = Duration::from_secs(2);
 
 pub struct Kept {
     file: File,
@@ -42,8 +44,15 @@ impl Kept {
         let mut options = File::options();
         let options = options.read(true).write(true).create(true);
         let mut file = options.open(&path).map_err(failed)?;
-        file.try_lock()
-            .map_err(|_| "another run is using this work folder")?;
+        // A run that was just killed, or a program that it was starting, can be there a little
+        // longer.
+        let start = Instant::now();
+        while file.try_lock().is_err() {
+            if start.elapsed() > PATIENCE {
+                return Err("another run is using this work folder".into());
+            }
+            std::thread::sleep(PATIENCE / 40);
+        }
         // An index takes seconds, and the last one may be half written.
         for index in indexes.iter().map(|index| work.join(index)) {
             if index.exists() {

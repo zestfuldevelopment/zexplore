@@ -635,7 +635,15 @@ fn exp_acc_001_kept_answers_of_another_engine_or_other_files_are_refused() {
     let held = fs::File::open(&path).unwrap();
     held.lock().unwrap();
     refused("another run is using this work folder");
-    held.unlock().unwrap();
+    // One that is about to end is only waited for.
+    f.begin_again(kept.as_bytes());
+    std::thread::scope(|scope| {
+        scope.spawn(|| {
+            std::thread::sleep(std::time::Duration::from_millis(300));
+            held.unlock().unwrap();
+        });
+        f.recorded(&f.sample());
+    });
 
     // A file that zexplore does not read counts too, because an answer can depend on it.
     f.write("copy/notes.txt", "parse\n");
