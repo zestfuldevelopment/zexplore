@@ -160,6 +160,38 @@ fn exp_cov_002_a_module_that_is_passed_on_takes_its_symbols_with_it() {
         ),
         // The package has the module as an attribute.
         ("package", "import pkg.plugins\nregister(pkg)\n", true),
+        // `hasattr` gives a boolean, and `getattr` with a written name reads one member.
+        (
+            "hasattr",
+            "from pkg import plugins\nhasattr(plugins, 'save')\n",
+            false,
+        ),
+        (
+            "getattr dunder",
+            "from pkg import plugins\nfile = getattr(plugins, '__file__', None)\n",
+            false,
+        ),
+        (
+            "getattr read from",
+            "from pkg import plugins\nprint(getattr(plugins, 'save').__name__)\n",
+            false,
+        ),
+        (
+            "getattr of the whole",
+            "from pkg import plugins\nregister(getattr(plugins, '__dict__'))\n",
+            true,
+        ),
+        // The member may be a module, and its name says nothing of what that one holds.
+        (
+            "getattr of a module",
+            "import pkg.plugins\nregister(getattr(pkg, 'plugins'))\n",
+            true,
+        ),
+        (
+            "getattr redefined",
+            "from other import getattr\nfrom pkg import plugins\ngetattr(plugins, '__file__')\n",
+            true,
+        ),
     ];
     for (name, main, is_open) in python {
         let main = format!("{main}{run}");

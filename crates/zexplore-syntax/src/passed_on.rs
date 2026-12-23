@@ -19,6 +19,7 @@ pub fn passed_on(grammar: Grammar, source: &[u8]) -> BTreeSet<Position> {
     let tree = grammar.parser().parse(source, None);
     let tree = tree.expect("a parser with a language and no time limit returns a tree");
     let language = grammar.language();
+    let has_builtins = language == Language::Python && has_builtins(tree.root_node(), source);
     let mut found = BTreeSet::new();
     each_node(tree.root_node(), |node| {
         // An import says what a name stands for and passes nothing on.
@@ -37,7 +38,10 @@ pub fn passed_on(grammar: Grammar, source: &[u8]) -> BTreeSet<Position> {
                 // `{ name }` in a pattern keeps all of the member.
                 | "shorthand_property_identifier_pattern"
         );
-        if is_name && !is_only_read_from(node, language, source) {
+        if is_name
+            && !is_only_read_from(node, language, source)
+            && !(has_builtins && is_reflected(node, language, source))
+        {
             found.insert(position(node));
         }
         if let Some((_, path)) = loaded(node, language, source)
@@ -48,6 +52,79 @@ pub fn passed_on(grammar: Grammar, source: &[u8]) -> BTreeSet<Position> {
         !is_import
     });
     found
+}
+
+/// Whether `getattr` and `hasattr` are Python's own: the file only ever calls them.
+fn has_builtins(root: Node, source: &[u8]) -> bool {
+    let mut is_own = true;
+    each_node(root, |node| {
+        let is_one = matches!(&source[node.byte_range()], b"getattr" | b"hasattr");
+        if node.kind() == "identifier" && is_one {
+            let parent = node.parent();
+            is_own &= parent.is_some_and(|p| {
+                p.kind() == "call" && p.child_by_field_name("function") == Some(node)
+            });
+        }
+        true
+    });
+    is_own
+}
+
+/// Whether the name, or the chain that it ends, stands in `hasattr(name, ..)`, which gives a
+/// boolean, or in `getattr(name, "member")` that reads one member as `name.member` does. The
+/// member may be a module itself, so only a double-underscore name or a result that is read
+/// from or called counts.
+fn is_reflected(name: Node, language: Language, source: &[u8]) -> bool {
+    let mut whole = name;
+    if let Some(parent) = whole.parent()
+        && parent.kind() == "attribute"
+        && parent.child_by_field_name("attribute") == Some(whole)
+    {
+        whole = parent;
+    }
+    let Some(arguments) = whole.parent().filter(|p| p.kind() == "argument_list") else {
+        return false;
+    };
+    let Some(call) = arguments.parent().filter(|p| p.kind() == "call") else {
+        return false;
+    };
+    if arguments.named_child(0) != Some(whole) {
+        return false;
+    }
+    let function = call.child_by_field_name("function");
+    match function.map(|f| &source[f.byte_range()]) {
+        Some(b"hasattr") => true,
+        Some(b"getattr") => {
+            let member = arguments.named_child(1).and_then(|m| written(m, source));
+            member.is_some_and(|member| {
+                let is_of_the_whole = matches!(
+                    member.as_str(),
+                    "__dict__" | "__getattr__" | "__getattribute__"
+                );
+                let is_dunder = member.starts_with("__") && member.ends_with("__");
+                let is_called = call.parent().is_some_and(|p| {
+                    p.kind() == "call" && p.child_by_field_name("function") == Some(call)
+                });
+                !is_of_the_whole
+                    && (is_dunder || is_called || is_only_read_from(call, language, source))
+            })
+        }
+        _ => false,
+    }
+}
+
+/// The value of a string that is written out in full, and not empty.
+fn written(string: Node, source: &[u8]) -> Option<String> {
+    let mut cursor = string.walk();
+    let is_computed = (string.named_children(&mut cursor))
+        .any(|p| matches!(p.kind(), "interpolation" | "template_substitution"));
+    if is_computed || !matches!(string.kind(), "string" | "template_string") {
+        return None;
+    }
+    let text = std::str::from_utf8(&source[string.byte_range()]).unwrap_or_default();
+    let value = text.trim_start_matches(|c: char| c.is_ascii_alphabetic());
+    let value = value.trim_matches(['"', '\'', '`']);
+    (!value.is_empty()).then(|| value.to_owned())
 }
 
 /// The modules below `root` that a string loads, each with the path as it is looked up and at the
@@ -94,17 +171,7 @@ fn position(node: Node) -> Position {
 /// out is an open site of its own.
 fn loaded<'t>(node: Node<'t>, language: Language, source: &[u8]) -> Option<(String, Node<'t>)> {
     let text = |n: Node| std::str::from_utf8(&source[n.byte_range()]).unwrap_or_default();
-    // The value of a string that is written out in full.
-    let string = |n: Node<'t>| {
-        let mut cursor = n.walk();
-        let parts: Vec<Node> = n.named_children(&mut cursor).collect();
-        let is_written = matches!(n.kind(), "string" | "template_string")
-            && !(parts.iter())
-                .any(|p| matches!(p.kind(), "interpolation" | "template_substitution"));
-        let value = text(n).trim_start_matches(|c: char| c.is_ascii_alphabetic());
-        let value = value.trim_matches(['"', '\'', '`']);
-        (is_written && !value.is_empty()).then(|| (value.to_owned(), n))
-    };
+    let string = |n: Node<'t>| written(n, source).map(|value| (value, n));
     let argument = |at: u32| node.child_by_field_name("arguments")?.named_child(at);
     match (language, node.kind()) {
         (Language::TypeScript, "import_statement") => {
