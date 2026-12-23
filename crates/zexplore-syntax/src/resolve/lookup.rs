@@ -2,6 +2,7 @@
 
 use std::collections::HashMap;
 
+use super::builtins;
 use super::modules::Module;
 use super::{Item, Key, World};
 use crate::facts::{
@@ -165,6 +166,10 @@ impl World<'_> {
             let hidden = language == Language::Python && here.kind == ScopeKind::Type && s != scope;
             if !hidden {
                 let own = self.bound(file, s, name, Some(at), trail);
+                // An import that leads nowhere still takes the name.
+                if own == Some(Found::Missing) {
+                    return Found::Missing;
+                }
                 if let Some(found) = own.and_then(|f| self.filter(f, want, language)) {
                     return found;
                 }
@@ -191,6 +196,34 @@ impl World<'_> {
             true => Found::External,
             false => Found::Missing,
         }
+    }
+
+    /// Whether a declaration or an import in reach takes `name`, wherever it leads.
+    pub(super) fn takes(&self, file: usize, scope: ScopeId, name: &str) -> bool {
+        let facts = self.files[file].facts;
+        let mut s = scope;
+        loop {
+            let here = &facts.scopes[s];
+            let hidden =
+                facts.language == Language::Python && here.kind == ScopeKind::Type && s != scope;
+            let taken = here.names.get(name).into_iter().flatten();
+            if !hidden && { taken }.any(|b| !matches!(b, Binding::Local { .. })) {
+                return true;
+            }
+            if facts.language == Language::Rust && here.kind == ScopeKind::Module {
+                return false;
+            }
+            match here.parent {
+                Some(parent) => s = parent,
+                None => return false,
+            }
+        }
+    }
+
+    /// Whether `name` is the language's own, with no declaration here to hide it.
+    pub(super) fn builtin(&self, file: usize, scope: ScopeId, name: &str) -> bool {
+        builtins::is_builtin(self.files[file].facts.language, name)
+            && !self.takes(file, scope, name)
     }
 
     /// What `scope` itself declares or imports as `name`, or `None` if it does neither. A
@@ -416,9 +449,13 @@ impl World<'_> {
             name => {
                 let lexical = self.lexical(file, scope, name, at, Want::Container, trail);
                 match lexical {
-                    Found::Missing | Found::Local { .. } => match self.crate_named(name) {
+                    // `T::new` of a generic `T` is whatever `T` turns out to be.
+                    Found::Local { .. } => Found::Missing,
+                    Found::Missing if self.takes(file, scope, name) => Found::Missing,
+                    Found::Missing => match self.crate_named(name) {
                         Some(root) => Found::Items(vec![Item::File(root)]),
-                        None => Found::External,
+                        None if self.leaves(file, name) => Found::External,
+                        None => Found::Missing,
                     },
                     found => found,
                 }

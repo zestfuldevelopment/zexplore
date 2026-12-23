@@ -499,3 +499,77 @@ fn exp_acc_006_every_file_names_the_producer_and_version_of_its_edges() {
         assert!(producer.version.contains(grammar), "{path}");
     }
 }
+
+#[test]
+fn exp_acc_001_a_type_parameter_is_not_the_type_of_the_same_name() {
+    let rust = "pub struct Item;\nimpl Item { pub fn new() -> Item { Item } }\nfn f<Item: Default>(x: Item) -> Item { Item::default() }\n";
+    let edges = of(&[("src/lib.rs", rust)], "src/lib.rs");
+    // Only the `impl` block's own uses reach the struct.
+    let reaching = edges.iter().filter(|e| e.ends_with("src/lib.rs#Item"));
+    assert!(reaching.clone().count() > 0);
+    let resolved = resolve(&Memory::of(&[("src/lib.rs", rust)]));
+    for edge in &resolved["src/lib.rs"].edges {
+        if edge.name.at.line == 3 {
+            assert_eq!(claimed(edge), None, "{edge:?}");
+        }
+    }
+    let typescript = "export class Item {}\nexport type A<Item> = Item[];\nexport function f<Item>(x: Item): Item { return x; }\nexport let g: <Item>(x: Item) => Item;\n";
+    assert_eq!(of(&[("a.ts", typescript)], "a.ts"), [""; 0]);
+}
+
+#[test]
+fn exp_acc_001_a_name_that_may_be_in_the_repository_is_not_external() {
+    let toml = "[package]\nname = \"demo\"\n[dependencies]\nserde = \"1\"\n";
+    let lib = "cfg_any! { pub mod hidden; pub struct Gate; }\npub mod user;\n";
+    let user = "use crate::hidden::Thing;\nfn f() {\n    Thing::make();\n    Gate::open();\n    serde::to();\n    Vec::new();\n}\n";
+    let files = [
+        ("Cargo.toml", toml),
+        ("src/lib.rs", lib),
+        ("src/user.rs", user),
+        ("src/hidden.rs", "pub struct Thing;\n"),
+    ];
+    let edges = of(&files, "src/user.rs");
+    let external = |name: &str| {
+        edges
+            .iter()
+            .filter(|e| e.starts_with(&format!("{name} calls ")))
+            .map(|e| e.ends_with(" external"))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(external("make"), [false], "{edges:?}");
+    assert_eq!(external("open"), [false], "{edges:?}");
+    assert_eq!(external("to"), [true], "{edges:?}");
+}
+
+#[test]
+fn exp_acc_001_super_is_looked_up_in_the_base_class() {
+    let python = "class Base:\n    def save(self):\n        pass\nclass Child(Base):\n    def save(self):\n        super().save()\n";
+    let edges = of(&[("a.py", python)], "a.py");
+    let want = "save calls Syntactic -> a.py#Base.save";
+    assert!(edges.iter().any(|e| e.ends_with(want)), "{edges:?}");
+}
+
+#[test]
+fn exp_acc_001_a_field_of_a_field_is_not_a_field_of_the_first() {
+    let typescript = "export interface B { n: number }\nexport interface A { b: B; x: number }\nexport function f(a: A) { return a.b.x; }\nexport class K { b: B; x: number; g() { return this.b.x; } }\n";
+    let rust = "pub struct B;\nimpl B { pub fn go(&self) {} }\npub struct A { b: B }\nimpl A { pub fn go(&self) {} pub fn f(&self) { self.b.go(); } }\npub fn g(a: A) { a.b.go(); }\n";
+    for (path, source, name) in [("a.ts", typescript, "x"), ("src/lib.rs", rust, "go")] {
+        let edges = of(&[(path, source)], path);
+        let uses: Vec<&String> = edges
+            .iter()
+            .filter(|e| e.starts_with(&format!("{name} ")))
+            .collect();
+        assert!(!uses.is_empty(), "{edges:?}");
+        assert!(uses.iter().all(|e| e.contains("unresolved")), "{edges:?}");
+    }
+}
+
+#[test]
+fn exp_acc_001_a_method_does_not_hide_a_builtin_from_its_neighbours() {
+    let python = "class C:\n    def tuple(self):\n        return tuple([1])\n";
+    let edges = of(&[("a.py", python)], "a.py");
+    assert!(
+        edges.iter().any(|e| e == "tuple calls Syntactic external"),
+        "{edges:?}"
+    );
+}

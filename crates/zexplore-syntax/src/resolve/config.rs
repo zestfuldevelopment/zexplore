@@ -269,12 +269,16 @@ fn conditions(value: &Value, star: &str, found: &mut Vec<String>, depth: u32) {
 /// A `Cargo.toml` with a package.
 #[derive(Clone, Debug)]
 pub(super) struct Crate {
+    /// The directory of the manifest.
+    pub dir: String,
     /// The name that other crates use for the library.
     pub name: String,
     /// The library's root file.
     pub lib: String,
     /// Other root files that the manifest names.
     pub others: Vec<String>,
+    /// The names that paths use for the crates it depends on.
+    pub dependencies: Vec<String>,
 }
 
 impl Crate {
@@ -294,7 +298,29 @@ impl Crate {
                 }
             }
         }
-        Some(Crate { name, lib, others })
+        let platforms = table.get("target").and_then(|t| t.as_table());
+        let mut tables = vec![&table];
+        tables.extend(
+            platforms
+                .into_iter()
+                .flatten()
+                .filter_map(|p| p.1.as_table()),
+        );
+        let mut dependencies = Vec::new();
+        for table in tables {
+            for kind in ["dependencies", "dev-dependencies", "build-dependencies"] {
+                let listed = table.get(kind).and_then(|t| t.as_table());
+                let names = listed.into_iter().flatten().map(|d| d.0.replace('-', "_"));
+                dependencies.extend(names);
+            }
+        }
+        Some(Crate {
+            dir: dir.to_string(),
+            name,
+            lib,
+            others,
+            dependencies,
+        })
     }
 }
 

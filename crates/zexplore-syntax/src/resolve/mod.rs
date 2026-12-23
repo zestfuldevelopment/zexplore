@@ -321,6 +321,26 @@ impl<'a> World<'a> {
         }
     }
 
+    /// Whether a Rust path that starts with `name`, which nothing declares here, leaves the
+    /// repository: a name that the manifest does not list may be one that a macro declares.
+    fn leaves(&self, file: usize, name: &str) -> bool {
+        let sysroot = matches!(name, "std" | "core" | "alloc" | "proc_macro" | "test");
+        if sysroot || builtins::is_builtin(Language::Rust, name) {
+            return true;
+        }
+        let owner = config::ancestors(config::parent(&self.files[file].path))
+            .find_map(|dir| self.crates.iter().find(|c| c.dir == dir));
+        match owner {
+            Some(owner) => {
+                self.note(Key::File(
+                    config::join(&owner.dir, "Cargo.toml").unwrap_or_default(),
+                ));
+                owner.dependencies.iter().any(|d| d == name)
+            }
+            None => true,
+        }
+    }
+
     /// Whether Cargo starts a crate at this file, by its manifest or by its place.
     fn is_root(&self, path: &str) -> bool {
         let named = |c: &Crate| c.lib == path || c.others.iter().any(|o| o == path);
@@ -468,7 +488,15 @@ impl<'a> World<'a> {
     fn record(&self, at: Position, keys: &[Key]) {
         let mut lookups = self.lookups.borrow_mut();
         for key in keys {
-            lookups.entry(key.clone()).or_default().insert(at);
+            // A key is looked up far more often than it is new.
+            match lookups.get_mut(key) {
+                Some(positions) => {
+                    positions.insert(at);
+                }
+                None => {
+                    lookups.insert(key.clone(), BTreeSet::from([at]));
+                }
+            }
         }
     }
 

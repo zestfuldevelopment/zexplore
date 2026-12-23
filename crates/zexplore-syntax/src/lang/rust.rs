@@ -44,6 +44,7 @@ fn visit(b: &mut Builder, node: Node, scope: ScopeId, depth: u32, attribute: Opt
             };
             let def = b.define(kind, name, first, node, scope);
             let inner = b.body(def, ScopeKind::Function);
+            generics(b, node, inner);
             for child in children(node) {
                 if child != name {
                     walk(b, child, inner, d);
@@ -61,6 +62,7 @@ fn visit(b: &mut Builder, node: Node, scope: ScopeId, depth: u32, attribute: Opt
             let def = b.define(kind, name, first, node, scope);
             let inner = b.body(def, ScopeKind::Type);
             b.facts.scopes[inner].type_name = Some(b.text(name));
+            generics(b, node, inner);
             let bounds = node
                 .child_by_field_name("bounds")
                 .filter(|_| node.kind() == "trait_item");
@@ -79,13 +81,18 @@ fn visit(b: &mut Builder, node: Node, scope: ScopeId, depth: u32, attribute: Opt
             let of = node.child_by_field_name("trait");
             let inner = b.scope(scope, ScopeKind::Type);
             b.facts.scopes[inner].type_name = ty.map(|t| base_type(b, t));
+            generics(b, node, inner);
+            if let Some(parameters) = node.child_by_field_name("type_parameters") {
+                walk(b, parameters, inner, d);
+            }
             if let Some(t) = of {
                 let name = base_type(b, t);
                 b.facts.scopes[inner].bases.push(name);
                 base_site(b, t, inner, d);
             }
+            // Seen from the block, where its generic parameters are.
             if let Some(t) = ty {
-                walk(b, t, scope, d);
+                walk(b, t, inner, d);
             }
             if let Some(body) = node.child_by_field_name("body") {
                 walk(b, body, inner, d);
@@ -354,6 +361,23 @@ fn use_of(b: &mut Builder, kind: SiteKind, node: Node, scope: ScopeId) {
     }
 }
 
+/// The type and const parameters of an item are names in the scope `inner` of its own.
+fn generics(b: &mut Builder, node: Node, inner: ScopeId) {
+    let Some(parameters) = node.child_by_field_name("type_parameters") else {
+        return;
+    };
+    for parameter in children(parameters) {
+        let name = match parameter.kind() {
+            "type_identifier" => Some(parameter),
+            "type_parameter" | "const_parameter" => parameter.child_by_field_name("name"),
+            _ => None,
+        };
+        if let Some(name) = name {
+            b.local(inner, name, None);
+        }
+    }
+}
+
 /// `value.name`: a use of a member of the value.
 fn member(b: &mut Builder, node: Node, kind: SiteKind, scope: ScopeId, depth: u32) {
     let (Some(value), Some(field)) = (
@@ -379,8 +403,7 @@ fn base_site(b: &mut Builder, t: Node, inner: ScopeId, depth: u32) {
     let mut named = t;
     while named.kind() == "generic_type" {
         if let Some(args) = named.child_by_field_name("type_arguments") {
-            let outside = b.facts.scopes[inner].parent.unwrap_or(inner);
-            walk(b, args, outside, depth);
+            walk(b, args, inner, depth);
         }
         match named.child_by_field_name("type") {
             Some(next) => named = next,

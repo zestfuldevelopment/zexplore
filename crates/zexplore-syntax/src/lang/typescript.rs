@@ -99,6 +99,23 @@ fn visit(b: &mut Builder, node: Node, scope: ScopeId, depth: u32, start: Option<
             }
         }
         "object" => object(b, node, scope, d, None, None),
+        "type_parameter" => {
+            if let Some(n) = name {
+                b.local(scope, n, None);
+            }
+            for child in children(node) {
+                if Some(child) != name {
+                    walk(b, child, scope, d);
+                }
+            }
+        }
+        // These have no scope of their own to hold their type parameters.
+        "function_type" | "constructor_type" | "call_signature" | "construct_signature"
+            if node.child_by_field_name("type_parameters").is_some() =>
+        {
+            let inner = b.scope(scope, ScopeKind::Block);
+            walk_children(b, node, inner, d, None);
+        }
         // An object passed or returned takes a type from where it goes, which is not written.
         "arguments" | "return_statement" => {
             for child in children(node) {
@@ -170,9 +187,14 @@ fn visit(b: &mut Builder, node: Node, scope: ScopeId, depth: u32, start: Option<
         "type_alias_declaration" => {
             let Some(name) = name else { return };
             b.define(SymbolKind::TypeAlias, name, first, node, scope);
+            let generic = node.child_by_field_name("type_parameters").is_some();
+            let inner = match generic {
+                true => b.scope(scope, ScopeKind::Block),
+                false => scope,
+            };
             for child in children(node) {
                 if child != name {
-                    walk(b, child, scope, d);
+                    walk(b, child, inner, d);
                 }
             }
         }

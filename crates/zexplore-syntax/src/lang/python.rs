@@ -469,10 +469,16 @@ fn member(b: &mut Builder, node: Node, kind: SiteKind, scope: ScopeId, depth: u3
     if let (Some(o), Some(attr)) = (object, attribute) {
         let q = match o.kind() {
             "identifier" if matches!(b.text(o).as_str(), "self" | "cls") => Qualifier::SelfReceiver,
-            "call" => o
-                .child_by_field_name("function")
-                .and_then(|f| b.chain(f, "attribute", "object", "attribute"))
-                .map_or(Qualifier::Expression, Qualifier::New),
+            "call" => {
+                let called = o
+                    .child_by_field_name("function")
+                    .and_then(|f| b.chain(f, "attribute", "object", "attribute"));
+                match called {
+                    // `super().name` is looked up in the bases.
+                    Some(name) if name == "super" => Qualifier::Name(name),
+                    called => called.map_or(Qualifier::Expression, Qualifier::New),
+                }
+            }
             _ => b
                 .chain(o, "attribute", "object", "attribute")
                 .map_or(Qualifier::Expression, Qualifier::Name),

@@ -3,7 +3,7 @@
 use std::rc::Rc;
 
 use super::lookup::{Found, Trail, Want};
-use super::{Item, Key, World, builtins};
+use super::{Item, Key, World};
 use crate::edges::{Edge, EdgeKind, Outcome, Reason, Target};
 use crate::evidence::EvidenceClass;
 use crate::facts::{
@@ -109,7 +109,7 @@ impl World<'_> {
                 Found::Items(items) => Answer::To(items, Syntactic),
                 Found::External => Answer::External,
                 Found::Local { .. } => Answer::Nothing,
-                Found::Missing => self.unknown(file, name),
+                Found::Missing => self.unknown(file, site.scope, name),
             };
             // The edge is the declaring type's.
             let from = self.self_type(file, site.scope, trail);
@@ -173,8 +173,8 @@ impl World<'_> {
     }
 
     /// A name that was not found.
-    fn unknown(&self, file: usize, name: &Token) -> Answer {
-        match builtins::is_builtin(self.files[file].facts.language, &name.text) {
+    fn unknown(&self, file: usize, scope: ScopeId, name: &Token) -> Answer {
+        match self.builtin(file, scope, &name.text) {
             true => Answer::External,
             false => Answer::Unresolved(Reason::NotFound),
         }
@@ -214,7 +214,7 @@ impl World<'_> {
                 self.note(Key::Declared(name.clone()));
                 Answer::To(items.clone(), Inferred)
             }
-            None => self.unknown(file, &site.name),
+            None => self.unknown(file, site.scope, &site.name),
         }
     }
 
@@ -247,7 +247,7 @@ impl World<'_> {
                     Found::Local { .. } => Answer::Nothing,
                     Found::Items(items) => Answer::To(items, Syntactic),
                     Found::External => Answer::External,
-                    Found::Missing => self.unknown(file, &site.name),
+                    Found::Missing => self.unknown(file, site.scope, &site.name),
                 }
             }
             Qualifier::Path(path) => {
@@ -304,7 +304,7 @@ impl World<'_> {
                     found => match found.one().filter(|i| self.is_instance_of(*i)) {
                         Some(class) => self.typed(class, name, call, trail),
                         None if found == Found::Missing
-                            && builtins::is_builtin(language, written) =>
+                            && self.builtin(file, site.scope, written) =>
                         {
                             Answer::External
                         }
@@ -366,9 +366,7 @@ impl World<'_> {
             Holds::Unknown => false,
             Holds::Name(of) => {
                 let found = self.lexical(file, scope, of, at, Want::Value, trail);
-                let language = facts.language;
-                found == Found::External
-                    || found == Found::Missing && builtins::is_builtin(language, of)
+                found == Found::External || found == Found::Missing && self.builtin(file, scope, of)
             }
         };
         // A Rust `let` hides the one before it. Elsewhere any assignment may be the last.
@@ -482,12 +480,17 @@ impl World<'_> {
         if chain == "super" {
             let class = self.self_type(file, site.scope, trail);
             let bases = class.map(|c| self.supertypes(c, trail)).unwrap_or_default();
+            // Python orders several bases by rules that depend on the whole hierarchy.
+            let trusted = match language == Language::Python && bases.len() > 1 {
+                true => Inferred,
+                false => Syntactic,
+            };
             let mut external = false;
             for base in bases {
                 match base.one() {
                     Some(base) => {
                         if let Found::Items(items) = self.type_member(base, name, want, trail) {
-                            return Answer::To(items, Syntactic);
+                            return Answer::To(items, trusted);
                         }
                     }
                     None => external |= base == Found::External,
@@ -505,6 +508,10 @@ impl World<'_> {
         for part in parts {
             found = match found.one() {
                 Some(item) => self.member(item, part, Want::Value, trail),
+                // The type of `x.part` is not known from that of `x`.
+                None if matches!(found, Found::Local { .. }) => {
+                    return Answer::Unresolved(Reason::UntypedReceiver);
+                }
                 None => break,
             };
         }
@@ -516,7 +523,7 @@ impl World<'_> {
                 Found::External => Answer::External,
                 ty => match ty.one().filter(|i| self.is_instance_of(*i)) {
                     Some(class) => self.typed(class, name, call, trail),
-                    None if ty == Found::Missing && builtins::is_builtin(language, &written) => {
+                    None if ty == Found::Missing && self.builtin(file, scope, &written) => {
                         Answer::External
                     }
                     None => Answer::Unresolved(Reason::UntypedReceiver),
@@ -524,7 +531,7 @@ impl World<'_> {
             },
             Found::Local { .. } => Answer::Unresolved(Reason::UntypedReceiver),
             Found::External => Answer::External,
-            Found::Missing if builtins::is_builtin(language, head) => Answer::External,
+            Found::Missing if self.builtin(file, site.scope, head) => Answer::External,
             Found::Missing => Answer::Unresolved(Reason::UntypedReceiver),
             Found::Items(items) => {
                 let [item] = items[..] else {
@@ -740,7 +747,7 @@ impl World<'_> {
                 Found::Items(items) => Answer::To(items, Syntactic),
                 Found::External => Answer::External,
                 Found::Local { .. } => Answer::Nothing,
-                Found::Missing => self.unknown(file, local),
+                Found::Missing => self.unknown(file, export.scope, local),
             };
             let mut edges = Vec::new();
             self.emit(kind, local, None, answer, &mut edges);
