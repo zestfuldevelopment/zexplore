@@ -1,0 +1,1 @@
+fn from_file() -> i32 { parse_config() + 1 }
