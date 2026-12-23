@@ -73,7 +73,7 @@ Two definitions with the same qualified name in one file get `~2`, `~3` and so o
 | Same name in two modules | Two symbols. |
 | Overloads that share one body (TypeScript, Python `typing.overload`) | One symbol at the implementation. The signatures are listed in `declarations`, and a match on any of them counts. |
 | Overloads with separate bodies (Swift, Kotlin) | One symbol each. |
-| Getter and setter of one property: `get value()` and `set value(n)` in TypeScript, `@property` with `@value.setter` or `@value.deleter` in Python | One symbol, a `method`, at the first of them. The others are listed in `declarations`, and a match on any of them counts. Reading and assigning the property both refer to it. In TypeScript a static property and one of the instance are two symbols. |
+| Getter and setter of one property: `get value()` and `set value(n)` in TypeScript, `@property` with `@value.setter` or `@value.deleter` in Python | One symbol, a `method`, at the first of them. The others are listed in `declarations`, and a match on any of them counts. Reading and assigning the property are both `references` to it, not `calls`. In TypeScript a static property and one of the instance are two symbols. |
 | TypeScript declarations of one name that [merge](#typescript-types-and-values) | One symbol. The others are listed in `declarations`, and a match on any of them counts. |
 | TypeScript type and value of one name that do not merge, such as `interface Config` and `function Config` | [Two symbols](#typescript-types-and-values). |
 | Re-export or import alias | Not a symbol. It is another name for the same symbol. |
@@ -91,7 +91,7 @@ Two definitions with the same qualified name in one file get `~2`, `~3` and so o
 | Target of `for`, `with` or `except` in a Python module | Not a symbol. |
 | Module variable that is assigned again | One symbol, at the first assignment. |
 | Attribute in a Python class body, with or without a value | A `field`. This includes the members of an `Enum` class. |
-| TypeScript property in a class or interface, or a constructor parameter with `public`, `private`, `protected` or `readonly` | A `field`. |
+| TypeScript property in a class or interface, or a constructor parameter with `public`, `private`, `protected` or `readonly` | A `field`. With a constant or an enum member as the key, as in `[SLOT]?: number`, no token names a field, so it defines none. The key refers to its own symbol. |
 | Rust enum variant, TypeScript enum member | An `enum_member`. A named field of a Rust variant is a `field` of that variant, as in `Shape.Circle.radius`. |
 | `self.x = …` in a Python method, with or without a type | Not a symbol. Several methods can assign it, so no single place defines it. |
 | Method with a body in an object literal, `{ m() { … } }` | A `method`, named `o.m` if the object is the value of `o`. |
@@ -107,7 +107,7 @@ Each edge has a source symbol (`from`), a site and a target (`to`). The source i
 | `calls` | The site invokes the target. Constructing a class is a call to the class. If a tool reports the constructor instead, map it to the class. Applying a decorator is a call by the code that runs the definition. Invoking a macro is a call to the macro. |
 | `references` | The site names the target without calling it. Passing a function as a value is a reference. |
 | `imports` | The site brings the target into a file. |
-| `re_exports` | The site makes the target available under this module. In Python this applies to `__init__.py`. |
+| `re_exports` | The site makes the target available under this module. In Python this applies to `__init__.py`. `export * from "./config"` and `from config import *` name no symbol, so they are no edge themselves. |
 | `implements` | A type declares that it implements or extends another. |
 | `overrides` | A method fulfils or replaces a method of a supertype. |
 
@@ -452,7 +452,7 @@ The fixtures need no case-sensitive filesystem, no Unicode paths and no symlinks
 
 ## Not covered yet
 
-- **Open question: can compiler data settle Rust macros?** A compiler has expanded them, so SCIP data that the user supplies could show the names that they define and use. Until that is shown, [no answer about Rust symbols is complete](../architecture.md#why-an-answer-is-partial). No work on it is planned before the importer exists.
+- **Open question: can compiler data settle Rust macros?** A compiler has expanded them, so SCIP data that the user supplies could show the names that they define and use. Until that is shown, [no tool's answer about Rust symbols is complete](../architecture.md#why-an-answer-is-partial). A label can still be `complete` in a fixture where no macro defines or uses a symbol, because a person has read all of it. No work on it is planned before the importer exists.
 - Imports of modules, and modules named in a path such as `config::parse_config`, are not labelled. They are references all the same, so a score that leaves them out must say so.
 - No fixture has a method in an object literal, or a module variable that is assigned again or bound together with others. The rules for them are untested.
 - No fixture has an excluded scope (EXP-ISO-001).
