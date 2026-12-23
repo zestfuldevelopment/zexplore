@@ -613,7 +613,7 @@ fn exp_cov_003_one_word_for_a_variable_and_a_field_needs_both() {
 }
 
 /// A project as the updater and the resolver see it.
-fn resolved(name: &str, files: &[(&str, &str)]) -> Project {
+pub(super) fn resolved(name: &str, files: &[(&str, &str)]) -> Project {
     let mut project = Project::empty(name);
     for (path, text) in files {
         project.write(path, text);
