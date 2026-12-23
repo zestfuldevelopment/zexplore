@@ -92,7 +92,7 @@ The `sqlite-copy` query times above were taken before the spike opened finished 
 A write transaction replaces the facts of the changed files, rebinds the affected references and sets the generation, then commits. A reader opens a read transaction and reads the generation first. Everything in that query then comes from one generation, and other processes see the new one at their next query.
 
 - **First build.** It is one transaction. If it is interrupted, the file has no generation and a query reports "no index". It must not report an empty answer (EXP-COV-003). Report "no index" only after checking that the schema is empty. Any other failure to read is damage or refusal and needs its own error.
-- **New parser version or configuration.** Their digest is part of the file name. The old index keeps serving until the new one commits. An old file is deleted later on a best-effort basis, but only if it has this zexplore's own format version.
+- **New parser version or configuration.** Their digest is part of the file name. The old index keeps serving until the new one commits. An old file is deleted later on a best-effort basis, but only if it has this zexplore's own format version and was built for the same [grant](../architecture.md#one-index-for-each-grant).
 - **Two writers.** The second waits up to a limit, then returns a "locked, retry" error. It never waits without limit (EXP-PLAT-004).
 - **Export.** `VACUUM INTO` writes a temporary file, which is synced and renamed to a new name, `gen-<n>.db`. Consumers take the highest number and open it with `immutable=1`, which is safe because nobody writes that file again.
 
@@ -145,9 +145,9 @@ A sandbox that loses its scratch storage needs a prepared index. These results a
 **Snapshot identity** is defined in the [architecture](../architecture.md#snapshot-identity) (EXP-FRESH-005). For the store it means:
 
 - Keep one row per path with its kind (file, link, submodule or unread) and its digest. The `zexplore-worktree-1` digest can then be computed for any authorized scope without reading the files again.
-- Compute it for the scope of the caller's grant, not for the whole index. One index can serve callers with different grants, and a digest of the whole tree would reveal changes in withheld files.
+- Compute it for the authorized scope, which a request can narrow. **Changed on 2026-12-23:** this record first said that one index can serve callers with different grants. Now [each grant has its own index](../architecture.md#one-index-for-each-grant), because the resolver would otherwise use withheld files to find targets.
 - Keep the base revision, tree ID and object format apart from the digest, because only a caller granted the whole repository may see them.
-- An export holds only what its consumer's grant covers. Otherwise the withheld rows are readable in the file. `VACUUM INTO` copies the whole index, so a narrower grant needs a filtered build. That is not tested.
+- An export holds only what its consumer's grant covers. Otherwise the withheld rows are readable in the file. `VACUUM INTO` copies the whole index, so export the one that was built for that grant.
 
 The generation number is a local counter and never appears in a citation.
 
