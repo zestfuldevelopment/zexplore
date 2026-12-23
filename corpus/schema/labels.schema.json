@@ -34,7 +34,7 @@
         "properties": {
           "id": { "$ref": "#/$defs/symbol_id" },
           "name": { "type": "string", "minLength": 1 },
-          "kind": { "enum": ["module", "function", "method", "class", "struct", "enum", "interface", "type_alias", "constant", "variable", "field", "macro"] },
+          "kind": { "enum": ["module", "function", "method", "class", "struct", "enum", "interface", "type_alias", "constant", "variable", "field", "enum_member", "macro"] },
           "language": { "type": "string" },
           "file": { "type": "string" },
           "line": { "$ref": "#/$defs/line" },

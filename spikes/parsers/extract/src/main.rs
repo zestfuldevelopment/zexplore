@@ -6,6 +6,7 @@ use zx_parser_spike::{bench, project, scip_read, score};
 
 const USAGE: &str = "usage:
   zx-parser-spike analyze <root> <name|scoped>
+  zx-parser-spike rows <root>
   zx-parser-spike coverage <root>
   zx-parser-spike bench <root> [reps] [threads]
   zx-parser-spike scip-info <index.scip> <root>
@@ -120,6 +121,20 @@ fn run(args: &[String]) -> Result<serde_json::Value, String> {
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if let [cmd, root] = &args[..]
+        && cmd == "rows"
+    {
+        let mut out = std::io::BufWriter::new(std::io::stdout().lock());
+        let done =
+            project::load(Path::new(root)).and_then(|t| zx_parser_spike::rows::write(&t, &mut out));
+        return match done {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(e) => {
+                eprintln!("{root}: {e}");
+                ExitCode::FAILURE
+            }
+        };
+    }
     match run(&args) {
         Ok(v) => {
             println!(

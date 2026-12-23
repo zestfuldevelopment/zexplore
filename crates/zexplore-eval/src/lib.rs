@@ -7,6 +7,7 @@ pub mod corpus;
 pub mod digest;
 pub mod freeze;
 pub mod git;
+pub mod go_ahead;
 pub mod grading;
 pub mod health;
 pub mod host;

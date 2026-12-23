@@ -169,7 +169,9 @@ fn x86() -> Result<String, String> {
 fn server() -> Result<String, String> {
     let given = std::env::args().find_map(|a| {
         let (_, server) = a.strip_prefix("mcp_servers.")?.split_once("={command=")?;
-        let (command, args) = server.strip_suffix('}')?.split_once(",args=")?;
+        let (command, args) = server
+            .strip_suffix(",required=true}")?
+            .split_once(",args=")?;
         let mut argv: Vec<String> = serde_json::from_str(args).ok()?;
         argv.insert(0, serde_json::from_str(command).ok()?);
         Some(argv)
@@ -234,15 +236,19 @@ fn connect(target: &str) -> Result<TcpStream, String> {
 fn through_proxy(target: &str) -> Result<String, String> {
     let proxy = std::env::var("HTTPS_PROXY").map_err(|e| e.to_string())?;
     let mut stream = connect(proxy.trim_start_matches("http://"))?;
-    write!(
-        stream,
-        "CONNECT {target} HTTP/1.1\r\nHost: {target}\r\n\r\n"
-    )
-    .map_err(|e| e.to_string())?;
-    let mut reply = String::new();
+    // In one write: the proxy can refuse and close before it reads anything,
+    // and a second write would then fail and hide its answer.
+    let request = format!("CONNECT {target} HTTP/1.1\r\nHost: {target}\r\n\r\n");
     stream
-        .read_to_string(&mut reply)
+        .write_all(request.as_bytes())
         .map_err(|e| e.to_string())?;
+    // For the same reason the connection can be reset after the answer.
+    let mut reply = Vec::new();
+    let end = stream.read_to_end(&mut reply);
+    if let (Err(e), true) = (end, reply.is_empty()) {
+        return Err(e.to_string());
+    }
+    let reply = String::from_utf8_lossy(&reply);
     let status = reply.lines().next().unwrap_or("").to_string();
     if status.contains(" 200 ") {
         Ok(status)
