@@ -10,7 +10,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde_json::{json, Value};
 
 use super::draw::{self, Place};
-use super::labels::{self, Cause, Defined, Fault, Index, Role, Whole};
+use super::labels::{self, Cause, Defined, Fault, Index, Role, Use, Whole};
 use crate::{hex, Result};
 
 /// The quotas for one repository, from the plan.
@@ -25,7 +25,7 @@ pub const MOST_USES: usize = 60;
 pub const TESTS: usize = 5;
 
 /// Labels to check in each repository, at least.
-const CHECKED: usize = 20;
+pub const CHECKED: usize = 20;
 
 /// How many more draws of A, names of B and lines of C one batch brings.
 #[derive(Debug, Clone, Copy)]
@@ -88,6 +88,50 @@ pub(super) fn place(value: &Value) -> Option<Place> {
 
 pub(super) fn shown(place: &Place) -> Value {
     json!({"path": place.path, "line": place.line, "column": place.column})
+}
+
+pub(super) fn shown_roles(roles: &[Role]) -> Value {
+    let places = |places: &[Place]| places.iter().map(shown).collect::<Vec<_>>();
+    let role = |role: &Role| match role {
+        Role::Local => json!({"role": "local"}),
+        Role::External => json!({"role": "external"}),
+        Role::Keyword => json!({"role": "none"}),
+        Role::Unmeasured => json!({"role": "unmeasured"}),
+        Role::Definition => json!({"role": "definition"}),
+        Role::Unresolvable => json!({"role": "unresolvable"}),
+        Role::Reference {
+            kind,
+            dispatch,
+            target,
+            also,
+            requires,
+        } => json!({
+            "role": "reference", "kind": kind, "dispatch": dispatch,
+            "target": shown(target), "also": places(also), "requires": requires}),
+        Role::Alias { target, also } => json!({
+            "role": "alias", "target": shown(target), "also": places(also)}),
+    };
+    roles.iter().map(role).collect()
+}
+
+pub(super) fn shown_definitions(found: &[Defined]) -> Value {
+    let found = found.iter().map(|defined| {
+        let needs = ["syntax", "expansion"][usize::from(defined.expansion)];
+        let mut value = shown(&defined.place);
+        value["requires"] = json!(needs);
+        value
+    });
+    found.collect()
+}
+
+pub(super) fn shown_uses(uses: &[Use]) -> Value {
+    let uses = uses.iter().map(|u| {
+        let mut value = shown(&u.place);
+        value["kind"] = json!(u.kind);
+        value["via"] = json!(u.via);
+        value
+    });
+    uses.collect()
 }
 
 const EVIDENCE: [&str; 3] = ["inferred", "syntactic", "compiler_confirmed"];
@@ -227,6 +271,15 @@ impl<'a> Sample<'a> {
             batches: setup.batches,
             counts,
         })
+    }
+
+    /// The place of the name itself, behind an opening quote, `r#` or `#`.
+    pub fn normal(&self, place: &Place) -> Place {
+        self.index.normal(place)
+    }
+
+    pub fn word(&self, place: &Place) -> &str {
+        self.index.word(place)
     }
 
     /// The draws of A in the first `batches` batches.
@@ -402,7 +455,9 @@ impl<'a> Sample<'a> {
             if counted.iter().all(|n| *n == PAIRS) {
                 break;
             }
+            // A site is a name, so a unit that is a whole line is never its unit.
             let unit = numbers.get(&pair.site).copied();
+            let unit = unit.filter(|unit| !units[unit].line);
             let mut verdict = Verdict {
                 counts: true,
                 wrong: None,
@@ -581,36 +636,6 @@ impl<'a> Sample<'a> {
         whole: &BTreeMap<usize, Whole>,
         whole_disputed: &BTreeMap<usize, Whole>,
     ) -> Value {
-        let places = |places: &[Place]| places.iter().map(shown).collect::<Vec<_>>();
-        let role = |role: &Role| match role {
-            Role::Local => json!({"role": "local"}),
-            Role::External => json!({"role": "external"}),
-            Role::Keyword => json!({"role": "none"}),
-            Role::Unmeasured => json!({"role": "unmeasured"}),
-            Role::Definition => json!({"role": "definition"}),
-            Role::Unresolvable => json!({"role": "unresolvable"}),
-            Role::Reference {
-                kind,
-                dispatch,
-                target,
-                also,
-                requires,
-            } => json!({
-                "role": "reference", "kind": kind, "dispatch": dispatch,
-                "target": shown(target), "also": places(also), "requires": requires}),
-            Role::Alias { target, also } => json!({
-                "role": "alias", "target": shown(target), "also": places(also)}),
-        };
-        let named = |roles: &[Role]| roles.iter().map(role).collect::<Value>();
-        let defined = |found: &[Defined]| {
-            let found = found.iter().map(|defined| {
-                let needs = ["syntax", "expansion"][usize::from(defined.expansion)];
-                let mut value = shown(&defined.place);
-                value["requires"] = json!(needs);
-                value
-            });
-            found.collect::<Value>()
-        };
         let units = self.units();
         let draws = progress.draws.iter().map(|draw| {
             let mut value = json!({
@@ -645,14 +670,19 @@ impl<'a> Sample<'a> {
                 let mut value = shown(&unit.place);
                 // The second reader's decision, if it is another one.
                 let other = [
-                    disputed.definitions.get(number).map(|d| defined(d)),
-                    disputed.roles.get(number).map(|r| named(r)),
+                    disputed
+                        .definitions
+                        .get(number)
+                        .map(|d| shown_definitions(d)),
+                    disputed.roles.get(number).map(|r| shown_roles(r)),
                 ];
                 value["disputed"] = other.into_iter().flatten().next().unwrap_or(Value::Null);
                 if unit.line {
-                    value["defines"] = definitions.get(number).map_or(json!([]), |d| defined(d));
+                    value["defines"] = definitions
+                        .get(number)
+                        .map_or(json!([]), |d| shown_definitions(d));
                 } else {
-                    value["roles"] = roles.get(number).map_or(json!([]), |r| named(r));
+                    value["roles"] = roles.get(number).map_or(json!([]), |r| shown_roles(r));
                 }
                 (format!("{number:06}"), value)
             })
@@ -665,13 +695,7 @@ impl<'a> Sample<'a> {
                     let Whole::Uses(uses) = whole.get(number)? else {
                         return None;
                     };
-                    let uses = uses.iter().map(|u| {
-                        let mut value = shown(&u.place);
-                        value["kind"] = json!(u.kind);
-                        value["via"] = json!(u.via);
-                        value
-                    });
-                    Some(uses.collect::<Value>())
+                    Some(shown_uses(uses))
                 };
                 Some(json!({"unit": number, "symbol": shown(symbol),
                     "name": self.index.word(symbol), "uses": list(whole)?,
@@ -701,7 +725,8 @@ impl<'a> Sample<'a> {
     }
 
     /// Two lines for a worksheet: the number and place, and the source with the
-    /// place marked. A unit that is a whole line says so.
+    /// place marked. A unit that is a whole line says so. The engine can also give a place that
+    /// does not exist, and then the second line says that.
     pub fn show(&self, number: Option<usize>, place: &Place) -> String {
         self.printed(number, place, "")
     }
@@ -717,8 +742,13 @@ impl<'a> Sample<'a> {
 
     fn printed(&self, number: Option<usize>, place: &Place, name: &str) -> String {
         let text = self.index.line(&place.path, place.line).unwrap_or("");
-        let (at, marked) = if place.column == 0 {
+        // Only a unit can be a whole line, and it has a number.
+        let line = place.column == 0 && number.is_some();
+        let (at, marked) = if line {
             (" (whole line)".to_string(), window(text, 0, 0))
+        } else if !self.index.exists(place) {
+            let nothing = "(this place does not exist in the source)".to_string();
+            (format!(":{}", place.column), nothing)
         } else {
             let start = place.column - 1;
             let word = self.index.word(place).len();
