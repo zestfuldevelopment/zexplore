@@ -149,19 +149,37 @@ A `dispatch` label may also have an incomplete list, for example when an impleme
 
 ### Several definitions with one name
 
-If a file defines `pick` and `pick~2`, a use of `pick` is `exact` only where the source shows which one it means:
+A file can define `pick` and `pick~2`. **A use of `pick` is `exact` only if the source shows that one definition alone can be meant when the use runs.** Otherwise it is `unresolvable`, and `candidates` lists every definition that can still be meant. A tool that names one of those as certain is wrong, also when it happens to be the one that runs, because the source does not show that.
 
-| Use | Target |
+#### Python names that are bound more than once
+
+Here every statement counts that binds the name: `def`, `class`, an import, an assignment and `del`, also inside a function through `global`. A star import counts if it can bring the name. Overloads that share one body, and the getter and setter of one property, count as one binding. So this can concern a name with one definition or none. A variable that is only ever assigned stays [one symbol](#symbols), and its uses are not affected.
+
+**A binding is unconditional** if it stands directly in the file or class body, outside `if`, `match`, `for`, `while`, `try` and `with`. Any condition can be true or false, and an exception can end a `try` or `with` block before the binding runs.
+
+| Use | Meant |
 | --- | --- |
-| Python: code outside functions, in the same file | The last definition above it, if both that definition and the use are outside branches and loops |
-| Python: an import from another file | The last definition in the file, if it is outside branches and loops and the two files do not import each other |
-| Python: inside a function | `unresolvable`, because the function can run before or after the name is defined again |
-| Python: anything else, such as a definition in each branch of an `if` | `unresolvable` |
-| Rust: definitions under different `#[cfg]` conditions | `unresolvable`, unless the use stands under a condition that only one of them meets |
+| Outside functions, in the same file. The use itself may stand in an `if`, such as `if __name__ == "__main__":` | The last binding above it, if that one is unconditional. Not in a loop that binds the name again |
+| In a function that stands below the last binding of the file | That binding, if it is unconditional |
+| In a function that stands above a later binding | `unresolvable`, because the function can run before or after it |
+| In another file, by an import or as `module.pick` | The last binding of the file, if it is unconditional and no chain of imports leads from that file back to the one with the use |
+| A method or attribute that a class body binds more than once, used outside that body | The last binding in the class body, if it is unconditional |
 
-An `unresolvable` use lists every definition that it can reach in `candidates`. A tool that names one of them as certain is wrong, also when it happens to be the one that runs, because the source does not show that.
+If a function binds the name through `global`, only uses outside functions and above the first such function can still be `exact`. Where the table does not decide, the rule at the top of this section does. In `if fast:` with `def pick` and a call below it in the same block, for example, the call means that `def`.
 
-**Python can also bind the name again without a second definition,** as in `pick = other` or an import after `def pick`. That is not a symbol, and it goes before the table. Only a use above it, in code that runs from top to bottom, still means the definition. Every other use of the name is `unresolvable`, also after an import from another file. `candidates` then lists the definition, and the list is incomplete unless the source shows what else the name can be.
+**What the use means follows from the binding:**
+
+- **`def` or `class`:** that definition.
+- **An import:** what the import names, if that is `exact` itself.
+- **An assignment after a definition or import,** such as `pick = other`: the use is `unresolvable`, and `candidates` is incomplete unless the source shows what else the name can be. The assignment is not a symbol.
+
+#### Definitions under Rust `#[cfg]` conditions
+
+They are `unresolvable`, unless the conditions around the use imply the condition of one definition and rule out all the others. A call under `#[cfg(unix)]` is not enough for `#[cfg(target_os = "linux")]`, because macOS is also `unix`.
+
+#### Names that the language tells apart
+
+Not every `~2` is in doubt. These uses are `exact` by the ordinary rules of the language: functions of one name in two separate blocks, a Rust module and a function of one name, and Rust methods of one name in `impl` blocks for `Wrapper<u32>` and `Wrapper<String>` where the type of the receiver is known.
 
 #### TypeScript types and values
 
@@ -175,13 +193,13 @@ An `unresolvable` use lists every definition that it can reach in `candidates`. 
 
 The members of all of them belong to that symbol.
 
-**Everything else that TypeScript allows is separate symbols:** an interface or type alias beside a function, a constant or a namespace, and a constant beside a namespace that holds only types. The later ones get `~2` and `~3`. The place of a use shows which one it means, so the use is `exact`:
+**Everything else that TypeScript allows is separate symbols:** an interface or type alias beside a function, a variable or a namespace, and a variable beside a namespace that holds only types. A variable here is any `const`, `let` or `var`. The later ones get `~2` and `~3`. The place of a use shows which one it means, so the use is `exact`:
 
 | Place | Means |
 | --- | --- |
 | A type: `x: Config`, `implements Config`, `interface A extends Config`, a type argument | The interface or type alias |
-| A value: `Config()`, `new Config()`, `class A extends Config`, `typeof Config` | The function or constant, or a namespace that holds values |
-| Before a dot in a type, `Config.Part`, or in `import P = Config.Part` | The namespace |
+| A value: `Config()`, `new Config()`, `class A extends Config`, and all of what follows `typeof`, as in `typeof Config` and `typeof Config.Part` | The function or variable, or a namespace that holds values |
+| Before a dot in a type without `typeof`, as in `x: Config.Part`, or in `import P = Config.Part` | The namespace |
 | An import, export or re-export of the name, also with `type` | Each of them, with one edge for each |
 
 If the one that is meant has merged with others, the target is their common symbol. A function that has merged with a namespace, for example, can still stand beside an interface of the same name.
