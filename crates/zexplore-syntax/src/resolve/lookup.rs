@@ -85,7 +85,8 @@ pub(super) struct Trail {
     /// A cycle or a limit cut something off, so the result holds for this lookup only.
     cut: bool,
     budget: u32,
-    /// A module name was followed by a convention that no configuration states.
+    /// A module name was followed by a convention that no configuration states, or the `*`
+    /// that brought it in may bring in another from outside.
     pub guessed: bool,
     /// What modules in a cycle offered when this lookup first went through them. Going through
     /// them again on every other way round could take for ever.
@@ -196,7 +197,7 @@ impl World<'_> {
                 if let Some(found) = own.and_then(|f| self.filter(f, want, language)) {
                     return found;
                 }
-                match self.globbed(file, s, name, trail) {
+                match self.globbed(file, s, name, want, trail) {
                     Some(Found::External) => outside = true,
                     Some(found) => {
                         if let Some(found) = self.filter(found, want, language) {
@@ -385,7 +386,7 @@ impl World<'_> {
                     Binding::Local { .. } => {}
                 }
             }
-            if let Some(Found::Items(found)) = self.globbed(file, s, name, trail) {
+            if let Some(Found::Items(found)) = self.globbed(file, s, name, Want::Value, trail) {
                 items.extend(found);
             }
             items.retain(|i| {
@@ -404,8 +405,20 @@ impl World<'_> {
         }
     }
 
-    /// What the glob imports of `scope` bring in as `name`.
-    fn globbed(&self, file: usize, scope: ScopeId, name: &str, trail: &mut Trail) -> Option<Found> {
+    /// What the glob imports of `scope` bring in as `name`, for a use that takes `want`.
+    fn globbed(
+        &self,
+        file: usize,
+        scope: ScopeId,
+        name: &str,
+        want: Want,
+        trail: &mut Trail,
+    ) -> Option<Found> {
+        // The first name of a path may be a module that a glob brings in.
+        let want = match want {
+            Want::Container => Want::Container,
+            _ => Want::Value,
+        };
         let facts = self.files[file].facts;
         match facts.language {
             // `export * from` offers names to others and brings none into the file.
@@ -419,7 +432,7 @@ impl World<'_> {
             match self.import(file, id, trail) {
                 Found::Items(targets) => {
                     for target in targets {
-                        match self.member(target, name, Want::Value, trail) {
+                        match self.member(target, name, want, trail) {
                             Found::Items(found) => items.extend(found),
                             Found::External => external = true,
                             _ => {}
@@ -429,6 +442,10 @@ impl World<'_> {
                 Found::External => external = true,
                 _ => {}
             }
+        }
+        // As under two `cfg`s, of which one re-exports a crate.
+        if want == Want::Container && external && !items.is_empty() {
+            trail.guessed = true;
         }
         match (items.is_empty(), external) {
             (false, _) => Some(Found::items(items)),
@@ -659,7 +676,7 @@ impl World<'_> {
             return self.exported(file, name, trail);
         }
         let own = self.bound(file, scope, name, None, false, trail);
-        let found = own.or_else(|| self.globbed(file, scope, name, trail));
+        let found = own.or_else(|| self.globbed(file, scope, name, Want::Value, trail));
         let package = match module {
             Item::File(f) => self.files[f].path.strip_suffix("__init__.py"),
             _ => None,
