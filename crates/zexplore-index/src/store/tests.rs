@@ -4,13 +4,17 @@ use crate::snapshot::{ContentState, WORKTREE_RULE};
 use std::collections::BTreeMap;
 use std::fs::{self, File, TryLockError};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Instant, SystemTime};
 
 /// A new directory that is removed again.
 pub(super) struct Dir(pub(super) PathBuf);
 impl Dir {
     pub(super) fn new(name: &str) -> Dir {
-        let dir = std::env::temp_dir().join(format!("zx-store-{}-{name}", std::process::id()));
+        // Tests run at the same time, so the name alone does not keep them apart.
+        static NEXT: AtomicU32 = AtomicU32::new(0);
+        let (process, n) = (std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed));
+        let dir = std::env::temp_dir().join(format!("zx-store-{process}-{n}-{name}"));
         fs::create_dir(&dir).unwrap();
         Dir(dir)
     }
@@ -338,6 +342,31 @@ fn exp_res_006_a_read_only_location_gains_no_file() {
         assert_eq!(dir.all(), before);
     }
     fs::set_permissions(&dir.0, PermissionsExt::from_mode(0o700)).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn exp_res_008_without_write_access_the_version_found_is_reported() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = Dir::new("read-only-version");
+    sqlite_file(&dir.index(""), APPLICATION_ID, 7);
+    let before = dir.all();
+    let allow = |mode| fs::set_permissions(&dir.0, fs::Permissions::from_mode(mode)).unwrap();
+    allow(0o500);
+    if File::create(dir.0.join("probe")).is_ok() {
+        eprintln!("skipped: this user can write to a read-only directory");
+        return;
+    }
+    let build = Writer::open(&dir.0, &configuration()).map(drop);
+    let (read, after) = (read(&dir).map(drop), dir.all());
+    allow(0o700);
+    for found in [read, build] {
+        assert!(
+            matches!(found, Err(OpenError::Unusable { version: Some(7) })),
+            "{found:?}"
+        );
+    }
+    assert_eq!(after, before);
 }
 
 #[cfg(unix)]
