@@ -21,6 +21,15 @@ pub struct Kept {
     size: usize,
 }
 
+/// Closing the file is not enough. A `git` that another thread is just starting has it open too for
+/// a moment, and with it the lock.
+impl Drop for Kept {
+    fn drop(&mut self) {
+        // If this fails, the end of the process frees it.
+        _ = self.file.unlock();
+    }
+}
+
 impl Kept {
     /// Opens what an earlier run left in the work folder, or begins. Holds the folder until the
     /// end, so that no second run writes there.

@@ -635,7 +635,7 @@ fn exp_acc_001_kept_answers_of_another_engine_or_other_files_are_refused() {
     let held = fs::File::open(&path).unwrap();
     held.lock().unwrap();
     refused("another run is using this work folder");
-    drop(held);
+    held.unlock().unwrap();
 
     // A file that zexplore does not read counts too, because an answer can depend on it.
     f.write("copy/notes.txt", "parse\n");
