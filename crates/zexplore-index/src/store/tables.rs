@@ -29,9 +29,11 @@ CREATE TABLE IF NOT EXISTS file(
     depth_cutoffs INTEGER NOT NULL,
     possible_macro_calls INTEGER NOT NULL,
     problem INTEGER NOT NULL,
+    open_sites INTEGER NOT NULL DEFAULT 0,
     facts BLOB
 );
 CREATE INDEX IF NOT EXISTS file_problem ON file(path) WHERE problem = 1;
+CREATE INDEX IF NOT EXISTS file_open_sites ON file(path, open_sites) WHERE open_sites > 0;
 CREATE TABLE IF NOT EXISTS definition(
     id INTEGER PRIMARY KEY,
     file INTEGER NOT NULL REFERENCES file DEFERRABLE INITIALLY DEFERRED,
@@ -192,7 +194,7 @@ pub enum Problem {
     Unread,
 }
 
-/// The first rows of a list that can be too long to return.
+/// The first of a list that can be too long to return.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct First<T> {
     pub total: u64,
@@ -322,8 +324,17 @@ impl Update<'_> {
         }
         if facts.is_none() {
             self.clear(id, &["candidate", "edge"])?;
+            self.count_open_sites(id, 0)?;
         }
         self.put_definitions(id, facts)
+    }
+
+    /// Kept with the file, because counting all of them takes longer than the rest of an answer.
+    fn count_open_sites(&self, file: i64, count: usize) -> Result<(), OpenError> {
+        self.0
+            .prepare_cached("UPDATE file SET open_sites = ? WHERE id = ?")?
+            .execute(params![count as i64, file])?;
+        Ok(())
     }
 
     fn put_definitions(&self, file: i64, facts: Option<&FileFacts>) -> Result<(), OpenError> {
@@ -421,6 +432,9 @@ impl Update<'_> {
             return Ok(false);
         }
         self.clear(file, &["candidate", "edge"])?;
+        let open = new.iter().filter(|(_, row)| row.open() > 0);
+        let open: BTreeSet<_> = open.map(|((line, column, ..), _)| (line, column)).collect();
+        self.count_open_sites(file, open.len())?;
         let mut edge = self.0.prepare_cached(
             "INSERT INTO edge(file, line, column, kind, n, name, alias, from_definition, outcome,
                  complete, open, class, target) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
@@ -629,9 +643,29 @@ const SITE: &str = "f.path, e.kind, e.name, e.line, e.column,
      (SELECT qualified_name FROM definition WHERE id = e.from_definition), e.class, e.outcome";
 
 fn sites(find: &mut Statement, values: impl Params) -> Result<Vec<StoredSite>, OpenError> {
+    first_sites(find, values, u64::MAX)
+}
+
+/// Every row of the first `limit` places in the source. Two edges of one token are at one place.
+fn first_sites(
+    find: &mut Statement,
+    values: impl Params,
+    limit: u64,
+) -> Result<Vec<StoredSite>, OpenError> {
     let mut rows = find.query(values)?;
-    let mut found = Vec::new();
+    let mut found: Vec<StoredSite> = Vec::new();
+    let mut places = 0;
     while let Some(r) = rows.next()? {
+        let at = Position {
+            line: r.get(3)?,
+            column: r.get(4)?,
+        };
+        if found.last().is_none_or(|last| last.name.at != at) {
+            places += 1;
+        }
+        if places > limit {
+            break;
+        }
         let outcome: u8 = r.get(7)?;
         let reason = outcome.checked_sub(UNRESOLVED);
         found.push(StoredSite {
@@ -639,10 +673,7 @@ fn sites(find: &mut Statement, values: impl Params) -> Result<Vec<StoredSite>, O
             kind: listed(&KINDS, r.get(1)?)?,
             name: Token {
                 text: r.get(2)?,
-                at: Position {
-                    line: r.get(3)?,
-                    column: r.get(4)?,
-                },
+                at,
             },
             from: r.get(5)?,
             class: listed(&CLASSES, r.get(6)?)?,
@@ -670,25 +701,45 @@ pub(super) fn open_sites(
     db: &Connection,
     which: Open,
     limit: u32,
+    in_file: impl Fn(&str) -> bool,
 ) -> Result<First<StoredSite>, OpenError> {
-    // All of them can be most of the table, so that list is read in order from the start.
-    let (from, condition, name) = match which {
-        Open::Named(name) => (
-            "edge e JOIN file f",
-            "e.open > 0 AND e.open = 1 AND e.name = ?1",
-            name,
-        ),
-        Open::ForAnySubject => ("edge e JOIN file f", "e.open = 2 AND ?1 = ''", ""),
-        Open::All => ("file f CROSS JOIN edge e", "e.open > 0 AND ?1 = ''", ""),
+    let (condition, name) = match which {
+        Open::Named(name) => ("e.open > 0 AND e.open = 1 AND e.name = ?1", name),
+        Open::ForAnySubject => ("e.open = 2 AND ?1 = ''", ""),
+        Open::All => ("e.open > 0 AND ?1 = ''", ""),
     };
-    let total = db
-        .prepare_cached(&format!("SELECT count(*) FROM edge e WHERE {condition}"))?
-        .query_row([name], |r| r.get::<_, i64>(0))? as u64;
+    let count = match which {
+        Open::All => "SELECT id, path, open_sites FROM file WHERE open_sites > 0 AND ?1 = ''
+                      ORDER BY path"
+            .into(),
+        _ => format!(
+            "SELECT f.id, f.path, c.sites FROM
+                 (SELECT file, count(*) AS sites FROM
+                     (SELECT DISTINCT e.file, e.line, e.column FROM edge e WHERE {condition})
+                  GROUP BY file) c
+             JOIN file f ON f.id = c.file ORDER BY f.path"
+        ),
+    };
     let mut find = db.prepare_cached(&format!(
-        "SELECT {SITE} FROM {from} ON f.id = e.file WHERE {condition}
-         ORDER BY f.path, e.line, e.column, e.kind, e.n LIMIT ?2"
+        "SELECT {SITE} FROM edge e JOIN file f ON f.id = e.file
+         WHERE {condition} AND e.file = ?2 ORDER BY e.line, e.column, e.kind, e.n"
     ))?;
-    let rows = sites(&mut find, params![name, limit])?;
+    let mut count = db.prepare_cached(&count)?;
+    let mut files = count.query([name])?;
+    let (mut total, mut found) = (0, Vec::new());
+    while let Some(r) = files.next()? {
+        let path = r.get_ref(1)?.as_str().map_err(damaged)?;
+        if !in_file(path) {
+            continue;
+        }
+        let left = u64::from(limit).saturating_sub(total);
+        total += r.get::<_, i64>(2)? as u64;
+        if left > 0 {
+            let id: i64 = r.get(0)?;
+            found.extend(first_sites(&mut find, params![name, id], left)?);
+        }
+    }
+    let rows = found;
     Ok(First { total, rows })
 }
 
@@ -707,17 +758,22 @@ pub(super) fn names(db: &Connection, of: DefinitionKey) -> Result<Vec<String>, O
 pub(super) fn problem_files(
     db: &Connection,
     limit: u32,
+    in_file: impl Fn(&str) -> bool,
 ) -> Result<First<(String, Problem)>, OpenError> {
-    let total = db
-        .prepare_cached("SELECT count(*) FROM file WHERE problem = 1")?
-        .query_row([], |r| r.get::<_, i64>(0))? as u64;
     let mut find = db.prepare_cached(
         "SELECT path, state, parse_errors, depth_cutoffs, possible_macro_calls FROM file
-         WHERE problem = 1 ORDER BY path LIMIT ?",
+         WHERE problem = 1 ORDER BY path",
     )?;
-    let mut rows = find.query([limit])?;
-    let mut found = Vec::new();
+    let mut rows = find.query([])?;
+    let (mut total, mut found) = (0, Vec::new());
     while let Some(r) = rows.next()? {
+        if !in_file(r.get_ref(0)?.as_str().map_err(damaged)?) {
+            continue;
+        }
+        total += 1;
+        if total > u64::from(limit) {
+            continue;
+        }
         let problem = match r.get::<_, u8>(1)? {
             CODE => Problem::Gaps(Gaps {
                 parse_errors: r.get(2)?,

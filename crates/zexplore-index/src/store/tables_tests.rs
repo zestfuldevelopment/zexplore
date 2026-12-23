@@ -135,7 +135,9 @@ fn data(names: &BTreeSet<String>) -> Content<'_> {
     Content::Data { names, decoded }
 }
 fn named(view: &View, name: &str) -> Vec<StoredSite> {
-    view.open_sites(Open::Named(name), 99).unwrap().rows
+    view.open_sites(Open::Named(name), 99, |_| true)
+        .unwrap()
+        .rows
 }
 fn put(update: &Update, code: &[Code]) -> Result<(), OpenError> {
     for (path, facts, _) in code {
@@ -184,8 +186,8 @@ fn everything(dir: &Dir) -> String {
             all += &format!("{:?}\n", named(view, name));
             all += &format!("{:?}\n", view.data_files(name).unwrap());
         }
-        all += &format!("{:?}\n", view.open_sites(Open::All, 99).unwrap());
-        all + &format!("{:?}", view.problem_files(99).unwrap())
+        all += &format!("{:?}\n", view.open_sites(Open::All, 99, |_| true).unwrap());
+        all + &format!("{:?}", view.problem_files(99, |_| true).unwrap())
     })
 }
 
@@ -448,7 +450,7 @@ fn every_outcome_and_kind_can_be_stored() {
     code[2].2 = edges.clone();
     build(&dir, &code);
     with_view(&dir, |view| {
-        let mut found = shown(&view.open_sites(Open::All, 99).unwrap().rows);
+        let mut found = shown(&view.open_sites(Open::All, 99, |_| true).unwrap().rows);
         found.retain(|s| s.starts_with("src/main.py"));
         assert_eq!(found, open);
         assert_eq!(view.facts().unwrap()[2].1, code[2].1);
@@ -495,7 +497,7 @@ fn exp_cov_003_an_unresolved_site_is_open_even_if_all_its_candidates_are_known()
     build(&dir, &code);
     with_view(&dir, |view| {
         let ask = |which, limit| {
-            let First { total, rows } = view.open_sites(which, limit).unwrap();
+            let First { total, rows } = view.open_sites(which, limit, |_| true).unwrap();
             let at: Vec<_> = rows
                 .iter()
                 .map(|s| format!("{}:{} {:?}", s.path, s.name.at.line, s.reason.unwrap()))
@@ -518,6 +520,76 @@ fn exp_cov_003_an_unresolved_site_is_open_even_if_all_its_candidates_are_known()
         assert_eq!(ask(Open::Named("parse_config"), 1), (2, first.into()));
         assert_eq!(ask(Open::ForAnySubject, 0), (3, String::new()));
     });
+}
+
+#[test]
+fn exp_cov_003_totals_count_the_places_in_the_files_asked_for() {
+    let dir = Dir::new("in-files");
+    let open = |kind, line, reason| {
+        let candidates = vec![];
+        let outcome = Outcome::Unresolved {
+            reason,
+            candidates,
+            complete: false,
+        };
+        edge(kind, line, 1, None, outcome)
+    };
+    use EdgeKind::{Calls, References};
+    let mut code = code();
+    // Line 1 has two open edges at one token, of different kinds.
+    code[2].2 = vec![
+        open(Calls, 1, Reason::EvaluatedCode),
+        open(References, 1, Reason::ComputedName),
+        open(Calls, 2, Reason::ComputedName),
+        open(Calls, 3, Reason::Ambiguous),
+        open(References, 3, Reason::NotFound),
+    ];
+    let mut w = build(&dir, &code);
+    let ask = |which, limit, only: &str| {
+        with_view(&dir, |view| {
+            let found = view.open_sites(which, limit, |path| path.starts_with(only));
+            let First { total, rows } = found.unwrap();
+            let at: Vec<_> = rows
+                .iter()
+                .map(|s| format!("{}:{} {:?}", s.path, s.name.at.line, s.kind))
+                .collect();
+            (total, at.join(", "))
+        })
+    };
+    let main = "src/main.py:1 Calls, src/main.py:1 References, src/main.py:2 Calls";
+    assert_eq!(ask(Open::All, 2, "src/main"), (3, main.into()));
+    assert_eq!(ask(Open::ForAnySubject, 9, ""), (2, main.into()));
+    let named = "src/main.py:3 Calls, src/main.py:3 References";
+    assert_eq!(ask(Open::Named("parse_config"), 1, ""), (2, named.into()));
+    let plugin = "src/plugin.py:2 Calls";
+    for which in [Open::All, Open::Named("parse_config")] {
+        assert_eq!(ask(which, 9, "src/plugin"), (1, plugin.into()));
+        assert_eq!(ask(which, 9, "tests/"), (0, String::new()));
+    }
+
+    // The totals follow every change of a file.
+    let (path, facts, edges) = &code[2];
+    let mut number = 1;
+    let mut after = |change: &dyn Fn(&Update) -> Result<(), OpenError>| {
+        number += 1;
+        let snapshot = snapshot(&number.to_string());
+        w.publish(&snapshot, None, change).unwrap();
+        ask(Open::All, 0, "").0
+    };
+    assert_eq!(
+        after(&|u| u.put_file(&stored(path), Content::Code(facts))),
+        4
+    );
+    assert_eq!(
+        after(&|u| u.put_edges(path, facts, &edges[..2]).map(drop)),
+        2
+    );
+    assert_eq!(after(&|u| u.put_edges(path, facts, edges).map(drop)), 4);
+    assert_eq!(
+        after(&|u| u.put_file(&stored(path), Content::Unsupported)),
+        1
+    );
+    assert_eq!(after(&|u| u.remove_file("src/plugin.py")), 0);
 }
 
 #[test]
@@ -565,7 +637,10 @@ fn exp_cov_003_files_that_were_not_understood_are_named() {
     let mut gaps = facts(vec![]);
     gaps.gaps = some.clone();
     let mut w = build(&dir, &code());
-    assert_eq!(with_view(&dir, |v| v.problem_files(9).unwrap().total), 0);
+    assert_eq!(
+        with_view(&dir, |v| v.problem_files(9, |_| true).unwrap().total),
+        0
+    );
     w.publish(&snapshot("2"), None, |update| {
         update.put_file(&stored("z.rs"), Content::Code(&gaps))?;
         update.put_file(
@@ -586,7 +661,7 @@ fn exp_cov_003_files_that_were_not_understood_are_named() {
         ("z.rs".to_string(), Problem::Gaps(some)),
     ];
     with_view(&dir, |view| {
-        let found = view.problem_files(9).unwrap();
+        let found = view.problem_files(9, |_| true).unwrap();
         assert_eq!(
             found,
             First {
@@ -594,7 +669,7 @@ fn exp_cov_003_files_that_were_not_understood_are_named() {
                 rows: rows.clone()
             }
         );
-        let found = view.problem_files(1).unwrap();
+        let found = view.problem_files(1, |_| true).unwrap();
         assert_eq!(
             found,
             First {
@@ -602,6 +677,8 @@ fn exp_cov_003_files_that_were_not_understood_are_named() {
                 rows: rows[..1].to_vec()
             }
         );
+        let found = view.problem_files(1, |path| path > "b").unwrap();
+        assert_eq!((found.total, &found.rows[..]), (3, &rows[1..2]));
         // What was found in a file that could not be decoded still counts.
         assert_eq!(
             view.data_files("parse_config").unwrap(),
@@ -613,7 +690,10 @@ fn exp_cov_003_files_that_were_not_understood_are_named() {
         update.put_file(&stored("z.rs"), Content::Code(&facts(vec![])))
     })
     .unwrap();
-    assert_eq!(with_view(&dir, |v| v.problem_files(9).unwrap().total), 3);
+    assert_eq!(
+        with_view(&dir, |v| v.problem_files(9, |_| true).unwrap().total),
+        3
+    );
 }
 
 #[test]
