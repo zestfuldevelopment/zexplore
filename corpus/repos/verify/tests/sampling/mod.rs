@@ -110,7 +110,9 @@ impl Fixture {
         self.put("first.txt", &settled);
         let own = |sheet: &str, text: &str| -> String {
             let units: Vec<String> = self.numbers(sheet).into_values().collect();
-            let unit = |line: &&str| units.iter().any(|u| line.split(' ').next() == Some(u));
+            // A name follows the number of some units.
+            let first = |text: &str| text.split(' ').next().map(str::to_string);
+            let unit = |line: &&str| units.iter().any(|u| first(line) == first(u));
             let lines = text.lines().filter(unit);
             lines.map(|line| format!("{line}\n")).collect()
         };
@@ -150,7 +152,8 @@ impl Fixture {
         self.run(command).unwrap()
     }
 
-    /// The number of each place on a sheet.
+    /// The number of each place on a sheet. If the sheet gives the name there, it follows the
+    /// number, as at the start of an entry.
     pub fn numbers(&self, sheet: &str) -> BTreeMap<String, String> {
         let text = self.get(&format!("sheets/{sheet}.txt"));
         let heads = text.lines().filter(|line| !line.starts_with(' '));
@@ -158,7 +161,14 @@ impl Fixture {
             .map(|line| line.split_once(' ').unwrap())
             .map(|(number, place)| {
                 let place = place.trim_end_matches(" (whole line)");
-                (place.to_string(), number.to_string())
+                let end = place.rfind(':').unwrap();
+                match place[end..].split_once(' ') {
+                    None => (place.to_string(), number.to_string()),
+                    Some((last, name)) => {
+                        let place = format!("{}{last}", &place[..end]);
+                        (place, format!("{number} {name}"))
+                    }
+                }
             })
             .collect()
     }

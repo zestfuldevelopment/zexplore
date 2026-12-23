@@ -50,13 +50,13 @@ fn exp_acc_001_a_site_in_a_string_or_comment_does_not_stand_out() {
     let sheet = f.get("sheets/units-1.txt");
     assert!(marks(&sheet).iter().all(|mark| !mark.is_empty()), "{sheet}");
     assert!(sheet.contains("# >>parse<< it"), "{sheet}");
-    assert!(!sheet.contains("app.py:1:7\n"), "{sheet}");
+    assert!(!sheet.contains("app.py:1:7 "), "{sheet}");
     // Without any engine output, the list has names in f-strings and some
     // words from comments and strings too.
     f.put("reported.jsonl", "");
     f.ok(&["units"]);
     let sheet = f.get("sheets/units-1.txt");
-    assert!(sheet.contains("app.py:3:8\n"), "{sheet}");
+    assert!(sheet.contains("app.py:3:8 parse\n"), "{sheet}");
     let outside = ["app.py:2:", "app.py:4:6", "app.py:4:12"];
     let outside = outside.iter().any(|place| {
         let heads = sheet.lines().filter(|line| !line.starts_with(' '));
@@ -145,7 +145,11 @@ fn exp_acc_002_a_symbol_at_the_start_of_a_file_is_not_the_file() {
 
 #[test]
 fn exp_acc_005_what_the_copy_lacks_is_sealed_and_can_be_named() {
-    let files = [("lib.py", LIB.as_bytes()), ("glue.js", b"x\n".as_slice())];
+    let files = [
+        ("lib.py", LIB.as_bytes()),
+        ("glue.js", b"x\n".as_slice()),
+        ("notes.txt", b"caf\xe9\n".as_slice()),
+    ];
     let f = Fixture::linked("links", &files, "alias.py", "lib.py");
     f.batches(json!([{"pairs": 0, "names": 99, "lines": 9}]));
     f.put("reported.jsonl", "");
@@ -165,7 +169,7 @@ fn exp_acc_005_what_the_copy_lacks_is_sealed_and_can_be_named() {
     f.ok(&["check", "whole-first"]);
     f.finish();
     let sealed = f.json("sealed.json");
-    let left_out = json!({"alias.py": "symlink", "glue.js": "file"});
+    let left_out = json!({"alias.py": "symlink", "glue.js": "file", "notes.txt": "not UTF-8"});
     assert_eq!(sealed["not_in_the_copy"], left_out);
 }
 

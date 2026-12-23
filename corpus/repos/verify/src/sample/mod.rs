@@ -2,6 +2,7 @@
 //! The rules are in `docs/evaluation/unseen-code.md`.
 
 pub mod commands;
+pub mod cost;
 pub mod draw;
 pub mod labels;
 pub mod lex;
