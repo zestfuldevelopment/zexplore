@@ -1,0 +1,6 @@
+# read is assigned on the prototype, seek by defineProperty and tell by Object.assign.
+# close is not assigned. A computed name is not seen.
+a.ts:6 read calls Inferred -> a.ts#A.read
+a.ts:6 close calls Syntactic -> a.ts#A.close
+a.ts:6 seek calls Inferred -> a.ts#A.seek
+a.ts:6 tell calls Inferred -> a.ts#A.tell
