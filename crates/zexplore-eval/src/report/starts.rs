@@ -5,16 +5,16 @@
 //! other work on the account may have used more since.
 
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use super::{captured_windows, read_json};
-use crate::ledger::{Entry, Ledger};
+use crate::ledger::{Entry, Kind, Ledger};
 use crate::study::DIED;
 use crate::usage::Cli;
 
-/// With no session for this long, a reading is from before a pause. Not every
-/// pause leaves a line in the ledger. It is also how long the protocol lets a
+/// With no session for this long, a reading is from before a pause. A stop by
+/// hand between two blocks, or while grading, leaves nothing else in the ledger. It is also how long the protocol lets a
 /// Codex reading be used.
 const PAUSE_MS: u64 = 5 * 60 * 1000;
 
@@ -61,63 +61,88 @@ pub(super) fn starts(dir: &Path, ledger: &Ledger) -> Vec<Start> {
     let mut held: Option<Held> = None;
     let mut own: Option<(&str, BTreeMap<String, f64>)> = None;
     let mut began: BTreeMap<&str, (Cli, u64)> = BTreeMap::new();
+    let mut blocks: BTreeSet<&str> = BTreeSet::new();
+    let mut last_stage: Option<&str> = None;
     let mut last_end: Option<u64> = None;
     for entry in ledger.entries() {
-        let mut paused = matches!(
-            entry,
+        // Every entry that shows that the runner stopped, or was started again.
+        let mut paused = match entry {
             Entry::End { halt: Some(_), .. }
-                | Entry::Reading { halt: Some(_), .. }
-                | Entry::Unhealthy { .. }
-                | Entry::Exhausted { .. }
-                | Entry::Resume { .. }
-        );
+            // Nothing starts until a person has given a figure.
+            | Entry::End { tokens: None, .. }
+            | Entry::Reading { halt: Some(_), .. }
+            | Entry::Unhealthy { .. }
+            | Entry::Exhausted { .. }
+            // A person's commands, which the runner's lock keeps out while it runs.
+            | Entry::Resolve { .. }
+            | Entry::External { .. }
+            | Entry::Resume { .. } => true,
+            Entry::End { problems, .. } => problems.iter().any(|p| p == DIED),
+            // Only a runner that is started again begins a block again.
+            Entry::Block { runs } => {
+                let new = runs.iter().filter(|run| blocks.insert(run)).count();
+                new < runs.len()
+            }
+            // Each stage, and its grading, is a command of its own.
+            Entry::Start { kind, at_ms, .. } => {
+                let stage = last_stage.replace(stage(*kind));
+                stage.is_some_and(|was| Some(was) != last_stage)
+                    || last_end.is_some_and(|end| at_ms.saturating_sub(end) > PAUSE_MS)
+            }
+            Entry::Open { .. } | Entry::Plan { .. } | Entry::Reading { .. } => false,
+        };
+        // A reading is only a start's own if nothing at all came in between.
+        let before = own.take();
+        if let Some((of, _)) = &before {
+            // It is followed by its start, or by the block it was taken for.
+            // Anything else means that it was refused, which leaves no halt.
+            paused |= !matches!(entry, Entry::Block { .. })
+                && !matches!(entry, Entry::Start { id, .. } if id == of);
+        }
+        if let Entry::End { id, limits, .. } = entry
+            && let Some((cli, at_ms)) = began.get(id.as_str()).copied()
+        {
+            let from = dir.join("runs").join(id);
+            // Without a record, only the start is known.
+            last_end = Some(ended(&from).unwrap_or(at_ms));
+            if let (Cli::Claude, Some(highest)) = (cli, limits.highest) {
+                held = Some(Held {
+                    limits: claude_limits(&from, highest),
+                    since_ms: at_ms,
+                    paused: false,
+                });
+            }
+        }
+        if let Some(held) = &mut held {
+            held.paused |= paused;
+        }
         match entry {
             Entry::Start { id, cli, at_ms, .. } => {
-                paused |= last_end.is_some_and(|end| at_ms.saturating_sub(end) > PAUSE_MS);
-                if let Some(held) = &mut held {
-                    held.paused |= paused;
-                }
                 found.push(match cli {
-                    Cli::Codex => codex(id, own.take()),
+                    Cli::Codex => codex(id, before),
                     Cli::Claude => claude(id, *at_ms, held.as_ref()),
                 });
                 began.insert(id, (*cli, *at_ms));
-                continue;
             }
             Entry::Reading {
                 id,
                 after: false,
                 limits,
+                halt: None,
                 ..
             } => own = Some((id, codex_limits(&limits.windows))),
-            Entry::End {
-                id,
-                limits,
-                problems,
-                ..
-            } => {
-                paused |= problems.iter().any(|p| p == DIED);
-                let Some((cli, at_ms)) = began.get(id.as_str()).copied() else {
-                    continue;
-                };
-                let from = dir.join("runs").join(id);
-                // Without a record, only the start is known.
-                last_end = Some(ended(&from).unwrap_or(at_ms));
-                if let (Cli::Claude, Some(highest)) = (cli, limits.highest) {
-                    held = Some(Held {
-                        limits: claude_limits(&from, highest),
-                        since_ms: at_ms,
-                        paused: false,
-                    });
-                }
-            }
             _ => {}
-        }
-        if let Some(held) = &mut held {
-            held.paused |= paused;
         }
     }
     found
+}
+
+fn stage(kind: Kind) -> &'static str {
+    match kind {
+        Kind::Screen => "screen",
+        Kind::Grading => "grading",
+        Kind::Broad | Kind::Narrow => "pilot",
+    }
 }
 
 fn ended(from: &Path) -> Option<u64> {

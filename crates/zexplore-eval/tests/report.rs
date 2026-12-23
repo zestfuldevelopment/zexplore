@@ -616,6 +616,15 @@ fn exp_cost_001_extra_starts_are_listed_with_the_reason_for_each() {
         assert!(text.lines().any(|l| l == line), "no {line:?} in\n{text}");
     }
     assert!(text.contains("credit balance fell between readings (1 seen)"));
+    // A stop by hand shows in the block that was begun again.
+    let every = text.split("## The limit reading of every start").nth(1);
+    for (id, reading) in [
+        ("pilot-n1-r1-CC-0.a2", "from before a pause"),
+        ("pilot-n1-r1-CC-L.a1", "from an earlier session"),
+    ] {
+        let line = row(every.unwrap(), &format!("| {id} |"));
+        assert!(line.contains(reading), "{line}");
+    }
     // An abandoned run is listed with its use, and is not one of the eight.
     let left = row(&text, "| pilot-b1-r1-CC-0.a1 | CC-0 | completed |");
     assert!(left.contains("its block was started again"), "{left}");
@@ -1004,9 +1013,10 @@ fn exp_cost_001_each_start_names_the_limit_reading_it_relied_on() {
         ),
         (
             // The ledger has a higher figure than any limit named in the output.
+            // Grading is another command, so the runner stopped in between.
             "grade-1.a1",
             "claude",
-            "from an earlier session, at most 2 minutes old, another limit 16%, weekly 2%",
+            "from before a pause, at most 2 minutes old, another limit 16%, weekly 2%",
         ),
         ("grade-2.a1", "codex", "no reading"),
     ] {
@@ -1021,7 +1031,7 @@ fn exp_cost_001_each_start_names_the_limit_reading_it_relied_on() {
     // The reading from before the reset is neither the oldest nor the highest.
     assert_eq!(
         row(summary, "| claude |"),
-        "| claude | 6 | 2 | 2 | 1 | 1 | at most 3.1 hours | 16% |"
+        "| claude | 6 | 1 | 3 | 1 | 1 | at most 3.1 hours | 16% |"
     );
     assert_eq!(
         row(summary, "| codex |"),
@@ -1042,18 +1052,18 @@ fn exp_cost_001_a_reading_from_before_any_stop_is_not_current() {
         })
     };
     let id = "pilot-b1-r1-CX-0.a1";
-    let ended = |halt, problems: &[&str]| {
+    let session = |kind, tokens, halt, problems: &[&str]| {
         let start = Entry::Start {
             id: id.into(),
             run: "pilot-b1-r1-CX-0".into(),
-            kind: Kind::Broad,
+            kind,
             cli: Cli::Codex,
             at_ms: BEGAN_MS + 62_000,
         };
         let end = Entry::End {
             id: id.into(),
             class: "invalid".into(),
-            tokens: Some(1),
+            tokens,
             at_least: 0,
             estimate: 0,
             limits: Limits::default(),
@@ -1062,14 +1072,36 @@ fn exp_cost_001_a_reading_from_before_any_stop_is_not_current() {
         };
         vec![start, end]
     };
-    let doubted = Entry::Reading {
+    let ended = |halt, problems: &[&str]| session(Kind::Broad, Some(1), halt, problems);
+    let reading = |after, halt| Entry::Reading {
         id: id.into(),
-        after: true,
+        after,
         credit: None,
         moved: None,
         limits: Limits::default(),
-        halt: halt(),
+        halt,
     };
+    let read = || reading(false, None);
+    let block = |question: &str| Entry::Block {
+        runs: arms::PILOT
+            .map(|arm| format!("pilot-{question}-{arm}"))
+            .to_vec(),
+    };
+    let charge = Entry::External {
+        id: "elsewhere".into(),
+        tokens: 5,
+        why: "a control".into(),
+        kind: Some(Charge::Other),
+    };
+    let resolve = Entry::Resolve {
+        id: id.into(),
+        tokens: 1,
+        why: "ok".into(),
+    };
+    let mut resolved = session(Kind::Broad, None, None, &[]);
+    resolved.push(resolve);
+    let mut started = vec![read()];
+    started.extend(ended(None, &[]));
     let unhealthy = Entry::Unhealthy {
         id: "pilot-b1-r1-CC-G.a1".into(),
         run: "pilot-b1-r1-CC-G".into(),
@@ -1084,7 +1116,33 @@ fn exp_cost_001_a_reading_from_before_any_stop_is_not_current() {
             ended(None, &["the runner stopped during the session"]),
             true,
         ),
-        ("a stop after a reading", vec![doubted], true),
+        ("a stop after a reading", vec![reading(true, halt())], true),
+        ("a session of unknown use", resolved, true),
+        ("a figure entered by a person", vec![charge], true),
+        ("a new block", vec![block("b1-r1")], false),
+        (
+            "a block begun again",
+            vec![block("b1-r1"), block("b1-r1")],
+            true,
+        ),
+        ("two blocks", vec![block("b1-r1"), block("b2-r1")], false),
+        ("a reading and its start", started, false),
+        (
+            "a reading and its block",
+            vec![read(), block("b1-r1")],
+            false,
+        ),
+        ("a refused reading", vec![read()], true),
+        (
+            "a refused reading before a block",
+            vec![read(), read(), block("b1-r1")],
+            true,
+        ),
+        (
+            "another stage",
+            session(Kind::Grading, Some(1), None, &[]),
+            true,
+        ),
         ("a tool that failed its check", vec![unhealthy], true),
         ("no extra starts left", vec![exhausted], true),
     ] {
@@ -1113,6 +1171,80 @@ fn exp_cost_001_a_reading_from_before_any_stop_is_not_current() {
 }
 
 /// The estimate says that no absent-symbol question was measured.
+/// A Codex reading belongs to a start only if nothing came in between.
+#[test]
+fn exp_cost_001_an_older_codex_reading_is_not_the_starts_own() {
+    let id = "pilot-b1-r1-CX-0.a1";
+    for (what, own) in [
+        ("nothing", true),
+        ("a block", false),
+        ("a claude session", false),
+        ("a resume", false),
+        ("a halt", false),
+    ] {
+        let mut made = Made::new();
+        made.codex_reading(id);
+        let entry = match what {
+            "a block" => Some(Entry::Block {
+                runs: vec!["pilot-b1-r1-CX-0".into()],
+            }),
+            "a resume" => Some(Entry::Resume { why: "ok".into() }),
+            // It holds figures, but calls for a stop.
+            "a halt" => {
+                let Some(Entry::Reading { limits, .. }) = made.ledger.entries().last() else {
+                    unreachable!()
+                };
+                Some(Entry::Reading {
+                    id: id.into(),
+                    after: false,
+                    credit: Some("fell".into()),
+                    moved: None,
+                    limits: limits.clone(),
+                    halt: Some(Halt {
+                        why: "a stop".into(),
+                        until_unix_s: None,
+                    }),
+                })
+            }
+            _ => None,
+        };
+        if let Some(entry) = entry {
+            made.ledger.append(entry).unwrap();
+        }
+        if what == "a claude session" {
+            made.attempts("b1-r1", &[("CC-0", 1, "completed")]);
+        }
+        let (run, kind, cli) = ("pilot-b1-r1-CX-0".into(), Kind::Broad, Cli::Codex);
+        let at_ms = made.now_ms;
+        let start = Entry::Start {
+            id: id.into(),
+            run,
+            kind,
+            cli,
+            at_ms,
+        };
+        let end = Entry::End {
+            id: id.into(),
+            class: "invalid".into(),
+            tokens: Some(1),
+            at_least: 0,
+            estimate: 0,
+            limits: Limits::default(),
+            halt: None,
+            problems: vec![],
+        };
+        made.ledger.append(start).unwrap();
+        made.ledger.append(end).unwrap();
+        let (made, result) = made.collect(&["--stopped-early"]);
+        result.unwrap();
+        let text = made.rendered();
+        let every = text.split("## The limit reading of every start").nth(1);
+        let line = row(every.unwrap(), &format!("| {id} |"));
+        assert_eq!(line.contains("taken directly before it"), own, "{what}");
+        assert_eq!(line.contains("no reading"), !own, "{what}: {line}");
+    }
+}
+
 #[test]
 fn exp_cost_001_the_pilots_questions_are_as_the_report_says() {
     let corpus = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../corpus");

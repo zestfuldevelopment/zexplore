@@ -416,7 +416,9 @@ fn readings(out: &mut String, starts: &[Start]) -> std::fmt::Result {
          recorded, and the runner sets no limit on the time between the two. It only saves the \
          reading in between. Claude Code reports its own limits only \
          while it runs, so a start relies on the last session that did, and other work on the \
-         account may have used more since. An age is the most it can be. Grading is included.\n\n\
+         account may have used more since. An age is the most it can be. Grading is included. \
+         A person who stops the runner between two blocks, or while it grades, leaves no line in \
+         the ledger. If it went on within 5 minutes, that pause is not shown.\n\n\
          | CLI | Starts | Current reading | From before a pause | From before a reset | None | \
          Oldest relied on | Highest relied on |\n\
          | --- | --- | --- | --- | --- | --- | --- | --- |"
