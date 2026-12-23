@@ -161,6 +161,8 @@ If a file defines `pick` and `pick~2`, a use of `pick` is `exact` only where the
 
 An `unresolvable` use lists every definition that it can reach in `candidates`. A tool that names one of them as certain is wrong, also when it happens to be the one that runs, because the source does not show that.
 
+**Python can also bind the name again without a second definition,** as in `pick = other` or an import after `def pick`. That is not a symbol, and it goes before the table. Only a use above it, in code that runs from top to bottom, still means the definition. Every other use of the name is `unresolvable`, also after an import from another file. `candidates` then lists the definition, and the list is incomplete unless the source shows what else the name can be.
+
 #### TypeScript types and values
 
 **These merge into one symbol** if they are in the same file and the same scope:
