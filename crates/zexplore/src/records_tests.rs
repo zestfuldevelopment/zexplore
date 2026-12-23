@@ -1063,6 +1063,30 @@ fn exp_iso_001_an_import_outside_the_folder_that_may_be_a_file_here_is_not_named
     }
 }
 
+/// A module that is passed on can give its symbols any name, also in a file that the resolver takes
+/// for one from elsewhere. The folder has no open call here that would show it.
+#[test]
+fn exp_cov_003_a_module_that_is_passed_on_may_come_back_through_an_unsure_import() {
+    for (use_of_it, is_complete) in [("m.goes()", true), ("register(m)", false)] {
+        let outside = format!("import app.first as m\n{use_of_it}\n");
+        let files = [
+            ("app/__init__.py", ""),
+            ("app/first.py", "def go(): pass\ndef goes(): pass\n"),
+            ("app/third.py", "from tools import run\nrun()\n"),
+            ("lib/tools.py", "run = found_somewhere\n"),
+            ("main.py", &outside),
+        ];
+        let project = resolved("comes-back", &files);
+        let question = with(in_file("go", "app/first.py"), "scope", json!(["app"]));
+        let result = project.ask(question);
+        assert_eq!(
+            result.status == Status::Complete,
+            is_complete,
+            "{use_of_it}"
+        );
+    }
+}
+
 /// The quick look at the text of a file must not miss an import that the parser sees.
 #[test]
 fn exp_cov_003_the_quick_look_misses_no_import() {
