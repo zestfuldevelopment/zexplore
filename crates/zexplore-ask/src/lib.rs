@@ -397,8 +397,9 @@ fn commit(root: &Path) -> Result<()> {
             "commit.gpgSign=false",
         ];
         let settings = settings.iter().flat_map(|setting| ["-c", setting]);
-        let run = Command::new("git").arg("-C").arg(root).args(settings);
-        let run = run.args(args).output().map_err(|e| format!("git: {e}"))?;
+        let mut run = Command::new("git");
+        run.arg("-C").arg(root).args(settings).args(args);
+        let run = run.output().map_err(|e| format!("git: {e}"))?;
         if run.status.success() {
             return Ok(());
         }
