@@ -422,7 +422,9 @@ impl Work<'_> {
     fn uses_that_are_not_known(&mut self, subjects: &[StoredDefinition]) -> Result<Vec<Gap>, Stop> {
         let (mut names, mut escapes) = (BTreeSet::new(), false);
         for subject in subjects {
-            names.extend(self.view.names(subject.key)?);
+            // An import outside the requested scope counts too, and one outside the grant does not.
+            let in_grant = |path: &str| self.engine.worktree.grant.contains(path);
+            names.extend(self.view.names(subject.key, in_grant)?);
             escapes |= self.escapes(subject)?;
         }
         let (mut in_data, mut open) = (BTreeSet::new(), vec![]);
