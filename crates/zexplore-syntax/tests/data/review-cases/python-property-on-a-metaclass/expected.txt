@@ -1,0 +1,7 @@
+# In a method of a metaclass, self is a class, so an assignment can replace a property of it. In
+# Box, self is an object, and the assignment runs the setter of values.
+a.py:1 ABCMeta imports Syntactic external
+a.py:23 value references Inferred -> a.py#Box.value
+a.py:23 values references Syntactic -> a.py#Box.values
+a.py:23 size references Inferred -> a.py#Box.size
+a.py:23 count references Inferred -> a.py#Box.count
