@@ -122,6 +122,8 @@ impl Project {
                     _ => None,
                 };
                 let content = match (entry, facts.get(path), &names) {
+                    // As an updater may do with a file that is too large.
+                    _ if path.starts_with("huge") => Content::Unread,
                     (Entry::File { .. }, Some(facts), _) => Content::Code(facts),
                     (Entry::File { .. }, None, Some(data)) => Content::Data {
                         names: &data.names,
@@ -869,12 +871,20 @@ fn exp_cov_002_a_file_outside_the_requested_scope_that_was_not_read_counts() {
     project.index(&uses());
     assert_eq!(skipped(&ask()), (vec![], 0));
     symlink("config.py", root.join("linked.py")).unwrap();
+    project.write("huge.py", "from config import parse_config\n");
     project.index(&uses());
-    assert_eq!(skipped(&ask()), (vec![], 1));
-    assert_eq!(
-        skipped(&project.ask(references("absent"))),
-        (vec!["linked.py"], 1)
-    );
+    assert_eq!(skipped(&ask()), (vec![], 2));
+    // One that the request names is counted once.
+    let scope = json!(["config.py", "linked.py", "main.py"]);
+    let result = project.ask(with(references("parse_config"), "scope", scope));
+    assert_eq!(skipped(&result), (vec!["linked.py"], 2));
+    let result = project.ask(references("absent"));
+    assert_eq!(skipped(&result), (vec!["huge.py", "linked.py"], 2));
+    // The index has this one, and it cannot be read any more.
+    allow(0o000);
+    let result = project.ask(references("absent"));
+    let all = vec!["between.py", "huge.py", "linked.py"];
+    assert_eq!(skipped(&result), (all, 3));
 }
 
 /// EXP-COV-003: a symbol that is used as a value can be reached by a call under any name. A
