@@ -790,7 +790,17 @@ fn use_tree(
             if target.kind() == "self" {
                 if let Some((module, at)) = prefix {
                     let alias = b.token(alias);
-                    b.import(at, module.to_string(), None, Some(alias), scope, public);
+                    // As `use a::b as c`: the use of `b` is where it is written.
+                    let (above, name) = match at.child_by_field_name("name") {
+                        Some(name) => {
+                            let above = module.rsplit_once("::").map_or("", |(m, _)| m);
+                            let rooted = above.is_empty() && module.starts_with("::");
+                            (if rooted { "::" } else { above }, Some(b.token(name)))
+                        }
+                        None if at.kind() == "identifier" => ("", Some(b.token(at))),
+                        None => (module, None),
+                    };
+                    b.import(at, above.to_string(), name, Some(alias), scope, public);
                 }
                 return;
             }
@@ -808,8 +818,11 @@ fn use_tree(
             let written = node.child_by_field_name("path");
             let next = written.map(|p| (join(path, &b.text(p)), start.unwrap_or(p)));
             if let Some(list) = node.child_by_field_name("list") {
-                // `a::b::{self}` records `b` itself as what is imported.
-                let itself = children(list).iter().any(|c| c.kind() == "self");
+                // `a::b::{self}` and `{self as c}` record `b` itself as what is imported.
+                let itself = children(list).iter().any(|c| {
+                    let renamed = c.child_by_field_name("path");
+                    c.kind() == "self" || renamed.is_some_and(|p| p.kind() == "self")
+                });
                 let through = match itself {
                     true => written.and_then(|p| p.child_by_field_name("path")),
                     false => written,
