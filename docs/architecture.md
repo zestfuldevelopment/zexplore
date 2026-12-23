@@ -68,14 +68,15 @@ When no work started, zexplore read no file of the repository except its own set
 
 ### Why an answer is partial
 
-A partial answer lists every reason that applies. The [completeness rules](design/graph-semantics.md#completeness) say when an answer may be complete. As with reason codes, new ones can be added.
+A partial answer lists every reason that applies. A reason with a list of files or sites gives the first ones and the total number in scope. The [completeness rules](design/graph-semantics.md#completeness) say when an answer may be complete. As with reason codes, new ones can be added.
 
 | Code | Meaning |
 | --- | --- |
 | `several_symbols` | The name matches several symbols and the operation starts from one |
 | `subject_not_found` | The operation starts from one symbol and no symbol has the name. An empty answer is then unknown, never verified, because a misspelled name would read as "nobody uses this". `definitions` and `search` never give this reason, and can return a verified empty answer. |
 | `stale_files` | Files that changed since they were indexed, with a flag that says whether the list is complete |
-| `skipped_files` | Files in scope that were not read or not indexed, for example because of their size or language, and submodules |
+| `skipped_files` | Files in scope that were not read or not indexed, for example because of their size, and submodules |
+| `unsupported_files` | Files in scope that are neither in a supported language nor on the list of [data files](design/graph-semantics.md#data-files), such as a shell script. The reason says which of them contain the name. That is a text search, so it can miss a name that is written with an escape or put together at run time, and the answer stays partial. If this is the only reason, nothing else is missing. |
 | `parse_errors` | Files that were not parsed without errors |
 | `unresolved_sites` | Sites that may reach the subject or define the name. That includes a `dispatch` site with an incomplete candidate list, evaluated code, an import by a computed name and an unexpanded macro. |
 | `name_in_data_file` | A [data file](design/graph-semantics.md#data-files), such as `pyproject.toml`, contains the subject's name and may use it. The reason names the file. |

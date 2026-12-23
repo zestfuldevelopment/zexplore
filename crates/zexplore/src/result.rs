@@ -93,7 +93,18 @@ impl Answer {
     }
 }
 
+/// A file that zexplore cannot read as code.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UnsupportedFile {
+    pub path: String,
+    /// What a text search for the name found. It can miss a name that is written with an escape
+    /// or put together at run time. `None` is not searched and is written as `null`.
+    pub name_found_as_text: Option<bool>,
+}
+
 /// Something that may hide a result. An answer with any of these is partial.
+///
+/// A list holds the first entries only, and `total` counts all of them in the authorized scope.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "code", rename_all = "snake_case")]
 pub enum Gap {
@@ -107,18 +118,38 @@ pub enum Gap {
         paths: Vec<String>,
         list_complete: bool,
     },
-    /// These files were not read, for example because of their size or language. A submodule is
-    /// one path here, because none of its files are indexed.
+    /// These files were not read, for example because of their size. A submodule is one path here,
+    /// because none of its files are indexed. A requested path that is a link, or goes through
+    /// one, is here as it was requested, without the link's target.
     SkippedFiles {
         paths: Vec<String>,
+        total: u64,
+    },
+    /// These files are neither in a supported language nor on the list of data files. They have
+    /// their own code, so that a caller sees at once when nothing else is missing.
+    UnsupportedFiles {
+        /// Those with the name come first.
+        files: Vec<UnsupportedFile>,
+        total: u64,
+        /// How many of all of them contain the name as text.
+        containing_name: u64,
+        /// How many of all of them were not searched for it.
+        not_searched: u64,
     },
     ParseErrors {
         paths: Vec<String>,
+        total: u64,
+    },
+    /// These files hold no code and contain the subject's name, so they may use it.
+    NameInDataFile {
+        paths: Vec<String>,
+        total: u64,
     },
     /// These sites may reach the subject or define the name: no target was found, or the list of
     /// candidates is incomplete. Evaluated code, computed imports and unexpanded macros count too.
     UnresolvedSites {
         sites: Vec<TextMatch>,
+        total: u64,
     },
     /// A limit of the request or the launch ended the work.
     LimitReached {
@@ -142,6 +173,21 @@ pub struct Completeness {
     pub empty: Option<Empty>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NoteCode {
+    /// Nothing in scope uses the symbol, and it may still run.
+    NotProofOfUnused,
+}
+
+/// Something a reader has to know about a complete answer. It is not a gap.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Note {
+    pub code: NoteCode,
+    /// For people. It claims only what the operation looked for.
+    pub text: String,
+}
+
 /// `None` is unknown and is written as `null`, never as zero.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Usage {
@@ -154,6 +200,8 @@ pub struct Usage {
 pub enum FailureCode {
     Unsupported,
     Invalid,
+    /// The only code of a denied result.
+    NotPermitted,
     ReadError,
     ProviderError,
     InternalError,
@@ -182,6 +230,8 @@ pub struct QueryResult {
     pub answer: Option<Answer>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub completeness: Option<Completeness>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub notes: Vec<Note>,
     pub usage: Usage,
 }
 
@@ -210,6 +260,13 @@ impl QueryResult {
         } else {
             (Status::Partial, Empty::Unknown)
         };
+        let mut notes = vec![];
+        if complete && matches!(&answer, Answer::References { sites, .. } if sites.is_empty()) {
+            notes.push(Note {
+                code: NoteCode::NotProofOfUnused,
+                text: "No references were found in scope. The symbol may still run.".into(),
+            });
+        }
         let completeness = Completeness {
             complete,
             reasons,
@@ -223,12 +280,17 @@ impl QueryResult {
             snapshot: Some(snapshot),
             answer: Some(answer),
             completeness: Some(completeness),
+            notes,
             usage,
         }
     }
 
     /// A request that was refused before any work, so its usage is zero and not unknown.
     pub fn refused(request_id: String, refusal: Refusal) -> QueryResult {
+        let status = match refusal.refused {
+            Refused::NotPermitted(_) => Status::Denied,
+            Refused::Unsupported(_) | Refused::Invalid(_) => Status::Failed,
+        };
         let failure = match refusal.refused {
             Refused::Unsupported(part) => Failure {
                 code: FailureCode::Unsupported,
@@ -240,15 +302,21 @@ impl QueryResult {
                 part: None,
                 text,
             },
+            Refused::NotPermitted(part) => Failure {
+                code: FailureCode::NotPermitted,
+                part: Some(part),
+                text: "this is outside what the launcher allowed".into(),
+            },
         };
         QueryResult {
             request_id,
             correlation_id: refusal.correlation_id,
-            status: Status::Failed,
+            status,
             failure: Some(failure),
             snapshot: None,
             answer: None,
             completeness: None,
+            notes: vec![],
             usage: Usage {
                 bytes_read: Some(0),
                 wall_ms: Some(0),
