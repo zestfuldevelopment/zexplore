@@ -55,7 +55,7 @@ Leave out `manifest` for a session without tools or files, as the closed-book sc
 }
 ```
 
-- It is refused for another commit, for a runner built with uncommitted changes in its own folder, for another CLI version, and for a CLI it does not name.
+- It is refused for another commit, for a runner built with uncommitted changes in its own folder or in the workspace's `Cargo.toml` or `Cargo.lock`, for another CLI version, and for a CLI it does not name.
 - Each start is written to `<json>.starts` before the CLI runs, so a session that fails still counts. When the starts are used up, a new go-ahead is needed.
 - It guards against oversight, not against intent: a person can still write or copy the file.
 
