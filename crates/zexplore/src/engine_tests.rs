@@ -1368,19 +1368,26 @@ fn exp_res_004_limits_end_the_work_and_are_named() {
 fn exp_fresh_006_without_an_index_nothing_is_known() {
     let project = Project::empty("none");
     project.write("config.py", CONFIG);
-    for request in [
-        definitions("parse_config"),
-        references("parse_config"),
-        search("parse_config"),
-    ] {
-        let result = project.ask(request);
-        let unknown = Gap::StaleFiles {
-            paths: vec![],
-            list_complete: false,
-        };
-        assert_eq!(gaps(&result), [unknown]);
-        assert_eq!((result.status, result.snapshot), (Status::Partial, None));
-    }
+    let ask_all = || {
+        for request in [
+            definitions("parse_config"),
+            references("parse_config"),
+            search("parse_config"),
+        ] {
+            let result = project.ask(request);
+            let unknown = Gap::StaleFiles {
+                paths: vec![],
+                list_complete: false,
+            };
+            assert_eq!(gaps(&result), [unknown]);
+            assert_eq!((result.status, result.snapshot), (Status::Partial, None));
+        }
+    };
+    ask_all();
+    // The first build has made the file and published nothing yet.
+    let engine = &project.engine;
+    let _building = Writer::open(&engine.index, &engine.configuration).unwrap();
+    ask_all();
 }
 
 /// EXP-RES-001: an answer comes from the generation that the query started with, and the next

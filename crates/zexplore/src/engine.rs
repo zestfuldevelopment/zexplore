@@ -130,18 +130,25 @@ impl Engine {
         let defined_in = path.map(|path| Scope::paths(&[path]));
         let defined_in = defined_in.transpose().map_err(bad_scope)?;
 
+        // Nothing can be compared with the files, so no list of changed ones is complete.
+        let without_index = || {
+            let gap = Gap::StaleFiles {
+                paths: vec![],
+                list_complete: false,
+            };
+            Ok((None, empty(need), vec![gap]))
+        };
         let mut reader = match Reader::open(&self.index, &self.configuration) {
-            // Nothing can be compared with the files, so no list of changed ones is complete.
             Err(OpenError::NoIndex | OpenError::Unusable { .. } | OpenError::Locked) => {
-                let gap = Gap::StaleFiles {
-                    paths: vec![],
-                    list_complete: false,
-                };
-                return Ok((None, empty(need), vec![gap]));
+                return without_index();
             }
             reader => reader?,
         };
-        let view = reader.view()?;
+        let view = match reader.view() {
+            // The first build has begun and published nothing yet.
+            Err(OpenError::NoIndex) => return without_index(),
+            view => view?,
+        };
         let files = view.files()?;
         let context = view.check_context()?.unwrap_or_default();
         // What was indexed in a scope, and what is there now.
