@@ -243,6 +243,8 @@ struct World<'a> {
     binding_unseen: HashSet<usize>,
     /// The TypeScript classes that are written as a value, by the names of their members.
     unnamed: HashMap<&'a str, Vec<Rc<Unnamed>>>,
+    /// Whether a TypeScript class has a member whose name is not written out.
+    any_unread: bool,
     /// The keys of the lookup in hand.
     keys: RefCell<Vec<Key>>,
     lookups: RefCell<BTreeMap<Key, BTreeSet<Position>>>,
@@ -299,6 +301,7 @@ impl<'a> World<'a> {
             trait_methods: HashSet::new(),
             binding_unseen: HashSet::new(),
             unnamed: HashMap::new(),
+            any_unread: false,
             keys: RefCell::default(),
             lookups: RefCell::default(),
             folders: RefCell::default(),
@@ -601,6 +604,8 @@ impl<'a> World<'a> {
         self.below_builtins = self.classes_below_builtins();
         self.trait_methods = self.methods_of_traits();
         self.unnamed = self.unnamed_classes();
+        let mut scopes = self.files.iter().flat_map(|file| &file.facts.scopes);
+        self.any_unread = scopes.any(|s| s.unread_members || s.unread_statics);
     }
 
     fn note(&self, key: Key) {

@@ -1618,12 +1618,63 @@ impl<'a> World<'a> {
                     above,
                     is_open,
                 });
-                for name in scope.names.keys() {
+                // No member is called by the empty name: it stands for one that is not read.
+                let unread = (scope.unread_members || scope.unread_statics).then_some("");
+                for name in scope.names.keys().map(String::as_str).chain(unread) {
                     all.entry(name).or_default().push(class.clone());
                 }
             }
         }
         all
+    }
+
+    /// Whether a member whose name is not written out may take the place of `item` in what
+    /// counts as a `class`: in an object, or with `statics` on the class itself. It may stand in
+    /// a class below, or between `class` and the one that has `item`.
+    pub(super) fn may_be_unread(&self, class: Item, item: Item, statics: bool) -> bool {
+        if !self.any_unread {
+            return false;
+        }
+        let is_unread = |file: usize, body: usize| {
+            let scope = &self.files[file].facts.scopes[body];
+            match statics {
+                true => scope.unread_statics,
+                false => scope.unread_members,
+            }
+        };
+        let has_unread = |of: &Item| match *of {
+            Item::Def(f, d) => {
+                let definition = &self.files[f].facts.definitions[d];
+                let mut bodies = definition.body.iter().chain(&definition.merged);
+                bodies.any(|body| is_unread(f, *body))
+            }
+            _ => false,
+        };
+        let owner = match item {
+            Item::Def(f, d) => {
+                let facts = self.files[f].facts;
+                let around = facts.definitions[d].scope;
+                facts.scopes[around].definition.map(|o| Item::Def(f, o))
+            }
+            _ => None,
+        };
+        let done = owner.map_or_else(BTreeSet::new, |o| self.above(o));
+        if self.above(class).difference(&done).any(has_unread) {
+            return true;
+        }
+        let (mut seen, mut queue) = (BTreeSet::from([class]), vec![class]);
+        while let Some(ty) = queue.pop() {
+            for &below in self.subtypes.get(&ty).into_iter().flatten() {
+                if seen.insert(below) {
+                    if has_unread(&below) {
+                        return true;
+                    }
+                    queue.push(below);
+                }
+            }
+        }
+        let mut values = self.unnamed.get("").into_iter().flatten();
+        values.any(|one| one.above.contains(&class) && is_unread(one.file, one.body))
     }
 
     /// What the classes written as a value that may be below `class` have as `name`.

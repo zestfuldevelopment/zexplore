@@ -1035,7 +1035,7 @@ impl World<'_> {
         let mut adrift = self.may_be_below(class, name, false, own);
         adrift.extend(self.unnamed_below(class, name, true));
         adrift.retain(|other| *other != item);
-        let is_sure = adrift.is_empty();
+        let is_sure = adrift.is_empty() && !self.may_be_unread(class, item, true);
         // A field there can hold any function.
         others.extend(adrift.into_iter().filter(|i| !is_run(i)));
         let evidence = if is_sure { Syntactic } else { Inferred };
@@ -1079,6 +1079,7 @@ impl World<'_> {
             // So may a subtype that declares the name as a field.
             // On `self`, so may a base of a class below that cannot be read.
             let (below, mut hidden, mut unread) = self.reached_below(class, name, false);
+            hidden |= self.may_be_unread(class, item, false);
             if on_self {
                 let adrift = self.adrift_below(class, item, name, false, Want::Call);
                 unread |= !adrift.is_empty();

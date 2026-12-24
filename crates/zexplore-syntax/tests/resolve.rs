@@ -1063,3 +1063,115 @@ fn exp_acc_002_a_class_of_another_language_is_not_below_a_class() {
     }
     assert_eq!(wrong, Vec::<String>::new());
 }
+
+/// A member written `['load']` in a class is the member `load`, and one whose name is not written
+/// out may be any member: ZEXP-137. A number and a symbol of the language are neither.
+#[test]
+fn exp_acc_002_a_member_in_brackets_takes_the_place_of_one_in_a_base() {
+    let base = "export class Base {\n  load() {}\n  loads() {}\n  static all() {}\n  \
+                run() { this.load(); this['load'](); this.loads(); }\n  static go() { this.all(); }\n}\n\
+                export function use(b: Base) { b.load(); }\n";
+    let low = |members: &str| {
+        format!(
+            "import {{ Base }} from './base';\nconst key = 'load';\n\
+             export class Low extends Base {{\n  {members}\n}}\n"
+        )
+    };
+    let calls = |members: &str| {
+        let low = low(members);
+        let resolved = resolve(&Memory::of(&[("base.ts", base), ("low.ts", &low)]));
+        let edges = resolved["base.ts"].edges.iter();
+        let calls = edges.filter(|e| e.kind == EdgeKind::Calls);
+        calls
+            .map(|e| {
+                let others = match &e.outcome {
+                    Outcome::Dispatch { candidates, .. } => candidates
+                        .iter()
+                        .map(|c| c.qualified_name.as_str())
+                        .collect::<Vec<_>>(),
+                    _ => Vec::new(),
+                };
+                format!("{} {others:?}", shown("base.ts", e))
+            })
+            .collect::<Vec<_>>()
+    };
+    let mut wrong = vec![];
+    for (bracketed, plain) in [
+        ("['load']() {}", "load() {}"),
+        ("[`load`]() {}", "load() {}"),
+        ("[ /* the same */ \"load\"]() {}", "load() {}"),
+        ("['load'] = () => {};", "load = () => {};"),
+        (
+            "get ['load']() { return () => {}; }",
+            "get load() { return () => {}; }",
+        ),
+        ("static ['all']() {}", "static all() {}"),
+        ("['loads']() {}", "loads() {}"),
+        ("[Symbol.iterator]() {}", ""),
+        ("[1]() {}", ""),
+        ("['constructor']() {}", ""),
+        ("other() {}", ""),
+    ] {
+        if calls(bracketed) != calls(plain) {
+            wrong.push(format!(
+                "{bracketed} is not as {plain}: {:?}",
+                calls(bracketed)
+            ));
+        }
+    }
+    let alone = calls("");
+    assert_ne!(calls("load() {}"), alone);
+    // Each link in the base class to `load`, `loads` or `all` that the member may stand in for.
+    for (members, objects, statics) in [
+        ("[key]() {}", true, false),
+        ("['lo' + 'ad']() {}", true, false),
+        ("['lo\\x61d']() {}", true, false),
+        ("[`lo${key}`]() {}", true, false),
+        ("'lo\\x61d'() {}", true, false),
+        ("[key] = () => {};", true, false),
+        ("get [key]() { return 1; }", true, false),
+        ("static [key]() {}", false, true),
+    ] {
+        for (before, after) in alone.iter().zip(calls(members)) {
+            let is_static = before.contains(" all ");
+            let is_certain = after.contains("Syntactic");
+            let is_open = if is_static { statics } else { objects };
+            if is_certain != (before.contains("Syntactic") && !is_open) {
+                wrong.push(format!("{members}: {after}"));
+            }
+        }
+    }
+    // The same for a class written as a value, and for one between the call and the method.
+    let value = "import { Base } from './base';\nexport const mixed = (key: string) => class extends Base { [key]() {} };\n";
+    let between = "export class Top { load() {} }\nexport class Mid extends Top {\n  [name]() {}\n  run() { this.load(); }\n}\n";
+    let from_super = "import { Base } from './base';\nexport class Low extends Base {\n  [key]() {}\n  go2() { super.load(); }\n}\n";
+    for (name, files, at) in [
+        (
+            "a value",
+            vec![("base.ts", base), ("low.ts", value)],
+            "base.ts",
+        ),
+        ("between", vec![("mid.ts", between)], "mid.ts"),
+    ] {
+        let resolved = resolve(&Memory::of(&files));
+        let edges = resolved[at].edges.iter();
+        let mut calls = edges.filter(|e| e.kind == EdgeKind::Calls && e.name.text == "load");
+        if calls.any(|e| e.class == EvidenceClass::Syntactic) {
+            wrong.push(name.into());
+        }
+    }
+    // `super` names the member of the base, whatever a class adds beside it.
+    let resolved = resolve(&Memory::of(&[("base.ts", base), ("low.ts", from_super)]));
+    let edges = resolved["low.ts"].edges.iter();
+    let supers = edges.filter(|e| e.kind == EdgeKind::Calls && e.name.text == "load");
+    let supers: Vec<_> = supers.map(|e| e.class).collect();
+    if supers != [EvidenceClass::Syntactic] {
+        wrong.push(format!("super: {supers:?}"));
+    }
+    // In a class that extends nothing of these, the name takes no certainty away.
+    let other = "export class Other { [key]() {} }\n";
+    let resolved = resolve(&Memory::of(&[("base.ts", base), ("other.ts", other)]));
+    let by_itself = resolve(&Memory::of(&[("base.ts", base)]));
+    assert_eq!(resolved["base.ts"].edges, by_itself["base.ts"].edges);
+    assert_eq!(wrong, Vec::<String>::new());
+}
