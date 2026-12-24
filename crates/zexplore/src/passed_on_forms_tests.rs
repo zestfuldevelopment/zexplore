@@ -776,12 +776,75 @@ fn exp_cov_002_what_is_not_listed_as_harmless_passes_a_module_on() {
         ),
     ];
     wrong.extend(wrong_of(passed, PYTHON, PYTHON_RUN, "py"));
+    let builtins: &[Case] = &[
+        (
+            "from the builtins",
+            &[],
+            "register(__builtins__.__import__(name))\n",
+            true,
+        ),
+        (
+            "from the builtins, a written path",
+            &[],
+            "register(__builtins__.__import__('a'))\n",
+            true,
+        ),
+        (
+            "from the builtins among the module's names",
+            &[],
+            "register(globals()['__builtins__'].__import__(name))\n",
+            true,
+        ),
+        (
+            "from the builtins by a key",
+            &[],
+            "register(__builtins__['__import__'](name))\n",
+            true,
+        ),
+        (
+            "from the builtins by getattr",
+            &[],
+            "register(getattr(__builtins__, '__import__')(name))\n",
+            true,
+        ),
+        (
+            "control: a call with a name",
+            &[],
+            "register(name)\n",
+            false,
+        ),
+    ];
+    wrong.extend(wrong_of(builtins, PYTHON, PYTHON_RUN, "py"));
     let outer = [("outer.ts", "export * as inner from './a';\n")];
     let escaped: &[Case] = &[
         (
             "an escape in a key",
             &outer,
             "import * as ns from './outer';\nconst { \\u0069nner: i } = ns;\nregister(i);\n",
+            true,
+        ),
+        (
+            "an escape in an import",
+            &outer,
+            "import { \\u0069nner as i } from './outer';\nregister(i);\n",
+            true,
+        ),
+        (
+            "an escape in an import of its own name",
+            &outer,
+            "import { \\u0069nner } from './outer';\nregister(inner);\n",
+            true,
+        ),
+        (
+            "an escape in a re-export",
+            &outer,
+            "export { \\u0069nner as i } from './outer';\n",
+            true,
+        ),
+        (
+            "an escape in a member",
+            &outer,
+            "import * as ns from './outer';\nregister(ns.\\u0069nner);\n",
             true,
         ),
         (

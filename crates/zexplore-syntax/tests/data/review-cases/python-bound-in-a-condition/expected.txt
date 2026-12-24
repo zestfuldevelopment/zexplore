@@ -1,0 +1,9 @@
+# Either branch may have run. Inside its own block the call at line 10 means the def above it.
+# In a loop that binds the name again, a use may follow either binding.
+a.py:6 pick calls Unresolved unresolved Ambiguous [a.py#pick, other.py#pick]
+a.py:7 pick calls Unresolved unresolved Ambiguous [a.py#pick, other.py#pick]
+a.py:10 picks calls Syntactic -> a.py#picks
+a.py:13 picks calls Unresolved unresolved Ambiguous [a.py#picks, a.py#picks~2]
+a.py:16 last calls Unresolved unresolved Ambiguous [a.py#last, a.py#last~2]
+use.py:1 pick imports Unresolved unresolved Ambiguous [a.py#pick, other.py#pick]
+use.py:2 pick calls Unresolved unresolved Ambiguous [a.py#pick, other.py#pick]
