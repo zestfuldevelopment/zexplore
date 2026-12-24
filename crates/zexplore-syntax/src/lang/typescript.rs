@@ -560,10 +560,18 @@ fn visit(b: &mut Builder, node: Node, scope: ScopeId, depth: u32, start: Option<
             for (i, part) in parts.iter().enumerate() {
                 let def = match i {
                     0 => b.define_or_merge(SymbolKind::Module, *part, first, node, inner),
-                    _ => (
-                        b.define(SymbolKind::Module, *part, first, node, inner),
-                        true,
-                    ),
+                    _ => {
+                        // `namespace a.b` exports `b` from `a`.
+                        let local = b.token(*part);
+                        b.facts.exports.push(Export {
+                            exported: local.clone(),
+                            local,
+                            scope: inner,
+                            clause: false,
+                        });
+                        let def = b.define(SymbolKind::Module, *part, first, node, inner);
+                        (def, true)
+                    }
                 };
                 inner = b.member_scope(def, ScopeKind::Module);
             }

@@ -1,0 +1,31 @@
+# Code outside a namespace sees only what it exports. The first block of parse keeps its helper to
+# itself, so parse.helper is the one of the second block, and Opts is a type in one block and a
+# function in the other. In a `declare namespace` everything is exported.
+a.ts:4 helper calls Syntactic -> a.ts#parse.helper
+a.ts:12 parse references Syntactic -> a.ts#parse
+a.ts:12 helper calls Syntactic -> a.ts#parse.helper~2
+a.ts:13 parse references Syntactic -> a.ts#parse
+a.ts:13 Opts calls Syntactic -> a.ts#parse.Opts~2
+a.ts:14 parse references Syntactic -> a.ts#parse
+a.ts:14 Opts references Syntactic -> a.ts#parse.Opts
+a.ts:17 lone references Syntactic -> a.ts#lone
+a.ts:17 helper calls Unresolved unresolved UntypedReceiver
+a.ts:20 hidden calls Syntactic -> a.ts#Tools.hidden
+a.ts:22 Tools references Syntactic -> a.ts#Tools
+a.ts:22 hidden calls Unresolved unresolved NotFound
+a.ts:23 Tools references Syntactic -> a.ts#Tools
+a.ts:23 open calls Syntactic -> a.ts#Tools.open
+a.ts:26 Two references Syntactic -> a.ts#Two
+a.ts:26 hidden calls Syntactic -> a.ts#Two.hidden~2
+a.ts:29 Level references Syntactic -> a.ts#Level
+a.ts:29 secret calls Unresolved unresolved UntypedReceiver
+a.ts:30 Level references Syntactic -> a.ts#Level
+a.ts:30 parse calls Syntactic -> a.ts#Level.parse
+a.ts:31 Level references Syntactic -> a.ts#Level
+a.ts:31 Low references Syntactic -> a.ts#Level.Low
+a.ts:33 Half references Syntactic -> a.ts#Half
+a.ts:33 Box calls Unresolved unresolved NotFound
+a.ts:34 Half references Syntactic -> a.ts#Half
+a.ts:34 Box references Syntactic -> a.ts#Half.Box
+a.ts:36 Known references Syntactic -> a.ts#Known
+a.ts:36 open calls Syntactic -> a.ts#Known.open
