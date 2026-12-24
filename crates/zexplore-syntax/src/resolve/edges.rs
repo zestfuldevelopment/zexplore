@@ -12,6 +12,7 @@ use crate::facts::{
     Binding, Dataclass, DefinitionId, Holds, Import, Language, Means, Position, Qualifier, ScopeId,
     ScopeKind, Site, SiteKind, SymbolKind, Token,
 };
+use crate::passed_on::is_global_object;
 
 use EvidenceClass::{Inferred, Syntactic};
 
@@ -191,6 +192,11 @@ impl World<'_> {
                 self.emit(EdgeKind::References, name, from, answer, out);
             }
         }
+    }
+
+    fn is_global(&self, name: &str) -> bool {
+        self.note(Key::Global(name.to_string()));
+        self.globals.contains(name)
     }
 
     fn declares(&self, name: &str) -> bool {
@@ -1263,6 +1269,18 @@ impl World<'_> {
                 }
                 None => break,
             };
+        }
+        // What a script declares is had from the global object too, as in `window.load`.
+        if found == Found::Missing
+            && language == Language::TypeScript
+            && is_global_object(head.as_bytes())
+            && self.builtin(file, site.scope, head)
+        {
+            let mut members = chain.split('.').chain([name]);
+            let global = members.find(|part| !is_global_object(part.as_bytes()));
+            if global.is_some_and(|global| self.is_global(global)) {
+                return Answer::Unresolved(Reason::UntypedReceiver);
+            }
         }
         match found {
             Found::Local {

@@ -35,6 +35,8 @@ pub(crate) fn modules(
         found.script = !(root.named_children(&mut cursor))
             .any(|s| matches!(s.kind(), "import_statement" | "export_statement"));
     }
+    // The names that patterns take out of computed loads, with the places of those loads.
+    let mut taken: BTreeMap<&[u8], Vec<Position>> = BTreeMap::new();
     // The paths that a loader is given, which its own rule follows.
     let mut loaded_paths = BTreeSet::new();
     // The imports inside functions, by function, and the functions that take their `locals()`.
@@ -42,6 +44,8 @@ pub(crate) fn modules(
     let mut take_locals = BTreeSet::new();
     // Where the outermost function or class around the node ends. The nodes come in source order.
     let mut in_scope_to = 0;
+    // The same for what gives TypeScript's `this` a meaning of its own. An arrow function does not.
+    let mut this_bound_to = 0;
     each_node(root, |here| {
         let node = here.node;
         let at_top = node.start_byte() >= in_scope_to;
@@ -83,6 +87,12 @@ pub(crate) fn modules(
             }
             Some(Load::Computed) if is_kept_whole(here, language, source, has_builtins) => {
                 found.computed_loads.push(position(node));
+            }
+            // `const { sub } = require(x)` takes out a name that may be a module again.
+            Some(Load::Computed) if language == Language::TypeScript => {
+                for name in taken_out_of(here, source) {
+                    taken.entry(name).or_default().push(position(node));
+                }
             }
             // What gives any module counts, however it is used.
             Some(Load::Loader) => found.computed_loads.push(position(node)),
@@ -157,9 +167,20 @@ pub(crate) fn modules(
             found.whole.insert(at);
             found.required.push(Token { text, at });
         }
+        let at_top_of_this = node.start_byte() >= this_bound_to;
+        if at_top_of_this && binds_this(node) {
+            this_bound_to = node.end_byte();
+        }
+        // At the top of a script `this` is the global object too.
+        let is_the_globals = match node.kind() {
+            "identifier" | "shorthand_property_identifier" => {
+                is_global_object(&source[node.byte_range()])
+            }
+            "this" => found.script && at_top_of_this,
+            _ => false,
+        };
         if language == Language::TypeScript
-            && matches!(node.kind(), "identifier" | "shorthand_property_identifier")
-            && is_global_object(&source[node.byte_range()])
+            && is_the_globals
             && takes_from_the_globals(here, source)
         {
             found.reads_globals = true;
@@ -196,6 +217,9 @@ pub(crate) fn modules(
     found
         .local_imports
         .retain(|at| !found.held_imports.contains(at));
+    if !taken.is_empty() {
+        count_loads_passed_on(root, source, has_builtins, taken, &mut found);
+    }
     if language == Language::TypeScript {
         count_an_escaped_file(root, source, &mut found);
     }
@@ -382,8 +406,122 @@ fn is_dotted_name(text: &str) -> bool {
     text.contains('.') && text.split('.').all(is_name)
 }
 
+/// Whether `this` inside the node is another object than the one outside it.
+fn binds_this(node: Node) -> bool {
+    matches!(
+        node.kind(),
+        "function_declaration"
+            | "function_expression"
+            | "generator_function"
+            | "generator_function_declaration"
+            | "method_definition"
+            | "class"
+            | "class_declaration"
+            | "abstract_class_declaration"
+    )
+}
+
+/// The names that a pattern takes out of what the load gives, if it stands before one.
+fn taken_out_of<'s>(load: At, source: &'s [u8]) -> Vec<&'s [u8]> {
+    let mut value = load;
+    let pattern = loop {
+        let Some(parent) = value.parent() else {
+            return Vec::new();
+        };
+        let is = |field: &str| parent.node.child_by_field_name(field) == Some(value.node);
+        match parent.node.kind() {
+            "await_expression"
+            | "parenthesized_expression"
+            | "as_expression"
+            | "satisfies_expression"
+            | "non_null_expression"
+            | "type_assertion" => {}
+            "member_expression" | "subscript_expression" if is("object") => {}
+            "variable_declarator" if is("value") => {
+                break parent.node.child_by_field_name("name");
+            }
+            "assignment_expression" if is("right") => {
+                break parent.node.child_by_field_name("left");
+            }
+            _ => return Vec::new(),
+        }
+        value = parent;
+    };
+    let mut names = Vec::new();
+    if let Some(pattern) =
+        pattern.filter(|p| matches!(p.kind(), "object_pattern" | "array_pattern"))
+    {
+        each_node(pattern, |name| {
+            if name.node.kind() == "shorthand_property_identifier_pattern"
+                || name.node.kind() == "identifier" && is_bound_here(name)
+            {
+                names.push(&source[name.node.byte_range()]);
+            }
+            true
+        });
+    }
+    names
+}
+
+/// Whether the identifier is what a declaration or a pattern binds.
+fn is_bound_here(name: At) -> bool {
+    let Some(parent) = name.parent() else {
+        return false;
+    };
+    let is = |field: &str| parent.node.child_by_field_name(field) == Some(name.node);
+    match parent.node.kind() {
+        "array_pattern" | "rest_pattern" => true,
+        "pair_pattern" => is("value"),
+        "assignment_pattern" | "object_assignment_pattern" => is("left"),
+        "variable_declarator" => is("name"),
+        _ => false,
+    }
+}
+
+/// Whether the name is what a call, a `new` or a JSX element runs.
+fn is_called(name: At) -> bool {
+    let value = without_brackets(name);
+    value.parent().is_some_and(|parent| {
+        let field = match parent.node.kind() {
+            "call_expression" => "function",
+            "new_expression" => "constructor",
+            "jsx_opening_element" | "jsx_closing_element" | "jsx_self_closing_element" => "name",
+            _ => return false,
+        };
+        parent.node.child_by_field_name(field) == Some(value.node)
+    })
+}
+
+/// Counts a load of which a name that was taken out of it is used other than to call it or to
+/// read a member of it. Every use of the name in the file counts, whichever binding it is of.
+fn count_loads_passed_on(
+    root: Node,
+    source: &[u8],
+    has_builtins: bool,
+    mut taken: BTreeMap<&[u8], Vec<Position>>,
+    found: &mut ModuleUses,
+) {
+    let mut counted = BTreeSet::new();
+    each_node(root, |here| {
+        let kind = here.node.kind();
+        let is_use =
+            kind == "shorthand_property_identifier" || kind == "identifier" && !is_bound_here(here);
+        let name = &source[here.node.byte_range()];
+        if is_use
+            && taken.contains_key(name)
+            && !is_called(here)
+            && is_kept_whole(here, Language::TypeScript, source, has_builtins)
+        {
+            counted.extend(taken.remove(name).unwrap_or_default());
+        }
+        true
+    });
+    counted.retain(|at| !found.computed_loads.contains(at));
+    found.computed_loads.extend(counted);
+}
+
 /// The names of the object whose members the functions of a script are.
-fn is_global_object(name: &[u8]) -> bool {
+pub(crate) fn is_global_object(name: &[u8]) -> bool {
     matches!(name, b"globalThis" | b"window" | b"self" | b"global")
 }
 
@@ -1068,7 +1206,7 @@ fn loaded<'t>(
         }
         // `lib = importlib` or `register(sys)`: whoever has it can load.
         (Language::Python, "identifier") if python.loaders.contains(&source[node.byte_range()]) => {
-            keeps_a_loader_module(here, source).then_some(Load::Loader)
+            keeps_a_loader_module(here, source, python.has_builtins).then_some(Load::Loader)
         }
         // The names of the module that defines a function or runs a frame, whichever that is.
         (Language::Python, "attribute")
@@ -1085,9 +1223,39 @@ fn loaded<'t>(
     }
 }
 
+/// Whether the argument and the string after it are a member for a function that hands on neither
+/// the module nor anything that loads: one that asks about it, sets it or replaces it.
+fn only_names_a_member(here: At, source: &[u8], has_builtins: bool) -> bool {
+    let Some(arguments) = here.parent() else {
+        return false;
+    };
+    let first = arguments.node.named_child(0) == Some(here.node);
+    let call = arguments.parent().filter(|_| first);
+    let Some(function) = call.and_then(|call| call.node.child_by_field_name("function")) else {
+        return false;
+    };
+    let member = here.node.next_named_sibling();
+    let Some(member) = member.and_then(|m| written(m, source)) else {
+        return false;
+    };
+    if matches!(&*member, "modules" | "__dict__") {
+        return false;
+    }
+    let function = &source[function.byte_range()];
+    match function {
+        b"hasattr" | b"setattr" | b"delattr" => has_builtins,
+        // What `getattr` gives is the member.
+        b"getattr" => has_builtins && !matches!(&*member, "import_module" | "__import__"),
+        b"patch.object" => true,
+        _ => [&b".patch.object"[..], b".setattr", b".delattr"]
+            .iter()
+            .any(|end| function.ends_with(end)),
+    }
+}
+
 /// Whether `sys` or `importlib` is used other than to read a member of it or to name one of its
 /// members next to it, as in `patch.object(sys, "argv", ..)`.
-fn keeps_a_loader_module(here: At, source: &[u8]) -> bool {
+fn keeps_a_loader_module(here: At, source: &[u8], has_builtins: bool) -> bool {
     let Some(parent) = here.parent() else {
         return false;
     };
@@ -1096,10 +1264,7 @@ fn keeps_a_loader_module(here: At, source: &[u8]) -> bool {
     match parent.kind() {
         "attribute" | "parameters" | "lambda_parameters" | "typed_parameter" | "dotted_name"
         | "global_statement" | "nonlocal_statement" => false,
-        "argument_list" => {
-            let member = node.next_named_sibling().and_then(|m| written(m, source));
-            member.is_none_or(|m| matches!(&*m, "modules" | "__dict__"))
-        }
+        "argument_list" => !only_names_a_member(here, source, has_builtins),
         "keyword_argument" | "default_parameter" | "typed_default_parameter" => !is("name"),
         "assignment" | "for_statement" | "for_in_clause" => !is("left"),
         _ => true,

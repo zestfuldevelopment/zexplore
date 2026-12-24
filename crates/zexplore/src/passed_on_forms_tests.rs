@@ -1565,3 +1565,118 @@ fn exp_cov_002_a_module_reached_as_an_attribute_or_by_a_string_keeps_the_answer_
     wrong.extend(wrong_of(exported, TYPESCRIPT, TYPESCRIPT_RUN, "ts"));
     assert_eq!(wrong, [""; 0]);
 }
+
+#[test]
+fn exp_cov_002_a_script_function_had_from_the_global_object_keeps_the_answer_open() {
+    let script = "function load() { return 1; }\nfunction save() { return 2; }\n";
+    // A call of an unknown function, which leaves the file a script.
+    let run = "function run(o: any) { o.go(); }\n";
+    let open = [
+        "globalThis.load();",
+        "window.load();",
+        "global.load();",
+        "window.window.load();",
+        "globalThis.window.load();",
+        "window?.load();",
+        "window.load?.();",
+        "new window.load();",
+        "window.load`x`;",
+        "const f = globalThis.load; f();",
+        "register(window.load);",
+        "function g(x = window.load) { x(); }",
+        "globalThis.load.call(null);",
+        "window.load.bind(null)();",
+        "export class C { m() { return window.load(); } }",
+        "register(this);",
+        "const all = this;",
+        "const f = () => register(this);",
+    ];
+    let closed = [
+        "window.save();",
+        "window.setTimeout(save);",
+        "Math.load();",
+        "document.load();",
+        "window.other.load();",
+        "this.save();",
+        "class C { m() { register(this); } }",
+        "const f = function () { register(this); };",
+        "const o = { m() { register(this); } };",
+        "export {}; register(this);",
+    ];
+    let cases: Vec<Case> = open
+        .iter()
+        .map(|body| (*body, &[][..], *body, true))
+        .chain(closed.iter().map(|body| (*body, &[][..], *body, false)))
+        .collect();
+    let mut wrong = wrong_of(&cases, script, run, "ts");
+    // A module's export is no member of the global object.
+    wrong.extend(wrong_of(
+        &[("a module", &[], "window.load();", false)],
+        "export function load() { return 1; }\n",
+        run,
+        "ts",
+    ));
+    assert_eq!(wrong, Vec::<String>::new());
+}
+
+#[test]
+fn exp_cov_002_a_loader_module_or_a_nonlocal_import_is_not_hidden_by_its_form() {
+    let open = [
+        "import importlib\nregister(getattr(importlib, 'import_module')(name))\n",
+        "import importlib\ng = getattr(importlib, '__import__')\n",
+        "import importlib\nregister(getattr(importlib, 'import_module'))\n",
+        "import importlib\nf = getattr(importlib, 'import_module')\nregister(f)\n",
+        "import importlib\nregister(importlib, 'plugins')\n",
+        "import sys\nregister(sys, 'argv')\n",
+        // Open before this test too: a `nonlocal` statement refers to the name, as a use of it.
+        "def outer():\n    x = None\n    def inner():\n        nonlocal x\n        import a as x\n    inner()\n    return locals()['x']\n",
+        "def outer():\n    x = None\n    def inner():\n        nonlocal x\n        from a import load as x\n    inner()\n    return x\n",
+    ];
+    let closed = [
+        "import sys\npatch.object(sys, 'argv', [])\n",
+        "import sys\nmock.patch.object(sys, 'stdout', out)\n",
+        "import sys\nmonkeypatch.setattr(sys, 'argv', [])\n",
+        "import importlib\npatch.object(importlib, 'import_module', fake)\n",
+        "import sys\nsetattr(sys, 'argv', [])\n",
+        "import sys\ngetattr(sys, 'frozen', False)\n",
+        "import sys\nhasattr(sys, 'frozen')\n",
+        "def outer():\n    def inner():\n        import a\n        a.save()\n    inner()\n",
+        "def outer():\n    x = None\n    def inner():\n        nonlocal x\n        x = 1\n        import a\n        a.save()\n    inner()\n    return x\n",
+    ];
+    let cases: Vec<Case> = open
+        .iter()
+        .map(|main| (*main, &[][..], *main, true))
+        .chain(closed.iter().map(|main| (*main, &[][..], *main, false)))
+        .collect();
+    let wrong = wrong_of(&cases, PYTHON, PYTHON_RUN, "py");
+    assert_eq!(wrong, Vec::<String>::new());
+}
+
+#[test]
+fn exp_cov_002_a_name_taken_out_of_a_computed_load_and_passed_on_counts_the_load() {
+    let open = [
+        "const { inner } = require(path);\nregister(inner);\n",
+        "const { inner: i } = require(path);\nregister(i);\n",
+        "const { x: { inner } } = require(path);\nregister(inner);\n",
+        "const { inner = other } = require(path);\nregister(inner);\n",
+        "const { ...rest } = require(path);\nregister(rest);\n",
+        "const { inner } = require(path).sub;\nregister({ inner });\n",
+        "let inner;\n({ inner } = require(path));\nregister(inner);\n",
+        "const { inner } = require(path);\nexport { inner };\n",
+        // Open before this test too: `import()` of a computed path is an open place itself.
+        "const { inner } = await import(path);\nregister(inner);\n",
+    ];
+    let closed = [
+        "const { inner } = require(path);\ninner();\n",
+        "const { inner } = require(path);\ninner.save();\n",
+        "const { inner, other } = require(path);\nnew inner();\nother.go();\n",
+        "const { inner: i } = require(path);\ni.save();\nregister(inner);\n",
+    ];
+    let cases: Vec<Case> = open
+        .iter()
+        .map(|main| (*main, &[][..], *main, true))
+        .chain(closed.iter().map(|main| (*main, &[][..], *main, false)))
+        .collect();
+    let wrong = wrong_of(&cases, TYPESCRIPT, TYPESCRIPT_RUN, "ts");
+    assert_eq!(wrong, Vec::<String>::new());
+}
