@@ -564,6 +564,14 @@ fn exp_cov_002_a_module_that_is_loaded_by_a_computed_name_may_be_any_of_them() {
         ),
         ("then", "import(name).then(register);\n", true),
         (
+            "a module out of it",
+            "Object.values(require(name).sub);\n",
+            true,
+        ),
+        ("further", "require(name).sub.save();\n", false),
+        ("made", "new (require(name).Box)();\n", false),
+        ("member kept", "const x = require(name).save;\n", true),
+        (
             "a maker of require",
             "import { createRequire as make } from 'node:module';\n",
             true,
@@ -594,11 +602,31 @@ fn exp_cov_002_a_module_that_is_loaded_by_a_computed_name_may_be_any_of_them() {
         (
             "member kept",
             "from importlib import import_module\nx = import_module(name).save\n",
+            true,
+        ),
+        (
+            "member called",
+            "from importlib import import_module\nx = import_module(name).Box.make()\n",
+            false,
+        ),
+        (
+            "a module out of it",
+            "from importlib import import_module\nvars(import_module(name).sub)\n",
+            true,
+        ),
+        (
+            "a dunder of it",
+            "from importlib import import_module\nx = import_module(name).__version__\n",
             false,
         ),
         (
             "getattr",
             "from importlib import import_module\nx = getattr(import_module(name), 'save')\n",
+            true,
+        ),
+        (
+            "getattr called",
+            "from importlib import import_module\ngetattr(import_module(name), 'save')()\n",
             false,
         ),
         (

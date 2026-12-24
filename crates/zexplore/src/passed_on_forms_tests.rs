@@ -572,6 +572,26 @@ fn exp_cov_002_what_is_not_listed_as_harmless_passes_a_module_on() {
         ("a key set", "globals()[key] = 1\n", false),
         ("a key deleted", "del globals()[key]\n", false),
         ("updated", "globals().update(x=1)\n", false),
+        (
+            "globals of a function",
+            "f = other.__globals__[key]\n",
+            true,
+        ),
+        (
+            "globals of a function, written",
+            "f = other.__globals__['load']\n",
+            true,
+        ),
+        (
+            "globals of a frame",
+            "f = sys._getframe().f_globals[key]\n",
+            true,
+        ),
+        (
+            "globals of a function, set",
+            "other.__globals__[key] = 1\n",
+            false,
+        ),
     ];
     let mut wrong = vec![];
     for (name, code, expected) in own {
@@ -691,5 +711,33 @@ fn exp_cov_002_what_is_not_listed_as_harmless_passes_a_module_on() {
         ),
     ];
     wrong.extend(wrong_of(python, PYTHON, PYTHON_RUN, "py"));
+    let second = [("second.py", "import a as ALL\n")];
+    let loaded: &[Case] = &[
+        (
+            "__import__ renamed",
+            &[],
+            "from builtins import __import__ as load\nfor f in vars(load('a')).values():\n    f()\n",
+            true,
+        ),
+        (
+            "a module out of a written load",
+            &second,
+            "from importlib import import_module\nfor f in vars(import_module('second').ALL).values():\n    f()\n",
+            true,
+        ),
+        (
+            "a module out of the table",
+            &second,
+            "import sys\nregister(sys.modules.get('second').ALL)\n",
+            true,
+        ),
+        (
+            "a module out of a load, by getattr",
+            &second,
+            "from importlib import import_module\nregister(getattr(import_module('second'), 'ALL'))\n",
+            true,
+        ),
+    ];
+    wrong.extend(wrong_of(loaded, PYTHON, PYTHON_RUN, "py"));
     assert_eq!(wrong, [""; 0]);
 }
