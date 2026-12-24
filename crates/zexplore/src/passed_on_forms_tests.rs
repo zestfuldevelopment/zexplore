@@ -1143,3 +1143,192 @@ fn exp_cov_002_a_loader_by_another_way_keeps_the_answer_open() {
     }
     assert_eq!(all, [""; 0]);
 }
+
+#[test]
+fn exp_cov_002_a_module_reached_as_an_attribute_or_by_a_string_keeps_the_answer_open() {
+    let package: &[(&str, &str)] = &[
+        ("pkg/__init__.py", ""),
+        ("pkg/inner.py", "from a import load\n"),
+    ];
+    let python: &[Case] = &[
+        // A class body import is an attribute of the class.
+        (
+            "a function in a class body",
+            &[],
+            "class C:\n    from a import load\nregister(C)\n",
+            true,
+        ),
+        (
+            "a module in a class body",
+            &[],
+            "class C:\n    import a as m\nx = getattr(C.m, key)\n",
+            true,
+        ),
+        (
+            "control: another function in a class body",
+            &[],
+            "class C:\n    from a import save\nregister(C)\n",
+            false,
+        ),
+        // An import inside a function is no name of the module, unless it is declared `global`.
+        (
+            "control: imported in a function, read from globals",
+            &[],
+            "def f():\n    from a import load\nx = globals()[key]\n",
+            false,
+        ),
+        (
+            "imported as a global, read from globals",
+            &[],
+            "def f():\n    global load\n    from a import load\nx = globals()[key]\n",
+            true,
+        ),
+        (
+            "imported in a function, read from its locals",
+            &[],
+            "def f():\n    from a import load\n    x = locals()[key]\n    x()\n",
+            true,
+        ),
+        // `inspect.getmodule` gives the module that a function stands in.
+        (
+            "the module of a function",
+            &[],
+            "import inspect\nfrom a import save\nx = inspect.getmodule(save)\ny = getattr(x, key)\n",
+            true,
+        ),
+        (
+            "the module of any function",
+            &[],
+            "import inspect\ndef f(g):\n    register(inspect.getmodule(g))\n",
+            true,
+        ),
+        (
+            "getmodule by its own name",
+            &[],
+            "from inspect import getmodule\nregister(getmodule(f))\n",
+            true,
+        ),
+        (
+            "getmodule renamed",
+            &[],
+            "from inspect import getmodule as of\nregister(of(f))\n",
+            true,
+        ),
+        (
+            "getmodule as a value",
+            &[],
+            "import inspect\nregister(inspect.getmodule)\n",
+            true,
+        ),
+        (
+            "control: the name of the module of a function",
+            &[],
+            "import inspect\nregister(inspect.getmodule(f).__name__)\n",
+            false,
+        ),
+        // A dotted name in a string, as a list of settings has it.
+        (
+            "a module in a string",
+            package,
+            "APPS = ['pkg.inner']\n",
+            true,
+        ),
+        ("a string of one part", package, "APPS = ['inner']\n", false),
+        (
+            "control: a string that names no module",
+            package,
+            "APPS = ['pkg.other']\n",
+            false,
+        ),
+        (
+            "control: a written load that only reads a name",
+            package,
+            "from importlib import import_module\nimport_module('pkg.inner').save()\n",
+            false,
+        ),
+    ];
+    let mut wrong = wrong_of(python, PYTHON, PYTHON_RUN, "py");
+    let url = "const u = new URL('./a', import.meta.url);\n";
+    let typescript: &[Case] = &[
+        // An address that goes into a load is a load like any other.
+        (
+            "an address imported",
+            &[],
+            &format!("{url}const m = await import(u.href);\nregister(m);\n"),
+            true,
+        ),
+        (
+            "an address required",
+            &[],
+            "register(require(new URL('./a', import.meta.url).pathname));\n",
+            true,
+        ),
+        ("control: an address by itself", &[], url, false),
+        // What a factory can get the module by.
+        (
+            "a factory that reads arguments",
+            &[],
+            "vi.mock('./a', function () { return arguments[0]; });\n",
+            true,
+        ),
+        (
+            "a factory that imports the module",
+            &[],
+            "vi.mock('./a', () => vi.importActual('./a'));\n",
+            true,
+        ),
+        (
+            "control: a factory that takes nothing",
+            &[],
+            "vi.mock('./a', function () { return {}; });\n",
+            false,
+        ),
+    ];
+    wrong.extend(wrong_of(typescript, TYPESCRIPT, TYPESCRIPT_RUN, "ts"));
+    // A script has no import and no export, and its functions are members of the global object.
+    let script = "function load() {}\nfunction save() {}\n";
+    let globals: &[Case] = &[
+        (
+            "taken by a key",
+            &[],
+            "const f = (globalThis as any)[key];\nf();\n",
+            true,
+        ),
+        ("handed on", &[], "register((window as any)[key]);\n", true),
+        ("the object handed on", &[], "register(globalThis);\n", true),
+        (
+            "the object kept",
+            &[],
+            "const g: any = window.window;\n",
+            true,
+        ),
+        ("all of its members", &[], "Object.values(self);\n", true),
+        (
+            "control: a written member",
+            &[],
+            "window.addEventListener('x', run);\n",
+            false,
+        ),
+        (
+            "control: asked about",
+            &[],
+            "if (typeof window !== 'undefined' && window) {}\n",
+            false,
+        ),
+        (
+            "control: a member set",
+            &[],
+            "(window as any)[key] = 1;\n",
+            false,
+        ),
+    ];
+    wrong.extend(wrong_of(globals, script, TYPESCRIPT_RUN, "ts"));
+    let exported: &[Case] = &[(
+        "control: the symbol of a module",
+        &[],
+        "register((window as any)[key]);\n",
+        false,
+    )];
+    wrong.extend(wrong_of(exported, TYPESCRIPT, TYPESCRIPT_RUN, "ts"));
+    assert_eq!(wrong, [""; 0]);
+}

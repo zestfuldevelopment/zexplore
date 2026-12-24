@@ -4,7 +4,7 @@
 //! their names. `ns.load()` does write one. The edges of the two look alike, and the source does
 //! not.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use tree_sitter::Node;
 
@@ -29,6 +29,16 @@ pub(crate) fn modules(
         _ => PythonNames::default(),
     };
     let has_builtins = python.has_builtins;
+    if language == Language::TypeScript {
+        let mut cursor = root.walk();
+        found.script = !(root.named_children(&mut cursor))
+            .any(|s| matches!(s.kind(), "import_statement" | "export_statement"));
+    }
+    // The paths that a loader is given, which its own rule follows.
+    let mut loaded_paths = BTreeSet::new();
+    // The imports inside functions, by function, and the functions that take their `locals()`.
+    let mut in_functions: BTreeMap<usize, Vec<Position>> = BTreeMap::new();
+    let mut take_locals = BTreeSet::new();
     // Where the outermost function or class around the node ends. The nodes come in source order.
     let mut in_scope_to = 0;
     each_node(root, |here| {
@@ -73,6 +83,7 @@ pub(crate) fn modules(
         match loaded(here, language, source, &python, at_top) {
             Some(Load::Written(text, path)) => {
                 let at = position(path);
+                loaded_paths.insert(at);
                 if is_kept_whole(here, language, source, has_builtins) {
                     found.whole.insert(at);
                     if language == Language::Python && returns_another(node, &text, source) {
@@ -108,6 +119,62 @@ pub(crate) fn modules(
             found.whole.insert(at);
             found.required.push(Token { text, at });
         }
+        if language == Language::Python {
+            let around = || {
+                here.above.iter().rev().find(|n| {
+                    matches!(
+                        n.kind(),
+                        "function_definition" | "class_definition" | "lambda"
+                    )
+                })
+            };
+            if matches!(node.kind(), "import_statement" | "import_from_statement")
+                && let Some(around) = around()
+            {
+                let mut names = Vec::new();
+                each_node(node, |name| {
+                    if name.node.kind() == "identifier" {
+                        names.push(position(name.node));
+                    }
+                    true
+                });
+                if around.kind() == "class_definition" {
+                    found.held_imports.extend(names);
+                } else if !imports_a_global(here, source, &python.globals) {
+                    in_functions.entry(around.id()).or_default().extend(names);
+                }
+            }
+            let takes_locals = !at_top
+                && node.kind() == "call"
+                && node
+                    .child_by_field_name("function")
+                    .is_some_and(|f| matches!(&source[f.byte_range()], b"locals" | b"vars"))
+                && node
+                    .child_by_field_name("arguments")
+                    .is_some_and(|a| a.named_child_count() == 0)
+                && gives_own_names(here, source);
+            if takes_locals && let Some(around) = around() {
+                take_locals.insert(around.id());
+            }
+        }
+        // A list of settings names a module in full, for a framework to load (ZEXP-115).
+        if language == Language::Python
+            && node.kind() == "string"
+            && !loaded_paths.contains(&position(node))
+            && let Some(text) = written(node, source)
+            && is_dotted_name(&text)
+        {
+            let at = position(node);
+            found.whole.insert(at);
+            found.required.push(Token { text, at });
+        }
+        if language == Language::TypeScript
+            && matches!(node.kind(), "identifier" | "shorthand_property_identifier")
+            && is_global_object(&source[node.byte_range()])
+            && takes_from_the_globals(here, source)
+        {
+            found.reads_globals = true;
+        }
         // An import says what a name stands for and passes nothing on. `import a = b.c` does
         // count, as the resolver does not follow `a`.
         let is_import = matches!(node.kind(), "import_statement" | "import_from_statement")
@@ -131,6 +198,15 @@ pub(crate) fn modules(
         }
         !is_import
     });
+    for (function, names) in in_functions {
+        if take_locals.contains(&function) {
+            found.held_imports.extend(names.iter().copied());
+        }
+        found.local_imports.extend(names);
+    }
+    found
+        .local_imports
+        .retain(|at| !found.held_imports.contains(at));
     (found, imported)
 }
 
@@ -151,13 +227,14 @@ fn path_in_a_call(here: At, source: &[u8]) -> Option<String> {
         &source[function.byte_range()],
         b"require" | b"import" | b"require.resolve" | b"URL"
     );
-    (is_other && !is_mock_without_the_module(list.node, &source[function.byte_range()]))
+    (is_other && !is_mock_without_the_module(list.node, &source[function.byte_range()], source))
         .then_some(text)
 }
 
 /// Whether the call replaces a module in a test and nothing in it can get the module: there is
-/// no factory, or one that takes no argument.
-fn is_mock_without_the_module(arguments: Node, function: &[u8]) -> bool {
+/// no factory, or one that takes no argument and does not read `arguments`. A call of
+/// `importActual` in the factory counts on its own path.
+fn is_mock_without_the_module(arguments: Node, function: &[u8], source: &[u8]) -> bool {
     let is_mock = matches!(
         function,
         b"vi.mock" | b"vi.doMock" | b"vi.unmock" | b"vi.doUnmock"
@@ -173,6 +250,7 @@ fn is_mock_without_the_module(arguments: Node, function: &[u8]) -> bool {
             f.kind() == "object"
                 || f.child_by_field_name("parameters")
                     .is_some_and(|p| p.named_child_count() == 0)
+                    && !reads_its_arguments(f, source)
         })
 }
 
@@ -195,6 +273,101 @@ fn is_python_loader(name: &[u8]) -> bool {
         // `mid.importlib` is the module that another file imports.
         || name.ends_with(b".importlib.import_module")
         || is_builtin_import(name)
+}
+
+/// `a.b.c`: names with dots between them.
+fn is_dotted_name(text: &str) -> bool {
+    let is_name =
+        |part: &str| !part.is_empty() && part.chars().all(|c| c == '_' || c.is_alphanumeric());
+    text.contains('.') && text.split('.').all(is_name)
+}
+
+/// The names of the object whose members the functions of a script are.
+fn is_global_object(name: &[u8]) -> bool {
+    matches!(name, b"globalThis" | b"window" | b"self" | b"global")
+}
+
+/// Whether the global object is used so that a function of a script can be had from it by a name
+/// that is not written: the object itself is kept or handed on, or a member is taken by a key.
+fn takes_from_the_globals(here: At, source: &[u8]) -> bool {
+    let mut value = here;
+    loop {
+        let Some(parent) = value.parent() else {
+            return false;
+        };
+        let id = value.node.id();
+        let is = |field: &str| {
+            let child = parent.node.child_by_field_name(field);
+            child.is_some_and(|child| child.id() == id)
+        };
+        match parent.node.kind() {
+            "parenthesized_expression"
+            | "as_expression"
+            | "satisfies_expression"
+            | "non_null_expression"
+            | "type_assertion" => value = parent,
+            "member_expression" if is("object") => {
+                // `window.window` is the object again.
+                let member = parent.node.child_by_field_name("property");
+                if !member.is_some_and(|m| is_global_object(&source[m.byte_range()])) {
+                    return false;
+                }
+                value = parent;
+            }
+            "subscript_expression" if is("object") => {
+                let key = parent.node.child_by_field_name("index");
+                match key.and_then(|key| written(key, source)) {
+                    Some(key) if is_global_object(key.as_bytes()) => value = parent,
+                    Some(_) => return false,
+                    // Setting a member takes nothing.
+                    None => {
+                        let written_to = parent.parent().is_some_and(|p| {
+                            p.node.kind() == "assignment_expression"
+                                && p.node.child_by_field_name("left") == Some(parent.node)
+                        });
+                        return !written_to;
+                    }
+                }
+            }
+            // Asked about, and not taken.
+            "unary_expression" | "expression_statement" => return false,
+            "binary_expression" => {
+                let operator = parent.node.child_by_field_name("operator");
+                match operator.map(|o| o.kind()) {
+                    Some("===" | "==" | "!==" | "!=" | "instanceof" | "in") => return false,
+                    // The left of `&&` is only tested. The rest goes on to what is around.
+                    Some("&&") if is("left") => return false,
+                    Some("&&" | "||" | "??") => value = parent,
+                    _ => return true,
+                }
+            }
+            "if_statement" | "while_statement" | "do_statement" => return !is("condition"),
+            "ternary_expression" => return !is("condition"),
+            // A declaration of the same name.
+            "variable_declarator" => return !is("name"),
+            "required_parameter" | "optional_parameter" => return !is("pattern"),
+            "arrow_function" => return !is("parameter"),
+            _ => return true,
+        }
+    }
+}
+
+/// Whether a `function` reads its own `arguments`, which an arrow function has not.
+fn reads_its_arguments(function: Node, source: &[u8]) -> bool {
+    if function.kind() == "arrow_function" {
+        return false;
+    }
+    let mut found = false;
+    each_node(function, |here| {
+        let node = here.node;
+        found |= node.kind() == "identifier" && &source[node.byte_range()] == b"arguments";
+        let has_its_own = matches!(
+            node.kind(),
+            "function_expression" | "function_declaration" | "method_definition"
+        );
+        !found && (node == function || !has_its_own)
+    });
+    found
 }
 
 fn imports_an_escaped_name(statement: Node, source: &[u8]) -> bool {
@@ -592,6 +765,11 @@ fn loaded<'t>(
             if text(function) == "getattr" && argument(1).is_some_and(names_import) {
                 return Some(Load::Loader);
             }
+            // It gives the module that a function or a class stands in, whichever that is.
+            let named = &source[function.byte_range()];
+            if named == b"getmodule" || named.ends_with(b".getmodule") {
+                return Some(Load::Computed);
+            }
             let loads = is_python_loader(&source[function.byte_range()]);
             let load = argument(0).filter(|_| loads).map(load)?;
             let Load::Written(path, at) = load else {
@@ -639,7 +817,8 @@ fn loaded<'t>(
             Some(load(key))
         }
         (Language::Python, "attribute" | "identifier")
-            if is_python_loader(&source[node.byte_range()]) =>
+            if is_python_loader(&source[node.byte_range()])
+                || &source[node.byte_range()] == b"inspect.getmodule" =>
         {
             is_taken_as_value(here, source).then_some(Load::Loader)
         }
@@ -704,6 +883,7 @@ fn imports_a_loader(node: Node, source: &[u8]) -> bool {
             (Some(b"builtins" | b"importlib"), Some(b"__import__"))
             | (Some(b"importlib"), Some(b"import_module"))
             | (Some(b"importlib.util"), Some(b"module_from_spec"))
+            | (Some(b"inspect"), Some(b"getmodule"))
             | (Some(b"sys"), Some(b"modules")) => renamed,
             _ => false,
         }

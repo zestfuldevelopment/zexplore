@@ -25,7 +25,8 @@ use zexplore_index::RULES;
 use zexplore_index::data::identifiers;
 use zexplore_index::snapshot::{ContentState, Sha256, Snapshot, WORKTREE_RULE};
 use zexplore_index::store::{
-    First, Open, OpenError, Problem, Reader, StoredDefinition, StoredFile, StoredSite, View,
+    DefinitionKey, First, Open, OpenError, Problem, Reader, StoredDefinition, StoredFile,
+    StoredSite, View,
 };
 use zexplore_index::worktree::{
     Entry, Known, ListError, Listing, Scope, Worktree, changes, digest,
@@ -677,6 +678,7 @@ impl Work<'_> {
             let around = self.modules_around(subject)?;
             if !around.is_empty() {
                 held.push(grammar(&subject.path)?.language());
+                escapes |= self.is_read_from_the_globals(subject)?;
             }
             escapes |= self.escapes(subject)? || self.is_passed_on(subject, around)?;
         }
@@ -901,7 +903,27 @@ impl Work<'_> {
         let as_value = |s: &StoredSite| {
             grant.contains(&s.path) && !matches!(s.kind, Calls | Imports | ReExports)
         };
-        Ok(uses.iter().any(as_value) || self.is_decorated(subject)?)
+        Ok(uses.iter().any(as_value)
+            || self.is_held_by_an_import(subject.key)?
+            || self.is_decorated(subject)?)
+    }
+
+    /// Whether an import binds the symbol where the binding can be had without its name being
+    /// written, as in a class body.
+    fn is_held_by_an_import(&self, key: DefinitionKey) -> Result<bool, Stop> {
+        let grant = &self.engine.worktree.grant;
+        let paths = self.view.held_by_an_import(key)?;
+        Ok(paths.iter().any(|path| grant.contains(path)))
+    }
+
+    /// Whether the symbol of a script can be taken from the global object by a computed name.
+    fn is_read_from_the_globals(&self, subject: &StoredDefinition) -> Result<bool, Stop> {
+        if !self.view.is_script(&subject.path)? {
+            return Ok(false);
+        }
+        let grant = &self.engine.worktree.grant;
+        let readers = self.view.globals_readers()?;
+        Ok(readers.iter().any(|path| grant.contains(path)))
     }
 
     /// The module of the symbol's file and the namespaces around it, as path and name. It is
@@ -967,7 +989,9 @@ impl Work<'_> {
                 continue;
             };
             let sites = self.view.passed_on(module.key)?;
-            if sites.iter().any(|s| grant.contains(&s.path)) {
+            if sites.iter().any(|s| grant.contains(&s.path))
+                || self.is_held_by_an_import(module.key)?
+            {
                 return Ok(true);
             }
             // A namespace of a TypeScript script is a name in every other file, and no edge
