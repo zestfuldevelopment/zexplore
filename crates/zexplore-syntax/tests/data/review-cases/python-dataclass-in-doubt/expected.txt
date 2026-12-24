@@ -1,0 +1,31 @@
+# A keyword is a certain use of the field only where nothing can come between the call and the
+# __init__ that the decorator writes. The last field of Init, Plain, Good and Real are such.
+# In Init: InitVar and ClassVar set no field, also under another name, and own.field may leave
+# one out. A metaclass, a __new__, `**opts`, `*mixins`, a call as a base and a class from outside
+# can take the call for themselves. In More, `field` is a field of the class by then.
+a.py:58 a references Inferred -> a.py#Init.a
+a.py:58 b references Inferred -> a.py#Init.b
+a.py:58 c references Inferred -> a.py#Init.c
+a.py:58 d references Inferred -> a.py#Init.d
+a.py:58 e references Inferred -> a.py#Init.e
+a.py:58 f references Inferred -> a.py#Init.f
+a.py:58 g references Syntactic -> a.py#Init.g
+a.py:59 a references Inferred -> a.py#Unpacked.a
+a.py:60 a references Inferred -> a.py#UnderMeta.a
+a.py:61 a references Inferred -> a.py#UnderNew.a
+a.py:62 a references Inferred -> a.py#UnderInit.a
+a.py:63 a references Inferred -> a.py#Star.a
+a.py:64 a references Inferred -> a.py#Called.a
+a.py:65 a references Syntactic -> a.py#Plain.a
+a.py:66 a references Inferred -> a.py#OwnNew.a
+a.py:67 a references Inferred -> a.py#Ext.a
+a.py:68 a references Inferred -> a.py#UnderHook.a
+a.py:69 a references Syntactic -> a.py#Good.a
+a.py:79 a references Inferred -> a.py#More.a
+a.py:79 b references Inferred -> a.py#More.b
+a.py:80 a references Syntactic -> a.py#Real.a
+# What Made and HELD["k"] hold is not known. It may have a __new__ or a metaclass, also for Through,
+# which has it by way of Between.
+a.py:93 a references Inferred -> a.py#OfMade.a
+a.py:94 a references Inferred -> a.py#OfHeld.a
+a.py:95 a references Inferred -> a.py#Through.a

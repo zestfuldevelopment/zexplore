@@ -2,6 +2,8 @@
 # class with a base that is not known may be one. In Box and Failure, self is an object, and the
 # assignment runs the setter.
 a.py:1 ABCMeta imports Syntactic external
+a.py:9 ABCMeta implements Syntactic external
+a.py:32 values references Syntactic -> a.py#Box.values
 a.py:34 value references Inferred -> a.py#Box.value
 a.py:34 values references Syntactic -> a.py#Box.values
 a.py:34 size references Inferred -> a.py#Box.size

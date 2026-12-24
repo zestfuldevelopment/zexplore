@@ -1,0 +1,13 @@
+# A module that comes through two `*` is found, though the name in between is no value. A
+# function and a module of one name stand side by side. `sum` is the similar name.
+src/lib.rs:11 sub references Syntactic -> src/lib.rs#inner.sub
+src/lib.rs:11 load calls Syntactic -> src/lib.rs#inner.sub.load
+src/lib.rs:11 sum references Syntactic -> src/lib.rs#inner.sum
+src/lib.rs:11 load calls Syntactic -> src/lib.rs#inner.sum.load
+src/lib.rs:11 sub calls Syntactic -> src/lib.rs#outer.sub
+src/lib.rs:13 sum references Syntactic -> src/lib.rs#inner.sum
+src/lib.rs:13 load calls Syntactic -> src/lib.rs#inner.sum.load
+src/lib.rs:15 both references Syntactic -> src/lib.rs#two.both
+# A module and a type of one name from two `*`. rustc rejects the use, and it stays open.
+src/lib.rs:17 both references Unresolved unresolved Ambiguous [src/lib.rs#one.both, src/lib.rs#two.both]
+src/lib.rs:17 load calls Unresolved unresolved Ambiguous

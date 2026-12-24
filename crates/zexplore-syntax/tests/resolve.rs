@@ -39,10 +39,7 @@ const FIXTURES: [&str; 16] = [
 /// Labels that the resolver does not find yet, and the ticket that changes that. The engine
 /// changes and not the label, so this list only gets shorter. It is empty before the engine is
 /// frozen for the accuracy sample.
-const KNOWN_FAILURES: [(&str, &str); 2] = [
-    ("python-bindings-and-mentions e5", "ZEXP-109"),
-    ("typescript-access-forms e12", "ZEXP-102"),
-];
+const KNOWN_FAILURES: [(&str, &str); 1] = [("typescript-access-forms e12", "ZEXP-102")];
 
 fn corpus() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../corpus/fixtures")
@@ -589,6 +586,59 @@ fn exp_cov_003_a_limit_among_subtypes_leaves_a_call_open() {
     );
 }
 
+/// The same where a method reads the name on its own object, which can be one of a class below.
+#[test]
+fn exp_cov_003_a_limit_among_subtypes_leaves_a_read_on_self_open() {
+    let file = |path: &str, source: &str| (path.to_string(), source.to_string());
+    let read = |count: usize| {
+        let mut deep = "class D0:\n    def f(self):\n        pass\n".to_string();
+        for i in 1..=count {
+            deep += &format!("class D{i}(D{}):\n    pass\n", i - 1);
+        }
+        let base = "class A:\n    def f(self):\n        pass\n    def g(self):\n        h = self.f\n        i = self.f\n";
+        let both = format!(
+            "from deep import D{count}\nfrom base import A\nclass X(D{count}, A):\n    pass\n"
+        );
+        let files = [
+            file("base.py", base),
+            file("deep.py", &deep),
+            file("both.py", &both),
+        ];
+        uses(&files, "base.py", "f")
+    };
+    let found = read(3);
+    let [(_, Outcome::Dispatch { candidates, .. }), _] = &found[..] else {
+        panic!("{found:?}");
+    };
+    assert_eq!(candidates[0].qualified_name, "D0.f");
+    // Also the second time, when the answer comes from the cache.
+    let found = read(80);
+    assert_eq!(found.len(), 2, "{found:?}");
+    let open = |use_: &(EdgeKind, Outcome)| is_open(std::slice::from_ref(use_), &["base.py#A.f"]);
+    assert!(found.iter().all(open), "{found:?}");
+}
+
+/// A class that binds a name twice has what the last one brings, unless a limit cut that short.
+#[test]
+fn exp_cov_003_a_member_bound_again_beside_a_limit_is_only_a_candidate() {
+    let file = |path: &str, source: &str| (path.to_string(), source.to_string());
+    let member = |count| {
+        let star = |next: &str| format!("from {next} import *\n");
+        let mut files = passing(count, "py", &star, "last");
+        files.push(file("last.py", "def f():\n    pass\n"));
+        files.push(file("other.py", "def f():\n    pass\n"));
+        files.push(file("both.py", "from other import *\nfrom m00 import *\n"));
+        let class = "class C:\n    def f(self):\n        pass\n    from both import f\n";
+        files.push(file("c.py", class));
+        files.push(file("use.py", "from c import C\nC.f\n"));
+        uses(&files, "use.py", "f")
+    };
+    for (count, among) in [(3, &["last.py#f", "other.py#f"][..]), (80, &["other.py#f"])] {
+        let found = member(count);
+        assert!(is_open(&found, among), "{count}: {found:?}");
+    }
+}
+
 /// A crate in which each of `count` modules passes `f` on from the next, the last from `last`.
 /// Gives the uses of `f` in a module, imports included.
 fn passing_crate(count: usize, others: &[(&str, &str)]) -> impl Fn(&str) -> Vec<Outcome> + use<> {
@@ -962,6 +1012,22 @@ fn exp_acc_001_a_name_that_may_be_in_the_repository_is_not_external() {
     assert_eq!(external("to"), [true], "{edges:?}");
 }
 
+/// A name in an import can be a string. `loads` is similar to `load` and is not meant.
+#[test]
+fn exp_acc_001_an_imported_name_can_be_a_string() {
+    let first = "export function load() {}\nexport function loads() {}\n";
+    let between = "export { \"load\" as \"other name\" } from \"./a\";\n";
+    let user = "import { \"load\" as f } from \"./a\";\nimport { \"other name\" as g } from \"./b\";\nf();\ng();\n";
+    let files = [("a.ts", first), ("b.ts", between), ("c.ts", user)];
+    let edges = of(&files, "c.ts");
+    let calls: Vec<_> = edges.iter().filter(|e| e.contains(" calls ")).collect();
+    let want = [
+        "f calls Syntactic -> a.ts#load",
+        "g calls Syntactic -> a.ts#load",
+    ];
+    assert_eq!(calls, want, "{edges:?}");
+}
+
 #[test]
 fn exp_acc_001_super_is_looked_up_in_the_base_class() {
     let python = "class Base:\n    def save(self):\n        pass\nclass Child(Base):\n    def save(self):\n        super().save()\n";
@@ -1031,6 +1097,10 @@ fn line_of(path: &str, edge: &Edge) -> String {
     }
 }
 
+fn name_of(line: &str) -> Option<&str> {
+    line.split(' ').nth(1)
+}
+
 /// The place and name of a line: `a.py:4 m`.
 fn site_of(line: &str) -> String {
     line.split(' ').take(2).collect::<Vec<_>>().join(" ")
@@ -1038,7 +1108,8 @@ fn site_of(line: &str) -> String {
 
 /// Each case that the review of PR 71 found, and its relatives in the other languages: two
 /// similarly named symbols, and in `expected.txt` the answer at each site that matters. A
-/// line that ends in `none` says that there is no edge.
+/// line that ends in `none` says that there is no edge. An edge for one of the listed names
+/// at a place that is not listed fails the case too.
 #[test]
 fn exp_acc_001_each_case_of_the_review_gives_its_labelled_answer() {
     let mut cases: Vec<_> = std::fs::read_dir(data("review-cases"))
@@ -1051,11 +1122,15 @@ fn exp_acc_001_each_case_of_the_review_gives_its_labelled_answer() {
         let expected = std::fs::read_to_string(case.join("expected.txt")).unwrap();
         let expected: Vec<&str> = expected.lines().filter(|l| !l.starts_with('#')).collect();
         let sites: BTreeSet<String> = expected.iter().map(|l| site_of(l)).collect();
+        // Anything about one of these names must be listed, wherever it is.
+        let names: BTreeSet<&str> = expected.iter().filter_map(|l| name_of(l)).collect();
         let resolved = resolve(&Memory::read(&files_below(&case.join("files"))));
         let mut found: Vec<String> = resolved
             .iter()
             .flat_map(|(path, r)| r.edges.iter().map(move |e| line_of(path, e)))
-            .filter(|line| sites.contains(&site_of(line)))
+            .filter(|line| {
+                sites.contains(&site_of(line)) || name_of(line).is_some_and(|n| names.contains(n))
+            })
             .collect();
         let mut wanted: Vec<&str> = expected
             .into_iter()
@@ -1085,6 +1160,14 @@ fn exp_acc_001_the_lookups_name_every_type_below_and_every_file_a_mod_could_be()
         ("pkg/__init__.py", ""),
         ("pkg/use.py", "from . import sub\n"),
         ("main.ts", "import { f } from './sub';\n"),
+        (
+            "up.ts",
+            "export class Up {\n  static run() { this.load(); }\n  static load() {}\n}\n",
+        ),
+        (
+            "low.ts",
+            "import { Up } from './up';\nclass Low extends Up {}\nclass Lowest extends Low {}\n",
+        ),
         // A call through a written type is `inferred`, and an assignment would still change it.
         (
             "t.py",
@@ -1095,6 +1178,14 @@ fn exp_acc_001_the_lookups_name_every_type_below_and_every_file_a_mod_could_be()
     // Both calls, though the second is answered from what the first worked out.
     let leaf = &resolved["a.py"].lookups[&Key::Members("Leaf".into())];
     assert_eq!(leaf.len(), 2, "{leaf:?}");
+    // `this` in a static method can be any class below.
+    for below in ["Up", "Low", "Lowest"] {
+        let lookups = &resolved["up.ts"].lookups;
+        assert!(
+            lookups.contains_key(&Key::Members(below.into())),
+            "{below}: {lookups:?}"
+        );
+    }
     for path in ["src/sub.rs", "src/sub/mod.rs"] {
         let lookups = &resolved["src/lib.rs"].lookups;
         assert!(lookups.contains_key(&Key::File(path.into())), "{lookups:?}");

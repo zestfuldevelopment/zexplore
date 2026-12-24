@@ -67,6 +67,9 @@ pub struct Definition {
     /// A method that runs when the name is read or assigned: a getter, a setter or both.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub property: bool,
+    /// A `static` member of a TypeScript class, which is on the class and not on its objects.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub is_static: bool,
     pub name: Token,
     /// The name with its containers, as in the label IDs: `<FileSource as Source>.read`.
     pub qualified_name: String,
@@ -165,12 +168,20 @@ pub struct Scope {
     pub type_name: Option<String>,
     /// Supertypes as written. For a Rust `impl Trait for Type` block, the trait.
     pub bases: Vec<String>,
+    /// The places of the Python base classes that no name stands for, counted among all bases
+    /// without the keywords: 0 in `class A(make_base(), B)`. They are no uses and have no site.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unknown_bases: Vec<usize>,
     /// Every declaration of a name, in source order. `if` and `else`, or two `#[cfg]` items, can
     /// declare one name twice, and the resolver then gives no edge.
     pub names: BTreeMap<String, Vec<Binding>>,
     /// In a type's body: the members that a method assigns on its own object, as in
     /// `self.read = f`. A method of that name may not be what runs.
     pub reassigned: BTreeSet<String>,
+    /// Whether `this` in here is a TypeScript class itself: a static method, the value of a
+    /// static field, or a static block.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub is_static: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -273,6 +284,37 @@ pub struct Export {
     pub clause: bool,
 }
 
+/// What a file says about modules that are taken as one value.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ModuleUses {
+    /// The modules that a string loads, as with `require(..)` or `sys.modules[..]`, each at
+    /// the string. The resolver binds no name to them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub required: Vec<Token>,
+    /// The places of sites, exports and loads where the name, or the path string, is written
+    /// for all that it stands for and may stand for a module. A module that is written there is
+    /// passed on.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub whole: BTreeSet<Position>,
+    /// What each TypeScript `import a = b.c` names, at its first name.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub aliased: Vec<Token>,
+    /// The places that load a module by a path that is put together at run time, and keep it
+    /// whole. Any module of the language may be reached through them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub computed_loads: Vec<Position>,
+    /// The names at the places of `whole` with all that is written before them: `pkg.first` in
+    /// `register(pkg.first)`. One that starts with a dot begins with something else than a name.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub whole_paths: BTreeSet<String>,
+}
+
+impl ModuleUses {
+    fn is_empty(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
 /// What the parser could not see (EXP-COV-002). Anything but zero makes the facts incomplete.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Gaps {
@@ -298,10 +340,85 @@ pub struct FileFacts {
     /// `obj.read = f` or `setattr(A, "read", f)`. A method of such a name may not be what
     /// runs.
     pub assigned_members: BTreeSet<String>,
+    /// In a box, so that these lists add little to the size of `FileFacts`.
+    #[serde(default, skip_serializing_if = "ModuleUses::is_empty")]
+    pub modules: Box<ModuleUses>,
     /// The names of members that this file sets in a way that replaces a property of that name
     /// too, as `Object.defineProperty(A.prototype, "size", ..)` or, on a Python class, `A.size = f`
     /// does. An assignment on an object only runs the property's setter.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub replaced_properties: BTreeSet<String>,
+    /// The Python names that more than one statement binds, a definition or an import among them,
+    /// by the scope of the file or class body. Sorted by scope.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub rebound: Vec<Rebound>,
+    /// The Python classes that have one decorator, which may be `dataclass`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub dataclasses: Vec<Dataclass>,
     pub gaps: Gaps,
+}
+
+/// A Python class with one decorator, for the case that it is that of `dataclasses`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Dataclass {
+    /// The name of the class.
+    pub name_at: Position,
+    /// The decorator as written, without a call: `dataclass` or `dataclasses.dataclass`.
+    pub decorator: String,
+    pub at: Position,
+    /// Whether the decorator would write an `__init__` for it.
+    pub init: bool,
+    /// The names in its body that `__init__` would take, as far as that is plain to see, and
+    /// what makes the default where that has to be `field` of `dataclasses`.
+    pub fields: BTreeMap<String, Option<(String, Position)>>,
+}
+
+/// The names of one Python file or class body that are bound more than once.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Rebound {
+    pub scope: ScopeId,
+    /// Every binding of each name, in the order of [`Bound::from`].
+    pub names: BTreeMap<String, Vec<Bound>>,
+    /// The loops of this body, also without a binding in them.
+    pub loops: Vec<Span>,
+}
+
+/// One statement that binds a Python name.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Bound {
+    /// Where the name starts to have this meaning. For a binding through `global`: where the
+    /// outermost function or class around it starts, since it can run at any time after.
+    pub from: Position,
+    /// The same for code in a function. The code of a `def` runs only after its name is bound,
+    /// so there this is the name itself.
+    pub inside: Position,
+    pub means: Means,
+    /// The innermost block around it that may not run, or may stop before it. None: it runs
+    /// whenever the body does.
+    pub block: Option<Span>,
+    pub through_global: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Means {
+    Definition(DefinitionId),
+    Import(ImportId),
+    /// `from a import *`, which binds the name only if `a` has it.
+    Star(ImportId),
+    /// An assignment, a `del` or another statement that says nothing about a symbol.
+    Other,
+}
+
+/// From a position up to, but not including, another.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Span {
+    pub from: Position,
+    pub to: Position,
+}
+
+impl Span {
+    pub fn contains(&self, at: Position) -> bool {
+        self.from <= at && at < self.to
+    }
 }

@@ -1,0 +1,49 @@
+# Low has a method make for its objects and inherits the static one of Up, so Low.make is Up.make.
+# `this` in a static method can be a class below, so what that has is named too. `super` stays on
+# the side where it is written. Kid and Only only implement Up and get nothing from it. The
+# namespace Page is on the class itself, and its show is not the method of the objects. The static
+# field Held.make takes the name from Tall.make, and what it holds is not known.
+a.ts:2 build calls Syntactic ~> a.ts#Up.build [a.ts#Low.build]
+a.ts:9 make calls Syntactic -> a.ts#Low.make
+a.ts:9 build calls Syntactic -> a.ts#Up.build~2
+a.ts:9 build calls Syntactic -> a.ts#Up.build~2
+a.ts:9 make calls Unresolved unresolved NotFound
+a.ts:10 build overrides Syntactic -> a.ts#Up.build
+a.ts:10 build calls Syntactic -> a.ts#Up.build
+a.ts:10 make calls Syntactic -> a.ts#Up.make
+a.ts:10 end calls Unresolved unresolved NotFound
+a.ts:11 make calls Syntactic -> a.ts#Up.make
+a.ts:11 makes calls Syntactic -> a.ts#Up.makes
+a.ts:13 make calls Syntactic -> a.ts#Up.make
+a.ts:14 make calls Inferred -> a.ts#Low.make
+a.ts:15 build calls Syntactic -> a.ts#Low.build
+a.ts:16 build calls Syntactic -> a.ts#Up.build
+a.ts:17 makes calls Syntactic -> a.ts#Up.makes
+a.ts:18 end calls Unresolved unresolved UntypedReceiver
+a.ts:22 make overrides Syntactic -> a.ts#Closed.make
+a.ts:23 build overrides Syntactic -> a.ts#Up.build~2
+a.ts:24 build calls Unresolved unresolved NotFound
+a.ts:24 end calls Unresolved unresolved NotFound
+a.ts:25 build calls Unresolved unresolved NotFound
+a.ts:25 end calls Syntactic -> a.ts#Other.end
+a.ts:27 build calls Unresolved unresolved UntypedReceiver
+a.ts:28 show calls Syntactic ~> a.ts#Page.show~2 [a.ts#Sheet.show]
+a.ts:28 open calls Syntactic -> a.ts#Page.open
+a.ts:28 show calls Syntactic -> a.ts#Page.show
+a.ts:31 open calls Syntactic -> a.ts#Page.open
+a.ts:32 show calls Syntactic -> a.ts#Sheet.show
+a.ts:33 show calls Syntactic -> a.ts#Page.show~2
+a.ts:34 build overrides Syntactic -> a.ts#Up.build~2
+a.ts:34 end overrides Syntactic -> a.ts#Up.end
+a.ts:36 makes references Syntactic -> a.ts#Fields.makes
+a.ts:37 makes references Inferred -> a.ts#Fields.makes~2
+a.ts:38 make calls Inferred ~> a.ts#Tall.make
+a.ts:38 make calls Inferred ~> a.ts#Tall.make
+a.ts:39 make calls Unresolved unresolved FunctionValue
+a.ts:39 make references Syntactic -> a.ts#Held.make
+a.ts:39 make calls Syntactic -> a.ts#Tall.make
+a.ts:41 make calls Unresolved unresolved FunctionValue
+a.ts:41 make references Syntactic -> a.ts#Held.make
+a.ts:42 make calls Unresolved unresolved FunctionValue
+a.ts:42 make references Syntactic -> a.ts#Held.make
+a.ts:43 make calls Syntactic -> a.ts#Tall.make

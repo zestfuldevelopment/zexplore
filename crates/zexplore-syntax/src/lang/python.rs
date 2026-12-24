@@ -1,7 +1,11 @@
+use std::collections::{BTreeMap, BTreeSet};
+
 use tree_sitter::Node;
 
 use super::{Builder, MAX_DEPTH, children, line_of};
-use crate::facts::{Binding, Holds, Qualifier, ScopeId, ScopeKind, SiteKind, SymbolKind};
+use crate::facts::{
+    Binding, Dataclass, Holds, Position, Qualifier, ScopeId, ScopeKind, SiteKind, SymbolKind,
+};
 
 pub(super) fn walk(b: &mut Builder, node: Node, scope: ScopeId, depth: u32) {
     visit(b, node, scope, depth, None);
@@ -110,6 +114,10 @@ fn visit(b: &mut Builder, node: Node, scope: ScopeId, depth: u32, start: Option<
                 .filter(|c| c.kind() == "decorator")
                 .find_map(|c| accessor(b, c, &name));
             for child in children(node) {
+                b.decorator = match child.kind() {
+                    "class_definition" => only_decorator(b, node),
+                    _ => None,
+                };
                 b.is_static = is_static && child.kind() == "function_definition";
                 b.is_class_method = is_class_method && child.kind() == "function_definition";
                 b.accessor = accessor.filter(|_| child.kind() == "function_definition");
@@ -177,20 +185,45 @@ fn visit(b: &mut Builder, node: Node, scope: ScopeId, depth: u32, start: Option<
             }
         }
         "class_definition" => {
+            let decorator = b.decorator.take();
             let Some(name) = name else { return };
             let def = b.define(SymbolKind::Class, name, first, node, scope);
             let inner = b.body(def, ScopeKind::Type);
             b.facts.scopes[inner].type_name = Some(b.text(name));
             type_parameters(b, node, inner, d);
             if let Some(bases) = node.child_by_field_name("superclasses") {
+                let mut place = 0;
                 for base in children(bases) {
                     let text = b.text(base);
                     b.facts.scopes[inner].bases.push(text);
-                    supertype(b, base, inner, d);
+                    if matches!(
+                        base.kind(),
+                        "keyword_argument" | "dictionary_splat" | "comment"
+                    ) {
+                        // The type parameters of the class can be used here.
+                        let outside = b.facts.scopes[inner].parent.unwrap_or(scope);
+                        walk(b, base, outside, d);
+                        continue;
+                    }
+                    if !supertype(b, base, inner, d) {
+                        b.facts.scopes[inner].unknown_bases.push(place);
+                    }
+                    place += 1;
                 }
             }
             if let Some(body) = node.child_by_field_name("body") {
                 walk(b, body, inner, d);
+                if let Some((decorator, at, init)) = decorator {
+                    let written = b.facts.scopes[inner].names.contains_key("__init__");
+                    let dataclass = Dataclass {
+                        name_at: Builder::position(name),
+                        decorator,
+                        at,
+                        init: init && !written,
+                        fields: taken_fields(b, body),
+                    };
+                    b.facts.dataclasses.push(dataclass);
+                }
             }
         }
         "typed_parameter" | "default_parameter" | "typed_default_parameter" => {
@@ -392,35 +425,44 @@ fn type_parameter_names(b: &mut Builder, parameters: Node, names: ScopeId, depth
     }
 }
 
-/// A base class of the class whose member scope is `inner`.
-fn supertype(b: &mut Builder, base: Node, inner: ScopeId, depth: u32) {
+/// A base class of the class whose member scope is `inner`. Returns whether a name stands for it.
+fn supertype(b: &mut Builder, base: Node, inner: ScopeId, depth: u32) -> bool {
     let outside = b.facts.scopes[inner].parent.unwrap_or(inner);
     match base.kind() {
-        "identifier" => b.site(SiteKind::Base, base, Qualifier::None, inner),
+        "identifier" => {
+            b.site(SiteKind::Base, base, Qualifier::None, inner);
+            true
+        }
         "attribute" => {
             let (Some(object), Some(attr)) = (
                 base.child_by_field_name("object"),
                 base.child_by_field_name("attribute"),
             ) else {
-                return;
+                return false;
             };
             let q = b
                 .chain(object, "attribute", "object", "attribute")
                 .map_or(Qualifier::Expression, Qualifier::Name);
             b.site(SiteKind::Base, attr, q, inner);
             walk(b, object, outside, depth);
+            true
         }
         // `Base[T]`
         "subscript" => {
-            if let Some(value) = base.child_by_field_name("value") {
-                supertype(b, value, inner, depth);
-                let mut cursor = base.walk();
-                for part in base.children_by_field_name("subscript", &mut cursor) {
-                    walk(b, part, outside, depth);
-                }
+            let Some(value) = base.child_by_field_name("value") else {
+                return false;
+            };
+            let named = supertype(b, value, inner, depth);
+            let mut cursor = base.walk();
+            for part in base.children_by_field_name("subscript", &mut cursor) {
+                walk(b, part, outside, depth);
             }
+            named
         }
-        _ => walk(b, base, outside, depth),
+        _ => {
+            walk(b, base, outside, depth);
+            false
+        }
     }
 }
 
@@ -532,7 +574,8 @@ fn dotted_use(b: &mut Builder, node: Node, scope: ScopeId) {
 }
 
 /// `left = right` and the targets of `for`. An assignment to a new name declares a variable
-/// at module level and a field in a class body. Assigning to it again does not declare another.
+/// at module level and a field in a class body. Assigning to it again does not declare another,
+/// and nor does assigning to the name of a definition or an import.
 fn assignment(b: &mut Builder, node: Node, scope: ScopeId, depth: u32, first: u32) {
     let left = node.child_by_field_name("left");
     let ty = node
@@ -572,20 +615,31 @@ fn assignment(b: &mut Builder, node: Node, scope: ScopeId, depth: u32, first: u3
     let mut names = Vec::new();
     targets(b, left, scope, depth, &mut names);
     for name in names {
-        let again = b.facts.scopes[scope]
-            .names
-            .get(&b.text(name))
-            .is_some_and(|bound| {
-                bound.iter().any(|binding| {
-                    matches!(binding, Binding::Definition(d) if b.facts.definitions[*d].kind == kind)
-                })
-            });
-        match again {
+        let text = b.text(name);
+        let bound = b.facts.scopes[scope].names.get(&text);
+        let bound: Vec<_> = bound.into_iter().flatten().collect();
+        let variable = |binding: &&Binding| matches!(binding, Binding::Definition(d) if b.facts.definitions[*d].kind == kind);
+        if bound.iter().copied().any(|binding| variable(&binding)) {
             // The symbol is the first assignment. A later one writes to it.
-            true => b.site(SiteKind::Reference, name, Qualifier::Write, scope),
-            false => {
-                b.define(kind, name, first, node, scope);
-            }
+            b.site(SiteKind::Reference, name, Qualifier::Write, scope);
+            continue;
+        }
+        // It takes the name from a definition or an import, and is no symbol of its own.
+        if bound
+            .iter()
+            .any(|binding| !matches!(binding, Binding::Local { .. }))
+        {
+            let taken = Binding::Local {
+                name_at: Builder::position(name),
+                written_type: None,
+                from: None,
+                or_constant: None,
+                holds: Holds::Unknown,
+            };
+            b.bind_name(scope, text, taken);
+            b.site(SiteKind::Reference, name, Qualifier::Write, scope);
+        } else {
+            b.define(kind, name, first, node, scope);
         }
     }
 }
@@ -823,6 +877,137 @@ fn written(b: &Builder, node: Node) -> Option<String> {
 }
 
 /// The keywords of a call, which may name fields of the class that is called.
+/// The decorator of a class that has one and no more, if it can be `dataclass`.
+fn only_decorator(b: &Builder, node: Node) -> Option<(String, Position, bool)> {
+    let mut decorators = children(node)
+        .into_iter()
+        .filter(|c| c.kind() == "decorator");
+    let (decorator, None) = (decorators.next()?, decorators.next()) else {
+        return None;
+    };
+    let mut name = decorator.named_child(0)?;
+    let mut init = true;
+    if name.kind() == "call" {
+        init = says_init(b, name.child_by_field_name("arguments")?);
+        name = name.child_by_field_name("function")?;
+    }
+    let text = b.chain(name, "attribute", "object", "attribute")?;
+    Some((text, Builder::position(name), init))
+}
+
+/// Whether these arguments, of `dataclass(..)` or `field(..)`, leave `init` at `True`.
+fn says_init(b: &Builder, arguments: Node) -> bool {
+    children(arguments).into_iter().all(|argument| {
+        let part = |field| argument.child_by_field_name(field).map(|n| b.text(n));
+        match argument.kind() {
+            "keyword_argument" => {
+                part("name").as_deref() != Some("init") || part("value").as_deref() == Some("True")
+            }
+            "comment" => true,
+            // `**options` can hold it.
+            _ => false,
+        }
+    })
+}
+
+/// The names of a class body that the `__init__` of a dataclass takes: those with a type, unless
+/// something about them is not plain to see.
+fn taken_fields(b: &Builder, body: Node) -> BTreeMap<String, Option<(String, Position)>> {
+    let special = special_types(b, body);
+    let mut fields = BTreeMap::new();
+    let mut unclear = BTreeSet::new();
+    for statement in children(body) {
+        if matches!(
+            statement.kind(),
+            "function_definition" | "class_definition" | "decorated_definition" | "comment"
+        ) {
+            if let Some(name) = declared(b, statement) {
+                unclear.insert(name);
+            }
+            continue;
+        }
+        let assignment = statement
+            .named_child(0)
+            .filter(|_| statement.kind() == "expression_statement");
+        let Some(assignment) = assignment else {
+            match statement.kind() {
+                "pass_statement" => continue,
+                // It may bind any of them again.
+                _ => return BTreeMap::new(),
+            }
+        };
+        if assignment.kind() == "string" || assignment.kind() == "ellipsis" {
+            continue;
+        }
+        let part = |field| assignment.child_by_field_name(field);
+        let Some(name) = part("left").filter(|l| l.kind() == "identifier") else {
+            return BTreeMap::new();
+        };
+        let ty = part("type").map(|t| b.text(t)).unwrap_or_default();
+        let mut words = ty.split(|c: char| !c.is_alphanumeric() && c != '_');
+        let mut takes = !ty.is_empty() && !words.any(|word| special.contains(word));
+        let mut made = None;
+        if let Some(call) = part("right").filter(|value| value.kind() == "call") {
+            let function = call.child_by_field_name("function");
+            made = function.and_then(|f| {
+                let name = b.chain(f, "attribute", "object", "attribute")?;
+                Some((name, Builder::position(f)))
+            });
+            // Another function may return a field that `__init__` leaves out.
+            takes &= made.is_some()
+                && call
+                    .child_by_field_name("arguments")
+                    .is_some_and(|a| says_init(b, a));
+        }
+        let name = b.text(name);
+        if !takes || fields.insert(name.clone(), made).is_some() {
+            unclear.insert(name);
+        }
+    }
+    fields.retain(|name, _| !unclear.contains(name));
+    fields
+}
+
+/// The names in this file of the types that make something else than a field of a dataclass.
+/// `InitVar` makes a parameter that sets none.
+fn special_types(b: &Builder, node: Node) -> BTreeSet<String> {
+    let mut special = BTreeSet::from(["ClassVar", "InitVar", "KW_ONLY"].map(String::from));
+    let root = std::iter::successors(Some(node), |n| n.parent()).last();
+    for statement in root.map(children).unwrap_or_default() {
+        let pairs = match statement.kind() {
+            "import_from_statement" => children(statement)
+                .into_iter()
+                .map(|n| {
+                    (
+                        n.child_by_field_name("alias"),
+                        n.child_by_field_name("name"),
+                    )
+                })
+                .collect(),
+            "expression_statement" => children(statement)
+                .into_iter()
+                .map(|n| {
+                    (
+                        n.child_by_field_name("left"),
+                        n.child_by_field_name("right"),
+                    )
+                })
+                .collect(),
+            _ => Vec::new(),
+        };
+        for pair in pairs {
+            if let (Some(name), Some(of)) = pair {
+                let of = b.text(of);
+                let mut words = of.split(|c: char| !c.is_alphanumeric() && c != '_');
+                if words.any(|word| special.contains(word)) {
+                    special.insert(b.text(name));
+                }
+            }
+        }
+    }
+    special
+}
+
 fn keywords(b: &mut Builder, call: Node, arguments: Node, scope: ScopeId) {
     // None for `table[kind](..)` and `super().__init__(..)`, where the source does not name it.
     let callee = call

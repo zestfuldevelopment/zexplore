@@ -1,0 +1,13 @@
+# `get().Up` is not the class Up of this file, so Wrong has nothing that is known. Right extends that
+# class. Ups has a similar name and no use.
+a.ts:2 make calls Syntactic -> a.ts#Up.make
+a.ts:2 open calls Syntactic -> a.ts#Up.open
+a.ts:3 get calls Syntactic -> a.ts#get
+a.ts:3 Up implements Unresolved unresolved UntypedReceiver
+a.ts:3 make calls Unresolved unresolved NotFound
+a.ts:3 make calls Unresolved unresolved NotFound
+a.ts:3 open calls Unresolved unresolved NotFound
+a.ts:4 Up implements Syntactic -> a.ts#Up
+a.ts:4 make calls Syntactic -> a.ts#Up.make
+a.ts:4 make calls Syntactic -> a.ts#Up.make
+a.ts:4 open calls Syntactic -> a.ts#Up.open

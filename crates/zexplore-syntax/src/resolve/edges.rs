@@ -9,8 +9,8 @@ use super::{Item, Key, World};
 use crate::edges::{Edge, EdgeKind, Outcome, Reason, Target};
 use crate::evidence::EvidenceClass;
 use crate::facts::{
-    Binding, DefinitionId, Holds, Import, Language, Position, Qualifier, ScopeId, ScopeKind, Site,
-    SiteKind, SymbolKind, Token,
+    Binding, Dataclass, DefinitionId, Holds, Import, Language, Means, Position, Qualifier, ScopeId,
+    ScopeKind, Site, SiteKind, SymbolKind, Token,
 };
 
 use EvidenceClass::{Inferred, Syntactic};
@@ -30,6 +30,24 @@ enum Answer {
     Unresolved(Reason),
     /// The source does not say whether these are meant at all.
     Among(Reason, Vec<Item>),
+}
+
+/// How a use reaches a member of an object.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Used {
+    Read,
+    Called,
+    /// Called on `self` or `this`.
+    CalledOnSelf,
+}
+
+impl Used {
+    fn of(call: bool) -> Used {
+        match call {
+            true => Used::Called,
+            false => Used::Read,
+        }
+    }
 }
 
 /// Takes back what a guess about modules, or a limit of the lookup, leaves uncertain.
@@ -89,7 +107,7 @@ impl World<'_> {
         let (file, qualified_name) = match item {
             Item::Def(f, d) => (f, self.files[f].facts.definitions[d].qualified_name.clone()),
             Item::File(f) => (f, String::new()),
-            Item::Dir(_) => return None,
+            Item::Dir(_) | Item::Open => return None,
         };
         Some(Target {
             path: self.files[file].path.clone(),
@@ -115,11 +133,13 @@ impl World<'_> {
                 let dir = &self.python_dirs[d];
                 dir.rsplit('/').next().unwrap_or_default().to_string()
             }
+            Item::Open => String::new(),
         }
     }
 
     pub(super) fn file_edges(&self, file: usize, out: &mut Vec<Edge>) {
         let facts = self.files[file].facts;
+        let first = out.len();
         for (index, site) in facts.sites.iter().enumerate() {
             self.keys.borrow_mut().clear();
             let mut edges = Vec::new();
@@ -153,7 +173,12 @@ impl World<'_> {
             out.append(&mut edges);
         }
         self.export_edges(file, out);
+        self.required_edges(file, out);
         self.override_edges(file, out);
+        for edge in &mut out[first..] {
+            let at = edge.name.at;
+            edge.whole &= facts.modules.whole.contains(&at) && !self.aliases_a_type(file, at);
+        }
     }
 
     fn site_edges(&self, file: usize, index: usize, trail: &mut Trail, out: &mut Vec<Edge>) {
@@ -165,6 +190,9 @@ impl World<'_> {
                 Found::Items(items) => Answer::To(items, Syntactic),
                 Found::External => Answer::External,
                 Found::Local { .. } => Answer::Nothing,
+                Found::Missing if site.qualifier == Qualifier::Expression => {
+                    Answer::Unresolved(Reason::UntypedReceiver)
+                }
                 Found::Missing => self.unknown(file, site.scope, name),
             };
             // The edge is the declaring type's.
@@ -364,7 +392,10 @@ impl World<'_> {
                     Found::Local { scope, .. } if call => {
                         match self.runs_nothing_named(file, scope, name, at, trail) {
                             true => Answer::Nothing,
-                            false => Answer::Unresolved(Reason::FunctionValue),
+                            false => {
+                                let named = self.named_in(file, scope, name, trail);
+                                Answer::Among(Reason::FunctionValue, named)
+                            }
                         }
                     }
                     Found::Local { .. } => Answer::Nothing,
@@ -373,8 +404,8 @@ impl World<'_> {
                     Found::Missing => self.unknown(file, site.scope, &site.name),
                 }
             }
-            Qualifier::Write => self.written(file, site.scope, name),
-            Qualifier::Global { write: true } => self.written(file, 0, name),
+            Qualifier::Write => self.written(file, site.scope, name, trail),
+            Qualifier::Global { write: true } => self.written(file, 0, name, trail),
             Qualifier::Global { write: false } => {
                 let module = Site {
                     qualifier: Qualifier::None,
@@ -429,7 +460,14 @@ impl World<'_> {
                 let Some(class) = self.self_type(file, site.scope, trail) else {
                     return Answer::Unresolved(Reason::UntypedReceiver);
                 };
-                match self.on_this(class, name, want, trail) {
+                if self.has_statics(class) && self.is_in_static(file, site.scope) {
+                    return match self.static_member(class, name, want, trail) {
+                        Found::Items(items) => self.on_this_class(class, items, name, want, trail),
+                        Found::External => Answer::External,
+                        _ => Answer::Unresolved(Reason::NotFound),
+                    };
+                }
+                match self.type_member(class, name, want, trail) {
                     Found::Items(items) => {
                         let (own, _) = self.own_members(class, name);
                         let trusted = language != Language::Rust
@@ -439,7 +477,14 @@ impl World<'_> {
                             true => Syntactic,
                             false => Inferred,
                         };
-                        self.on_instance(class, items, name, call, class_of, trail)
+                        let runs = call && items.iter().all(|i| self.is_run(*i));
+                        match runs || language == Language::Rust {
+                            true => {
+                                let used = if call { Used::CalledOnSelf } else { Used::Read };
+                                self.on_instance(class, items, name, used, class_of, trail)
+                            }
+                            false => self.read_on_self(class, items, name, call, trail),
+                        }
                     }
                     // Python's `self.x = 1` makes an attribute that is no symbol.
                     Found::Missing if !call && language == Language::Python => Answer::Nothing,
@@ -448,6 +493,16 @@ impl World<'_> {
             }
             Qualifier::Name(chain) | Qualifier::TypeMember(chain) => {
                 self.on_name(file, site, chain, call, trail)
+            }
+            // What a loader gives may be a module of the snapshot, though the loader is not.
+            Qualifier::New(written)
+                if language == Language::Python
+                    && (gives_a_module(written)
+                        || self
+                            .imported_name(file, site.scope, written, 0)
+                            .is_some_and(|name| gives_a_module(&name))) =>
+            {
+                Answer::Unresolved(Reason::UntypedReceiver)
             }
             Qualifier::New(written) => {
                 match self.named_type(file, site.scope, written, at, trail) {
@@ -470,7 +525,7 @@ impl World<'_> {
                 let found = self.annotated_type(file, site.scope, written, at, trail);
                 match found {
                     Found::External if !keyword => Answer::External,
-                    Found::Items(_) => match found.one() {
+                    Found::Items(ref all) => match found.one() {
                         Some(ty) if self.is_instance_of(ty) => {
                             match self.type_member(ty, name, Want::Value, trail) {
                                 Found::Items(items) if keyword => {
@@ -484,6 +539,23 @@ impl World<'_> {
                                 Found::Items(items) => Answer::To(items, Syntactic),
                                 _ if keyword => Answer::Nothing,
                                 _ => Answer::Unresolved(Reason::NotFound),
+                            }
+                        }
+                        // One of several, and a class among them may take the field.
+                        None if keyword => {
+                            let mut fields = Vec::new();
+                            for ty in all.iter().filter(|ty| self.is_instance_of(**ty)) {
+                                if let Found::Items(items) =
+                                    self.type_member(*ty, name, Want::Value, trail)
+                                    && let Answer::To(found, _) =
+                                        self.dataclass_field(*ty, items, trail)
+                                {
+                                    fields.extend(found);
+                                }
+                            }
+                            match fields.is_empty() {
+                                true => Answer::Nothing,
+                                false => Answer::Among(Reason::Ambiguous, fields),
                             }
                         }
                         _ => Answer::Nothing,
@@ -500,15 +572,167 @@ impl World<'_> {
     }
 
     /// The field that a Python keyword names, where a call of the class takes its fields: it
-    /// does so through a generated `__init__`, as of a dataclass. Whether one is generated is
-    /// not read, so this is a guess, and no `__init__` may be written.
+    /// does so through a generated `__init__`, as of a dataclass. Where the source does not show
+    /// that one is generated and runs, this is a guess, and no `__init__` may be written.
     fn dataclass_field(&self, class: Item, mut items: Vec<Item>, trail: &mut Trail) -> Answer {
         items.retain(|i| self.kind_of(*i) == Some(SymbolKind::Field));
-        let written = self.type_member(class, "__init__", Want::Call, trail) != Found::Missing;
+        // The decorator writes a new one, whatever the classes above have.
+        let generated = self.dataclass(class, trail).is_some_and(|of| of.init);
+        if let [field] = items[..]
+            && generated
+            && self.takes_field(class, field, trail)
+        {
+            return Answer::To(items, Syntactic);
+        }
+        let written =
+            !generated && self.type_member(class, "__init__", Want::Call, trail) != Found::Missing;
         match items.is_empty() || written {
             true => Answer::Nothing,
             false => Answer::To(items, Inferred),
         }
+    }
+
+    /// Whether the source shows that a call of `class`, a dataclass with a generated `__init__`,
+    /// takes `field` as a keyword. The class has it itself or from another dataclass, and
+    /// nothing comes between the call and that `__init__`.
+    fn takes_field(&self, class: Item, field: Item, trail: &mut Trail) -> bool {
+        let Item::Def(file, d) = field else {
+            return false;
+        };
+        let facts = self.files[file].facts;
+        let definition = &facts.definitions[d];
+        let Some(owner) = facts.scopes[definition.scope].definition else {
+            return false;
+        };
+        // Code elsewhere may put something else in the place of any of these.
+        let set = |name: &str| {
+            self.note(Key::Replaced(name.to_string()));
+            self.assigned_outside.contains(&(Language::Python, name))
+        };
+        let made = self
+            .dataclass(Item::Def(file, owner), trail)
+            .and_then(|of| of.fields.get(&definition.name.text));
+        let is_plain = match made {
+            None => false,
+            Some(None) => true,
+            Some(Some((by, at))) => {
+                !set("field")
+                    && self.of_dataclasses(file, definition.scope, by, *at, "field", trail)
+            }
+        };
+        let methods = ["__init__", "__new__"];
+        is_plain
+            && !set("dataclass")
+            && !methods.iter().any(|m| set(m) || self.replaced(class, m))
+            && self.order(class, trail).is_some_and(|order| {
+                order.iter().all(|above| match above {
+                    Ancestor::Class(above) => self.makes_plainly(*above),
+                    // Its head is that of a class here, which is looked at in its turn.
+                    Ancestor::Unknown(..) => true,
+                })
+            })
+    }
+
+    /// Whether the head and the body of a Python class leave a call to `__init__` alone: no
+    /// `__new__`, no metaclass, and no base that is not here, which might have either.
+    fn makes_plainly(&self, class: Item) -> bool {
+        let Item::Def(f, d) = class else { return false };
+        let facts = self.files[f].facts;
+        let Some(body) = facts.definitions[d].body else {
+            return false;
+        };
+        let here = &facts.scopes[body];
+        let sites = self.bases.get(&(f, body)).map_or(&[][..], Vec::as_slice);
+        // A keyword, `*bases` and `make()` are written there and are no site.
+        here.bases.len() == sites.len()
+            && !here.names.contains_key("__new__")
+            && !here
+                .bases
+                .iter()
+                .any(|base| base.contains('=') || base.starts_with("**"))
+            && sites.iter().all(|site| {
+                let base = &facts.sites[*site];
+                let found = self.base(f, *site, &mut Trail::new()).one();
+                found.is_some_and(|b| self.is_class(b))
+                    || base.name.text == "object"
+                        && base.qualifier == Qualifier::None
+                        && self.builtin(f, facts.definitions[d].scope, "object")
+            })
+    }
+
+    /// What the decorator says about this class, if it is the one of the standard library.
+    fn dataclass(&self, class: Item, trail: &mut Trail) -> Option<&Dataclass> {
+        let Item::Def(file, d) = class else {
+            return None;
+        };
+        let facts = self.files[file].facts;
+        let definition = &facts.definitions[d];
+        let mut all = facts.dataclasses.iter();
+        let of = all.find(|of| of.name_at == definition.name.at)?;
+        let scope = definition.scope;
+        self.of_dataclasses(file, scope, &of.decorator, of.at, "dataclass", trail)
+            .then_some(of)
+    }
+
+    /// Whether `written` can only mean `member` of the standard library's `dataclasses`.
+    fn of_dataclasses(
+        &self,
+        file: usize,
+        scope: ScopeId,
+        written: &str,
+        at: Position,
+        member: &str,
+        trail: &mut Trail,
+    ) -> bool {
+        let facts = self.files[file].facts;
+        let (module, name) = match written.rsplit_once('.') {
+            Some((module, name)) => (Some(module), name),
+            None => (None, written),
+        };
+        let head = module.unwrap_or(name);
+        // Whatever else could have the name, this has to be the only thing that it means.
+        let found = self.lexical(file, scope, head, at, Want::Value, trail);
+        if found != Found::External || module.is_some() && name != member {
+            return false;
+        }
+        let bound = std::iter::successors(Some(scope), |s| facts.scopes[*s].parent)
+            .find_map(|s| facts.scopes[s].names.get(head));
+        let is_real = |binding: &Binding| match binding {
+            Binding::Import(i) => {
+                let import = &facts.imports[*i];
+                let taken = import.member.as_ref().map(|m| m.text.as_str());
+                import.module == "dataclasses" && taken == module.is_none().then_some(member)
+            }
+            _ => false,
+        };
+        let outside = |binding: &Binding| match binding {
+            Binding::Import(i) => self.import(file, *i, &mut Trail::new()) == Found::External,
+            _ => false,
+        };
+        // Of several bindings, `lexical` has ruled out those inside the repository.
+        let bound = bound.into_iter().flatten();
+        let mut outside = bound.filter(|b| outside(b)).peekable();
+        outside.peek().is_some() && outside.all(is_real)
+    }
+
+    /// What the definitions and imports among the bindings of a local name stand for.
+    fn named_in(&self, file: usize, scope: ScopeId, name: &str, trail: &mut Trail) -> Vec<Item> {
+        let bound = self.files[file].facts.scopes[scope].names.get(name);
+        let mut items = Vec::new();
+        for binding in bound.into_iter().flatten() {
+            match binding {
+                Binding::Definition(d) => items.push(Item::Def(file, *d)),
+                Binding::Import(i) => {
+                    if let Found::Items(found) = self.import(file, *i, trail) {
+                        items.extend(found);
+                    }
+                }
+                Binding::Local { .. } => {}
+            }
+        }
+        items.sort();
+        items.dedup();
+        items
     }
 
     /// Whether a call of this local can only run a function written in place or one from
@@ -544,6 +768,11 @@ impl World<'_> {
         match facts.language {
             Language::Rust => locals.next_back().is_some_and(&mut harmless),
             _ => {
+                // A definition or an import of the name may be what runs.
+                let mut others = bound.into_iter().flatten();
+                if others.any(|binding| !matches!(binding, Binding::Local { .. })) {
+                    return false;
+                }
                 let all: Vec<_> = locals.collect();
                 !all.is_empty() && all.into_iter().all(harmless)
             }
@@ -583,7 +812,7 @@ impl World<'_> {
     /// declares it, from `scope` outwards. There is a certain link only if that is all that
     /// binds the name. With an import, a function, a class or a type alias beside it, in
     /// either order, there is none, as none of them is used by giving the name another value.
-    fn written(&self, file: usize, scope: ScopeId, name: &str) -> Answer {
+    fn written(&self, file: usize, scope: ScopeId, name: &str, trail: &mut Trail) -> Answer {
         let facts = self.files[file].facts;
         let mut at = Some(scope);
         while let Some(s) = at {
@@ -604,22 +833,20 @@ impl World<'_> {
                         && variable(binding).is_none()
                 };
                 // After `global name`, what a function imports or defines is the module's.
+                let rebound = facts.rebound.iter().filter(|rebound| rebound.scope == s);
+                let mut again = rebound.filter_map(|rebound| rebound.names.get(name));
+                let again = again.next();
                 let through_global = || {
-                    facts.sites.iter().any(|site| {
-                        matches!(site.qualifier, Qualifier::Global { write: true })
-                            && site.name.text == name
-                            && facts.scopes[site.scope]
-                                .names
-                                .get(name)
-                                .is_some_and(|b| b.iter().any(other))
-                    })
+                    let mut again = again.into_iter().flatten();
+                    again.any(|bound| bound.through_global && bound.means != Means::Other)
                 };
                 // A star import may bring the name.
-                let starred = || {
-                    facts
-                        .imports
+                let mut starred = || match again {
+                    Some(again) => again
                         .iter()
-                        .any(|i| i.scope == s && i.member.is_none() && i.local_name.is_none())
+                        .any(|bound| self.may_come_by_star(file, name, bound, trail)),
+                    None => { facts.imports.iter() }
+                        .any(|i| i.scope == s && i.member.is_none() && i.local_name.is_none()),
                 };
                 let own: Vec<Item> = bound.iter().filter_map(variable).collect();
                 let shared = bound.iter().any(other) || s == 0 && (through_global() || starred());
@@ -646,8 +873,158 @@ impl World<'_> {
             false => Want::Value,
         };
         match self.type_member(class, name, want, trail) {
-            Found::Items(items) => self.on_instance(class, items, name, call, Inferred, trail),
+            Found::Items(items) => {
+                self.on_instance(class, items, name, Used::of(call), Inferred, trail)
+            }
             _ => Answer::Unresolved(Reason::NotFound),
+        }
+    }
+
+    /// Whether a call of the item runs it. What a getter returns is called, and not the getter.
+    fn is_run(&self, item: Item) -> bool {
+        let kind = self.kind_of(item);
+        matches!(kind, Some(SymbolKind::Method | SymbolKind::Function)) && !self.is_property(item)
+    }
+
+    /// The members read on `this` or `self` in a method, also if what they hold is then called.
+    /// The object can be of a class below, and a read gives whatever that one has.
+    fn read_on_self(
+        &self,
+        class: Item,
+        items: Vec<Item>,
+        name: &str,
+        call: bool,
+        trail: &mut Trail,
+    ) -> Answer {
+        let [item] = items[..] else {
+            return Answer::To(items, Syntactic);
+        };
+        if item == Item::Open {
+            return Answer::To(items, Syntactic);
+        }
+        let (below, in_doubt) = self.held_below(class, name, false, trail);
+        let others: Vec<Item> = below.iter().copied().filter(|o| *o != item).collect();
+        // `self.name = 1` in a method below writes this field, and is recorded as a use of it.
+        let evidence = match in_doubt {
+            true => Inferred,
+            false => Syntactic,
+        };
+        match others.is_empty() {
+            true => Answer::To(items, evidence),
+            false if call => Answer::To(items, Inferred),
+            false => Answer::Dispatch(item, others, evidence),
+        }
+    }
+
+    /// What objects of the classes below `class` have as `name`, and whether one of them may have
+    /// something that is no symbol. With `after`, what `super()` in a Python class finds there.
+    fn held_below(
+        &self,
+        class: Item,
+        name: &str,
+        after: bool,
+        trail: &mut Trail,
+    ) -> (Rc<[Item]>, bool) {
+        let note = |ty: Item| {
+            if let Item::Def(f, d) = ty {
+                let written = &self.files[f].facts.definitions[d].name.text;
+                self.note(Key::Members(written.clone()));
+            }
+        };
+        note(class);
+        let key = (class, name.to_string(), after);
+        if let Some((found, in_doubt, limited, types)) = self.held.borrow().get(&key) {
+            trail.limited |= limited;
+            self.keys.borrow_mut().extend(types.iter().cloned());
+            return (found.clone(), *in_doubt);
+        }
+        let noted = self.keys.borrow().len();
+        let (mut found, mut limited) = (Vec::new(), false);
+        let (mut seen, mut queue) = (BTreeSet::from([class]), vec![class]);
+        while let Some(ty) = queue.pop() {
+            for &below in self.subtypes.get(&ty).into_iter().flatten() {
+                // A TypeScript class that only implements another does not run its methods.
+                let trail = &mut Trail::new();
+                let extended = |trail| self.extended(below, trail).and_then(|base| base.one());
+                let inherits = !self.has_statics(below) || extended(trail) == Some(ty);
+                limited |= trail.limited;
+                if !inherits || !seen.insert(below) {
+                    continue;
+                }
+                queue.push(below);
+                note(below);
+                if !self.is_python(below) {
+                    found.extend(self.own_members(below, name).0);
+                    continue;
+                }
+                // It can be a sibling's, and a base that cannot be read may have it too.
+                let want = Want::Value;
+                let (items, guessed) =
+                    self.python_reaches(below, class, name, after, want, &mut limited);
+                found.extend(items);
+                found.extend(guessed.then_some(Item::Open));
+            }
+        }
+        found.sort();
+        found.dedup();
+        let in_doubt = found.contains(&Item::Open);
+        found.retain(|i| *i != Item::Open);
+        let found: Rc<[Item]> = found.into();
+        // As in `reached_below`: the members of types cover who is a subtype of whom.
+        let types = self.noted_since(noted, |k| matches!(k, Key::Members(_)));
+        trail.limited |= limited;
+        let entry = (found.clone(), in_doubt, limited, types.into());
+        self.held.borrow_mut().insert(key, entry);
+        (found, in_doubt)
+    }
+
+    /// The members found on `this` where it is a TypeScript class itself. It can be a class
+    /// below, which may have its own.
+    fn on_this_class(
+        &self,
+        class: Item,
+        items: Vec<Item>,
+        name: &str,
+        want: Want,
+        trail: &mut Trail,
+    ) -> Answer {
+        let [item] = items[..] else {
+            return Answer::To(items, Syntactic);
+        };
+        let is_run = |i: &Item| self.is_run(*i);
+        let call = want == Want::Call && is_run(&item);
+        if call && self.replaced(class, name) {
+            return Answer::Among(Reason::FunctionValue, items);
+        }
+        let mut others = Vec::new();
+        let (mut seen, mut queue) = (BTreeSet::from([class]), vec![class]);
+        while let Some(ty) = queue.pop() {
+            for &below in self.subtypes.get(&ty).into_iter().flatten() {
+                let extends = self.extended(below, trail).and_then(|base| base.one());
+                if extends == Some(ty) && seen.insert(below) {
+                    queue.push(below);
+                    match self.own_statics(below, name, want, trail) {
+                        Some(Found::Items(own)) => others.extend(own),
+                        _ => continue,
+                    }
+                }
+            }
+        }
+        if others.is_empty() {
+            return Answer::To(items, Syntactic);
+        }
+        // A read gives whatever the class below has.
+        if want != Want::Call {
+            return Answer::Dispatch(item, others, Syntactic);
+        }
+        let evidence = match call && others.iter().all(is_run) {
+            true => Syntactic,
+            false => Inferred,
+        };
+        others.retain(is_run);
+        match call {
+            true => Answer::Dispatch(item, others, evidence),
+            false => Answer::To(items, evidence),
         }
     }
 
@@ -657,7 +1034,7 @@ impl World<'_> {
         class: Item,
         items: Vec<Item>,
         name: &str,
-        call: bool,
+        used: Used,
         evidence: EvidenceClass,
         trail: &mut Trail,
     ) -> Answer {
@@ -665,14 +1042,15 @@ impl World<'_> {
             return Answer::To(items, evidence);
         };
         if self.kind_of(item) == Some(SymbolKind::Method) {
-            let call = call && !self.is_property(item);
+            let call = used != Used::Read && !self.is_property(item);
             // `self.name = f` puts something else in the method's place.
             if call && self.replaced(class, name) {
                 return Answer::Among(Reason::FunctionValue, items);
             }
             // So may a subtype that declares the name as a field.
-            let (below, hidden) = self.reached_below(class, name, false, trail);
-            let evidence = match hidden {
+            // On `self`, so may a base of a class below that cannot be read.
+            let (below, hidden, unread) = self.reached_below(class, name, false, trail);
+            let evidence = match hidden || used == Used::CalledOnSelf && unread {
                 true => Inferred,
                 false => evidence,
             };
@@ -683,7 +1061,7 @@ impl World<'_> {
             let others: Vec<Item> = below.iter().copied().filter(|o| *o != item).collect();
             let declared_only =
                 self.kind_of(class) == Some(SymbolKind::Interface) || self.is_of_interface(item);
-            if declared_only || !others.is_empty() {
+            if declared_only || hidden || !others.is_empty() {
                 return Answer::Dispatch(item, others, evidence);
             }
             return Answer::To(items, evidence);
@@ -802,19 +1180,19 @@ impl World<'_> {
         name: &str,
         after: bool,
         trail: &mut Trail,
-    ) -> (Rc<[Item]>, bool) {
+    ) -> (Rc<[Item]>, bool, bool) {
         if let Item::Def(f, d) = class {
             let written = &self.files[f].facts.definitions[d].name.text;
             self.note(Key::Members(written.clone()));
         }
         let key = (class, name.to_string(), after);
-        if let Some((found, hidden, limited, types)) = self.below.borrow().get(&key) {
-            trail.limited |= limited;
+        if let Some((below, types)) = self.below.borrow().get(&key) {
+            trail.limited |= below.limited;
             self.keys.borrow_mut().extend(types.iter().cloned());
-            return (found.clone(), *hidden);
+            return (below.found.clone(), below.hidden, below.unread);
         }
         let mut found = Vec::new();
-        let (mut hidden, mut limited) = (false, false);
+        let (mut hidden, mut unread, mut limited) = (false, false, false);
         // For a trait, what each `impl` of it has, whatever type that is for.
         let impls = self.trait_impls.get(&class).filter(|_| !after);
         for &(file, scope) in impls.into_iter().flatten() {
@@ -837,19 +1215,20 @@ impl World<'_> {
                         self.note(Key::Members(written.clone()));
                     }
                     // What an instance of a Python subtype runs can be a sibling's method.
-                    let own = self.own_members(below, name).0;
-                    hidden |= own
-                        .iter()
-                        .any(|i| self.kind_of(*i) != Some(SymbolKind::Method));
                     let members = match self.is_python(below) {
-                        true => self.python_reaches(below, class, name, after, &mut limited),
-                        false => own,
+                        true => {
+                            let want = Want::Call;
+                            let (members, guessed) =
+                                self.python_reaches(below, class, name, after, want, &mut limited);
+                            unread |= guessed;
+                            members
+                        }
+                        false => self.own_members(below, name).0,
                     };
-                    found.extend(
-                        members
-                            .into_iter()
-                            .filter(|i| self.kind_of(*i) == Some(SymbolKind::Method)),
-                    );
+                    // A field, or something that is not known, stands in the method's place.
+                    let is_method = |i: &Item| self.kind_of(*i) == Some(SymbolKind::Method);
+                    hidden |= !members.iter().all(is_method);
+                    found.extend(members.into_iter().filter(is_method));
                 }
             }
         }
@@ -860,21 +1239,28 @@ impl World<'_> {
         // whom, and many calls ask again.
         let types = self.noted_since(noted, |k| matches!(k, Key::Members(_)));
         trail.limited |= limited;
-        let entry = (found.clone(), hidden, limited, types.into());
-        self.below.borrow_mut().insert(key, entry);
-        (found, hidden)
+        let below = super::Below {
+            found: found.clone(),
+            hidden,
+            unread,
+            limited,
+        };
+        self.below.borrow_mut().insert(key, (below, types.into()));
+        (found, hidden, unread)
     }
 
     /// The member that an object of the Python class `object` runs: from itself, or with
-    /// `after`, from `super()` in a method of `class`. Sets `limited` if a limit cut that off.
+    /// `after`, from `super()` in a method of `class`. And whether a base that cannot be read comes
+    /// before it, which may have the name too. Sets `limited` if a limit cut that off.
     fn python_reaches(
         &self,
         object: Item,
         class: Item,
         name: &str,
         after: bool,
+        want: Want,
         limited: &mut bool,
-    ) -> Vec<Item> {
+    ) -> (Vec<Item>, bool) {
         // Each object has limits of its own, so many subtypes do not use up those of the call.
         let trail = &mut Trail::new();
         let skip = match after {
@@ -885,15 +1271,15 @@ impl World<'_> {
                 let place = order.and_then(|o| o.iter().position(|a| *a == Ancestor::Class(class)));
                 match place {
                     Some(place) => place + 1,
-                    None => return Vec::new(),
+                    None => return (Vec::new(), false),
                 }
             }
         };
-        let found = self.python_member(object, skip, name, Want::Call, trail);
+        let found = self.python_member(object, skip, name, want, trail);
         *limited |= trail.limited;
         match found {
-            Found::Items(items) => items,
-            _ => Vec::new(),
+            Found::Items(items) => (items, trail.guessed),
+            _ => (Vec::new(), false),
         }
     }
 
@@ -925,12 +1311,23 @@ impl World<'_> {
             if let Some(class) = class.filter(|c| self.is_python(*c)) {
                 return self.python_super(class, name, call, trail);
             }
-            let bases = class.map(|c| self.supertypes(c, trail)).unwrap_or_default();
+            let is_static = self.is_in_static(file, site.scope);
+            let bases = match class {
+                Some(class) if self.has_statics(class) => {
+                    self.extended(class, trail).into_iter().collect()
+                }
+                Some(class) => self.supertypes(class, trail),
+                None => Vec::new(),
+            };
             let mut external = false;
             for base in bases {
                 match base.one() {
                     Some(base) => {
-                        if let Found::Items(items) = self.on_this(base, name, want, trail) {
+                        let found = match is_static {
+                            true => self.static_member(base, name, want, trail),
+                            false => self.type_member(base, name, want, trail),
+                        };
+                        if let Found::Items(items) = found {
                             return Answer::To(items, Syntactic);
                         }
                     }
@@ -947,6 +1344,16 @@ impl World<'_> {
         let mut found = self.lexical(file, site.scope, head, at, before, trail);
         // A Rust module is not a value, so `x.name` never starts at one.
         for part in parts {
+            if let Found::Items(items) = &found
+                && items.len() > 1
+                && self.may_be_a_module(items)
+            {
+                found = Found::items(self.in_each(items, part, before, trail));
+                if found == Found::Missing {
+                    return Answer::Unresolved(Reason::Ambiguous);
+                }
+                continue;
+            }
             found = match found.one() {
                 Some(item) => self.member(item, part, before, trail),
                 // The type of `x.part` is not known from that of `x`.
@@ -969,7 +1376,19 @@ impl World<'_> {
                         (written.as_str(), ty)
                     }
                 };
+                // `m: ModuleType` or `m = IM(x)`: a module, and not which, whatever the file
+                // calls the type or the loader.
+                let is_module = |name: &str| name.ends_with("ModuleType") || gives_a_module(name);
                 match ty {
+                    Found::External
+                        if language == Language::Python
+                            && (is_module(written)
+                                || self
+                                    .imported_name(file, scope, written, 0)
+                                    .is_some_and(|name| is_module(&name))) =>
+                    {
+                        Answer::Unresolved(Reason::UntypedReceiver)
+                    }
                     Found::External => Answer::External,
                     ty => match ty.one().filter(|i| self.is_instance_of(*i)) {
                         Some(class) => self.typed(class, name, call, trail),
@@ -986,8 +1405,16 @@ impl World<'_> {
             Found::Missing => Answer::Unresolved(Reason::UntypedReceiver),
             Found::Items(items) => {
                 let [item] = items[..] else {
-                    return Answer::Unresolved(Reason::Ambiguous);
+                    // A member of a name for two modules may be that of either.
+                    let among = match self.may_be_a_module(&items) {
+                        true => self.in_each(&items, name, want, trail),
+                        false => Vec::new(),
+                    };
+                    return Answer::Among(Reason::Ambiguous, among);
                 };
+                if item == Item::Open {
+                    return Answer::Unresolved(Reason::UntypedReceiver);
+                }
                 let kind = self.kind_of(item);
                 let module = matches!(kind, None | Some(SymbolKind::Module));
                 match self.member(item, name, want, trail) {
@@ -999,8 +1426,26 @@ impl World<'_> {
                             _ => Inferred,
                         };
                         match found[..] {
+                            // The class is named, so no class below it is meant.
+                            [one] if self.has_statics(item) => {
+                                // What a field or a variable holds is not known anyway.
+                                let holds = self.is_property(one)
+                                    || matches!(
+                                        self.kind_of(one),
+                                        Some(
+                                            SymbolKind::Field
+                                                | SymbolKind::Constant
+                                                | SymbolKind::Variable
+                                        )
+                                    );
+                                match call && !holds && self.replaced(item, name) {
+                                    true => Answer::Among(Reason::FunctionValue, vec![one]),
+                                    false => Answer::To(vec![one], evidence),
+                                }
+                            }
                             [one] if !module => {
-                                self.on_instance(item, vec![one], name, call, evidence, trail)
+                                let used = Used::of(call);
+                                self.on_instance(item, vec![one], name, used, evidence, trail)
                             }
                             _ => Answer::To(found, evidence),
                         }
@@ -1018,6 +1463,24 @@ impl World<'_> {
                 }
             }
         }
+    }
+
+    fn may_be_a_module(&self, items: &[Item]) -> bool {
+        let is_module = |i: &Item| matches!(self.kind_of(*i), None | Some(SymbolKind::Module));
+        items.iter().any(is_module)
+    }
+
+    /// What `name` is in any of these.
+    fn in_each(&self, items: &[Item], name: &str, want: Want, trail: &mut Trail) -> Vec<Item> {
+        let mut all = Vec::new();
+        for item in items {
+            if let Found::Items(found) = self.member(*item, name, want, trail) {
+                all.extend(found);
+            }
+        }
+        all.sort();
+        all.dedup();
+        all
     }
 
     /// `super().name` of a Python class: what comes after the class in the order of the
@@ -1041,10 +1504,22 @@ impl World<'_> {
         let [item] = items[..] else {
             return Answer::To(items, Syntactic);
         };
+        if item == Item::Open {
+            return Answer::To(items, Syntactic);
+        }
         // In an object of a subtype, another class can come in between.
-        let (reached, _) = self.reached_below(class, name, true, trail);
+        let (reached, hidden, in_doubt) = match call {
+            true => self.reached_below(class, name, true, trail),
+            false => {
+                let (held, in_doubt) = self.held_below(class, name, true, trail);
+                (held, false, in_doubt)
+            }
+        };
         let others: Vec<Item> = reached.iter().copied().filter(|o| *o != item).collect();
         match others.is_empty() {
+            // A field there can hold any function.
+            true if hidden && self.is_run(item) => Answer::Dispatch(item, others, Inferred),
+            true if in_doubt => Answer::To(items, Inferred),
             true => Answer::To(items, Syntactic),
             false if call => Answer::Dispatch(item, others, Inferred),
             false => Answer::To(items, Inferred),
@@ -1063,6 +1538,7 @@ impl World<'_> {
         use SymbolKind::*;
         if let Answer::To(items, evidence) = &answer
             && let [item] = items[..]
+            && item != Item::Open
             && (self.is_property(item)
                 || !matches!(
                     self.kind_of(item),
@@ -1076,6 +1552,33 @@ impl World<'_> {
             return;
         }
         self.emit(EdgeKind::Calls, name, from, answer, out);
+    }
+
+    /// `export * from` and `from x import *` name no symbol. The edge says which module they
+    /// pass on, so that what uses this one whole is known to reach that one (ZEXP-107).
+    fn star_edge(&self, file: usize, import: &Import, out: &mut Vec<Edge>) {
+        let language = self.files[file].facts.language;
+        let found = match language {
+            Language::Python => self.python_module(file, &import.module),
+            Language::TypeScript if import.re_export => {
+                self.typescript_module(file, &import.module)
+            }
+            // A Rust module is no value, so none is passed on.
+            _ => return,
+        };
+        let super::modules::Module::Found { item, .. } = found else {
+            return;
+        };
+        let package = self.files[file].path.ends_with("__init__.py");
+        let kind = match language == Language::TypeScript || package {
+            true => EdgeKind::ReExports,
+            false => EdgeKind::Imports,
+        };
+        let name = Token {
+            text: import.module.clone(),
+            at: import.at,
+        };
+        self.emit(kind, &name, None, Answer::To(vec![item], Syntactic), out);
     }
 
     fn emit(
@@ -1101,6 +1604,16 @@ impl World<'_> {
                 Answer::Dispatch(to, _, Syntactic) => self.may_be_replaced(*to),
                 _ => false,
             };
+        let is_module =
+            |i: &Item| matches!(i, Item::File(_)) || self.kind_of(*i) == Some(SymbolKind::Module);
+        // Whether the name here may stand for a module.
+        let whole = match &answer {
+            Answer::To(items, _) | Answer::Among(_, items) => items.iter().any(is_module),
+            Answer::Dispatch(to, candidates, _) => {
+                is_module(to) || candidates.iter().any(is_module)
+            }
+            _ => false,
+        };
         let (outcome, class) = match answer {
             Answer::Nothing => return,
             Answer::Among(reason, items) => among(reason, &items),
@@ -1114,7 +1627,7 @@ impl World<'_> {
                 EvidenceClass::Unresolved,
             ),
             Answer::To(items, class) => match items[..] {
-                [item] => match self.target(item) {
+                [item] if item != Item::Open => match self.target(item) {
                     Some(to) => (Outcome::Exact { to }, class),
                     None => return,
                 },
@@ -1141,15 +1654,18 @@ impl World<'_> {
             alias: None,
             from,
             outcome,
+            whole,
             class,
         });
     }
 
     fn import_edges(&self, file: usize, id: usize, import: &Import, out: &mut Vec<Edge>) {
-        // A glob names no symbol, and `mod x;` declares its module.
-        if (import.local_name.is_none() && import.member.is_none())
-            || self.mod_child(file, id).is_some()
-        {
+        // `mod x;` declares its module.
+        if self.mod_child(file, id).is_some() {
+            return;
+        }
+        if import.local_name.is_none() && import.member.is_none() {
+            self.star_edge(file, import, out);
             return;
         }
         let facts = self.files[file].facts;
@@ -1224,6 +1740,58 @@ impl World<'_> {
         }
     }
 
+    /// `require("./m")` imports the module, whatever the file then does with it.
+    fn required_edges(&self, file: usize, out: &mut Vec<Edge>) {
+        let facts = self.files[file].facts;
+        for path in &facts.modules.required {
+            // How a path names the file itself.
+            let own = match facts.language {
+                Language::Python => "__name__",
+                _ => "",
+            };
+            let module = match facts.language {
+                _ if path.text == own => {
+                    let item = Item::File(file);
+                    let answer = Answer::To(vec![item], Syntactic);
+                    self.emit(EdgeKind::Imports, path, None, answer, out);
+                    continue;
+                }
+                Language::Python => self.python_module(file, &path.text),
+                _ => self.typescript_module(file, &path.text),
+            };
+            if let super::modules::Module::Found { item, .. } = module {
+                let answer = Answer::To(vec![item], Syntactic);
+                self.emit(EdgeKind::Imports, path, None, answer, out);
+            }
+        }
+    }
+
+    /// Whether `at` starts an `import a = b.c` whose `c` is a type, so that passing `a` on hands
+    /// on nothing of `b`. A value, or what cannot be followed, may hand on a module or a symbol.
+    fn aliases_a_type(&self, file: usize, at: Position) -> bool {
+        let facts = self.files[file].facts;
+        let Some(target) = facts.modules.aliased.iter().find(|t| t.at == at) else {
+            return false;
+        };
+        let mut parts = target.text.split('.');
+        let head = parts.next().unwrap_or_default();
+        let site = facts.sites.iter().find(|s| s.name.at == at);
+        let scope = site.map_or(0, |s| s.scope);
+        let trail = &mut Trail::new();
+        let mut reached = self.lexical(file, scope, head, at, Want::Namespace, trail);
+        for part in parts {
+            let Some(item) = reached.one() else {
+                return false;
+            };
+            reached = self.member(item, part, Want::Value, trail);
+        }
+        let is_type = |i: &Item| {
+            let kind = self.kind_of(*i);
+            matches!(kind, Some(SymbolKind::Interface | SymbolKind::TypeAlias))
+        };
+        matches!(&reached, Found::Items(items) if items.iter().all(is_type))
+    }
+
     /// `export { a as b }` and `export default a`.
     fn export_edges(&self, file: usize, out: &mut Vec<Edge>) {
         let facts = self.files[file].facts;
@@ -1294,6 +1862,12 @@ impl World<'_> {
                     .into_iter()
                     .collect(),
                 (Some(_), Language::Rust) => Vec::new(),
+                // A class that is only implemented hands on nothing of its own.
+                (Some(class), _) if method.is_static => self
+                    .extended(Item::Def(file, class), trail)
+                    .and_then(|base| base.one())
+                    .into_iter()
+                    .collect(),
                 (Some(class), _) => self
                     .supertypes(Item::Def(file, class), trail)
                     .iter()
@@ -1301,10 +1875,18 @@ impl World<'_> {
                     .collect(),
             };
             let overridden = supers.into_iter().find_map(|base| {
-                match self.type_member(base, name, Want::Call, trail) {
-                    Found::Items(items) => items
-                        .into_iter()
-                        .find(|i| self.kind_of(*i) == Some(SymbolKind::Method)),
+                let found = match method.is_static {
+                    true => self.static_member(base, name, Want::Call, trail),
+                    false => self.type_member(base, name, Want::Call, trail),
+                };
+                match found {
+                    Found::Items(items) => {
+                        // One of several is a guess.
+                        trail.guessed |= items.len() > 1;
+                        items
+                            .into_iter()
+                            .find(|i| self.kind_of(*i) == Some(SymbolKind::Method))
+                    }
                     _ => None,
                 }
             });
@@ -1330,4 +1912,14 @@ impl World<'_> {
             out.append(&mut edges);
         }
     }
+}
+
+/// Whether a Python call written as `callee` gives a module.
+fn gives_a_module(callee: &str) -> bool {
+    let (of, last) = callee.rsplit_once('.').unwrap_or(("", callee));
+    matches!(
+        last,
+        // `getattr` gives whatever the name holds, also a module.
+        "import_module" | "__import__" | "module_from_spec" | "run_module" | "run_path" | "getattr"
+    ) || matches!(last, "get" | "pop" | "setdefault") && of.ends_with("modules")
 }

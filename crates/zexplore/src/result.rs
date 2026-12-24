@@ -162,6 +162,13 @@ pub enum Gap {
         sites: Vec<TextMatch>,
         total: u64,
     },
+    /// A module is loaded by a computed name, so any module of the language may be passed on
+    /// there, and with it the subject. The list has the places in the requested files, and
+    /// `total` counts those elsewhere too.
+    ComputedLoad {
+        sites: Vec<TextMatch>,
+        total: u64,
+    },
     /// A limit of the request or the launch ended the work.
     LimitReached {
         limit: String,

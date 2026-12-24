@@ -5,6 +5,7 @@
 //! text, and what it cannot place is [`What::Code`].
 use crate::facts::{Language, Position};
 use crate::lang::Grammar;
+use std::ops::Range;
 use tree_sitter::Node;
 
 /// What stands where a name is written. Comments are left out, and so are strings that say more
@@ -14,6 +15,9 @@ pub enum What {
     /// A string that is only the name or a path with it, as in `"Article"` or `"pkg.cli:main"`.
     /// Something may turn it into a use. In a Python annotation, any string with the name.
     Naming,
+    /// Such a string where it names a member in TypeScript: `mod["parse"]`, `{ "parse": p }` in a
+    /// pattern, or a name in an import or export.
+    NamingMember,
     /// In the path of an import or re-export, from the start of the statement to its end. It says
     /// nothing about a symbol if the resolver read it.
     ImportPath { first: Position, last: Position },
@@ -77,6 +81,56 @@ pub fn written(grammar: Grammar, source: &[u8], is_name: &dyn Fn(&str) -> bool) 
     found.into_iter().map(place).collect()
 }
 
+/// From where to where the names stand that a TypeScript file makes its default export in an
+/// expression, as `go` in `export default g.go`. A value that is only made with a name, as in
+/// `export default go()`, is something else.
+pub fn default_values(grammar: Grammar, source: &[u8]) -> Vec<Range<Position>> {
+    let tree = grammar.parser().parse(source, None);
+    let tree = tree.expect("a parser with a language and no time limit returns a tree");
+    let (mut found, mut next) = (vec![], vec![]);
+    let mut nodes = vec![tree.root_node()];
+    while let Some(node) = nodes.pop() {
+        // Only a namespace or a module declaration holds another export.
+        if let ("export_statement", Some(value)) = (node.kind(), node.child_by_field_name("value"))
+        {
+            next.push(value);
+        }
+        nodes.extend(node.named_children(&mut node.walk()));
+    }
+    while let Some(node) = next.pop() {
+        let field = |name| node.child_by_field_name(name);
+        match node.kind() {
+            "identifier" => found.push(node),
+            "member_expression" => found.extend(field("property")),
+            "subscript_expression" => found.extend(field("index")),
+            "ternary_expression" => {
+                next.extend(field("consequence").into_iter().chain(field("alternative")))
+            }
+            "assignment_expression" => next.extend(field("right")),
+            "instantiation_expression" => next.extend(field("function").or(node.named_child(0))),
+            "parenthesized_expression"
+            | "binary_expression"
+            | "sequence_expression"
+            | "as_expression"
+            | "satisfies_expression"
+            | "non_null_expression"
+            | "await_expression" => next.extend(node.named_children(&mut node.walk())),
+            _ => {}
+        }
+    }
+    let position = |point: tree_sitter::Point| Position {
+        line: point.row as u32 + 1,
+        column: point.column as u32 + 1,
+    };
+    let place = |node: Node| position(node.start_position())..position(node.end_position());
+    found.into_iter().map(place).collect()
+}
+
+/// A text of any kind with the escapes of JavaScript decoded.
+pub fn without_escapes(text: &str) -> String {
+    decode(text, Language::TypeScript)
+}
+
 /// Where the name starts, the name and what it is.
 type Found = (usize, String, What);
 
@@ -113,6 +167,37 @@ fn is_code_in_text(node: Node) -> bool {
         node.kind(),
         "interpolation" | "template_substitution" | "template_type"
     )
+}
+
+/// Whether the name in Python is declared by `def f[T]`, `class C[T]` or `type A[T] = ..`, also with
+/// a star or a bound. `list[T]` has the same kind of node and uses the name.
+fn is_type_parameter(name: Node) -> bool {
+    let mut node = name;
+    // The name is the first thing in its parameter, and a bound comes after it.
+    while let Some(parent) = node.parent() {
+        if parent.kind() == "type_parameter" {
+            let Some(of) = parent.parent() else {
+                return false;
+            };
+            return match of.kind() {
+                "function_definition" | "class_definition" => true,
+                "generic_type" => of.parent().is_some_and(|left| {
+                    let alias = left.parent();
+                    alias.is_some_and(|alias| {
+                        alias.kind() == "type_alias_statement" && is_field(alias, "left", left)
+                    })
+                }),
+                _ => false,
+            };
+        }
+        let is_first = parent.named_child(0).is_some_and(|c| c.id() == node.id());
+        let is_part = matches!(parent.kind(), "type" | "constrained_type" | "splat_type");
+        if !is_first || !is_part {
+            return false;
+        }
+        node = parent;
+    }
+    false
 }
 
 fn is_field(parent: Node, name: &str, node: Node) -> bool {
@@ -255,6 +340,9 @@ impl File<'_> {
     }
 
     fn python(&self, leaf: Node) -> What {
+        if is_type_parameter(leaf) {
+            return What::Declares;
+        }
         let mut node = leaf;
         while let Some(parent) = node.parent() {
             let is = |field| is_field(parent, field, node);
@@ -374,7 +462,13 @@ impl File<'_> {
             ];
             kinds.contains(&parent.kind()) && is_field(*parent, "source", node)
         });
-        let what = statement.map_or(What::Naming, |statement| self.import_path(statement));
+        let what = match statement {
+            Some(statement) => self.import_path(statement),
+            None if self.language == Language::TypeScript && names_member(node) => {
+                What::NamingMember
+            }
+            None => What::Naming,
+        };
         names.then_some((start, text, what))
     }
 
@@ -394,6 +488,22 @@ impl File<'_> {
             above = node.parent();
         }
         false
+    }
+}
+
+/// Whether a string in TypeScript stands where a member or an export is named.
+fn names_member(node: Node) -> bool {
+    let Some(parent) = node.parent() else {
+        return false;
+    };
+    let is = |field| is_field(parent, field, node);
+    match parent.kind() {
+        "subscript_expression" => is("index"),
+        "pair_pattern" => is("key"),
+        "import_specifier" | "export_specifier" | "namespace_export" => true,
+        // `Any["parse"]`
+        "literal_type" => (parent.parent()).is_some_and(|above| above.kind() == "lookup_type"),
+        _ => false,
     }
 }
 

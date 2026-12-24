@@ -4,3 +4,4 @@
 a.py:6 read calls Inferred -> a.py#A.read
 a.py:7 close calls Syntactic -> a.py#A.close
 a.py:8 seek calls Inferred -> a.py#A.seek
+t.py:3 read references Unresolved unresolved UntypedReceiver

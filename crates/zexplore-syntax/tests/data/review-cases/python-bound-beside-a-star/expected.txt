@@ -1,0 +1,20 @@
+# A star import that can bring pick counts as a binding of it. The last one decides: other.pick
+# after `pick = None`, and nothing certain after `pick = 1`. A module without the name changes
+# nothing, and of one that is not here nobody knows. picks is the similar name.
+star_after.py:3 pick calls Syntactic -> other.py#pick
+star_before.py:4 count references Syntactic -> star_before.py#count
+star_before.py:5 pick references Unresolved unresolved Ambiguous
+star_before.py:6 count references Syntactic -> star_before.py#count
+star_below.py:2 pick calls Unresolved unresolved Ambiguous [other.py#pick, star_below.py#pick]
+star_below.py:2 other_name references Syntactic external
+star_quiet.py:3 pick calls Syntactic -> star_quiet.py#pick
+star_quiet.py:3 size references Syntactic -> star_quiet.py#size
+star_quiet.py:5 size references Syntactic -> star_quiet.py#size
+star_unknown.py:3 size references Unresolved unresolved Ambiguous
+star_unknown.py:5 width references Syntactic -> star_unknown.py#width
+uses.py:1 pick imports Syntactic -> other.py#pick
+uses.py:2 pick imports Unresolved unresolved Ambiguous
+uses.py:2 count imports Syntactic -> star_before.py#count
+uses.py:3 pick calls Syntactic -> other.py#pick
+uses.py:4 late calls Unresolved unresolved Ambiguous
+uses.py:5 count references Syntactic -> star_before.py#count

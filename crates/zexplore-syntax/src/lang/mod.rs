@@ -4,6 +4,7 @@
 //! input gives fewer facts and says so in [`Gaps`] (EXP-COV-002).
 
 mod python;
+mod python_bindings;
 mod rust;
 mod typescript;
 
@@ -15,15 +16,18 @@ use tree_sitter::{Node, Parser, Tree};
 use crate::evidence::Producer;
 use crate::facts::{
     Binding, Declaration, Definition, DefinitionId, FileFacts, Gaps, Holds, Import, Language,
-    Lines, Position, Qualifier, Scope, ScopeId, ScopeKind, Site, SiteKind, SymbolKind, Token,
+    Lines, ModuleUses, Position, Qualifier, Scope, ScopeId, ScopeKind, Site, SiteKind, SymbolKind,
+    Token,
 };
 
 /// How deep the walkers follow the parse tree. Parts below this are counted and left out.
 const MAX_DEPTH: u32 = 1000;
 
-/// The walkers recurse, and a debug build needs some 6 KiB a level. A main thread on Windows has
-/// 1 MiB, so they run on a thread with a stack that holds [`MAX_DEPTH`] levels.
-const WALKER_STACK: usize = 16 << 20;
+/// The walkers recurse, and a debug build needs up to 17 KiB a level: it adds up what each branch of
+/// a walker keeps, so every new form costs a little. A main thread on Windows has 1 MiB, so they
+/// run on a thread with a stack that holds [`MAX_DEPTH`] levels twice, which a test measures. Only
+/// what is used of it takes memory.
+const WALKER_STACK: usize = 40 << 20;
 
 /// The grammar that reads a file.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -137,6 +141,7 @@ fn on_this_thread(grammar: Grammar, source: &[u8]) -> FileFacts {
         merged_into: None,
         signatures: Vec::new(),
         accessor: None,
+        decorator: None,
         facts: FileFacts {
             language: grammar.language(),
             lines: (newlines + unfinished).max(1) as u32,
@@ -146,7 +151,10 @@ fn on_this_thread(grammar: Grammar, source: &[u8]) -> FileFacts {
             imports: Vec::new(),
             exports: Vec::new(),
             assigned_members: BTreeSet::new(),
+            modules: Box::default(),
             replaced_properties: BTreeSet::new(),
+            rebound: Vec::new(),
+            dataclasses: Vec::new(),
             gaps: Gaps {
                 parse_errors: count_errors(&tree),
                 ..Gaps::default()
@@ -163,9 +171,43 @@ fn on_this_thread(grammar: Grammar, source: &[u8]) -> FileFacts {
         Grammar::Python => python::walk(&mut b, root, 0, 0),
     }
     b.settle_assignments();
+    let (modules, imported) = crate::passed_on::modules(root, b.facts.language, source);
     b.settle_properties();
     drop_nameless(&mut b.facts);
+    let mut modules = written_at_uses(&b.facts, modules);
+    modules.whole.extend(imported);
+    b.facts.modules = Box::new(modules);
+    if grammar == Grammar::Python {
+        python_bindings::record(&mut b.facts, source, root);
+    }
     b.facts
+}
+
+/// Keeps the places of `whole` where an edge to a module can stand. The rest would only make the
+/// stored facts larger.
+fn written_at_uses(facts: &FileFacts, mut modules: ModuleUses) -> ModuleUses {
+    // What a bare name can stand for a module by: an import or a namespace of the file, and any
+    // name if the file has a star import.
+    let has_star = facts.imports.iter().any(|i| i.local_name.is_none());
+    let imported = facts.imports.iter().filter_map(|i| i.local_name.as_ref());
+    let namespaces = facts.definitions.iter();
+    let namespaces = namespaces.filter(|d| d.kind == SymbolKind::Module);
+    let bound: HashSet<&str> = imported
+        .chain(namespaces.map(|d| &d.name))
+        .map(|name| name.text.as_str())
+        .collect();
+    let sites = facts.sites.iter().filter(|site| {
+        let is_bare = site.qualifier == Qualifier::None;
+        // A module cannot be called.
+        site.kind != SiteKind::Call
+            && (!is_bare || has_star || bound.contains(site.name.text.as_str()))
+    });
+    let sites = sites.map(|s| s.name.at);
+    let exports = facts.exports.iter().map(|e| e.local.at);
+    let loads = modules.required.iter().map(|r| r.at);
+    let uses = sites.chain(exports).chain(loads);
+    modules.whole = uses.filter(|at| modules.whole.contains(at)).collect();
+    modules
 }
 
 /// Error recovery can invent a name that has no text. Nothing can mean it, and a definition of
@@ -241,8 +283,10 @@ fn new_scope(parent: Option<ScopeId>, kind: ScopeKind) -> Scope {
         definition: None,
         type_name: None,
         bases: Vec::new(),
+        unknown_bases: Vec::new(),
         names: BTreeMap::new(),
         reassigned: BTreeSet::new(),
+        is_static: false,
     }
 }
 
@@ -274,6 +318,9 @@ struct Builder<'a> {
     elsewhere: HashSet<(ScopeId, String)>,
     /// Those of them that are declared `global`.
     globals: HashSet<(ScopeId, String)>,
+    /// The only decorator of the Python class that comes next: its text, its place, and whether
+    /// it would write an `__init__` if it is `dataclass`.
+    decorator: Option<(String, Position, bool)>,
     /// Bare names in Rust patterns that cannot fail, to judge when the whole file is read.
     /// The last number is the place of the binding among those of its name.
     bare: Vec<(ScopeId, Token, usize)>,
@@ -388,6 +435,7 @@ impl Builder<'_> {
         self.facts.definitions.push(Definition {
             kind,
             property: false,
+            is_static: false,
             extent,
             name,
             qualified_name,
@@ -517,12 +565,15 @@ impl Builder<'_> {
     ) {
         let text = self.text(name);
         if self.elsewhere.contains(&(scope, text.clone())) {
-            // `nonlocal x` and then `x = ..` changes what an outer function's `x` is, and
-            // `global x` can put something else in a function's or a class's place.
-            self.facts.assigned_members.insert(text.clone());
-            self.assigned.push((scope, text.clone(), Holds::Unknown));
+            // `nonlocal x` and then `x = ..` changes what an outer function's `x` is. What
+            // `global x` binds is in `FileFacts::rebound`.
+            let global = self.globals.contains(&(scope, text.clone()));
+            if !global {
+                self.facts.assigned_members.insert(text.clone());
+            }
+            self.assigned.push((scope, text, Holds::Unknown));
             // The write is a use of that name.
-            let q = match self.globals.contains(&(scope, text)) {
+            let q = match global {
                 true => Qualifier::Global { write: true },
                 false => Qualifier::Write,
             };
@@ -765,6 +816,78 @@ impl Builder<'_> {
     }
 
     fn cut_off(&mut self) {
+        #[cfg(test)]
+        tests::note_depth();
         self.facts.gaps.depth_cutoffs += 1;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::cell::Cell;
+
+    thread_local! {
+        /// The lowest place of the stack at which a walker stopped because of the depth.
+        static DEEPEST: Cell<usize> = const { Cell::new(usize::MAX) };
+    }
+
+    /// Where the stack is now.
+    fn place() -> usize {
+        let here = 0_u8;
+        std::ptr::from_ref(std::hint::black_box(&here)) as usize
+    }
+
+    pub fn note_depth() {
+        DEEPEST.set(DEEPEST.get().min(place()));
+    }
+
+    /// EXP-COV-002: a file that is nested as deep as the walkers go takes at most half of their
+    /// stack. A new form in a walker can cost more than it seems, and too much ends the program.
+    #[test]
+    fn exp_cov_002_the_deepest_nesting_takes_at_most_half_of_the_stack() {
+        let deep = |open: &str, close: &str| {
+            let times = 2 * MAX_DEPTH as usize;
+            format!("{}x{}", open.repeat(times), close.repeat(times))
+        };
+        for (grammar, source) in [
+            (Grammar::Rust, format!("fn f() {{ {} }}", deep("(", ")"))),
+            (Grammar::Rust, format!("fn f() {}", deep("{", "}"))),
+            (
+                Grammar::Rust,
+                format!("fn f() {{ a{}; }}", ".b()".repeat(2000)),
+            ),
+            (Grammar::TypeScript, format!("f({});", deep("[", "]"))),
+            (Grammar::TypeScript, format!("a{};", ".b()".repeat(2000))),
+            (
+                Grammar::TypeScript,
+                format!("f({});", deep("() => { const a = ", "; }")),
+            ),
+            (
+                Grammar::TypeScript,
+                format!("f({});", deep("class { a = ", "; }")),
+            ),
+            (Grammar::TypeScript, format!("f({});", deep("{ a: ", "}"))),
+            (Grammar::Tsx, format!("const x = {};", deep("<a>", "</a>"))),
+            (Grammar::Python, format!("x = {}\n", deep("[", "]"))),
+            (Grammar::Python, format!("a{}\n", ".b()".repeat(2000))),
+        ] {
+            let used = on_walker_thread(|| {
+                let top = place();
+                let facts = on_this_thread(grammar, source.as_bytes());
+                assert!(
+                    facts.gaps.depth_cutoffs > 0,
+                    "{grammar:?} {}",
+                    &source[..20]
+                );
+                top - DEEPEST.get()
+            });
+            println!("{grammar:?} {:20} {:6} KiB", &source[..20], used >> 10);
+            assert!(
+                used <= WALKER_STACK / 2,
+                "{grammar:?} {}: {used}",
+                &source[..20]
+            );
+        }
     }
 }

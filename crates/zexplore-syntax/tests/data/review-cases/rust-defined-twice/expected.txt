@@ -1,0 +1,12 @@
+# Two definitions under conditions leave the use open. macOS is unix too, so the condition around
+# on_unix does not decide it. Functions in two blocks, and a module and a function of one name,
+# are told apart by the language. So is show, by its receiver, but the engine leaves that open.
+src/lib.rs:7 load calls Unresolved unresolved Ambiguous [src/lib.rs#load, src/lib.rs#load~2]
+src/lib.rs:8 loads calls Syntactic -> src/lib.rs#loads
+src/lib.rs:12 load calls Unresolved unresolved Ambiguous [src/lib.rs#load, src/lib.rs#load~2]
+src/lib.rs:16 step calls Syntactic -> src/lib.rs#first.step
+src/lib.rs:20 step calls Syntactic -> src/lib.rs#second.step
+src/lib.rs:27 store calls Syntactic -> src/lib.rs#store~2
+src/lib.rs:28 open calls Syntactic -> src/lib.rs#store.open
+src/lib.rs:28 store references Syntactic -> src/lib.rs#store
+src/lib.rs:34 show calls Unresolved unresolved Ambiguous [src/lib.rs#Wrapper.show, src/lib.rs#Wrapper.show~2]
