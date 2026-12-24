@@ -1032,3 +1032,32 @@ fn exp_cov_002_a_type_stays_linked_however_it_is_written() {
     }
     assert_eq!(wrong, Vec::<String>::new());
 }
+
+/// A Rust type may go on behind its arguments, and is then judged by the whole of it.
+#[test]
+fn exp_cov_002_a_rust_type_behind_the_arguments_of_another_is_not_that_one() {
+    let module = "pub struct A;\nimpl A { pub fn load(&self) {} }\n";
+    let manifest = "[package]\nname = \"p\"\n";
+    let mut wrong = vec![];
+    for ty in [
+        "Vec<u8>::Item",
+        "Vec<u8>::Item<u8>",
+        "String::<u8>::Item<u8>",
+        "Option<u8>::Item\n<u8>",
+        "<Vec<u8> as Tr>::Item<u8>",
+    ] {
+        for body in [
+            format!("pub fn f(x: {ty}) {{ x.load(); }}"),
+            format!("pub fn f() {{ let x: {ty} = make(); x.load(); }}"),
+        ] {
+            let main = format!("pub mod a;\nuse crate::a::A;\n{body}\n");
+            let files = [
+                ("src/a.rs", module),
+                ("src/lib.rs", main.as_str()),
+                ("Cargo.toml", manifest),
+            ];
+            wrong.extend(not_left_open(&files, "load").map(|got| format!("{got}: {body:?}")));
+        }
+    }
+    assert_eq!(wrong, Vec::<String>::new());
+}

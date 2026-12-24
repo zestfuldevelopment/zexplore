@@ -164,11 +164,14 @@ fn visit(b: &mut Builder, node: Node, scope: ScopeId, depth: u32, attribute: Opt
         "parameter" | "let_declaration" => {
             let ty = node
                 .child_by_field_name("type")
-                .map(|t| local_type(b, t))
+                .map(|t| base_type(b, t))
                 .or_else(|| {
                     node.child_by_field_name("value")
                         .and_then(|v| constructor(b, v))
                 });
+            let full = node
+                .child_by_field_name("type")
+                .and_then(|t| full_type(b, t));
             // Visit the initializer before binding, so `let x = x();` sees the outer `x`.
             for field in ["type", "value", "alternative"] {
                 if let Some(child) = node.child_by_field_name(field) {
@@ -188,7 +191,9 @@ fn visit(b: &mut Builder, node: Node, scope: ScopeId, depth: u32, attribute: Opt
                     how.from = Some(end_of(node));
                     how.refutable = node.child_by_field_name("alternative").is_some();
                 }
+                b.full_type = full;
                 bind(b, pattern, scope, ty, how, d);
+                b.full_type = None;
                 if pattern.kind() == "identifier"
                     && let Some(value) = node.child_by_field_name("value")
                 {
@@ -551,24 +556,17 @@ fn callee(b: &mut Builder, f: Node, scope: ScopeId, depth: u32) {
     }
 }
 
-/// The written type of a local without references, as [`base_type`] names it. The arguments of a
-/// generic one follow directly, without the break or comment that may stand before them: the
-/// resolver needs them, since a type from outside may lend the methods of what it is given.
-fn local_type(b: &Builder, mut t: Node) -> String {
+/// [`base_type`] of a generic type with its arguments, without the break or comment that may
+/// stand between: a type from outside may lend the methods of what it is given.
+fn full_type(b: &Builder, mut t: Node) -> Option<String> {
     while t.kind() == "reference_type" {
-        match t.child_by_field_name("type") {
-            Some(inner) => t = inner,
-            None => return String::new(),
-        }
+        t = t.child_by_field_name("type")?;
     }
-    let mut written = base_type(b, t);
-    if t.kind() == "generic_type"
-        && !written.is_empty()
-        && let Some(arguments) = t.child_by_field_name("type_arguments")
-    {
-        written.push_str(&b.text(arguments));
+    if t.kind() != "generic_type" {
+        return None;
     }
-    written
+    let arguments = t.child_by_field_name("type_arguments")?;
+    Some(base_type(b, t) + &b.text(arguments))
 }
 
 /// The type's name without references and generic arguments.

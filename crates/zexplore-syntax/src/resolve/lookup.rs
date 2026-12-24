@@ -24,6 +24,8 @@ pub(super) enum Found {
     /// A parameter or local, with its written type.
     Local {
         written_type: Option<String>,
+        /// See [`Binding::Local`].
+        full_type: Option<String>,
         scope: ScopeId,
     },
     /// Outside the snapshot.
@@ -602,6 +604,7 @@ impl<'a> World<'a> {
         let mut locals = bindings.iter().rev().filter_map(|binding| match binding {
             Binding::Local {
                 written_type,
+                full_type,
                 from,
                 or_constant,
                 holds,
@@ -609,7 +612,7 @@ impl<'a> World<'a> {
             } if from.is_none_or(|from| at.is_none_or(|at| from <= at))
                 && (!types || *holds == Holds::Type) =>
             {
-                Some((written_type, or_constant))
+                Some((written_type, full_type, or_constant))
             }
             _ => None,
         });
@@ -618,15 +621,16 @@ impl<'a> World<'a> {
         // have been the last to run, so none of their types holds.
         if facts.language != Language::Rust
             && bindings.len() > 1
-            && let Some((written_type, _)) = &mut local
+            && let Some((written_type, _, _)) = &mut local
         {
             *written_type = &None;
         }
-        if let Some((written_type, or_constant)) = local
+        if let Some((written_type, full_type, or_constant)) = local
             && (or_constant.is_none() || self.constant(file, scope, name, trail).is_none())
         {
             return Some(Found::Local {
                 written_type: written_type.clone(),
+                full_type: full_type.clone(),
                 scope,
             });
         }

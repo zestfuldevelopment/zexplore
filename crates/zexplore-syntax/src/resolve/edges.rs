@@ -529,17 +529,14 @@ impl World<'_> {
             Qualifier::Expression => Answer::Unresolved(Reason::UntypedReceiver),
             Qualifier::Field(Some(written)) => {
                 // `Mocked<A>` of a dependency may take its keys from `A`.
-                let (written, inside) = match written.split_once('<') {
-                    Some((head, inside)) if language == Language::TypeScript => {
-                        (head, Some(inside))
-                    }
-                    _ => (written.as_str(), None),
-                };
-                if let Some(inside) = inside {
+                let facts = self.files[file].facts;
+                let given = &facts.key_arguments;
+                if let Ok(of) = given.binary_search_by_key(&site.name.at, |(at, _)| *at) {
                     let mut named =
                         |name: &str| self.lexical(file, site.scope, name, at, Want::Type, trail);
                     if matches!(named(written), Found::External | Found::Missing)
-                        && inside
+                        && given[of]
+                            .1
                             .split(',')
                             .any(|a| matches!(named(a), Found::Items(_)))
                     {
@@ -1401,18 +1398,19 @@ impl World<'_> {
         match found {
             Found::Local {
                 written_type: Some(written),
+                full_type,
                 scope,
             } => {
                 // `new X()` names the value `X`, and a written type names a type.
-                let (made, ty) = match written.strip_prefix("new ") {
-                    Some(made) => (Some(made), self.named_type(file, scope, made, at, trail)),
+                let (plain, ty) = match written.strip_prefix("new ") {
+                    Some(made) => (made, self.named_type(file, scope, made, at, trail)),
                     None => {
-                        let plain = without_arguments(language, &written);
-                        let ty = self.annotated_type(file, scope, plain, at, trail);
-                        (None, ty)
+                        let ty = self.annotated_type(file, scope, &written, at, trail);
+                        (written.as_str(), ty)
                     }
                 };
-                let plain = made.unwrap_or_else(|| without_arguments(language, &written));
+                // The rules of ZEXP-138 ask about the type with its arguments.
+                let full = full_type.as_deref().unwrap_or(&written);
                 // `m: ModuleType` or `m = IM(x)`: a module, and not which, whatever the file
                 // calls the type or the loader.
                 let is_module = |name: &str| name.ends_with("ModuleType") || gives_a_module(name);
@@ -1427,7 +1425,7 @@ impl World<'_> {
                         Answer::Unresolved(Reason::UntypedReceiver)
                     }
                     Found::External => {
-                        only_if(self.still_outside(file, scope, &written, name, at, trail))
+                        only_if(self.still_outside(file, scope, full, name, at, trail))
                     }
                     ty => match ty.one().filter(|i| self.is_instance_of(*i)) {
                         // The check from before links the first of `B | A` only.
@@ -1436,7 +1434,7 @@ impl World<'_> {
                         }
                         Some(class) => self.typed(class, name, call, trail),
                         None if ty == Found::Missing && self.builtin(file, scope, plain) => {
-                            only_if(self.still_outside(file, scope, &written, name, at, trail))
+                            only_if(self.still_outside(file, scope, full, name, at, trail))
                         }
                         None => Answer::Unresolved(Reason::UntypedReceiver),
                     },
@@ -2002,19 +2000,6 @@ fn only_if(rule: bool) -> Answer {
     match rule {
         true => Answer::External,
         false => Answer::Unresolved(Reason::UntypedReceiver),
-    }
-}
-
-/// A written type as the checks from before ZEXP-138 had it: the Rust extractor now keeps the
-/// generic arguments of a local, for its rules.
-fn without_arguments(language: Language, written: &str) -> &str {
-    match written.split_once('<') {
-        Some((head, _))
-            if language == Language::Rust && written.ends_with('>') && !written.contains("::<") =>
-        {
-            head.trim_end()
-        }
-        _ => written,
     }
 }
 

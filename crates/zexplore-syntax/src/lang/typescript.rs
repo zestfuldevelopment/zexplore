@@ -684,6 +684,7 @@ fn object(
     keys: Option<Option<String>>,
 ) {
     let mut properties: HashMap<String, DefinitionId> = HashMap::new();
+    let arguments = b.key_arguments.take();
     for child in children(node) {
         let name = child.child_by_field_name("name");
         if let Some(ty) = &keys {
@@ -694,6 +695,10 @@ fn object(
             };
             if let Some(key) = key {
                 let q = Qualifier::Field(ty.clone());
+                if let Some(arguments) = &arguments {
+                    let at = b.token(written(key)).at;
+                    b.facts.key_arguments.push((at, arguments.clone()));
+                }
                 b.site(SiteKind::Reference, written(key), q, scope);
             }
         }
@@ -805,7 +810,8 @@ fn variable(b: &mut Builder, node: Node, scope: ScopeId, depth: u32, first: u32)
     for child in children(node) {
         if child == name {
         } else if Some(child) == value && child.kind() == "object" {
-            let typed = key_type(b, node).map(Some);
+            let typed = annotation(b, node).map(Some);
+            b.key_arguments = key_arguments(b, node);
             object(b, child, scope, depth, variable.as_deref(), typed);
         } else {
             walk(b, child, scope, depth);
@@ -1567,22 +1573,20 @@ fn annotation(b: &Builder, node: Node) -> Option<String> {
     (t.kind() == "type_identifier").then(|| b.text(t))
 }
 
-/// What the keys of an object literal of a written type may name: [`annotation`], and for a
-/// generic type that may be from outside, its arguments after a `<`.
-fn key_type(b: &Builder, node: Node) -> Option<String> {
+/// The names among the arguments of a written generic type that may be from outside: a key of an
+/// object literal of that type may name a member of one of them.
+fn key_arguments(b: &Builder, node: Node) -> Option<String> {
     let name = annotation(b, node)?;
     let t = node.child_by_field_name("type")?.named_child(0)?;
-    let arguments = (t.kind() == "generic_type")
-        .then(|| t.child_by_field_name("type_arguments"))
-        .flatten();
     // The keys of a container are not its elements'.
     let container = matches!(
         name.as_str(),
         "Array" | "Map" | "Set" | "Record" | "Promise" | "WeakMap"
     );
-    let Some(arguments) = arguments.filter(|_| !container) else {
-        return Some(name);
-    };
+    if container || t.kind() != "generic_type" {
+        return None;
+    }
+    let arguments = t.child_by_field_name("type_arguments")?;
     let mut named = Vec::new();
     let mut inside = children(arguments);
     while let Some(part) = inside.pop() {
@@ -1592,10 +1596,7 @@ fn key_type(b: &Builder, node: Node) -> Option<String> {
             _ => {}
         }
     }
-    Some(match named.is_empty() {
-        true => name,
-        false => format!("{name}<{}", named.join(",")),
-    })
+    (!named.is_empty()).then(|| named.join(","))
 }
 
 fn constructed(b: &Builder, v: Node) -> Option<String> {
