@@ -79,3 +79,8 @@ b.ts:16 Config references Syntactic -> a.ts#Config~2
 b.ts:17 Typed references Syntactic -> a.ts#Config~2
 # Two files that each bring the name are no meanings of one: which one counts is not known here.
 f.ts:1 Twice imports Unresolved unresolved Ambiguous [c.ts#Twice, d.ts#Twice]
+# An export without a path names each meaning as well.
+g.ts:3 Both references Syntactic -> g.ts#Both
+g.ts:3 Both references Syntactic -> g.ts#Both~2
+g.ts:4 Both references Syntactic -> g.ts#Both
+g.ts:4 Both references Syntactic -> g.ts#Both~2

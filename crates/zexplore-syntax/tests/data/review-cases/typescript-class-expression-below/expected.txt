@@ -10,3 +10,12 @@ a.ts:13 draw calls Syntactic -> a.ts#Beside.draw
 a.ts:17 paint calls Syntactic -> a.ts#Page.paint
 a.ts:21 load calls Inferred ~> a.ts#Holds.load
 b.ts:10 target references Syntactic -> b.ts#target
+# The base in c.ts is the Loaded of a.ts and not the one beside it, so the seek of Idle is certain.
+# What this.Held holds is not known, and the import of that name has nothing to do with it.
+a.ts:25 seek calls Inferred -> a.ts#Loaded.seek
+a.ts:29 seek calls Syntactic -> a.ts#Idle.seek
+a.ts:33 poll calls Inferred -> a.ts#Held.poll
+c.ts:1 Held imports Syntactic external
+c.ts:3 Loaded references Syntactic -> a.ts#Loaded
+# A reader sees that this is the field of Factory. The engine does not, and leaves it open.
+c.ts:6 Held references Unresolved unresolved UntypedReceiver

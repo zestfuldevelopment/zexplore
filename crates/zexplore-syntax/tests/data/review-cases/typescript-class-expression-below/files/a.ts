@@ -20,3 +20,15 @@ export class Holds {
   load() {}
   run() { this.load(); }
 }
+export class Loaded {
+  seek() {}
+  run() { this.seek(); }
+}
+export class Idle {
+  seek() {}
+  run() { this.seek(); }
+}
+export class Held {
+  poll() {}
+  run() { this.poll(); }
+}

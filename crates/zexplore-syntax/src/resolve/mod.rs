@@ -53,7 +53,7 @@ pub enum Key {
     Name { path: String, name: String },
     /// The members, `impl` blocks and subtypes of every type of this name, wherever written.
     Members(String),
-    /// Whether anything anywhere declares this name.
+    /// What anywhere declares this name, if anything does.
     Declared(String),
     /// Whether anything anywhere assigns a member of this name, on any object.
     Replaced(String),

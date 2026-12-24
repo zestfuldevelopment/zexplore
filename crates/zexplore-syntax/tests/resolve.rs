@@ -764,6 +764,45 @@ fn exp_acc_001_the_lookups_name_every_type_below_and_every_file_a_mod_could_be()
     }
 }
 
+/// A class on an unknown base, or one written as a value, may be added in any file. It changes a use
+/// in a class that it doesn't name, so the use notes that it looked for the name everywhere.
+#[test]
+fn exp_acc_001_the_lookups_name_what_a_class_elsewhere_may_add() {
+    let ts = "export class Up {\n  size = 1;\n  make() {}\n  static all() {}\n  read() { return this.size; }\n  \
+              run() { this.make(); }\n  static go() { this.all(); }\n}\n";
+    let py = "class Up:\n    def make(self): pass\n    def run(self): self.make()\n";
+    let low_ts =
+        "const Mixed = mix();\nclass Low extends Mixed { size = 2; make() {} static all() {} }\n";
+    let value_ts =
+        "const mixin = (B: any) => class extends B { size = 2; make() {} static all() {} };\n";
+    let low_py = "class Low(mix()):\n    def make(self): pass\n";
+    for (up, text, lows) in [
+        ("up.ts", ts, &[low_ts, value_ts][..]),
+        ("up.py", py, &[low_py]),
+    ] {
+        let alone = resolve(&Memory::of(&[(up, text)]));
+        let alone = &alone[up];
+        for low in lows {
+            let other = up.replace("up", "low");
+            let both = resolve(&Memory::of(&[(up, text), (&other, *low)]));
+            let mut changed = 0;
+            for (before, after) in alone.edges.iter().zip(&both[up].edges) {
+                assert_eq!(before.name, after.name);
+                if before == after {
+                    continue;
+                }
+                changed += 1;
+                let looked = alone.lookups.get(&Key::Declared(before.name.text.clone()));
+                assert!(
+                    looked.is_some_and(|at| at.contains(&before.name.at)),
+                    "{low}: {before:?}"
+                );
+            }
+            assert_eq!(changed, if up == "up.ts" { 3 } else { 1 }, "{low}");
+        }
+    }
+}
+
 #[test]
 fn exp_acc_001_an_annotation_belongs_to_its_function() {
     let source = "class Config: pass\nclass Other: pass\ndef load(x: Config) -> Other:\n    pass\n";

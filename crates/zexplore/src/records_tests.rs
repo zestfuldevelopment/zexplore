@@ -2058,3 +2058,71 @@ fn exp_cov_003_a_method_below_an_unknown_base_may_be_called() {
     }
     assert_eq!(silent, [""; 0]);
 }
+
+/// What a class that is written as a value extends is looked up in its own file only if it is a
+/// name alone. Another class or an import of that name is not what `this.Base` holds.
+#[test]
+fn exp_cov_003_the_base_of_a_class_written_as_a_value_is_no_name_beside_it() {
+    let up = "export class Up {\n  make() {}\n  run() { this.make(); }\n}\n";
+    let beside = [
+        "import { Up, Base } from \"outside\";\n",
+        "class Up {}\nclass Base {}\n",
+    ];
+    let forms = [
+        "export async function f() { return class extends (await import(\"./up\")).Up { make() {} }; }\n",
+        "export const Low = class extends (await import(\"./up\")).Up { make() {} };\n",
+        "class Factory { Base: any; build() { return class extends this.Base { make() {} }; } }\n",
+        "class Factory extends Of { build() { return class extends super.Base { make() {} }; } }\n",
+        "export const Low = class extends new Holder().Base { make() {} };\n",
+        "export const Low = class extends held().Base { make() {} };\n",
+        "export const Low = class extends held.Base { make() {} };\n",
+        "export const Low = class extends held[\"Base\"] { make() {} };\n",
+        "export const Low = class extends (held as any).Base { make() {} };\n",
+        "export const Low = class extends held!.Base { make() {} };\n",
+    ];
+    let mut silent = vec![];
+    for (i, beside) in beside.iter().enumerate() {
+        for (n, form) in forms.iter().enumerate() {
+            let low = format!("{beside}{form}");
+            let files = [("up.ts", up), ("low.ts", &low[..])];
+            let project = resolved(&format!("value-base-{i}-{n}"), &files);
+            let result = project.ask(in_file("make", "low.ts"));
+            if result.status == Status::Complete {
+                silent.push(low);
+            }
+        }
+    }
+    assert_eq!(silent, [""; 0], "{silent:#?}");
+}
+
+/// A number has many spellings, and none of them is the name of the member. So it is read like a
+/// key that is worked out.
+#[test]
+fn exp_cov_003_a_number_as_a_key_may_name_any_member() {
+    let members = ["1000", "1_000", "1e3", "0x3e8", "\"1000\"", "1000.0"];
+    let keys = [
+        "1000", "1_000", "1e3", "0x3e8", "\"1000\"", "1000.0", "`1000`",
+    ];
+    let mut silent = vec![];
+    for (i, member) in members.iter().enumerate() {
+        for (n, key) in keys.iter().enumerate() {
+            let slots = format!("export const slots = {{ {member}() {{}} }};\n");
+            let call = format!("import {{ slots }} from \"./slots\";\nslots[{key}]();\n");
+            let files = [("slots.ts", &slots[..]), ("call.ts", &call[..])];
+            let project = resolved(&format!("number-key-{i}-{n}"), &files);
+            let question = in_file(member.trim_matches('"'), "slots.ts");
+            // The text at a name in quotes begins with the quote, which `ask` does not expect.
+            let result = project
+                .engine
+                .answer("r1".into(), project.accepted(question));
+            assert_eq!(subjects(&result).len(), 1, "{member}");
+            let is_there = sites(&result)
+                .iter()
+                .any(|site| site.contains("call.ts:2:"));
+            if result.status == Status::Complete && !is_there {
+                silent.push(format!("{member} by {key}"));
+            }
+        }
+    }
+    assert_eq!(silent, [""; 0], "{silent:#?}");
+}

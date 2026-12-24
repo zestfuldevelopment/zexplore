@@ -375,9 +375,11 @@ impl File<'_> {
         if (uses.iter()).any(|edge| edge.to == Some(self.subject.key)) {
             return true;
         }
-        // An import brings each meaning of the name, and here the subject's is not recorded.
+        // An import or export brings each meaning of the name, and here the subject's is not
+        // recorded. `export { a }` without a path is recorded as a reference that has no site.
+        let has_site = facts.sites.iter().any(|site| site.name.at == at);
         let brings_twin = |edge: &&StoredEdge| {
-            matches!(edge.kind, EdgeKind::Imports | EdgeKind::ReExports)
+            (!has_site || matches!(edge.kind, EdgeKind::Imports | EdgeKind::ReExports))
                 && edge.to.is_some_and(|to| self.subject.twins.contains(&to))
         };
         if uses.iter().any(brings_twin) {

@@ -1625,6 +1625,7 @@ impl<'a> World<'a> {
         if self.is_python(class) {
             return Vec::new();
         }
+        self.note(Key::Declared(name.to_owned()));
         let mut found = Vec::new();
         for one in self.unnamed.get(name).into_iter().flatten() {
             if !one.is_open && !one.above.contains(&class) {
@@ -1673,6 +1674,8 @@ impl<'a> World<'a> {
         after: bool,
         members: impl Fn(Item) -> Vec<Item>,
     ) -> Vec<Item> {
+        // Another file may add such a class with the name.
+        self.note(Key::Declared(name.to_owned()));
         let Some(adrift) = self.adrift.get(name) else {
             return Vec::new();
         };
@@ -1742,9 +1745,18 @@ impl<'a> World<'a> {
                     None => container,
                 };
             }
+            crate::facts::Qualifier::None => site.name.text.clone(),
             crate::facts::Qualifier::Name(chain) => format!("{chain}.{}", site.name.text),
-            // `get().Base`: a class of the same name is not meant.
-            crate::facts::Qualifier::Expression => return Found::Missing,
+            crate::facts::Qualifier::Imported(module) => {
+                return match self.typescript_module(file, module) {
+                    Module::External => Found::External,
+                    Module::Missing => Found::Missing,
+                    Module::Found { item, guessed } => {
+                        trail.guessed |= guessed;
+                        self.member(item, &site.name.text, Want::Value, trail)
+                    }
+                };
+            }
             crate::facts::Qualifier::TypeMember(chain) => {
                 let mut parts = chain.split('.');
                 let head = parts.next().unwrap_or_default();
@@ -1761,7 +1773,8 @@ impl<'a> World<'a> {
                 let (name, at) = (&site.name.text, site.name.at);
                 return self.lexical(file, outside, name, at, Want::Type, trail);
             }
-            _ => site.name.text.clone(),
+            // `get().Base` or `this.Base`: a class of the same name is not meant.
+            _ => return Found::Missing,
         };
         // A class extends a value.
         if facts.language == Language::TypeScript {

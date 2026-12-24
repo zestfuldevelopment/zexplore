@@ -1,14 +1,17 @@
-# A key that is written out names a member, as a name after a dot does. A number can call any
-# function that is stored as a value, and a key in a variable is computed.
+# A key that is written out names a member, as a name after a dot does. A key in a variable is
+# computed. A number is read like one, also in quotes, because it has many spellings: a call by
+# 0xa runs the member 10.
 a.ts:2 run calls Inferred -> a.ts#slots.run
 a.ts:2 slots references Syntactic -> a.ts#slots
 a.ts:3 ran calls Inferred -> a.ts#slots.ran
 a.ts:3 slots references Syntactic -> a.ts#slots
 a.ts:4 slots references Syntactic -> a.ts#slots
 a.ts:4 slots calls Unresolved unresolved ComputedName
-a.ts:5 list calls Unresolved unresolved FunctionValue
-a.ts:5 list calls Unresolved unresolved FunctionValue
+a.ts:5 list calls Unresolved unresolved ComputedName
+a.ts:5 list calls Unresolved unresolved ComputedName
 a.ts:5 list calls Unresolved unresolved ComputedName
 a.ts:6 run references Unresolved unresolved UntypedReceiver
 a.ts:7 ran calls Unresolved unresolved UntypedReceiver
 a.ts:8 nan calls Unresolved unresolved UntypedReceiver
+a.ts:10 steps references Syntactic -> a.ts#steps
+a.ts:10 steps calls Unresolved unresolved ComputedName

@@ -11,7 +11,7 @@ class Lower extends Direct { make() {} }
 class Known extends Maker {}
 class Shown extends HTMLElement { paint() {} }
 class View extends Component { render() {} }
-class Other { make() {} }
+class Another { make() {} }
 Up.build();
 import { Alone, Holds } from './a';
 function target() {}

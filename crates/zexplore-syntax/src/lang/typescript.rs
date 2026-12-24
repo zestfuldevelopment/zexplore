@@ -986,8 +986,6 @@ fn callee(b: &mut Builder, f: Node, scope: ScopeId, depth: u32) {
         }
         _ => {
             let kind = match f.kind() {
-                // `list[1](..)` can call any function that is stored as a value.
-                "subscript_expression" if has_number_key(b, f) => SiteKind::ValueCall,
                 "subscript_expression" if has_well_known_key(b, f) => SiteKind::SymbolCall,
                 "subscript_expression" | "import" => SiteKind::ComputedCall,
                 _ => SiteKind::ValueCall,
@@ -1045,24 +1043,12 @@ fn fixed_text(node: Node) -> Option<Node> {
     }
 }
 
-/// The token of a key that names a member, as `run` in `slots["run"]`. A number is none.
+/// The token of a key that names a member, as `run` in `slots["run"]`. A number is none, also in
+/// quotes: `10`, `0xa` and `1_0` declare the same member, and `"10"` names each of them.
 fn key_name<'a>(b: &Builder, subscript: Node<'a>) -> Option<Node<'a>> {
     let key = fixed_text(subscript.child_by_field_name("index")?)?;
-    (!is_number(&b.text(key))).then_some(key)
-}
-
-/// `inf` and `nan` are numbers to Rust and names in TypeScript.
-fn is_number(key: &str) -> bool {
-    key.parse::<f64>().is_ok() && key.contains(|c: char| c.is_ascii_digit())
-}
-
-fn has_number_key(b: &Builder, subscript: Node) -> bool {
-    subscript
-        .child_by_field_name("index")
-        .is_some_and(|index| match fixed_text(index) {
-            Some(text) => is_number(&b.text(text)),
-            None => index.kind() == "number",
-        })
+    let may_be_number = |text: String| text.starts_with(|c: char| c.is_ascii_digit() || c == '.');
+    (!may_be_number(b.text(key))).then_some(key)
 }
 
 /// Whether the key is one of the symbols that the language itself names.
