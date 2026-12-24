@@ -280,10 +280,6 @@ impl Engine {
                     if !work.changed.insert(path) {
                         return Err(Failed(FailureCode::InternalError, text));
                     }
-                    // What this attempt found may rest on the file.
-                    work.modules = OnceCell::new();
-                    work.outside = OnceCell::new();
-                    work.offering.clear();
                 }
             }
         }

@@ -2602,3 +2602,163 @@ fn exp_cov_003_a_number_as_a_key_may_name_any_member() {
     }
     assert_eq!(silent, [""; 0], "{silent:#?}");
 }
+
+/// Cases that each fail without one rule about the names under which a module can be reached.
+/// `go` is asked for, and nothing but the rule keeps its answer partial, or complete.
+#[test]
+fn exp_cov_002_each_name_of_a_module_counts_and_no_more() {
+    let ts = "export function go() { return 1; }\nexport function goes() { return 2; }\n";
+    let bag =
+        "import { bag } from \"../lib/helper.js\";\nObject.values(bag).forEach((f) => f());\n";
+    let py = "def go():\n    return 1\n\ndef goes():\n    return 2\n";
+    let run = "def run(m):\n    for f in filter(callable, vars(m).values()): f()\n";
+    let mut cases: Vec<Asked> = vec![];
+    // A submodule is a member of its package by its own name, whatever else the package calls it.
+    for (init, member, is_complete) in [
+        ("from . import sub as s\n", "sub", false),
+        ("from .sub import goes\n", "sub", false),
+        ("", "sub", false),
+        ("from . import sub as s\n", "subs", true),
+    ] {
+        let user = format!("{run}import pkg as p\nrun(p.{member})\n");
+        let files = [
+            ("tools/pkg/__init__.py", init),
+            ("tools/pkg/sub.py", py),
+            ("app/user.py", &user),
+        ];
+        cases.push((owned(&files), "tools/pkg/sub.py", "", is_complete));
+    }
+    // A file between gives the module a second name, after a path that no resolver here knows.
+    let files = [
+        ("app/a.ts", ts),
+        ("app/caller.ts", bag),
+        ("app/outer.ts", "export * from \"@/a\";\n"),
+        ("app/mid.ts", "export * as second from \"./outer\";\n"),
+        (
+            "lib/helper.js",
+            "export { second as bag } from \"../app/mid.js\";\n",
+        ),
+    ];
+    cases.push((owned(&files), "app/a.ts", "app", false));
+    // A file that no parser reads writes the module only as a member of what it is given.
+    for (member, is_complete) in [("a", false), ("aa", true)] {
+        let given = format!("def f(p):\n    run(p.{member})\n");
+        let files = [
+            ("app/a.py", py),
+            ("app/b.py", run),
+            ("lib/x.pyx", given.as_str()),
+        ];
+        cases.push((owned(&files), "app/a.py", "app", is_complete));
+    }
+    // `export *` gives a module no name, and neither does the path in it.
+    let call = "export const f = (h: any) => h();\n";
+    for (mid, is_complete) in [
+        ("", true),
+        ("export * from \"./a\";\n", true),
+        ("export * as inner from \"./a\";\n", false),
+    ] {
+        let from = if mid.is_empty() { "@/a" } else { "@/mid" };
+        let outer = format!("export * from \"{from}\";\n");
+        let files = [
+            ("app/a.ts", ts),
+            ("app/mid.ts", mid),
+            ("app/outer.ts", outer.as_str()),
+            ("app/call.ts", call),
+        ];
+        cases.push((owned(&files), "app/a.ts", "app", is_complete));
+    }
+    assert_eq!(other_answers(&cases), [""; 0]);
+}
+
+/// The second module that an import may mean has the names that others give the import. These
+/// files have an index of their own: in a shared one another case can write the name too.
+#[test]
+fn exp_cov_002_a_module_that_an_import_may_mean_has_its_names() {
+    let first =
+        "try:\n    from app import a as m\nexcept ImportError:\n    from app import b as m\n";
+    for (member, status) in [("kept", Status::Partial), ("kepts", Status::Complete)] {
+        let given = format!("def f(p):\n    run(p.{member})\n");
+        let files = [
+            ("app/__init__.py", ""),
+            ("app/a.py", "x = 1\n"),
+            ("app/b.py", "def go():\n    return 1\n"),
+            ("app/c.py", "from lib.x import thing\nthing()\n"),
+            ("app/first.py", first),
+            ("app/mid.py", "from app.first import m as kept\n"),
+            ("lib/x.pyx", given.as_str()),
+        ];
+        let project = resolved(&format!("may-mean-{member}"), &files);
+        let result = project.ask(with(in_file("go", "app/b.py"), "scope", json!(["app"])));
+        assert_eq!(result.status, status, "{member}: {:?}", gaps(&result));
+    }
+}
+
+/// EXP-FRESH-004: a file that loads a module by a computed path changes during the question. The
+/// answer says so and does not cite the load, which is no longer there.
+#[test]
+fn exp_fresh_004_a_computed_load_that_changes_during_the_query_is_not_cited() {
+    let files = [
+        ("app/a.ts", "export function go() { return 1; }\n"),
+        ("app/call.ts", "export const f = (h: any) => h();\n"),
+        (
+            "app/load.ts",
+            "export const f = (k: string) => { const m = require(k); return m; };\n",
+        ),
+    ];
+    let project = resolved("race-of-a-load", &files);
+    let question = with(in_file("go", "app/a.ts"), "scope", json!(["app"]));
+    let before = project.ask(question.clone());
+    let before = gaps(&before);
+    assert!(format!("{before:?}").contains("app/load.ts"), "{before:?}");
+    let request = project.accepted(question);
+    let edit = || project.write("app/load.ts", "");
+    let answered = project.engine.run(&request, Instant::now(), edit);
+    let (_, _, gaps) = answered.ok().expect("an answer, and no internal error");
+    let stale = Gap::StaleFiles {
+        paths: vec!["app/load.ts".into()],
+        list_complete: true,
+    };
+    assert_eq!(gaps, [stale]);
+}
+
+/// The engine keeps what it found about the modules and the unsure imports when a file changes
+/// during the question. It may, because an answer that notices the change is never complete.
+#[test]
+fn exp_fresh_004_a_module_or_an_import_that_changes_during_the_query_leaves_no_complete_answer() {
+    let own = ("app/a.py", "def go():\n    pass\n");
+    let mid = ("app/mid.py", "from app.a import go\n");
+    let user = ("app/use.py", "from app.mid import go\ngo()\n");
+    // `a` may be the file `app/a.py`, if `use.py` is a script.
+    let unsure = ("app/use.py", "import a\nfrom app.mid import go\ngo()\n");
+    let cases = [
+        ("the module itself", user, own.0, "def other():\n    pass\n"),
+        (
+            "the module between",
+            user,
+            mid.0,
+            "import app.a\nrun(app.a)\n",
+        ),
+        (
+            "an import that becomes unsure",
+            user,
+            user.0,
+            "import a\nrun(a)\n",
+        ),
+        ("an unsure import", unsure, unsure.0, "import a\nrun(a)\n"),
+    ];
+    for (name, user, changed, text) in cases {
+        let project = resolved("race-of-a-module", &[own, mid, user]);
+        let question = in_file("go", own.0);
+        let before = project.ask(question.clone());
+        assert_eq!(before.status, Status::Complete, "{name}: {before:?}");
+        let request = project.accepted(question);
+        let edit = || project.write(changed, text);
+        let answered = project.engine.run(&request, Instant::now(), edit);
+        let (_, _, gaps) = answered.ok().expect("an answer, and no internal error");
+        let stale = Gap::StaleFiles {
+            paths: vec![changed.into()],
+            list_complete: true,
+        };
+        assert!(gaps.contains(&stale), "{name}: {gaps:?}");
+    }
+}
