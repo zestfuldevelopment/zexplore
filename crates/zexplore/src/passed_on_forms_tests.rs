@@ -1500,3 +1500,36 @@ fn exp_cov_002_a_script_function_had_from_the_global_object_keeps_the_answer_ope
     ));
     assert_eq!(wrong, Vec::<String>::new());
 }
+
+#[test]
+fn exp_cov_002_a_loader_module_or_a_nonlocal_import_is_not_hidden_by_its_form() {
+    let open = [
+        "import importlib\nregister(getattr(importlib, 'import_module')(name))\n",
+        "import importlib\ng = getattr(importlib, '__import__')\n",
+        "import importlib\nregister(getattr(importlib, 'import_module'))\n",
+        "import importlib\nf = getattr(importlib, 'import_module')\nregister(f)\n",
+        "import importlib\nregister(importlib, 'plugins')\n",
+        "import sys\nregister(sys, 'argv')\n",
+        // Open before this test too: a `nonlocal` statement refers to the name, as a use of it.
+        "def outer():\n    x = None\n    def inner():\n        nonlocal x\n        import a as x\n    inner()\n    return locals()['x']\n",
+        "def outer():\n    x = None\n    def inner():\n        nonlocal x\n        from a import load as x\n    inner()\n    return x\n",
+    ];
+    let closed = [
+        "import sys\npatch.object(sys, 'argv', [])\n",
+        "import sys\nmock.patch.object(sys, 'stdout', out)\n",
+        "import sys\nmonkeypatch.setattr(sys, 'argv', [])\n",
+        "import importlib\npatch.object(importlib, 'import_module', fake)\n",
+        "import sys\nsetattr(sys, 'argv', [])\n",
+        "import sys\ngetattr(sys, 'frozen', False)\n",
+        "import sys\nhasattr(sys, 'frozen')\n",
+        "def outer():\n    def inner():\n        import a\n        a.save()\n    inner()\n",
+        "def outer():\n    x = None\n    def inner():\n        nonlocal x\n        x = 1\n        import a\n        a.save()\n    inner()\n    return x\n",
+    ];
+    let cases: Vec<Case> = open
+        .iter()
+        .map(|main| (*main, &[][..], *main, true))
+        .chain(closed.iter().map(|main| (*main, &[][..], *main, false)))
+        .collect();
+    let wrong = wrong_of(&cases, PYTHON, PYTHON_RUN, "py");
+    assert_eq!(wrong, Vec::<String>::new());
+}

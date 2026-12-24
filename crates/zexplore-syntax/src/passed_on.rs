@@ -905,7 +905,7 @@ fn loaded<'t>(
         }
         // `lib = importlib` or `register(sys)`: whoever has it can load.
         (Language::Python, "identifier") if python.loaders.contains(&source[node.byte_range()]) => {
-            keeps_a_loader_module(here, source).then_some(Load::Loader)
+            keeps_a_loader_module(here, source, python.has_builtins).then_some(Load::Loader)
         }
         // The names of the module that defines a function or runs a frame, whichever that is.
         (Language::Python, "attribute")
@@ -922,9 +922,39 @@ fn loaded<'t>(
     }
 }
 
+/// Whether the argument and the string after it are a member for a function that hands on neither
+/// the module nor anything that loads: one that asks about it, sets it or replaces it.
+fn only_names_a_member(here: At, source: &[u8], has_builtins: bool) -> bool {
+    let Some(arguments) = here.parent() else {
+        return false;
+    };
+    let first = arguments.node.named_child(0) == Some(here.node);
+    let call = arguments.parent().filter(|_| first);
+    let Some(function) = call.and_then(|call| call.node.child_by_field_name("function")) else {
+        return false;
+    };
+    let member = here.node.next_named_sibling();
+    let Some(member) = member.and_then(|m| written(m, source)) else {
+        return false;
+    };
+    if matches!(&*member, "modules" | "__dict__") {
+        return false;
+    }
+    let function = &source[function.byte_range()];
+    match function {
+        b"hasattr" | b"setattr" | b"delattr" => has_builtins,
+        // What `getattr` gives is the member.
+        b"getattr" => has_builtins && !matches!(&*member, "import_module" | "__import__"),
+        b"patch.object" => true,
+        _ => [&b".patch.object"[..], b".setattr", b".delattr"]
+            .iter()
+            .any(|end| function.ends_with(end)),
+    }
+}
+
 /// Whether `sys` or `importlib` is used other than to read a member of it or to name one of its
 /// members next to it, as in `patch.object(sys, "argv", ..)`.
-fn keeps_a_loader_module(here: At, source: &[u8]) -> bool {
+fn keeps_a_loader_module(here: At, source: &[u8], has_builtins: bool) -> bool {
     let Some(parent) = here.parent() else {
         return false;
     };
@@ -933,10 +963,7 @@ fn keeps_a_loader_module(here: At, source: &[u8]) -> bool {
     match parent.kind() {
         "attribute" | "parameters" | "lambda_parameters" | "typed_parameter" | "dotted_name"
         | "global_statement" | "nonlocal_statement" => false,
-        "argument_list" => {
-            let member = node.next_named_sibling().and_then(|m| written(m, source));
-            member.is_none_or(|m| matches!(&*m, "modules" | "__dict__"))
-        }
+        "argument_list" => !only_names_a_member(here, source, has_builtins),
         "keyword_argument" | "default_parameter" | "typed_default_parameter" => !is("name"),
         "assignment" | "for_statement" | "for_in_clause" => !is("left"),
         _ => true,
