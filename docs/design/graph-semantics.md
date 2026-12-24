@@ -361,6 +361,8 @@ Rule 5 needs care, because comparing names is not enough. A function can reach a
   - A function of a dependency that reads members by a name it is given, such as `_.get(obj, key)`, is not seen. Neither is a format string such as `"{0.load}"`.
 - **No evaluated code or import by a computed name is in scope.** These rule out nothing, so they make every caller and reference query over their scope partial.
 
+Some functions of the language do nothing but call what they are given: `Reflect.apply`, `Reflect.construct`, `Function.prototype.call` and `apply` taken by these names, and Python's `operator.call`. That is a call in another spelling, so `Reflect.apply(o.run)` is an open call. So is each of them taken as a value.
+
 Otherwise the answer is `partial`. Type or data-flow analysis may rule out a site that fails this test, if it proves that the site cannot reach the symbol. The labels are decided that way, by reading.
 
 An unresolvable site stays a blocker even when all its candidates are known, because the source does not say which one runs. In a label, a `dispatch` site with complete candidates is not a blocker, and `callers` returns it as `possible` for each implementation. A tool's answer about an implementation can still be partial because of it, see [written places](#written-places). Any site with incomplete candidates blocks every caller and reference query, and every `callees` query that expands the function holding it.

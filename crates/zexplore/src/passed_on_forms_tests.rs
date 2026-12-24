@@ -2000,3 +2000,164 @@ fn exp_cov_002_an_own_export_hides_what_a_star_export_would_bring() {
     wrong.extend(wrong_of(default, module, TYPESCRIPT_RUN, "ts"));
     assert_eq!(wrong, [""; 0]);
 }
+
+/// EXP-COV-003: some functions of the language do nothing but call what they are given. That is a
+/// call in another spelling, and an open one if no name stands for what is called.
+#[test]
+fn exp_cov_003_a_call_in_another_spelling_is_a_call() {
+    // Outside the requested files, or the place that hands the module on would be open by itself.
+    let is_open = |module: (&str, &str), hands_on: (&str, &str), main: (&str, &str)| {
+        let project = resolved("spelling", &[module, hands_on, main]);
+        let question = in_file("load", module.0);
+        let result = project.ask(with(question, "scope", json!(["app"])));
+        let is_named = unresolved(&result)
+            .0
+            .iter()
+            .any(|at| at.starts_with(main.0));
+        assert_eq!(
+            is_named,
+            result.status != Status::Complete,
+            "{main:?} {:?}",
+            gaps(&result)
+        );
+        is_named
+    };
+    let typescript = [
+        ("Reflect.apply(o.go, null, []);", true),
+        ("Reflect.apply(o['go'], null, []);", true),
+        ("Reflect.apply((o.go), null, []);", true),
+        ("Reflect.apply(/* now */ o.go, null, []);", true),
+        ("Reflect?.apply(o.go, null, []);", true),
+        ("globalThis.Reflect.apply(o.go, null, []);", true),
+        ("Reflect.construct(o.go, []);", true),
+        ("Function.prototype.call.call(o.go, null);", true),
+        ("Function.prototype.apply.call(o.go, null);", true),
+        ("const f = Reflect.apply; f(o.go, null, []);", true),
+        ("export const f = Reflect.apply;", true),
+        ("setTimeout(o.go);", false),
+        ("Reflect.has(o, 'go');", false),
+        ("Reflect.apply(Math.max, null, []);", true),
+    ];
+    let python = [
+        ("import operator\noperator.call(o.go)\n", true),
+        ("from operator import call\ncall(o.go)\n", true),
+        ("from operator import call as now\nnow(o.go)\n", true),
+        ("import operator\nKEEP = operator.call\n", true),
+        ("import operator\noperator.itemgetter(0)\n", false),
+        ("sorted([], key=o.go)\n", false),
+    ];
+    let mut wrong = vec![];
+    for (text, expected) in typescript {
+        let main = format!("declare const o: any;\n{text}\n");
+        let hands_on = "import * as ns from '../app/a';\nexport default ns;\n";
+        if is_open(
+            ("app/a.ts", TYPESCRIPT),
+            ("lib/all.ts", hands_on),
+            ("app/main.ts", &main),
+        ) != expected
+        {
+            wrong.push(format!("{text}: expected open = {expected}"));
+        }
+    }
+    for (text, expected) in python {
+        let hands_on = "import app.a\nALL = app.a\n";
+        if is_open(
+            ("app/a.py", PYTHON),
+            ("lib/all.py", hands_on),
+            ("app/main.py", text),
+        ) != expected
+        {
+            wrong.push(format!("{text}: expected open = {expected}"));
+        }
+    }
+    assert_eq!(wrong, [""; 0]);
+}
+
+/// EXP-COV-003, ZEXP-154: a value that another function calls is called, whether it is read by a
+/// written name or by a computed one. Beside a written name, a similarly named function that is not
+/// read stays complete.
+#[test]
+fn exp_cov_003_a_value_that_another_function_calls_is_called() {
+    let forms = [
+        "Reflect.apply(VALUE, null, []);",
+        "Function.prototype.call.call(VALUE, null);",
+        "Function.prototype.apply.call(VALUE, null);",
+        "Reflect.construct(VALUE, []);",
+    ];
+    let mut wrong = vec![];
+    for form in forms {
+        for (value, is_computed) in [("x.go", false), ("x[k]", true)] {
+            let text = form.replace("VALUE", value);
+            let take = format!("export function take(x: any, k: string) {{\n  {text}\n}}\n");
+            let project = resolved(
+                "called-by-another",
+                &[
+                    ("app/a.ts", "export function go() {}\n"),
+                    ("app/other.ts", "export function goAll() {}\n"),
+                    ("app/take.ts", &take),
+                    (
+                        "lib/main.ts",
+                        "import * as ns from '../app/a';\nimport { take } from '../app/take';\n\
+                         take(ns, process.argv[2]!);\n",
+                    ),
+                ],
+            );
+            let other = (!is_computed).then_some(("goAll", "app/other.ts", true));
+            for (name, file, is_complete) in [Some(("go", "app/a.ts", false)), other]
+                .into_iter()
+                .flatten()
+            {
+                let question = with(in_file(name, file), "scope", json!(["app"]));
+                let result = project.ask(question);
+                if (result.status == Status::Complete) != is_complete {
+                    wrong.push(format!("{text} {name}: {:?}", gaps(&result)));
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// EXP-COV-003: ways in which code reaches a function of its own module by a computed name. A rule
+/// that rules out such a call (ZE-M2) has to keep each of them open. Every one runs `load` in
+/// Python 3 or in Node, but for `eval('vars')()`, which gives the function's own names.
+#[test]
+fn exp_cov_003_a_module_reaches_its_own_functions_by_a_computed_name_in_many_ways() {
+    let python = [
+        "def g(k, v=vars()):\n    return v[k]()\n",
+        "def g(k, *, v=locals()):\n    return v[k]()\n",
+        "g = lambda k, v=vars(): v[k]()\n",
+        "def g(k):\n    return eval('globals()')[k]()\n",
+        "def g(k):\n    return eval('vars')()[k]()\n",
+        "def g(k):\n    return getattr(__loader__.load_module(__name__), k)()\n",
+    ];
+    let typescript = [
+        "const all = arguments[0];\nexport function g(k: string) { return all[k](); }\n",
+        "export function g(k: string) { return eval('exports')[k](); }\n",
+        "export function g(k: string) { return require('module')._cache[__filename].exports[k](); }\n",
+        "export function g(k: string) { return (module as any).constructor._cache[__filename].exports[k](); }\n",
+    ];
+    let mut wrong = vec![];
+    for form in python {
+        let main = format!("from lib.own import load\n{form}");
+        let project = resolved(
+            "own-names",
+            &[
+                ("lib/own.py", "def load():\n    pass\n"),
+                ("lib/other.py", "def load_all():\n    pass\n"),
+                ("lib/reg.py", &main),
+            ],
+        );
+        if project.ask(in_file("load", "lib/own.py")).status == Status::Complete {
+            wrong.push(form);
+        }
+    }
+    for form in typescript {
+        let main = format!("export function load() {{}}\nexport function loadAll() {{}}\n{form}");
+        let project = resolved("own-names", &[("lib/own.ts", &main)]);
+        if project.ask(in_file("load", "lib/own.ts")).status == Status::Complete {
+            wrong.push(form);
+        }
+    }
+    assert_eq!(wrong, [""; 0]);
+}
