@@ -129,6 +129,13 @@ fn rows(index: &Path) -> Vec<String> {
             .filter(|t| !named.contains(&t.as_str()))
             .map(|t| format!("SELECT '{t}', f.path, t.* FROM {t} t JOIN file f ON f.id = t.file")),
     );
+    // So that no column of the five is forgotten either.
+    let unread: Vec<String> = named
+        .iter()
+        .zip(&queries)
+        .flat_map(|(table, sql)| unread_columns(&db, table, sql))
+        .collect();
+    assert_eq!(unread, NOT_COMPARED);
     let mut all = Vec::new();
     for sql in &queries {
         let mut find = db.prepare(sql).unwrap();
@@ -147,6 +154,26 @@ fn rows(index: &Path) -> Vec<String> {
     }
     all.sort();
     all
+}
+
+/// The columns that [`rows`] leaves out: numbers of rows and of the generation, and what only the
+/// change check uses.
+const NOT_COMPARED: &[&str] = &[
+    "generation.only_row",
+    "generation.number",
+    "generation.check_context",
+    "file.id",
+    "file.check_record",
+];
+
+/// The columns of the table that the query doesn't name.
+fn unread_columns(db: &rusqlite::Connection, table: &str, sql: &str) -> Vec<String> {
+    let find = db.prepare(&format!("SELECT * FROM {table}")).unwrap();
+    let is_word = |c: char| c.is_alphanumeric() || c == '_';
+    let words: BTreeSet<&str> = sql.split(|c| !is_word(c)).collect();
+    let columns = find.column_names();
+    let unread = columns.filter(|column| !words.contains(column));
+    unread.map(|column| format!("{table}.{column}")).collect()
 }
 
 fn assert_same(found: &[String], expected: &[String], what: &str) {
@@ -562,6 +589,40 @@ fn exp_fresh_001_edits_of_labelled_cases_equal_a_clean_build_3() {
 #[test]
 fn exp_fresh_001_edits_of_labelled_cases_equal_a_clean_build_4() {
     edits_of_labelled_cases(3);
+}
+
+/// The resolver leaves out an open read of a name that nothing in the snapshot has. The read is
+/// there once a file has the name, although its own file did not change, and gone again after.
+#[test]
+fn exp_fresh_001_an_open_read_appears_once_the_project_has_its_name() {
+    for (extension, reads, own) in [
+        (
+            "py",
+            "from extlib import app\nprint(app.size)\nprint(app.sizes)\n",
+            ["class A:\n    size = 1\n", "class A:\n    other = 1\n"],
+        ),
+        (
+            "ts",
+            "import { app } from \"ext\";\nrun(app.size);\nrun(app.sizes);\n",
+            ["class A { size = 1; }\n", "class A { other = 1; }\n"],
+        ),
+    ] {
+        let (main, a) = (format!("main.{extension}"), format!("a.{extension}"));
+        let dir = Dir::new(&[(&main, reads), (&a, own[1])]);
+        let updater = dir.whole();
+        let read = || -> Vec<String> {
+            let of_name = |row: &String| row.contains("Text(\"edge\")") && row.contains(&main);
+            let all = rows(&updater.index).into_iter().filter(of_name);
+            all.filter(|row| row.contains("Text(\"size")).collect()
+        };
+        for (text, places) in [(own[1], 0), (own[0], 1), (own[1], 0)] {
+            dir.write(&a, text);
+            updater.update(ANY).unwrap();
+            let found = read();
+            assert_eq!(found.len(), places, "{main} {text}: {found:#?}");
+            assert_same(&rows(&updater.index), &dir.clean(Scope::whole()), &main);
+        }
+    }
 }
 
 #[test]

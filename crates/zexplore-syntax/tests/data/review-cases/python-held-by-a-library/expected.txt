@@ -1,0 +1,15 @@
+# The library may have been given an A. A module has no methods, and sys.path is Python's own.
+# test_main.py writes sys.app and json.loads, so neither is outside.
+# A project file passes a module on, which stays one, and a value that the library holds.
+main.py:5 load calls Unresolved unresolved UntypedReceiver
+main.py:6 load calls Unresolved unresolved UntypedReceiver
+main.py:7 load calls Syntactic external
+main.py:8 load calls Syntactic external
+main.py:9 load calls Unresolved unresolved UntypedReceiver
+main.py:10 load calls Syntactic external
+main.py:11 loads calls Unresolved unresolved UntypedReceiver
+main.py:12 loads calls Unresolved unresolved UntypedReceiver
+main.py:15 load calls Syntactic external
+main.py:16 load calls Syntactic external
+main.py:17 load calls Unresolved unresolved UntypedReceiver
+main.py:18 load calls Unresolved unresolved UntypedReceiver
