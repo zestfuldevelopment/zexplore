@@ -15,16 +15,20 @@ use crate::facts::{Language, ModuleUses, Position, Token};
 /// is not written as `name.member`, in an import, in a re-export from another module or in a
 /// type, and the strings whose module is not only read by written names. What is not sure counts.
 ///
-/// The places of the second set have no site, and are kept as they are.
+/// The places of the second set have no site, and are kept as they are. Those of the third give the
+/// names of a CommonJS module, unless the file binds the name that stands there.
 pub(crate) fn modules(
     root: Node,
     language: Language,
     source: &[u8],
-) -> (ModuleUses, BTreeSet<Position>) {
+) -> (ModuleUses, BTreeSet<Position>, BTreeMap<Position, OwnNames>) {
     let (mut found, mut imported) = (ModuleUses::default(), BTreeSet::new());
+    let mut own_names = BTreeMap::new();
     if language == Language::Rust {
-        return (found, imported);
+        return (found, imported, own_names);
     }
+    // `declare const module: any` binds nothing when the code runs.
+    let mut declares_them = false;
     let python = match language {
         Language::Python => python_names(root, source),
         _ => PythonNames::default(),
@@ -185,6 +189,15 @@ pub(crate) fn modules(
         {
             found.globals_reads.push(position(node));
         }
+        if language == Language::TypeScript {
+            declares_them |= node.kind() == "ambient_declaration";
+            // At the top of a CommonJS module `this` is what it exports.
+            let is_exports = node.kind() == "this" && !found.script && at_top_of_this;
+            if let Some(of_any) = gives_the_exports(here, source, is_exports) {
+                let name = short_text(node, source).to_owned();
+                own_names.insert(position(node), OwnNames { name, of_any });
+            }
+        }
         // An import says what a name stands for and passes nothing on. `import a = b.c` does
         // count, as the resolver does not follow `a`.
         let is_import = matches!(node.kind(), "import_statement" | "import_from_statement")
@@ -224,7 +237,35 @@ pub(crate) fn modules(
         count_an_escaped_file(root, source, &mut found);
     }
     found.whole_paths = written_paths(root, &found.whole, source);
-    (found, imported)
+    if declares_them {
+        for (at, own) in std::mem::take(&mut own_names) {
+            own.count(at, &mut found);
+        }
+    }
+    (found, imported, own_names)
+}
+
+/// A place that gives the names of a module without a load.
+pub(crate) struct OwnNames {
+    /// The name that stands there. If the file binds it, it is something else.
+    pub(crate) name: String,
+    /// Whether the module may be another one than this file.
+    of_any: bool,
+}
+
+impl OwnNames {
+    pub(crate) fn count(&self, at: Position, found: &mut ModuleUses) {
+        if self.of_any {
+            found.computed_loads.push(at);
+            return;
+        }
+        found.whole.insert(at);
+        // An empty path is the file itself.
+        found.required.push(Token {
+            text: String::new(),
+            at,
+        });
+    }
 }
 
 /// The relative path that stands here as an argument of a call which is no load itself.
@@ -525,6 +566,128 @@ pub(crate) fn is_global_object(name: &[u8]) -> bool {
     matches!(name, b"globalThis" | b"window" | b"self" | b"global")
 }
 
+/// Whether what a CommonJS module exports is used so that a function can be had from it by a name
+/// that is not written: `exports[key]`, `run(module.exports)`, `const { exports: all } = module`.
+/// `is_exports` says so of a `this`. The answer is whether the module may be another one.
+fn gives_the_exports(here: At, source: &[u8], is_exports: bool) -> Option<bool> {
+    #[derive(PartialEq)]
+    enum Is {
+        Exports,
+        Module,
+        /// `require`. Its other uses have a rule of their own.
+        Loader,
+    }
+    let text = |node: Node| short_text(node, source);
+    let mut is = match (here.node.kind(), text(here.node)) {
+        ("this", _) if is_exports => Is::Exports,
+        ("identifier" | "shorthand_property_identifier", "exports") => Is::Exports,
+        ("identifier" | "shorthand_property_identifier", "module") => Is::Module,
+        ("identifier", "require") => Is::Loader,
+        ("member_expression", "process.mainModule") => Is::Module,
+        _ => return None,
+    };
+    // `require.main` and `module.parent` are other modules, and `module` itself leads to them.
+    let mut is_other = is == Is::Loader || here.node.kind() == "member_expression";
+    let mut value = here;
+    loop {
+        let parent = value.parent()?;
+        let has = |field: &str| parent.node.child_by_field_name(field) == Some(value.node);
+        let member = match parent.node.kind() {
+            "member_expression" if has("object") => {
+                parent.node.child_by_field_name("property").map(text)
+            }
+            "subscript_expression" if has("object") => {
+                let key = parent.node.child_by_field_name("index");
+                let key = key.and_then(|key| written(key, source));
+                match (key.as_deref(), &is) {
+                    (Some("exports"), _) => Some("exports"),
+                    (Some(_), _) => Some(""),
+                    // `require[key]` is a loader taken as a value.
+                    (None, Is::Loader) => return None,
+                    (None, Is::Module) => return Some(true),
+                    (None, Is::Exports) => return (!is_written_to(parent)).then_some(is_other),
+                }
+            }
+            // `o[module]` only makes a text of it.
+            "subscript_expression" => return None,
+            // `module.exports = { run }` says what the file exports and takes nothing.
+            _ if is == Is::Exports && is_written_to(value) => return None,
+            _ => {
+                match goes(parent.node, value.node) {
+                    Goes::On => value = parent,
+                    Goes::Nowhere => return None,
+                    Goes::Away => {
+                        return (is != Is::Loader).then_some(is_other || is == Is::Module);
+                    }
+                }
+                continue;
+            }
+        };
+        is = match (is, member) {
+            (Is::Module, Some("exports")) => Is::Exports,
+            (Is::Module, Some("parent")) | (Is::Loader, Some("main")) => {
+                is_other = true;
+                Is::Module
+            }
+            (Is::Module, Some("children")) => return Some(true),
+            _ => return None,
+        };
+        value = parent;
+    }
+}
+
+/// Whether the member is only set there: `o[key] = f`.
+fn is_written_to(member: At) -> bool {
+    member.parent().is_some_and(|p| {
+        p.node.kind() == "assignment_expression"
+            && p.node.child_by_field_name("left") == Some(member.node)
+    })
+}
+
+/// What becomes of a TypeScript value in the expression or statement around it.
+enum Goes {
+    /// It is the value of that too.
+    On,
+    /// It is asked about, or a declaration of the name, and not taken.
+    Nowhere,
+    Away,
+}
+
+fn goes(parent: Node, value: Node) -> Goes {
+    let is = |field: &str| parent.child_by_field_name(field) == Some(value);
+    let away_unless = |is_nowhere| match is_nowhere {
+        true => Goes::Nowhere,
+        false => Goes::Away,
+    };
+    match parent.kind() {
+        "parenthesized_expression"
+        | "as_expression"
+        | "satisfies_expression"
+        | "non_null_expression"
+        | "type_assertion" => Goes::On,
+        // Asked about, and not taken.
+        "unary_expression" | "expression_statement" => Goes::Nowhere,
+        "binary_expression" => {
+            let operator = parent.child_by_field_name("operator");
+            match operator.map(|o| o.kind()) {
+                Some("===" | "==" | "!==" | "!=" | "instanceof" | "in") => Goes::Nowhere,
+                // The left of `&&` is only tested. The rest goes on to what is around.
+                Some("&&") if is("left") => Goes::Nowhere,
+                Some("&&" | "||" | "??") => Goes::On,
+                _ => Goes::Away,
+            }
+        }
+        "if_statement" | "while_statement" | "do_statement" | "ternary_expression" => {
+            away_unless(is("condition"))
+        }
+        // A declaration of the same name.
+        "variable_declarator" => away_unless(is("name")),
+        "required_parameter" | "optional_parameter" => away_unless(is("pattern")),
+        "arrow_function" => away_unless(is("parameter")),
+        _ => Goes::Away,
+    }
+}
+
 /// Whether the global object is used so that a function of a script can be had from it by a name
 /// that is not written: the object itself is kept or handed on, or a member is taken by a key.
 fn takes_from_the_globals(here: At, source: &[u8]) -> bool {
@@ -533,17 +696,8 @@ fn takes_from_the_globals(here: At, source: &[u8]) -> bool {
         let Some(parent) = value.parent() else {
             return false;
         };
-        let id = value.node.id();
-        let is = |field: &str| {
-            let child = parent.node.child_by_field_name(field);
-            child.is_some_and(|child| child.id() == id)
-        };
+        let is = |field: &str| parent.node.child_by_field_name(field) == Some(value.node);
         match parent.node.kind() {
-            "parenthesized_expression"
-            | "as_expression"
-            | "satisfies_expression"
-            | "non_null_expression"
-            | "type_assertion" => value = parent,
             "member_expression" if is("object") => {
                 // `window.window` is the object again.
                 let member = parent.node.child_by_field_name("property");
@@ -558,34 +712,14 @@ fn takes_from_the_globals(here: At, source: &[u8]) -> bool {
                     Some(key) if is_global_object(key.as_bytes()) => value = parent,
                     Some(_) => return false,
                     // Setting a member takes nothing.
-                    None => {
-                        let written_to = parent.parent().is_some_and(|p| {
-                            p.node.kind() == "assignment_expression"
-                                && p.node.child_by_field_name("left") == Some(parent.node)
-                        });
-                        return !written_to;
-                    }
+                    None => return !is_written_to(parent),
                 }
             }
-            // Asked about, and not taken.
-            "unary_expression" | "expression_statement" => return false,
-            "binary_expression" => {
-                let operator = parent.node.child_by_field_name("operator");
-                match operator.map(|o| o.kind()) {
-                    Some("===" | "==" | "!==" | "!=" | "instanceof" | "in") => return false,
-                    // The left of `&&` is only tested. The rest goes on to what is around.
-                    Some("&&") if is("left") => return false,
-                    Some("&&" | "||" | "??") => value = parent,
-                    _ => return true,
-                }
-            }
-            "if_statement" | "while_statement" | "do_statement" => return !is("condition"),
-            "ternary_expression" => return !is("condition"),
-            // A declaration of the same name.
-            "variable_declarator" => return !is("name"),
-            "required_parameter" | "optional_parameter" => return !is("pattern"),
-            "arrow_function" => return !is("parameter"),
-            _ => return true,
+            _ => match goes(parent.node, value.node) {
+                Goes::On => value = parent,
+                Goes::Nowhere => return false,
+                Goes::Away => return true,
+            },
         }
     }
 }
@@ -969,6 +1103,11 @@ impl At<'_, '_> {
     pub(crate) fn parent(self) -> Option<Self> {
         let (&node, above) = self.above.split_last()?;
         Some(At { node, above })
+    }
+
+    /// The nodes around it, from the outermost.
+    pub(crate) fn around(&self) -> impl Iterator<Item = &Node<'_>> {
+        self.above.iter()
     }
 }
 
