@@ -12,7 +12,7 @@
 //! - `unresolved`: the site is known and its target is not. No candidate list it gives is claimed
 //!   to be complete.
 
-mod builtins;
+pub(crate) mod builtins;
 mod config;
 mod edges;
 mod lookup;

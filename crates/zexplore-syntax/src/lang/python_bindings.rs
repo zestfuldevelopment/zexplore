@@ -8,8 +8,10 @@ use tree_sitter::Node;
 
 use super::{Builder, MAX_DEPTH, children};
 use crate::facts::{
-    Bound, DefinitionId, FileFacts, ImportId, Means, Position, Rebound, ScopeId, ScopeKind, Span,
+    Bound, DefinitionId, FileFacts, ImportId, Language, Means, Position, Rebound, ScopeId,
+    ScopeKind, Span,
 };
+use crate::resolve::builtins;
 
 /// The statements of one file or class body, or of one function.
 #[derive(Default)]
@@ -92,7 +94,12 @@ pub(super) fn record(facts: &mut FileFacts, src: &[u8], root: Node) {
                 bound.extend(body.stars.iter().cloned());
             }
             bound.sort_by_key(|b| b.from);
-            is_in_doubt(bound)
+            let builtin = builtins::is_builtin(Language::Python, name);
+            // A builtin that only some function replaces is no variable of the file, and an
+            // attribute that may be left out leaves the one of a base class.
+            is_in_doubt(bound, builtin || scope != 0)
+                || builtin && bound.iter().any(|b| b.through_global)
+                || scope != 0 && bound.iter().all(|b| b.block.is_some())
         });
         if !names.is_empty() {
             facts.rebound.push(Rebound {
@@ -106,12 +113,15 @@ pub(super) fn record(facts: &mut FileFacts, src: &[u8], root: Node) {
 
 /// Whether it is not plain what the name means: more than one thing is bound, or one in a
 /// function through `global`, and a definition or an import is among them. A name that is only
-/// ever assigned is one variable.
-fn is_in_doubt(bound: &[Bound]) -> bool {
-    let named = |b: &Bound| matches!(b.means, Means::Definition(_) | Means::Import(_));
+/// ever assigned is one variable. `hides` says that the name means something else as long as
+/// nothing has bound it: a builtin, or what a class inherits or has around it. Then one binding
+/// that may not have run is enough.
+fn is_in_doubt(bound: &[Bound], hides: bool) -> bool {
     let differs =
         |b: &Bound| b.means != bound[0].means || b.means == Means::Other || b.through_global;
-    bound.iter().any(named) && bound.iter().any(differs)
+    let unsure = |b: &Bound| hides && b.block.is_some();
+    let named = bound.iter().any(|b| b.means != Means::Other);
+    named && bound.iter().any(|b| differs(b) || unsure(b))
 }
 
 fn has(src: &[u8], word: &[u8]) -> bool {
