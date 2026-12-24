@@ -280,7 +280,7 @@ After an edit, only the changed files are parsed (EXP-PERF-002). The references 
 
 - **Threads for resolving.** One fewer than the cores that the process may use, at most four. zexplore runs beside agents and builds, so on a machine with two cores it uses one thread and leaves the other core free. The number of threads changes the time and never the result (EXP-DET-001).
 - **Memory.** Each thread needs some of its own. In django, with 2,943 files, one edit had a peak of 827 MiB with four threads and 707 MiB with one. Observed on Linux ARM64 on 2026-12-23, one run each. The run with one thread was the version before threads.
-- **Limits of one lookup.** To find what a name means, the resolver follows imports and supertypes for at most 64 steps in a row, and 20,000 in all. A use whose lookup meets a limit is an unresolved site, and never counts as outside the snapshot (EXP-COV-002). What the lookup did find is only a candidate, because what was cut off may be what is meant (EXP-COV-003). The same holds for a call if a limit hides what a subtype runs, and for a method if it hides what the method overrides. What the lookups of other files found makes no difference.
+- **Limits of one lookup.** To find what a name means, the resolver follows imports and supertypes for at most 64 steps in a row, and 20,000 in all. A use whose lookup meets a limit is an unresolved site, and never counts as outside the snapshot (EXP-COV-002). What the lookup did find is only a candidate, because what was cut off may be what is meant (EXP-COV-003). The same holds if a limit hides what a subtype has under the name, what a class last binds to it, or what a method overrides. What the lookups of other files found makes no difference.
 
 ### Settings
 

@@ -28,7 +28,7 @@ use std::sync::OnceLock;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use config::{Crate, Package, TsConfig, ancestors, join, parent};
-use lookup::{Ancestor, Found, Trail};
+use lookup::{Ancestor, Found, Kept, Trail};
 
 use crate::edges::{Edge, Outcome, Target};
 use crate::evidence::Producer;
@@ -213,16 +213,14 @@ struct Below {
     hidden: bool,
     /// Whether a base that cannot be read comes before one.
     unread: bool,
-    /// Whether a limit cut some off.
-    limited: bool,
 }
 
 /// The methods of one name below a type, and the keys of the types that were looked through.
-type Belows = HashMap<(Item, String, bool), (Below, Rc<[Key]>)>;
+type Belows = HashMap<(Item, String, bool), (Kept<Below>, Rc<[Key]>)>;
 
-/// The same for all that objects of the types below have under the name, whether that is in
-/// doubt, and whether a limit cut some off.
-type Held = HashMap<(Item, String, bool), (Rc<[Item]>, bool, bool, Rc<[Key]>)>;
+/// The same for all that objects of the types below have under the name, and whether that is in
+/// doubt.
+type Held = HashMap<(Item, String, bool), (Kept<(Rc<[Item]>, bool)>, Rc<[Key]>)>;
 
 /// The method resolution order of a class, the keys that gave it, and whether a guess did.
 type Orders = HashMap<Item, (Option<Rc<[Ancestor]>>, Vec<Key>, bool)>;
@@ -603,7 +601,9 @@ impl<'a> World<'a> {
                 };
                 let at = Position { line: 1, column: 1 };
                 let one = |name: &str| {
-                    let found = self.named_type(f, outside, name, at, &mut Trail::new());
+                    // The use of the name in the header is an open place itself.
+                    let trail = &mut Trail::unreported();
+                    let found = self.named_type(f, outside, name, at, trail);
                     found.one()
                 };
                 let of = scope.bases.first().and_then(|of| one(of));
@@ -630,7 +630,8 @@ impl<'a> World<'a> {
             for (d, definition) in file.facts.definitions.iter().enumerate() {
                 if Self::is_type(definition.kind) {
                     let ty = Item::Def(f, d);
-                    for base in self.supertypes(ty, &mut Trail::new()) {
+                    // The name of the base is an open place itself.
+                    for base in self.supertypes(ty, &mut Trail::unreported()) {
                         if let Some(base) = base.one() {
                             below.entry(base).or_default().push(ty);
                         }
@@ -825,7 +826,7 @@ mod tests {
         let tables = Tables::new(project);
         let world = World::over(&tables);
         let first = world.by_path[&format!("src/a0.{extension}")];
-        let trail = &mut Trail::new();
+        let trail = &mut Trail::of_an_edge();
         let found = world.member(Item::File(first), "f", lookup::Want::Value, trail);
         let last = world.by_path[&format!("src/last.{extension}")];
         // A Python import that may fail leaves open whether the name is bound, beside the symbol.
@@ -881,7 +882,7 @@ mod tests {
             let project = Files(BTreeMap::from([("a.py".to_string(), file)]));
             let tables = Tables::new(&project);
             let world = World::over(&tables);
-            let order = world.order(Item::Def(0, first.unwrap()), &mut Trail::new());
+            let order = world.order(Item::Def(0, first.unwrap()), &mut Trail::of_an_edge());
             // The class itself and both of each step.
             assert_eq!(order.unwrap().len(), 1 + 2 * steps);
             let orders = world.orders.borrow();

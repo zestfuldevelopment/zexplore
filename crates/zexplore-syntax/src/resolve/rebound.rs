@@ -257,24 +257,19 @@ impl World<'_> {
 
     /// The member `name` that a Python class has once its body has run, if the body binds it
     /// more than once.
-    pub(super) fn last_member(&self, class: Item, name: &str) -> Option<Vec<Item>> {
+    pub(super) fn last_member(
+        &self,
+        class: Item,
+        name: &str,
+        trail: &mut Trail,
+    ) -> Option<Vec<Item>> {
         let Item::Def(f, d) = class else { return None };
         if self.files[f].facts.rebound.is_empty() {
             return None;
         }
         let body = self.files[f].facts.definitions[d].body?;
-        let trail = &mut Trail::new();
-        let found = self.rebound(f, body, name, When::After, trail);
-        if trail.limited {
-            // What was cut off may be what the name means.
-            let mut items = match found {
-                Some(Some(Found::Items(items))) => items,
-                _ => Vec::new(),
-            };
-            items.push(Item::Open);
-            return Some(items);
-        }
-        match found? {
+        let found = self.rebound(f, body, name, When::After, &mut trail.apart())?;
+        match found {
             Some(Found::Items(items)) => Some(items),
             None => None,
             Some(_) => Some(vec![Item::Open]),

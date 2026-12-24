@@ -352,18 +352,40 @@ fn exp_det_001_the_order_of_the_files_changes_nothing() {
 
 #[test]
 fn exp_det_001_the_number_of_threads_changes_nothing() {
-    for fixture in FIXTURES {
-        let root = corpus().join(fixture).join("files");
-        let project = Memory::read(&files_below(&root));
-        let one = resolve_on(&project, NonZeroUsize::MIN);
-        assert_eq!(one.len(), project.order.len(), "{fixture}");
+    let same = |what: &str, project: &Memory| {
+        let one = resolve_on(project, NonZeroUsize::MIN);
+        assert_eq!(one.len(), project.order.len(), "{what}");
         for threads in [2, 3, 8, 64] {
-            let many = resolve_on(&project, NonZeroUsize::new(threads).unwrap());
-            assert_eq!(many, one, "{fixture} on {threads} threads");
+            let many = resolve_on(project, NonZeroUsize::new(threads).unwrap());
+            assert_eq!(many, one, "{what} on {threads} threads");
         }
+        one
+    };
+    let mut roots: Vec<PathBuf> = FIXTURES.iter().map(|f| corpus().join(f)).collect();
+    let cases = std::fs::read_dir(data("review-cases")).unwrap();
+    roots.extend(cases.map(|case| case.unwrap().path()));
+    for root in roots {
+        let files = files_below(&root.join("files"));
+        same(&root.to_string_lossy(), &Memory::read(&files));
     }
-    let nothing = Memory::of(&[]);
-    assert!(resolve_on(&nothing, NonZeroUsize::new(4).unwrap()).is_empty());
+    assert!(same("nothing", &Memory::of(&[])).is_empty());
+
+    // Each file binds `f` twice and is on one chain of imports that leads back to it. Whoever
+    // asks first works that out for all, and it is noted for each.
+    let names: Vec<String> = (0..12).map(|i| format!("m{i:02}.py")).collect();
+    let source = |i: usize| {
+        let next = (i + 1) % names.len();
+        format!("def f():\n    pass\nimport m{next:02}\ndef f():\n    pass\nm{next:02}.f()\n")
+    };
+    let sources: Vec<String> = (0..names.len()).map(source).collect();
+    let ring: Vec<(&str, &str)> = { names.iter().zip(&sources) }
+        .map(|(name, source)| (name.as_str(), source.as_str()))
+        .collect();
+    let ring = same("a ring", &Memory::of(&ring));
+    for (path, resolved) in &ring {
+        let asked = |key: &Key| matches!(key, Key::Cycle(_));
+        assert!(resolved.lookups.keys().any(asked), "{path}");
+    }
 }
 
 /// Each module passes `f` and `g` on from the next, for longer than a lookup follows.
@@ -637,6 +659,74 @@ fn exp_cov_003_a_member_bound_again_beside_a_limit_is_only_a_candidate() {
         let found = member(count);
         assert!(is_open(&found, among), "{count}: {found:?}");
     }
+}
+
+/// `count` files that pass on what `a.ts` exports, that file, and `b.ts`, which finds the class `A`
+/// as `Far` through all of them and as `A` directly.
+fn far_and_near(count: usize, a: &str, b: &str) -> Vec<(String, String)> {
+    let star = |next: &str| format!("export * from \"./{next}\";\n");
+    let mut files = passing(count, "ts", &star, "a");
+    files.push(("a.ts".into(), a.into()));
+    let imports = "import { A as Far } from \"./m00\";\nimport { A } from \"./a\";\n";
+    files.push(("b.ts".into(), format!("{imports}{b}")));
+    files
+}
+
+/// A class can implement the class that it also extends. Only the second makes its members those
+/// of a `this`, and a limit can hide it.
+#[test]
+fn exp_cov_003_a_limit_on_what_a_class_extends_leaves_a_read_on_this_open() {
+    let a = "export class A {\n  f() {}\n  g() {\n    const h = this.f;\n  }\n}\n";
+    let b = "export class B extends Far implements A {\n  f() {}\n  g() {}\n}\n";
+    let found = uses(&far_and_near(3, a, b), "a.ts", "f");
+    let [(_, Outcome::Dispatch { candidates, .. })] = &found[..] else {
+        panic!("{found:?}");
+    };
+    assert_eq!(candidates[0].qualified_name, "B.f");
+    let found = uses(&far_and_near(80, a, b), "a.ts", "f");
+    assert!(is_open(&found, &["a.ts#A.f"]), "{found:?}");
+}
+
+/// A base can put another function in a method's place, and a limit can hide the base.
+#[test]
+fn exp_cov_003_a_limit_on_a_base_that_replaces_a_method_leaves_its_call_open() {
+    let a = "export class A {\n  constructor(other: any) {\n    (this as any).f = other;\n    this.f = other;\n  }\n  f() {}\n}\n";
+    let b = "export class B extends Far {\n  f() {}\n  g() {\n    this.f();\n  }\n}\n";
+    for count in [3, 80] {
+        let found = uses(&far_and_near(count, a, b), "b.ts", "f");
+        let calls: Vec<_> = { found.into_iter() }
+            .filter(|(kind, _)| *kind == EdgeKind::Calls)
+            .collect();
+        let [(_, Outcome::Unresolved { candidates, .. })] = &calls[..] else {
+            panic!("{count}: {calls:?}");
+        };
+        assert_eq!(candidates[0].qualified_name, "B.f", "{count}");
+    }
+}
+
+/// The tables of subtypes and of `impl` blocks leave out what a limit hides. The name in the
+/// header says so.
+#[test]
+fn exp_cov_003_a_base_or_a_trait_behind_a_limit_is_an_open_place() {
+    let files = far_and_near(80, "export class A {}\n", "class B extends Far {}\n");
+    let found = uses(&files, "b.ts", "Far");
+    assert!(is_open(&found, &[]), "{found:?}");
+
+    let header = "use crate::m00::f as Far;\nstruct S;\nimpl Far for S {}\nimpl Far {}\n";
+    let mut files = passing(80, "rs", &|n| format!("pub use crate::{n}::f;\n"), "last");
+    files.push(("last.rs".into(), "pub trait f {}\n".into()));
+    files.push(("own.rs".into(), header.into()));
+    let modules = files.iter().map(|(path, _)| path.trim_end_matches(".rs"));
+    let lib = modules.map(|m| format!("mod {m};\n")).collect();
+    files.push(("lib.rs".into(), lib));
+    let mut files: Vec<_> = { files.into_iter() }
+        .map(|(path, source)| (format!("src/{path}"), source))
+        .collect();
+    let manifest = "[package]\nname = \"a\"\nversion = \"0.1.0\"\nedition = \"2024\"\n";
+    files.push(("Cargo.toml".into(), manifest.into()));
+    let found = uses(&files, "src/own.rs", "Far");
+    let open = |use_: &(EdgeKind, Outcome)| is_open(std::slice::from_ref(use_), &[]);
+    assert!(found.len() == 2 && found.iter().all(open), "{found:?}");
 }
 
 /// A crate in which each of `count` modules passes `f` on from the next, the last from `last`.

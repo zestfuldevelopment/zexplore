@@ -1,6 +1,7 @@
 //! What a name means where it is written: lexical scope, imports, re-exports and members.
 
 use std::collections::{BTreeSet, HashMap};
+use std::ops::{Deref, DerefMut};
 use std::rc::Rc;
 
 use super::builtins;
@@ -94,7 +95,7 @@ pub(super) struct Trail {
     budget: u32,
     /// A limit cut something off, so a name that was not found may still be declared. A cycle
     /// sets only `cut`: every way round it was tried.
-    pub limited: bool,
+    limited: bool,
     /// A module name was followed by a convention that no configuration states, or the `*`
     /// that brought it in may bring in another from outside.
     pub guessed: bool,
@@ -104,8 +105,81 @@ pub(super) struct Trail {
     seen: HashMap<(Item, String), (Found, Option<usize>)>,
 }
 
+/// A lookup with limits of its own inside another, which it tells when it ends that a limit cut
+/// something off. Nobody has to think of that.
+pub(super) struct Apart<'a> {
+    own: Trail,
+    outer: &'a mut Trail,
+}
+
+impl Deref for Apart<'_> {
+    type Target = Trail;
+
+    fn deref(&self) -> &Trail {
+        &self.own
+    }
+}
+
+impl DerefMut for Apart<'_> {
+    fn deref_mut(&mut self) -> &mut Trail {
+        &mut self.own
+    }
+}
+
+impl Drop for Apart<'_> {
+    fn drop(&mut self) {
+        self.outer.limited |= self.own.limited;
+        // `memo` and `orders` do not keep that a limit was met, so they must not keep the answer.
+        self.outer.cut |= self.own.limited;
+    }
+}
+
+/// An answer that is kept, with whether a limit cut something off. Only a trail that takes that
+/// over can have it.
+pub(super) struct Kept<T> {
+    answer: T,
+    limited: bool,
+}
+
+impl<T> Kept<T> {
+    pub fn new(answer: T, trail: &Trail) -> Kept<T> {
+        Kept {
+            answer,
+            limited: trail.limited,
+        }
+    }
+
+    pub fn get(&self, trail: &mut Trail) -> &T {
+        trail.limited |= self.limited;
+        trail.cut |= self.limited;
+        &self.answer
+    }
+}
+
 impl Trail {
-    pub fn new() -> Trail {
+    /// For what becomes an edge: `doubt` then takes back what a limit leaves uncertain.
+    pub fn of_an_edge() -> Trail {
+        Trail::new()
+    }
+
+    /// For a lookup that tells nobody of a limit. The use has to say why that is safe.
+    pub fn unreported() -> Trail {
+        Trail::new()
+    }
+
+    /// For a lookup inside this one that does not use up its limits.
+    pub fn apart(&mut self) -> Apart<'_> {
+        Apart {
+            own: Trail::new(),
+            outer: self,
+        }
+    }
+
+    pub fn is_limited(&self) -> bool {
+        self.limited
+    }
+
+    fn new() -> Trail {
         Trail {
             stack: Vec::new(),
             cut: false,
@@ -1248,7 +1322,7 @@ impl World<'_> {
         if self.is_python(ty) {
             return self.python_member(ty, 0, name, want, trail);
         }
-        let members = self.declared_members(ty, name, want);
+        let members = self.declared_members(ty, name, want, trail);
         if !members.is_empty() {
             return Found::items(members);
         }
@@ -1275,12 +1349,12 @@ impl World<'_> {
     }
 
     /// The members that the type declares itself, by what the use of the name can mean.
-    fn declared_members(&self, ty: Item, name: &str, want: Want) -> Vec<Item> {
+    fn declared_members(&self, ty: Item, name: &str, want: Want, trail: &mut Trail) -> Vec<Item> {
         if let Item::Def(f, d) = ty {
             let written = &self.files[f].facts.definitions[d].name.text;
             self.note(Key::Members(written.clone()));
         }
-        if let Some(last) = self.last_member(ty, name) {
+        if let Some(last) = self.last_member(ty, name, trail) {
             return last;
         }
         let (inherent, by_trait) = self.own_members(ty, name);
@@ -1324,7 +1398,7 @@ impl World<'_> {
             match *ancestor {
                 Ancestor::Unknown(..) => unread = true,
                 Ancestor::Class(ty) => {
-                    let members = self.declared_members(ty, name, want);
+                    let members = self.declared_members(ty, name, want, trail);
                     if !members.is_empty() {
                         trail.guessed |= unread;
                         return Found::items(members);
@@ -1663,6 +1737,28 @@ fn merge(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The outer lookup hears of a limit, and its own answer is then for this time only.
+    #[test]
+    fn exp_cov_003_a_limit_apart_reaches_the_outer_lookup_and_keeps_its_answer_out_of_the_caches() {
+        for limited in [false, true] {
+            let mut outer = Trail::new();
+            outer.apart().limited = limited;
+            assert_eq!((outer.limited, outer.cut), (limited, limited));
+
+            let own = Trail {
+                limited,
+                ..Trail::new()
+            };
+            let mut outer = Trail::new();
+            assert_eq!(*Kept::new(1, &own).get(&mut outer), 1);
+            assert_eq!((outer.limited, outer.cut), (limited, limited));
+        }
+        // Being cut off by a cycle is the business of the lookup inside alone.
+        let mut outer = Trail::new();
+        outer.apart().cut = true;
+        assert_eq!((outer.limited, outer.cut), (false, false));
+    }
 
     /// No order for lack of a consistent one is an answer. No order because of a limit is not.
     #[test]
