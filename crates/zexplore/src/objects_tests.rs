@@ -16,7 +16,7 @@
 //! The test that always runs takes each pair of the first column with the last one, and with the two
 //! between. The other one takes everything:
 //! `cargo test --release -p zexplore --lib -- --ignored --nocapture way_into_an_object`
-use super::ways::{Case, ask_all, in_parts, index_all, on_threads};
+use super::ways::{Case, ask_all, in_parts, index_all, on_threads, write_all};
 use super::*;
 
 /// How the object can be read.
@@ -847,21 +847,6 @@ fn check(is_whole: bool) {
         wrong.len()
     );
     assert!(wrong.is_empty(), "{wrong:#?}");
-}
-
-/// Writes each case into a folder of its own, with its name, the file that runs and the key.
-fn write_all(cases: &[Case], folder: &Path) {
-    for (n, case) in cases.iter().enumerate() {
-        let folder = folder.join(format!("case{n}"));
-        let own = |text: &str| super::ways::own_names(n, text);
-        for (path, text) in &case.files {
-            let path = folder.join(path);
-            fs::create_dir_all(path.parent().unwrap()).unwrap();
-            fs::write(path, own(text)).unwrap();
-        }
-        let about = [case.name.as_str(), &case.user, &own(&case.key)];
-        fs::write(folder.join("about.txt"), about.join("\n")).unwrap();
-    }
 }
 
 #[test]

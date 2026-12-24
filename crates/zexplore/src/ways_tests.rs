@@ -22,6 +22,7 @@
 //! what the first of them offers.
 //!
 //! Every case has a folder and names of its own, and the caller may read only that folder.
+//! `ZEXPLORE_CASES=<empty folder>` writes the cases there, so that they can run without zexplore.
 use super::*;
 use std::collections::BTreeMap;
 use std::rc::Rc;
@@ -1642,6 +1643,21 @@ pub(super) fn index_all(project: &mut Project) -> Sha256 {
     updater.configuration()
 }
 
+/// Writes each case into a folder of its own, with its name, the file that runs and the key.
+pub(super) fn write_all(cases: &[Case], folder: &Path) {
+    for (n, case) in cases.iter().enumerate() {
+        let folder = folder.join(format!("case{n}"));
+        let own = |text: &str| own_names(n, text);
+        for (path, text) in &case.files {
+            let path = folder.join(path);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, own(text)).unwrap();
+        }
+        let about = [case.name.as_str(), &case.user, &own(&case.key)];
+        fs::write(folder.join("about.txt"), about.join("\n")).unwrap();
+    }
+}
+
 /// What the cases of one index say: how many answers are complete, and which of them lack the call.
 pub(super) fn ask_all(cases: &[(usize, Case)]) -> (usize, Vec<String>) {
     let mut project = Project::empty("ways");
@@ -1690,6 +1706,9 @@ fn check(columns: &[(&[usize], Fill)]) {
         for (rule, count) in rules {
             *left_out.entry(rule).or_default() += count;
         }
+    }
+    if let Some(folder) = std::env::var_os("ZEXPLORE_CASES") {
+        write_all(&cases, Path::new(&folder));
     }
     let all = cases.len();
     let (mut complete, mut wrong) = (0, vec![]);
