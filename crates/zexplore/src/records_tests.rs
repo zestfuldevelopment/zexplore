@@ -802,6 +802,35 @@ fn exp_cov_003_a_read_through_a_static_this_may_be_of_a_class_below() {
     assert_eq!(unresolved(&project.ask(references("vals"))).0, [""; 0]);
 }
 
+/// EXP-COV-002, EXP-COV-003: a class below can put a field that holds a function in the place of
+/// a method. The call above can run that function, so the answer about it names the call.
+#[test]
+fn exp_cov_003_a_field_below_may_take_the_call_of_a_method() {
+    let ts = "function target() {}\nfunction targets() {}\nexport class Up {\n  make() {}\n  run() { this.make(); }\n}\nexport class Low extends Up { make = target; }\nnew Low().run();\ntargets();\n";
+    let ts_static = "function target() {}\nfunction targets() {}\nexport class Up {\n  static make() {}\n  static run() { this.make(); }\n}\nexport class Low extends Up { static make = target; }\nLow.run();\ntargets();\n";
+    let py = "def target(self):\n    pass\ndef targets():\n    pass\nclass Up:\n    def make(self):\n        pass\n    def run(self):\n        self.make()\nclass Low(Up):\n    make = target\nLow().run()\ntargets()\n";
+    // An object of Both goes through Left, Right and Base.
+    let py_super = "def target(self):\n    pass\ndef targets():\n    pass\nclass Base:\n    def make(self):\n        pass\nclass Left(Base):\n    def run(self):\n        super().make()\nclass Right(Base):\n    make = target\nclass Both(Left, Right):\n    pass\nBoth().run()\ntargets()\n";
+    for (case, path, source, call) in [
+        ("ts", "a.ts", ts, "a.ts:5:"),
+        ("ts-static", "a.ts", ts_static, "a.ts:5:"),
+        ("py", "a.py", py, "a.py:9:"),
+        ("py-super", "a.py", py_super, "a.py:10:"),
+    ] {
+        let project = resolved(&format!("field-takes-call-{case}"), &[(path, source)]);
+        let result = project.ask(references("target"));
+        assert_ne!(result.status, Status::Complete, "{case}");
+        let open = unresolved(&result).0;
+        assert!(
+            open.iter().any(|at| at.starts_with(call)),
+            "{case}: {open:?}"
+        );
+        // No field holds the function with the similar name.
+        let similar = project.ask(references("targets"));
+        assert_eq!(similar.status, Status::Complete, "{case}");
+    }
+}
+
 /// EXP-COV-002, EXP-COV-003: `this` or `self` in a method can be an object of a class below. An
 /// answer about what that class has is not complete while it leaves out the read above.
 #[test]

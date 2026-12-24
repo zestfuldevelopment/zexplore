@@ -918,7 +918,7 @@ impl World<'_> {
             false => Inferred,
         };
         others.retain(is_run);
-        match call && !others.is_empty() {
+        match call {
             true => Answer::Dispatch(item, others, evidence),
             false => Answer::To(items, evidence),
         }
@@ -957,7 +957,7 @@ impl World<'_> {
             let others: Vec<Item> = below.iter().copied().filter(|o| *o != item).collect();
             let declared_only =
                 self.kind_of(class) == Some(SymbolKind::Interface) || self.is_of_interface(item);
-            if declared_only || !others.is_empty() {
+            if declared_only || hidden || !others.is_empty() {
                 return Answer::Dispatch(item, others, evidence);
             }
             return Answer::To(items, evidence);
@@ -1350,12 +1350,18 @@ impl World<'_> {
             return Answer::To(items, Syntactic);
         }
         // In an object of a subtype, another class can come in between.
+        let (held, in_doubt) = self.held_below(class, name, true);
+        if call && self.is_run(item) && held.iter().any(|i| !self.is_run(*i)) {
+            let others = self.reached_below(class, name, true).0;
+            let others = others.iter().copied().filter(|o| *o != item).collect();
+            return Answer::Dispatch(item, others, Inferred);
+        }
         let (reached, in_doubt) = match call {
             true => {
                 let (reached, _, unread) = self.reached_below(class, name, true);
                 (reached, unread)
             }
-            false => self.held_below(class, name, true),
+            false => (held, in_doubt),
         };
         let others: Vec<Item> = reached.iter().copied().filter(|o| *o != item).collect();
         match others.is_empty() {

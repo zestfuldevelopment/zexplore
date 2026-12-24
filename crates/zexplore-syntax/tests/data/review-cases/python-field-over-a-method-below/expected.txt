@@ -1,0 +1,24 @@
+# Low puts fields that hold functions over make, draw, load and open of Up. In a Low, the call in Up
+# runs what the field holds, so its link to the method of Up is a guess, and an open one: other
+# functions can run. stay has a method in Low. Other is not related: its make is a method, and its
+# stay hides nothing of Up. An object of Both goes through Left, Right and Base, so super() in Left
+# reaches what Right has, a field over shut and its own val. Below stands before Plain, so its shut
+# is not what super() in Plain reaches.
+a.py:1 brought imports Syntactic -> b.py#brought
+a.py:30 make calls Inferred ~> a.py#Up.make
+a.py:31 draw calls Inferred ~> a.py#Up.draw
+a.py:32 load calls Inferred ~> a.py#Up.load
+a.py:33 stay calls Syntactic ~> a.py#Up.stay [a.py#Low.stay]
+a.py:37 open calls Inferred ~> a.py#Up.open
+a.py:41 target references Syntactic -> a.py#target
+a.py:42 targets calls Syntactic -> a.py#targets
+a.py:43 brought references Syntactic -> b.py#brought
+a.py:44 target references Syntactic -> a.py#target
+a.py:46 stay overrides Syntactic -> a.py#Up.stay
+a.py:51 target references Syntactic -> a.py#target
+a.py:57 make calls Syntactic -> a.py#Other.make
+a.py:69 shut calls Inferred ~> a.py#Base.shut
+a.py:70 val references Inferred -> a.py#Base.val
+a.py:75 target references Syntactic -> a.py#target
+a.py:84 shut calls Syntactic -> a.py#Base.shut
+a.py:88 target references Syntactic -> a.py#target
