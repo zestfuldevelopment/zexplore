@@ -963,13 +963,10 @@ impl World<'_> {
         trail.cut = false;
         let found = self.offered(module, name, trail);
         trail.leave();
+        let keys = self.noted_since(noted);
         if trail.cut {
             trail.seen.insert(key, found.clone());
         } else {
-            // Every later use copies them, and star imports look the same things up often.
-            let mut keys = self.keys.borrow()[noted..].to_vec();
-            keys.sort();
-            keys.dedup();
             let entry = (found.clone(), keys, trail.guessed);
             self.memo.borrow_mut().insert(key, entry);
         }
@@ -1255,8 +1252,8 @@ impl World<'_> {
         trail.cut = false;
         let order = self.linearize(class, trail).map(Rc::<[Ancestor]>::from);
         trail.leave();
+        let keys = self.noted_since(noted);
         if !trail.cut {
-            let keys = self.keys.borrow()[noted..].to_vec();
             let entry = (order.clone(), keys, trail.guessed);
             self.orders.borrow_mut().insert(class, entry);
         }

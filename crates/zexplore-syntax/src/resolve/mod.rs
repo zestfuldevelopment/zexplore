@@ -550,6 +550,18 @@ impl<'a> World<'a> {
         self.keys.borrow_mut().push(key);
     }
 
+    /// The keys looked up after the first `noted`, each once here and in the list. An answer made
+    /// of two others often has the same keys from both. Kept twice, they would double with every
+    /// link of a chain.
+    fn noted_since(&self, noted: usize) -> Vec<Key> {
+        let mut keys = self.keys.borrow_mut();
+        let mut since = keys.split_off(noted);
+        since.sort();
+        since.dedup();
+        keys.extend(since.iter().cloned());
+        since
+    }
+
     fn record(&self, at: Position, keys: &[Key]) {
         let mut lookups = self.lookups.borrow_mut();
         for key in keys {
@@ -617,5 +629,168 @@ impl<'a> World<'a> {
     fn crate_named(&self, name: &str) -> Option<usize> {
         let found = self.crates.iter().find(|c| c.name == name)?;
         self.file_at(&found.lib, Language::Rust)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::lang::extract;
+
+    struct Files(BTreeMap<String, (Vec<u8>, Option<FileFacts>)>);
+
+    impl Project for Files {
+        fn paths(&self) -> Vec<String> {
+            let sources = self.0.iter().filter(|(_, (_, facts))| facts.is_some());
+            sources.map(|(path, _)| path.clone()).collect()
+        }
+
+        fn facts(&self, path: &str) -> Option<&FileFacts> {
+            self.0.get(path)?.1.as_ref()
+        }
+
+        fn config(&self, path: &str) -> Option<&[u8]> {
+            Some(&self.0.get(path)?.0)
+        }
+    }
+
+    /// How a module passes `f` on from the modules named.
+    type Link = fn(&[String]) -> String;
+
+    fn each(next: &[String], line: impl Fn(&String) -> String) -> String {
+        next.iter().map(line).collect()
+    }
+
+    const LINKS: [(&str, &str, Link, &str); 4] = [
+        (
+            "Rust, by name",
+            "rs",
+            |next| each(next, |n| format!("#[cfg({n})]\npub use crate::{n}::f;\n")),
+            "pub fn f() {}\n",
+        ),
+        (
+            "TypeScript, by name",
+            "ts",
+            |next| each(next, |n| format!("export {{ f }} from \"./{n}\";\n")),
+            "export function f() {}\n",
+        ),
+        (
+            "TypeScript, all",
+            "ts",
+            |next| each(next, |n| format!("export * from \"./{n}\";\n")),
+            "export function f() {}\n",
+        ),
+        (
+            "Python, by name",
+            "py",
+            |next| {
+                each(next, |n| {
+                    format!("try:\n    from .{n} import f\nexcept ImportError:\n    pass\n")
+                })
+            },
+            "def f():\n    pass\n",
+        ),
+    ];
+
+    /// `links` steps from `a0` to `last`, which declares `f`. With `ways` of 2, each step has
+    /// two modules, and both name both of the next.
+    fn chain(extension: &str, link: Link, last: &str, links: usize, ways: usize) -> Files {
+        let named = |i: usize| match i == links {
+            true => vec!["last".to_string()],
+            false => ["a", "b"][..ways]
+                .iter()
+                .map(|w| format!("{w}{i}"))
+                .collect(),
+        };
+        let mut files = vec![("last".to_string(), last.to_string())];
+        for i in 0..links {
+            let source = link(&named(i + 1));
+            files.extend(named(i).into_iter().map(|name| (name, source.clone())));
+        }
+        if extension == "rs" {
+            let modules = files.iter().map(|(name, _)| format!("pub mod {name};\n"));
+            files.push(("lib".to_string(), modules.collect()));
+        } else if extension == "py" {
+            files.push(("__init__".to_string(), String::new()));
+        }
+        let mut all = BTreeMap::new();
+        let manifest = b"[package]\nname = \"p\"\nversion = \"0.1.0\"\nedition = \"2024\"\n";
+        all.insert("Cargo.toml".to_string(), (manifest.to_vec(), None));
+        for (name, source) in files {
+            let path = format!("src/{name}.{extension}");
+            let facts = extract(Grammar::from_path(&path).unwrap(), source.as_bytes());
+            all.insert(path, (source.into_bytes(), Some(facts)));
+        }
+        Files(all)
+    }
+
+    /// The keys kept for the lookup of `f` in the first module, and behind all answers it left.
+    fn kept(project: &Files, extension: &str) -> usize {
+        let world = World::new(project);
+        let first = world.by_path[&format!("src/a0.{extension}")];
+        let trail = &mut Trail::new();
+        let found = world.member(Item::File(first), "f", lookup::Want::Value, trail);
+        let last = world.by_path[&format!("src/last.{extension}")];
+        // A Python import that may fail leaves open whether the name is bound, beside the symbol.
+        let Found::Items(mut found) = found else {
+            panic!("nothing found")
+        };
+        found.retain(|item| *item != Item::Open);
+        assert!(matches!(found[..], [Item::Def(f, _)] if f == last));
+        let answers = world.memo.borrow();
+        let behind = answers.values().map(|(_, keys, _)| keys.len());
+        behind.sum::<usize>() + world.keys.borrow().len()
+    }
+
+    /// Twice the links are four times the keys at most: each answer keeps those of all behind
+    /// it. If one kept them twice, 8 links would have 16 times as many as 4. The chains are this short
+    /// so that a failure does not take all the memory.
+    #[test]
+    fn exp_cov_002_what_a_chain_of_re_exports_keeps_does_not_double_with_each_link() {
+        let mut doubled = Vec::new();
+        for (what, extension, link, last) in LINKS {
+            for ways in [1, 2] {
+                let of = |links| kept(&chain(extension, link, last, links, ways), extension);
+                let (four, eight) = (of(4), of(8));
+                if eight > 5 * four {
+                    doubled.push(format!("{what}, {ways} ways: {four} keys, then {eight}"));
+                }
+            }
+        }
+        assert!(doubled.is_empty(), "{doubled:#?}");
+        // Far beyond the limit of a lookup.
+        for (what, extension, link, last) in LINKS {
+            for ways in [1, 2] {
+                let long = resolve(&chain(extension, link, last, 200, ways));
+                assert!(long.len() > 200 * ways, "{what}, {ways} ways");
+            }
+        }
+    }
+
+    /// The same for the order of Python classes, where every class has both of the next two.
+    #[test]
+    fn exp_cov_002_what_the_order_of_classes_keeps_does_not_double_with_each_step() {
+        let of = |steps: usize| {
+            let mut source = format!("class A{steps}:\n    pass\nclass B{steps}:\n    pass\n");
+            for i in (0..steps).rev() {
+                for class in ["A", "B"] {
+                    let next = i + 1;
+                    source += &format!("class {class}{i}(A{next}, B{next}):\n    pass\n");
+                }
+            }
+            let facts = extract(Grammar::from_path("a.py").unwrap(), source.as_bytes());
+            let first = facts.definitions.iter().position(|d| d.name.text == "A0");
+            let file = (source.into_bytes(), Some(facts));
+            let project = Files(BTreeMap::from([("a.py".to_string(), file)]));
+            let world = World::new(&project);
+            let order = world.order(Item::Def(0, first.unwrap()), &mut Trail::new());
+            // The class itself and both of each step.
+            assert_eq!(order.unwrap().len(), 1 + 2 * steps);
+            let orders = world.orders.borrow();
+            let behind = orders.values().map(|(_, keys, _)| keys.len());
+            behind.sum::<usize>() + world.keys.borrow().len()
+        };
+        let (four, eight) = (of(4), of(8));
+        assert!(eight <= 5 * four, "{four} keys, then {eight}");
     }
 }
