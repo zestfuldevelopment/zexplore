@@ -2528,3 +2528,82 @@ fn exp_cov_002_eval_and_exec_are_had_through_builtins() {
     }
     assert_eq!(wrong, Vec::<String>::new());
 }
+
+/// `unittest` loads a test by its name, and `logging` what its settings name, so each may load
+/// any module (EXP-COV-002, ZEXP-137).
+#[test]
+fn exp_cov_002_tests_and_settings_are_loaded_by_name() {
+    let forms = [
+        (
+            "def go(loader, name):\n    loader.loadTestsFromName(name)\n",
+            false,
+        ),
+        (
+            "def go(loader, names):\n    loader.loadTestsFromNames(names)\n",
+            false,
+        ),
+        (
+            "from unittest import defaultTestLoader\ndef go(n):\n    defaultTestLoader.loadTestsFromName(n)\n",
+            false,
+        ),
+        (
+            "import logging.config\ndef go(settings):\n    logging.config.dictConfig(settings)\n",
+            false,
+        ),
+        (
+            "from logging.config import dictConfig\ndef go(settings):\n    dictConfig(settings)\n",
+            false,
+        ),
+        (
+            "from logging.config import dictConfig as configure\nF = configure\n",
+            false,
+        ),
+        (
+            "import logging.config\ndef go(path):\n    logging.config.fileConfig(path)\n",
+            false,
+        ),
+        (
+            "import logging.config\nF = logging.config.dictConfig\n",
+            false,
+        ),
+        (
+            "def go(run, loader):\n    run(loader.loadTestsFromName)\n",
+            false,
+        ),
+        (
+            "import logging.config\ndef go():\n    logging.config.dictConfig({'version': 1})\n",
+            true,
+        ),
+        (
+            "def go(loader, case):\n    loader.loadTestsFromTestCase(case)\n",
+            true,
+        ),
+        (
+            "import logging\ndef go(level):\n    logging.basicConfig(level=level)\n",
+            true,
+        ),
+        (
+            "def go(config, settings):\n    config.dictConfigs(settings)\n",
+            true,
+        ),
+    ];
+    let mut wrong = vec![];
+    for (form, complete) in forms {
+        for top in ["", "pkg/"] {
+            let at = |path: &str| format!("{top}{path}");
+            let paths = [at("app/__init__.py"), at("app/a.py"), at("app/use.py")];
+            let load = "def load():\n    pass\ndef loads():\n    pass\n";
+            let files: Vec<(&str, &str)> = paths
+                .iter()
+                .map(String::as_str)
+                .zip(["", load, form])
+                .collect();
+            let project = resolved("by-a-name", &files);
+            let answer = serde_json::to_value(project.ask(in_file("load", &paths[1]))).unwrap();
+            if answer["completeness"]["complete"] != complete {
+                wrong.push(format!("{top}{form:?}: {}", answer["completeness"]));
+            }
+        }
+    }
+    assert_eq!(wrong, Vec::<String>::new());
+}

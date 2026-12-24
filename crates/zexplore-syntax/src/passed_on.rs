@@ -391,6 +391,14 @@ fn returns_another(call: Node, path: &str, source: &[u8]) -> bool {
         && (path.contains('.') || arguments.is_some_and(|a| a.named_child_count() > 1))
 }
 
+/// The methods that load whatever a string or a file names to them.
+fn loads_by_a_name(method: &str) -> bool {
+    matches!(
+        method,
+        "loadTestsFromName" | "loadTestsFromNames" | "fileConfig"
+    )
+}
+
 /// `__import__`, also as a member: of `builtins`, `__builtins__` or what else holds them.
 fn is_builtin_import(name: &[u8]) -> bool {
     name == b"__import__" || name.ends_with(b".__import__")
@@ -1672,6 +1680,15 @@ fn loaded<'t>(
             if matches!(asked, Some("load_module" | "exec_module")) {
                 return Some(Load::Loader);
             }
+            // `unittest` loads what a test is named by, and `logging` what its settings name.
+            let method = asked.unwrap_or_else(|| text(function));
+            if loads_by_a_name(method) {
+                return Some(Load::Loader);
+            }
+            // A dictionary that is written here names what stands in it, as written names do.
+            if method == "dictConfig" && argument(0).is_none_or(|a| a.kind() != "dictionary") {
+                return Some(Load::Loader);
+            }
             // A call of anything from a module that can load code loads by a computed name, unless
             // it only looks. What goes by the path it is given has its own rules below.
             // A module is not called: `self.pickle(x)` is a method.
@@ -1782,7 +1799,11 @@ fn loaded<'t>(
         // `dist.entry_points`, and a loader's method that is kept: what has them can load.
         (Language::Python, "attribute")
             if node.child_by_field_name("attribute").is_some_and(|a| {
-                matches!(text(a), "entry_points" | "load_module" | "exec_module")
+                let name = text(a);
+                matches!(
+                    name,
+                    "entry_points" | "load_module" | "exec_module" | "dictConfig"
+                ) || loads_by_a_name(name)
             }) && !is_run_or_set(here) =>
         {
             Some(Load::Loader)
@@ -1902,6 +1923,7 @@ fn imports_a_loader(node: Node, source: &[u8]) -> bool {
             (Some(b"builtins" | b"importlib"), Some(b"__import__"))
             | (Some(b"importlib"), Some(b"import_module"))
             | (Some(b"importlib.util"), Some(b"module_from_spec"))
+            | (Some(b"logging.config"), Some(b"dictConfig" | b"fileConfig"))
             | (Some(b"inspect"), Some(b"getmodule"))
             | (Some(b"sys"), Some(b"modules")) => renamed,
             _ => false,
