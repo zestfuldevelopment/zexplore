@@ -775,3 +775,60 @@ fn exp_acc_001_overload_signatures_are_declarations() {
     let expected = [r#"f 1-4 ["2:5 1-2"]"#, "g 5-5 []"];
     assert_eq!(declared(&facts(Grammar::Python, py)), expected);
 }
+
+#[test]
+fn exp_acc_001_typescript_declarations_that_merge_are_one_symbol() {
+    let lines = [
+        "interface A { x: B }",
+        "// Same.",
+        "",
+        "export class A { y() {} }",
+        "function other() {}",
+        "namespace A { export function make() {} }",
+        "function f(a: string): B;",
+        "function f(a: any) {}",
+        "namespace f.inner { export const one = 1; }",
+        "enum E { P }",
+        "enum E { Q }",
+        // Beside a value, an interface is a symbol of its own.
+        "interface V { x: B }",
+        "const V = 1;",
+        "interface V { y: B }",
+        "namespace N { interface A { z: B } }",
+        "namespace N { interface A { z: B } }",
+    ];
+    let expected = [
+        // The interface directly before the class is in its lines. The namespace stands apart.
+        r#"A 1-4 ["1:11 1-1", "6:11 6-6"]"#,
+        "A.x 1-1 []",
+        "A.y 4-4 []",
+        "other 5-5 []",
+        "A.make 6-6 []",
+        r#"f 7-9 ["7:10 7-7", "9:11 9-9"]"#,
+        "f.inner 9-9 []",
+        "f.inner.one 9-9 []",
+        r#"E 10-11 ["11:6 11-11"]"#,
+        "E.P 10-10 []",
+        "E.Q 11-11 []",
+        r#"V 12-12 ["14:11 14-14"]"#,
+        "V.x 12-12 []",
+        "V~2 13-13 []",
+        "V.y 14-14 []",
+        // Two blocks are two scopes, so what is in them stays apart.
+        r#"N 15-16 ["16:11 16-16"]"#,
+        "N.A 15-15 []",
+        "N.A.z 15-15 []",
+        "N.A~2 16-16 []",
+        "N.A~2.z 16-16 []",
+    ];
+    let f = facts(Grammar::TypeScript, &lines.join("\n"));
+    assert_eq!(declared(&f), expected);
+    // It is exported once, although the declaration that says so comes second.
+    let exported: Vec<_> = f.exports.iter().filter(|e| e.scope == 0).collect();
+    assert_eq!(exported.len(), 1);
+    assert_eq!(exported[0].exported.text, "A");
+    // `namespace f.inner` exports `inner` from `f`.
+    let inner = f.exports.iter().find(|e| e.exported.text == "inner");
+    let holder = f.scopes[inner.unwrap().scope].definition.unwrap();
+    assert_eq!(f.definitions[holder].qualified_name, "f");
+}
