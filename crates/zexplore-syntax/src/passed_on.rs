@@ -825,6 +825,8 @@ fn imports_a_global(here: At, source: &[u8], globals: &BTreeSet<&[u8]>) -> bool 
     })
 }
 
+type Bound<'s> = BTreeMap<&'s [u8], BTreeSet<String>>;
+
 /// What the scan of a Python file has to know beforehand.
 #[derive(Default)]
 struct PythonNames<'s> {
@@ -837,8 +839,8 @@ struct PythonNames<'s> {
     /// Which of `sys` and `importlib` the file imports under these names.
     loaders: BTreeSet<&'s [u8]>,
     /// What each name stands for that an import binds to a module that can load code, or to a
-    /// part of one.
-    bound: BTreeMap<&'s [u8], String>,
+    /// part of one. A file may bind one name twice, in two functions.
+    bound: Bound<'s>,
     /// The names that the file reads or declares outside of its imports.
     used: BTreeSet<&'s [u8]>,
     /// The names that the file binds, also or only, to what is not from `pickle`.
@@ -854,7 +856,10 @@ fn python_names<'s>(root: Node, source: &'s [u8]) -> PythonNames<'s> {
         globals: BTreeSet::new(),
         loaders: BTreeSet::new(),
         // Known by this name wherever it comes from, also through a file of the project.
-        bound: BTreeMap::from([(BACKPORT.as_bytes(), "importlib.metadata".to_owned())]),
+        bound: BTreeMap::from([(
+            BACKPORT.as_bytes(),
+            BTreeSet::from(["importlib.metadata".to_owned()]),
+        )]),
         used: BTreeSet::new(),
         otherwise: BTreeSet::new(),
         other_star: false,
@@ -881,7 +886,7 @@ fn python_names<'s>(root: Node, source: &'s [u8]) -> PythonNames<'s> {
                 if is_of_the_file {
                     found.used.insert(text(node));
                 }
-                if is_declared(here) {
+                if (is_of_the_file && may_rebind(here, source)) || is_in_a_pattern(here) {
                     found.otherwise.insert(text(node));
                 }
             }
@@ -1184,53 +1189,67 @@ fn note_another_binding<'s>(
     otherwise.extend(bound.map(|bound| &source[bound.byte_range()]));
 }
 
-/// Whether the identifier is declared here: by a definition, an assignment or as a parameter.
-fn is_declared(here: At) -> bool {
-    here.parent().is_some_and(|parent| {
-        let is = |field: &str| parent.node.child_by_field_name(field) == Some(here.node);
-        match parent.node.kind() {
-            "function_definition"
-            | "class_definition"
-            | "default_parameter"
-            | "typed_default_parameter"
-            | "named_expression" => is("name"),
-            "assignment" | "augmented_assignment" | "for_statement" | "for_in_clause" => is("left"),
-            "pattern_list"
-            | "tuple_pattern"
-            | "list_pattern"
-            | "as_pattern_target"
-            | "parameters"
-            | "lambda_parameters"
-            | "list_splat_pattern"
-            | "dictionary_splat_pattern"
-            | "typed_parameter" => true,
-            _ => false,
-        }
-    })
+/// Whether the name is used other than to call it or to read a member of it. By any other use
+/// it may get another value: an assignment, a parameter, `setattr`. So may `dumps` and `loads`
+/// of the module that it names.
+fn may_rebind(here: At, source: &[u8]) -> bool {
+    let called = |at: At| {
+        at.parent().is_some_and(|p| {
+            p.node.kind() == "call" && p.node.child_by_field_name("function") == Some(at.node)
+        })
+    };
+    let Some(parent) = here.parent() else {
+        return true;
+    };
+    if parent.node.kind() != "attribute" {
+        return !called(here);
+    }
+    let member = parent.node.child_by_field_name("attribute");
+    member.is_some_and(|m| {
+        matches!(
+            &source[m.byte_range()],
+            b"dumps" | b"loads" | b"__dict__" | b"__setattr__"
+        )
+    }) && !called(parent)
+}
+
+/// Whether the identifier is part of a pattern of `match`, which binds a name that stands alone.
+fn is_in_a_pattern(here: At) -> bool {
+    here.parent()
+        .filter(|p| p.node.kind() == "dotted_name")
+        .and_then(At::parent)
+        .is_some_and(|above| {
+            !matches!(
+                above.node.kind(),
+                "import_statement"
+                    | "import_from_statement"
+                    | "future_import_statement"
+                    | "aliased_import"
+                    | "relative_import"
+            )
+        })
 }
 
 /// What the node names, where nothing but an import from `pickle` can have bound its first name.
 fn surely_of_pickle(node: Node, source: &[u8], python: &PythonNames) -> Option<String> {
     let chain = dotted(node, source)?;
     let head = chain.split('.').next()?.as_bytes();
-    let sure =
-        python.bound.contains_key(head) && !python.otherwise.contains(head) && !python.other_star;
-    in_a_loading_module(&chain, &python.bound).filter(|name| sure && is_of_pickle(name))
+    let meanings = python.bound.get(head)?;
+    let sure = meanings.iter().all(|m| is_of_pickle(m))
+        && !python.otherwise.contains(head)
+        && !python.other_star;
+    in_a_loading_module(&chain, &python.bound).filter(|_| sure)
 }
 
-/// Records what a name of an import stands for. Where a file binds one name twice, in two
-/// functions, what can load is kept.
+/// Records what a name of an import stands for.
 fn bind_a_loading_name<'s>(
     name: Node,
     from: Option<Node>,
     source: &'s [u8],
-    bound: &mut BTreeMap<&'s [u8], String>,
+    bound: &mut Bound<'s>,
 ) {
-    let Some((known_as, stands_for)) = loading_name(name, from, source) else {
-        return;
-    };
-    if bound.get(known_as).is_none_or(|old| only_looks(old)) {
-        bound.insert(known_as, stands_for);
+    if let Some((known_as, stands_for)) = loading_name(name, from, source) {
+        bound.entry(known_as).or_default().insert(stands_for);
     }
 }
 
@@ -1268,16 +1287,24 @@ fn dotted(mut node: Node, source: &[u8]) -> Option<String> {
 fn names_a_loading(node: Node, source: &[u8], python: &PythonNames) -> Option<String> {
     match node.kind() {
         // Most nodes are a name that no import binds.
-        "identifier" => python.bound.get(&source[node.byte_range()]).cloned(),
+        "identifier" => {
+            let name = std::str::from_utf8(&source[node.byte_range()]).ok()?;
+            in_a_loading_module(name, &python.bound)
+        }
         _ => in_a_loading_module(&dotted(node, source)?, &python.bound),
     }
 }
 
 /// What a chain such as `util.find_spec` names in a module that can load code.
-fn in_a_loading_module(chain: &str, bound: &BTreeMap<&[u8], String>) -> Option<String> {
+fn in_a_loading_module(chain: &str, bound: &Bound) -> Option<String> {
     let (head, rest) = chain.split_at(chain.find('.').unwrap_or(chain.len()));
-    if let Some(stands_for) = bound.get(head.as_bytes()) {
-        return Some(format!("{stands_for}{rest}"));
+    if let Some(meanings) = bound.get(head.as_bytes()) {
+        let mut all: Vec<String> = meanings.iter().map(|m| format!("{m}{rest}")).collect();
+        // Of two meanings the one that loads counts, and of two that load the one that does by a
+        // computed name.
+        let at = (all.iter().position(|f| !only_looks(f) && !is_by_path(f)))
+            .or_else(|| all.iter().position(|f| !only_looks(f)));
+        return Some(all.swap_remove(at.unwrap_or(0)));
     }
     // `mid.pkgutil` is the module that another file imports. An attribute `imp` may be anything.
     let another = |at: usize| {
@@ -1633,7 +1660,9 @@ fn loaded<'t>(
                         .and_then(|name| name.split_once('.').map(|(_, m)| m == member))
                         .unwrap_or(false)
                 };
-                let round_trip = is_named(function, "loads")
+                // A `loads` that stands for itself could be taken from here by another file.
+                let round_trip = function.kind() == "attribute"
+                    && is_named(function, "loads")
                     && argument(0)
                         .filter(|a| a.kind() == "call")
                         .and_then(|a| a.child_by_field_name("function"))
@@ -1641,7 +1670,10 @@ fn loaded<'t>(
                 let looks = round_trip
                     || only_looks(&full)
                     || full.ends_with(".find_spec") && is_only_tested(here, source);
-                return (!looks).then_some(Load::Loader);
+                // What only looks may still be a loader by another rule, as `x.getmodule` is.
+                if !looks {
+                    return Some(Load::Loader);
+                }
             }
             let (name, of) = match function.kind() {
                 "attribute" => (
@@ -1731,11 +1763,10 @@ fn loaded<'t>(
         }
         // `u = importlib.util` or `register(resolve_name)`: whoever has it can load.
         (Language::Python, "identifier" | "attribute")
-            if names_a_loading(node, source, python).is_some() =>
+            if names_a_loading(node, source, python)
+                .is_some_and(|f| !only_looks(&f) && is_handed_on(here, source, python, &f)) =>
         {
-            let full = names_a_loading(node, source, python)?;
-            let loads = !only_looks(&full) && is_handed_on(here, source, python, &full);
-            loads.then_some(Load::Loader)
+            Some(Load::Loader)
         }
         // `register(sys)`
         (Language::Python, "identifier") if python.loaders.contains(&source[node.byte_range()]) => {
@@ -1781,10 +1812,9 @@ fn only_names_a_member(here: At, source: &[u8], python: &PythonNames) -> bool {
         // What `getattr` gives is the member.
         b"getattr" => {
             has_builtins
-                && match names_a_loading(here.node, source, python) {
-                    Some(module) => only_looks(&format!("{module}.{member}")),
-                    None => !matches!(&*member, "import_module" | "__import__"),
-                }
+                && !matches!(&*member, "import_module" | "__import__")
+                && names_a_loading(here.node, source, python)
+                    .is_none_or(|module| only_looks(&format!("{module}.{member}")))
         }
         b"patch.object" => true,
         _ => [&b".patch.object"[..], b".setattr", b".delattr"]

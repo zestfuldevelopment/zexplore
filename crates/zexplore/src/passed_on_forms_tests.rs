@@ -2247,7 +2247,8 @@ fn exp_cov_002_what_only_looks_at_a_module_that_can_load_counts_nothing() {
     let closed = [
         // What comes out was put in right there.
         "import pickle\nx = pickle.loads(pickle.dumps(y))\n",
-        "from pickle import loads, dumps\nloads(dumps(y, 2))\n",
+        "import pickle\nx = pickle.loads(pickle.dumps(y, pickle.HIGHEST_PROTOCOL))\n",
+        "import pickle\ntry:\n    pickle.loads(pickle.dumps(y))\nexcept pickle.PickleError:\n    pass\n",
         "import pickle, _pickle\n_pickle.loads(pickle.dumps(y))\n",
         "import pkgutil\npkgutil.get_data(p, n)\n",
         "from importlib.util import find_spec\nx = bool(find_spec(n))\n",
@@ -2268,6 +2269,7 @@ fn exp_cov_002_what_only_looks_at_a_module_that_can_load_counts_nothing() {
         "from pickle import loads\nloads(data)\n",
         "from pickle import loads, dumps\ndata = dumps(x)\nloads(data)\n",
         "from pickle import loads\nimport other\nloads(other.dumps(x))\n",
+        "from pickle import loads, dumps\nloads(dumps(y, 2))\n",
         "from pickle import loads\nfrom other import dumps\nloads(dumps(x))\n",
         "from pickle import loads, dumps\nfrom other import dumps\nloads(dumps(x))\n",
         "from pickle import loads, dumps\nfrom other import *\nloads(dumps(x))\n",
@@ -2286,4 +2288,104 @@ fn exp_cov_002_what_only_looks_at_a_module_that_can_load_counts_nothing() {
         "import importlib.machinery\nx = y | importlib.machinery.SourceFileLoader\n",
     ];
     assert_eq!(wrong_of_python("", &open, &closed), Vec::<String>::new());
+}
+
+/// What `main` counts stays counted, however the names are bound elsewhere in the file.
+#[test]
+fn exp_cov_002_a_name_that_also_stands_for_a_module_that_only_looks_hides_no_loader() {
+    // Each counts on `main`. Its result is handed on, as a load that nobody keeps passes nothing
+    // on.
+    let loaders = [
+        "import inspect\nregister(inspect.getmodule(f))\n",
+        "import inspect\nx = inspect.getmodule\n",
+        "import importlib\nregister(importlib.import_module(n))\n",
+        "import importlib\nf = getattr(importlib, 'import_module')\nregister(f(n))\n",
+        "import importlib\nregister(importlib)\n",
+        "import importlib.util\nregister(importlib.util.module_from_spec(s))\n",
+        "import sys\nregister(sys.modules.get(n))\n",
+        "import sys\nregister(sys.modules.pop(n))\n",
+        "import sys\nregister(sys.modules.setdefault(n, m))\n",
+        "import sys\nregister(sys.modules[n])\n",
+        "import sys\nregister(sys)\n",
+        "register(__import__(n))\n",
+    ];
+    // Each binds a name of the form to what only looks, or names it after such a module.
+    let elsewhere = [
+        "",
+        "def z():\n    import multiprocessing as importlib\n",
+        "def z():\n    from importlib import metadata as importlib\n",
+        "def z():\n    from importlib import metadata as sys\n",
+        "def z():\n    import multiprocessing as sys\n",
+        "def z():\n    import multiprocessing as inspect\n",
+        "def z():\n    from importlib import metadata as inspect\n",
+    ];
+    let mut open: Vec<String> = (elsewhere.iter())
+        .flat_map(|first| loaders.map(|form| format!("{first}{form}")))
+        .collect();
+    open.extend(
+        [
+            "import inspect\nregister(h.multiprocessing.getmodule(f))\n",
+            "register(h.importlib_metadata.getmodule(f))\n",
+            "import inspect as importlib_metadata\nregister(importlib_metadata.getmodule(f))\n",
+            "register(h.multiprocessing.module_from_spec(s))\n",
+            "import multiprocessing\nregister(multiprocessing.sys.modules.get(n))\n",
+            "register(h.multiprocessing.__globals__[n])\n",
+        ]
+        .map(str::to_owned),
+    );
+    let open: Vec<&str> = open.iter().map(String::as_str).collect();
+    assert_eq!(wrong_of_python("", &open, &[]), Vec::<String>::new());
+}
+
+/// What the second reading of the repaired head found.
+#[test]
+fn exp_cov_002_a_loader_that_one_name_or_one_form_hid_is_counted() {
+    let two = |first: &str, second: &str, call: &str| {
+        format!(
+            "def a():\n    import {first} as m\n    m.Queue()\ndef b(d):\n    import {second} as m\n    {call}\n"
+        )
+    };
+    let after = |body: &str| format!("import pickle\n{body}\npickle.loads(pickle.dumps(y))\n");
+    let matched = |pattern: &str| {
+        format!(
+            "import pickle\ndef r(o, y):\n    match o:\n        case {pattern}:\n            return pickle.loads(pickle.dumps(y))\n"
+        )
+    };
+    let mut open = vec![
+        two("multiprocessing", "pickle", "m.loads(d)"),
+        two("importlib.metadata", "pickle", "m.loads(d)"),
+        two("pickle", "multiprocessing.connection", "m.Client(d)"),
+        two("pickle", "importlib.metadata", "m.entry_points()"),
+    ];
+    open.extend(
+        [
+            "[pickle]",
+            "pickle",
+            "object() as pickle",
+            "[*pickle]",
+            "{**pickle}",
+            "P(x=pickle)",
+        ]
+        .map(matched),
+    );
+    open.extend(
+        [
+            "pickle.dumps = other",
+            "pickle.dumps, x = other, 1",
+            "del pickle.dumps",
+            "setattr(pickle, 'dumps', other)",
+            "pickle.__dict__['dumps'] = other",
+            "for pickle in others:\n    pass",
+        ]
+        .map(after),
+    );
+    let open: Vec<&str> = open.iter().map(String::as_str).collect();
+    let mut wrong = wrong_of_python("", &open, &[]);
+    // Another file takes the name that only a round trip uses.
+    wrong.extend(wrong_of_python(
+        "from pickle import dumps, loads\nloads(dumps(x))\n",
+        &["from mid import loads\nloads(d)\n"],
+        &[],
+    ));
+    assert_eq!(wrong, Vec::<String>::new());
 }
