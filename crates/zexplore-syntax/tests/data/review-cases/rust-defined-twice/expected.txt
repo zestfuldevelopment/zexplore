@@ -8,4 +8,5 @@ src/lib.rs:16 step calls Syntactic -> src/lib.rs#first.step
 src/lib.rs:20 step calls Syntactic -> src/lib.rs#second.step
 src/lib.rs:27 store calls Syntactic -> src/lib.rs#store~2
 src/lib.rs:28 open calls Syntactic -> src/lib.rs#store.open
+src/lib.rs:28 store references Syntactic -> src/lib.rs#store
 src/lib.rs:34 show calls Unresolved unresolved Ambiguous [src/lib.rs#Wrapper.show, src/lib.rs#Wrapper.show~2]

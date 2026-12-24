@@ -4,16 +4,17 @@
 //! The resolver says nothing about a form that it does not know, and nothing about a local. Its
 //! silence is therefore no proof. A place without a record keeps an answer from being complete
 //! (EXP-COV-003), and says that the resolver has a gap (EXP-COV-002).
-use std::collections::BTreeSet;
+use crate::text::{Encoding, Names};
+use std::collections::{BTreeMap, BTreeSet};
 use zexplore_index::data::{identifiers, is_in_name};
 use zexplore_index::store::{DefinitionKey, OpenError, StoredDefinition, StoredEdge, View};
 use zexplore_syntax::edges::EdgeKind;
 use zexplore_syntax::evidence::EvidenceClass;
 use zexplore_syntax::facts::{
-    Binding, FileFacts, Import, Position, Qualifier, ScopeKind, Site, SymbolKind,
+    Binding, FileFacts, Import, Language, Position, Qualifier, ScopeKind, Site, SymbolKind,
 };
 use zexplore_syntax::lang::{Grammar, extract};
-use zexplore_syntax::written::{NAMED, What, Written, written};
+use zexplore_syntax::written::{NAMED, What, Written, without_escapes, written};
 
 /// What a file with code writes, for the files that may have one of the names.
 pub struct Places {
@@ -23,6 +24,31 @@ pub struct Places {
 
 /// The names as whole words. Python takes several spellings for one name.
 pub struct Wanted(BTreeSet<String>);
+
+/// The text without its escapes. A zero that one stands for does not make a text binary.
+pub fn decoded(bytes: &[u8]) -> String {
+    without_escapes(&String::from_utf8_lossy(bytes)).replace('\0', " ")
+}
+
+/// Whether a file that no parser here reads may write one of the names or import a default export,
+/// which can have any name there. A compiled module has the names in it too. What is compressed
+/// cannot be seen.
+pub fn may_name(names: &BTreeSet<String>, bytes: &[u8]) -> bool {
+    let is_text = matches!(Encoding::of(bytes, false), Encoding::Utf8 | Encoding::Other);
+    let words = Names::new(names);
+    let may_have = |bytes: &[u8]| match is_text {
+        true => words.are_in(bytes) != Some(false),
+        false => (names.iter()).any(|name| !name.is_ascii() || has(bytes, name)),
+    };
+    let may_name = |bytes: &[u8]| {
+        names.contains("default") && has(bytes, "import")
+            || may_have(bytes)
+            || memchr::memchr(b'\\', bytes).is_some() && may_have(decoded(bytes).as_bytes())
+    };
+    // Each ASCII letter in UTF-16 has a zero beside it.
+    let letters = || bytes.iter().copied().filter(|b| *b != 0);
+    may_name(bytes) || !is_text && may_name(&letters().collect::<Vec<_>>())
+}
 
 impl Wanted {
     pub fn new(names: &BTreeSet<String>) -> Wanted {
@@ -102,6 +128,8 @@ pub struct Subject {
     pub key: DefinitionKey,
     /// Whether it lies in no other symbol and is no member. A key or a keyword cannot mean it then.
     pub is_top_level: bool,
+    /// Whether `default` is only what an import calls it, so that it is an ordinary word in a text.
+    pub default_is_a_word: bool,
     /// The methods that it overrides, up to the first.
     pub overrides: BTreeSet<DefinitionKey>,
 }
@@ -122,16 +150,131 @@ impl Subject {
             of.kind,
             SymbolKind::EnumMember | SymbolKind::Field | SymbolKind::Method
         );
+        let is_top_level = !is_member && !of.qualified_name.contains('.');
+        let language = Grammar::from_path(&of.path).map(|grammar| grammar.language());
         Ok(Subject {
             key: of.key,
-            is_top_level: !is_member && !of.qualified_name.contains('.'),
+            is_top_level,
+            // No declaration can have this name in TypeScript, but a member can.
+            default_is_a_word: is_top_level && language == Some(Language::TypeScript),
             overrides,
         })
     }
 }
 
-/// The places in one file that have no record, in source order.
-pub fn without_record(places: &Places, edges: &[StoredEdge], subject: &Subject) -> Vec<Position> {
+/// The modules that the files here can be, for imports that the resolver did not find. It takes such
+/// a module for one from elsewhere. But a script can import the file beside it, a project can have
+/// more roots than the usual ones, and a bundler can give a folder any name.
+pub struct Modules {
+    language: Language,
+    /// The Python modules that the resolver finds, because the top of the repository is a root.
+    found: BTreeSet<String>,
+    /// The files by their last part, and in Python also by the name of each folder above.
+    by_part: BTreeMap<String, Vec<Vec<String>>>,
+}
+
+impl Modules {
+    pub fn new<'a>(language: Language, paths: impl Iterator<Item = &'a str>) -> Modules {
+        let mut by_part: BTreeMap<String, Vec<Vec<String>>> = BTreeMap::new();
+        let mut found = BTreeSet::new();
+        for path in paths {
+            if language != Language::Python {
+                by_part.entry(last_part(path)).or_default();
+                continue;
+            }
+            let (folder, name) = path.rsplit_once('/').unwrap_or(("", path));
+            let name = name.split('.').next().unwrap_or(name);
+            let folders = folder.split('/').filter(|part| !part.is_empty());
+            let parts: Vec<String> = folders.chain([name]).map(str::to_owned).collect();
+            match path.strip_suffix(".py") {
+                Some(_) if name == "__init__" => _ = found.insert(folder.replace('/', ".")),
+                Some(path) => _ = found.insert(path.replace('/', ".")),
+                None => {}
+            }
+            for end in 1..=parts.len() {
+                let files = by_part.entry(parts[end - 1].clone()).or_default();
+                files.push(parts[..end].to_vec());
+            }
+        }
+        for files in by_part.values_mut() {
+            files.sort();
+            files.dedup();
+        }
+        Modules {
+            language,
+            found,
+            by_part,
+        }
+    }
+
+    /// Whether an import of it may mean one of them without the resolver knowing. If it finds the
+    /// module and not the name in it, the import that brings the name there counts.
+    pub fn may_be_unsure(&self, module: &str) -> bool {
+        !module.starts_with('.') && !self.found.contains(module) && self.may_have(module)
+    }
+
+    /// Whether one of the files or folders may be meant.
+    pub fn may_have(&self, module: &str) -> bool {
+        // An escape can stand for any letter.
+        if module.contains('\\') {
+            return !self.by_part.is_empty();
+        }
+        if self.language != Language::Python {
+            // Node's own modules have a sign that no project can give to a file.
+            return !module.starts_with("node:") && self.by_part.contains_key(&last_part(module));
+        }
+        // The whole path is written. Only its root is not known.
+        let module: Vec<&str> = module.split('.').collect();
+        let ends = module.last().and_then(|last| self.by_part.get(*last));
+        ends.is_some_and(|ends| {
+            ends.iter().any(|parts| {
+                parts.len() >= module.len()
+                    && (parts.iter().rev())
+                        .zip(module.iter().rev())
+                        .all(|(a, b)| a == b)
+            })
+        })
+    }
+}
+
+/// The last part of a path that imports the file. It stands for its folder if it is an `index` or an
+/// `__init__`.
+pub fn module_name(path: &str) -> String {
+    match path.strip_suffix("/__init__.py") {
+        Some(folder) => folder.rsplit('/').next().unwrap_or(folder).to_owned(),
+        None => {
+            let name = last_part(path);
+            let name = name
+                .strip_suffix(".py")
+                .or(name.strip_suffix(".pyi"))
+                .unwrap_or(&name);
+            name.to_owned()
+        }
+    }
+}
+
+/// What the last part of a TypeScript path stands for: the folder for an `index`.
+pub fn last_part(path: &str) -> String {
+    let endings = [
+        "js", "jsx", "mjs", "cjs", "ts", "tsx", "mts", "cts", "vue", "svelte",
+    ];
+    let stem = |name: &str| {
+        let ending = name.rsplit_once('.').filter(|(_, e)| endings.contains(e));
+        let name = ending.map_or(name, |(name, _)| name);
+        name.strip_suffix(".d").unwrap_or(name).to_owned()
+    };
+    let mut parts = path.rsplit('/').map(stem);
+    parts.find(|part| part != "index").unwrap_or_default()
+}
+
+/// The places in one file that have no record, in source order. `elsewhere_is_sure` says whether a
+/// record that something comes from elsewhere is a proof.
+pub fn without_record(
+    places: &Places,
+    edges: &[StoredEdge],
+    subject: &Subject,
+    elsewhere_is_sure: &dyn Fn() -> bool,
+) -> Vec<Position> {
     let types = places.written.iter();
     let types = types.filter(|place| place.what == What::DeclaresType);
     let file = File {
@@ -139,6 +282,7 @@ pub fn without_record(places: &Places, edges: &[StoredEdge], subject: &Subject) 
         edges,
         subject,
         type_parameters: types.map(|place| place.at).collect(),
+        elsewhere_is_sure,
     };
     let missing = places
         .written
@@ -154,6 +298,7 @@ struct File<'a> {
     subject: &'a Subject,
     /// Where one with the subject's name is declared.
     type_parameters: BTreeSet<Position>,
+    elsewhere_is_sure: &'a dyn Fn() -> bool,
 }
 
 /// Where the edges of an import are. `import x from "./m"` names its target `x`.
@@ -187,8 +332,9 @@ impl File<'_> {
                 return is_read && here.all(has_use);
             }
             What::NotFollowed => return false,
-            // A default export has this name for others, and it is an ordinary word in a text.
-            What::Naming if place.name == "default" => return true,
+            What::Naming if place.name == "default" && self.subject.default_is_a_word => {
+                return true;
+            }
             What::Member => return self.has_shown_uses(at),
             _ => {}
         }
@@ -246,7 +392,7 @@ impl File<'_> {
     /// Whether the edge names the subject, or shows that something else is meant.
     fn is_shown(&self, edge: &StoredEdge) -> bool {
         let subject = self.subject;
-        if edge.open {
+        if edge.open || edge.to.is_none() && !(self.elsewhere_is_sure)() {
             return false;
         }
         let may_run_it = edge.candidates.contains(&subject.key)

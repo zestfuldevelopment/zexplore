@@ -3,10 +3,12 @@
 //! A writer publishes each generation in one transaction, and a reader answers from one read
 //! transaction, so it sees a whole generation or none (EXP-RES-001, EXP-PLAT-004). An index that
 //! never published is [`OpenError::NoIndex`] and never an empty answer (EXP-COV-003).
+mod outside;
 mod place;
 mod tables;
 
 use crate::snapshot::{Sha256, Snapshot};
+pub use outside::OutsideImport;
 pub use place::{ACCESS_DIGITS, FORMAT, WAIT};
 use place::{InUse, Place, Purpose};
 use rusqlite::{Connection, ErrorCode, FileControl, OpenFlags, Transaction, TransactionBehavior};
@@ -175,12 +177,13 @@ impl View<'_> {
     pub fn references(&self, target: DefinitionKey) -> Result<Vec<StoredSite>, OpenError> {
         tables::references(&self.tx, target)
     }
-    /// The files that export this definition again, and with `imports` those that import it too.
+    /// The files that export this definition again, and with `imports` those that import it too,
+    /// each with the name that it has there, if any.
     pub fn offered_by(
         &self,
         target: DefinitionKey,
         imports: bool,
-    ) -> Result<Vec<String>, OpenError> {
+    ) -> Result<Vec<(String, Option<String>)>, OpenError> {
         tables::offered_by(&self.tx, target, imports)
     }
     /// The files that import this definition, or may, under a name that can be had without
@@ -204,6 +207,19 @@ impl View<'_> {
     /// whole, in the order of the paths.
     pub fn computed_loads(&self) -> Result<Vec<(String, Position)>, OpenError> {
         tables::computed_loads(&self.tx)
+    }
+    /// The imports and loads that the resolver found no file for.
+    pub fn outside_imports(&self) -> Result<Vec<OutsideImport>, OpenError> {
+        tables::outside_imports(&self.tx)
+    }
+    /// The files that have an open place with this name and keep what the name stands for as a value.
+    pub fn kept_by_name(&self, name: &str) -> Result<Vec<String>, OpenError> {
+        tables::kept_by_name(&self.tx, name)
+    }
+    /// The files that use this name for all that it stands for, and in Python also those that give
+    /// it another name.
+    pub fn whole_name(&self, name: &str) -> Result<Vec<String>, OpenError> {
+        tables::whole_name(&self.tx, name)
     }
     /// The sites that keep an answer from being complete, in the files that pass `in_file`. A token
     /// counts once, and the rows are all open edges of the first `limit` tokens.

@@ -1,0 +1,18 @@
+# outer has a function sub, and its `*` may bring a module sub from the crate mio. That one would
+# hide the sub of fallback, which comes from further out. So it is inferred in both blocks, and the
+# same for sum. After the blocks there is no such `*`, and the answer is certain.
+src/lib.rs:8 sub references Inferred -> src/lib.rs#fallback.sub
+src/lib.rs:8 load calls Inferred -> src/lib.rs#fallback.sub.load
+src/lib.rs:9 sum references Inferred -> src/lib.rs#fallback.sum
+src/lib.rs:9 load calls Inferred -> src/lib.rs#fallback.sum.load
+src/lib.rs:10 sub calls Syntactic -> src/lib.rs#outer.sub
+src/lib.rs:14 sub references Inferred -> src/lib.rs#fallback.sub
+src/lib.rs:14 load calls Inferred -> src/lib.rs#fallback.sub.load
+src/lib.rs:15 sub calls Syntactic -> src/lib.rs#outer.sub
+src/lib.rs:17 sub references Syntactic -> src/lib.rs#fallback.sub
+src/lib.rs:17 load calls Syntactic -> src/lib.rs#fallback.sub.load
+src/lib.rs:19 sub references Syntactic external
+src/lib.rs:19 load calls Syntactic external
+src/lib.rs:19 sub calls Syntactic -> src/lib.rs#outer.sub
+src/lib.rs:19 sub references Syntactic external
+src/lib.rs:19 load calls Syntactic external

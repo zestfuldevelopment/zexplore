@@ -80,6 +80,31 @@ fn leave_out(root: &Path, name: &str, most: usize) -> Found {
         }
     }
 
+    // Where a file makes the symbol its default export. Without that record it still has the name
+    // `default` if another place does the same.
+    let mut as_default: BTreeMap<_, BTreeSet<(&str, Position)>> =
+        subjects.keys().map(|key| (*key, BTreeSet::new())).collect();
+    for (grammar, bytes, path) in &files {
+        if grammar.language() != Language::TypeScript {
+            continue;
+        }
+        let exported = default_exports(*grammar, bytes);
+        if exported.is_empty() {
+            continue;
+        }
+        let own = subjects.values().filter(|s| s.path == *path);
+        let uses = edges[path.as_str()]
+            .iter()
+            .filter_map(|e| Some((e.to?, e.at)));
+        for (key, at) in own.map(|s| (s.key, s.name.at)).chain(uses) {
+            if let Some(places) = as_default.get_mut(&key)
+                && exported.iter().any(|place| place.contains(&at))
+            {
+                places.insert((path, at));
+            }
+        }
+    }
+
     let mut groups: BTreeMap<String, Vec<Case>> = BTreeMap::new();
     for (path, edges) in &edges {
         let grammar = Grammar::from_path(path).unwrap();
@@ -150,8 +175,10 @@ fn leave_out(root: &Path, name: &str, most: usize) -> Found {
                 names.remove(alias);
             }
         }
-        let own = &facts[&subject.path].exports;
-        if (own.iter()).any(|e| e.exported.text == "default" && e.local.at == subject.name.at) {
+        if as_default[&subject.key]
+            .iter()
+            .any(|at| *at != (path, edge.at))
+        {
             names.insert("default".into());
         }
         let about = Subject::new(view, subject).unwrap();
@@ -166,9 +193,9 @@ fn leave_out(root: &Path, name: &str, most: usize) -> Found {
             {
                 forget(places, edge.at);
             }
-            let is_named = places
-                .as_ref()
-                .is_some_and(|places| without_record(places, &left, &about).contains(&edge.at));
+            let is_named = places.as_ref().is_some_and(|places| {
+                without_record(places, &left, &about, &|| true).contains(&edge.at)
+            });
             if !is_named {
                 excused.push(what);
             }

@@ -1,4 +1,5 @@
 # Only the decorator of the standard library, on its own, shows that a keyword sets a field.
+a.py:57 depth references Syntactic -> a.py#Twice.depth
 a.py:59 depth references Syntactic -> a.py#Options.depth
 a.py:59 depths references Syntactic -> a.py#Options.depths
 a.py:60 depth references Syntactic -> a.py#Dotted.depth

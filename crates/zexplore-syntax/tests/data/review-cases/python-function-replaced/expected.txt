@@ -4,3 +4,4 @@ m.py:5 load calls Inferred -> m.py#load
 m.py:6 save calls Syntactic -> m.py#save
 m.py:7 path calls Syntactic -> m.py#path
 m.py:8 seek calls Unresolved unresolved Ambiguous [m.py#seek]
+t.py:2 load references Inferred -> m.py#load

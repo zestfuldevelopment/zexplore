@@ -1,6 +1,8 @@
 # A default value and a decorator run before the name is bound, and the code of the function runs
 # after. A decorator may call it earlier. A name after `as` is bound from there on. A pattern
 # that does not match can bind its first names all the same.
+a.py:2 pick imports Syntactic -> other.py#pick
+a.py:2 picks imports Syntactic -> other.py#picks
 a.py:3 pick calls Syntactic -> other.py#pick
 a.py:4 pick calls Syntactic -> a.py#pick
 a.py:5 pick calls Syntactic -> a.py#pick

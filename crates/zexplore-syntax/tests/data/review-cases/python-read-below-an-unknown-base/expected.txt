@@ -1,0 +1,11 @@
+# External is not in the repository. It stands before Up in Mixed, so an object of Mixed may have the
+# val of External, and the read in Up is only a guess. In After it stands behind Last, whose own val
+# comes first. Nothing is below Other, which has the same name.
+a.py:1 External imports Syntactic external
+a.py:8 val references Inferred -> a.py#Up.val
+a.py:11 External implements Syntactic external
+a.py:11 Up implements Syntactic -> a.py#Up
+a.py:19 val references Syntactic -> a.py#Last.val
+a.py:22 Last implements Syntactic -> a.py#Last
+a.py:22 External implements Syntactic external
+a.py:30 val references Syntactic -> a.py#Other.val

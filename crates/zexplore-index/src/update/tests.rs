@@ -250,7 +250,7 @@ fn source(random: &mut Random, path: &str) -> String {
     let mut text = String::new();
     for _ in 0..4 + random.below(8) {
         let (name, other, module) = (random.of(NAMES), random.of(NAMES), random.of(MODULES));
-        text += &match (path.rsplit('.').next().unwrap(), random.below(6)) {
+        text += &match (path.rsplit('.').next().unwrap(), random.below(7)) {
             ("py", 0) => format!("def {name}(x):\n    return {other}(x)\n"),
             ("py", 1) => format!("class {name}:\n    def {other}(self):\n        self.{name}()\n"),
             ("py", 2) => format!("from .{module} import {name}\n"),
@@ -262,8 +262,16 @@ fn source(random: &mut Random, path: &str) -> String {
             ("ts", 2) => format!("import {{ {name} }} from \"@lib/{module}\";\n"),
             ("ts", 3) => format!("export {{ {name} as {other} }} from \"./{module}\";\n"),
             ("ts", 4) => format!("export * from \"./{module}\";\n"),
-            ("ts", _) => {
+            ("ts", 5) => {
                 format!("function use(s: {name}) {{ s.{other}(); {other}({{ {name} }}); }}\n")
+            }
+            ("ts", _) => {
+                let word = random.of(&["", "static "]);
+                format!(
+                    "export class {name} extends {other} {{ {word}load() {{ this.run(); \
+                     super.load(); }} static run() {{ this.load(); }} run() {{}} }}\n\
+                     {name}.load(); {other}.run();\n"
+                )
             }
             ("rs", 0) => format!("pub fn {name}() {{ {other}() }}\n"),
             ("rs", 1) => format!("impl {name} {{ pub fn {other}(&self) {{ self.{name}() }} }}\n"),

@@ -5,6 +5,7 @@
 //! not.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::ops::Range;
 
 use tree_sitter::Node;
 
@@ -222,28 +223,81 @@ pub(crate) fn modules(
     if language == Language::TypeScript {
         count_an_escaped_file(root, source, &mut found);
     }
+    found.whole_paths = written_paths(root, &found.whole, source);
     (found, imported)
 }
 
 /// The relative path that stands here as an argument of a call which is no load itself.
 fn path_in_a_call(here: At, source: &[u8]) -> Option<String> {
     let text = written(here.node, source)?;
-    if !(text.starts_with("./") || text.starts_with("../") || matches!(&*text, "." | "..")) {
-        return None;
-    }
-    let list = here.parent().filter(|p| p.node.kind() == "arguments")?;
-    let call = list.parent()?.node;
-    let function = call
+    let is_relative =
+        text.starts_with("./") || text.starts_with("../") || matches!(&*text, "." | "..");
+    (is_relative && is_given_to_another_call(here, source)).then_some(text)
+}
+
+/// Whether the string is an argument of a call or `new` which is no load itself, and so may load
+/// what the string names.
+fn is_given_to_another_call(here: At, source: &[u8]) -> bool {
+    let Some(list) = here.parent().filter(|p| p.node.kind() == "arguments") else {
+        return false;
+    };
+    let Some(call) = list.parent() else {
+        return false;
+    };
+    let call = call.node;
+    let Some(function) = call
         .child_by_field_name("function")
-        .or_else(|| call.child_by_field_name("constructor"))?;
+        .or_else(|| call.child_by_field_name("constructor"))
+    else {
+        return false;
+    };
     // `require.resolve` gives the path of a file, and `new URL` its address. What loads such a
     // path does so by a computed name.
     let is_other = !matches!(
         &source[function.byte_range()],
         b"require" | b"import" | b"require.resolve" | b"URL"
     );
-    (is_other && !is_mock_without_the_module(list.node, &source[function.byte_range()], source))
-        .then_some(text)
+    is_other && !is_mock_without_the_module(list.node, &source[function.byte_range()], source)
+}
+
+/// How many bytes at the start of a text spell a dot, as `.` or an escape for it does.
+fn dot(text: &[u8]) -> Option<usize> {
+    let is_dot = |digits: &[u8], radix| {
+        let digits = std::str::from_utf8(digits).ok();
+        digits.and_then(|d| u32::from_str_radix(d, radix).ok()) == Some(u32::from(b'.'))
+    };
+    match text {
+        [b'.', ..] => Some(1),
+        [b'\\', b'.', ..] => Some(2),
+        [b'\\', b'x', a, b, ..] => is_dot(&[*a, *b], 16).then_some(4),
+        [b'\\', b'u', b'{', rest @ ..] => {
+            let end = rest.iter().position(|b| *b == b'}')?;
+            is_dot(&rest[..end], 16).then_some(end + 4)
+        }
+        [b'\\', b'u', rest @ ..] => is_dot(rest.get(..4)?, 16).then_some(6),
+        [b'\\', rest @ ..] => {
+            let digits = rest.iter().take(3).take_while(|b| matches!(b, b'0'..=b'7'));
+            let end = digits.count();
+            is_dot(&rest[..end], 8).then_some(end + 1)
+        }
+        _ => None,
+    }
+}
+
+/// Whether the string, with its quotes, may be a relative path: `.`, `..`, or what starts with
+/// `./` or `../`, also with an escape for one of these signs.
+fn may_be_a_relative_path(quoted: &[u8]) -> bool {
+    let text = quoted.get(1..).unwrap_or_default();
+    // A line that goes on writes nothing.
+    if matches!(text, [b'\\', b'\n' | b'\r' | 0xE2, ..]) {
+        return true;
+    }
+    let Some(first) = dot(text) else {
+        return false;
+    };
+    let text = &text[first..];
+    let text = &text[dot(text).unwrap_or(0)..];
+    matches!(text.first(), Some(b'/' | b'\\' | b'"' | b'\'' | b'`'))
 }
 
 /// Whether the call replaces a module in a test and nothing in it can get the module: there is
@@ -267,6 +321,61 @@ fn is_mock_without_the_module(arguments: Node, function: &[u8], source: &[u8]) -
                     .is_some_and(|p| p.named_child_count() == 0)
                     && !reads_its_arguments(f, source)
         })
+}
+
+/// The name `b` of `a.b`.
+fn member_of(node: Node) -> Option<Node> {
+    match node.kind() {
+        "attribute" => node.child_by_field_name("attribute"),
+        "member_expression" | "nested_identifier" => node.child_by_field_name("property"),
+        _ => None,
+    }
+}
+
+/// How many names of `a.b.c` are looked at.
+const PARTS: usize = 16;
+
+/// The names at these places, each with the names that it is read from. One that is read from
+/// something else than a name, or from very many, starts with a dot.
+fn written_paths(root: Node, places: &BTreeSet<Position>, source: &[u8]) -> BTreeSet<String> {
+    let mut paths = BTreeSet::new();
+    if places.is_empty() {
+        return paths;
+    }
+    let text = |node: Node| String::from_utf8_lossy(&source[node.byte_range()]).into_owned();
+    // The place of a load is its string, and what it gives has no name yet.
+    let is_name = |node: Node| node.child_count() == 0 && node.kind().contains("identifier");
+    each_node(root, |here| {
+        let node = here.node;
+        if !is_name(node) || !places.contains(&position(node)) {
+            return true;
+        }
+        let parent = here.parent().map(|parent| parent.node);
+        // `namespace inner {}` gives a name to something and uses nothing.
+        let declares = |parent: Node| {
+            (parent.kind().ends_with("_declaration") || parent.kind() == "internal_module")
+                && parent.child_by_field_name("name").map(|n| n.id()) == Some(node.id())
+        };
+        if parent.is_some_and(declares) {
+            return true;
+        }
+        let mut path = text(node);
+        let parent = parent.filter(|parent| member_of(*parent).map(|n| n.id()) == Some(node.id()));
+        let mut object = parent.and_then(|parent| parent.child_by_field_name("object"));
+        for part in 0.. {
+            let Some(of) = object else { break };
+            let member = if is_name(of) { Some(of) } else { member_of(of) };
+            let Some(member) = member.filter(|_| part < PARTS) else {
+                path.insert(0, '.');
+                break;
+            };
+            path = format!("{}.{path}", text(member));
+            object = of.child_by_field_name("object");
+        }
+        paths.insert(path);
+        true
+    });
+    paths
 }
 
 /// Whether `__import__` returns another module than the path that is written for it:
@@ -499,47 +608,44 @@ fn reads_its_arguments(function: Node, source: &[u8]) -> bool {
     found
 }
 
-/// Nothing here decodes an escape. So in a TypeScript file that writes a name or a module's path
-/// with one, all that it imports and loads is passed on, and so are its own names.
+/// Nothing here decodes an escape, wherever it stands. So in a TypeScript file whose text has one
+/// that could spell a name or a path, all that it imports and loads is passed on, and so are its
+/// own names.
 fn count_an_escaped_file(root: Node, source: &[u8], found: &mut ModuleUses) {
-    let has_escape = |node: Node| source[node.byte_range()].contains(&b'\\');
-    let (mut escape, mut paths) = (None, Vec::new());
+    // Where a backslash says nothing of a name, and the strings, where some do not.
+    let (mut skipped, mut strings, mut paths) = (Vec::new(), Vec::new(), Vec::new());
     each_node(root, |here| {
         let node = here.node;
-        let parent = here.parent().map(|p| p.node);
-        let is_string = node.kind() == "string";
-        // Where an import or a re-export takes from, and what `require` or `import()` loads.
-        let path = match node.kind() {
-            "call_expression" => loaded_by(node, source),
-            _ => parent
-                .filter(|parent| {
-                    let takes = matches!(
-                        parent.kind(),
-                        "import_statement" | "export_statement" | "import_require_clause"
-                    );
-                    takes && is_string
-                })
-                .map(|_| node),
-        };
-        paths.extend(path);
-        // A string is a name only where it names a member.
-        let is_name = node.kind().contains("identifier")
-            || is_string
-                && parent.is_some_and(|parent| {
-                    matches!(parent.kind(), "import_specifier" | "export_specifier")
-                        || parent.kind() == "pair_pattern"
-                            && parent.child_by_field_name("key") == Some(node)
-                });
-        if is_name && has_escape(node)
-            || path.is_some_and(|p| p.kind() == "string" && has_escape(p))
-        {
-            escape.get_or_insert(position(node));
+        match node.kind() {
+            "comment" | "html_comment" | "regex" => skipped.push(node.byte_range()),
+            // In a string that is only a value, as a colour code is.
+            "escape_sequence" if here.parent().is_some_and(|s| !may_name(s, source)) => {
+                skipped.push(node.byte_range());
+            }
+            "string" | "template_string" => {
+                strings.push(node.byte_range());
+                // Where an import or a re-export takes from, and a path with an escape that
+                // another call gets. A load is taken up below.
+                let parent = here.parent().map(|p| p.node);
+                let is_source = parent.and_then(|p| p.child_by_field_name("source")) == Some(node);
+                let text = &source[node.byte_range()];
+                let is_path = text.contains(&b'\\')
+                    && may_be_a_relative_path(text)
+                    && is_given_to_another_call(here, source)
+                    && (here.parent().and_then(At::parent))
+                        .is_none_or(|call| loader(call.node, source).is_none());
+                if is_source || is_path {
+                    paths.push(node);
+                }
+            }
+            "call_expression" => paths.extend(loaded_by(node, source)),
+            _ => {}
         }
         true
     });
-    let Some(escape) = escape else {
+    if !may_spell_by_escape(source, &skipped, &strings) {
         return;
-    };
+    }
     for path in paths {
         match written(path, source) {
             Some(text) => found.required.push(Token {
@@ -552,26 +658,111 @@ fn count_an_escaped_file(root: Node, source: &[u8], found: &mut ModuleUses) {
     }
     // A script's function may be called by such a name with no import.
     found.reads_globals = true;
-    // The empty path is the file itself. It stands one column into the escaped name, where no
-    // token starts: an edge at a site's own place would close that site.
+    // The empty path is the file itself. It stands in column 0, where no name or string starts:
+    // an edge at the place of one would account for it.
     found.required.push(Token {
         text: String::new(),
-        at: Position {
-            column: escape.column + 1,
-            ..escape
-        },
+        at: Position { line: 1, column: 0 },
     });
     let places = found.required.iter().map(|path| path.at);
     found.whole.extend(places);
 }
 
-/// The first argument of `require(..)` or `import(..)`.
-fn loaded_by<'t>(call: Node<'t>, source: &[u8]) -> Option<Node<'t>> {
+/// Whether the file has an escape that could spell a part of a name or of a path. The everyday
+/// ones of strings cannot. Both lists of ranges are in the order of their starts.
+fn may_spell_by_escape(source: &[u8], skipped: &[Range<usize>], strings: &[Range<usize>]) -> bool {
+    // How far the ranges that have started by here reach.
+    let reach = |ranges: &[Range<usize>], next: &mut usize, to: &mut usize, at: usize| {
+        while let Some(range) = ranges.get(*next).filter(|r| r.start <= at) {
+            *to = (*to).max(range.end);
+            *next += 1;
+        }
+        at < *to
+    };
+    let (mut skip, mut skip_to, mut string, mut string_to) = (0, 0, 0, 0);
+    let mut at = 0;
+    while at < source.len() {
+        if source[at] != b'\\' || reach(skipped, &mut skip, &mut skip_to, at) {
+            at += 1;
+            continue;
+        }
+        let everyday = match source.get(at + 1) {
+            Some(b'n' | b'r' | b't' | b'\\' | b'"' | b'\'' | b'`' | b'$') => true,
+            // `\154` is a letter.
+            Some(b'0') => !source.get(at + 2).is_some_and(u8::is_ascii_digit),
+            _ => false,
+        };
+        if !(everyday && reach(strings, &mut string, &mut string_to, at)) {
+            return true;
+        }
+        at += 2;
+    }
+    false
+}
+
+/// Whether the string can be what something is called or where it is taken from: the name in an
+/// import or an export, a key of any kind, or the argument of a loader.
+fn may_name(string: At, source: &[u8]) -> bool {
+    let Some(parent) = string.parent() else {
+        return true;
+    };
+    let (node, outer) = (string.node, parent.node);
+    let is_part_of_a_name = matches!(
+        outer.kind(),
+        "import_specifier"
+            | "export_specifier"
+            | "namespace_export"
+            | "computed_property_name"
+            | "enum_body"
+    );
+    let is_field = |field: &str| outer.child_by_field_name(field) == Some(node);
+    if is_part_of_a_name || ["key", "name", "index", "source"].into_iter().any(is_field) {
+        return true;
+    }
+    // Any other call that gets the path of a module may load it, as `path_in_a_call` has it.
+    if may_be_a_relative_path(&source[node.byte_range()])
+        && is_given_to_another_call(string, source)
+    {
+        return true;
+    }
+    // Also in a list of them.
+    let arguments = match outer.kind() {
+        "array" => parent.parent(),
+        _ => Some(parent),
+    };
+    let call = arguments.filter(|a| a.node.kind() == "arguments");
+    call.and_then(|a| a.parent())
+        .is_some_and(|call| loader(call.node, source).is_some())
+}
+
+/// What a call loads by, if it is a load: `require`, `import()`, or a test tool's way to a module.
+fn loader<'t>(call: Node<'t>, source: &[u8]) -> Option<Node<'t>> {
     let function = call.child_by_field_name("function")?;
-    let loads = function.kind() == "import" || &source[function.byte_range()] == b"require";
-    call.child_by_field_name("arguments")?
-        .named_child(0)
-        .filter(|_| loads)
+    let member = function.child_by_field_name("property");
+    let name = &source[member.unwrap_or(function).byte_range()];
+    let loads = function.kind() == "import"
+        || name == b"require"
+        || &source[function.byte_range()] == b"require.resolve"
+        || member.is_some()
+            && matches!(
+                name,
+                b"importActual"
+                    | b"importMock"
+                    | b"requireActual"
+                    | b"requireMock"
+                    | b"mock"
+                    | b"doMock"
+                    | b"unmock"
+                    | b"unstable_mockModule"
+                    | b"glob"
+            );
+    loads.then_some(function)
+}
+
+/// The first argument of a load.
+fn loaded_by<'t>(call: Node<'t>, source: &[u8]) -> Option<Node<'t>> {
+    loader(call, source)?;
+    call.child_by_field_name("arguments")?.named_child(0)
 }
 
 /// The first name and the whole of `b.c` in `import a = b.c`.

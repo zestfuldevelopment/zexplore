@@ -4,3 +4,6 @@ a.ts:6 read calls Inferred -> a.ts#A.read
 a.ts:6 seek calls Inferred -> a.ts#A.seek
 a.ts:6 tell calls Inferred -> a.ts#A.tell
 a.ts:6 close calls Syntactic -> a.ts#A.close
+t.ts:3 read references Unresolved unresolved UntypedReceiver
+t.ts:5 seek references Unresolved unresolved UntypedReceiver
+t.ts:6 tell references Unresolved unresolved UntypedReceiver

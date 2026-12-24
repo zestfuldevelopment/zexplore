@@ -1,0 +1,71 @@
+# The namespace Page exports the types Show and open, and Part, which holds only types. None of
+# them is there when the code runs, so Page.Show is the static field, and only in a type the
+# interface. `this` in Up.read can be Low or Got, so a read names what these have too. A getter
+# below is not what a call runs, and vals and lone, which nothing below has, stay with Up. A
+# static field that is called is named, on the class, below it and through `this`, also if other
+# code assigns to it (b.ts).
+a.ts:3 Page references Syntactic -> a.ts#Page
+a.ts:3 Show references Syntactic -> a.ts#Page.Show
+a.ts:4 Show references Syntactic -> a.ts#Page.Show
+a.ts:4 Page references Syntactic -> a.ts#Page
+a.ts:5 Page references Syntactic -> a.ts#Page
+a.ts:5 open references Syntactic -> a.ts#Page.open
+a.ts:6 Page references Syntactic -> a.ts#Page
+a.ts:6 open calls Syntactic -> a.ts#Page.open
+a.ts:7 Page references Syntactic -> a.ts#Page
+a.ts:7 Show references Syntactic -> a.ts#Page.Show~2
+a.ts:8 Page implements Syntactic -> a.ts#Page
+a.ts:8 Show references Syntactic -> a.ts#Page.Show
+a.ts:8 Show references Syntactic -> a.ts#Page.Show
+a.ts:8 open references Syntactic -> a.ts#Page.open
+a.ts:9 Leaf references Syntactic -> a.ts#Leaf
+a.ts:9 Show references Syntactic -> a.ts#Page.Show
+a.ts:16 val references Syntactic ~> a.ts#Up.val [a.ts#Low.val]
+a.ts:16 vals references Syntactic -> a.ts#Up.vals
+a.ts:16 size references Syntactic ~> a.ts#Up.size [a.ts#Low.size]
+a.ts:16 make references Syntactic ~> a.ts#Up.make [a.ts#Low.make, a.ts#Got.make]
+a.ts:16 lone references Syntactic -> a.ts#Up.lone
+a.ts:17 make calls Inferred ~> a.ts#Up.make [a.ts#Low.make]
+a.ts:17 size calls Unresolved unresolved FunctionValue
+a.ts:17 size references Inferred -> a.ts#Up.size
+a.ts:17 lone calls Syntactic -> a.ts#Up.lone
+a.ts:19 Up implements Syntactic -> a.ts#Up
+a.ts:21 size overrides Syntactic -> a.ts#Up.size
+a.ts:22 make overrides Syntactic -> a.ts#Up.make
+a.ts:24 Low implements Syntactic -> a.ts#Low
+a.ts:24 make overrides Syntactic -> a.ts#Low.make
+a.ts:25 Low references Syntactic -> a.ts#Low
+a.ts:25 val references Syntactic -> a.ts#Low.val
+a.ts:26 Low references Syntactic -> a.ts#Low
+a.ts:26 make references Syntactic -> a.ts#Low.make
+a.ts:27 Got references Syntactic -> a.ts#Got
+a.ts:27 make calls Unresolved unresolved FunctionValue
+a.ts:27 make references Syntactic -> a.ts#Got.make
+a.ts:28 run calls Unresolved unresolved FunctionValue
+a.ts:28 run references Syntactic -> a.ts#Held.run
+a.ts:28 runs calls Syntactic -> a.ts#Held.runs
+a.ts:29 Held implements Syntactic -> a.ts#Held
+a.ts:30 Held references Syntactic -> a.ts#Held
+a.ts:30 run calls Unresolved unresolved FunctionValue
+a.ts:30 run references Syntactic -> a.ts#Held.run
+a.ts:31 Below references Syntactic -> a.ts#Below
+a.ts:31 run calls Unresolved unresolved FunctionValue
+a.ts:31 run references Syntactic -> a.ts#Held.run
+a.ts:32 Held references Syntactic -> a.ts#Held
+a.ts:32 runs calls Syntactic -> a.ts#Held.runs
+a.ts:33 Page references Syntactic -> a.ts#Page
+a.ts:33 Part references Syntactic -> a.ts#Page.Part
+b.ts:1 Page imports Syntactic -> a.ts#Page
+b.ts:2 Page references Syntactic -> a.ts#Page
+b.ts:2 Show references Syntactic -> a.ts#Page.Show
+b.ts:3 Page references Syntactic -> a.ts#Page
+b.ts:3 open calls Syntactic -> a.ts#Page.open
+b.ts:5 Hold references Syntactic -> b.ts#Hold
+b.ts:5 go references Syntactic -> b.ts#Hold.go
+b.ts:6 Hold references Syntactic -> b.ts#Hold
+b.ts:6 goes references Inferred -> b.ts#Hold.goes
+b.ts:7 Hold references Syntactic -> b.ts#Hold
+b.ts:7 go calls Unresolved unresolved FunctionValue
+b.ts:7 go references Syntactic -> b.ts#Hold.go
+b.ts:8 Hold references Syntactic -> b.ts#Hold
+b.ts:8 goes calls Inferred -> b.ts#Hold.goes
