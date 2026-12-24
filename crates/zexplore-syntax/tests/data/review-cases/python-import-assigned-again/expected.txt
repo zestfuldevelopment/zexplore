@@ -1,6 +1,9 @@
 # limit is a variable of b and gets another value here, so later reads are open. The same holds
 # with the variable first and a conditional import after it. count is only ever assigned: one
 # variable, and every use means it.
+a.py:1 limit imports Syntactic -> b.py#limit
+a.py:1 limits imports Syntactic -> b.py#limits
+a.py:1 run imports Syntactic -> b.py#run
 a.py:2 limit references Syntactic -> b.py#limit
 a.py:4 limit references Unresolved unresolved Ambiguous
 a.py:5 limit references Unresolved unresolved Ambiguous
@@ -9,7 +12,11 @@ a.py:8 pick references Syntactic -> a.py#pick
 a.py:9 pick calls Unresolved unresolved Ambiguous
 a.py:10 picks calls Syntactic -> a.py#picks
 a.py:14 run calls Unresolved unresolved Ambiguous [b.py#run]
+first.py:4 limit imports Syntactic -> b.py#limit
 first.py:5 level references Unresolved unresolved Ambiguous [b.py#limit]
+first.py:7 count references Syntactic -> first.py#count
+first.py:9 count references Syntactic -> first.py#count
+first.py:10 count references Syntactic -> first.py#count
 first.py:11 count references Syntactic -> first.py#count
 first.py:12 count references Syntactic -> first.py#count
 use.py:1 limit imports Unresolved unresolved Ambiguous

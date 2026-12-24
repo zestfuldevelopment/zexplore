@@ -1,0 +1,18 @@
+# One doc re-exports a crate and the other declares the names itself. A cfg decides which is built,
+# so what stands here is inferred: through one `*`, through two and through a path. The same holds
+# where the crate and the module here each have a `*` of their own. gone is certain, because the
+# other doc has neither that name nor a `*`.
+src/lib.rs:3 go re_exports Syntactic external
+src/lib.rs:10 pipes references Inferred -> src/lib.rs#sys.doc~2.pipes
+src/lib.rs:10 Pipe references Inferred -> src/lib.rs#sys.doc~2.pipes.Pipe
+src/lib.rs:10 go calls Inferred -> src/lib.rs#sys.doc~2.go
+src/lib.rs:10 gone calls Syntactic -> src/lib.rs#sys.doc~2.gone
+src/lib.rs:12 pipes references Inferred -> src/lib.rs#sys.doc~2.pipes
+src/lib.rs:12 Pipe references Inferred -> src/lib.rs#sys.doc~2.pipes.Pipe
+src/lib.rs:12 go calls Inferred -> src/lib.rs#sys.doc~2.go
+src/lib.rs:12 gone calls Syntactic -> src/lib.rs#sys.doc~2.gone
+src/lib.rs:12 go calls Unresolved unresolved Ambiguous
+src/lib.rs:15 go calls Inferred -> src/lib.rs#sys.doc~2.go
+src/lib.rs:15 gone calls Syntactic -> src/lib.rs#sys.doc~2.gone
+src/lib.rs:20 ours calls Inferred -> src/lib.rs#own.ours
+src/lib.rs:28 ours calls Inferred -> src/lib.rs#own.ours

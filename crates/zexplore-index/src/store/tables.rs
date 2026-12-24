@@ -378,6 +378,7 @@ impl Update<'_> {
         let module = facts.map(|facts| Definition {
             kind: SymbolKind::Module,
             property: false,
+            is_static: false,
             merged: Vec::new(),
             declarations: Vec::new(),
             name: Token {

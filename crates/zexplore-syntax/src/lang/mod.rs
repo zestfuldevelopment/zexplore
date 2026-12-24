@@ -250,6 +250,7 @@ fn new_scope(parent: Option<ScopeId>, kind: ScopeKind) -> Scope {
         bases: Vec::new(),
         names: BTreeMap::new(),
         reassigned: BTreeSet::new(),
+        is_static: false,
     }
 }
 
@@ -398,6 +399,7 @@ impl Builder<'_> {
         self.facts.definitions.push(Definition {
             kind,
             property: false,
+            is_static: false,
             extent,
             name,
             qualified_name,

@@ -124,6 +124,8 @@ The site is the token that names the target. For a call whose callee has no name
 - a keyword argument that sets a field of a Python dataclass
 - `self.x`, read or assigned, where the class body or a base class declares `x`
 
+**One assignment can make every dataclass keyword of a repository `inferred`.** If any code assigns to `__new__` on an object that the source does not identify, as in `klass.__new__ = f`, any dataclass may be the one that it changes. The same holds for `__init__`, and for `dataclasses.dataclass`. The keyword still leads to the same field.
+
 **One token can have several roles. Each role that names a labelled symbol gets an edge,** and a local gets none. Only a token without any such role can be a text match.
 
 | Token | Edges |
@@ -209,6 +211,17 @@ The members of all of them belong to that symbol.
 | An import, export or re-export of the name, also with `type` | Each of them, with one edge for each |
 
 If the one that is meant has merged with others, the target is their common symbol. A function that has merged with a namespace, for example, can still stand beside an interface of the same name.
+
+**A `static` member and one of the objects never merge.** They are two symbols, also with one name, and what stands before the dot decides which one is meant:
+
+| Before the dot | What has the name |
+| --- | --- |
+| The class itself: its name, or `this` in a static method, in the value of a static field or in a static block | A static member or what a namespace of the class exports. If the class has neither, the same of the class that it `extends`. |
+| An object: `new Config()`, a value of the type `Config`, or `this` anywhere else in the class | A member that is not static, also of the classes above |
+| `super` | The class that is extended, on the side where `super` stands |
+| `this` in a computed key, as in `[this.name]() {}` | Neither. It is the `this` around the class. |
+
+`this` in a static method can also be a class below, so a call or a read through it is a `dispatch` to what those have. A static field takes the name from a static method above it, and a call of it is `unresolvable` with the reason `function_value`. A class that is only implemented hands on no static member. If the source does not show which side a value is on, as with `Config | typeof Config`, there is no `exact` edge.
 
 ### Least evidence
 

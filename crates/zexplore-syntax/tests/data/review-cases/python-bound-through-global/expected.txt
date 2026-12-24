@@ -1,6 +1,7 @@
 # swap can run at any time after its def, so only the call above it still means the def. look
 # only reads picks, so nothing binds that again.
 a.py:4 pick calls Syntactic -> a.py#pick
+a.py:7 other references Syntactic -> a.py#other
 a.py:10 picks calls Syntactic -> a.py#picks
 a.py:11 pick calls Unresolved unresolved Ambiguous [a.py#pick]
 a.py:12 pick calls Unresolved unresolved Ambiguous [a.py#pick]
@@ -10,12 +11,15 @@ use.py:1 picks imports Syntactic -> a.py#picks
 use.py:2 pick calls Unresolved unresolved Ambiguous [a.py#pick]
 use.py:3 picks calls Syntactic -> a.py#picks
 g_add.py:2 pick calls Syntactic -> g_add.py#pick
+g_add.py:5 pick references Unresolved unresolved Ambiguous [g_add.py#pick]
 g_add.py:6 pick calls Unresolved unresolved Ambiguous [g_add.py#pick]
 g_del.py:2 pick calls Syntactic -> g_del.py#pick
+g_del.py:5 pick references Unresolved unresolved Ambiguous [g_del.py#pick]
 g_del.py:6 pick calls Unresolved unresolved Ambiguous [g_del.py#pick]
 g_for.py:2 pick calls Syntactic -> g_for.py#pick
 g_for.py:6 pick calls Unresolved unresolved Ambiguous [g_for.py#pick]
 g_import.py:2 pick calls Syntactic -> g_import.py#pick
+g_import.py:5 other imports Syntactic -> a.py#other
 g_import.py:6 pick calls Unresolved unresolved Ambiguous [a.py#other, g_import.py#pick]
 g_nested.py:2 pick calls Syntactic -> g_nested.py#pick
 g_nested.py:7 pick calls Unresolved unresolved Ambiguous [g_nested.py#pick]

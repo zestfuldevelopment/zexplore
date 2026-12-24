@@ -32,6 +32,7 @@ fn function(name: &str, line: u32) -> Definition {
     Definition {
         kind: SymbolKind::Function,
         property: false,
+        is_static: false,
         merged: Vec::new(),
         declarations: Vec::new(),
         name: token(name, line, 5),

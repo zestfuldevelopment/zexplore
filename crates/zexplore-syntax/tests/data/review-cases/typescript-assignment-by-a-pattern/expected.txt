@@ -5,4 +5,5 @@ a.ts:3 port references Inferred -> a.ts#Input.port
 a.ts:4 port references Syntactic -> a.ts#port
 a.ts:4 port references Unresolved unresolved UntypedReceiver
 a.ts:5 ports none
+a.ts:5 port references Inferred -> a.ts#Input.port
 a.ts:6 port references Inferred -> a.ts#Input.port

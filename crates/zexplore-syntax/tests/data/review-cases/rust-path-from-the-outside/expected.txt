@@ -2,8 +2,10 @@
 # turbofish in a pattern is a use of its types, and `{self as d}` brings in the module, also
 # between braces that are nested.
 src/lib.rs:5 State imports Syntactic external
+src/lib.rs:5 kinds references Syntactic external
 src/lib.rs:6 State references Syntactic external
 src/lib.rs:6 On imports Syntactic external
+src/lib.rs:6 kinds references Syntactic external
 src/lib.rs:7 kinds references Syntactic -> src/lib.rs#kinds
 src/lib.rs:7 d none
 src/lib.rs:7 deep imports Syntactic -> src/lib.rs#kinds.deep
@@ -15,6 +17,7 @@ src/lib.rs:12 kinds references Syntactic -> src/lib.rs#kinds
 src/lib.rs:12 deep imports Syntactic -> src/lib.rs#kinds.deep
 src/lib.rs:12 e none
 src/lib.rs:13 deep imports Syntactic -> src/lib.rs#kinds.deep
+src/lib.rs:13 kinds references Syntactic -> src/lib.rs#kinds
 src/lib.rs:14 e references Syntactic -> src/lib.rs#kinds.deep
 src/lib.rs:14 Query references Syntactic -> src/lib.rs#kinds.deep.Query
 src/lib.rs:14 deep references Syntactic -> src/lib.rs#kinds.deep

@@ -1,6 +1,6 @@
 //! What a name means where it is written: lexical scope, imports, re-exports and members.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::rc::Rc;
 
 use super::builtins;
@@ -62,6 +62,9 @@ pub(super) enum Want {
     Type,
     /// What can stand before a dot in a TypeScript type.
     Namespace,
+    /// Anything that a module hands on to a later lookup, whatever that one wants. A Rust macro
+    /// has a namespace of its own and is not among it.
+    Offered,
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -142,6 +145,7 @@ impl World<'_> {
         match want {
             Want::Macro => kind == Some(Macro),
             Want::Value => !(rust && matches!(kind, Some(Macro | Module) | None)),
+            Want::Offered => !(rust && kind == Some(Macro)),
             Want::Call => match kind {
                 // A TypeScript interface or type alias is no value, though a function of the
                 // same name is.
@@ -157,6 +161,36 @@ impl World<'_> {
                 kind,
                 Some(Method | Constant | Variable | Field | Interface | TypeAlias)
             ),
+        }
+    }
+
+    /// Whether the item exists when the code runs. A TypeScript interface or type alias does
+    /// not, nor does a namespace that holds nothing else.
+    fn is_value(&self, item: Item) -> bool {
+        let Item::Def(f, d) = item else { return true };
+        let facts = self.files[f].facts;
+        if facts.language != Language::TypeScript {
+            return true;
+        }
+        match facts.definitions[d].kind {
+            SymbolKind::Interface | SymbolKind::TypeAlias => false,
+            SymbolKind::Module => self.bodies(f, d).any(|s| {
+                let mut bound = facts.scopes[s].names.values().flatten();
+                let of_types = |q: &Qualifier| {
+                    matches!(
+                        q,
+                        Qualifier::Type | Qualifier::Namespace | Qualifier::TypeMember(_)
+                    )
+                };
+                bound.any(|binding| match binding {
+                    Binding::Definition(d) => self.is_value(Item::Def(f, *d)),
+                    _ => true,
+                }) || facts
+                    .sites
+                    .iter()
+                    .any(|site| site.scope == s && !of_types(&site.qualifier))
+            }),
+            _ => true,
         }
     }
 
@@ -185,6 +219,7 @@ impl World<'_> {
         let facts = self.files[file].facts;
         let language = facts.language;
         let mut s = scope;
+        // A `*` further in may bring the name from outside, and would then hide what is found.
         let mut outside = false;
         let mut in_function = false;
         loop {
@@ -205,12 +240,14 @@ impl World<'_> {
                     return Found::Missing;
                 }
                 if let Some(found) = own.and_then(|f| self.filter(f, want, language)) {
+                    trail.guessed |= outside;
                     return found;
                 }
                 match self.globbed(file, s, name, want, trail) {
                     Some(Found::External) => outside = true,
                     Some(found) => {
                         if let Some(found) = self.filter(found, want, language) {
+                            trail.guessed |= outside;
                             return found;
                         }
                     }
@@ -314,10 +351,39 @@ impl World<'_> {
         found.reduce(Found::and)
     }
 
-    /// What `name` means on a TypeScript class itself through a namespace that merged with it or
-    /// with a class above it. A static member in between hides that one, and one of the instance
-    /// does not. The facts do not say which it is, so the answer is then both.
-    fn beside_class(
+    /// Whether the item is a TypeScript class, whose static members are not on its objects.
+    pub(super) fn has_statics(&self, item: Item) -> bool {
+        self.kind_of(item) == Some(SymbolKind::Class)
+            && matches!(item, Item::Def(f, _)
+                if self.files[f].facts.language == Language::TypeScript)
+    }
+
+    /// Whether `this` in `scope` is the class around it and not an object of the class.
+    pub(super) fn is_in_static(&self, file: usize, scope: ScopeId) -> bool {
+        let scopes = &self.files[file].facts.scopes;
+        let inside = |s: &ScopeId| scopes[*s].kind != ScopeKind::Type;
+        std::iter::successors(Some(scope), |s| scopes[*s].parent)
+            .take_while(inside)
+            .any(|s| scopes[s].is_static)
+    }
+
+    /// What a TypeScript class `extends`, which is where its objects and the class itself
+    /// inherit from. What it only implements gives it nothing.
+    pub(super) fn extended(&self, class: Item, trail: &mut Trail) -> Option<Found> {
+        let Item::Def(f, d) = class else { return None };
+        let facts = self.files[f].facts;
+        let body = facts.definitions[d].body?;
+        let sites = self.bases.get(&(f, body)).into_iter().flatten();
+        let mut extends = sites.filter(|site| {
+            let named = &facts.sites[**site].qualifier;
+            !matches!(named, Qualifier::Type | Qualifier::TypeMember(_))
+        });
+        Some(self.base(f, *extends.next()?, trail))
+    }
+
+    /// What a TypeScript class itself declares as `name`: what a namespace beside it exports,
+    /// or a static member.
+    pub(super) fn own_statics(
         &self,
         class: Item,
         name: &str,
@@ -327,47 +393,65 @@ impl World<'_> {
         let Item::Def(f, d) = class else { return None };
         let facts = self.files[f].facts;
         let definition = &facts.definitions[d];
-        if facts.language != Language::TypeScript || definition.kind != SymbolKind::Class {
-            return None;
-        }
         self.note(Key::Members(definition.name.text.clone()));
-        let found = self.of_namespaces(f, d, name, trail);
-        let found = found.and_then(|found| self.filter(found, want, Language::TypeScript));
-        if found.is_some() || !trail.enter(Step::Supertypes(class)) {
-            return found;
+        // A type that the namespace exports is not there when the code runs, so it leaves the
+        // name to a static member.
+        let of_a_value = matches!(want, Want::Value | Want::Call);
+        let fits = |found| {
+            let found = self.filter(found, want, Language::TypeScript)?;
+            let Found::Items(mut items) = found else {
+                return Some(found);
+            };
+            items.retain(|i| !of_a_value || self.is_value(*i));
+            (!items.is_empty()).then_some(Found::Items(items))
+        };
+        if let Some(found) = self.of_namespaces(f, d, name, trail).and_then(fits) {
+            return Some(found);
         }
-        let mut above = None;
-        for body in self.bodies(f, d) {
-            for &site in self.bases.get(&(f, body)).into_iter().flatten() {
-                // What a class only implements gives it nothing.
-                let named = &facts.sites[site].qualifier;
-                let extends = !matches!(named, Qualifier::Type | Qualifier::TypeMember(_));
-                if let Some(base) = self.base(f, site, trail).one().filter(|_| extends) {
-                    above = above.or_else(|| self.beside_class(base, name, want, trail));
-                }
-            }
+        let bound = &facts.scopes[definition.body?].names;
+        let of_name = bound.get(name)?.iter().filter_map(|binding| match binding {
+            Binding::Definition(d) if facts.definitions[*d].is_static => Some(Item::Def(f, *d)),
+            _ => None,
+        });
+        let mut members: Vec<Item> = of_name.collect();
+        // A field takes the name from what stands above, also where it is called.
+        let wanted = match want {
+            Want::Call => Want::Value,
+            want => want,
+        };
+        members.retain(|i| self.fits(*i, wanted, Language::TypeScript));
+        if want == Want::Call
+            && members
+                .iter()
+                .any(|i| self.fits(*i, want, Language::TypeScript))
+        {
+            members.retain(|i| self.fits(*i, want, Language::TypeScript));
         }
-        trail.leave();
-        let own = Found::items(self.declared_members(class, name, want));
-        match (self.filter(own, want, Language::TypeScript), above) {
-            (Some(own @ Found::Items(_)), Some(above)) => Some(own.and(above)),
-            (_, above) => above,
-        }
+        (!members.is_empty()).then(|| Found::items(members))
     }
 
-    /// What `this.name` or `super.name` means where the object is a `ty`. In a static method
-    /// of a TypeScript class it is the class itself, which has what its namespaces export. The
-    /// facts do not say which it is, so the answer is both where both have the name.
-    pub(super) fn on_this(&self, ty: Item, name: &str, want: Want, trail: &mut Trail) -> Found {
-        let found = self.type_member(ty, name, want, trail);
-        match (self.beside_class(ty, name, want, trail), found) {
-            (None, found) => found,
-            (Some(beside), Found::Missing) => {
-                trail.guessed = true;
-                beside
-            }
-            (Some(beside), found) => found.and(beside),
+    /// The member that a TypeScript class itself has as `name`: its own, or the first that a
+    /// class above it has.
+    pub(super) fn static_member(
+        &self,
+        class: Item,
+        name: &str,
+        want: Want,
+        trail: &mut Trail,
+    ) -> Found {
+        if !self.has_statics(class) {
+            return Found::Missing;
         }
+        if let Some(found) = self.own_statics(class, name, want, trail) {
+            return found;
+        }
+        if !trail.enter(Step::Supertypes(class)) {
+            return Found::Missing;
+        }
+        let above = self.extended(class, trail).and_then(|base| base.one());
+        let found = above.map(|base| self.static_member(base, name, want, trail));
+        trail.leave();
+        found.unwrap_or(Found::Missing)
     }
 
     /// Whether `s`, seen from `from` inside it, has `name` as a member only, which a bare
@@ -564,7 +648,7 @@ impl World<'_> {
     ) -> Option<Found> {
         // The first name of a path may be a module that a glob brings in.
         let want = match want {
-            Want::Container => Want::Container,
+            Want::Container | Want::Offered => want,
             _ => Want::Value,
         };
         let facts = self.files[file].facts;
@@ -592,7 +676,7 @@ impl World<'_> {
             }
         }
         // As under two `cfg`s, of which one re-exports a crate.
-        if want == Want::Container && external && !items.is_empty() {
+        if external && !items.is_empty() {
             trail.guessed = true;
         }
         match (items.is_empty(), external) {
@@ -754,12 +838,15 @@ impl World<'_> {
                 _ => Language::Python,
             };
             let found = self.module_member(container, name, trail);
-            return self.filter(found, want, language).unwrap_or(Found::Missing);
+            return self.offers(container, found, want, language, trail);
         };
         let facts = self.files[f].facts;
         let definition = &facts.definitions[d];
         let found = match definition.kind {
-            SymbolKind::Module => self.module_member(container, name, trail),
+            SymbolKind::Module => {
+                let found = self.module_member(container, name, trail);
+                return self.offers(container, found, want, facts.language, trail);
+            }
             SymbolKind::Enum if !definition.merged.is_empty() => {
                 let named = self.of_namespaces(f, d, name, trail);
                 let named = named.and_then(|found| self.filter(found, want, facts.language));
@@ -769,15 +856,28 @@ impl World<'_> {
             | SymbolKind::Enum
             | SymbolKind::Class
             | SymbolKind::Interface
-            | SymbolKind::EnumMember => match self.beside_class(container, name, want, trail) {
-                Some(found) => found,
-                None => self.type_member(container, name, want, trail),
+            | SymbolKind::EnumMember => match self.has_statics(container) {
+                // It fits already. A static field stays in where it is called.
+                true => return self.static_member(container, name, want, trail),
+                false => self.type_member(container, name, want, trail),
             },
             // A method of an object literal is named after the variable that holds it.
             SymbolKind::Constant | SymbolKind::Variable => {
                 let qualified = format!("{}.{name}", definition.qualified_name);
                 let methods = self.methods_named.get(&(f, qualified));
-                Found::items(methods.into_iter().flatten().copied().collect())
+                // Of a class that a variable holds, only the static ones.
+                let is_on_it = |method: &Item| match *method {
+                    Item::Def(f, d) => {
+                        let facts = self.files[f].facts;
+                        let method = &facts.definitions[d];
+                        facts.language != Language::TypeScript
+                            || facts.scopes[method.scope].kind != ScopeKind::Type
+                            || method.is_static
+                    }
+                    _ => true,
+                };
+                let methods = methods.into_iter().flatten().copied();
+                Found::items(methods.filter(is_on_it).collect())
             }
             // Of a TypeScript function, only the namespaces that merged with it.
             SymbolKind::Function if !definition.merged.is_empty() => {
@@ -788,6 +888,58 @@ impl World<'_> {
         };
         self.filter(found, want, facts.language)
             .unwrap_or(Found::Missing)
+    }
+
+    /// The part of what a module offers that fits. What it has can leave the other namespace of
+    /// Rust free, and a `*` may then bring the name from outside.
+    fn offers(
+        &self,
+        module: Item,
+        found: Found,
+        want: Want,
+        language: Language,
+        trail: &mut Trail,
+    ) -> Found {
+        let has = matches!(found, Found::Items(_));
+        match self.filter(found, want, language) {
+            Some(found) => found,
+            None if has && language == Language::Rust && want != Want::Macro => {
+                match self.passes_on_a_crate(module, &mut BTreeSet::new(), trail) {
+                    true => Found::External,
+                    false => Found::Missing,
+                }
+            }
+            None => Found::Missing,
+        }
+    }
+
+    /// Whether a `*` in this Rust module, or in one that it leads to, names something outside.
+    fn passes_on_a_crate(
+        &self,
+        module: Item,
+        seen: &mut BTreeSet<Item>,
+        trail: &mut Trail,
+    ) -> bool {
+        let place = match module {
+            Item::File(f) => Some((f, 0)),
+            Item::Def(f, d) => self.files[f].facts.definitions[d]
+                .body
+                .map(|body| (f, body)),
+            Item::Dir(_) | Item::Open => None,
+        };
+        let Some((file, scope)) = place.filter(|_| seen.insert(module)) else {
+            return false;
+        };
+        let globs = self.globs.get(&(file, scope)).into_iter().flatten();
+        globs
+            .into_iter()
+            .any(|&id| match self.import(file, id, trail) {
+                Found::External => true,
+                Found::Items(items) => items
+                    .into_iter()
+                    .any(|item| self.passes_on_a_crate(item, seen, trail)),
+                _ => false,
+            })
     }
 
     /// What a module offers as `name`.
@@ -848,7 +1000,12 @@ impl World<'_> {
             Some(found) => found,
             None => self.bound(file, scope, name, None, false, trail),
         };
-        let found = own.or_else(|| self.globbed(file, scope, name, Want::Value, trail));
+        let found = match own {
+            Some(Found::Items(items)) if language == Language::Rust => {
+                Some(self.beside_globs(file, scope, name, items, trail))
+            }
+            own => own.or_else(|| self.globbed(file, scope, name, Want::Offered, trail)),
+        };
         let package = match module {
             Item::File(f) => self.files[f].path.strip_suffix("__init__.py"),
             _ => None,
@@ -860,6 +1017,31 @@ impl World<'_> {
             }
             _ => Found::Missing,
         }
+    }
+
+    /// `own`, and what a `*` brings under the same name in a namespace that `own` leaves free.
+    /// A Rust function and a module of one name stand side by side.
+    fn beside_globs(
+        &self,
+        file: usize,
+        scope: ScopeId,
+        name: &str,
+        mut own: Vec<Item>,
+        trail: &mut Trail,
+    ) -> Found {
+        use SymbolKind::*;
+        let is_type = |i: &Item| {
+            let kind = self.kind_of(*i);
+            matches!(
+                kind,
+                None | Some(Module | Struct | Enum | Interface | TypeAlias)
+            )
+        };
+        let has = [false, true].map(|types| own.iter().any(|i| is_type(i) == types));
+        if let Some(Found::Items(more)) = self.globbed(file, scope, name, Want::Offered, trail) {
+            own.extend(more.into_iter().filter(|i| !has[usize::from(is_type(i))]));
+        }
+        Found::items(own)
     }
 
     /// The module `name` inside the Python package at `dir`.
@@ -928,8 +1110,8 @@ impl World<'_> {
         }
     }
 
-    /// The members called `name` that the type declares itself: in its body or inherent impls,
-    /// and in its trait impls.
+    /// The members called `name` that the type declares itself for its objects: in its body or
+    /// inherent impls, and in its trait impls.
     pub(super) fn own_members(&self, ty: Item, name: &str) -> (Vec<Item>, Vec<Item>) {
         let (mut inherent, mut by_trait) = (Vec::new(), Vec::new());
         let Item::Def(f, d) = ty else {
@@ -951,13 +1133,17 @@ impl World<'_> {
                 false => &mut inherent,
             };
             for binding in facts.scopes[scope].names.get(name).into_iter().flatten() {
-                if let Binding::Definition(d) = binding {
+                if let Binding::Definition(d) = binding
+                    && !facts.definitions[*d].is_static
+                {
                     into.push(Item::Def(file, *d));
                 }
             }
             // A Rust field is not bound by its name.
             for &d in self.fields.get(&(file, scope)).into_iter().flatten() {
-                if facts.definitions[d].name.text == name && !into.contains(&Item::Def(file, d)) {
+                let field = &facts.definitions[d];
+                let is_new = !into.contains(&Item::Def(file, d));
+                if field.name.text == name && !field.is_static && is_new {
                     into.push(Item::Def(file, d));
                 }
             }
