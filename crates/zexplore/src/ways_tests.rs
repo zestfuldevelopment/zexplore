@@ -2445,8 +2445,11 @@ struct Reviewed {
     /// The first file defines what is asked about. The question is about the folder `app`.
     files: &'static [(&'static str, &'static str)],
     asked: &'static str,
-    /// The line that uses it when the program runs, or `None` if nothing does.
-    used: Option<(&'static str, u32)>,
+    /// The line and column that the answer has to list or name. It is where the program uses what
+    /// is asked about; for a computed name, where that expression begins. In two rows the engine
+    /// names no place of the use, and it is where the engine sees the form. `None` if nothing
+    /// uses it.
+    at: Option<(&'static str, u32, u32)>,
     expected: Expected,
 }
 
@@ -2454,18 +2457,10 @@ struct Reviewed {
 enum Expected {
     /// The source shows every use. The answer is `complete`, and it lists the use if there is one.
     Complete,
-    /// The answer lists the use or is not `complete`, as in the table above.
-    NotWithout,
-    /// The answer lists the use or names it as a place that it could not decide. For a hole that
-    /// left the answer partial, but no longer said where to look.
+    /// The answer lists the place or names it as one that it could not decide. A partial answer
+    /// is not enough: something else in the project can keep it partial while the use is lost.
     Named,
 }
-
-/// A call that no parser can follow. The TypeScript forms need one: without it, a module that is
-/// handed on leaves nothing open, and the answer is `complete` whatever the engine counts. The
-/// Python forms must not have one: it would keep their answers open whatever the engine says of the
-/// use.
-const OPEN_TS: (&str, &str) = ("app/open.ts", "export function run9(o: any) { o.go(); }\n");
 
 const PACKAGE: (&str, &str) = ("app/__init__.py", "");
 const SCRIPT: (&str, &str) = ("app/s.ts", "function load() { return \"RAN\"; }\n");
@@ -2493,11 +2488,10 @@ fn reviewed() -> Vec<Reviewed> {
                     "app/main.ts",
                     "export function go(k: string) {\n    const { parent: w } = window;\n    return w[k];\n}\n",
                 ),
-                OPEN_TS,
             ],
             asked: "load",
-            used: Some(("app/main.ts", 3)),
-            expected: Expected::NotWithout,
+            at: Some(("app/main.ts", 2, 27)),
+            expected: Expected::Named,
         },
         Reviewed {
             name: "a pattern takes what runs a text out of the global object",
@@ -2507,11 +2501,10 @@ fn reviewed() -> Vec<Reviewed> {
                     "app/main.ts",
                     "export function go(k: string) {\n    const { Function: F } = window;\n    return new F('return this')()[k];\n}\n",
                 ),
-                OPEN_TS,
             ],
             asked: "load",
-            used: Some(("app/main.ts", 3)),
-            expected: Expected::NotWithout,
+            at: Some(("app/main.ts", 3, 12)),
+            expected: Expected::Named,
         },
         Reviewed {
             name: "a pattern takes any name out of the global object",
@@ -2521,11 +2514,10 @@ fn reviewed() -> Vec<Reviewed> {
                     "app/main.ts",
                     "export function go(k: string) {\n    const { Array: x } = window;\n    return x.constructor('return this')()[k];\n}\n",
                 ),
-                OPEN_TS,
             ],
             asked: "load",
-            used: Some(("app/main.ts", 3)),
-            expected: Expected::NotWithout,
+            at: Some(("app/main.ts", 3, 12)),
+            expected: Expected::Named,
         },
         Reviewed {
             name: "beside them, a pattern on an object of the file",
@@ -2535,10 +2527,9 @@ fn reviewed() -> Vec<Reviewed> {
                     "app/main.ts",
                     "export function go(k: string) {\n    const { parent: w } = { parent: { other: 1 } };\n    return w.other + k;\n}\n",
                 ),
-                OPEN_TS,
             ],
             asked: "load",
-            used: None,
+            at: None,
             expected: Expected::Complete,
         },
         Reviewed {
@@ -2550,11 +2541,10 @@ fn reviewed() -> Vec<Reviewed> {
                     "app/main.ts",
                     "import * as ns from './mid.ts';\nexport function go(k: string) {\n    const { 'in-ner': m } = ns;\n    return m[k];\n}\n",
                 ),
-                OPEN_TS,
             ],
             asked: "load",
-            used: Some(("app/main.ts", 4)),
-            expected: Expected::NotWithout,
+            at: Some(("app/main.ts", 4, 12)),
+            expected: Expected::Named,
         },
         Reviewed {
             name: "beside it, a quoted key on an object of the file",
@@ -2564,10 +2554,9 @@ fn reviewed() -> Vec<Reviewed> {
                     "app/main.ts",
                     "export function go(k: string) {\n    const { 'in-ner': m } = { 'in-ner': { other: 1 } };\n    return m.other + k;\n}\n",
                 ),
-                OPEN_TS,
             ],
             asked: "load",
-            used: None,
+            at: None,
             expected: Expected::Complete,
         },
         Reviewed {
@@ -2579,11 +2568,10 @@ fn reviewed() -> Vec<Reviewed> {
                     "app/main.ts",
                     "import ns = require('./mid.ts');\nexport function go(k: string) {\n    return ns.inner[k];\n}\n",
                 ),
-                OPEN_TS,
             ],
             asked: "load",
-            used: Some(("app/main.ts", 3)),
-            expected: Expected::NotWithout,
+            at: Some(("app/main.ts", 1, 21)),
+            expected: Expected::Named,
         },
         Reviewed {
             name: "beside it, `import * as` of a file, used by a written member",
@@ -2593,10 +2581,9 @@ fn reviewed() -> Vec<Reviewed> {
                     "app/main.ts",
                     "import * as ns from './a.ts';\nexport function go(k: string) {\n    return ns.load() + k;\n}\n",
                 ),
-                OPEN_TS,
             ],
             asked: "load",
-            used: Some(("app/main.ts", 3)),
+            at: Some(("app/main.ts", 3, 15)),
             expected: Expected::Complete,
         },
         Reviewed {
@@ -2607,11 +2594,10 @@ fn reviewed() -> Vec<Reviewed> {
                     "app/main.ts",
                     "import { CustomError } from \"./a.ts\";\nexport function read({ message }: Error) {\n    return message;\n}\nread(new CustomError());\n",
                 ),
-                OPEN_TS,
             ],
             asked: "message",
-            used: Some(("app/main.ts", 2)),
-            expected: Expected::NotWithout,
+            at: Some(("app/main.ts", 2, 24)),
+            expected: Expected::Named,
         },
         Reviewed {
             name: "beside it, a destructured value of what the language makes",
@@ -2621,10 +2607,9 @@ fn reviewed() -> Vec<Reviewed> {
                     "app/main.ts",
                     "export function read() {\n    const { message } = new Error(\"x\");\n    return message;\n}\n",
                 ),
-                OPEN_TS,
             ],
             asked: "message",
-            used: None,
+            at: None,
             expected: Expected::Complete,
         },
         Reviewed {
@@ -2638,8 +2623,8 @@ fn reviewed() -> Vec<Reviewed> {
                 ),
             ],
             asked: "load",
-            used: Some(("app/main.py", 4)),
-            expected: Expected::NotWithout,
+            at: Some(("app/main.py", 4, 14)),
+            expected: Expected::Named,
         },
         Reviewed {
             name: "beside it, the built-in type itself",
@@ -2649,7 +2634,7 @@ fn reviewed() -> Vec<Reviewed> {
                 ("app/main.py", "def f(m: list):\n    return m.load()\n"),
             ],
             asked: "load",
-            used: None,
+            at: None,
             expected: Expected::Complete,
         },
         Reviewed {
@@ -2667,8 +2652,8 @@ fn reviewed() -> Vec<Reviewed> {
                 ),
             ],
             asked: "load",
-            used: Some(("app/main.py", 2)),
-            expected: Expected::NotWithout,
+            at: Some(("app/main.py", 2, 15)),
+            expected: Expected::Named,
         },
         Reviewed {
             name: "beside them, the built-in itself after a star",
@@ -2682,7 +2667,7 @@ fn reviewed() -> Vec<Reviewed> {
                 ),
             ],
             asked: "load",
-            used: None,
+            at: None,
             expected: Expected::Complete,
         },
         Reviewed {
@@ -2697,7 +2682,7 @@ fn reviewed() -> Vec<Reviewed> {
                 ),
             ],
             asked: "load",
-            used: Some(("app/main.py", 2)),
+            at: Some(("app/main.py", 2, 12)),
             expected: Expected::Named,
         },
         Reviewed {
@@ -2712,7 +2697,7 @@ fn reviewed() -> Vec<Reviewed> {
                 ),
             ],
             asked: "load",
-            used: None,
+            at: None,
             expected: Expected::Complete,
         },
     ]
@@ -2737,20 +2722,19 @@ fn exp_cov_003_no_form_that_a_review_found_hides_a_use() {
             let result = project.ask(with(question, "scope", scope));
             assert_eq!(subjects(&result).len(), 1, "{}", case.name);
             let is_complete = result.status == Status::Complete;
-            let used = case
-                .used
-                .map(|(path, line)| format!("{}:{line}:", layout.path(n, path)));
-            let has = |places: &[String]| {
-                let used = used.as_deref().expect("a use");
-                places
-                    .iter()
-                    .any(|place| place.rsplit(' ').next().unwrap().starts_with(used))
+            let at = case
+                .at
+                .map(|(path, line, column)| format!("{}:{line}:{column}", layout.path(n, path)));
+            let has = |places: &[String], at: &str| {
+                (places.iter()).any(|place| place.rsplit(' ').next().unwrap() == at)
             };
-            let is_listed = used.is_some() && has(&sites(&result));
+            let at = at.as_deref();
+            let is_listed = at.is_some_and(|at| has(&sites(&result), at));
             let is_right = match case.expected {
-                Expected::Complete => is_complete && (used.is_none() || is_listed),
-                Expected::NotWithout => !is_complete || is_listed,
-                Expected::Named => is_listed || has(&unresolved(&result).0),
+                Expected::Complete => is_complete && (at.is_none() || is_listed),
+                Expected::Named => {
+                    is_listed || has(&unresolved(&result).0, at.expect("a place in this row"))
+                }
             };
             if !is_right {
                 let why = serde_json::to_value(&result).unwrap()["completeness"].to_string();
