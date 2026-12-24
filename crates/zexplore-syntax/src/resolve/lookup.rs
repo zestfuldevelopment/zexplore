@@ -1,6 +1,6 @@
 //! What a name means where it is written: lexical scope, imports, re-exports and members.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::rc::Rc;
 
 use super::builtins;
@@ -188,6 +188,7 @@ impl World<'_> {
         let facts = self.files[file].facts;
         let language = facts.language;
         let mut s = scope;
+        // A `*` further in may bring the name from outside, and would then hide what is found.
         let mut outside = false;
         loop {
             let here = &facts.scopes[s];
@@ -200,12 +201,14 @@ impl World<'_> {
                     return Found::Missing;
                 }
                 if let Some(found) = own.and_then(|f| self.filter(f, want, language)) {
+                    trail.guessed |= outside;
                     return found;
                 }
                 match self.globbed(file, s, name, want, trail) {
                     Some(Found::External) => outside = true,
                     Some(found) => {
                         if let Some(found) = self.filter(found, want, language) {
+                            trail.guessed |= outside;
                             return found;
                         }
                     }
@@ -586,7 +589,7 @@ impl World<'_> {
             }
         }
         // As under two `cfg`s, of which one re-exports a crate.
-        if want == Want::Container && external && !items.is_empty() {
+        if external && !items.is_empty() {
             trail.guessed = true;
         }
         match (items.is_empty(), external) {
@@ -748,12 +751,15 @@ impl World<'_> {
                 _ => Language::Python,
             };
             let found = self.module_member(container, name, trail);
-            return self.filter(found, want, language).unwrap_or(Found::Missing);
+            return self.offers(container, found, want, language, trail);
         };
         let facts = self.files[f].facts;
         let definition = &facts.definitions[d];
         let found = match definition.kind {
-            SymbolKind::Module => self.module_member(container, name, trail),
+            SymbolKind::Module => {
+                let found = self.module_member(container, name, trail);
+                return self.offers(container, found, want, facts.language, trail);
+            }
             SymbolKind::Enum if !definition.merged.is_empty() => {
                 let named = self.of_namespaces(f, d, name, trail);
                 let named = named.and_then(|found| self.filter(found, want, facts.language));
@@ -782,6 +788,58 @@ impl World<'_> {
         };
         self.filter(found, want, facts.language)
             .unwrap_or(Found::Missing)
+    }
+
+    /// The part of what a module offers that fits. What it has can leave the other namespace of
+    /// Rust free, and a `*` may then bring the name from outside.
+    fn offers(
+        &self,
+        module: Item,
+        found: Found,
+        want: Want,
+        language: Language,
+        trail: &mut Trail,
+    ) -> Found {
+        let has = matches!(found, Found::Items(_));
+        match self.filter(found, want, language) {
+            Some(found) => found,
+            None if has && language == Language::Rust && want != Want::Macro => {
+                match self.passes_on_a_crate(module, &mut BTreeSet::new(), trail) {
+                    true => Found::External,
+                    false => Found::Missing,
+                }
+            }
+            None => Found::Missing,
+        }
+    }
+
+    /// Whether a `*` in this Rust module, or in one that it leads to, names something outside.
+    fn passes_on_a_crate(
+        &self,
+        module: Item,
+        seen: &mut BTreeSet<Item>,
+        trail: &mut Trail,
+    ) -> bool {
+        let place = match module {
+            Item::File(f) => Some((f, 0)),
+            Item::Def(f, d) => self.files[f].facts.definitions[d]
+                .body
+                .map(|body| (f, body)),
+            Item::Dir(_) => None,
+        };
+        let Some((file, scope)) = place.filter(|_| seen.insert(module)) else {
+            return false;
+        };
+        let globs = self.globs.get(&(file, scope)).into_iter().flatten();
+        globs
+            .into_iter()
+            .any(|&id| match self.import(file, id, trail) {
+                Found::External => true,
+                Found::Items(items) => items
+                    .into_iter()
+                    .any(|item| self.passes_on_a_crate(item, seen, trail)),
+                _ => false,
+            })
     }
 
     /// What a module offers as `name`.
