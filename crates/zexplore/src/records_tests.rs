@@ -1300,6 +1300,18 @@ fn exp_cov_003_a_default_export_in_a_statement_of_its_own_counts() {
                 let mut uses = sites(&result).into_iter();
                 let is_use = uses.any(|site| site.contains(" app/use.ts:2:"));
                 let is_seen = is_named || is_first || is_use;
+                // Either way of writing the key: no use where another symbol is the default
+                // export, and one where the file itself exports this one by its name.
+                let is_its_own = own.contains("default go;") || own.contains("go as ");
+                let finds_it = is_its_own && !own.contains("(go as ");
+                assert_eq!(is_use, finds_it, "{own}{other}{app}");
+                if take.contains('"') {
+                    // Careful, though complete would be right where the place is no use, or is
+                    // listed as one: a quoted key isn't read as a written name (ZEXP-134), see
+                    // ZEXP-150.
+                    assert_eq!(result.status, Status::Partial, "{own}{other}{app}");
+                    continue;
+                }
                 assert_eq!(is_seen, is_open, "{own}{other}{app}{places:?}");
                 assert_eq!(
                     result.status == Status::Partial,
