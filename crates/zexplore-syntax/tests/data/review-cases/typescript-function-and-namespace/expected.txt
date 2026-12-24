@@ -1,0 +1,6 @@
+# The namespace is part of the function. A call of parse does not run the namespace's own code.
+a.ts:4 parse calls Syntactic -> a.ts#parse
+a.ts:6 strict calls Syntactic -> a.ts#parse.strict
+a.ts:8 parse references Syntactic -> a.ts#parse
+a.ts:8 strict calls Syntactic -> a.ts#parse.strict
+a.ts:9 parse calls Syntactic -> a.ts#parse

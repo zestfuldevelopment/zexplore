@@ -7,6 +7,7 @@ use std::path::PathBuf;
 use std::process::{Command, Output};
 use zexplore::engine::Engine;
 use zexplore::request::Request;
+use zexplore_ask::Pace;
 use zexplore_index::update::Updater;
 use zexplore_index::worktree::{Scope, Worktree};
 
@@ -73,13 +74,37 @@ impl Folder {
     }
 
     fn sample(&self) -> Output {
+        self.sample_with(&[])
+    }
+
+    fn sample_with(&self, more: &[&str]) -> Output {
         let folders = ["whole", "copy", "work", "out"].map(|name| self.path(name));
         let options = ["--repository", "--copy", "--work", "--out"];
         let args = options
             .iter()
             .zip(&folders)
             .flat_map(|(o, f)| [*o, f.as_str()]);
-        run(["sample"].into_iter().chain(args))
+        run(["sample"]
+            .into_iter()
+            .chain(args)
+            .chain(more.iter().copied()))
+    }
+
+    /// The bytes of everything that `sample` writes.
+    fn lists(&self) -> Vec<Vec<u8>> {
+        let names = ["reported", "complete", "folders", "definitions"];
+        let names = names.map(|name| format!("{name}.jsonl")).into_iter();
+        let names = names.chain(["run.json".to_string()]);
+        names
+            .map(|name| fs::read(self.0.join("out").join(name)).unwrap())
+            .collect()
+    }
+
+    /// Empties the folder for the lists, and leaves these answers from an earlier run.
+    fn begin_again(&self, kept: &[u8]) {
+        fs::remove_dir_all(self.0.join("out")).unwrap();
+        fs::create_dir_all(self.0.join("out")).unwrap();
+        fs::write(self.0.join("work/answers.jsonl"), kept).unwrap();
     }
 
     fn lines(&self, name: &str) -> Vec<Value> {
@@ -221,7 +246,9 @@ fn exp_acc_001_the_lists_are_those_worked_out_by_hand() {
 
     // Whoever runs it learns numbers, and no name or place.
     let of = |questions: u32, complete: u32| json!({"questions": questions, "complete_answers": complete, "answers_with_links": 0});
-    let counts = json!({"reported": 7, "definitions": 5, "whole": of(3, 0), "copy": of(3, 2), "folders": of(4, 4)});
+    let counts = json!({"reported": 7, "definitions": 5, "whole": of(3, 0), "copy": of(3, 2), "folders": of(4, 4),
+        // By hand: 14 in `reported`, 5 definitions, 9 in the copy and 9 in the folders.
+        "places": 37, "places_that_do_not_exist": 0});
     assert_eq!(run["counts"], counts);
 
     // A list is frozen once it is there.
@@ -523,4 +550,165 @@ fn exp_acc_005_the_scorer_reads_the_answers_unchanged() {
     let report = serde_json::to_value(report).unwrap();
     assert_eq!(report["passed"], true, "{report:#}");
     assert_eq!(report["languages"]["python"]["references"]["recall"], 1.0);
+}
+
+/// A long run can be stopped. What it had is kept, and the lists come out the same.
+#[test]
+fn exp_acc_001_a_run_that_was_stopped_goes_on_and_ends_with_the_same_bytes() {
+    let f = Folder::new("goes-on");
+    f.repository("whole", &[&CODE[..], &[SCRIPT]].concat());
+    f.repository("copy", &CODE);
+    let output = f.sample();
+    f.recorded(&output);
+    // How far it is, and no name.
+    let progress = "whole: 3 of 3\ndefinitions: 3 of 3\nfolders: 4 of 4\ncopy: 3 of 3\n";
+    assert_eq!(said(&output), progress);
+    let (expected, kept) = (f.lists(), fs::read(f.0.join("work/answers.jsonl")).unwrap());
+
+    // Stopped after each part, in the middle of a line, and before anything was kept.
+    let ends = kept.iter().enumerate().filter(|(_, b)| **b == b'\n');
+    let ends: Vec<usize> = ends.map(|(at, _)| at + 1).collect();
+    assert_eq!(ends.len(), 5);
+    let progress: Vec<&str> = progress.split_inclusive('\n').collect();
+    for (cut, done) in [
+        (0, 0),
+        (20, 0),
+        (ends[0], 0),
+        (ends[1], 1),
+        (ends[2] + 30, 2),
+        (ends[4], 4),
+    ] {
+        f.begin_again(&kept[..cut]);
+        let output = f.sample();
+        f.recorded(&output);
+        assert_eq!(said(&output), progress[done..].concat(), "cut at {cut}");
+        assert!(f.lists() == expected, "cut at {cut}");
+        assert!(
+            fs::read(f.0.join("work/answers.jsonl")).unwrap() == kept,
+            "cut at {cut}"
+        );
+    }
+
+    // It takes what is there, instead of asking again.
+    let text = String::from_utf8(kept.clone()).unwrap();
+    f.begin_again(
+        text.replacen("several_symbols", "from_the_file", 1)
+            .as_bytes(),
+    );
+    f.recorded(&f.sample());
+    let complete = fs::read_to_string(f.0.join("out/complete.jsonl")).unwrap();
+    assert!(complete.contains("from_the_file"), "{complete}");
+}
+
+#[test]
+fn exp_acc_001_kept_answers_of_another_engine_or_other_files_are_refused() {
+    let f = Folder::new("another");
+    f.repository("whole", &CODE);
+    f.repository("copy", &CODE);
+    f.recorded(&f.sample());
+    let path = f.0.join("work/answers.jsonl");
+    let kept = fs::read_to_string(&path).unwrap();
+    let refused = |why: &str| {
+        fs::remove_dir_all(f.0.join("out")).unwrap();
+        fs::create_dir_all(f.0.join("out")).unwrap();
+        let output = f.sample();
+        assert_eq!(
+            (output.status.code(), said(&output)),
+            (Some(2), format!("zexplore-ask: {why}\n"))
+        );
+        assert_eq!(fs::read_dir(f.0.join("out")).unwrap().count(), 0);
+    };
+    let program = format!(
+        "{:x}",
+        Sha256::digest(fs::read(env!("CARGO_BIN_EXE_zexplore-ask")).unwrap())
+    );
+    assert!(kept.contains(&program));
+    fs::write(&path, kept.replace(&program, &"0".repeat(64))).unwrap();
+    refused(
+        "the kept answers were made with another program. Begin again with an empty work folder",
+    );
+    fs::write(&path, kept.replacen("{\"answers\"", "{\"answer\"", 1)).unwrap();
+    refused("the kept answers are damaged. Begin again with an empty work folder");
+
+    // Another run holds the folder.
+    fs::write(&path, &kept).unwrap();
+    let held = fs::File::options()
+        .write(true)
+        .open(f.0.join("work/answers.lock"));
+    let held = held.unwrap();
+    held.lock().unwrap();
+    refused("another run is using this work folder");
+    // One that is about to end is only waited for.
+    f.begin_again(kept.as_bytes());
+    std::thread::scope(|scope| {
+        scope.spawn(|| {
+            std::thread::sleep(std::time::Duration::from_millis(300));
+            held.unlock().unwrap();
+        });
+        f.recorded(&f.sample());
+    });
+
+    // A file that zexplore does not read counts too, because an answer can depend on it.
+    f.write("copy/notes.txt", "parse\n");
+    refused("the kept answers were made from other files. Begin again with an empty work folder");
+
+    // An index that no run of this program left there is not removed.
+    fs::remove_file(&path).unwrap();
+    refused("the work folder is not empty");
+    assert!(f.0.join("work/index-whole").exists());
+}
+
+/// More names than fit in one block, so that a run can stop between two blocks of one part.
+#[test]
+fn exp_acc_001_the_number_of_threads_changes_no_byte() {
+    let f = Folder::new("threads");
+    let code = (0..24).map(|n| format!("def f{n}():\n    f{}()\n", (n * 7 + 1) % 24));
+    let code: String = code.collect();
+    f.repository("whole", &[("app/code.py", &code)]);
+    f.repository("copy", &[("app/code.py", &code)]);
+    let kept = || fs::read(f.0.join("work/answers.jsonl")).unwrap();
+    let sample = |threads: usize| {
+        let [whole, copy, work, out] = ["whole", "copy", "work", "out"].map(|name| f.0.join(name));
+        zexplore_ask::sample(&whole, &copy, &work, &out, Pace { threads, block: 10 }).unwrap()
+    };
+
+    let run = sample(4);
+    assert_eq!(run["counts"]["reported"], 24);
+    assert_eq!(run["counts"]["folders"]["complete_answers"], 24);
+    let (expected, four) = (f.lists(), kept());
+    f.begin_again(b"");
+    sample(1);
+    assert!(f.lists() == expected && kept() == four);
+
+    // Three blocks for each of the four parts, after the first line. One run began, stopped at
+    // any of these places or in the middle of the next line, and another goes on.
+    let ends = four.iter().enumerate().filter(|(_, b)| **b == b'\n');
+    let ends: Vec<usize> = ends.map(|(at, _)| at + 1).collect();
+    assert_eq!(ends.len(), 1 + 4 * 3);
+    for (at, end) in ends.into_iter().enumerate() {
+        f.begin_again(&four[..(end + 50 * (at % 2)).min(four.len())]);
+        sample([1, 4][at / 2 % 2]);
+        assert!(f.lists() == expected && kept() == four, "after line {at}");
+    }
+
+    for wrong in [
+        &["--threads", "0"][..],
+        &["--threads", "many"],
+        &["--threads"],
+        &["--thread", "1"],
+    ] {
+        assert_eq!(f.sample_with(wrong).status.code(), Some(2));
+    }
+}
+
+#[test]
+fn exp_acc_001_the_program_takes_the_number_of_threads() {
+    let f = Folder::new("one-thread");
+    f.repository("whole", &CODE);
+    f.repository("copy", &CODE);
+    f.recorded(&f.sample());
+    let expected = f.lists();
+    f.begin_again(b"");
+    f.recorded(&f.sample_with(&["--threads", "1"]));
+    assert!(f.lists() == expected);
 }

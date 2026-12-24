@@ -401,7 +401,7 @@ impl World<'_> {
                 let Some(class) = self.self_type(file, site.scope, trail) else {
                     return Answer::Unresolved(Reason::UntypedReceiver);
                 };
-                match self.type_member(class, name, want, trail) {
+                match self.on_this(class, name, want, trail) {
                     Found::Items(items) => {
                         let (own, _) = self.own_members(class, name);
                         let trusted = language != Language::Rust
@@ -527,6 +527,30 @@ impl World<'_> {
         matches!(item, Item::Def(f, d) if self.files[f].facts.definitions[d].property)
     }
 
+    /// Whether a namespace merged with this function, so that its members are named.
+    fn has_namespace(&self, item: Item) -> bool {
+        matches!(item, Item::Def(f, d) if {
+            let definition = &self.files[f].facts.definitions[d];
+            definition.kind == SymbolKind::Function && !definition.merged.is_empty()
+        })
+    }
+
+    /// Whether an interface declares the member, also one that merged with a class. What runs
+    /// is written somewhere else.
+    fn is_of_interface(&self, item: Item) -> bool {
+        let Item::Def(f, d) = item else { return false };
+        let facts = self.files[f].facts;
+        let scope = facts.definitions[d].scope;
+        let of = facts.scopes[scope].definition;
+        of.is_some_and(|of| {
+            let of = &facts.definitions[of];
+            of.kind == SymbolKind::Interface
+                || of.kind == SymbolKind::Class
+                    && facts.scopes[scope].kind == ScopeKind::Type
+                    && of.merged.contains(&scope)
+        })
+    }
+
     /// What a write to the declared `name` uses: the variable or field of this file that
     /// declares it, from `scope` outwards. There is a certain link only if that is all that
     /// binds the name. With an import, a function, a class or a type alias beside it, in
@@ -628,7 +652,8 @@ impl World<'_> {
             }
             // A subtype may only inherit the same method.
             let others: Vec<Item> = below.iter().copied().filter(|o| *o != item).collect();
-            let declared_only = self.kind_of(class) == Some(SymbolKind::Interface);
+            let declared_only =
+                self.kind_of(class) == Some(SymbolKind::Interface) || self.is_of_interface(item);
             if declared_only || !others.is_empty() {
                 return Answer::Dispatch(item, others, evidence);
             }
@@ -860,7 +885,7 @@ impl World<'_> {
             for base in bases {
                 match base.one() {
                     Some(base) => {
-                        if let Found::Items(items) = self.type_member(base, name, want, trail) {
+                        if let Found::Items(items) = self.on_this(base, name, want, trail) {
                             return Answer::To(items, Syntactic);
                         }
                     }
@@ -924,7 +949,7 @@ impl World<'_> {
                     Found::Items(found) => {
                         // A module's and a class's members are named. An object may change.
                         let evidence = match kind {
-                            _ if module => Syntactic,
+                            _ if module || self.has_namespace(item) => Syntactic,
                             Some(k) if Self::is_type(k) && language != Language::Rust => Syntactic,
                             _ => Inferred,
                         };

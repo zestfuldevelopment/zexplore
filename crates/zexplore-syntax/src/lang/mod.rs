@@ -133,6 +133,8 @@ fn on_this_thread(grammar: Grammar, source: &[u8]) -> FileFacts {
         assigned: Vec::new(),
         assigned_on: Vec::new(),
         accessors: HashMap::new(),
+        merges: HashMap::new(),
+        merged_into: None,
         signatures: Vec::new(),
         accessor: None,
         facts: FileFacts {
@@ -296,6 +298,11 @@ struct Builder<'a> {
     /// The properties of TypeScript types that have an accessor so far: the scope of the
     /// members, whether it is static, and the name.
     accessors: HashMap<(ScopeId, bool, String), DefinitionId>,
+    /// The TypeScript declarations that merge, by the id of the node: their symbol, and whether
+    /// it stands there.
+    merges: HashMap<usize, (DefinitionId, bool)>,
+    /// The symbol of the last declaration that merged.
+    merged_into: Option<DefinitionId>,
     /// The overload signatures of the definition that is about to be read.
     signatures: Vec<Declaration>,
     /// Set while a Python function that is an accessor of a property is about to be read.
@@ -386,6 +393,7 @@ impl Builder<'_> {
             qualified_name,
             scope,
             body: None,
+            merged: Vec::new(),
             declarations,
         });
         self.facts.definitions.len() - 1
@@ -437,6 +445,43 @@ impl Builder<'_> {
         let text = self.text(name);
         self.bind_name(scope, text, Binding::Definition(id));
         id
+    }
+
+    /// [`Self::define`] for a declaration that may merge with others. Also says whether its
+    /// symbol stands here.
+    fn define_or_merge(
+        &mut self,
+        kind: SymbolKind,
+        name: Node,
+        first: u32,
+        whole: Node,
+        scope: ScopeId,
+    ) -> (DefinitionId, bool) {
+        let Some(&(def, stands_here)) = self.merges.get(&whole.id()) else {
+            return (self.define(kind, name, first, whole, scope), true);
+        };
+        let place = Self::declaration(name, first, whole);
+        let signatures = std::mem::take(&mut self.signatures);
+        let definition = &mut self.facts.definitions[def];
+        definition.declarations.extend(signatures);
+        match stands_here {
+            true => definition.extent = place.extent,
+            false => definition.declarations.push(place),
+        }
+        self.merged_into = Some(def);
+        (def, stands_here)
+    }
+
+    /// The scope for the members of a declaration that [`Self::define_or_merge`] read.
+    fn member_scope(&mut self, of: (DefinitionId, bool), kind: ScopeKind) -> ScopeId {
+        let (def, stands_here) = of;
+        if stands_here {
+            return self.body(def, kind);
+        }
+        let scope = self.scope(self.facts.definitions[def].scope, kind);
+        self.facts.scopes[scope].definition = Some(def);
+        self.facts.definitions[def].merged.push(scope);
+        scope
     }
 
     fn bind_name(&mut self, scope: ScopeId, name: String, binding: Binding) {

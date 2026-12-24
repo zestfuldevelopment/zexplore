@@ -1361,3 +1361,122 @@ fn exp_cov_001_the_pilot_takes_only_the_selection_its_digest_was_made_from() {
     }
     assert!(world.events("start").is_empty());
 }
+
+/// A run that follows another in its block has its own reading, made directly
+/// before it starts.
+#[test]
+fn exp_cost_001_a_reading_comes_directly_before_each_codex_session() {
+    let world = World::new();
+    world.small(&["", ""], &[""]);
+    world.complete("screen");
+    world.complete("pilot");
+    let entries = world.ledger();
+    let mut seen = 0;
+    for (n, entry) in entries.iter().enumerate() {
+        if entry["event"] == "start" && entry["cli"] == "codex" {
+            let before = &entries[n - 1];
+            assert_eq!(before["event"], "reading", "{entry}");
+            assert_eq!(before["after"], false);
+            assert_eq!(before["id"], entry["id"]);
+            seen += 1;
+        }
+    }
+    assert!(seen >= 3, "{seen}");
+}
+
+#[test]
+fn exp_cost_001_a_codex_session_past_ninety_percent_waits_for_a_person() {
+    let world = World::new();
+    world.small(&[""], &[]);
+    let request = json!({"id": "a", "cli": "codex", "model": "gpt-6.3-astra",
+        "effort": "medium", "prompt": "Grade. FAKE:used=91"});
+    world.write("request.json", &request.to_string());
+    let path = world.at("request.json").display().to_string();
+    world.output(&["send", &world.study_file(), &world.dir(), &path]);
+    let end = &world.events("end")[0];
+    let why = end["halt"]["why"].as_str().unwrap_or_default();
+    assert!(why.contains("passed 90% during"), "{end}");
+    assert_eq!(end["halt"]["until_unix_s"], Value::Null, "{end}");
+}
+
+#[test]
+fn exp_cost_001_a_block_that_may_not_start_is_not_begun() {
+    let world = World::new();
+    world.small(&[], &["FAKE:tokens=12000000"]);
+    world.stops("pilot", "would pass the approved 25000000");
+    let begun = world.events("block").len();
+    world.stops("pilot", "would pass the approved 25000000");
+    assert_eq!(world.events("block").len(), begun);
+}
+
+/// The totals of a session that was cut off leave out the request in flight.
+#[test]
+fn exp_cost_001_the_total_of_an_interrupted_session_is_only_a_lower_bound() {
+    for (basis, tokens) in [("interrupted", Value::Null), ("final", json!(110))] {
+        let world = World::new();
+        world.small(&[""], &[]);
+        let lines = [
+            json!({"event": "open", "real": false}),
+            json!({"event": "start", "id": "old.a1", "run": "old", "kind": "screen",
+                "cli": "claude", "at_ms": 0}),
+        ];
+        let text: String = lines.iter().map(|l| format!("{l}\n")).collect();
+        std::fs::write(world.dir.path().join("ledger.jsonl"), text).unwrap();
+        let run = world.dir.path().join("runs/old.a1");
+        std::fs::create_dir_all(&run).unwrap();
+        let record = json!({"class": "timed_out", "wall_ms": 5, "exit": {"kind": "timed_out"},
+            "usage": {"basis": basis, "requests": [], "tree": {"input_total": 100, "output": 10}}});
+        std::fs::write(run.join("record.json"), record.to_string()).unwrap();
+        match basis {
+            "final" => world.complete("screen"),
+            _ => drop(world.stops("screen", "old.a1 is unknown (at least 110)")),
+        }
+        let end = &world.events("end")[0];
+        assert_eq!((&end["tokens"], &end["at_least"]), (&tokens, &json!(110)));
+    }
+}
+
+/// No login exists here, and Codex has no control, so no real session starts.
+#[test]
+fn exp_cov_001_a_control_counts_only_if_it_passed_whole_with_this_binary_and_version() {
+    let world = World::new();
+    world.study(&real_corpus(), |_| {});
+    let frozen = world.output(&["freeze", &world.study_file()]);
+    let frozen: Value = serde_json::from_slice(&frozen.stdout).unwrap();
+    world.study(&real_corpus(), |s| {
+        s["corpus_sha256"] = frozen["corpus_sha256"].clone();
+        s["login"] = json!("subscription");
+        s["controls"] = json!({"claude": "claude.json"});
+        s["earlier"] = json!({"session-1": 1});
+    });
+    world.tell(&["init", &world.study_file(), &world.dir()]);
+    world.tell(&["charge", &world.dir(), "session-1", "1", "a test"]);
+    let same = digest::sha256(&std::fs::read(world.at("claude")).unwrap());
+    let refused_with = |failures: Value, class: &str, binary: &str, why: &str| {
+        let report = json!({"failures": failures, "record": {"run_id": "c", "class": class,
+            "cli_sha256": binary, "usage": {"basis": "final", "retries_seen": 0,
+                "tree": {"input_total": 10, "output": 5}}}});
+        world.write("claude.json", &report.to_string());
+        let file = world.at("claude.json").display().to_string();
+        world.output(&["charge-control", &world.dir(), &file]);
+        let out = world.output(&["run", &world.study_file(), &world.dir(), "screen"]);
+        let said = String::from_utf8_lossy(&out.stderr);
+        assert!(!out.status.success() && said.contains(why), "{why}: {said}");
+        assert!(world.events("start").is_empty());
+    };
+    // Nothing but the list of failures is wrong with these.
+    for bad in [json!(["a probe got through"]), Value::Null, json!("none")] {
+        let why = "the negative control did not pass";
+        refused_with(bad, "completed", &same, why);
+    }
+    let refused = |class: &str, binary: &str, why: &str| {
+        refused_with(json!([]), class, binary, why);
+    };
+    refused("contaminated", &same, "the negative control did not pass");
+    refused("completed", "other", "made with another binary");
+    // Nothing is wrong with this one, and the next CLI is looked at.
+    refused("completed", &same, "controls.codex is needed");
+    let other = "#!/bin/sh\necho '2.1.357 (Claude Code)'\n";
+    std::fs::write(world.at("claude"), other).unwrap();
+    refused("completed", &same, "the protocol pins 2.1.356");
+}
