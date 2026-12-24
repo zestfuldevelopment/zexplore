@@ -31,6 +31,7 @@ use zexplore_index::store::{
     DefinitionKey, First, Open, OpenError, OutsideImport, Problem, Reader, StoredDefinition,
     StoredFile, StoredSite, View, is_looked_up,
 };
+use zexplore_index::update::is_built_for;
 use zexplore_index::worktree::{
     Entry, Known, ListError, Listing, Scope, Worktree, changes, digest,
 };
@@ -49,6 +50,9 @@ pub struct Engine {
     /// The directory that holds the index.
     pub index: PathBuf,
     pub configuration: Sha256,
+    /// Lets a test ask an index of everything under a narrower grant. No other build has this.
+    #[cfg(test)]
+    pub(crate) forces_a_grant_on_a_wider_index: bool,
 }
 
 /// Why there is no answer.
@@ -119,6 +123,13 @@ impl Engine {
         started: Instant,
         checked: impl FnOnce(),
     ) -> Result<Answered, Failed> {
+        let is_own = is_built_for(&self.configuration, &self.worktree);
+        #[cfg(test)]
+        let is_own = is_own || self.forces_a_grant_on_a_wider_index;
+        if !is_own {
+            let text = "the index was not built for what this caller may read";
+            return Err(Failed(FailureCode::InternalError, text.into()));
+        }
         let need = Need::of(&accepted.query);
         let path = match &accepted.query {
             Query::Definitions { path, .. } | Query::References { path, .. } => path.as_ref(),

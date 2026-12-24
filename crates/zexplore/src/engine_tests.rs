@@ -9,6 +9,7 @@ use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use zexplore_index::data;
 use zexplore_index::store::{Content, StoredFile, Writer};
+use zexplore_index::update::Updater;
 use zexplore_syntax::edges::{Edge, Outcome, Target};
 use zexplore_syntax::facts::{FileFacts, Position, Token};
 use zexplore_syntax::lang::extract;
@@ -64,14 +65,21 @@ impl Project {
         let dir = std::env::temp_dir().join(format!("zx-engine-{process}-{number}-{name}"));
         fs::create_dir_all(dir.join("files")).unwrap();
         fs::create_dir(dir.join("index")).unwrap();
+        let worktree = || Worktree {
+            root: dir.join("files"),
+            grant: Scope::whole(),
+            outer_ignore_rules: String::new(),
+        };
+        let index = dir.join("index");
+        let updater = Updater {
+            worktree: worktree(),
+            index: index.clone(),
+        };
         let engine = Engine {
-            worktree: Worktree {
-                root: dir.join("files"),
-                grant: Scope::whole(),
-                outer_ignore_rules: String::new(),
-            },
-            index: dir.join("index"),
-            configuration: Sha256::try_from("c".repeat(64)).unwrap(),
+            worktree: worktree(),
+            index,
+            configuration: updater.configuration(),
+            forces_a_grant_on_a_wider_index: false,
         };
         Project {
             dir,
@@ -86,6 +94,11 @@ impl Project {
         }
         project.index(edges);
         project
+    }
+    /// Leaves the index as it is. The product never does this: each grant has an index of its own.
+    fn force_a_grant_on_a_wider_index(&mut self, grant: Scope) {
+        self.engine.worktree.grant = grant;
+        self.engine.forces_a_grant_on_a_wider_index = true;
     }
     fn write(&self, path: &str, text: impl AsRef<[u8]>) {
         let path = self.engine.worktree.root.join(path);
@@ -736,7 +749,7 @@ fn exp_iso_001_an_answer_tells_nothing_from_outside_the_grant() {
         search("eval"),
     ];
     let answers = |project: &mut Project| {
-        project.engine.worktree.grant = Scope::paths(&["src"]).unwrap();
+        project.force_a_grant_on_a_wider_index(Scope::paths(&["src"]).unwrap());
         requests.clone().map(|request| {
             let mut result = project.ask(request);
             result.usage.wall_ms = None;
@@ -764,6 +777,47 @@ fn exp_iso_001_an_answer_tells_nothing_from_outside_the_grant() {
             }
         }
     }
+}
+
+/// The resolver has used the hidden file, so what is left after the comparison with the grant still
+/// says that it exists. This is why the engine refuses such an index.
+#[test]
+fn exp_iso_001_an_index_for_a_wider_grant_is_refused() {
+    let call = "import { load } from \"../secret/a\";\nload();\n";
+    let load = "export function load() {}\n";
+    let (call, own) = (("src/app.ts", call), ("src/b.ts", load));
+    let hidden = ("secret/a.ts", load);
+    let mut project = records::resolved("wider", &[call, hidden, own]);
+    let grant = Scope::paths(&["src"]).unwrap();
+    let questions = [definitions("load"), references("load"), search("load")];
+
+    project.engine.worktree.grant = grant.clone();
+    for question in questions {
+        let result = serde_json::to_value(project.ask(question)).unwrap();
+        assert_eq!(result["status"], "failed", "{result}");
+        assert_eq!(result["failure"]["code"], "internal_error", "{result}");
+        let text = result.to_string();
+        let digest = &project.engine.configuration.as_str()[..12];
+        for part in ["secret", "src", digest] {
+            assert!(!text.contains(part), "{part}: {text}");
+        }
+    }
+
+    project.force_a_grant_on_a_wider_index(grant.clone());
+    let from_wider = project.ask(references("load"));
+    let updater = Updater {
+        worktree: Worktree {
+            root: project.engine.worktree.root.clone(),
+            grant,
+            outer_ignore_rules: String::new(),
+        },
+        index: project.engine.index.clone(),
+    };
+    updater.update(Default::default()).unwrap();
+    project.engine.configuration = updater.configuration();
+    project.engine.forces_a_grant_on_a_wider_index = false;
+    let from_own = project.ask(references("load"));
+    assert_ne!(unresolved(&from_wider), unresolved(&from_own));
 }
 
 #[test]

@@ -1661,7 +1661,8 @@ fn ask_all(cases: &[(usize, Case)]) -> (usize, Vec<String>) {
     let configuration = updater.configuration();
     let (mut complete, mut wrong) = (0, vec![]);
     for (n, case) in cases {
-        project.engine.worktree.grant = Scope::paths(&[format!("case{n}")]).unwrap();
+        let grant = Scope::paths(&[format!("case{n}")]).unwrap();
+        project.force_a_grant_on_a_wider_index(grant);
         project.engine.configuration = configuration.clone();
         // The file that calls it can have a variable of the same name.
         let own = format!("case{n}/{}", case.files[0].0);

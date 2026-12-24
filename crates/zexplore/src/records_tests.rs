@@ -1634,7 +1634,8 @@ fn other_answers(cases: &[Asked]) -> Vec<String> {
         project.engine.configuration = updater.configuration();
         let mut wrong = vec![];
         for (n, (files, path, scope, is_complete)) in part {
-            project.engine.worktree.grant = Scope::paths(&[format!("case{n}")]).unwrap();
+            let grant = Scope::paths(&[format!("case{n}")]).unwrap();
+            project.force_a_grant_on_a_wider_index(grant);
             let question = in_file(&own(n, "go"), &own(n, &format!("case{n}/{path}")));
             let folder = format!("case{n}/{scope}");
             let question = with(question, "scope", json!([folder.trim_end_matches('/')]));
