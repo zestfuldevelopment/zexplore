@@ -61,28 +61,42 @@ fn exp_acc_005_no_fixture_no_query_and_no_floor_is_left_out() {
         .collect();
     let floored = floors["fixtures"].as_object().unwrap();
     assert_eq!(folders, floored.keys().cloned().collect());
-    let questions = zexplore_eval::score::questions(&fixtures).unwrap();
+
+    // Both questions about each name that is not a module's, and each labelled one.
+    let mut expected = BTreeSet::new();
     for fixture in &folders {
         let labels = read(fixtures.join(fixture).join("labels.json"));
         let symbols = labels["symbols"].as_array().unwrap();
+        let mut add = |operation: &Value, name: &Value, path: &Value| {
+            expected.insert([&json!(fixture), operation, name, path].map(Value::to_string));
+        };
+        for symbol in symbols.iter().filter(|s| s["kind"] != "module") {
+            for operation in ["definitions", "references"] {
+                add(&json!(operation), &symbol["name"], &Value::Null);
+            }
+        }
         for query in labels["queries"].as_array().unwrap() {
+            let operation = &query["operation"];
             // The other operations have no floors yet.
-            if !["definitions", "references"].contains(&query["operation"].as_str().unwrap()) {
+            if operation != "definitions" && operation != "references" {
                 continue;
             }
-            let subject = symbols.iter().find(|s| s["id"] == query["subject"]);
-            let name = subject.map_or(&query["name"], |s| &s["name"]);
-            let asks = |q: &&Value| {
-                let (request, target) = (&q["request"], &q["request"]["target"]);
-                q["fixture"] == **fixture
-                    && request["operation"] == query["operation"]
-                    && target["name"] == *name
-                    && subject.is_none_or(|s| target["path"] == s["file"])
-            };
-            let count = questions.iter().filter(asks).count();
-            assert_eq!(count, 1, "{fixture}: {}", query["id"]);
+            match symbols.iter().find(|s| s["id"] == query["subject"]) {
+                Some(subject) => add(operation, &subject["name"], &subject["file"]),
+                None => add(operation, &query["name"], &Value::Null),
+            }
         }
     }
+    let questions = zexplore_eval::score::questions(&fixtures).unwrap();
+    let asked = questions.iter().map(|question| {
+        let (request, target) = (&question["request"], &question["request"]["target"]);
+        let parts = [&request["operation"], &target["name"], &target["path"]];
+        let [operation, name, path] = parts.map(Value::to_string);
+        [question["fixture"].to_string(), operation, name, path]
+    });
+    assert_eq!(asked.collect::<BTreeSet<_>>(), expected);
+    assert_eq!(questions.len(), expected.len());
+
     for (language, floor) in floors["complete_answers"].as_object().unwrap() {
         let nine_in_ten = (strings(&floor["of"]).count() * 9).div_ceil(10);
         assert_eq!(floor["at_least"], nine_in_ten, "{language}");
@@ -101,6 +115,8 @@ fn exp_acc_005_the_engine_meets_the_floors_on_the_fixtures() {
     let folder = std::env::temp_dir().join(format!("zx-ask-floors-{}", std::process::id()));
     let folder = Folder(folder);
     let [work, out] = ["work", "out"].map(|name| folder.0.join(name));
+    // An earlier process with this number may have left one.
+    let _ = fs::remove_dir_all(&folder.0);
     fs::create_dir_all(&work).unwrap();
     fs::create_dir_all(&out).unwrap();
     let text: String = questions.iter().map(|q| format!("{q}\n")).collect();
@@ -127,23 +143,33 @@ fn exp_acc_005_the_engine_meets_the_floors_on_the_fixtures() {
     let not_found = report["not_found"].as_object().unwrap().keys().cloned();
     failed.extend(not_found.filter(|id| !may_be_missed.contains(id)));
 
+    // Only an answer that the floor lists can be let through, and never a missed label.
     let known: BTreeMap<&str, &str> = KNOWN_FAILURES.into();
+    let let_through: BTreeSet<&str> = LET_THROUGH.into();
+    let both = known.keys().chain(&let_through).collect::<BTreeSet<_>>();
+    assert_eq!(both.len(), KNOWN_FAILURES.len() + LET_THROUGH.len());
+    let complete_answers = floors["complete_answers"].as_object().unwrap();
+    let listed = complete_answers.values().flat_map(|f| strings(&f["of"]));
+    let listed: BTreeSet<String> = listed.collect();
+    for id in &let_through {
+        assert!(listed.contains(*id), "{id} can't be let through");
+    }
     for id in &failed {
         assert!(
-            known.contains_key(id.as_str()) || LET_THROUGH.contains(&id.as_str()),
+            known.contains_key(id.as_str()) || let_through.contains(id.as_str()),
             "{id} fails now: {report:#}"
         );
     }
-    for id in known.keys().chain(&LET_THROUGH) {
+    for id in both {
         assert!(
             failed.contains(*id),
             "{id} is right now, so take it off the list"
         );
     }
     // With the known failures repaired, every floor is met.
-    for (language, floor) in floors["complete_answers"].as_object().unwrap() {
+    for (language, floor) in complete_answers {
         let listed = strings(&floor["of"]);
-        let left = listed.filter(|id| !LET_THROUGH.contains(&id.as_str()));
+        let left = listed.filter(|id| !let_through.contains(id.as_str()));
         let enough = floor["at_least"].as_u64().unwrap() as usize;
         assert!(left.count() >= enough, "{language}: too many let through");
     }
