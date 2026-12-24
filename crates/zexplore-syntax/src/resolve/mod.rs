@@ -168,7 +168,7 @@ type Memo = HashMap<(Item, String), (Found, Vec<Key>, bool)>;
 type Below = HashMap<(Item, String, bool), (Rc<[Item]>, bool, Rc<[Key]>)>;
 
 /// The same for all that objects of the types below have under the name.
-type Held = HashMap<(Item, String), (Rc<[Item]>, bool, Rc<[Key]>)>;
+type Held = HashMap<(Item, String, bool), (Rc<[Item]>, bool, Rc<[Key]>)>;
 
 /// The method resolution order of a class, the keys that gave it, and whether a guess did.
 type Orders = HashMap<Item, (Option<Rc<[Ancestor]>>, Vec<Key>, bool)>;
