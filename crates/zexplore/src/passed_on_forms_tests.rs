@@ -949,6 +949,18 @@ fn exp_cov_002_what_is_not_listed_as_harmless_passes_a_module_on() {
             "ts",
         ));
     }
+    // A script's function is a member of the global object, also by a name with an escape.
+    wrong.extend(wrong_of(
+        &[(
+            "a member of the global object with an escape",
+            &[],
+            "register(window.\\u006coad);\n",
+            true,
+        )],
+        "function load() {}\n",
+        "",
+        "ts",
+    ));
     // A string that is a name, a key or a path, wherever it stands.
     let written = [
         (
@@ -1022,4 +1034,649 @@ fn exp_cov_002_what_is_not_listed_as_harmless_passes_a_module_on() {
         "py",
     ));
     assert_eq!(wrong, [""; 0]);
+}
+
+/// Forms that no rule of ZEXP-107 sees (ZEXP-115), with the ones beside them that hand nothing on.
+#[test]
+fn exp_cov_002_a_loader_by_another_way_keeps_the_answer_open() {
+    let global = "def f():\n    global m\n    import a as m\ndef g():\n    ";
+    let (passed, read) = (
+        format!("{global}register(m)\n"),
+        format!("{global}m.save()\n"),
+    );
+    let mid = ("mid.py", "import sys\n");
+    let python: &[Case] = &[
+        ("global import, passed on", &[], &passed, true),
+        ("cautious: global import, read", &[], &read, true),
+        (
+            "global import in another file",
+            &[("mid.py", "def f():\n    global a\n    import a\n")],
+            "import mid\nregister(mid.a)\n",
+            true,
+        ),
+        (
+            "importlib as a value",
+            &[],
+            "import importlib\nlib = importlib\nlib.import_module(n)\n",
+            true,
+        ),
+        (
+            "importlib passed on",
+            &[],
+            "import importlib\nregister(importlib)\n",
+            true,
+        ),
+        (
+            "sys as a value",
+            &[],
+            "import sys\ns = sys\ns.modules[n].go()\n",
+            true,
+        ),
+        (
+            "sys of another file",
+            &[mid],
+            "import mid\nregister(mid.sys.modules)\n",
+            true,
+        ),
+        (
+            "all of importlib",
+            &[],
+            "from importlib import *\nregister(import_module(n))\n",
+            true,
+        ),
+        (
+            "importlib.__import__",
+            &[],
+            "import importlib\nregister(importlib.__import__(n))\n",
+            true,
+        ),
+        (
+            "builtins.__import__",
+            &[],
+            "import builtins\nregister(builtins.__import__(n))\n",
+            true,
+        ),
+        (
+            "control: importlib.resources",
+            &[],
+            "import importlib.resources as r\nr.files('x')\n",
+            false,
+        ),
+        (
+            "control: importlib.reload",
+            &[("b.py", PYTHON)],
+            "import importlib, b\nimportlib.reload(b)\n",
+            false,
+        ),
+        (
+            "control: sys.argv",
+            &[],
+            "import sys\nregister(sys.argv)\n",
+            false,
+        ),
+        (
+            "control: a name in sys.modules",
+            &[],
+            "import sys\nif 'json' in sys.modules:\n    pass\n",
+            false,
+        ),
+        (
+            "control: a parameter import_module",
+            &[],
+            "def f(import_module):\n    pass\n",
+            false,
+        ),
+    ];
+    let typescript: &[Case] = &[
+        (
+            "require as a shorthand",
+            &[],
+            "register({ require });\n",
+            true,
+        ),
+        (
+            "module.require",
+            &[],
+            "register(module.require(n));\n",
+            true,
+        ),
+        (
+            "require.context",
+            &[],
+            "register(require.context('./', true));\n",
+            true,
+        ),
+        (
+            "import.meta.glob",
+            &[],
+            "register(import.meta.glob('./*.ts'));\n",
+            true,
+        ),
+        ("require with a cast", &[], "(require as any)(n);\n", true),
+        (
+            "vi.importActual",
+            &[],
+            "const m = await vi.importActual('./a');\nregister(m);\n",
+            true,
+        ),
+        (
+            "vi.importActual, computed",
+            &[],
+            "const m = await vi.importActual(n);\nregister(m);\n",
+            true,
+        ),
+        (
+            "the original in a vi.mock",
+            &[],
+            "vi.mock('./a', async (orig) => ({ ...(await orig()) }));\n",
+            true,
+        ),
+        (
+            "control: require.resolve",
+            &[],
+            "require.resolve(n);\n",
+            false,
+        ),
+        (
+            "control: typeof require",
+            &[],
+            "if (typeof require === 'function') {}\n",
+            false,
+        ),
+        (
+            "control: a key require",
+            &[],
+            "const o2 = { require: 1 };\n",
+            false,
+        ),
+    ];
+    let mut all = wrong_of(python, PYTHON, PYTHON_RUN, "py");
+    all.extend(wrong_of(typescript, TYPESCRIPT, TYPESCRIPT_RUN, "ts"));
+    let mid = ("mid.py", "import importlib\n");
+    let more_python: &[Case] = &[
+        (
+            "importlib of another file",
+            &[mid],
+            "import mid\nregister(mid.importlib.import_module(n))\n",
+            true,
+        ),
+        (
+            "sys through getattr",
+            &[],
+            "import sys\ngetattr(sys, name)\n",
+            true,
+        ),
+        (
+            "sys with the name of the table",
+            &[],
+            "import sys\nregister(getattr(sys, 'modules'))\n",
+            true,
+        ),
+        (
+            "__import__ of importlib, renamed",
+            &[],
+            "from importlib import __import__ as load\nregister(load(n))\n",
+            true,
+        ),
+        (
+            "control: a member of sys replaced in a test",
+            &[],
+            "import sys\npatch.object(sys, 'argv', [])\n",
+            false,
+        ),
+        (
+            "control: a member of sys asked for",
+            &[],
+            "import sys\nfrozen = getattr(sys, 'frozen', False)\n",
+            false,
+        ),
+        (
+            "control: a variable sys",
+            &[],
+            "for sys in systems:\n    register(sys)\n",
+            false,
+        ),
+    ];
+    all.extend(wrong_of(more_python, PYTHON, PYTHON_RUN, "py"));
+    let string_name: &[(&str, &str)] = &[("kept.ts", "export * as KEPT from './a';\n")];
+    let more_typescript: &[Case] = &[
+        (
+            "a path in any other call",
+            &[],
+            "const m = await bring('./a');\nregister(m);\n",
+            true,
+        ),
+        ("a path to a constructor", &[], "new Plugin('./a');\n", true),
+        (
+            "jest.requireActual",
+            &[],
+            "register(jest.requireActual('./a'));\n",
+            true,
+        ),
+        (
+            "requireActual with a computed path",
+            &[],
+            "register(jest.requireActual(n));\n",
+            true,
+        ),
+        (
+            "import.meta.globEager",
+            &[],
+            "register(import.meta.globEager('./*.ts'));\n",
+            true,
+        ),
+        (
+            "a mock with the original",
+            &[],
+            "jest.mock('./a', (original) => original);\n",
+            true,
+        ),
+        (
+            "a comment before the path",
+            &[],
+            "const { save } = require(/* the first */ './a');\nsave();\n",
+            false,
+        ),
+        (
+            "a string name for a namespace",
+            string_name,
+            "import { 'KEPT' as b } from './kept';\nregister(b);\n",
+            true,
+        ),
+        (
+            "control: a mock with its own module",
+            &[],
+            "vi.mock('./a', () => ({ save: vi.fn() }));\n",
+            false,
+        ),
+        (
+            "control: the path of a file",
+            &[],
+            "require.resolve('./a');\n",
+            false,
+        ),
+        (
+            "control: the address of a file",
+            &[],
+            "register(new URL('./a', import.meta.url));\n",
+            false,
+        ),
+        (
+            "control: a path of a package",
+            &[],
+            "register('a');\n",
+            false,
+        ),
+    ];
+    all.extend(wrong_of(more_typescript, TYPESCRIPT, TYPESCRIPT_RUN, "ts"));
+    // A relative path to another call, written with an escape, which is not decoded.
+    let escaped: &[Case] = &[
+        (
+            "an escape in the path",
+            &[],
+            r"register(pull('./\u0061'));",
+            true,
+        ),
+        (
+            "an escape for the dot",
+            &[],
+            r"register(pull('\x2e/a'));",
+            true,
+        ),
+        (
+            "an escape for the second dot",
+            &[],
+            r"register(pull('.\u{2e}/a'));",
+            true,
+        ),
+        (
+            "an escape for the slash",
+            &[],
+            r"register(pull('.\/a'));",
+            true,
+        ),
+        ("in a template", &[], r"register(pull(`./\x61`));", true),
+        ("given to new", &[], r"register(new Pull('./\141'));", true),
+        (
+            "a line that goes on",
+            &[],
+            "register(pull('\\\n./a'));",
+            true,
+        ),
+        (
+            "control: colour codes to a call",
+            &[],
+            "import * as ns from './a';\nns.save();\n\
+             console.log('\\x1b[31m', '\\u001b[0m', '...\\u2026', '.hidden\\u2026', '\\056gitignore');",
+            false,
+        ),
+        (
+            "control: an address",
+            &[],
+            "import * as ns from './a';\nns.save();\nnew URL('./\\u0061', import.meta.url);",
+            false,
+        ),
+    ];
+    let escaped: Vec<_> = (escaped.iter())
+        .map(|(name, others, main, open)| (*name, *others, format!("{main}\n"), *open))
+        .collect();
+    let escaped: Vec<Case> = (escaped.iter())
+        .map(|(name, others, main, open)| (*name, *others, main.as_str(), *open))
+        .collect();
+    all.extend(wrong_of(&escaped, TYPESCRIPT, TYPESCRIPT_RUN, "ts"));
+    // The namespace of a script is one name in all scripts.
+    let script = "namespace Both {\n  export function load(): void {}\n}\n";
+    for other in [
+        "namespace Both {\n  export function save(): void {}\n}\nregister(Both);\n",
+        "namespace Both {\n  export function save(): void {}\n  register(Both);\n}\n",
+    ] {
+        if !is_open(&[("a.ts", script), ("b.ts", other)]) {
+            all.push(format!("a namespace of two scripts: {other}"));
+        }
+    }
+    assert_eq!(all, [""; 0]);
+}
+
+#[test]
+fn exp_cov_002_a_module_reached_as_an_attribute_or_by_a_string_keeps_the_answer_open() {
+    let package: &[(&str, &str)] = &[
+        ("pkg/__init__.py", ""),
+        ("pkg/inner.py", "from a import load\n"),
+    ];
+    let python: &[Case] = &[
+        // A class body import is an attribute of the class.
+        (
+            "a function in a class body",
+            &[],
+            "class C:\n    from a import load\nregister(C)\n",
+            true,
+        ),
+        (
+            "a module in a class body",
+            &[],
+            "class C:\n    import a as m\nx = getattr(C.m, key)\n",
+            true,
+        ),
+        (
+            "control: another function in a class body",
+            &[],
+            "class C:\n    from a import save\nregister(C)\n",
+            false,
+        ),
+        // An import inside a function is no name of the module, unless it is declared `global`.
+        (
+            "control: imported in a function, read from globals",
+            &[],
+            "def f():\n    from a import load\nx = globals()[key]\n",
+            false,
+        ),
+        (
+            "imported as a global, read from globals",
+            &[],
+            "def f():\n    global load\n    from a import load\nx = globals()[key]\n",
+            true,
+        ),
+        (
+            "imported in a function, read from its locals",
+            &[],
+            "def f():\n    from a import load\n    x = locals()[key]\n    x()\n",
+            true,
+        ),
+        // `inspect.getmodule` gives the module that a function stands in.
+        (
+            "the module of a function",
+            &[],
+            "import inspect\nfrom a import save\nx = inspect.getmodule(save)\ny = getattr(x, key)\n",
+            true,
+        ),
+        (
+            "the module of any function",
+            &[],
+            "import inspect\ndef f(g):\n    register(inspect.getmodule(g))\n",
+            true,
+        ),
+        (
+            "getmodule by its own name",
+            &[],
+            "from inspect import getmodule\nregister(getmodule(f))\n",
+            true,
+        ),
+        (
+            "getmodule renamed",
+            &[],
+            "from inspect import getmodule as of\nregister(of(f))\n",
+            true,
+        ),
+        (
+            "getmodule as a value",
+            &[],
+            "import inspect\nregister(inspect.getmodule)\n",
+            true,
+        ),
+        (
+            "control: the name of the module of a function",
+            &[],
+            "import inspect\nregister(inspect.getmodule(f).__name__)\n",
+            false,
+        ),
+        // A dotted name in a string, as a list of settings has it.
+        (
+            "a module in a string",
+            package,
+            "APPS = ['pkg.inner']\n",
+            true,
+        ),
+        ("a string of one part", package, "APPS = ['inner']\n", false),
+        (
+            "control: a string that names no module",
+            package,
+            "APPS = ['pkg.other']\n",
+            false,
+        ),
+        (
+            "control: a written load that only reads a name",
+            package,
+            "from importlib import import_module\nimport_module('pkg.inner').save()\n",
+            false,
+        ),
+    ];
+    let mut wrong = wrong_of(python, PYTHON, PYTHON_RUN, "py");
+    let url = "const u = new URL('./a', import.meta.url);\n";
+    let typescript: &[Case] = &[
+        // An address that goes into a load is a load like any other.
+        (
+            "an address imported",
+            &[],
+            &format!("{url}const m = await import(u.href);\nregister(m);\n"),
+            true,
+        ),
+        (
+            "an address required",
+            &[],
+            "register(require(new URL('./a', import.meta.url).pathname));\n",
+            true,
+        ),
+        ("control: an address by itself", &[], url, false),
+        // What a factory can get the module by.
+        (
+            "a factory that reads arguments",
+            &[],
+            "vi.mock('./a', function () { return arguments[0]; });\n",
+            true,
+        ),
+        (
+            "a factory that imports the module",
+            &[],
+            "vi.mock('./a', () => vi.importActual('./a'));\n",
+            true,
+        ),
+        (
+            "control: a factory that takes nothing",
+            &[],
+            "vi.mock('./a', function () { return {}; });\n",
+            false,
+        ),
+    ];
+    wrong.extend(wrong_of(typescript, TYPESCRIPT, TYPESCRIPT_RUN, "ts"));
+    // A script has no import and no export, and its functions are members of the global object.
+    let script = "function load() {}\nfunction save() {}\n";
+    let globals: &[Case] = &[
+        (
+            "taken by a key",
+            &[],
+            "const f = (globalThis as any)[key];\nf();\n",
+            true,
+        ),
+        ("handed on", &[], "register((window as any)[key]);\n", true),
+        ("the object handed on", &[], "register(globalThis);\n", true),
+        (
+            "the object kept",
+            &[],
+            "const g: any = window.window;\n",
+            true,
+        ),
+        ("all of its members", &[], "Object.values(self);\n", true),
+        (
+            "control: a written member",
+            &[],
+            "window.addEventListener('x', run);\n",
+            false,
+        ),
+        (
+            "control: asked about",
+            &[],
+            "if (typeof window !== 'undefined' && window) {}\n",
+            false,
+        ),
+        (
+            "control: a member set",
+            &[],
+            "(window as any)[key] = 1;\n",
+            false,
+        ),
+    ];
+    wrong.extend(wrong_of(globals, script, TYPESCRIPT_RUN, "ts"));
+    let exported: &[Case] = &[(
+        "control: the symbol of a module",
+        &[],
+        "register((window as any)[key]);\n",
+        false,
+    )];
+    wrong.extend(wrong_of(exported, TYPESCRIPT, TYPESCRIPT_RUN, "ts"));
+    assert_eq!(wrong, [""; 0]);
+}
+
+#[test]
+fn exp_cov_002_a_script_function_had_from_the_global_object_keeps_the_answer_open() {
+    let script = "function load() { return 1; }\nfunction save() { return 2; }\n";
+    // A call of an unknown function, which leaves the file a script.
+    let run = "function run(o: any) { o.go(); }\n";
+    let open = [
+        "globalThis.load();",
+        "window.load();",
+        "global.load();",
+        "window.window.load();",
+        "globalThis.window.load();",
+        "window?.load();",
+        "window.load?.();",
+        "new window.load();",
+        "window.load`x`;",
+        "const f = globalThis.load; f();",
+        "register(window.load);",
+        "function g(x = window.load) { x(); }",
+        "globalThis.load.call(null);",
+        "window.load.bind(null)();",
+        "export class C { m() { return window.load(); } }",
+        "register(this);",
+        "const all = this;",
+        "const f = () => register(this);",
+    ];
+    let closed = [
+        "window.save();",
+        "window.setTimeout(save);",
+        "Math.load();",
+        "document.load();",
+        "window.other.load();",
+        "this.save();",
+        "class C { m() { register(this); } }",
+        "const f = function () { register(this); };",
+        "const o = { m() { register(this); } };",
+        "export {}; register(this);",
+    ];
+    let cases: Vec<Case> = open
+        .iter()
+        .map(|body| (*body, &[][..], *body, true))
+        .chain(closed.iter().map(|body| (*body, &[][..], *body, false)))
+        .collect();
+    let mut wrong = wrong_of(&cases, script, run, "ts");
+    // A module's export is no member of the global object.
+    wrong.extend(wrong_of(
+        &[("a module", &[], "window.load();", false)],
+        "export function load() { return 1; }\n",
+        run,
+        "ts",
+    ));
+    assert_eq!(wrong, Vec::<String>::new());
+}
+
+#[test]
+fn exp_cov_002_a_loader_module_or_a_nonlocal_import_is_not_hidden_by_its_form() {
+    let open = [
+        "import importlib\nregister(getattr(importlib, 'import_module')(name))\n",
+        "import importlib\ng = getattr(importlib, '__import__')\n",
+        "import importlib\nregister(getattr(importlib, 'import_module'))\n",
+        "import importlib\nf = getattr(importlib, 'import_module')\nregister(f)\n",
+        "import importlib\nregister(importlib, 'plugins')\n",
+        "import sys\nregister(sys, 'argv')\n",
+        // Open before this test too: a `nonlocal` statement refers to the name, as a use of it.
+        "def outer():\n    x = None\n    def inner():\n        nonlocal x\n        import a as x\n    inner()\n    return locals()['x']\n",
+        "def outer():\n    x = None\n    def inner():\n        nonlocal x\n        from a import load as x\n    inner()\n    return x\n",
+    ];
+    let closed = [
+        "import sys\npatch.object(sys, 'argv', [])\n",
+        "import sys\nmock.patch.object(sys, 'stdout', out)\n",
+        "import sys\nmonkeypatch.setattr(sys, 'argv', [])\n",
+        "import importlib\npatch.object(importlib, 'import_module', fake)\n",
+        "import sys\nsetattr(sys, 'argv', [])\n",
+        "import sys\ngetattr(sys, 'frozen', False)\n",
+        "import sys\nhasattr(sys, 'frozen')\n",
+        "def outer():\n    def inner():\n        import a\n        a.save()\n    inner()\n",
+        "def outer():\n    x = None\n    def inner():\n        nonlocal x\n        x = 1\n        import a\n        a.save()\n    inner()\n    return x\n",
+    ];
+    let cases: Vec<Case> = open
+        .iter()
+        .map(|main| (*main, &[][..], *main, true))
+        .chain(closed.iter().map(|main| (*main, &[][..], *main, false)))
+        .collect();
+    let wrong = wrong_of(&cases, PYTHON, PYTHON_RUN, "py");
+    assert_eq!(wrong, Vec::<String>::new());
+}
+
+#[test]
+fn exp_cov_002_a_name_taken_out_of_a_computed_load_and_passed_on_counts_the_load() {
+    let open = [
+        "const { inner } = require(path);\nregister(inner);\n",
+        "const { inner: i } = require(path);\nregister(i);\n",
+        "const { x: { inner } } = require(path);\nregister(inner);\n",
+        "const { inner = other } = require(path);\nregister(inner);\n",
+        "const { ...rest } = require(path);\nregister(rest);\n",
+        "const { inner } = require(path).sub;\nregister({ inner });\n",
+        "let inner;\n({ inner } = require(path));\nregister(inner);\n",
+        "const { inner } = require(path);\nexport { inner };\n",
+        // Open before this test too: `import()` of a computed path is an open place itself.
+        "const { inner } = await import(path);\nregister(inner);\n",
+    ];
+    let closed = [
+        "const { inner } = require(path);\ninner();\n",
+        "const { inner } = require(path);\ninner.save();\n",
+        "const { inner, other } = require(path);\nnew inner();\nother.go();\n",
+        "const { inner: i } = require(path);\ni.save();\nregister(inner);\n",
+    ];
+    let cases: Vec<Case> = open
+        .iter()
+        .map(|main| (*main, &[][..], *main, true))
+        .chain(closed.iter().map(|main| (*main, &[][..], *main, false)))
+        .collect();
+    let wrong = wrong_of(&cases, TYPESCRIPT, TYPESCRIPT_RUN, "ts");
+    assert_eq!(wrong, Vec::<String>::new());
 }

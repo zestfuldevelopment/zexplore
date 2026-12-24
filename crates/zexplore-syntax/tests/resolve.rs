@@ -903,6 +903,11 @@ fn is_changed(key: &Key, path: &str, old: &Memory, new: &Memory) -> bool {
         }
         Key::Name { path: at, name } => at == path && binds(name),
         Key::Declared(name) => binds(name),
+        Key::Global(name) => differs(&|facts| {
+            let mut top = facts.definitions.iter().filter(|d| d.scope == 0);
+            let is_global = facts.modules.script && top.any(|d| d.name.text == *name);
+            vec![is_global.to_string()]
+        }),
         Key::Members(name) => differs(&|facts| {
             let here = facts.definitions.iter().any(|d| d.name.text == *name)
                 || facts.sites.iter().any(|s| s.name.text == *name);

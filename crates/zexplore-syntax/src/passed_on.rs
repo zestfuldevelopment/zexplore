@@ -4,7 +4,7 @@
 //! their names. `ns.load()` does write one. The edges of the two look alike, and the source does
 //! not.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
 
 use tree_sitter::Node;
@@ -30,8 +30,22 @@ pub(crate) fn modules(
         _ => PythonNames::default(),
     };
     let has_builtins = python.has_builtins;
+    if language == Language::TypeScript {
+        let mut cursor = root.walk();
+        found.script = !(root.named_children(&mut cursor))
+            .any(|s| matches!(s.kind(), "import_statement" | "export_statement"));
+    }
+    // The names that patterns take out of computed loads, with the places of those loads.
+    let mut taken: BTreeMap<&[u8], Vec<Position>> = BTreeMap::new();
+    // The paths that a loader is given, which its own rule follows.
+    let mut loaded_paths = BTreeSet::new();
+    // The imports inside functions, by function, and the functions that take their `locals()`.
+    let mut in_functions: BTreeMap<usize, Vec<Position>> = BTreeMap::new();
+    let mut take_locals = BTreeSet::new();
     // Where the outermost function or class around the node ends. The nodes come in source order.
     let mut in_scope_to = 0;
+    // The same for what gives TypeScript's `this` a meaning of its own. An arrow function does not.
+    let mut this_bound_to = 0;
     each_node(root, |here| {
         let node = here.node;
         let at_top = node.start_byte() >= in_scope_to;
@@ -62,6 +76,7 @@ pub(crate) fn modules(
         match loaded(here, language, source, &python, at_top) {
             Some(Load::Written(text, path)) => {
                 let at = position(path);
+                loaded_paths.insert(at);
                 if is_kept_whole(here, language, source, has_builtins) {
                     found.whole.insert(at);
                     if language == Language::Python && returns_another(node, &text, source) {
@@ -72,6 +87,12 @@ pub(crate) fn modules(
             }
             Some(Load::Computed) if is_kept_whole(here, language, source, has_builtins) => {
                 found.computed_loads.push(position(node));
+            }
+            // `const { sub } = require(x)` takes out a name that may be a module again.
+            Some(Load::Computed) if language == Language::TypeScript => {
+                for name in taken_out_of(here, source) {
+                    taken.entry(name).or_default().push(position(node));
+                }
             }
             // What gives any module counts, however it is used.
             Some(Load::Loader) => found.computed_loads.push(position(node)),
@@ -87,6 +108,82 @@ pub(crate) fn modules(
                 });
             }
             _ => {}
+        }
+        // A function that gets the path of a module may hand the module on, as `vi.importActual`
+        // and `jest.requireActual` do (ZEXP-115).
+        if language == Language::TypeScript
+            && let Some(text) = path_in_a_call(here, source)
+        {
+            let at = position(node);
+            found.whole.insert(at);
+            found.required.push(Token { text, at });
+        }
+        if language == Language::Python {
+            let around = || {
+                here.above.iter().rev().find(|n| {
+                    matches!(
+                        n.kind(),
+                        "function_definition" | "class_definition" | "lambda"
+                    )
+                })
+            };
+            if matches!(node.kind(), "import_statement" | "import_from_statement")
+                && let Some(around) = around()
+            {
+                let mut names = Vec::new();
+                each_node(node, |name| {
+                    if name.node.kind() == "identifier" {
+                        names.push(position(name.node));
+                    }
+                    true
+                });
+                if around.kind() == "class_definition" {
+                    found.held_imports.extend(names);
+                } else if !imports_a_global(here, source, &python.globals) {
+                    in_functions.entry(around.id()).or_default().extend(names);
+                }
+            }
+            let takes_locals = !at_top
+                && node.kind() == "call"
+                && node
+                    .child_by_field_name("function")
+                    .is_some_and(|f| matches!(&source[f.byte_range()], b"locals" | b"vars"))
+                && node
+                    .child_by_field_name("arguments")
+                    .is_some_and(|a| a.named_child_count() == 0)
+                && gives_own_names(here, source, python.has_builtins);
+            if takes_locals && let Some(around) = around() {
+                take_locals.insert(around.id());
+            }
+        }
+        // A list of settings names a module in full, for a framework to load (ZEXP-115).
+        if language == Language::Python
+            && node.kind() == "string"
+            && !loaded_paths.contains(&position(node))
+            && let Some(text) = written(node, source)
+            && is_dotted_name(&text)
+        {
+            let at = position(node);
+            found.whole.insert(at);
+            found.required.push(Token { text, at });
+        }
+        let at_top_of_this = node.start_byte() >= this_bound_to;
+        if at_top_of_this && binds_this(node) {
+            this_bound_to = node.end_byte();
+        }
+        // At the top of a script `this` is the global object too.
+        let is_the_globals = match node.kind() {
+            "identifier" | "shorthand_property_identifier" => {
+                is_global_object(&source[node.byte_range()])
+            }
+            "this" => found.script && at_top_of_this,
+            _ => false,
+        };
+        if language == Language::TypeScript
+            && is_the_globals
+            && takes_from_the_globals(here, source)
+        {
+            found.reads_globals = true;
         }
         // An import says what a name stands for and passes nothing on. `import a = b.c` does
         // count, as the resolver does not follow `a`.
@@ -111,11 +208,119 @@ pub(crate) fn modules(
         }
         !is_import
     });
+    for (function, names) in in_functions {
+        if take_locals.contains(&function) {
+            found.held_imports.extend(names.iter().copied());
+        }
+        found.local_imports.extend(names);
+    }
+    found
+        .local_imports
+        .retain(|at| !found.held_imports.contains(at));
+    if !taken.is_empty() {
+        count_loads_passed_on(root, source, has_builtins, taken, &mut found);
+    }
     if language == Language::TypeScript {
         count_an_escaped_file(root, source, &mut found);
     }
     found.whole_paths = written_paths(root, &found.whole, source);
     (found, imported)
+}
+
+/// The relative path that stands here as an argument of a call which is no load itself.
+fn path_in_a_call(here: At, source: &[u8]) -> Option<String> {
+    let text = written(here.node, source)?;
+    let is_relative =
+        text.starts_with("./") || text.starts_with("../") || matches!(&*text, "." | "..");
+    (is_relative && is_given_to_another_call(here, source)).then_some(text)
+}
+
+/// Whether the string is an argument of a call or `new` which is no load itself, and so may load
+/// what the string names.
+fn is_given_to_another_call(here: At, source: &[u8]) -> bool {
+    let Some(list) = here.parent().filter(|p| p.node.kind() == "arguments") else {
+        return false;
+    };
+    let Some(call) = list.parent() else {
+        return false;
+    };
+    let call = call.node;
+    let Some(function) = call
+        .child_by_field_name("function")
+        .or_else(|| call.child_by_field_name("constructor"))
+    else {
+        return false;
+    };
+    // `require.resolve` gives the path of a file, and `new URL` its address. What loads such a
+    // path does so by a computed name.
+    let is_other = !matches!(
+        &source[function.byte_range()],
+        b"require" | b"import" | b"require.resolve" | b"URL"
+    );
+    is_other && !is_mock_without_the_module(list.node, &source[function.byte_range()], source)
+}
+
+/// How many bytes at the start of a text spell a dot, as `.` or an escape for it does.
+fn dot(text: &[u8]) -> Option<usize> {
+    let is_dot = |digits: &[u8], radix| {
+        let digits = std::str::from_utf8(digits).ok();
+        digits.and_then(|d| u32::from_str_radix(d, radix).ok()) == Some(u32::from(b'.'))
+    };
+    match text {
+        [b'.', ..] => Some(1),
+        [b'\\', b'.', ..] => Some(2),
+        [b'\\', b'x', a, b, ..] => is_dot(&[*a, *b], 16).then_some(4),
+        [b'\\', b'u', b'{', rest @ ..] => {
+            let end = rest.iter().position(|b| *b == b'}')?;
+            is_dot(&rest[..end], 16).then_some(end + 4)
+        }
+        [b'\\', b'u', rest @ ..] => is_dot(rest.get(..4)?, 16).then_some(6),
+        [b'\\', rest @ ..] => {
+            let digits = rest.iter().take(3).take_while(|b| matches!(b, b'0'..=b'7'));
+            let end = digits.count();
+            is_dot(&rest[..end], 8).then_some(end + 1)
+        }
+        _ => None,
+    }
+}
+
+/// Whether the string, with its quotes, may be a relative path: `.`, `..`, or what starts with
+/// `./` or `../`, also with an escape for one of these signs.
+fn may_be_a_relative_path(quoted: &[u8]) -> bool {
+    let text = quoted.get(1..).unwrap_or_default();
+    // A line that goes on writes nothing.
+    if matches!(text, [b'\\', b'\n' | b'\r' | 0xE2, ..]) {
+        return true;
+    }
+    let Some(first) = dot(text) else {
+        return false;
+    };
+    let text = &text[first..];
+    let text = &text[dot(text).unwrap_or(0)..];
+    matches!(text.first(), Some(b'/' | b'\\' | b'"' | b'\'' | b'`'))
+}
+
+/// Whether the call replaces a module in a test and nothing in it can get the module: there is
+/// no factory, or one that takes no argument and does not read `arguments`. A call of
+/// `importActual` in the factory counts on its own path.
+fn is_mock_without_the_module(arguments: Node, function: &[u8], source: &[u8]) -> bool {
+    let is_mock = matches!(
+        function,
+        b"vi.mock" | b"vi.doMock" | b"vi.unmock" | b"vi.doUnmock"
+    ) || matches!(
+        function,
+        b"jest.mock" | b"jest.doMock" | b"jest.unmock" | b"jest.dontMock"
+    );
+    let mut cursor = arguments.walk();
+    let mut listed = arguments.named_children(&mut cursor);
+    let factory = listed.by_ref().filter(|a| a.kind() != "comment").nth(1);
+    is_mock
+        && factory.is_none_or(|f| {
+            f.kind() == "object"
+                || f.child_by_field_name("parameters")
+                    .is_some_and(|p| p.named_child_count() == 0)
+                    && !reads_its_arguments(f, source)
+        })
 }
 
 /// The name `b` of `a.b`.
@@ -188,7 +393,219 @@ fn is_builtin_import(name: &[u8]) -> bool {
 }
 
 fn is_python_loader(name: &[u8]) -> bool {
-    matches!(name, b"import_module" | b"importlib.import_module") || is_builtin_import(name)
+    matches!(name, b"import_module" | b"importlib.import_module")
+        // `mid.importlib` is the module that another file imports.
+        || name.ends_with(b".importlib.import_module")
+        || is_builtin_import(name)
+}
+
+/// `a.b.c`: names with dots between them.
+fn is_dotted_name(text: &str) -> bool {
+    let is_name =
+        |part: &str| !part.is_empty() && part.chars().all(|c| c == '_' || c.is_alphanumeric());
+    text.contains('.') && text.split('.').all(is_name)
+}
+
+/// Whether `this` inside the node is another object than the one outside it.
+fn binds_this(node: Node) -> bool {
+    matches!(
+        node.kind(),
+        "function_declaration"
+            | "function_expression"
+            | "generator_function"
+            | "generator_function_declaration"
+            | "method_definition"
+            | "class"
+            | "class_declaration"
+            | "abstract_class_declaration"
+    )
+}
+
+/// The names that a pattern takes out of what the load gives, if it stands before one.
+fn taken_out_of<'s>(load: At, source: &'s [u8]) -> Vec<&'s [u8]> {
+    let mut value = load;
+    let pattern = loop {
+        let Some(parent) = value.parent() else {
+            return Vec::new();
+        };
+        let is = |field: &str| parent.node.child_by_field_name(field) == Some(value.node);
+        match parent.node.kind() {
+            "await_expression"
+            | "parenthesized_expression"
+            | "as_expression"
+            | "satisfies_expression"
+            | "non_null_expression"
+            | "type_assertion" => {}
+            "member_expression" | "subscript_expression" if is("object") => {}
+            "variable_declarator" if is("value") => {
+                break parent.node.child_by_field_name("name");
+            }
+            "assignment_expression" if is("right") => {
+                break parent.node.child_by_field_name("left");
+            }
+            _ => return Vec::new(),
+        }
+        value = parent;
+    };
+    let mut names = Vec::new();
+    if let Some(pattern) =
+        pattern.filter(|p| matches!(p.kind(), "object_pattern" | "array_pattern"))
+    {
+        each_node(pattern, |name| {
+            if name.node.kind() == "shorthand_property_identifier_pattern"
+                || name.node.kind() == "identifier" && is_bound_here(name)
+            {
+                names.push(&source[name.node.byte_range()]);
+            }
+            true
+        });
+    }
+    names
+}
+
+/// Whether the identifier is what a declaration or a pattern binds.
+fn is_bound_here(name: At) -> bool {
+    let Some(parent) = name.parent() else {
+        return false;
+    };
+    let is = |field: &str| parent.node.child_by_field_name(field) == Some(name.node);
+    match parent.node.kind() {
+        "array_pattern" | "rest_pattern" => true,
+        "pair_pattern" => is("value"),
+        "assignment_pattern" | "object_assignment_pattern" => is("left"),
+        "variable_declarator" => is("name"),
+        _ => false,
+    }
+}
+
+/// Whether the name is what a call, a `new` or a JSX element runs.
+fn is_called(name: At) -> bool {
+    let value = without_brackets(name);
+    value.parent().is_some_and(|parent| {
+        let field = match parent.node.kind() {
+            "call_expression" => "function",
+            "new_expression" => "constructor",
+            "jsx_opening_element" | "jsx_closing_element" | "jsx_self_closing_element" => "name",
+            _ => return false,
+        };
+        parent.node.child_by_field_name(field) == Some(value.node)
+    })
+}
+
+/// Counts a load of which a name that was taken out of it is used other than to call it or to
+/// read a member of it. Every use of the name in the file counts, whichever binding it is of.
+fn count_loads_passed_on(
+    root: Node,
+    source: &[u8],
+    has_builtins: bool,
+    mut taken: BTreeMap<&[u8], Vec<Position>>,
+    found: &mut ModuleUses,
+) {
+    let mut counted = BTreeSet::new();
+    each_node(root, |here| {
+        let kind = here.node.kind();
+        let is_use =
+            kind == "shorthand_property_identifier" || kind == "identifier" && !is_bound_here(here);
+        let name = &source[here.node.byte_range()];
+        if is_use
+            && taken.contains_key(name)
+            && !is_called(here)
+            && is_kept_whole(here, Language::TypeScript, source, has_builtins)
+        {
+            counted.extend(taken.remove(name).unwrap_or_default());
+        }
+        true
+    });
+    counted.retain(|at| !found.computed_loads.contains(at));
+    found.computed_loads.extend(counted);
+}
+
+/// The names of the object whose members the functions of a script are.
+pub(crate) fn is_global_object(name: &[u8]) -> bool {
+    matches!(name, b"globalThis" | b"window" | b"self" | b"global")
+}
+
+/// Whether the global object is used so that a function of a script can be had from it by a name
+/// that is not written: the object itself is kept or handed on, or a member is taken by a key.
+fn takes_from_the_globals(here: At, source: &[u8]) -> bool {
+    let mut value = here;
+    loop {
+        let Some(parent) = value.parent() else {
+            return false;
+        };
+        let id = value.node.id();
+        let is = |field: &str| {
+            let child = parent.node.child_by_field_name(field);
+            child.is_some_and(|child| child.id() == id)
+        };
+        match parent.node.kind() {
+            "parenthesized_expression"
+            | "as_expression"
+            | "satisfies_expression"
+            | "non_null_expression"
+            | "type_assertion" => value = parent,
+            "member_expression" if is("object") => {
+                // `window.window` is the object again.
+                let member = parent.node.child_by_field_name("property");
+                if !member.is_some_and(|m| is_global_object(&source[m.byte_range()])) {
+                    return false;
+                }
+                value = parent;
+            }
+            "subscript_expression" if is("object") => {
+                let key = parent.node.child_by_field_name("index");
+                match key.and_then(|key| written(key, source)) {
+                    Some(key) if is_global_object(key.as_bytes()) => value = parent,
+                    Some(_) => return false,
+                    // Setting a member takes nothing.
+                    None => {
+                        let written_to = parent.parent().is_some_and(|p| {
+                            p.node.kind() == "assignment_expression"
+                                && p.node.child_by_field_name("left") == Some(parent.node)
+                        });
+                        return !written_to;
+                    }
+                }
+            }
+            // Asked about, and not taken.
+            "unary_expression" | "expression_statement" => return false,
+            "binary_expression" => {
+                let operator = parent.node.child_by_field_name("operator");
+                match operator.map(|o| o.kind()) {
+                    Some("===" | "==" | "!==" | "!=" | "instanceof" | "in") => return false,
+                    // The left of `&&` is only tested. The rest goes on to what is around.
+                    Some("&&") if is("left") => return false,
+                    Some("&&" | "||" | "??") => value = parent,
+                    _ => return true,
+                }
+            }
+            "if_statement" | "while_statement" | "do_statement" => return !is("condition"),
+            "ternary_expression" => return !is("condition"),
+            // A declaration of the same name.
+            "variable_declarator" => return !is("name"),
+            "required_parameter" | "optional_parameter" => return !is("pattern"),
+            "arrow_function" => return !is("parameter"),
+            _ => return true,
+        }
+    }
+}
+
+/// Whether a `function` reads its own `arguments`, which an arrow function has not.
+fn reads_its_arguments(function: Node, source: &[u8]) -> bool {
+    if function.kind() == "arrow_function" {
+        return false;
+    }
+    let mut found = false;
+    each_node(function, |here| {
+        let node = here.node;
+        found |= node.kind() == "identifier" && &source[node.byte_range()] == b"arguments";
+        let has_its_own = matches!(
+            node.kind(),
+            "function_expression" | "function_declaration" | "method_definition"
+        );
+        !found && (node == function || !has_its_own)
+    });
+    found
 }
 
 /// Nothing here decodes an escape, wherever it stands. So in a TypeScript file whose text has one
@@ -207,9 +624,17 @@ fn count_an_escaped_file(root: Node, source: &[u8], found: &mut ModuleUses) {
             }
             "string" | "template_string" => {
                 strings.push(node.byte_range());
-                // Where an import or a re-export takes from.
+                // Where an import or a re-export takes from, and a path with an escape that
+                // another call gets. A load is taken up below.
                 let parent = here.parent().map(|p| p.node);
-                if parent.and_then(|p| p.child_by_field_name("source")) == Some(node) {
+                let is_source = parent.and_then(|p| p.child_by_field_name("source")) == Some(node);
+                let text = &source[node.byte_range()];
+                let is_path = text.contains(&b'\\')
+                    && may_be_a_relative_path(text)
+                    && is_given_to_another_call(here, source)
+                    && (here.parent().and_then(At::parent))
+                        .is_none_or(|call| loader(call.node, source).is_none());
+                if is_source || is_path {
                     paths.push(node);
                 }
             }
@@ -231,6 +656,8 @@ fn count_an_escaped_file(root: Node, source: &[u8], found: &mut ModuleUses) {
             None => found.computed_loads.push(position(path)),
         }
     }
+    // A script's function may be called by such a name with no import.
+    found.reads_globals = true;
     // The empty path is the file itself. It stands in column 0, where no name or string starts:
     // an edge at the place of one would account for it.
     found.required.push(Token {
@@ -290,6 +717,12 @@ fn may_name(string: At, source: &[u8]) -> bool {
     );
     let is_field = |field: &str| outer.child_by_field_name(field) == Some(node);
     if is_part_of_a_name || ["key", "name", "index", "source"].into_iter().any(is_field) {
+        return true;
+    }
+    // Any other call that gets the path of a module may load it, as `path_in_a_call` has it.
+    if may_be_a_relative_path(&source[node.byte_range()])
+        && is_given_to_another_call(string, source)
+    {
         return true;
     }
     // Also in a list of them.
@@ -378,6 +811,8 @@ struct PythonNames<'s> {
     tables: Vec<String>,
     /// The names of the `global` statements.
     globals: BTreeSet<&'s [u8]>,
+    /// Which of `sys` and `importlib` the file imports under these names.
+    loaders: BTreeSet<&'s [u8]>,
 }
 
 fn python_names<'s>(root: Node, source: &'s [u8]) -> PythonNames<'s> {
@@ -385,6 +820,7 @@ fn python_names<'s>(root: Node, source: &'s [u8]) -> PythonNames<'s> {
         has_builtins: true,
         tables: vec!["sys.modules".to_owned()],
         globals: BTreeSet::new(),
+        loaders: BTreeSet::new(),
     };
     each_node(root, |here| {
         let node = here.node;
@@ -395,6 +831,16 @@ fn python_names<'s>(root: Node, source: &'s [u8]) -> PythonNames<'s> {
                 found.has_builtins &= here.parent().is_some_and(|p| {
                     p.node.kind() == "call" && p.node.child_by_field_name("function") == Some(node)
                 });
+            }
+            "import_statement" => {
+                for name in node.children_by_field_name("name", &mut cursor) {
+                    let first = text(name).split(|c| *c == b'.').next();
+                    if name.kind() == "dotted_name"
+                        && let Some(first @ (b"sys" | b"importlib")) = first
+                    {
+                        found.loaders.insert(first);
+                    }
+                }
             }
             "global_statement" => {
                 let listed = node.named_children(&mut cursor);
@@ -429,6 +875,7 @@ fn keeps_the_table(here: At, source: &[u8]) -> bool {
     let is = |field: &str| parent_node.child_by_field_name(field) == Some(node);
     match parent_node.kind() {
         "subscript" if is("value") => false,
+        "comparison_operator" => !is_asked_about(node, parent_node),
         // The last name of `a.modules` is not the table that `modules` alone names.
         "attribute" if is("attribute") => false,
         "attribute" => {
@@ -584,8 +1031,8 @@ fn short_text<'s>(node: Node, source: &'s [u8]) -> &'s str {
 }
 
 /// The module that `node` loads: `require(..)`, `import(..)`, `import x = require(..)`,
-/// `importlib.import_module(..)`, `__import__(..)`, `sys.modules` by one of `tables`, a loader
-/// by itself, or the module's own names.
+/// `importlib.import_module(..)`, `__import__(..)`, `sys.modules`, a loader by itself, or the
+/// module's own names.
 fn loaded<'t>(
     here: At<'_, 't>,
     language: Language,
@@ -595,8 +1042,18 @@ fn loaded<'t>(
 ) -> Option<Load<'t>> {
     let node = here.node;
     let text = |n: Node| short_text(n, source);
-    let is_table = |n: Node| python.tables.iter().any(|table| table == text(n));
-    let argument = |at: u32| node.child_by_field_name("arguments")?.named_child(at);
+    let is_table = |n: Node| {
+        // `mid.sys.modules` is the table that another file imports.
+        python.tables.iter().any(|table| table == text(n))
+            || source[n.byte_range()].ends_with(b".sys.modules")
+    };
+    // A comment between the brackets is no argument.
+    let argument = |at: usize| {
+        let arguments = node.child_by_field_name("arguments")?;
+        let mut cursor = arguments.walk();
+        let mut listed = arguments.named_children(&mut cursor);
+        listed.by_ref().filter(|a| a.kind() != "comment").nth(at)
+    };
     // A path by what is written for it.
     let load = |path: Node<'t>| match written(path, source) {
         Some(value) => Load::Written(value, path),
@@ -636,7 +1093,26 @@ fn loaded<'t>(
         (Language::TypeScript, "call_expression") => {
             let function = node.child_by_field_name("function")?;
             let loads = function.kind() == "import" || text(function) == "require";
+            // What the test tools call to load a module. A written path counts in any call.
+            let by_a_tool = function.child_by_field_name("property").is_some_and(|p| {
+                matches!(
+                    text(p),
+                    "importActual" | "importMock" | "requireActual" | "requireMock"
+                )
+            });
+            if by_a_tool && argument(0).is_some_and(|a| written(a, source).is_none()) {
+                return Some(Load::Loader);
+            }
             argument(0).filter(|_| loads).map(load)
+        }
+        // `module.require`, and what bundlers give to load each file that a pattern matches.
+        (Language::TypeScript, "member_expression") => {
+            let of = text(node.child_by_field_name("object")?);
+            let member = text(node.child_by_field_name("property")?);
+            let loads = of == "module" && member == "require"
+                || of == "import.meta"
+                    && (member.starts_with("glob") || member == "webpackContext");
+            loads.then_some(Load::Loader)
         }
         (Language::Python, "call") => {
             let function = node.child_by_field_name("function")?;
@@ -670,6 +1146,11 @@ fn loaded<'t>(
             let names_import = |n: Node| written(n, source).is_some_and(|n| n == "__import__");
             if text(function) == "getattr" && argument(1).is_some_and(names_import) {
                 return Some(Load::Loader);
+            }
+            // It gives the module that a function or a class stands in, whichever that is.
+            let named = &source[function.byte_range()];
+            if named == b"getmodule" || named.ends_with(b".getmodule") {
+                return Some(Load::Computed);
             }
             let loads = is_python_loader(&source[function.byte_range()]);
             let load = argument(0).filter(|_| loads).map(load)?;
@@ -718,9 +1199,14 @@ fn loaded<'t>(
             Some(load(key))
         }
         (Language::Python, "attribute" | "identifier")
-            if is_python_loader(&source[node.byte_range()]) =>
+            if is_python_loader(&source[node.byte_range()])
+                || &source[node.byte_range()] == b"inspect.getmodule" =>
         {
             is_taken_as_value(here, source).then_some(Load::Loader)
+        }
+        // `lib = importlib` or `register(sys)`: whoever has it can load.
+        (Language::Python, "identifier") if python.loaders.contains(&source[node.byte_range()]) => {
+            keeps_a_loader_module(here, source, python.has_builtins).then_some(Load::Loader)
         }
         // The names of the module that defines a function or runs a frame, whichever that is.
         (Language::Python, "attribute")
@@ -734,6 +1220,54 @@ fn loaded<'t>(
             keeps_the_table(here, source).then_some(Load::Loader)
         }
         _ => None,
+    }
+}
+
+/// Whether the argument and the string after it are a member for a function that hands on neither
+/// the module nor anything that loads: one that asks about it, sets it or replaces it.
+fn only_names_a_member(here: At, source: &[u8], has_builtins: bool) -> bool {
+    let Some(arguments) = here.parent() else {
+        return false;
+    };
+    let first = arguments.node.named_child(0) == Some(here.node);
+    let call = arguments.parent().filter(|_| first);
+    let Some(function) = call.and_then(|call| call.node.child_by_field_name("function")) else {
+        return false;
+    };
+    let member = here.node.next_named_sibling();
+    let Some(member) = member.and_then(|m| written(m, source)) else {
+        return false;
+    };
+    if matches!(&*member, "modules" | "__dict__") {
+        return false;
+    }
+    let function = &source[function.byte_range()];
+    match function {
+        b"hasattr" | b"setattr" | b"delattr" => has_builtins,
+        // What `getattr` gives is the member.
+        b"getattr" => has_builtins && !matches!(&*member, "import_module" | "__import__"),
+        b"patch.object" => true,
+        _ => [&b".patch.object"[..], b".setattr", b".delattr"]
+            .iter()
+            .any(|end| function.ends_with(end)),
+    }
+}
+
+/// Whether `sys` or `importlib` is used other than to read a member of it or to name one of its
+/// members next to it, as in `patch.object(sys, "argv", ..)`.
+fn keeps_a_loader_module(here: At, source: &[u8], has_builtins: bool) -> bool {
+    let Some(parent) = here.parent() else {
+        return false;
+    };
+    let (node, parent) = (here.node, parent.node);
+    let is = |field: &str| parent.child_by_field_name(field) == Some(node);
+    match parent.kind() {
+        "attribute" | "parameters" | "lambda_parameters" | "typed_parameter" | "dotted_name"
+        | "global_statement" | "nonlocal_statement" => false,
+        "argument_list" => !only_names_a_member(here, source, has_builtins),
+        "keyword_argument" | "default_parameter" | "typed_default_parameter" => !is("name"),
+        "assignment" | "for_statement" | "for_in_clause" => !is("left"),
+        _ => true,
     }
 }
 
@@ -754,13 +1288,11 @@ fn imports_a_loader(node: Node, source: &[u8]) -> bool {
         };
         match (from, name) {
             (None, Some(b"runpy")) => true,
-            (None, Some(name)) => {
-                renamed
-                    && (name == b"sys" || name.split(|c| *c == b'.').next() == Some(b"importlib"))
-            }
-            (Some(b"builtins"), Some(b"__import__"))
+            (None, Some(b"sys" | b"importlib" | b"importlib.util")) => renamed,
+            (Some(b"builtins" | b"importlib"), Some(b"__import__"))
             | (Some(b"importlib"), Some(b"import_module"))
             | (Some(b"importlib.util"), Some(b"module_from_spec"))
+            | (Some(b"inspect"), Some(b"getmodule"))
             | (Some(b"sys"), Some(b"modules")) => renamed,
             _ => false,
         }
@@ -800,6 +1332,14 @@ fn is_taken_as_value(here: At, source: &[u8]) -> bool {
     }
 }
 
+/// Whether the comparison only asks whether something is in `node`.
+fn is_asked_about(node: Node, comparison: Node) -> bool {
+    let count = comparison.child_count();
+    let operator = count.checked_sub(2).and_then(|at| comparison.child(at));
+    let asks = operator.is_some_and(|o| matches!(o.kind(), "in" | "not in"));
+    asks && comparison.child(count.saturating_sub(1)) == Some(node)
+}
+
 /// Whether the mapping of a module's own names is used in another way than these, which pass
 /// nothing on: as a statement, to set or delete a key, to read one key that is written out, which
 /// is recorded as a use of that name, to ask whether a key is in it, and to update it.
@@ -831,12 +1371,7 @@ fn gives_own_names(here: At, source: &[u8], has_builtins: bool) -> bool {
             !is_target && !is_done
         }
         // `"x" in globals()`
-        "comparison_operator" => {
-            let count = parent.child_count();
-            let operator = count.checked_sub(2).and_then(|at| parent.child(at));
-            let asks = operator.is_some_and(|o| matches!(o.kind(), "in" | "not in"));
-            !(asks && parent.child(count.saturating_sub(1)) == Some(node))
-        }
+        "comparison_operator" => !is_asked_about(node, parent),
         "attribute" => {
             let taken = parent.child_by_field_name("attribute");
             taken.is_none_or(|t| &source[t.byte_range()] != b"update")
