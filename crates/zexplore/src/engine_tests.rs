@@ -14,6 +14,8 @@ use zexplore_syntax::edges::{Edge, Outcome, Target};
 use zexplore_syntax::facts::{FileFacts, Position, Token};
 use zexplore_syntax::lang::extract;
 
+#[path = "held_outside_tests.rs"]
+mod held_outside;
 #[path = "left_out_tests.rs"]
 mod left_out;
 #[path = "members_tests.rs"]

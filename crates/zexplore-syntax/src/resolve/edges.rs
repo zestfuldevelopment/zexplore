@@ -203,6 +203,27 @@ impl World<'_> {
         } else {
             self.answer(file, site, call, trail)
         };
+        // A type is not replaced at run time.
+        let is_type = matches!(
+            site.qualifier,
+            Qualifier::Type
+                | Qualifier::Namespace
+                | Qualifier::TypeMember(_)
+                | Qualifier::ImportedType(_)
+        );
+        let answer = match answer {
+            Answer::External
+                if !is_type
+                    && (self.is_put_outside(facts.language, &name.text)
+                        || self.is_of_something_rewritten(file, site)
+                        || matches!(&site.qualifier,
+                            Qualifier::New(of) | Qualifier::Typed(of) | Qualifier::Field(Some(of))
+                                if self.is_of_ours(facts.language, of))) =>
+            {
+                Answer::Unresolved(Reason::UntypedReceiver)
+            }
+            answer => answer,
+        };
         match call {
             true => self.emit_call(name, from, answer, out),
             false => {
@@ -1374,6 +1395,9 @@ impl World<'_> {
                 // calls the type or the loader.
                 let is_module = |name: &str| name.ends_with("ModuleType") || gives_a_module(name);
                 match ty {
+                    Found::External | Found::Missing if self.is_of_ours(language, written) => {
+                        Answer::Unresolved(Reason::UntypedReceiver)
+                    }
                     Found::External
                         if language == Language::Python
                             && (is_module(written)
@@ -1394,8 +1418,16 @@ impl World<'_> {
                 }
             }
             Found::Local { .. } => Answer::Unresolved(Reason::UntypedReceiver),
+            Found::External if !in_type && self.may_hold_ours(file, site.scope, chain) => {
+                Answer::Unresolved(Reason::UntypedReceiver)
+            }
             Found::External => Answer::External,
-            Found::Missing if self.builtin(file, site.scope, head) => Answer::External,
+            Found::Missing if self.builtin(file, site.scope, head) => {
+                match !in_type && self.may_hold_ours(file, site.scope, chain) {
+                    true => Answer::Unresolved(Reason::UntypedReceiver),
+                    false => Answer::External,
+                }
+            }
             Found::Missing => Answer::Unresolved(Reason::UntypedReceiver),
             Found::Items(items) => {
                 let [item] = items[..] else {
@@ -1731,7 +1763,18 @@ impl World<'_> {
                     self.emit(kind, token, from, Answer::To(items, Syntactic), out);
                 }
             }
-            Found::External => self.emit(kind, token, from, Answer::External, out),
+            Found::External => {
+                // Under another name, its uses do not say what they are uses of.
+                let member = import.member.as_ref().map(|m| m.text.as_str());
+                let local = import.local_name.as_ref().map(|l| l.text.as_str());
+                let is_put = member
+                    .is_some_and(|m| local != Some(m) && self.is_put_outside(facts.language, m));
+                let answer = match is_put {
+                    true => Answer::Unresolved(Reason::UntypedReceiver),
+                    false => Answer::External,
+                };
+                self.emit(kind, token, from, answer, out);
+            }
             Found::Local { .. } => {}
             Found::Missing => {
                 let answer = Answer::Unresolved(Reason::NotFound);
