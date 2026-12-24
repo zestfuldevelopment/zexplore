@@ -772,6 +772,28 @@ mod python {
                 ),
             ),
             (
+                "m.__dict__[..]",
+                format!("{m}f = {before}.__dict__[input()]\nf()"),
+            ),
+            ("vars(m)[..]", format!("{m}f = vars({before})[input()]\nf()")),
+            (
+                "getattr(m, ..)",
+                format!("{m}f = getattr({before}, input())\nf()"),
+            ),
+            (
+                "f_globals[..]",
+                format!("import sys\nfrom {from} import {first}\nf = sys._getframe().f_globals[input()]\n{}()", member("f", rest)),
+            ),
+            // It finds the names of the module that defines the function `m.main`.
+            (
+                "__globals__[..]",
+                format!("{m}f = m.main.__globals__[input()]\n{}()", member("f", rest)),
+            ),
+            (
+                "__globals__[..] at once",
+                format!("{m}{}()", member("m.main.__globals__[input()]", rest)),
+            ),
+            (
                 "globals()[..] at once",
                 format!(
                     "from {from} import {first}\n{}()",
