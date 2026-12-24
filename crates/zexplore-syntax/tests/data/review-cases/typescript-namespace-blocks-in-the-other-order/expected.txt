@@ -1,0 +1,32 @@
+# The block that exports the name comes first, and the later one keeps its own to itself. Code in
+# another file finds the same as code in this one. The first block does not see the helped of the
+# second one, but the one outside. Page.show is the function, and page.show the method.
+a.ts:3 helped calls Syntactic -> a.ts#helped
+a.ts:8 helper calls Syntactic -> a.ts#parse.helper~2
+a.ts:14 open calls Syntactic -> a.ts#Tools.open~2
+a.ts:15 show calls Inferred -> a.ts#Page.show
+a.ts:17 parse references Syntactic -> a.ts#parse
+a.ts:17 helper calls Syntactic -> a.ts#parse.helper
+b.ts:1 parse imports Syntactic -> a.ts#parse
+b.ts:1 Tools imports Syntactic -> a.ts#Tools
+b.ts:1 Page imports Syntactic -> a.ts#Page
+b.ts:2 all imports Syntactic -> a.ts#
+b.ts:3 parse references Syntactic -> a.ts#parse
+b.ts:3 helper calls Syntactic -> a.ts#parse.helper
+b.ts:4 parse references Syntactic -> a.ts#parse
+b.ts:4 helped calls Unresolved unresolved UntypedReceiver
+b.ts:5 parse references Syntactic -> a.ts#parse
+b.ts:5 Opts calls Syntactic -> a.ts#parse.Opts
+b.ts:6 parse references Syntactic -> a.ts#parse
+b.ts:6 Opts references Syntactic -> a.ts#parse.Opts~2
+b.ts:7 Tools references Syntactic -> a.ts#Tools
+b.ts:7 open calls Syntactic -> a.ts#Tools.open
+b.ts:8 all references Syntactic -> a.ts#
+b.ts:8 Tools references Syntactic -> a.ts#Tools
+b.ts:8 open calls Syntactic -> a.ts#Tools.open
+b.ts:9 Page references Syntactic -> a.ts#Page
+b.ts:9 show calls Inferred -> a.ts#Page.show
+b.ts:10 Page references Syntactic -> a.ts#Page
+b.ts:10 show calls Syntactic -> a.ts#Page.show~2
+b.ts:11 Page references Syntactic -> a.ts#Page
+b.ts:11 quiet calls Unresolved unresolved UntypedReceiver
