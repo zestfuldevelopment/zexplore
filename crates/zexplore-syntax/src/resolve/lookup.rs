@@ -61,6 +61,9 @@ pub(super) enum Want {
     Type,
     /// What can stand before a dot in a TypeScript type.
     Namespace,
+    /// Anything that a module hands on to a later lookup, whatever that one wants. A Rust macro
+    /// has a namespace of its own and is not among it.
+    Offered,
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -141,6 +144,7 @@ impl World<'_> {
         match want {
             Want::Macro => kind == Some(Macro),
             Want::Value => !(rust && matches!(kind, Some(Macro | Module) | None)),
+            Want::Offered => !(rust && kind == Some(Macro)),
             Want::Call => match kind {
                 // A TypeScript interface or type alias is no value, though a function of the
                 // same name is.
@@ -416,7 +420,7 @@ impl World<'_> {
     ) -> Option<Found> {
         // The first name of a path may be a module that a glob brings in.
         let want = match want {
-            Want::Container => Want::Container,
+            Want::Container | Want::Offered => want,
             _ => Want::Value,
         };
         let facts = self.files[file].facts;
@@ -676,7 +680,12 @@ impl World<'_> {
             return self.exported(file, name, trail);
         }
         let own = self.bound(file, scope, name, None, false, trail);
-        let found = own.or_else(|| self.globbed(file, scope, name, Want::Value, trail));
+        let found = match own {
+            Some(Found::Items(items)) if language == Language::Rust => {
+                Some(self.beside_globs(file, scope, name, items, trail))
+            }
+            own => own.or_else(|| self.globbed(file, scope, name, Want::Offered, trail)),
+        };
         let package = match module {
             Item::File(f) => self.files[f].path.strip_suffix("__init__.py"),
             _ => None,
@@ -688,6 +697,31 @@ impl World<'_> {
             }
             _ => Found::Missing,
         }
+    }
+
+    /// `own`, and what a `*` brings under the same name in a namespace that `own` leaves free.
+    /// A Rust function and a module of one name stand side by side.
+    fn beside_globs(
+        &self,
+        file: usize,
+        scope: ScopeId,
+        name: &str,
+        mut own: Vec<Item>,
+        trail: &mut Trail,
+    ) -> Found {
+        use SymbolKind::*;
+        let is_type = |i: &Item| {
+            let kind = self.kind_of(*i);
+            matches!(
+                kind,
+                None | Some(Module | Struct | Enum | Interface | TypeAlias)
+            )
+        };
+        let has = [false, true].map(|types| own.iter().any(|i| is_type(i) == types));
+        if let Some(Found::Items(more)) = self.globbed(file, scope, name, Want::Offered, trail) {
+            own.extend(more.into_iter().filter(|i| !has[usize::from(is_type(i))]));
+        }
+        Found::items(own)
     }
 
     /// The module `name` inside the Python package at `dir`.
