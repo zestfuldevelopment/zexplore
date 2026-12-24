@@ -515,3 +515,67 @@ fn exp_cov_002_the_search_for_names_finds_what_the_resolver_drops() {
     }
     assert!(wrong_ones.is_empty(), "{wrong_ones:#?}");
 }
+
+/// What a function or class gives that may be one of the project's, since its name is not written
+/// out where it is replaced. `fake` and `faked` are similarly named, and `Fake` holds `fake`.
+#[test]
+fn exp_cov_002_what_a_rewritten_function_or_class_gives_is_not_outside() {
+    let mut wrong_ones = vec![];
+    let mut ask = |main: (&str, &str), write: (&str, &str), is_open: bool| {
+        let project = resolved("rewritten_makes", &[main, write]);
+        let result = project.ask(in_file("fake", write.0));
+        let there = format!("{}:", main.0);
+        let is_there = (unresolved(&result).0.iter()).any(|at| at.starts_with(&there));
+        if is_there != is_open || is_open && result.status == Status::Complete {
+            let status = &result.status;
+            wrong_ones.push(format!("{status:?}, open = {is_open}: {main:?} {write:?}"));
+        }
+    };
+    let head = "import builtins\nimport json\nimport main\nimport pathlib\nimport sys\n";
+    let head = format!(
+        "{head}def fake():\n    pass\ndef faked():\n    pass\nclass Fake:\n    load = fake\n"
+    );
+    let of_builtins = [
+        "open(p).load()\n",
+        "str(p).load()\n",
+        "def f(s: str):\n    s.load()\n",
+    ];
+    let of_pathlib = [
+        "import pathlib\npathlib.Path(p).load()\n",
+        "from pathlib import Path\nPath(p).load()\n",
+        "from pathlib import Path\ndef f():\n    p = Path(\"\")\n    p.load()\n",
+        "from pathlib import Path\ndef f(p: Path):\n    p.load()\n",
+    ];
+    for (users, objects) in [
+        // A name of the file itself hides a builtin or an import.
+        (&of_builtins[..], ["builtins", "main"]),
+        (&of_pathlib, ["pathlib", "main"]),
+    ] {
+        for user in users {
+            for (object, is_open) in [(objects[0], true), (objects[1], true), ("json", false)] {
+                let write = format!("{head}setattr({object}, name, Fake)\n");
+                ask(("main.py", user), ("write.py", &write), is_open);
+            }
+        }
+    }
+    // Another module in the place of `builtins` changes no builtin name.
+    let write = format!("{head}sys.modules[key] = Fake\n");
+    ask(("main.py", of_builtins[0]), ("write.py", &write), false);
+    ask(("main.py", of_pathlib[1]), ("write.py", &write), true);
+    let head = "function fake() {}\nfunction faked() {}\nclass Fake { load = fake; }\n";
+    for user in [
+        "new WebSocket(\"\").load();\n",
+        "export function f() { const s = new WebSocket(\"\"); s.load(); }\n",
+        "export function f(s: WebSocket) { s.load(); }\n",
+    ] {
+        for (object, is_open) in [("window", true), ("process", false)] {
+            let write = format!("{head}{object}[key] = Fake;\n");
+            ask(("main.ts", user), ("write.ts", &write), is_open);
+        }
+    }
+    assert!(
+        wrong_ones.is_empty(),
+        "{} {wrong_ones:#?}",
+        wrong_ones.len()
+    );
+}

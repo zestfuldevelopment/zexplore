@@ -10,6 +10,10 @@ use super::{Item, Key, World};
 use crate::facts::{Binding, Import, Language, Qualifier, ScopeId, Site};
 use crate::passed_on::is_global_object;
 
+/// What a Python name that nothing binds is read from. The dot tells it from the module as a file
+/// imports it: another module in its place in `sys.modules` changes no such name.
+const PYTHON_BUILTINS: &str = "builtins.";
+
 /// How many files of the snapshot may pass a module on to each other.
 const MAX_DEPTH: u32 = 8;
 
@@ -65,10 +69,21 @@ impl<'a> World<'a> {
     /// Whether the snapshot puts something else in the place of one of the names in `written`, a
     /// type or what is called to make a value: after `builtins.open = made`, `open(p)` gives
     /// what `made` does.
-    pub(super) fn is_of_ours(&self, language: Language, written: &str) -> bool {
-        let names = written.split(|c: char| !c.is_alphanumeric() && c != '_' && c != '$');
-        let mut names = names.filter(|name| !name.is_empty() && *name != "new");
-        names.any(|name| self.is_put_outside(language, name))
+    pub(super) fn is_of_ours(&self, file: usize, scope: ScopeId, written: &str) -> bool {
+        let language = self.files[file].facts.language;
+        let in_a_chain = |c: char| c.is_alphanumeric() || matches!(c, '_' | '$' | '.');
+        let chains = written.split(|c| !in_a_chain(c));
+        let mut chains = chains.filter(|chain| !chain.is_empty() && *chain != "new");
+        chains.any(|chain| {
+            let (before, name) = match chain.rsplit_once('.') {
+                Some((before, name)) => (Some(before), name),
+                None => (None, chain),
+            };
+            chain
+                .split('.')
+                .any(|part| self.is_put_outside(language, part))
+                || self.is_rewritten(file, scope, before, name)
+        })
     }
 
     /// What [`World::rewritten`] holds.
@@ -144,6 +159,16 @@ impl<'a> World<'a> {
     /// Whether the use of a name that begins outside the snapshot is one of something that may have
     /// any member, or stands in a file that may.
     pub(super) fn is_of_something_rewritten(&self, file: usize, site: &Site) -> bool {
+        let before = match &site.qualifier {
+            Qualifier::None => None,
+            Qualifier::Name(chain) if chain != "super" => Some(chain.as_str()),
+            _ => return false,
+        };
+        self.is_rewritten(file, site.scope, before, &site.name.text)
+    }
+
+    /// The same for `name`, read from the chain of names `before` it or used alone.
+    fn is_rewritten(&self, file: usize, scope: ScopeId, before: Option<&str>, name: &str) -> bool {
         let (outside, files) = &self.rewritten;
         let language = self.files[file].facts.language;
         if language == Language::Rust {
@@ -153,13 +178,15 @@ impl<'a> World<'a> {
         if outside.is_empty() && files.is_empty() {
             return false;
         }
-        let name = &site.name.text;
-        let paths = match &site.qualifier {
+        let paths = match before {
             // `load` of `from lib import load` is a member of `lib`. A module is none of itself.
-            Qualifier::None => {
-                let imports = self.imports_of(file, site.scope, name);
+            None => {
+                let imports = self.imports_of(file, scope, name);
                 match imports.is_empty() {
-                    true if language == Language::Python => Vec::new(),
+                    true if language == Language::Python => match self.builtin(file, scope, name) {
+                        true => vec![PYTHON_BUILTINS.to_owned()],
+                        false => Vec::new(),
+                    },
                     // A global name is a member of the global object, which is none of itself.
                     true if is_global_object(name.as_bytes()) => Vec::new(),
                     true => vec!["globalThis".to_owned()],
@@ -171,13 +198,12 @@ impl<'a> World<'a> {
                     }
                 }
             }
-            Qualifier::Name(chain) if chain != "super" => self.paths_of(file, site.scope, chain),
-            _ => return false,
+            Some(chain) => self.paths_of(file, scope, chain),
         };
         let is_there = |path: &String| {
             let ends = path.match_indices('.').map(|(at, _)| at);
             let has = |end: usize| outside.contains(&(language, path[..end].to_owned()));
-            has(0) && language == Language::Python
+            has(0) && language == Language::Python && path != PYTHON_BUILTINS
                 || ends.chain([path.len()]).any(has)
                 || self
                     .own_file(file, path)

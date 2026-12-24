@@ -218,7 +218,7 @@ impl World<'_> {
                         || self.is_of_something_rewritten(file, site)
                         || matches!(&site.qualifier,
                             Qualifier::New(of) | Qualifier::Typed(of) | Qualifier::Field(Some(of))
-                                if self.is_of_ours(facts.language, of))) =>
+                                if self.is_of_ours(file, site.scope, of))) =>
             {
                 Answer::Unresolved(Reason::UntypedReceiver)
             }
@@ -1395,7 +1395,7 @@ impl World<'_> {
                 // calls the type or the loader.
                 let is_module = |name: &str| name.ends_with("ModuleType") || gives_a_module(name);
                 match ty {
-                    Found::External | Found::Missing if self.is_of_ours(language, written) => {
+                    Found::External | Found::Missing if self.is_of_ours(file, scope, written) => {
                         Answer::Unresolved(Reason::UntypedReceiver)
                     }
                     Found::External
