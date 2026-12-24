@@ -59,7 +59,7 @@ fn keyed(at: Node, key: Node, is_kept: bool, source: &[u8]) -> Option<ComputedMe
 }
 
 /// Python's own functions that give a member, or all of them, by a name that is a value.
-const PYTHON_READERS: [&[u8]; 8] = [
+const PYTHON_READERS: [&[u8]; 9] = [
     b"getattr",
     b"vars",
     b"attrgetter",
@@ -67,6 +67,7 @@ const PYTHON_READERS: [&[u8]; 8] = [
     b"getmembers",
     b"getmembers_static",
     b"getattr_static",
+    b"classify_class_attrs",
     // Written as `object.__getattribute__(self, name)`.
     b"__getattribute__",
 ];
@@ -110,12 +111,30 @@ fn in_python(here: At, source: &[u8]) -> Option<ComputedMember> {
             false => None,
         };
     }
-    // Who has the module has its functions. One that is taken from it by name is looked at itself.
-    if BUILTINS.contains(&name) && parent.node.kind() != "attribute" {
-        return place(node, None, true);
-    }
+    let is_function = PYTHON_READERS.contains(&name) || PYTHON_WRITERS.contains(&name);
     if is_field(parent.node, "object", node) {
-        return None;
+        let member = field(parent.node, "attribute").map(|m| &source[m.byte_range()])?;
+        let gives_it = match BUILTINS.contains(&name) {
+            // `__builtins__` can be a mapping. One function that is taken by name is looked at
+            // itself.
+            true => matches!(
+                member,
+                b"get" | b"pop" | b"setdefault" | b"items" | b"values" | b"copy" | b"__getitem__"
+            ),
+            // `getattr.__call__(obj, key)`
+            false => is_function && matches!(member, b"__call__" | b"__get__" | b"__self__"),
+        };
+        return gives_it.then(|| place(node, None, true))?;
+    }
+    // Who has the module has its functions, also by `mid.builtins`.
+    if BUILTINS.contains(&name) {
+        let is_harmless = names_another_member(here, source);
+        return (!is_harmless).then(|| place(node, None, true))?;
+    }
+    if parent.node.kind() == "attribute"
+        && let Some(found) = patched(node, parent, source)
+    {
+        return found;
     }
     let mut value = here;
     if parent.node.kind() == "attribute" {
@@ -125,7 +144,9 @@ fn in_python(here: At, source: &[u8]) -> Option<ComputedMember> {
         // `config.vars` is a member of its own.
         let object = field(parent.node, "object").map(|o| &source[o.byte_range()]);
         let is_builtin = matches!(name, b"getattr" | b"vars" | b"setattr" | b"delattr");
-        if is_builtin && !object.is_some_and(|o| BUILTINS.contains(&o)) {
+        // pytest's `monkeypatch.setattr`, under any name, sets like the function itself.
+        let sets = matches!(name, b"setattr" | b"delattr");
+        if is_builtin && !sets && !object.is_some_and(|o| BUILTINS.contains(&o)) {
             return None;
         }
         value = parent;
@@ -135,7 +156,7 @@ fn in_python(here: At, source: &[u8]) -> Option<ComputedMember> {
         return place(node, None, true);
     }
     let is_reader = PYTHON_READERS.contains(&name);
-    if !is_reader && !PYTHON_WRITERS.contains(&name) {
+    if !is_function {
         return None;
     }
     let call = value.parent().filter(|p| p.node.kind() == "call");
@@ -143,12 +164,7 @@ fn in_python(here: At, source: &[u8]) -> Option<ComputedMember> {
         // Handed on as a value: `partial(getattr, obj)`.
         return place(node, None, true);
     };
-    let mut cursor = call.node.walk();
-    let arguments = field(call.node, "arguments")?;
-    let arguments: Vec<Node> = arguments
-        .named_children(&mut cursor)
-        .filter(|n| n.kind() != "comment")
-        .collect();
+    let arguments = arguments_of(call.node);
     let has_name = |n: usize| {
         let spread = arguments.iter().any(|a| a.kind() == "list_splat");
         !spread && arguments.get(n).is_some_and(|a| is_plain_string(*a))
@@ -158,7 +174,9 @@ fn in_python(here: At, source: &[u8]) -> Option<ComputedMember> {
         b"vars" => arguments.is_empty(),
         b"attrgetter" => !arguments.is_empty() && (0..arguments.len()).all(has_name),
         b"methodcaller" => has_name(0),
-        b"getmembers" | b"getmembers_static" => false,
+        b"getmembers" | b"getmembers_static" | b"classify_class_attrs" => false,
+        // `monkeypatch.setattr("pkg.module.name", value)`
+        b"setattr" | b"delattr" if value.node.id() != node.id() && has_name(0) => true,
         // The name is the last argument, or the one before the value. The object comes before it in
         // `C.__setattr__(obj, key, value)`, and not in `obj.__setattr__(key, value)`.
         b"__getattribute__" | b"__delattr__" => match arguments.len() {
@@ -173,7 +191,12 @@ fn in_python(here: At, source: &[u8]) -> Option<ComputedMember> {
     };
     let gives_all = matches!(
         name,
-        b"vars" | b"attrgetter" | b"methodcaller" | b"getmembers" | b"getmembers_static"
+        b"vars"
+            | b"attrgetter"
+            | b"methodcaller"
+            | b"getmembers"
+            | b"getmembers_static"
+            | b"classify_class_attrs"
     );
     match is_written {
         true => None,
@@ -183,6 +206,71 @@ fn in_python(here: At, source: &[u8]) -> Option<ComputedMember> {
             is_reader && (gives_all || is_kept(call, source)),
         ),
     }
+}
+
+/// The arguments of a call without the comments between them.
+fn arguments_of(call: Node) -> Vec<Node> {
+    let Some(list) = field(call, "arguments") else {
+        return Vec::new();
+    };
+    let mut cursor = list.walk();
+    let all = list.named_children(&mut cursor);
+    all.filter(|n| n.kind() != "comment").collect()
+}
+
+/// Whether `builtins` is only asked for a member by a written name that is none of the functions
+/// above, as in `hasattr(builtins, name)` and `patch.object(builtins, "open")`.
+fn names_another_member(builtins: At, source: &[u8]) -> bool {
+    let list = builtins
+        .parent()
+        .filter(|p| p.node.kind() == "argument_list");
+    let Some(call) = list
+        .and_then(At::parent)
+        .filter(|p| p.node.kind() == "call")
+    else {
+        return false;
+    };
+    let function = field(call.node, "function").map(|f| &source[f.byte_range()]);
+    let function = function.unwrap_or_default();
+    let arguments = arguments_of(call.node);
+    if arguments.first().map(Node::id) != Some(builtins.node.id()) {
+        return false;
+    }
+    let takes_a_name = matches!(function, b"getattr" | b"setattr" | b"delattr")
+        || function.ends_with(b"patch.object")
+        || function == b"monkeypatch.setattr"
+        || function == b"monkeypatch.delattr";
+    let is_other = |name: &Node| {
+        let text = &source[name.byte_range()];
+        let mut all = PYTHON_READERS.iter().chain(&PYTHON_WRITERS);
+        is_plain_string(*name) && !all.any(|one| text.windows(one.len()).any(|w| w == *one))
+    };
+    function == b"hasattr" || takes_a_name && arguments.get(1).is_some_and(is_other)
+}
+
+/// The place of a write with `mock.patch.object(obj, key)` or `mock.patch.multiple(obj, **all)`, if
+/// the node names one of these. `parent` is the member that it is the name of.
+fn patched(node: Node, parent: At, source: &[u8]) -> Option<Option<ComputedMember>> {
+    let object = &source[field(parent.node, "object")?.byte_range()];
+    let is_patch = object == b"patch" || object.ends_with(b".patch");
+    let name = &source[node.byte_range()];
+    if !is_patch || !matches!(name, b"object" | b"multiple") {
+        return None;
+    }
+    let call = parent
+        .parent()
+        .filter(|p| is_field(p.node, "function", parent.node));
+    let Some(call) = call else {
+        return Some(place(node, None, true));
+    };
+    let arguments = arguments_of(call.node);
+    let is_spread = |n: &Node| matches!(n.kind(), "list_splat" | "dictionary_splat");
+    let is_written = !arguments.iter().any(is_spread)
+        && (name == b"multiple" || arguments.get(1).is_some_and(|n| is_plain_string(*n)));
+    Some(match is_written {
+        true => None,
+        false => place(node, None, false),
+    })
 }
 
 /// Whether the node is a string whose text is what the source writes: an escape and a part that is
@@ -243,15 +331,12 @@ fn in_typescript(here: At, source: &[u8]) -> Option<ComputedMember> {
 }
 
 /// What `Object` and `Reflect` offer that gives no value of a member and sets none by a name. All
-/// else counts, however it is written. `assign` copies members under their names, as `{ ...obj }`
-/// does, and an object that is made is no object that was there before.
+/// else counts, however it is written.
 const HARMLESS: [(&[u8], &[&[u8]]); 2] = [
     (
         b"Object",
         &[
-            b"assign",
             b"freeze",
-            b"fromEntries",
             b"getOwnPropertyNames",
             b"getOwnPropertySymbols",
             b"getPrototypeOf",
@@ -279,6 +364,18 @@ const HARMLESS: [(&[u8], &[&[u8]]); 2] = [
             b"setPrototypeOf",
         ],
     ),
+];
+/// What `Object` has that gives or sets a member, for a value that may be another class.
+const OF_OBJECTS: [&[u8]; 9] = [
+    b"assign",
+    b"create",
+    b"defineProperties",
+    b"defineProperty",
+    b"entries",
+    b"fromEntries",
+    b"getOwnPropertyDescriptor",
+    b"getOwnPropertyDescriptors",
+    b"values",
 ];
 /// The same of `Object.prototype`.
 const HARMLESS_OF_ALL: [&[u8]; 6] = [
@@ -315,7 +412,10 @@ fn through_the_objects(here: At, source: &[u8]) -> Option<ComputedMember> {
     {
         return place(node, None, true);
     }
-    let (_, harmless) = HARMLESS.iter().find(|(name, _)| *name == text)?;
+    // `obj.constructor` is `Object` if nothing else made it.
+    let is_constructor = text == b"constructor";
+    let name = if is_constructor { b"Object" } else { text };
+    let (_, harmless) = HARMLESS.iter().find(|(own, _)| *own == name)?;
     let is_a_name = match parent.node.kind() {
         // `{ Object: 1 }`, unlike `const { Object: all } = window`.
         "pair" => is_field(parent.node, "key", node),
@@ -326,7 +426,10 @@ fn through_the_objects(here: At, source: &[u8]) -> Option<ComputedMember> {
         | "property_signature"
         | "enum_assignment" => is_field(parent.node, "name", node),
         "import_specifier" | "enum_body" | "jsx_attribute" | "nested_identifier" => true,
-        _ => false,
+        // A variable of this name is none of an object.
+        _ => {
+            is_constructor && matches!(node.kind(), "identifier" | "shorthand_property_identifier")
+        }
     };
     if is_a_name {
         return None;
@@ -351,16 +454,14 @@ fn through_the_objects(here: At, source: &[u8]) -> Option<ComputedMember> {
         }
         _ => return place(node, None, true),
     };
+    // Of a class it gives the class, and these are names of that.
+    if is_constructor && !OF_OBJECTS.contains(&method) {
+        return None;
+    }
     let value = around(used);
     let next = value.parent();
     let call = next.filter(|call| is_field(call.node, "function", value.node));
-    let list = call.and_then(|call| field(call.node, "arguments"));
-    let arguments = list.map(|list| {
-        let mut cursor = list.walk();
-        let all = list.named_children(&mut cursor);
-        all.filter(|n| n.kind() != "comment").collect::<Vec<_>>()
-    });
-    let arguments = arguments.unwrap_or_default();
+    let arguments = call.map(|call| arguments_of(call.node)).unwrap_or_default();
     // Where a spread comes before it, an argument can be any.
     let argument = |n: usize| {
         let before = arguments.get(..=n)?;
@@ -369,15 +470,15 @@ fn through_the_objects(here: At, source: &[u8]) -> Option<ComputedMember> {
     };
     let writes_names = |n: usize| argument(n).is_some_and(|a| has_written_keys(a, source));
     match method {
-        b"assign"
-            if arguments.iter().any(|a| {
-                let made = unwrapped(*a);
-                made.kind() == "object" && !has_written_keys(made, source)
-            }) =>
-        {
-            place(node, None, false)
-        }
         _ if harmless.contains(&method) => None,
+        // It sets nothing on an object that is made in the call, and names that are written there.
+        b"assign" if call.is_some() => {
+            let is_new = argument(0).is_some_and(|a| a.kind() == "object");
+            let is_known = argument(0).is_some();
+            let is_written = is_new || is_known && (1..arguments.len()).all(writes_names);
+            (!is_written).then(|| place(node, None, false))?
+        }
+        b"fromEntries" if call.is_some() => place(node, None, false),
         b"prototype" => {
             let member = next.filter(|n| is_field(n.node, "object", value.node));
             let member = member.and_then(|n| field(n.node, "property"));

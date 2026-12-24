@@ -2822,9 +2822,45 @@ fn exp_cov_003_a_package_without_a_file_may_be_another_one_through_a_file_betwee
             "sub"
         };
         let more = format!("from app.low import {last}\n");
+        // Under a new name in each of them.
+        if last == "sub" && caller.contains("import sub as n") {
+            let more = format!("from app.low import {last} as other\n");
+            let caller = caller.replace("import sub", "import other");
+            if ask(&[low, ("app/mid.py", &more)], &caller) == Status::Complete {
+                wrong.push(format!("{mid:?} {more:?} {caller:?}"));
+            }
+        }
         let takes_it = caller.contains(&format!("import {last}")) && !mid.ends_with("*\n");
         if takes_it && ask(&[low, ("app/mid.py", &more)], caller) == Status::Complete {
             wrong.push(format!("{mid:?} {more:?} {caller:?}"));
+        }
+    }
+    // The other one can be a package without a file too, or `sub` a folder with one.
+    for (package, sub, own) in [
+        (
+            "tools/pkg/more.py",
+            "tools/pkg/sub.py",
+            "from . import sub as own\n",
+        ),
+        ("tools/pkg/__init__.py", "tools/pkg/sub/__init__.py", ""),
+        ("tools/pkg/more.py", "tools/pkg/sub/__init__.py", ""),
+    ] {
+        for mid in ["from pkg import sub\n", "import pkg.sub as sub\n"] {
+            let files = [
+                ("pkg/sub/other.py", "x = 1\n"),
+                (package, own),
+                (sub, "def go():\n    return 1\n"),
+                ("app/__init__.py", ""),
+                ("app/mid.py", mid),
+                (
+                    "app/caller.py",
+                    "from app.mid import sub as n\nregister(n)\n",
+                ),
+            ];
+            let project = resolved("another-package", &files);
+            if project.ask(in_file("go", sub)).status == Status::Complete {
+                wrong.push(format!("{package} {sub} {mid:?}"));
+            }
         }
     }
     // A folder with another name is no other one of this package.

@@ -559,6 +559,13 @@ fn exp_cov_003_a_member_can_be_had_through_each_way_to_the_global_objects() {
             (String::new(), name.replacen('e', "\\u0065", 1)),
             (taken, "taken".into()),
             (format!("const own = {name};\n"), "own".into()),
+            (
+                format!("const own = {{ {name} }};\n"),
+                format!("own.{name}"),
+            ),
+            (format!("const own = other ?? {name};\n"), "own".into()),
+            (String::new(), format!("({name} || null)")),
+            (String::new(), format!("own.{name}")),
             (format!("const own = window.{name};\n"), "own".into()),
         ]
     };
@@ -589,6 +596,16 @@ fn exp_cov_003_a_member_can_be_had_through_each_way_to_the_global_objects() {
         ("IT.defineProperties(obj, { [key]: { value: 3 } });", Inside),
         ("IT.defineProperties(obj, all);", Inside),
         ("IT.assign(obj, { [key]: 3 });", Inside),
+        ("IT.assign(obj, other);", Inside),
+        ("IT.assign(...all);", Inside),
+        ("IT.assign(obj, IT.fromEntries([[key, 3]]));", Inside),
+        (
+            "IT.defineProperties(obj, IT.fromEntries([[key, all]]));",
+            Inside,
+        ),
+        ("IT.defineProperty(...all, \"save\");", Inside),
+        ("const define = IT.defineProperty;", Everywhere),
+        ("const copy = IT.assign;", Everywhere),
         ("run(IT.defineProperty);", Everywhere),
     ];
     let of_reflect = [
@@ -613,10 +630,12 @@ fn exp_cov_003_a_member_can_be_had_through_each_way_to_the_global_objects() {
                 for is_inside in [true, false] {
                     let (codes, ..) = with_a_read("ts", &code, is_inside)("load");
                     let is_named = codes.iter().any(|code| code == "computed_member");
-                    // A name for the whole object counts wherever it is.
+                    // A name for the whole object counts wherever it is, and so does a value that
+                    // may be the object.
                     let expected = is_inside
                         || *counts == Everywhere
                         || !before.is_empty()
+                        || it.contains("||")
                         || it.contains('\\');
                     if is_named != expected {
                         wrong.push(format!("{code} inside: {is_inside}"));
@@ -639,7 +658,7 @@ fn exp_cov_003_a_harmless_use_of_the_global_objects_keeps_no_answer_open() {
         "names.map(Object.keys);",
         "Object.create(null);",
         "Object.create(null, { save: { value: 1 } });",
-        "Object.assign(obj, other);",
+        "Object.assign({}, other);",
         "Object.assign(obj, { save: 1 });",
         "Object.assign(obj, { ...other });",
         "Object.assign({}, { ['save']: 1 });",
@@ -656,6 +675,13 @@ fn exp_cov_003_a_harmless_use_of_the_global_objects_keeps_no_answer_open() {
         "if (obj instanceof Object) {}",
         "if (obj.constructor === Object) {}",
         "if (typeof Object === 'function') {}",
+        "if (typeof Reflect === 'object') {}",
+        "Object.is(obj, other);",
+        "Object.prototype.toString.call(obj);",
+        "run(obj.constructor.name);",
+        "new obj.constructor();",
+        "if (obj.constructor === other) {}",
+        "class D { constructor() {} }",
         "let x: Object = 1;",
         "let x: { Object: number };",
         "const all = { Object: 1 };",
@@ -670,6 +696,15 @@ fn exp_cov_003_a_harmless_use_of_the_global_objects_keeps_no_answer_open() {
     for code in [
         "import builtins\nbuiltins.print(obj)",
         "import builtins\nbuiltins.getattr(obj, 'save')",
+        "import builtins\nhasattr(builtins, key)",
+        "import builtins\ngetattr(builtins, 'print')",
+        "import builtins\nmock.patch.object(builtins, 'open')",
+        "mock.patch('builtins.open')",
+        "mock.patch.object(obj, 'save')",
+        "mock.patch.multiple(obj, save=1)",
+        "monkeypatch.setattr(obj, 'save', key)",
+        "monkeypatch.setattr('app.plugins.C', key)",
+        "value = config.vars",
         "__builtins__.setattr(obj, 'save', 1)",
         "obj.__setattr__('save', key)",
         "C.__setattr__(obj, 'save', key)",
@@ -709,6 +744,17 @@ fn exp_cov_003_a_member_can_be_had_through_each_way_to_the_builtins() {
             "import_module('builtins').F",
         ),
         ("", "__import__(\"builtins\").F"),
+        ("import builtins\n", "(builtins).F"),
+        ("import builtins\n", "[builtins][0].F"),
+        ("import builtins\nclass D:\n    mod = builtins\n", "D.mod.F"),
+        (
+            "def make():\n    import builtins as b\n    return b\n",
+            "make().F",
+        ),
+        ("from lib import mid\n", "mid.builtins.F"),
+        ("", "__builtins__.get(\"F\")"),
+        ("", "run.__builtins__[\"F\"]"),
+        ("", "F.__call__"),
     ];
     let mut wrong = vec![];
     let mut check = |code: String, is_everywhere: bool| {
@@ -747,6 +793,18 @@ fn exp_cov_003_a_member_can_be_had_through_each_way_to_the_builtins() {
         ("run(obj.__getattribute__(key))\n", true),
         ("run(C.__getattribute__(\"c\", key))\n", true),
         ("run(obj.__setattr__)\n", true),
+        (
+            "import inspect\nrun(inspect.classify_class_attrs(C))\n",
+            true,
+        ),
+        ("mock.patch.object(obj, key, 3)\n", false),
+        ("mock.patch.object(*both)\n", false),
+        ("patch.object(obj, key)\n", false),
+        ("mock.patch.multiple(obj, **{key: 3})\n", false),
+        ("run(mock.patch.object)\n", true),
+        ("monkeypatch.setattr(obj, key, 3)\n", false),
+        ("mp.setattr(obj, key, 3)\n", false),
+        ("mp.delattr(obj, key)\n", false),
     ] {
         check(code.to_owned(), is_everywhere);
     }
@@ -787,4 +845,42 @@ fn exp_cov_003_a_member_whose_name_has_an_escape_may_be_a_number() {
     }
     assert_eq!(open.len(), 4, "{open:?}");
     assert!(!open.contains(&r#""save""#));
+}
+
+/// `obj.constructor` is `Object` for an object that no class made.
+#[test]
+fn exp_cov_003_the_constructor_of_an_object_may_be_the_global_one() {
+    for (code, counts) in [
+        ("run(obj.constructor.values(obj));\n", Everywhere),
+        ("run(({}).constructor.entries(obj));\n", Everywhere),
+        ("run(obj[\"constructor\"].values(obj));\n", Everywhere),
+        (
+            "run(Object.getPrototypeOf({}).constructor.values(obj));\n",
+            Everywhere,
+        ),
+        (
+            "run(Object.prototype.constructor.values(obj));\n",
+            Everywhere,
+        ),
+        (
+            "const own = obj.constructor;\nrun(own.values(obj));\n",
+            Everywhere,
+        ),
+        ("const { constructor: own } = obj;\n", Everywhere),
+        (
+            "obj.constructor.defineProperty(obj, key, { value: 3 });\n",
+            Inside,
+        ),
+        ("obj.__defineGetter__(key, run);\n", Everywhere),
+    ] {
+        for is_inside in [true, false] {
+            let (codes, ..) = with_a_read("ts", code, is_inside)("load");
+            let is_named = codes.iter().any(|code| code == "computed_member");
+            assert_eq!(
+                is_named,
+                is_inside || counts == Everywhere,
+                "{code} {is_inside}"
+            );
+        }
+    }
 }
