@@ -1093,16 +1093,16 @@ fn exp_cov_002_a_method_handed_around_on_a_union_stays_handed_around() {
     assert_eq!(wrong, Vec::<String>::new());
 }
 
-/// Each class of `B | A` lists a use on such a receiver, and neither answer is `complete`: the
-/// source does not say which runs (EXP-ACC-002, ZEXP-137). With one class the answer for it is
-/// `complete`, and that for the other is not, since the link is `inferred`.
+/// The first class of `B | A` lists a use on such a receiver, and neither answer is `complete`:
+/// the source does not say which runs (EXP-ACC-002, ZEXP-137). With one class the answer for it
+/// is `complete`, and that for the other is not, since the link is `inferred`.
 #[test]
-fn exp_acc_002_each_class_of_a_union_lists_the_use() {
+fn exp_acc_002_neither_class_of_a_union_is_complete() {
     let a = "class A:\n    def load(self): pass\n";
     let b = "class B:\n    def load(self): pass\n";
     for (ty, want) in [
-        ("B | A", [(1, false), (1, false)]),
-        ("A | B", [(1, false), (1, false)]),
+        ("B | A", [(0, false), (1, false)]),
+        ("A | B", [(1, false), (0, false)]),
         ("A | str", [(1, true), (0, false)]),
         ("A", [(1, true), (0, false)]),
     ] {

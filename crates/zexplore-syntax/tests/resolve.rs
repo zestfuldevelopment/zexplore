@@ -1176,8 +1176,9 @@ fn exp_acc_002_a_member_in_brackets_takes_the_place_of_one_in_a_base() {
     assert_eq!(wrong, Vec::<String>::new());
 }
 
-/// A receiver of the written type `B | A` may be either, so both methods are linked: ZEXP-137. A
-/// link is what says that a method is handed around.
+/// A receiver of the written type `B | A` may be either: ZEXP-137. The link to the first stays,
+/// since it is what says that a method is handed around, and beside it stands what is said of a
+/// name that two definitions can be meant by.
 #[test]
 fn exp_acc_002_a_receiver_of_a_union_may_be_of_either_class() {
     let a = "class A:\n    def load(self): pass\n\nclass B:\n    def load(self): pass\n\n\
@@ -1201,20 +1202,30 @@ fn exp_acc_002_a_receiver_of_a_union_may_be_of_either_class() {
             let use_it = format!("from a import A, B, Bare\ndef go(x: {ty}):\n    {body}\n");
             let resolved = resolve(&Memory::of(&[("a.py", a), ("use.py", &use_it)]));
             let edges = resolved["use.py"].edges.iter();
-            let got: BTreeSet<_> = edges
+            let mut got: Vec<String> = edges
                 .filter(|e| e.name.text == "load")
-                .map(|e| match &e.outcome {
-                    Outcome::Exact { to } => (
-                        e.class == EvidenceClass::Inferred,
-                        to.qualified_name.clone(),
-                    ),
-                    other => (false, format!("{other:?}")),
+                .map(|e| {
+                    let (to, candidates) = match &e.outcome {
+                        Outcome::Exact { to } => (to.qualified_name.clone(), vec![]),
+                        Outcome::Unresolved {
+                            reason, candidates, ..
+                        } => (format!("{reason:?}"), candidates.clone()),
+                        other => (format!("{other:?}"), vec![]),
+                    };
+                    let mut candidates: Vec<_> =
+                        candidates.into_iter().map(|c| c.qualified_name).collect();
+                    candidates.sort();
+                    format!("{:?} {to} {candidates:?}", e.class)
                 })
                 .collect();
-            let want: BTreeSet<_> = std::iter::once(to)
-                .chain(others.iter().copied())
-                .map(|to| (true, to.to_owned()))
-                .collect();
+            got.sort();
+            let mut want = vec![format!("Inferred {to} []")];
+            if !others.is_empty() {
+                let mut all: Vec<&str> =
+                    std::iter::once(to).chain(others.iter().copied()).collect();
+                all.sort();
+                want.push(format!("Unresolved Ambiguous {all:?}"));
+            }
             if got != want {
                 wrong.push(format!("{ty} {body}: {got:?}"));
             }

@@ -33,7 +33,7 @@ enum Answer {
     Unresolved(Reason),
     /// The source does not say whether these are meant at all.
     Among(Reason, Vec<Item>),
-    /// An edge for each: what the classes of a union type have under one name.
+    /// An edge for each of them, where one does not say all.
     Each(Vec<Answer>),
 }
 
@@ -941,9 +941,10 @@ impl World<'_> {
         }
     }
 
-    /// What is read on a value of the written type `B | A`: the member of the first class, which
-    /// `first` says, and beside it that of each other one. The link to the first stays a link,
-    /// which is what says that a method is handed around.
+    /// What is read on a value of the written type `B | A`. `first` is the link to what the first
+    /// class has, which stays: it is what says that a method is handed around. Where another
+    /// class has a member of the name too, the source does not say which is meant, and a second
+    /// edge says so, with all of them.
     #[allow(clippy::too_many_arguments)]
     fn or_of_another(
         &self,
@@ -952,33 +953,31 @@ impl World<'_> {
         file: usize,
         scope: ScopeId,
         name: &str,
-        call: bool,
         at: Position,
         trail: &mut Trail,
     ) -> Answer {
-        let member = |answer: &Answer| match answer {
-            Answer::To(items, _) if items.len() == 1 => Some(items[0]),
-            Answer::Dispatch(item, ..) => Some(*item),
-            _ => None,
+        let member = match &first {
+            Answer::To(items, _) if items.len() == 1 => items[0],
+            Answer::Dispatch(item, ..) => *item,
+            _ => return first,
         };
-        let Some(mut seen) = member(&first).map(|item| vec![item]) else {
-            return first;
-        };
-        let mut each = vec![first];
+        let mut meant = vec![member];
         for written in others {
             let ty = self.annotated_type(file, scope, written, at, trail);
             let Some(other) = ty.one().filter(|i| self.is_instance_of(*i)) else {
                 continue;
             };
-            let answer = self.typed(other, name, call, trail);
-            if let Some(item) = member(&answer).filter(|item| !seen.contains(item)) {
-                seen.push(item);
-                each.push(answer);
+            if let Found::Items(items) = self.type_member(other, name, Want::Value, trail) {
+                for item in items {
+                    if !meant.contains(&item) {
+                        meant.push(item);
+                    }
+                }
             }
         }
-        match each.len() {
-            1 => each.remove(0),
-            _ => Answer::Each(each),
+        match meant.len() {
+            1 => first,
+            _ => Answer::Each(vec![first, Answer::Among(Reason::Ambiguous, meant)]),
         }
     }
 
@@ -1514,7 +1513,7 @@ impl World<'_> {
                                 return first;
                             }
                             let others = after_the_first(&written);
-                            self.or_of_another(first, &others, file, scope, name, call, at, trail)
+                            self.or_of_another(first, &others, file, scope, name, at, trail)
                         }
                         None if ty == Found::Missing && self.builtin(file, scope, plain) => {
                             only_if(self.still_outside(file, scope, full, name, at, trail))
