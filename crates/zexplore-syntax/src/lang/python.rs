@@ -192,10 +192,21 @@ fn visit(b: &mut Builder, node: Node, scope: ScopeId, depth: u32, start: Option<
             b.facts.scopes[inner].type_name = Some(b.text(name));
             type_parameters(b, node, inner, d);
             if let Some(bases) = node.child_by_field_name("superclasses") {
+                let mut place = 0;
                 for base in children(bases) {
                     let text = b.text(base);
                     b.facts.scopes[inner].bases.push(text);
-                    supertype(b, base, inner, d);
+                    if matches!(
+                        base.kind(),
+                        "keyword_argument" | "dictionary_splat" | "comment"
+                    ) {
+                        walk(b, base, scope, d);
+                        continue;
+                    }
+                    if !supertype(b, base, inner, d) {
+                        b.facts.scopes[inner].unknown_bases.push(place);
+                    }
+                    place += 1;
                 }
             }
             if let Some(body) = node.child_by_field_name("body") {
@@ -412,38 +423,43 @@ fn type_parameter_names(b: &mut Builder, parameters: Node, names: ScopeId, depth
     }
 }
 
-/// A base class of the class whose member scope is `inner`.
-fn supertype(b: &mut Builder, base: Node, inner: ScopeId, depth: u32) {
+/// A base class of the class whose member scope is `inner`. Returns whether a name stands for it.
+fn supertype(b: &mut Builder, base: Node, inner: ScopeId, depth: u32) -> bool {
     let outside = b.facts.scopes[inner].parent.unwrap_or(inner);
     match base.kind() {
-        "identifier" => b.site(SiteKind::Base, base, Qualifier::None, inner),
+        "identifier" => {
+            b.site(SiteKind::Base, base, Qualifier::None, inner);
+            true
+        }
         "attribute" => {
             let (Some(object), Some(attr)) = (
                 base.child_by_field_name("object"),
                 base.child_by_field_name("attribute"),
             ) else {
-                return;
+                return false;
             };
             let q = b
                 .chain(object, "attribute", "object", "attribute")
                 .map_or(Qualifier::Expression, Qualifier::Name);
             b.site(SiteKind::Base, attr, q, inner);
             walk(b, object, outside, depth);
+            true
         }
         // `Base[T]`
         "subscript" => {
-            if let Some(value) = base.child_by_field_name("value") {
-                supertype(b, value, inner, depth);
-                let mut cursor = base.walk();
-                for part in base.children_by_field_name("subscript", &mut cursor) {
-                    walk(b, part, outside, depth);
-                }
+            let Some(value) = base.child_by_field_name("value") else {
+                return false;
+            };
+            let named = supertype(b, value, inner, depth);
+            let mut cursor = base.walk();
+            for part in base.children_by_field_name("subscript", &mut cursor) {
+                walk(b, part, outside, depth);
             }
+            named
         }
-        "keyword_argument" | "dictionary_splat" | "comment" => walk(b, base, outside, depth),
         _ => {
-            b.indirect(SiteKind::UnknownBase, base, inner);
             walk(b, base, outside, depth);
+            false
         }
     }
 }

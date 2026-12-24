@@ -148,7 +148,6 @@ impl World<'_> {
                 self.emit(EdgeKind::Calls, name, from, Answer::Unresolved(reason), out);
                 return;
             }
-            SiteKind::UnknownBase => return,
             SiteKind::Base => unreachable!("handled above"),
         };
         // A bare name in a Rust pattern is a use only if it is a constant's.
