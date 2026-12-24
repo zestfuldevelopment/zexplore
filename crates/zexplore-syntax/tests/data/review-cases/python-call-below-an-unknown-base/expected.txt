@@ -1,0 +1,54 @@
+# External is not in the repository, and Python looks through the bases of an object's class in
+# order. An object of Mixed has External before Up, so self.make() and cls.make() in Up may run
+# External.make: a guess. super() in Up goes on after Up, and there only Base is left: certain.
+# An object of After has External behind Last and Base, so all of Last is certain. An object of Both
+# goes through Diamond, Side, External and Base, so self.make() in Diamond is certain, and super()
+# there may give what External has. An object of Joined goes through Plain, Held and Base, so super()
+# in Plain may give the val of Held. Up.make names the class itself. Other is not related and has
+# the same name.
+a.py:1 External imports Syntactic external
+a.py:11 Base implements Syntactic -> a.py#Base
+a.py:14 make overrides Syntactic -> a.py#Base.make
+a.py:15 super calls Syntactic external
+a.py:15 make calls Syntactic -> a.py#Base.make
+a.py:16 super calls Syntactic external
+a.py:16 val references Syntactic -> a.py#Base.val
+a.py:19 make calls Inferred -> a.py#Up.make
+a.py:21 classmethod calls Syntactic external
+a.py:23 cls calls Unresolved unresolved FunctionValue
+a.py:23 make calls Inferred -> a.py#Up.make
+a.py:26 External implements Syntactic external
+a.py:26 Up implements Syntactic -> a.py#Up
+a.py:30 Base implements Syntactic -> a.py#Base
+a.py:33 make overrides Syntactic -> a.py#Base.make
+a.py:34 super calls Syntactic external
+a.py:34 make calls Syntactic -> a.py#Base.make
+a.py:35 super calls Syntactic external
+a.py:35 val references Syntactic -> a.py#Base.val
+a.py:38 make calls Syntactic -> a.py#Last.make
+a.py:40 classmethod calls Syntactic external
+a.py:42 cls calls Unresolved unresolved FunctionValue
+a.py:42 make calls Syntactic -> a.py#Last.make
+a.py:45 Last implements Syntactic -> a.py#Last
+a.py:45 External implements Syntactic external
+a.py:49 External implements Syntactic external
+a.py:49 Base implements Syntactic -> a.py#Base
+a.py:53 Base implements Syntactic -> a.py#Base
+a.py:54 make overrides Syntactic -> a.py#Base.make
+a.py:55 super calls Syntactic external
+a.py:55 make calls Inferred -> a.py#Base.make
+a.py:56 super calls Syntactic external
+a.py:56 val references Inferred -> a.py#Base.val
+a.py:59 make calls Syntactic -> a.py#Diamond.make
+a.py:62 Diamond implements Syntactic -> a.py#Diamond
+a.py:62 Side implements Syntactic -> a.py#Side
+a.py:71 make calls Syntactic -> a.py#Other.make
+a.py:74 make calls Syntactic -> a.py#Up.make
+a.py:74 Up references Syntactic -> a.py#Up
+a.py:74 Up calls Syntactic -> a.py#Up
+a.py:77 Base implements Syntactic -> a.py#Base
+a.py:79 super calls Syntactic external
+a.py:79 val references Inferred -> a.py#Base.val
+a.py:82 Base implements Syntactic -> a.py#Base
+a.py:86 Plain implements Syntactic -> a.py#Plain
+a.py:86 Held implements Syntactic -> a.py#Held
