@@ -97,12 +97,11 @@ impl<'a> World<'a> {
         let (mut outside, mut files) = (HashSet::new(), HashSet::new());
         for (f, file) in self.files.iter().enumerate() {
             let language = file.facts.language;
-            let replaced = file.facts.replaced_modules.iter().cloned();
-            outside.extend(replaced.map(|path| (language, path)));
+            for path in &file.facts.replaced_modules {
+                files.extend(self.own_file(f, path));
+                outside.insert((language, path.clone()));
+            }
             for (scope, chain) in &file.facts.rewritten {
-                if chain.is_empty() {
-                    outside.insert((language, ANYTHING.to_owned()));
-                }
                 for path in self.paths_of(f, *scope, chain) {
                     let path = match path.strip_suffix(".prototype") {
                         // Every object has the members of these.

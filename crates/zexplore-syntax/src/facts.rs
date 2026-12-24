@@ -418,8 +418,7 @@ pub struct FileFacts {
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub patched_members: BTreeSet<String>,
     /// What this file writes a member onto by a name that is not written out, each as the scope and
-    /// the chain of names there: `setattr(lib, name, f)`, `window[name] = f`. An empty chain stands
-    /// for anything, as in `patch(path)`.
+    /// the chain of names there: `setattr(lib, name, f)`, `window[name] = f`.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub rewritten: BTreeSet<(ScopeId, String)>,
     /// The paths of the Python modules that this file replaces, as `sys.modules["a.b"] = ..` does.

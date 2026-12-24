@@ -827,9 +827,6 @@ fn is_own_object(b: &Builder, object: Node, scope: ScopeId) -> bool {
     matches!(name.as_str(), "self" | "cls") && is_receiver(b, scope, &name)
 }
 
-/// In [`FileFacts::rewritten`] in the place of a chain of names: whatever the path says.
-const ANYTHING: &str = "";
-
 /// Records what `setattr(object, "name", value)` or `object.__setattr__` assigns by a name
 /// that is written out, also as a method of a helper such as pytest's `monkeypatch`, which
 /// takes `"module.name"` too.
@@ -867,7 +864,8 @@ fn set_attribute(b: &mut Builder, function: Node, arguments: Node, scope: ScopeI
     // `monkeypatch.setattr(path, value)`
     let is_path = attribute.is_some() && !bound && name.is_none() && positional.len() == 2;
     if is_path && dotted.is_none() && object.is_some_and(|path| written(b, path).is_none()) {
-        b.facts.rewritten.insert((scope, ANYTHING.into()));
+        let module = object.and_then(|path| module_at_start(b, path));
+        b.facts.replaced_modules.extend(module);
         return;
     }
     let at = usize::from(!bound);
@@ -908,6 +906,29 @@ fn name_at_end(b: &Builder, path: Node) -> Option<String> {
     let (_, name) = text.trim_end_matches(['"', '\'']).rsplit_once('.')?;
     let is_name = !name.is_empty() && name.chars().all(|c| c.is_alphanumeric() || c == '_');
     is_name.then(|| name.to_string())
+}
+
+/// The module that the start of a path names, where the rest is worked out, as in `f"json.{k}"`,
+/// `"json." + k` and `"json.%s" % k`. Any member of it may be meant.
+fn module_at_start(b: &Builder, path: Node) -> Option<String> {
+    let first = match path.kind() {
+        "binary_operator" => path.child_by_field_name("left")?,
+        _ => path,
+    };
+    if first.kind() != "string" {
+        return None;
+    }
+    let text = b.text(first);
+    let text = text.trim_start_matches(|c: char| c.is_ascii_alphabetic());
+    let start = text
+        .trim_start_matches(['"', '\''])
+        .split(['{', '%', '"', '\'']);
+    let (module, _) = start.into_iter().next()?.rsplit_once('.')?;
+    let is_module = !module.is_empty()
+        && module
+            .chars()
+            .all(|c| c.is_alphanumeric() || c == '_' || c == '.');
+    is_module.then(|| module.to_string())
 }
 
 /// Whether this is `sys.modules`, also as the text that `patch.dict` takes.
@@ -986,7 +1007,8 @@ fn patch(b: &mut Builder, function: Node, arguments: Node, scope: ScopeId) {
             let is_of_mock = of.is_none_or(|of| of.to_lowercase().contains("mock"));
             let is_worked_out = path.is_some_and(|path| written(b, path).is_none());
             if name.is_none() && is_of_mock && is_worked_out {
-                b.facts.rewritten.insert((scope, ANYTHING.into()));
+                let module = path.and_then(|path| module_at_start(b, path));
+                b.facts.replaced_modules.extend(module);
             }
             names.extend(name);
         }
@@ -1005,7 +1027,7 @@ fn patch(b: &mut Builder, function: Node, arguments: Node, scope: ScopeId) {
         _ if positional.iter().any(|a| a.kind() == "dictionary_splat") => {
             match target.or(positional.first().copied()) {
                 Some(path) if path.kind() == "string" => {
-                    b.facts.rewritten.insert((scope, ANYTHING.into()));
+                    b.facts.replaced_modules.extend(written(b, path));
                 }
                 Some(object) => rewrites(b, object, scope),
                 None => {}

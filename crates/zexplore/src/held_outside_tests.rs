@@ -625,7 +625,8 @@ fn exp_cov_002_a_name_that_is_worked_out_opens_what_it_is_written_onto() {
         (of_json, "patch(f\"json.{k}\", A())", true),
         (of_json, "patch(\"json.\" + k, A())", true),
         (of_json, "patch(\"json.%s\" % k, A())", true),
-        (of_json, "patch(target=TARGET, new=A())", true),
+        // Nothing of the path is written, so it is not seen.
+        (of_json, "patch(target=TARGET, new=A())", false),
         // As in a test of s7commplus and in one of django: the last name is written out.
         (of_json, "patch(f\"{module}.app\", A())", true),
         (of_json, "patch(module + \".app\", A())", true),
@@ -636,11 +637,14 @@ fn exp_cov_002_a_name_that_is_worked_out_opens_what_it_is_written_onto() {
             false,
         ),
         (of_json, "client.patch(url, A())", false),
+        (of_json, "patch(f\"jsonschema.{k}\", A())", false),
+        (of_json, "monkeypatch.setattr(\"json.%s\" % k, A())", true),
+        (of_json, "patch.multiple(\"jsonschema\", **fakes)", false),
         (of_json, "patch.multiple(json, **fakes)", true),
         (of_json, "patch.multiple(\"json\", **fakes)", true),
         (of_json, "patch.multiple(mock, **fakes)", false),
         (of_json, "monkeypatch.setattr(f\"json.{k}\", A())", true),
-        (of_json, "monkeypatch.setattr(path, A())", true),
+        (of_json, "monkeypatch.setattr(path, A())", false),
         (of_json, "monkeypatch.setattr(f\"{module}.app\", A())", true),
         (
             of_json,
