@@ -172,6 +172,10 @@ pub struct Scope {
     /// without the keywords: 0 in `class A(make_base(), B)`. They are no uses and have no site.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub unknown_bases: Vec<usize>,
+    /// Where a TypeScript class that is written as a value names what it extends. The site there
+    /// is an ordinary use. If no name stands for the base, it is in `unknown_bases`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base_at: Option<Position>,
     /// Every declaration of a name, in source order. `if` and `else`, or two `#[cfg]` items, can
     /// declare one name twice, and the resolver then gives no edge.
     pub names: BTreeMap<String, Vec<Binding>>,

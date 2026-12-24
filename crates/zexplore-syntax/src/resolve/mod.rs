@@ -24,7 +24,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::rc::Rc;
 
 use config::{Crate, Package, TsConfig, ancestors, join, parent};
-use lookup::{Ancestor, Found, Trail};
+use lookup::{Adrift, Ancestor, Found, Trail, Unnamed};
 
 use crate::edges::{Edge, Outcome, Target};
 use crate::evidence::Producer;
@@ -205,6 +205,11 @@ struct World<'a> {
     impls: HashMap<Item, Vec<Impl>>,
     trait_impls: HashMap<Item, Vec<(usize, ScopeId)>>,
     subtypes: HashMap<Item, Vec<Item>>,
+    /// The classes with a base that the source does not show, by the names of the members that
+    /// their objects can have. Such a class may stand below any other.
+    adrift: HashMap<&'a str, Vec<Adrift>>,
+    /// The TypeScript classes that are written as a value, by the names of their members.
+    unnamed: HashMap<&'a str, Vec<Rc<Unnamed>>>,
     /// The keys of the lookup in hand.
     keys: RefCell<Vec<Key>>,
     lookups: RefCell<BTreeMap<Key, BTreeSet<Position>>>,
@@ -253,6 +258,8 @@ impl<'a> World<'a> {
             impls: HashMap::new(),
             trait_impls: HashMap::new(),
             subtypes: HashMap::new(),
+            adrift: HashMap::new(),
+            unnamed: HashMap::new(),
             keys: RefCell::default(),
             lookups: RefCell::default(),
             memo: RefCell::default(),
@@ -544,6 +551,8 @@ impl<'a> World<'a> {
         for (base, ty) in below {
             self.subtypes.entry(base).or_default().push(ty);
         }
+        self.adrift = self.classes_adrift();
+        self.unnamed = self.unnamed_classes();
     }
 
     fn note(&self, key: Key) {

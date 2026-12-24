@@ -817,11 +817,33 @@ fn variable(b: &mut Builder, node: Node, scope: ScopeId, depth: u32, first: u32)
 fn class_value(b: &mut Builder, class: Node, inner: ScopeId, depth: u32) {
     let name = class.child_by_field_name("name");
     b.facts.scopes[inner].type_name = name.map(|n| b.text(n));
+    if let Some(base) = extended(class) {
+        let named = match base.kind() {
+            "member_expression" => base.child_by_field_name("property"),
+            "identifier" => Some(base),
+            _ => None,
+        };
+        match named {
+            Some(named) => b.facts.scopes[inner].base_at = Some(b.token(named).at),
+            None => b.facts.scopes[inner].unknown_bases.push(0),
+        }
+    }
     for child in children(class) {
         if Some(child) != name {
             walk(b, child, inner, depth + 1);
         }
     }
+}
+
+/// What a class extends.
+fn extended(class: Node) -> Option<Node> {
+    let heritage = children(class)
+        .into_iter()
+        .find(|c| c.kind() == "class_heritage")?;
+    let clause = children(heritage)
+        .into_iter()
+        .find(|c| c.kind() == "extends_clause")?;
+    clause.child_by_field_name("value")
 }
 
 /// Whether the node is in a `declare`.
@@ -1534,6 +1556,9 @@ fn heritage(b: &mut Builder, node: Node, inner: ScopeId, depth: u32) {
                 // `extends mixin(A)`: the base is a value.
                 _ => {
                     walk(b, part, inner, depth);
+                    if clause.kind() != "implements_clause" {
+                        b.facts.scopes[inner].unknown_bases.push(0);
+                    }
                     continue;
                 }
             };

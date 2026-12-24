@@ -857,6 +857,10 @@ impl World<'_> {
         matches!(kind, Some(SymbolKind::Method | SymbolKind::Function)) && !self.is_property(item)
     }
 
+    fn is_method(&self, item: Item) -> bool {
+        self.kind_of(item) == Some(SymbolKind::Method)
+    }
+
     /// The members read on `this` or `self` in a method, also if what they hold is then called.
     /// The object can be of a class below, and a read gives whatever that one has.
     fn read_on_self(&self, class: Item, items: Vec<Item>, name: &str, call: bool) -> Answer {
@@ -867,6 +871,10 @@ impl World<'_> {
             return Answer::To(items, Syntactic);
         }
         let (below, in_doubt) = self.held_below(class, name, false);
+        let in_doubt = in_doubt
+            || !self
+                .adrift_below(class, item, name, false, Want::Value)
+                .is_empty();
         let others: Vec<Item> = below.iter().copied().filter(|o| *o != item).collect();
         // `self.name = 1` in a method below writes this field, and is recorded as a use of it.
         let evidence = match in_doubt {
@@ -969,14 +977,25 @@ impl World<'_> {
                 }
             }
         }
+        let own = |c| match self.own_statics(c, name, want, &mut Trail::new()) {
+            Some(Found::Items(own)) => own,
+            _ => Vec::new(),
+        };
+        let mut adrift = self.may_be_below(class, name, false, own);
+        adrift.extend(self.unnamed_below(class, name, true));
+        adrift.retain(|other| *other != item);
+        let is_sure = adrift.is_empty();
+        // A field there can hold any function.
+        others.extend(adrift.into_iter().filter(|i| !is_run(i)));
+        let evidence = if is_sure { Syntactic } else { Inferred };
         if others.is_empty() {
-            return Answer::To(items, Syntactic);
+            return Answer::To(items, evidence);
         }
         // A read gives whatever the class below has.
         if want != Want::Call {
-            return Answer::Dispatch(item, others, Syntactic);
+            return Answer::Dispatch(item, others, evidence);
         }
-        let evidence = match call && others.iter().all(is_run) {
+        let evidence = match call && is_sure && others.iter().all(is_run) {
             true => Syntactic,
             false => Inferred,
         };
@@ -1008,7 +1027,12 @@ impl World<'_> {
             }
             // So may a subtype that declares the name as a field.
             // On `self`, so may a base of a class below that cannot be read.
-            let (below, hidden, unread) = self.reached_below(class, name, false);
+            let (below, mut hidden, mut unread) = self.reached_below(class, name, false);
+            if on_self {
+                let adrift = self.adrift_below(class, item, name, false, Want::Call);
+                unread |= !adrift.is_empty();
+                hidden |= !adrift.iter().all(|i| self.is_method(*i));
+            }
             let evidence = match hidden || on_self && unread {
                 true => Inferred,
                 false => evidence,
@@ -1112,7 +1136,7 @@ impl World<'_> {
     }
 
     /// The type and every base of it.
-    fn above(&self, class: Item) -> BTreeSet<Item> {
+    pub(super) fn above(&self, class: Item) -> BTreeSet<Item> {
         let mut seen = BTreeSet::from([class]);
         let mut queue = vec![class];
         while let Some(ty) = queue.pop() {
@@ -1451,13 +1475,16 @@ impl World<'_> {
             return Answer::To(items, Syntactic);
         }
         // In an object of a subtype, another class can come in between.
-        let (reached, hidden, in_doubt) = match call {
+        let (reached, mut hidden, mut in_doubt) = match call {
             true => self.reached_below(class, name, true),
             false => {
                 let (held, in_doubt) = self.held_below(class, name, true);
                 (held, false, in_doubt)
             }
         };
+        let adrift = self.adrift_below(class, item, name, true, want);
+        in_doubt |= !adrift.is_empty();
+        hidden |= call && !adrift.iter().all(|i| self.is_method(*i));
         let others: Vec<Item> = reached.iter().copied().filter(|o| *o != item).collect();
         match others.is_empty() {
             // A field there can hold any function.

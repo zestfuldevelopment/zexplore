@@ -88,6 +88,26 @@ pub(super) enum Ancestor {
     Unknown(Item, usize, bool),
 }
 
+/// A class with a base that the source does not show, itself or by way of another class.
+#[derive(Clone)]
+pub(super) struct Adrift {
+    class: Item,
+    /// The classes that its objects look through before that base, and those after it.
+    before: Rc<[Item]>,
+    after: Rc<[Item]>,
+}
+
+/// A TypeScript class that is written as a value and extends something. It has no symbol of its
+/// own, so it is not among the types below what it extends.
+pub(super) struct Unnamed {
+    file: usize,
+    body: ScopeId,
+    /// The known classes above it.
+    above: Vec<Item>,
+    /// Whether a base that the source does not show comes after them.
+    is_open: bool,
+}
+
 /// Where a lookup has been, so that a cycle ends.
 pub(super) struct Trail {
     stack: Vec<Step>,
@@ -128,7 +148,7 @@ impl Trail {
     }
 }
 
-impl World<'_> {
+impl<'a> World<'a> {
     pub(super) fn is_type(kind: SymbolKind) -> bool {
         matches!(
             kind,
@@ -413,13 +433,19 @@ impl World<'_> {
     pub(super) fn extended(&self, class: Item, trail: &mut Trail) -> Option<Found> {
         let Item::Def(f, d) = class else { return None };
         let facts = self.files[f].facts;
-        let body = facts.definitions[d].body?;
-        let sites = self.bases.get(&(f, body)).into_iter().flatten();
-        let mut extends = sites.filter(|site| {
+        let site = self.extends(f, facts.definitions[d].body?)?;
+        Some(self.base(f, site, trail))
+    }
+
+    /// The site of the name that a TypeScript class `extends`.
+    fn extends(&self, file: usize, body: ScopeId) -> Option<usize> {
+        let facts = self.files[file].facts;
+        let mut sites = self.bases.get(&(file, body)).into_iter().flatten();
+        let extends = sites.find(|site| {
             let named = &facts.sites[**site].qualifier;
             !matches!(named, Qualifier::Type | Qualifier::TypeMember(_))
         });
-        Some(self.base(f, *extends.next()?, trail))
+        extends.copied()
     }
 
     /// What a TypeScript class itself declares as `name`: what a namespace beside it exports,
@@ -1289,7 +1315,7 @@ impl World<'_> {
     }
 
     /// The members that the type declares itself, by what the use of the name can mean.
-    fn declared_members(&self, ty: Item, name: &str, want: Want) -> Vec<Item> {
+    pub(super) fn declared_members(&self, ty: Item, name: &str, want: Want) -> Vec<Item> {
         if let Item::Def(f, d) = ty {
             let written = &self.files[f].facts.definitions[d].name.text;
             self.note(Key::Members(written.clone()));
@@ -1441,6 +1467,20 @@ impl World<'_> {
         (!items.is_empty()).then_some(items)
     }
 
+    /// The site of each base that is written in the head of a class, or `None` for one that no
+    /// name stands for.
+    fn written_bases(&self, file: usize, body: ScopeId) -> Vec<Option<usize>> {
+        let unknown = &self.files[file].facts.scopes[body].unknown_bases;
+        let named = self.bases.get(&(file, body)).map_or(&[][..], Vec::as_slice);
+        let mut named = named.iter();
+        (0..named.len() + unknown.len())
+            .map(|place| match unknown.contains(&place) {
+                true => None,
+                false => named.next().copied(),
+            })
+            .collect()
+    }
+
     /// What each supertype of a type means, in the order written.
     pub(super) fn supertypes(&self, ty: Item, trail: &mut Trail) -> Vec<Found> {
         let Item::Def(f, d) = ty else {
@@ -1450,15 +1490,8 @@ impl World<'_> {
         for body in self.bodies(f, d) {
             // What a function makes is not known.
             let made = |item| self.kind_of(item) == Some(SymbolKind::Function);
-            let unknown = &self.files[f].facts.scopes[body].unknown_bases;
-            let named = self.bases.get(&(f, body)).map_or(&[][..], Vec::as_slice);
-            let mut named = named.iter();
-            for place in 0..named.len() + unknown.len() {
-                let site = match unknown.contains(&place) {
-                    true => None,
-                    false => named.next(),
-                };
-                let base = site.map_or(Found::Missing, |s| self.base(f, *s, trail));
+            for site in self.written_bases(f, body) {
+                let base = site.map_or(Found::Missing, |s| self.base(f, s, trail));
                 found.push(match base.one().is_some_and(made) {
                     true => Found::Missing,
                     false => base,
@@ -1473,11 +1506,232 @@ impl World<'_> {
         found
     }
 
+    /// Whether the base of a class is one that the source does not show, and that can be below a
+    /// class of the snapshot. What the language or another project declares is not.
+    fn is_unread(&self, file: usize, site: Option<usize>, base: &Found) -> bool {
+        let is_builtin = |s: usize| {
+            let site = &self.files[file].facts.sites[s];
+            let outside = self.files[file].facts.scopes[site.scope].parent;
+            site.qualifier == Qualifier::None
+                && self.builtin(file, outside.unwrap_or(site.scope), &site.name.text)
+        };
+        *base != Found::External
+            && !base.one().is_some_and(|b| self.is_class(b))
+            && !(*base == Found::Missing && site.is_some_and(is_builtin))
+    }
+
+    /// The classes of [`Adrift`], by the names that their members have.
+    pub(super) fn classes_adrift(&self) -> HashMap<&'a str, Vec<Adrift>> {
+        let mut all: HashMap<&'a str, Vec<Adrift>> = HashMap::new();
+        for (f, file) in self.files.iter().enumerate() {
+            for (d, definition) in file.facts.definitions.iter().enumerate() {
+                if definition.kind != SymbolKind::Class {
+                    continue;
+                }
+                let class = Item::Def(f, d);
+                let found = match file.facts.language {
+                    Language::Python => self.python_adrift(class),
+                    _ => self.typescript_adrift(class),
+                };
+                let Some((before, after)) = found else {
+                    continue;
+                };
+                let mut names = BTreeSet::new();
+                for item in before.iter().chain(&after) {
+                    let Item::Def(f, d) = *item else { continue };
+                    for body in self.bodies(f, d) {
+                        let names_here = self.files[f].facts.scopes[body].names.keys();
+                        names.extend(names_here.map(String::as_str));
+                    }
+                }
+                let (before, after) = (before.into(), after.into());
+                let adrift = Adrift {
+                    class,
+                    before,
+                    after,
+                };
+                for name in names {
+                    all.entry(name).or_default().push(adrift.clone());
+                }
+            }
+        }
+        all
+    }
+
+    fn python_adrift(&self, class: Item) -> Option<(Vec<Item>, Vec<Item>)> {
+        let order = self.order(class, &mut Trail::new())?;
+        let gap = order.iter().position(|ancestor| match *ancestor {
+            Ancestor::Unknown(Item::Def(f, d), place, false) => self
+                .bodies(f, d)
+                .flat_map(|body| self.written_bases(f, body))
+                .nth(place)
+                .is_some_and(|site| {
+                    let base = site.map_or(Found::Missing, |s| self.base(f, s, &mut Trail::new()));
+                    self.is_unread(f, site, &base)
+                }),
+            _ => false,
+        })?;
+        let classes = |part: &[Ancestor]| {
+            let classes = part.iter().filter_map(|ancestor| match *ancestor {
+                Ancestor::Class(item) => Some(item),
+                Ancestor::Unknown(..) => None,
+            });
+            classes.collect()
+        };
+        Some((classes(&order[..gap]), classes(&order[gap + 1..])))
+    }
+
+    pub(super) fn unnamed_classes(&self) -> HashMap<&'a str, Vec<Rc<Unnamed>>> {
+        let mut all: HashMap<&'a str, Vec<Rc<Unnamed>>> = HashMap::new();
+        for (f, file) in self.files.iter().enumerate() {
+            for (body, scope) in file.facts.scopes.iter().enumerate() {
+                let is_named = scope
+                    .definition
+                    .is_some_and(|d| self.is_class(Item::Def(f, d)));
+                let extends = scope.base_at.is_some() || !scope.unknown_bases.is_empty();
+                if is_named || !extends || file.facts.language != Language::TypeScript {
+                    continue;
+                }
+                let site = scope.base_at.and_then(|at| {
+                    let mut sites = file.facts.sites.iter();
+                    sites.position(|site| site.scope == body && site.name.at == at)
+                });
+                let base = site.map_or(Found::Missing, |s| self.base(f, s, &mut Trail::new()));
+                let (above, is_open) = match self.is_unread(f, site, &base) {
+                    true => (Vec::new(), true),
+                    false => {
+                        let base = base.one().filter(|b| self.is_class(*b));
+                        let above = base.map_or_else(BTreeSet::new, |b| self.above(b));
+                        let is_open = base.is_some_and(|b| self.typescript_adrift(b).is_some());
+                        (above.into_iter().collect(), is_open)
+                    }
+                };
+                let class = Rc::new(Unnamed {
+                    file: f,
+                    body,
+                    above,
+                    is_open,
+                });
+                for name in scope.names.keys() {
+                    all.entry(name).or_default().push(class.clone());
+                }
+            }
+        }
+        all
+    }
+
+    /// What the classes written as a value that may be below `class` have as `name`.
+    pub(super) fn unnamed_below(&self, class: Item, name: &str, of_statics: bool) -> Vec<Item> {
+        if self.is_python(class) {
+            return Vec::new();
+        }
+        let mut found = Vec::new();
+        for one in self.unnamed.get(name).into_iter().flatten() {
+            if !one.is_open && !one.above.contains(&class) {
+                continue;
+            }
+            let facts = self.files[one.file].facts;
+            let bound = facts.scopes[one.body].names.get(name).into_iter().flatten();
+            found.extend(bound.filter_map(|binding| match binding {
+                Binding::Definition(d) if facts.definitions[*d].is_static == of_statics => {
+                    Some(Item::Def(one.file, *d))
+                }
+                _ => None,
+            }));
+        }
+        found
+    }
+
+    /// Of a TypeScript class, whose bases form a chain.
+    fn typescript_adrift(&self, class: Item) -> Option<(Vec<Item>, Vec<Item>)> {
+        let mut before = vec![class];
+        loop {
+            let Item::Def(f, d) = *before.last()? else {
+                return None;
+            };
+            let body = self.files[f].facts.definitions[d].body?;
+            if !self.files[f].facts.scopes[body].unknown_bases.is_empty() {
+                return Some((before, Vec::new()));
+            }
+            let site = self.extends(f, body)?;
+            let base = self.base(f, site, &mut Trail::new());
+            if self.is_unread(f, Some(site), &base) {
+                return Some((before, Vec::new()));
+            }
+            let base = base.one().filter(|b| !before.contains(b))?;
+            before.push(base);
+        }
+    }
+
+    /// What takes the place of a member `name` of `class` in the objects of classes that may be
+    /// below it by way of a base that the source does not show. With `after`, as `super()` in
+    /// `class` looks it up. `members` says what a class itself has.
+    pub(super) fn may_be_below(
+        &self,
+        class: Item,
+        name: &str,
+        after: bool,
+        members: impl Fn(Item) -> Vec<Item>,
+    ) -> Vec<Item> {
+        let Some(adrift) = self.adrift.get(name) else {
+            return Vec::new();
+        };
+        let above = self.above(class);
+        let mut found = Vec::new();
+        for one in adrift {
+            // A known class above or below is none of these, and languages do not mix.
+            if self.is_python(one.class) != self.is_python(class)
+                || above.contains(&one.class)
+                || one.before.contains(&class)
+                || one.after.contains(&class)
+            {
+                continue;
+            }
+            // Python puts a class between two others only if it is below the second one.
+            let between = |c: &&Item| {
+                let theirs = self.above(**c);
+                above.iter().any(|a| *a != class && theirs.contains(a))
+            };
+            let has = |c: &Item| Some(members(*c)).filter(|m| !m.is_empty());
+            let taken = match after {
+                false => one.before.iter().find_map(has),
+                true => one.after.iter().filter(between).find_map(has),
+            };
+            if let Some(taken) = taken {
+                let Item::Def(f, d) = one.class else { continue };
+                let written = &self.files[f].facts.definitions[d].name.text;
+                self.note(Key::Members(written.clone()));
+                found.extend(taken);
+            }
+        }
+        found
+    }
+
+    /// The same for the members of objects, without `item`, which `class` has already: a class
+    /// that only hands on the same member puts nothing in its place.
+    pub(super) fn adrift_below(
+        &self,
+        class: Item,
+        item: Item,
+        name: &str,
+        after: bool,
+        want: Want,
+    ) -> Vec<Item> {
+        let mut found = self.may_be_below(class, name, after, |c| match self.is_python(c) {
+            true => self.declared_members(c, name, want),
+            false => self.own_members(c, name).0,
+        });
+        found.extend(self.unnamed_below(class, name, false));
+        found.retain(|other| *other != item);
+        found
+    }
+
     /// What the supertype at site `site` of `file` names.
     pub(super) fn base(&self, file: usize, site: usize, trail: &mut Trail) -> Found {
         let facts = self.files[file].facts;
         let site = &facts.sites[site];
-        debug_assert_eq!(site.kind, SiteKind::Base);
+        // A class that is written as a value has an ordinary use there.
+        debug_assert!(matches!(site.kind, SiteKind::Base | SiteKind::Reference));
         let outside = facts.scopes[site.scope].parent.unwrap_or(site.scope);
         let written = match &site.qualifier {
             crate::facts::Qualifier::Path(path) => {
