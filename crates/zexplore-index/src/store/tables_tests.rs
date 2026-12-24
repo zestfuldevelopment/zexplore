@@ -60,6 +60,7 @@ fn facts(definitions: Vec<Definition>) -> FileFacts {
         rebound: Default::default(),
         dataclasses: Default::default(),
         replaced_properties: Default::default(),
+        key_arguments: Default::default(),
         gaps: Gaps::default(),
     }
 }

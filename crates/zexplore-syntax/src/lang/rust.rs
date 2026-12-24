@@ -169,6 +169,9 @@ fn visit(b: &mut Builder, node: Node, scope: ScopeId, depth: u32, attribute: Opt
                     node.child_by_field_name("value")
                         .and_then(|v| constructor(b, v))
                 });
+            let full = node
+                .child_by_field_name("type")
+                .and_then(|t| full_type(b, t));
             // Visit the initializer before binding, so `let x = x();` sees the outer `x`.
             for field in ["type", "value", "alternative"] {
                 if let Some(child) = node.child_by_field_name(field) {
@@ -188,7 +191,9 @@ fn visit(b: &mut Builder, node: Node, scope: ScopeId, depth: u32, attribute: Opt
                     how.from = Some(end_of(node));
                     how.refutable = node.child_by_field_name("alternative").is_some();
                 }
+                b.full_type = full;
                 bind(b, pattern, scope, ty, how, d);
+                b.full_type = None;
                 if pattern.kind() == "identifier"
                     && let Some(value) = node.child_by_field_name("value")
                 {
@@ -549,6 +554,19 @@ fn callee(b: &mut Builder, f: Node, scope: ScopeId, depth: u32) {
             walk(b, f, scope, depth + 1);
         }
     }
+}
+
+/// [`base_type`] of a generic type with its arguments, without the break or comment that may
+/// stand between: a type from outside may lend the methods of what it is given.
+fn full_type(b: &Builder, mut t: Node) -> Option<String> {
+    while t.kind() == "reference_type" {
+        t = t.child_by_field_name("type")?;
+    }
+    if t.kind() != "generic_type" {
+        return None;
+    }
+    let arguments = t.child_by_field_name("type_arguments")?;
+    Some(base_type(b, t) + &b.text(arguments))
 }
 
 /// The type's name without references and generic arguments.
