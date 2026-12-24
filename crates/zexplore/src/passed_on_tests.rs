@@ -899,6 +899,7 @@ fn exp_cov_002_a_loader_is_known_by_what_its_name_is_bound_to() {
             "globals().get('a').save()\n",
             true,
         ),
+        ("one that nobody uses", "print(1)\n", true),
         (
             "another name from outside",
             "from os import path as im\nim(name).save()\n",
@@ -916,13 +917,19 @@ fn exp_cov_002_a_loader_is_known_by_what_its_name_is_bound_to() {
         let files = [
             ("a.py", module),
             ("second.py", "import a as ALL\n"),
-            ("compat.py", renamed),
             ("main.py", code),
+            ("compat.py", renamed),
         ];
-        let project = resolved("renamed-loader", &files);
+        // The renamed loader is an open place by itself, so only a case about it has the file.
+        let has_loader = code.contains("compat") || name.contains("nobody uses");
+        let files = &files[..if has_loader { 4 } else { 3 }];
+        let project = resolved("renamed-loader", files);
         let answer = project.ask(in_file("save", "a.py"));
         if (answer.status != Status::Complete) != *is_open {
             wrong.push(format!("{name}: expected open = {is_open}"));
+        }
+        if name.contains("nobody uses") {
+            assert_eq!(unresolved(&answer).0, ["compat.py:1:1"]);
         }
     }
     assert_eq!(wrong, [""; 0]);
