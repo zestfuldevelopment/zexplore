@@ -447,6 +447,51 @@ fn exp_cov_003_a_member_whose_name_is_a_number_may_be_read_by_another_spelling()
     assert!(wrong.is_empty(), "{} are missed: {wrong:#?}", wrong.len());
 }
 
+/// A calculation can also give a number that is only a name in quotes, as `-1` and `-Infinity`.
+#[test]
+fn exp_cov_003_a_member_in_quotes_whose_name_a_calculation_gives_is_not_missed() {
+    let mut wrong = vec![];
+    for (member, keys) in [
+        ("\"-Infinity\"", &["-Infinity", "-1e400", "-1 / 0"][..]),
+        ("'-Infinity'", &["-Infinity", "-1e400", "-1 / 0"]),
+        ("\"Infinity\"", &["1e400", "1 / 0", "+Infinity"]),
+        ("\"NaN\"", &["0 / 0", "-NaN"]),
+        ("\"-1\"", &["-1", "~0", "1 - 2"]),
+        ("\"-0.5\"", &["-.5", "-1 / 2"]),
+    ] {
+        for key in keys {
+            for code in [
+                "const f = obj[KEY];\nf();\n",
+                "const { [KEY]: f } = obj;\nf();\n",
+                "Reflect.get(obj, KEY)();\n",
+                "run(obj[KEY]);\n",
+            ] {
+                let module = format!("export const C = {{ {member}() {{}}, load() {{}} }};\n");
+                let code = code.replace("KEY", key);
+                let files = [
+                    ("app/plugins.ts", module.as_str()),
+                    ("app/run.ts", TYPESCRIPT.1),
+                    ("app/main.ts", &code),
+                ];
+                let project = resolved("quoted-numbers", &files);
+                let name = member.trim_matches(['"', '\'']);
+                let question = project.accepted(in_file(name, "app/plugins.ts"));
+                let result = project.engine.answer("r1".into(), question);
+                assert_eq!(subjects(&result).len(), 1, "{member}");
+                if result.status == Status::Complete && sites(&result).is_empty() {
+                    wrong.push(format!("{member}: {code:?}"));
+                }
+                // No number is the name of the other member.
+                let other = project.ask(in_file("load", "app/plugins.ts"));
+                if codes(&other).iter().any(|code| code == "computed_member") {
+                    wrong.push(format!("load beside {member}: {code:?}"));
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{} are wrong: {wrong:#?}", wrong.len());
+}
+
 /// A number is no computed name. If a member has a number as its name, it is found as a written
 /// one or counts as computed.
 #[test]

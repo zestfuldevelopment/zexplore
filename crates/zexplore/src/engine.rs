@@ -736,9 +736,9 @@ impl Work<'_> {
         for subject in subjects {
             if self.is_member(subject)? {
                 let name = &subject.name.text;
-                let first = name.trim_matches(['"', '\'', '-']).chars().next();
-                let is_number = first.is_some_and(|c| c.is_ascii_digit() || c == '.')
-                    || matches!(name.as_str(), "NaN" | "Infinity");
+                let unsigned = name.trim_matches(['"', '\'', '-']);
+                let is_number = unsigned.starts_with(|c: char| c.is_ascii_digit() || c == '.')
+                    || matches!(unsigned, "NaN" | "Infinity");
                 members.push(Member {
                     language: grammar(&subject.path)?.language(),
                     is_number,
