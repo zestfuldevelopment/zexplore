@@ -45,6 +45,8 @@ pub trait Project {
 }
 
 /// Something that was looked up to resolve a site. A change to it can change the answer.
+/// A manifest that was not there, a `package.json` or a `Cargo.toml`, has no key: a new one can move
+/// the files of a whole directory. When one comes or goes, resolve every file again.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Key {
     /// A file or directory at this path, or that there is none.
@@ -55,6 +57,9 @@ pub enum Key {
     Members(String),
     /// What anywhere declares this name, if anything does.
     Declared(String),
+    /// The classes, wherever written, whose objects have a member of this name and that have a
+    /// base the source does not show or are written as a value. Each may be below any other class.
+    AnywhereBelow(String),
     /// Whether anything anywhere assigns a member of this name, on any object.
     Replaced(String),
     /// Whether a chain of imports leads from the Python file at this path back to it.
@@ -586,7 +591,15 @@ impl<'a> World<'a> {
         }
     }
 
+    /// The file of a `mod x;`. Making or removing one changes the answer.
     fn mod_child(&self, file: usize, import: ImportId) -> Option<usize> {
+        if self.files[file].facts.language != Language::Rust {
+            return None;
+        }
+        let root = self.is_root(&self.files[file].path);
+        for path in self.module_files(file, import, root).into_iter().flatten() {
+            self.note(Key::File(path));
+        }
         self.rust_children.get(&(file, import)).copied()
     }
 

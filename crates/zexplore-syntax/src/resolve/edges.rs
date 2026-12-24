@@ -537,10 +537,12 @@ impl World<'_> {
                     _ => Answer::Unresolved(Reason::NotFound),
                 }
             }
-            Qualifier::Field(None) => match self.field_names.contains(name) {
-                true => Answer::Unresolved(Reason::UntypedReceiver),
-                false => Answer::Nothing,
-            },
+            Qualifier::Field(None) => {
+                match self.declares(name) && self.field_names.contains(name) {
+                    true => Answer::Unresolved(Reason::UntypedReceiver),
+                    false => Answer::Nothing,
+                }
+            }
         }
     }
 
@@ -1715,6 +1717,7 @@ impl World<'_> {
     fn required_edges(&self, file: usize, out: &mut Vec<Edge>) {
         let facts = self.files[file].facts;
         for path in &facts.modules.required {
+            self.keys.borrow_mut().clear();
             // How a path names the file itself.
             let own = match facts.language {
                 Language::Python => "__name__",
@@ -1730,6 +1733,8 @@ impl World<'_> {
                 Language::Python => self.python_module(file, &path.text),
                 _ => self.typescript_module(file, &path.text),
             };
+            let keys = self.keys.take();
+            self.record(path.at, &keys);
             if let super::modules::Module::Found { item, .. } = module {
                 let answer = Answer::To(vec![item], Syntactic);
                 self.emit(EdgeKind::Imports, path, None, answer, out);

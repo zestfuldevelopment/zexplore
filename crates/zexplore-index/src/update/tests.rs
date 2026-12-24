@@ -384,6 +384,94 @@ fn exp_fresh_001_random_edits_equal_a_clean_build_4() {
     random_edits(4);
 }
 
+/// Edits of the labelled cases, whose files show the forms that the resolver has a rule for. After
+/// each, the index has to equal a clean build.
+fn edits_of_labelled_cases(part: usize) {
+    let all = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let all = all.join("../zexplore-syntax/tests/data/review-cases");
+    let cases = fs::read_dir(all).unwrap().map(|c| c.unwrap().path());
+    let mut cases: Vec<PathBuf> = cases.collect();
+    cases.sort();
+    assert!(cases.len() > 100);
+    let mut reached = 0;
+    for (n, case) in cases.iter().enumerate().filter(|(n, _)| n % 4 == part) {
+        let root = case.join("files");
+        let mut files: Vec<(String, String)> = Vec::new();
+        let mut open = vec![root.clone()];
+        while let Some(dir) = open.pop() {
+            for path in fs::read_dir(dir).unwrap().map(|e| e.unwrap().path()) {
+                if path.is_dir() {
+                    open.push(path);
+                } else {
+                    let name = path.strip_prefix(&root).unwrap().to_str().unwrap();
+                    files.push((name.to_owned(), fs::read_to_string(&path).unwrap()));
+                }
+            }
+        }
+        files.sort();
+        let dir = Dir::new(&[]);
+        for (path, text) in &files {
+            dir.write(path, text);
+        }
+        let updater = dir.whole();
+        updater.update(ANY).unwrap();
+        let mut random = Random(0x9e37_79b9_7f4a_7c15 ^ (n as u64 + 1));
+        for step in 0..8 {
+            let (path, text) = &files[random.below(files.len())];
+            let there = dir.0.join("files").join(path).exists();
+            let lines: Vec<&str> = text.split_inclusive('\n').collect();
+            let edit = match random.below(4) {
+                0 if there => {
+                    dir.remove(path);
+                    "delete"
+                }
+                1 => {
+                    dir.write(path, text);
+                    "restore"
+                }
+                2 => {
+                    let ending = &path[path.rfind('.').unwrap()..];
+                    let same = files.iter().filter(|(p, _)| p.ends_with(ending));
+                    let same: Vec<_> = same.collect();
+                    dir.write(path, &same[random.below(same.len())].1);
+                    "write another file's text to"
+                }
+                _ => {
+                    let out = random.below(lines.len().max(1));
+                    let kept = lines.iter().enumerate().filter(|(l, _)| *l != out);
+                    dir.write(path, &kept.map(|(_, line)| *line).collect::<String>());
+                    "take a line out of"
+                }
+            };
+            let done = updater.update(ANY).unwrap();
+            let case = case.file_name().unwrap().display();
+            let what = format!("{case}, step {step}: {edit} {path}");
+            assert_same(&rows(&updater.index), &dir.clean(Scope::whole()), &what);
+            reached += usize::from(done.files_with_new_edges > done.files_parsed);
+        }
+    }
+    // As above: edits have to change edges in files that were not edited.
+    println!("in {reached} steps");
+    assert!(reached >= 10, "only in {reached} steps");
+}
+
+#[test]
+fn exp_fresh_001_edits_of_labelled_cases_equal_a_clean_build_1() {
+    edits_of_labelled_cases(0);
+}
+#[test]
+fn exp_fresh_001_edits_of_labelled_cases_equal_a_clean_build_2() {
+    edits_of_labelled_cases(1);
+}
+#[test]
+fn exp_fresh_001_edits_of_labelled_cases_equal_a_clean_build_3() {
+    edits_of_labelled_cases(2);
+}
+#[test]
+fn exp_fresh_001_edits_of_labelled_cases_equal_a_clean_build_4() {
+    edits_of_labelled_cases(3);
+}
+
 #[test]
 fn exp_perf_002_no_edit_parses_nothing_and_one_edit_parses_one_file() {
     let dir = Dir::new(SIMILAR);

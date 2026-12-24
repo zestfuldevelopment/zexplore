@@ -840,11 +840,6 @@ impl<'a> World<'a> {
                 if let Some(child) = self.mod_child(file, id) {
                     return Found::Items(vec![Item::File(child)]);
                 }
-                // A `mod x;` with no file yet: making one changes the answer.
-                let root = self.is_root(&self.files[file].path);
-                for path in self.module_files(file, id, root).into_iter().flatten() {
-                    self.note(Key::File(path));
-                }
                 let path = rust_segments(&import.module);
                 let container = self.rust_path(file, import.scope, &path, import.at, trail);
                 return match member {
@@ -1625,7 +1620,7 @@ impl<'a> World<'a> {
         if self.is_python(class) {
             return Vec::new();
         }
-        self.note(Key::Declared(name.to_owned()));
+        self.note(Key::AnywhereBelow(name.to_owned()));
         let mut found = Vec::new();
         for one in self.unnamed.get(name).into_iter().flatten() {
             if !one.is_open && !one.above.contains(&class) {
@@ -1674,8 +1669,7 @@ impl<'a> World<'a> {
         after: bool,
         members: impl Fn(Item) -> Vec<Item>,
     ) -> Vec<Item> {
-        // Another file may add such a class with the name.
-        self.note(Key::Declared(name.to_owned()));
+        self.note(Key::AnywhereBelow(name.to_owned()));
         let Some(adrift) = self.adrift.get(name) else {
             return Vec::new();
         };
@@ -1773,8 +1767,18 @@ impl<'a> World<'a> {
                 let (name, at) = (&site.name.text, site.name.at);
                 return self.lexical(file, outside, name, at, Want::Type, trail);
             }
-            // `get().Base` or `this.Base`: a class of the same name is not meant.
-            _ => return Found::Missing,
+            // `get().Base` or `this.Base`: a class of the same name is not meant. The others are no
+            // base. Each kind is listed, so that a new one is decided here too.
+            crate::facts::Qualifier::SelfReceiver
+            | crate::facts::Qualifier::New(_)
+            | crate::facts::Qualifier::Expression
+            | crate::facts::Qualifier::Segment(_)
+            | crate::facts::Qualifier::Field(_)
+            | crate::facts::Qualifier::Typed(_)
+            | crate::facts::Qualifier::ImportedType(_)
+            | crate::facts::Qualifier::Namespace
+            | crate::facts::Qualifier::Write
+            | crate::facts::Qualifier::Global { .. } => return Found::Missing,
         };
         // A class extends a value.
         if facts.language == Language::TypeScript {
