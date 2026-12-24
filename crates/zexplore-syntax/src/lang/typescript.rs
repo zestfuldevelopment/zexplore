@@ -805,7 +805,7 @@ fn variable(b: &mut Builder, node: Node, scope: ScopeId, depth: u32, first: u32)
     for child in children(node) {
         if child == name {
         } else if Some(child) == value && child.kind() == "object" {
-            let typed = annotation(b, node).map(Some);
+            let typed = key_type(b, node).map(Some);
             object(b, child, scope, depth, variable.as_deref(), typed);
         } else {
             walk(b, child, scope, depth);
@@ -1559,13 +1559,76 @@ fn heritage(b: &mut Builder, node: Node, inner: ScopeId, depth: u32) {
 
 fn annotation(b: &Builder, node: Node) -> Option<String> {
     let t = node.child_by_field_name("type")?.named_child(0)?;
-    let t = if t.kind() == "generic_type" {
-        t.child_by_field_name("name")?
-    } else {
-        t
+    type_name(b, t, 0)
+}
+
+/// What the keys of an object literal of a written type may name: [`annotation`], and for a
+/// generic type that may be from outside, its arguments after a `<`.
+fn key_type(b: &Builder, node: Node) -> Option<String> {
+    let name = annotation(b, node)?;
+    let t = node.child_by_field_name("type")?.named_child(0)?;
+    let arguments = (t.kind() == "generic_type")
+        .then(|| t.child_by_field_name("type_arguments"))
+        .flatten();
+    // Wrappers were read through, and the keys of a container are not its elements'.
+    let other = t
+        .child_by_field_name("name")
+        .is_some_and(|n| b.text(n) == name);
+    let container = matches!(
+        name.as_str(),
+        "Array" | "Map" | "Set" | "Record" | "Promise" | "WeakMap"
+    );
+    let Some(arguments) = arguments.filter(|_| other && !container) else {
+        return Some(name);
     };
+    let mut named = Vec::new();
+    let mut inside = children(arguments);
+    while let Some(part) = inside.pop() {
+        match part.kind() {
+            "type_identifier" => named.push(b.text(part)),
+            _ if named.len() < 8 && inside.len() < 64 => inside.extend(children(part)),
+            _ => {}
+        }
+    }
+    Some(match named.is_empty() {
+        true => name,
+        false => format!("{name}<{}", named.join(",")),
+    })
+}
+
+/// The name of a written type whose members a value of it has.
+fn type_name(b: &Builder, t: Node, depth: u32) -> Option<String> {
+    let mut t = t;
+    if t.kind() == "generic_type" {
+        let name = t.child_by_field_name("name")?;
+        let wraps = matches!(
+            b.text(name).as_str(),
+            "Readonly" | "Partial" | "Required" | "NonNullable" | "Pick" | "Omit" | "Awaited"
+        );
+        if wraps {
+            // These keep the members of what they are given. What cannot be named stays open.
+            let inside = t.child_by_field_name("type_arguments")?.named_child(0)?;
+            let inside = match b.text(name) == "Awaited" && inside.kind() == "generic_type" {
+                true => inside
+                    .child_by_field_name("type_arguments")?
+                    .named_child(0)?,
+                false => inside,
+            };
+            return match inside.kind() {
+                "array_type" => Some("Array".to_owned()),
+                _ if depth < 8 => {
+                    type_name(b, inside, depth + 1).or_else(|| Some(OPEN_TYPE.to_owned()))
+                }
+                _ => Some(OPEN_TYPE.to_owned()),
+            };
+        }
+        t = name;
+    }
     (t.kind() == "type_identifier").then(|| b.text(t))
 }
+
+/// A written type that no name stands for, so what has it stays open.
+const OPEN_TYPE: &str = "?";
 
 fn constructed(b: &Builder, v: Node) -> Option<String> {
     (v.kind() == "new_expression")

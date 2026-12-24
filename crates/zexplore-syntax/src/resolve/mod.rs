@@ -17,6 +17,8 @@ mod config;
 mod edges;
 mod lookup;
 mod modules;
+mod outside;
+pub(crate) use outside::RUST_HOLDS;
 mod rebound;
 
 use std::cell::{OnceCell, RefCell};
@@ -217,6 +219,10 @@ struct World<'a> {
     /// The classes with a base that the source does not show, by the names of the members that
     /// their objects can have. Such a class may stand below any other.
     adrift: HashMap<&'a str, Vec<Adrift>>,
+    /// Of [`Self::classes_below_builtins`].
+    below_builtins: HashMap<(bool, &'a str), HashSet<&'a str>>,
+    /// The names of the methods that traits declare.
+    trait_methods: HashSet<&'a str>,
     /// The TypeScript classes that are written as a value, by the names of their members.
     unnamed: HashMap<&'a str, Vec<Rc<Unnamed>>>,
     /// The keys of the lookup in hand.
@@ -269,6 +275,8 @@ impl<'a> World<'a> {
             trait_impls: HashMap::new(),
             subtypes: HashMap::new(),
             adrift: HashMap::new(),
+            below_builtins: HashMap::new(),
+            trait_methods: HashSet::new(),
             unnamed: HashMap::new(),
             keys: RefCell::default(),
             lookups: RefCell::default(),
@@ -565,6 +573,8 @@ impl<'a> World<'a> {
             self.subtypes.entry(base).or_default().push(ty);
         }
         self.adrift = self.classes_adrift();
+        self.below_builtins = self.classes_below_builtins();
+        self.trait_methods = self.methods_of_traits();
         self.unnamed = self.unnamed_classes();
     }
 

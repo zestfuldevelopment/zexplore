@@ -7,6 +7,7 @@ use crate::facts::{
     Binding, FileFacts, Holds, Position, Qualifier, ScopeId, ScopeKind, Site, SiteKind, SymbolKind,
     Token,
 };
+use crate::resolve::RUST_HOLDS;
 
 pub(super) fn walk(b: &mut Builder, node: Node, scope: ScopeId, depth: u32) {
     visit(b, node, scope, depth, None);
@@ -164,7 +165,7 @@ fn visit(b: &mut Builder, node: Node, scope: ScopeId, depth: u32, attribute: Opt
         "parameter" | "let_declaration" => {
             let ty = node
                 .child_by_field_name("type")
-                .map(|t| base_type(b, t))
+                .map(|t| local_type(b, t))
                 .or_else(|| {
                     node.child_by_field_name("value")
                         .and_then(|v| constructor(b, v))
@@ -552,6 +553,27 @@ fn callee(b: &mut Builder, f: Node, scope: ScopeId, depth: u32) {
 }
 
 /// The type's name without references and generic arguments.
+fn local_type(b: &Builder, mut t: Node) -> String {
+    while t.kind() == "reference_type" {
+        match t.child_by_field_name("type") {
+            Some(inner) => t = inner,
+            None => return String::new(),
+        }
+    }
+    let holder = (t.kind() == "generic_type")
+        .then(|| t.child_by_field_name("type"))
+        .flatten()
+        .is_some_and(|name| {
+            let name = b.text(name);
+            RUST_HOLDS.contains(&name.rsplit("::").next().unwrap_or_default())
+        });
+    // What it holds has the methods, so the resolver gets the whole type.
+    match holder {
+        true => b.text(t),
+        false => base_type(b, t),
+    }
+}
+
 fn base_type(b: &Builder, mut t: Node) -> String {
     // A loop, not recursion: `&&&&..T` can be arbitrarily deep.
     while matches!(t.kind(), "reference_type" | "generic_type") {

@@ -334,7 +334,7 @@ impl World<'_> {
         };
         match &site.qualifier {
             Qualifier::Typed(written) => {
-                match self.annotated_type(file, site.scope, written, at, trail) {
+                match self.receiver_type(file, site.scope, written, name, at, trail) {
                     Found::External => Answer::External,
                     found => match found.one() {
                         Some(class) => self.typed(class, name, call, trail),
@@ -473,32 +473,39 @@ impl World<'_> {
             Qualifier::Name(chain) | Qualifier::TypeMember(chain) => {
                 self.on_name(file, site, chain, call, trail)
             }
-            // What a loader gives may be a module of the snapshot, though the loader is not.
-            Qualifier::New(written)
-                if language == Language::Python
-                    && (gives_a_module(written)
-                        || self
-                            .imported_name(file, site.scope, written, 0)
-                            .is_some_and(|name| gives_a_module(&name))) =>
-            {
-                Answer::Unresolved(Reason::UntypedReceiver)
-            }
             Qualifier::New(written) => {
-                match self.named_type(file, site.scope, written, at, trail) {
-                    Found::External => Answer::External,
-                    found => match found.one().filter(|i| self.is_instance_of(*i)) {
-                        Some(class) => self.typed(class, name, call, trail),
-                        None if found == Found::Missing
-                            && self.builtin(file, site.scope, written) =>
-                        {
-                            Answer::External
-                        }
-                        None => Answer::Unresolved(Reason::UntypedReceiver),
-                    },
+                let found = self.named_type(file, site.scope, written, at, trail);
+                if let Some(class) = found.one().filter(|i| self.is_instance_of(*i)) {
+                    return self.typed(class, name, call, trail);
+                }
+                // A dependency's function may give an object of the snapshot.
+                let outside = found == Found::External
+                    || found == Found::Missing && self.builtin(file, site.scope, written);
+                match outside && self.makes_outside(file, site.scope, written, name, at, trail) {
+                    true => Answer::External,
+                    false => Answer::Unresolved(Reason::UntypedReceiver),
                 }
             }
             Qualifier::Expression => Answer::Unresolved(Reason::UntypedReceiver),
             Qualifier::Field(Some(written)) => {
+                // `Mocked<A>` of a dependency may take its keys from `A`.
+                let (written, inside) = match written.split_once('<') {
+                    Some((head, inside)) if language == Language::TypeScript => {
+                        (head, Some(inside))
+                    }
+                    _ => (written.as_str(), None),
+                };
+                if let Some(inside) = inside {
+                    let mut named =
+                        |name: &str| self.lexical(file, site.scope, name, at, Want::Type, trail);
+                    if matches!(named(written), Found::External | Found::Missing)
+                        && inside
+                            .split(',')
+                            .any(|a| matches!(named(a), Found::Items(_)))
+                    {
+                        return Answer::Unresolved(Reason::UntypedReceiver);
+                    }
+                }
                 // Python's keywords are a call's, and name fields only if it makes a dataclass.
                 let keyword = language == Language::Python && written != "Self";
                 let found = self.annotated_type(file, site.scope, written, at, trail);
@@ -1357,32 +1364,25 @@ impl World<'_> {
                 scope,
             } => {
                 // `new X()` names the value `X`, and a written type names a type.
-                let (written, ty) = match written.strip_prefix("new ") {
-                    Some(made) => (made, self.named_type(file, scope, made, at, trail)),
-                    None => {
-                        let ty = self.annotated_type(file, scope, &written, at, trail);
-                        (written.as_str(), ty)
+                let ty = match written.strip_prefix("new ") {
+                    Some(made) => {
+                        let found = self.named_type(file, scope, made, at, trail);
+                        let outside = found == Found::External
+                            || found == Found::Missing && self.builtin(file, scope, made);
+                        match outside {
+                            true if self.makes_outside(file, scope, made, name, at, trail) => {
+                                Found::External
+                            }
+                            true => Found::Missing,
+                            false => found,
+                        }
                     }
+                    None => self.receiver_type(file, scope, &written, name, at, trail),
                 };
-                // `m: ModuleType` or `m = IM(x)`: a module, and not which, whatever the file
-                // calls the type or the loader.
-                let is_module = |name: &str| name.ends_with("ModuleType") || gives_a_module(name);
                 match ty {
-                    Found::External
-                        if language == Language::Python
-                            && (is_module(written)
-                                || self
-                                    .imported_name(file, scope, written, 0)
-                                    .is_some_and(|name| is_module(&name))) =>
-                    {
-                        Answer::Unresolved(Reason::UntypedReceiver)
-                    }
                     Found::External => Answer::External,
                     ty => match ty.one().filter(|i| self.is_instance_of(*i)) {
                         Some(class) => self.typed(class, name, call, trail),
-                        None if ty == Found::Missing && self.builtin(file, scope, written) => {
-                            Answer::External
-                        }
                         None => Answer::Unresolved(Reason::UntypedReceiver),
                     },
                 }
@@ -1483,9 +1483,19 @@ impl World<'_> {
                 .iter()
                 .flat_map(|o| o.iter())
                 .any(|a| matches!(a, Ancestor::Unknown(_, _, true)));
-            return match outside {
-                true => Answer::External,
-                false => Answer::Unresolved(Reason::NotFound),
+            // A subtype can put a class of the snapshot after this one, before the base from
+            // outside, as a mixin is meant to be used.
+            let (reached, in_doubt) = match call {
+                true => {
+                    let (reached, hidden, unread) = self.reached_below(class, name, true);
+                    (reached, hidden || unread)
+                }
+                false => self.held_below(class, name, true),
+            };
+            return match reached.is_empty() {
+                false => Answer::Among(Reason::Ambiguous, reached.to_vec()),
+                true if outside && !in_doubt => Answer::External,
+                true => Answer::Unresolved(Reason::NotFound),
             };
         };
         let [item] = items[..] else {
@@ -1900,14 +1910,4 @@ impl World<'_> {
             out.append(&mut edges);
         }
     }
-}
-
-/// Whether a Python call written as `callee` gives a module.
-fn gives_a_module(callee: &str) -> bool {
-    let (of, last) = callee.rsplit_once('.').unwrap_or(("", callee));
-    matches!(
-        last,
-        // `getattr` gives whatever the name holds, also a module.
-        "import_module" | "__import__" | "module_from_spec" | "run_module" | "run_path" | "getattr"
-    ) || matches!(last, "get" | "pop" | "setdefault") && of.ends_with("modules")
 }

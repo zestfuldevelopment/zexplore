@@ -1,0 +1,358 @@
+//! What a written type says about a receiver (EXP-COV-002, EXP-COV-003). `A.load` and
+//! `B.loads` are similarly named. A call of `load` on a value that can be an `A` is listed or
+//! leaves the answer open.
+
+use super::records::resolved;
+use super::*;
+
+#[derive(Debug, PartialEq, Clone, Copy)]
+enum Found {
+    /// The call is a use of `A.load`.
+    Listed,
+    /// The source does not say, and the answer is partial.
+    Open,
+    /// The call is of something else, and the answer is complete without it.
+    Else,
+}
+
+/// Either of the first two: the call must not be taken for something else.
+const KEPT: Option<Found> = None;
+
+const PYTHON: &str =
+    "class A:\n    def load(self):\n        pass\n\nclass B:\n    def loads(self):\n        pass\n";
+const TYPESCRIPT: &str = "export class A { load() {} }\nexport class B { loads() {} }\n";
+
+fn found(extension: &str, module: &str, main: &str) -> Found {
+    let (first, last) = (format!("a.{extension}"), format!("main.{extension}"));
+    let project = resolved("typed", &[(&first, module), (&last, main)]);
+    let result = project.ask(in_file("load", &first));
+    let answer = serde_json::to_value(&result).unwrap();
+    if main.contains("class Box") {
+        eprintln!("{answer}");
+        let other = project.ask(in_file("load", "main.py"));
+        eprintln!("{}", serde_json::to_value(&other).unwrap());
+    }
+    let mut sites = answer["answer"]["sites"].as_array().into_iter().flatten();
+    if sites.any(|site| site["citation"]["path"] == last.as_str()) {
+        Found::Listed
+    } else if result.status == Status::Complete {
+        Found::Else
+    } else {
+        Found::Open
+    }
+}
+
+fn wrong_of(
+    extension: &str,
+    module: &str,
+    head: &str,
+    cases: &[(Option<Found>, &str)],
+) -> Vec<String> {
+    let mut wrong = vec![];
+    for (expected, body) in cases {
+        let got = found(extension, module, &format!("{head}{body}"));
+        let is_right = match expected {
+            Some(expected) => got == *expected,
+            None => got != Found::Else,
+        };
+        if !is_right {
+            wrong.push(format!("{body:?}: {got:?}, expected {expected:?}"));
+        }
+    }
+    wrong
+}
+
+#[test]
+fn exp_cov_002_a_python_annotation_says_no_more_than_the_type_does() {
+    use Found::{Else, Listed, Open};
+    let head = "import copy, typing as t\nfrom typing import Optional, Final, ClassVar, Annotated, Union, Type, Any, List, Callable, Self, cast\nfrom unittest.mock import Mock\nfrom a import A, B\n";
+    let cases = [
+        (Some(Listed), "def f(w: A):\n    w.load()\n"),
+        (Some(Listed), "def f(w: \"A\"):\n    w.load()\n"),
+        (Some(Listed), "def f(w: Optional[A]):\n    w.load()\n"),
+        (
+            Some(Listed),
+            "def f(w: t.Optional[A] = None):\n    if w:\n        w.load()\n",
+        ),
+        (Some(Listed), "def f(w: \"Optional[A]\"):\n    w.load()\n"),
+        (Some(Listed), "def f(w: Optional[\"A\"]):\n    w.load()\n"),
+        (Some(Listed), "def f(w: Final[A]):\n    w.load()\n"),
+        (Some(Listed), "def f(w: ClassVar[A]):\n    w.load()\n"),
+        (Some(Listed), "def f(w: Annotated[A, 1]):\n    w.load()\n"),
+        (Some(Listed), "def f(w: Union[A, None]):\n    w.load()\n"),
+        (KEPT, "def f(w: Type[A]):\n    w.load()\n"),
+        (Some(Listed), "def f(w: A | None):\n    w.load()\n"),
+        (Some(Listed), "def f(w: None | A):\n    w.load()\n"),
+        (
+            Some(Listed),
+            "def f(w: Optional[Final[A]]):\n    w.load()\n",
+        ),
+        (
+            KEPT,
+            "def make() -> Optional[A]:\n    pass\ndef f():\n    make().load()\n",
+        ),
+        // One of several, or nothing that the source names.
+        (Some(Open), "def f(w: Union[A, B]):\n    w.load()\n"),
+        (Some(Open), "def f(w: B | A):\n    w.load()\n"),
+        (Some(Open), "def f(w: Any):\n    w.load()\n"),
+        (Some(Open), "def f(w: object):\n    w.load()\n"),
+        (Some(Open), "def f(w: Optional[object]):\n    w.load()\n"),
+        (Some(Open), "def f(w: Mock):\n    w.load()\n"),
+        (
+            Some(Open),
+            "from lib import Lazy\ndef f(w: Lazy):\n    w.load()\n",
+        ),
+        (
+            Some(Open),
+            "from lib import Lazy\ndef f(w: Lazy[A]):\n    w.load()\n",
+        ),
+        (Some(Open), "def f(w: Exception):\n    w.load()\n"),
+        (Some(Open), "def f(w: Self):\n    w.load()\n"),
+        (Some(Open), "def f(w: Callable[..., A]):\n    w.load()\n"),
+        (
+            Some(Open),
+            "def make() -> Any:\n    pass\ndef f():\n    make().load()\n",
+        ),
+        // What gives back what it was given.
+        (Some(Open), "copy.copy(A()).load()\n"),
+        (Some(Open), "copy.deepcopy(A()).load()\n"),
+        (Some(Open), "cast(A, x).load()\n"),
+        (Some(Open), "next(iter([A()])).load()\n"),
+        (Some(Open), "max(A(), A()).load()\n"),
+        // No object of the snapshot's classes is one of these.
+        (Some(Else), "def f(w: str):\n    w.load()\n"),
+        (Some(Else), "def f(w: int | None):\n    w.load()\n"),
+        (Some(Else), "def f(w: Optional[bytes]):\n    w.load()\n"),
+        (Some(Else), "def f(w: list[A]):\n    w.load()\n"),
+        (Some(Else), "def f(w: List[A]):\n    w.load()\n"),
+        (Some(Else), "def f(w: t.Dict[str, A]):\n    w.load()\n"),
+        (Some(Else), "def f(w: Final[tuple]):\n    w.load()\n"),
+    ];
+    assert_eq!(wrong_of("py", PYTHON, head, &cases), Vec::<String>::new());
+}
+
+#[test]
+fn exp_cov_002_a_type_that_keeps_the_members_of_another_is_read_through() {
+    use Found::{Else, Listed, Open};
+    let head = "import { A, B } from \"./a\";\n";
+    let typed = |ty: &str| format!("export function f(w: {ty}) {{ w.load(); }}\n");
+    let written = [
+        (Some(Listed), typed("A")),
+        (Some(Listed), typed("Readonly<A>")),
+        (Some(Listed), typed("Partial<A>")),
+        (Some(Listed), typed("Required<A>")),
+        (Some(Listed), typed("NonNullable<A>")),
+        (Some(Listed), typed("Pick<A, \"load\">")),
+        (Some(Listed), typed("Omit<A, \"other\">")),
+        (Some(Listed), typed("Awaited<Promise<A>>")),
+        (Some(Listed), typed("Readonly<Partial<A>>")),
+        (Some(Open), typed("Readonly<A | B>")),
+        (Some(Open), typed("Readonly<{ load(): void }>")),
+        (Some(Open), typed("InstanceType<typeof A>")),
+        (Some(Else), typed("Readonly<A[]>")),
+        (Some(Else), typed("Promise<A>")),
+        (Some(Else), typed("Map<string, A>")),
+        (
+            Some(Open),
+            "const w = new Proxy(new A(), {});\nw.load();\n".to_owned(),
+        ),
+        (Some(Open), "new Proxy(new A(), {}).load();\n".to_owned()),
+    ];
+    let cases: Vec<(Option<Found>, &str)> = written.iter().map(|(f, body)| (*f, &**body)).collect();
+    assert_eq!(
+        wrong_of("ts", TYPESCRIPT, head, &cases),
+        Vec::<String>::new()
+    );
+}
+
+#[test]
+fn exp_cov_002_a_python_type_from_outside_is_no_proof_wherever_it_stands() {
+    let head = "from typing import Any, Optional, TypeVar, Awaitable, ContextManager, Mapping, cast\nfrom a import A, B\n";
+    let kept = [
+        "from lib import Thing\nThing().load()\n",
+        "from lib import Thing\ndef f():\n    w = Thing()\n    w.load()\n",
+        "from typing import Optional as Opt\ndef f(w: Opt[A]):\n    w.load()\n",
+        "import typing_extensions as te\ndef f(w: te.Annotated[Optional[A], 1]):\n    w.load()\n",
+        "W = Optional[A]\ndef f(w: W):\n    w.load()\n",
+        "cast(Optional[A], x).load()\n",
+        "w = cast(Optional[A], x)\nw.load()\n",
+        "w = cast(Any, x)\nw.load()\n",
+        "def f(xs: list[A]):\n    for w in xs:\n        w.load()\n",
+        "from lib import Bag\ndef f(xs: Bag[A]):\n    xs[0].load()\n",
+        "async def f(p: Awaitable[A]):\n    (await p).load()\n",
+        "def f(cm: ContextManager[A]):\n    with cm as w:\n        w.load()\n",
+        "from lib import Base\nclass C(Base[A]):\n    def g(self):\n        self.load()\n",
+        "T = TypeVar('T', bound=A)\ndef f(w: T):\n    w.load()\n",
+        "def f(w):\n    if isinstance(w, Mapping):\n        w.load()\n",
+        "def f(w: A | B):\n    assert isinstance(w, Any)\n    w.load()\n",
+        "from lib import make\nmake().load()\n",
+        "import logging\nlogging.getLogger().load()\n",
+        "class C:\n    w: Any\n    def g(self):\n        self.w.load()\n",
+    ];
+    let other = [
+        "str(x).load()\n",
+        "dict().load()\n",
+        "def f(e):\n    ValueError(e).load()\n",
+        "def g(e: str | bytes):\n    e.load()\n",
+    ];
+    let cases: Vec<(Option<Found>, &str)> = (kept.iter().map(|body| (KEPT, *body)))
+        .chain(other.iter().map(|body| (Some(Found::Else), *body)))
+        .collect();
+    assert_eq!(wrong_of("py", PYTHON, head, &cases), Vec::<String>::new());
+}
+
+#[test]
+fn exp_cov_002_a_typescript_type_from_outside_is_no_proof_wherever_it_stands() {
+    let head = "import { A, B } from \"./a\";\n";
+    let typed = |ty: &str| format!("export function f(w: {ty}) {{ w.load(); }}\n");
+    let kept = [
+        typed("HTMLElement"),
+        typed("Error"),
+        typed("Object"),
+        typed("Function"),
+        typed("EventTarget"),
+        typed("Record<string, A>"),
+        typed("Extract<A, A>"),
+        typed("Exclude<A, B>"),
+        format!(
+            "import type {{ Mocked }} from \"vitest\";\n{}",
+            typed("Mocked<A>")
+        ),
+        format!(
+            "import type {{ DeepReadonly }} from \"vue\";\n{}",
+            typed("DeepReadonly<A>")
+        ),
+        format!("import type {{ Base }} from \"lib\";\n{}", typed("Base")),
+        "export function f(x: any) { (x as Readonly<A>).load(); }\n".to_owned(),
+        "export function f(x: any) { (x as HTMLElement).load(); }\n".to_owned(),
+        "export function f(x: any) { const w = x as HTMLElement; w.load(); }\n".to_owned(),
+        "export function f(x: any) { (<HTMLElement>x).load(); }\n".to_owned(),
+        format!("type H = HTMLElement;\n{}", typed("H")),
+        format!("type M = Readonly<A>;\n{}", typed("M")),
+        "declare function make(): Readonly<A>;\nmake().load();\n".to_owned(),
+        "declare function make(): HTMLElement;\nmake().load();\n".to_owned(),
+        "export class C { w!: HTMLElement; g() { this.w.load(); } }\n".to_owned(),
+        "export function f<T extends Readonly<A>>(w: T) { w.load(); }\n".to_owned(),
+        "export function f<T extends HTMLElement>(w: T) { w.load(); }\n".to_owned(),
+        "export function f(xs: A[]) { for (const w of xs) w.load(); }\n".to_owned(),
+        "export function f(xs: A[]) { xs[0].load(); }\n".to_owned(),
+        "export async function f(p: Promise<A>) { (await p).load(); }\n".to_owned(),
+        "export function f(w: unknown) { if (w instanceof Error) w.load(); }\n".to_owned(),
+        "import { Base } from \"lib\";\nclass C extends Base<A> { g() { this.load(); } }\n"
+            .to_owned(),
+    ];
+    let other = [
+        "export function f() { const w = new Map(); w.load(); }\n".to_owned(),
+        "new Error().load();\n".to_owned(),
+        typed("Map<string, A>"),
+        typed("Array<A>"),
+        typed("Set<A>"),
+        typed("Date"),
+    ];
+    let cases: Vec<(Option<Found>, &str)> = (kept.iter().map(|body| (KEPT, &**body)))
+        .chain(other.iter().map(|body| (Some(Found::Else), &**body)))
+        .collect();
+    assert_eq!(
+        wrong_of("ts", TYPESCRIPT, head, &cases),
+        Vec::<String>::new()
+    );
+}
+
+#[test]
+fn exp_cov_002_a_builtin_type_is_no_proof_where_a_class_derives_from_it() {
+    let module = "class M(dict):\n    pass\n\nclass A(M):\n    def load(self):\n        pass\n\nclass B(str):\n    def loads(self):\n        pass\n";
+    let cases = [
+        (KEPT, "def f(w: dict):\n    w.load()\n"),
+        (KEPT, "def f(w: dict[str, int]):\n    w.load()\n"),
+        (Some(Found::Else), "def f(w: str):\n    w.load()\n"),
+        (Some(Found::Else), "def f(w: list):\n    w.load()\n"),
+        (Some(Found::Else), "def f(w: bool):\n    w.load()\n"),
+    ];
+    assert_eq!(
+        wrong_of("py", module, "from a import A\n", &cases),
+        Vec::<String>::new()
+    );
+
+    let module = "export class M extends Map<string, number> {}\nexport class A extends M { load() {} }\nexport class B extends Set<number> { loads() {} }\n";
+    let cases = [
+        (
+            KEPT,
+            "export function f(w: Map<string, number>) { w.load(); }\n",
+        ),
+        (
+            Some(Found::Else),
+            "export function f(w: Set<number>) { w.load(); }\n",
+        ),
+        (
+            Some(Found::Else),
+            "export function f(w: Date) { w.load(); }\n",
+        ),
+    ];
+    assert_eq!(
+        wrong_of("ts", module, "import { A } from \"./a\";\n", &cases),
+        Vec::<String>::new()
+    );
+}
+
+#[test]
+fn exp_cov_002_a_rust_pointer_has_the_methods_of_what_it_holds() {
+    let module = "pub struct A;\nimpl A { pub fn load(&self) {} }\npub struct B;\nimpl B { pub fn loads(&self) {} }\n";
+    let written = [
+        "A",
+        "&A",
+        "Box<A>",
+        "std::rc::Rc<A>",
+        "std::sync::Arc<A>",
+        "&Box<A>",
+        "std::pin::Pin<Box<A>>",
+        "std::cell::Ref<A>",
+        "std::sync::MutexGuard<A>",
+        "std::borrow::Cow<A>",
+    ];
+    let mut wrong = vec![];
+    for ty in written {
+        let main = format!("pub mod a;\nuse a::A;\npub fn f(w: {ty}) {{ w.load(); }}\n");
+        let files = [("src/a.rs", module), ("src/lib.rs", main.as_str())];
+        let project = resolved("typed-rust", &files);
+        let result = project.ask(in_file("load", "src/a.rs"));
+        let answer = serde_json::to_value(&result).unwrap();
+        let mut sites = answer["answer"]["sites"].as_array().into_iter().flatten();
+        if !sites.any(|site| site["citation"]["path"] == "src/lib.rs") {
+            wrong.push(ty);
+        }
+    }
+    assert_eq!(wrong, Vec::<&str>::new());
+}
+
+#[test]
+fn exp_cov_002_a_mixin_and_a_generic_type_from_outside_stay_open() {
+    let module = "from lib import Base\n\nclass Mixin(Base):\n    def run(self):\n        super().load()\n\nclass Alone(Base):\n    def run(self):\n        super().save()\n\nclass Last:\n    def load(self):\n        pass\n\nclass Both(Mixin, Last):\n    pass\n\nclass B:\n    def save(self):\n        pass\n";
+    let project = resolved("mixin", &[("a.py", module)]);
+    // Python runs `Last.load` from `Mixin.run` in an object of `Both`.
+    let load = project.ask(in_file("load", "a.py"));
+    assert_ne!(load.status, Status::Complete);
+    // Nothing is below `Alone`, so its `super().save()` is the base's from outside.
+    let save = project.ask(in_file("save", "a.py"));
+    assert_eq!(save.status, Status::Complete);
+
+    let head = "import { A } from \"./a\";\nimport type { Mocked, Options } from \"lib\";\n";
+    let cases = [
+        (KEPT, "export const w: Mocked<A> = { load: () => 1 };\n"),
+        (
+            KEPT,
+            "export const w: Mocked<Readonly<A>> = { load: () => 1 };\n",
+        ),
+        (
+            Some(Found::Else),
+            "export const w: Options = { load: () => 1 };\n",
+        ),
+        (
+            Some(Found::Else),
+            "export const w: Options<string> = { load: () => 1 };\n",
+        ),
+    ];
+    assert_eq!(
+        wrong_of("ts", TYPESCRIPT, head, &cases),
+        Vec::<String>::new()
+    );
+}
