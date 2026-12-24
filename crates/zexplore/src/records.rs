@@ -235,9 +235,13 @@ impl Modules {
         let written: Vec<&str> = module.split('.').collect();
         let last = found.last().copied().unwrap_or_default();
         // `from app import sub` finds `app/sub`, and `import app.sub` too.
-        let written = match found.ends_with(&written) {
-            true => written,
-            false => [&written[..], &[last]].concat(),
+        let with_name = [&written[..], &[last]].concat();
+        let written = match () {
+            () if found.ends_with(&written) => written,
+            () if found.ends_with(&with_name) => with_name,
+            // The import takes it from a file that has it from another import, or it is relative.
+            // What is written there is not known here, only that it ends with this name.
+            () => vec![last],
         };
         let ends = self.by_part.get(last).into_iter().flatten();
         let mut others = ends.filter(|parts| *parts != &found);

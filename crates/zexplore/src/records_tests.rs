@@ -2774,3 +2774,72 @@ fn exp_fresh_004_a_module_or_an_import_that_changes_during_the_query_leaves_no_c
         assert!(gaps.contains(&stale), "{name}: {gaps:?}");
     }
 }
+
+/// `pkg/sub` has no file of its own, and `tools/pkg/sub.py` is part of a package with one. With
+/// `tools` on the path of the program Python takes the second, also where a file between has it from
+/// another import. That import and not the one of the calling file says which names lead to it.
+#[test]
+fn exp_cov_003_a_package_without_a_file_may_be_another_one_through_a_file_between() {
+    let ask = |between: &[(&str, &str)], caller: &str| {
+        let caller = format!(
+            "{caller}\ndef run(m):\n    for f in vars(m).values():\n        if callable(f):\n            \
+             f()\nrun(n)\n"
+        );
+        let mut files = vec![
+            ("pkg/sub/other.py", "x = 1\n"),
+            ("tools/pkg/__init__.py", "from . import sub\n"),
+            ("tools/pkg/sub.py", "def go():\n    return 1\n"),
+            ("app/__init__.py", ""),
+            ("app/caller.py", caller.as_str()),
+        ];
+        files.extend(between);
+        let project = resolved("between", &files);
+        project.ask(in_file("go", "tools/pkg/sub.py")).status
+    };
+    let mut wrong = vec![];
+    for (mid, caller) in [
+        ("from pkg import sub\n", "from app.mid import sub as n"),
+        ("from pkg import sub\n", "from app.mid import sub\nn = sub"),
+        ("from pkg import sub\n", "from .mid import sub as n"),
+        ("from pkg import sub\n", "from app import mid\nn = mid.sub"),
+        ("from pkg import sub\n", "import app.mid\nn = app.mid.sub"),
+        ("from pkg import sub\n", "from app.mid import *\nn = sub"),
+        ("from pkg import sub\n", "from app import mid as n"),
+        ("from pkg import sub as s\n", "from app.mid import s as n"),
+        ("import pkg.sub as s\n", "from app.mid import s as n"),
+        ("import pkg.sub\n", "from app.mid import pkg as n"),
+        ("import pkg.sub\n", "from app.mid import pkg\nn = pkg.sub"),
+        ("from pkg import *\n", "from app.mid import sub as n"),
+    ] {
+        if ask(&[("app/mid.py", mid)], caller) == Status::Complete {
+            wrong.push(format!("{mid:?} {caller:?}"));
+        }
+        // And through one more.
+        let low = ("app/low.py", mid);
+        let last = if caller.contains("import s as n") {
+            "s"
+        } else {
+            "sub"
+        };
+        let more = format!("from app.low import {last}\n");
+        let takes_it = caller.contains(&format!("import {last}")) && !mid.ends_with("*\n");
+        if takes_it && ask(&[low, ("app/mid.py", &more)], caller) == Status::Complete {
+            wrong.push(format!("{mid:?} {more:?} {caller:?}"));
+        }
+    }
+    // A folder with another name is no other one of this package.
+    let files = [
+        ("pkg/part/other.py", "x = 1\n"),
+        ("app/__init__.py", ""),
+        ("app/mid.py", "from pkg import part\n"),
+        (
+            "app/caller.py",
+            "from app.mid import part as n\nregister(n)\n",
+        ),
+        ("tools/sub.py", "def go():\n    return 1\n"),
+    ];
+    let project = resolved("another-folder", &files);
+    let status = project.ask(in_file("go", "tools/sub.py")).status;
+    assert_eq!(status, Status::Complete);
+    assert_eq!(wrong, [""; 0]);
+}
