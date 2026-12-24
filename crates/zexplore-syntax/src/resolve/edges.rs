@@ -6,6 +6,7 @@ use std::rc::Rc;
 use super::builtins::is_builtin;
 use super::lookup::{Ancestor, Found, Trail, Want};
 use super::modules::Module;
+use super::outside::after_the_first;
 use super::{FolderUse, Item, Key, World};
 use crate::edges::{Edge, EdgeKind, Outcome, Reason, Target};
 use crate::evidence::EvidenceClass;
@@ -32,6 +33,8 @@ enum Answer {
     Unresolved(Reason),
     /// The source does not say whether these are meant at all.
     Among(Reason, Vec<Item>),
+    /// An edge for each: what the classes of a union type have under one name.
+    Each(Vec<Answer>),
 }
 
 /// Takes back `syntactic` from edges that a guess about modules led to.
@@ -902,6 +905,47 @@ impl World<'_> {
         }
     }
 
+    /// What is read on a value of the written type `B | A`: the member of the first class, which
+    /// `first` says, and beside it that of each other one. The link to the first stays a link,
+    /// which is what says that a method is handed around.
+    #[allow(clippy::too_many_arguments)]
+    fn or_of_another(
+        &self,
+        first: Answer,
+        others: &[&str],
+        file: usize,
+        scope: ScopeId,
+        name: &str,
+        call: bool,
+        at: Position,
+        trail: &mut Trail,
+    ) -> Answer {
+        let member = |answer: &Answer| match answer {
+            Answer::To(items, _) if items.len() == 1 => Some(items[0]),
+            Answer::Dispatch(item, ..) => Some(*item),
+            _ => None,
+        };
+        let Some(mut seen) = member(&first).map(|item| vec![item]) else {
+            return first;
+        };
+        let mut each = vec![first];
+        for written in others {
+            let ty = self.annotated_type(file, scope, written, at, trail);
+            let Some(other) = ty.one().filter(|i| self.is_instance_of(*i)) else {
+                continue;
+            };
+            let answer = self.typed(other, name, call, trail);
+            if let Some(item) = member(&answer).filter(|item| !seen.contains(item)) {
+                seen.push(item);
+                each.push(answer);
+            }
+        }
+        match each.len() {
+            1 => each.remove(0),
+            _ => Answer::Each(each),
+        }
+    }
+
     /// Whether a call of the item runs it. What a getter returns is called, and not the getter.
     fn is_run(&self, item: Item) -> bool {
         let kind = self.kind_of(item);
@@ -1428,7 +1472,14 @@ impl World<'_> {
                         only_if(self.still_outside(file, scope, full, name, at, trail))
                     }
                     ty => match ty.one().filter(|i| self.is_instance_of(*i)) {
-                        Some(class) => self.typed(class, name, call, trail),
+                        Some(class) => {
+                            let first = self.typed(class, name, call, trail);
+                            if language != Language::Python {
+                                return first;
+                            }
+                            let others = after_the_first(&written);
+                            self.or_of_another(first, &others, file, scope, name, call, at, trail)
+                        }
                         None if ty == Found::Missing && self.builtin(file, scope, plain) => {
                             only_if(self.still_outside(file, scope, full, name, at, trail))
                         }
@@ -1589,6 +1640,12 @@ impl World<'_> {
         out: &mut Vec<Edge>,
     ) {
         use SymbolKind::*;
+        if let Answer::Each(answers) = answer {
+            for answer in answers {
+                self.emit_call(name, from, answer, out);
+            }
+            return;
+        }
         if let Answer::To(items, evidence) = &answer
             && let [item] = items[..]
             && item != Item::Open
@@ -1642,6 +1699,12 @@ impl World<'_> {
         answer: Answer,
         out: &mut Vec<Edge>,
     ) {
+        if let Answer::Each(answers) = answer {
+            for answer in answers {
+                self.emit(kind, name, from, answer, out);
+            }
+            return;
+        }
         let targets = |items: &[Item]| items.iter().filter_map(|i| self.target(*i)).collect();
         let among = |reason, items: &[Item]| {
             let outcome = Outcome::Unresolved {
@@ -1684,7 +1747,8 @@ impl World<'_> {
             _ => false,
         };
         let (outcome, class) = match answer {
-            Answer::Nothing => return,
+            // Each of them is an edge of its own, above.
+            Answer::Nothing | Answer::Each(_) => return,
             Answer::Among(reason, items) => among(reason, &items),
             Answer::External => (Outcome::External, Syntactic),
             Answer::Unresolved(reason) => (

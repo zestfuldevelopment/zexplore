@@ -93,6 +93,13 @@ fn fits_too(language: Language, name: &str) -> &'static [&'static str] {
     }
 }
 
+/// The types of a written Python union after the first, without `None`: `A` in `B | A`.
+pub(super) fn after_the_first(written: &str) -> Vec<&str> {
+    let written = written.trim().trim_matches(['"', '\'']);
+    let types = outside_brackets(written, '|').into_iter();
+    types.filter(|one| *one != "None").skip(1).collect()
+}
+
 /// `written` cut at each `separator` that stands in no brackets.
 fn outside_brackets(written: &str, separator: char) -> Vec<&str> {
     let (mut depth, mut from, mut parts) = (0i32, 0, Vec::new());

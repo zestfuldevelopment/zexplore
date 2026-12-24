@@ -1175,3 +1175,50 @@ fn exp_acc_002_a_member_in_brackets_takes_the_place_of_one_in_a_base() {
     assert_eq!(resolved["base.ts"].edges, by_itself["base.ts"].edges);
     assert_eq!(wrong, Vec::<String>::new());
 }
+
+/// A receiver of the written type `B | A` may be either, so both methods are linked: ZEXP-137. A
+/// link is what says that a method is handed around.
+#[test]
+fn exp_acc_002_a_receiver_of_a_union_may_be_of_either_class() {
+    let a = "class A:\n    def load(self): pass\n\nclass B:\n    def load(self): pass\n\n\
+             class Bare:\n    def loads(self): pass\n";
+    let mut wrong = vec![];
+    for (ty, to, others) in [
+        ("B | A", "B.load", &["A.load"][..]),
+        ("A | B", "A.load", &["B.load"]),
+        ("'B | A'", "B.load", &["A.load"]),
+        ("B | None | A", "B.load", &["A.load"]),
+        ("B[int] | A", "B.load", &["A.load"]),
+        ("B | A | str", "B.load", &["A.load"]),
+        // Nothing to add beside the first.
+        ("A | str", "A.load", &[]),
+        ("A | Bare", "A.load", &[]),
+        ("A | None", "A.load", &[]),
+        ("A | A", "A.load", &[]),
+        ("A", "A.load", &[]),
+    ] {
+        for body in ["x.load()", "return x.load"] {
+            let use_it = format!("from a import A, B, Bare\ndef go(x: {ty}):\n    {body}\n");
+            let resolved = resolve(&Memory::of(&[("a.py", a), ("use.py", &use_it)]));
+            let edges = resolved["use.py"].edges.iter();
+            let got: BTreeSet<_> = edges
+                .filter(|e| e.name.text == "load")
+                .map(|e| match &e.outcome {
+                    Outcome::Exact { to } => (
+                        e.class == EvidenceClass::Inferred,
+                        to.qualified_name.clone(),
+                    ),
+                    other => (false, format!("{other:?}")),
+                })
+                .collect();
+            let want: BTreeSet<_> = std::iter::once(to)
+                .chain(others.iter().copied())
+                .map(|to| (true, to.to_owned()))
+                .collect();
+            if got != want {
+                wrong.push(format!("{ty} {body}: {got:?}"));
+            }
+        }
+    }
+    assert_eq!(wrong, Vec::<String>::new());
+}
