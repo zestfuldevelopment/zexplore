@@ -74,20 +74,94 @@ const PYTHON_READERS: [&[u8]; 9] = [
 const PYTHON_WRITERS: [&[u8]; 4] = [b"setattr", b"delattr", b"__setattr__", b"__delattr__"];
 /// The module that has Python's own functions, and the name for it that each module has.
 const BUILTINS: [&[u8]; 2] = [b"builtins", b"__builtins__"];
+/// What `builtins` has that gives no member and evaluates nothing, beside its exceptions.
+const HARMLESS_BUILTINS: [&[u8]; 60] = [
+    b"_",
+    b"abs",
+    b"all",
+    b"any",
+    b"ascii",
+    b"bin",
+    b"bool",
+    b"breakpoint",
+    b"bytearray",
+    b"bytes",
+    b"callable",
+    b"chr",
+    b"classmethod",
+    b"complex",
+    b"dict",
+    b"dir",
+    b"divmod",
+    b"enumerate",
+    b"filter",
+    b"float",
+    b"format",
+    b"frozenset",
+    b"hasattr",
+    b"hash",
+    b"help",
+    b"hex",
+    b"id",
+    b"input",
+    b"int",
+    b"isinstance",
+    b"issubclass",
+    b"iter",
+    b"len",
+    b"list",
+    b"map",
+    b"max",
+    b"memoryview",
+    b"min",
+    b"next",
+    b"object",
+    b"oct",
+    b"open",
+    b"ord",
+    b"pow",
+    b"print",
+    b"property",
+    b"range",
+    b"repr",
+    b"reversed",
+    b"round",
+    b"set",
+    b"slice",
+    b"sorted",
+    b"staticmethod",
+    b"str",
+    b"sum",
+    b"super",
+    b"tuple",
+    b"type",
+    b"zip",
+];
 
 fn in_python(here: At, source: &[u8]) -> Option<ComputedMember> {
     let node = here.node;
     let parent = here.parent()?;
-    // `import_module("builtins")` and `globals()["__builtins__"]` give all of the functions.
-    if node.kind() == "string" && parent.node.kind() != "comparison_operator" {
-        let text = source[node.byte_range()].trim_ascii_start();
-        let quotes = |c: &u8| matches!(c, b'"' | b'\'');
-        let from = text.iter().position(quotes)?;
-        let text = &text[from..];
-        let text = text.trim_ascii();
-        let start = text.iter().take_while(|c| quotes(c)).count();
-        let text = text.get(start..text.len().checked_sub(start)?)?;
-        return BUILTINS.contains(&text).then(|| place(node, None, true))?;
+    if node.kind() == "string" {
+        return names_a_reader(here, source).then(|| place(node, None, true))?;
+    }
+    // Another file can have it as `mid.getattr`.
+    if node.kind() == "import_from_statement" {
+        let from = field(node, "module_name").map(|m| &source[m.byte_range()]);
+        let mut cursor = node.walk();
+        let gives_one = node.named_children(&mut cursor).skip(1).any(|n| {
+            let is_reader = |name| PYTHON_READERS.contains(&name) || PYTHON_WRITERS.contains(&name);
+            match n.kind() {
+                "wildcard_import" => true,
+                "dotted_name" => !is_harmless_builtin(&source[n.byte_range()]),
+                // The new name of a reader is looked at itself.
+                "aliased_import" => field(n, "name").is_some_and(|name| {
+                    let name = &source[name.byte_range()];
+                    !is_reader(name) && !is_harmless_builtin(name)
+                }),
+                _ => false,
+            }
+        });
+        return (from == Some(b"builtins") && gives_one).then(|| place(node, None, true))?;
     }
     // A name that is defined, imported or a keyword is no use of the function.
     let is_use = match parent.node.kind() {
@@ -115,12 +189,13 @@ fn in_python(here: At, source: &[u8]) -> Option<ComputedMember> {
     if is_field(parent.node, "object", node) {
         let member = field(parent.node, "attribute").map(|m| &source[m.byte_range()])?;
         let gives_it = match BUILTINS.contains(&name) {
-            // `__builtins__` can be a mapping. One function that is taken by name is looked at
-            // itself.
-            true => matches!(
-                member,
-                b"get" | b"pop" | b"setdefault" | b"items" | b"values" | b"copy" | b"__getitem__"
-            ),
+            // `builtins.eval`, or `__builtins__.get`, which can be a mapping. A reader that is taken
+            // by name is looked at itself.
+            true => {
+                let is_reader =
+                    PYTHON_READERS.contains(&member) || PYTHON_WRITERS.contains(&member);
+                !is_reader && member != b"__dict__" && !is_harmless_builtin(member)
+            }
             // `getattr.__call__(obj, key)`
             false => is_function && matches!(member, b"__call__" | b"__get__" | b"__self__"),
         };
@@ -131,9 +206,7 @@ fn in_python(here: At, source: &[u8]) -> Option<ComputedMember> {
         let is_harmless = names_another_member(here, source);
         return (!is_harmless).then(|| place(node, None, true))?;
     }
-    if parent.node.kind() == "attribute"
-        && let Some(found) = patched(node, parent, source)
-    {
+    if let Some(found) = patched(here, source) {
         return found;
     }
     let mut value = here;
@@ -240,33 +313,93 @@ fn names_another_member(builtins: At, source: &[u8]) -> bool {
         || function.ends_with(b"patch.object")
         || function == b"monkeypatch.setattr"
         || function == b"monkeypatch.delattr";
-    let is_other = |name: &Node| {
-        let text = &source[name.byte_range()];
-        let mut all = PYTHON_READERS.iter().chain(&PYTHON_WRITERS);
-        is_plain_string(*name) && !all.any(|one| text.windows(one.len()).any(|w| w == *one))
+    let is_harmless = |name: &Node| {
+        let text = python_text(*name, source);
+        is_plain_string(*name) && text.is_some_and(is_harmless_builtin)
     };
-    function == b"hasattr" || takes_a_name && arguments.get(1).is_some_and(is_other)
+    function == b"hasattr" || takes_a_name && arguments.get(1).is_some_and(is_harmless)
 }
 
-/// The place of a write with `mock.patch.object(obj, key)` or `mock.patch.multiple(obj, **all)`, if
-/// the node names one of these. `parent` is the member that it is the name of.
-fn patched(node: Node, parent: At, source: &[u8]) -> Option<Option<ComputedMember>> {
-    let object = &source[field(parent.node, "object")?.byte_range()];
-    let is_patch = object == b"patch" || object.ends_with(b".patch");
-    let name = &source[node.byte_range()];
-    if !is_patch || !matches!(name, b"object" | b"multiple") {
-        return None;
-    }
-    let call = parent
+fn is_harmless_builtin(name: &[u8]) -> bool {
+    HARMLESS_BUILTINS.contains(&name) || name.first().is_some_and(u8::is_ascii_uppercase)
+}
+
+/// What stands between the quotes of a string.
+fn python_text<'s>(string: Node, source: &'s [u8]) -> Option<&'s [u8]> {
+    let text = source[string.byte_range()].trim_ascii();
+    let is_quote = |c: &u8| matches!(c, b'"' | b'\'');
+    let text = &text[text.iter().position(is_quote)?..];
+    let quotes = text.iter().take_while(|c| is_quote(c)).count();
+    text.get(quotes..text.len().checked_sub(quotes)?)
+}
+
+/// Whether a string is exactly the name of something that gives members, so that
+/// `import_module("builtins")`, `getattr(operator, "attrgetter")` or `getattr(obj, "__dict__")` can
+/// reach it.
+fn names_a_reader(string: At, source: &[u8]) -> bool {
+    let Some(text) = python_text(string.node, source) else {
+        return false;
+    };
+    // `vars` is a common word, and only `builtins` has the function.
+    let is_one = BUILTINS.contains(&text)
+        || text == b"__dict__"
+        || text != b"vars" && PYTHON_READERS.contains(&text)
+        || PYTHON_WRITERS.contains(&text);
+    let is_only_asked = string.parent().is_some_and(|parent| {
+        let asks = |list: At| {
+            let function = list.parent().and_then(|call| field(call.node, "function"));
+            function.is_some_and(|f| &source[f.byte_range()] == b"hasattr")
+        };
+        match parent.node.kind() {
+            "comparison_operator" => true,
+            "argument_list" => asks(parent),
+            _ => false,
+        }
+    });
+    is_one && !is_only_asked
+}
+
+/// The place of a write with `mock.patch.object(obj, key)`, `mock.patch.multiple(obj, **all)` or
+/// `patch(path)`, if the node names one of these.
+fn patched(name: At, source: &[u8]) -> Option<Option<ComputedMember>> {
+    let node = name.node;
+    let member = name.parent().filter(|p| p.node.kind() == "attribute");
+    let object = member.and_then(|m| field(m.node, "object"));
+    let object = object.map(|o| &source[o.byte_range()]);
+    let written_as = match (&source[node.byte_range()], object) {
+        (b"patch", None) => None,
+        // `client.patch(url)` is a request.
+        (b"patch", Some(object)) => {
+            let last = object.rsplit(|c| *c == b'.').next().unwrap_or(object);
+            if !last.windows(4).any(|w| w == b"mock") {
+                return None;
+            }
+            None
+        }
+        (one @ (b"object" | b"multiple"), Some(object))
+            if object == b"patch" || object.ends_with(b".patch") =>
+        {
+            Some(one)
+        }
+        _ => return None,
+    };
+    let value = member.unwrap_or(name);
+    let call = value
         .parent()
-        .filter(|p| is_field(p.node, "function", parent.node));
+        .filter(|p| is_field(p.node, "function", value.node));
     let Some(call) = call else {
-        return Some(place(node, None, true));
+        // `patch.object` and an import are looked at themselves.
+        return written_as.map(|_| place(node, None, true));
     };
     let arguments = arguments_of(call.node);
     let is_spread = |n: &Node| matches!(n.kind(), "list_splat" | "dictionary_splat");
+    let is_text = |n: usize| arguments.get(n).is_some_and(|n| is_plain_string(*n));
     let is_written = !arguments.iter().any(is_spread)
-        && (name == b"multiple" || arguments.get(1).is_some_and(|n| is_plain_string(*n)));
+        && match written_as {
+            Some(b"multiple") => true,
+            Some(_) => is_text(1),
+            None => is_text(0),
+        };
     Some(match is_written {
         true => None,
         false => place(node, None, false),
@@ -325,7 +458,8 @@ fn in_typescript(here: At, source: &[u8]) -> Option<ComputedMember> {
         | "property_identifier"
         | "shorthand_property_identifier"
         | "shorthand_property_identifier_pattern"
-        | "string" => through_the_objects(here, source),
+        | "string"
+        | "template_string" => through_the_objects(here, source),
         _ => None,
     }
 }
@@ -377,7 +511,14 @@ const OF_OBJECTS: [&[u8]; 9] = [
     b"getOwnPropertyDescriptors",
     b"values",
 ];
-/// The same of `Object.prototype`.
+/// Members of every object that give or set one of its members.
+const OF_ALL: [&[u8]; 4] = [
+    b"__lookupGetter__",
+    b"__lookupSetter__",
+    b"__defineGetter__",
+    b"__defineSetter__",
+];
+/// What is harmless of `Object.prototype`.
 const HARMLESS_OF_ALL: [&[u8]; 6] = [
     b"hasOwnProperty",
     b"isPrototypeOf",
@@ -395,27 +536,24 @@ fn through_the_objects(here: At, source: &[u8]) -> Option<ComputedMember> {
     let parent = here.parent()?;
     let text = &source[node.byte_range()];
     let is_index = is_field(parent.node, "index", node);
-    let text = match node.kind() {
+    let is_string = matches!(node.kind(), "string" | "template_string");
+    let text = match is_string {
         // An index with an escape is a computed one.
-        "string" if is_index => text.get(1..text.len().checked_sub(1)?)?,
-        "string" => return None,
+        true if !is_plain_string(node) => return None,
+        true => text.get(1..text.len().checked_sub(1)?)?,
         // `Obj\u0065ct`
-        _ if text.contains(&b'\\') => return place(node, None, true),
-        _ => text,
+        false if text.contains(&b'\\') => return place(node, None, true),
+        false => text,
     };
     let is_member = is_index || is_field(parent.node, "property", node);
-    if is_member
-        && matches!(
-            text,
-            b"__lookupGetter__" | b"__lookupSetter__" | b"__defineGetter__" | b"__defineSetter__"
-        )
-    {
-        return place(node, None, true);
-    }
     // `obj.constructor` is `Object` if nothing else made it.
     let is_constructor = text == b"constructor";
     let name = if is_constructor { b"Object" } else { text };
-    let (_, harmless) = HARMLESS.iter().find(|(own, _)| *own == name)?;
+    let is_of_all = OF_ALL.contains(&text);
+    let harmless = HARMLESS.iter().find(|(own, _)| *own == name);
+    if harmless.is_none() && !is_of_all {
+        return None;
+    }
     let is_a_name = match parent.node.kind() {
         // `{ Object: 1 }`, unlike `const { Object: all } = window`.
         "pair" => is_field(parent.node, "key", node),
@@ -434,6 +572,15 @@ fn through_the_objects(here: At, source: &[u8]) -> Option<ComputedMember> {
     if is_a_name {
         return None;
     }
+    // A string that is exactly this name can reach it: `Reflect.get(globalThis, "Object")`.
+    if is_string && !is_index {
+        let is_harmless =
+            parent.node.kind() == "literal_type" || is_compared(parent.node, node, source);
+        return (!is_harmless).then(|| place(node, None, true))?;
+    }
+    let Some((_, harmless)) = harmless else {
+        return place(node, None, true);
+    };
     let value = around(if is_member { parent } else { here });
     let used = value.parent()?;
     let is = |field: &str| is_field(used.node, field, value.node);
@@ -526,8 +673,17 @@ fn is_only_asked(parent: Node, value: Node, source: &[u8]) -> bool {
     }
 }
 
-/// Whether it is an object whose own keys are all written out. What it copies has its names
-/// elsewhere.
+/// Whether the value is only compared with another one.
+fn is_compared(parent: Node, value: Node, source: &[u8]) -> bool {
+    let operator = field(parent, "operator").map(|o| &source[o.byte_range()]);
+    match parent.kind() {
+        "binary_expression" => matches!(operator, Some(b"===" | b"!==" | b"==" | b"!=" | b"in")),
+        "switch_case" => is_field(parent, "value", value),
+        _ => false,
+    }
+}
+
+/// Whether it is an object whose keys are all written out, also those that it copies.
 fn has_written_keys(object: Node, source: &[u8]) -> bool {
     let is_written = |member: Node| {
         let key = field(member, "key").or_else(|| field(member, "name"));
@@ -537,6 +693,10 @@ fn has_written_keys(object: Node, source: &[u8]) -> bool {
                 .is_some_and(|key| key_kind(unwrapped(key), source) == Key::Written),
             Some(key) if key.kind() == "string" => is_plain_string(key),
             Some(key) => key.kind() != "number" && !source[key.byte_range()].contains(&b'\\'),
+            None if member.kind() == "spread_element" => {
+                let copied = member.named_child(0).map(unwrapped);
+                copied.is_some_and(|copied| has_written_keys(copied, source))
+            }
             None => true,
         }
     };

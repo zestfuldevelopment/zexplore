@@ -598,6 +598,10 @@ fn exp_cov_003_a_member_can_be_had_through_each_way_to_the_global_objects() {
         ("IT.assign(obj, { [key]: 3 });", Inside),
         ("IT.assign(obj, other);", Inside),
         ("IT.assign(...all);", Inside),
+        ("IT.assign(obj, { ...{ [key]: run } });", Inside),
+        ("IT.assign(obj, { ...make(key) });", Inside),
+        ("IT.assign(obj, { ...other });", Inside),
+        ("IT.defineProperties(obj, { ...make(key) });", Inside),
         ("IT.assign(obj, IT.fromEntries([[key, 3]]));", Inside),
         (
             "IT.defineProperties(obj, IT.fromEntries([[key, all]]));",
@@ -660,7 +664,6 @@ fn exp_cov_003_a_harmless_use_of_the_global_objects_keeps_no_answer_open() {
         "Object.create(null, { save: { value: 1 } });",
         "Object.assign({}, other);",
         "Object.assign(obj, { save: 1 });",
-        "Object.assign(obj, { ...other });",
         "Object.assign({}, { ['save']: 1 });",
         "Object.defineProperty(obj, 'save', { value: 1 });",
         "Object.defineProperties(obj, { save: { value: 1 } });",
@@ -686,7 +689,12 @@ fn exp_cov_003_a_harmless_use_of_the_global_objects_keeps_no_answer_open() {
         "let x: { Object: number };",
         "const all = { Object: 1 };",
         "Type.Object({ a: 1 });",
-        "const text = 'Object';",
+        "if (text === 'Object') {}",
+        "switch (text) { case 'Object': break; }",
+        "if ('constructor' in obj) {}",
+        "const all = { 'Object': 1, \"constructor\": 2 };",
+        "let x: 'Object';",
+        "Object.assign(obj, { ...{ save: 1 } });",
     ] {
         let (codes, ..) = with_a_read("ts", &format!("{code}\n"), true)("load");
         if codes.iter().any(|code| code == "computed_member") {
@@ -712,7 +720,14 @@ fn exp_cov_003_a_harmless_use_of_the_global_objects_keeps_no_answer_open() {
         "object.__getattribute__(obj, 'save')",
         "obj.__delattr__('save')",
         "if obj.__module__ == 'builtins':\n    pass",
-        "text = 'getattr'",
+        "if text == 'getattr':\n    pass",
+        "hasattr(obj, '__dict__')",
+        "from builtins import print, str as text, ValueError",
+        "import builtins\nraise builtins.ValueError(builtins.str(builtins.type(obj)))",
+        "mock.patch('app.plugins.C')",
+        "patch('app.plugins.C', key)",
+        "client.patch(f'/items/{key}')",
+        "all = {'vars': 1}",
     ] {
         let (codes, ..) = with_a_read("py", &format!("{code}\n"), true)("load");
         if codes.iter().any(|code| code == "computed_member") {
@@ -805,6 +820,52 @@ fn exp_cov_003_a_member_can_be_had_through_each_way_to_the_builtins() {
         ("monkeypatch.setattr(obj, key, 3)\n", false),
         ("mp.setattr(obj, key, 3)\n", false),
         ("mp.delattr(obj, key)\n", false),
+        // The path that `patch` writes to can have the name in a part that is filled in.
+        ("patch(f\"{P}.load\")\n", false),
+        ("patch(\"%s.load\" % P)\n", false),
+        ("patch(P + \".x\")\n", false),
+        ("@patch(f\"app.C.{key}\")\ndef test(it):\n    pass\n", false),
+        ("mock.patch(\"app.C.\" + key)\n", false),
+        ("unittest.mock.patch(target=path)\n", false),
+        ("mocker.patch(path)\n", false),
+        ("mocker.patch(*all)\n", false),
+        // Python's own functions, and all members, by a name that is written.
+        (
+            "import builtins\nown = getattr(builtins, \"__dict__\")\n",
+            true,
+        ),
+        ("import builtins\nown = getattr(builtins, \"eval\")\n", true),
+        ("import builtins\nown = getattr(builtins, \"exec\")\n", true),
+        ("own = getattr(operator, \"attrgetter\")\n", true),
+        ("own = getattr(operator, 'methodcaller')\n", true),
+        ("own = getattr(inspect, \"getmembers\")\n", true),
+        ("own = getattr(obj, \"__dict__\")\n", true),
+        ("own = attrgetter(\"__dict__\")\n", true),
+        ("own = builtins.__getattribute__(\"getattr\")\n", true),
+        ("own = methodcaller(\"__getattribute__\", key)\n", true),
+        ("own = methodcaller(\"__setattr__\", key, 1)\n", true),
+        // Another file can have it as `mid.getattr`.
+        ("from builtins import getattr\n", true),
+        ("from builtins import print, vars\n", true),
+        ("from builtins import (setattr)\n", true),
+        ("from builtins import *\n", true),
+        // What evaluates code or gives names can give a member too.
+        (
+            "import builtins\nrun(builtins.eval(\"obj.\" + key))\n",
+            true,
+        ),
+        ("import builtins\nbuiltins.exec(code)\n", true),
+        ("import builtins\nrun(builtins.eval)\n", true),
+        (
+            "import builtins\nrun(builtins.compile(code, \"x\", \"eval\"))\n",
+            true,
+        ),
+        ("import builtins\nrun(builtins.__import__(key))\n", true),
+        ("import builtins\nrun(builtins.globals()[key])\n", true),
+        ("import builtins\nrun(builtins.unknown)\n", true),
+        ("from builtins import eval\n", true),
+        ("from builtins import eval as own\n", true),
+        ("from builtins import print, exec as own\n", true),
     ] {
         check(code.to_owned(), is_everywhere);
     }
@@ -883,4 +944,43 @@ fn exp_cov_003_the_constructor_of_an_object_may_be_the_global_one() {
             );
         }
     }
+}
+
+/// A string that is exactly the name of one of these objects can reach it.
+#[test]
+fn exp_cov_003_the_name_of_a_global_object_in_a_string_reaches_it() {
+    let mut wrong = vec![];
+    for name in ["Object", "Reflect", "constructor"] {
+        for code in [
+            "run(globalThis[`IT`].values(obj));",
+            "run(globalThis[(\"IT\")].values(obj));",
+            "const { \"IT\": own } = globalThis;",
+            "const { [\"IT\"]: own } = globalThis;",
+            "const { [`IT`]: own } = globalThis;",
+            "const own = \"IT\";",
+            "const own = Reflect.get(globalThis, \"IT\");",
+            "run(Reflect.getOwnPropertyDescriptor(globalThis, 'IT'));",
+            "for (const own of [\"IT\"]) run(own);",
+            "run(\"IT\" + \"\");",
+        ] {
+            let code = format!("{}\n", code.replace("IT", name));
+            for is_inside in [true, false] {
+                let (codes, ..) = with_a_read("ts", &code, is_inside)("load");
+                if !codes.iter().any(|code| code == "computed_member") {
+                    wrong.push(format!("{code} inside: {is_inside}"));
+                }
+            }
+        }
+    }
+    for code in [
+        "const { __lookupGetter__: own } = obj;\n",
+        "const { \"__defineGetter__\": own } = obj;\n",
+        "const own = \"__lookupSetter__\";\n",
+    ] {
+        let (codes, ..) = with_a_read("ts", code, false)("load");
+        if !codes.iter().any(|code| code == "computed_member") {
+            wrong.push(code.to_owned());
+        }
+    }
+    assert!(wrong.is_empty(), "{} are missed: {wrong:#?}", wrong.len());
 }
