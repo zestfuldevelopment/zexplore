@@ -12,7 +12,7 @@ a.py:13 limits references Syntactic -> a.py#limits
 a.py:14 limits references Syntactic -> a.py#limits
 a.py:15 limits references Syntactic -> a.py#limits
 a.py:17 run none
-a.py:18 run calls Inferred -> b.py#run
+a.py:18 run calls Unresolved unresolved Ambiguous [b.py#run]
 c.py:1 limit imports Syntactic -> b.py#limit
 c.py:3 count references Syntactic -> c.py#count
 c.py:6 ran none

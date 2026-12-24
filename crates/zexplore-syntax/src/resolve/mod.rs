@@ -12,13 +12,14 @@
 //! - `unresolved`: the site is known and its target is not. No candidate list it gives is claimed
 //!   to be complete.
 
-mod builtins;
+pub(crate) mod builtins;
 mod config;
 mod edges;
 mod lookup;
 mod modules;
+mod rebound;
 
-use std::cell::RefCell;
+use std::cell::{OnceCell, RefCell};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::rc::Rc;
 
@@ -56,6 +57,8 @@ pub enum Key {
     Declared(String),
     /// Whether anything anywhere assigns a member of this name, on any object.
     Replaced(String),
+    /// Whether a chain of imports leads from the Python file at this path back to it.
+    Cycle(String),
 }
 
 /// What the uses of names in one file refer to.
@@ -140,6 +143,9 @@ enum Item {
     File(usize),
     /// A directory that Python imports as a package without an `__init__.py`.
     Dir(usize),
+    /// Something that is no symbol, beside the others that a Python name can mean here. It is
+    /// never the answer: with it, the use is open.
+    Open,
 }
 
 /// A Rust `impl` block for a type of the snapshot.
@@ -203,6 +209,8 @@ struct World<'a> {
     /// The methods of one name below a type, which many calls ask for.
     below: RefCell<Below>,
     orders: RefCell<Orders>,
+    /// Whether each file is on a chain of Python imports that leads back to it.
+    cycles: OnceCell<Vec<bool>>,
 }
 
 impl<'a> World<'a> {
@@ -246,6 +254,7 @@ impl<'a> World<'a> {
             memo: RefCell::default(),
             below: RefCell::default(),
             orders: RefCell::default(),
+            cycles: OnceCell::new(),
         };
         world.index();
         world.configure(project);
@@ -583,7 +592,7 @@ impl<'a> World<'a> {
                 let (parent, scope) = *self.rust_parents.get(&f)?;
                 Some(self.module_of(parent, scope))
             }
-            Item::Dir(_) => None,
+            Item::Dir(_) | Item::Open => None,
         }
     }
 
