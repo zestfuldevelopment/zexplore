@@ -677,6 +677,37 @@ fn exp_cov_003_a_name_that_a_found_file_has_from_elsewhere_may_be_a_file_here() 
     assert_eq!(result.status, Status::Complete, "{result:?}");
 }
 
+/// EXP-COV-003: Node's own paths begin with `#`, as `package.json` gives them under `imports`. The
+/// resolver does not read those. The file between is one that a parser reads, or one that none does.
+#[test]
+fn exp_cov_003_a_path_that_begins_with_a_hash_may_be_a_file_here() {
+    let own = ("app/first.ts", "export function go() { return 1; }\n");
+    let user = "const run = (o: any) => o.other;\nimport * as m from \"../lib/second\";\nrun(m);\n";
+    let mut wrong = vec![];
+    for between in ["lib/second.js", "lib/second.ts"] {
+        for (path, is_complete) in [
+            ("#own/app/first", false),
+            ("#own/app/first?x", false),
+            ("#first", false),
+            ("./../app/first.js?v=2#x", false),
+            // A sign alone names no file, and other files are none of its business.
+            ("#", true),
+            ("#?first", true),
+            ("#own/app/other", true),
+            ("#other", true),
+            ("./other.js?v=2#first", true),
+        ] {
+            let text = format!("import * as b from \"{path}\";\nexport {{ b }};\n");
+            let project = resolved("hash", &[own, (between, &text), ("app/third.ts", user)]);
+            let result = project.ask(with(in_file("go", own.0), "scope", json!(["app"])));
+            if (result.status == Status::Complete) != is_complete {
+                wrong.push(format!("{between} {path}: {:?}", result.status));
+            }
+        }
+    }
+    assert_eq!(wrong, [""; 0]);
+}
+
 /// Any file can make a symbol its default export. An import whose file is not found may mean it.
 #[test]
 fn exp_cov_003_another_file_can_export_it_as_the_default() {

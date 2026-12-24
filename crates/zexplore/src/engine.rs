@@ -29,7 +29,7 @@ use zexplore_index::data::{identifiers, is_listed};
 use zexplore_index::snapshot::{ContentState, Sha256, Snapshot, WORKTREE_RULE};
 use zexplore_index::store::{
     DefinitionKey, First, Open, OpenError, OutsideImport, Problem, Reader, StoredDefinition,
-    StoredFile, StoredSite, View,
+    StoredFile, StoredSite, View, is_looked_up,
 };
 use zexplore_index::worktree::{
     Entry, Known, ListError, Listing, Scope, Worktree, changes, digest,
@@ -1090,7 +1090,7 @@ impl Work<'_> {
         let mut found = self.view.outside_imports()?;
         found.retain(|import| {
             self.is_indexed(&import.path, language)
-                && !import.module.starts_with('.')
+                && !is_looked_up(&import.module)
                 && modules.may_have(&import.module)
         });
         Ok(self.outside.get_or_init(|| found))

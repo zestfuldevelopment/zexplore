@@ -28,16 +28,21 @@ fn record(import: &Import) -> Position {
     token.map_or(import.at, |token| token.at)
 }
 
+/// Whether the resolver looks for this path itself and knows that no file here has it. It does not
+/// know the file in `./work.ts?worker`, where a bundler reads the end.
+pub fn is_looked_up(module: &str) -> bool {
+    module.starts_with('.') && !module.contains(['?', '#'])
+}
+
 /// Those without a target. `found` tells whether the record at a place has one.
 pub(super) fn imports(facts: &FileFacts, found: impl Fn(Position) -> bool) -> Vec<OutsideImport> {
     if facts.language == Language::Rust {
         return Vec::new();
     }
     let whole = &facts.modules.whole_paths;
-    // The resolver looks for a relative path itself, and one that it does not find is open.
     // The empty path is the file itself.
     let is_outside =
-        |module: &str, at: Position| !module.is_empty() && !module.starts_with('.') && !found(at);
+        |module: &str, at: Position| !module.is_empty() && !is_looked_up(module) && !found(at);
     let imports = facts.imports.iter();
     let imports = imports.filter(|import| is_outside(&import.module, record(import)));
     let imports = imports.map(|import| {

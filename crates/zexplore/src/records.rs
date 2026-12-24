@@ -236,7 +236,8 @@ impl Modules {
         }
         if self.language != Language::Python {
             // Node's own modules have a sign that no project can give to a file.
-            return !module.starts_with("node:") && self.by_part.contains_key(&last_part(module));
+            return !module.starts_with("node:")
+                && written_parts(module).any(|part| self.by_part.contains_key(&part));
         }
         // The whole path is written. Only its root is not known.
         let module: Vec<&str> = module.split('.').collect();
@@ -280,6 +281,28 @@ pub fn last_part(path: &str) -> String {
     };
     let mut parts = path.rsplit('/').map(stem);
     parts.find(|part| part != "index").unwrap_or_default()
+}
+
+/// What the last part of a path in the text of an import can stand for. `./work.ts?worker` is the
+/// file `work.ts`. A `#` at the start is a part of the path, as in `#own/work`, and `#work` is
+/// often the file `work`.
+pub fn written_parts(path: &str) -> impl Iterator<Item = String> {
+    let own = without_end(path);
+    let bare = own.strip_prefix('#').filter(|bare| !bare.is_empty());
+    // A file can have one of these signs in its name.
+    [Some(path), Some(own), bare]
+        .into_iter()
+        .flatten()
+        .map(last_part)
+}
+
+/// The path without what a bundler reads: from the first `?` or `#`, but for one at the start.
+pub fn without_end(path: &str) -> &str {
+    let end = path
+        .char_indices()
+        .skip(1)
+        .find(|(_, c)| matches!(c, '?' | '#'));
+    end.map_or(path, |(at, _)| &path[..at])
 }
 
 /// The places in one file that have no record, in source order. `elsewhere_is_sure` says whether a

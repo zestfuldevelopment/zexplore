@@ -8,7 +8,7 @@ mod place;
 mod tables;
 
 use crate::snapshot::{Sha256, Snapshot};
-pub use outside::OutsideImport;
+pub use outside::{OutsideImport, is_looked_up};
 pub use place::{ACCESS_DIGITS, FORMAT, WAIT};
 use place::{InUse, Place, Purpose};
 use rusqlite::{Connection, ErrorCode, FileControl, OpenFlags, Transaction, TransactionBehavior};
