@@ -6,7 +6,7 @@
 
 use std::collections::BTreeSet;
 
-use tree_sitter::{Node, Point};
+use tree_sitter::Node;
 
 use crate::facts::{Language, ModuleUses, Position, Token};
 
@@ -100,51 +100,51 @@ pub(crate) fn modules(
     (found, imported)
 }
 
+/// The name `b` of `a.b`.
+fn member_of(node: Node) -> Option<Node> {
+    match node.kind() {
+        "attribute" => node.child_by_field_name("attribute"),
+        "member_expression" | "nested_identifier" => node.child_by_field_name("property"),
+        _ => None,
+    }
+}
+
+/// How many names of `a.b.c` are looked at.
+const PARTS: usize = 16;
+
 /// The names at these places, each with the names that it is read from. One that is read from
-/// something else than a name starts with a dot.
+/// something else than a name, or from very many, starts with a dot.
 fn written_paths(root: Node, places: &BTreeSet<Position>, source: &[u8]) -> BTreeSet<String> {
-    let text = |node: Node| String::from_utf8_lossy(&source[node.byte_range()]).into_owned();
-    let is_name = |node: Node| node.child_count() == 0 && node.kind().ends_with("identifier");
     let mut paths = BTreeSet::new();
-    for place in places {
-        let at = Point::new(place.line as usize - 1, place.column as usize - 1);
-        let node = root.descendant_for_point_range(at, at);
-        // The place of a load is its string, and what it gives has no name yet.
-        let Some(node) = node.filter(|node| is_name(*node) || is_pattern(*node)) else {
-            continue;
-        };
+    if places.is_empty() {
+        return paths;
+    }
+    let text = |node: Node| String::from_utf8_lossy(&source[node.byte_range()]).into_owned();
+    // The place of a load is its string, and what it gives has no name yet.
+    let is_name = |node: Node| node.child_count() == 0 && node.kind().contains("identifier");
+    each_node(root, |here| {
+        let node = here.node;
+        if !is_name(node) || !places.contains(&position(node)) {
+            return true;
+        }
         let mut path = text(node);
-        let mut member = node;
-        while let Some(parent) = member.parent() {
-            let mut object = ["object", "function", "left"].iter();
-            let object = object.find_map(|field| parent.child_by_field_name(field));
-            let is_member = matches!(
-                parent.kind(),
-                "attribute" | "member_expression" | "nested_identifier"
-            );
-            let Some(object) = object.filter(|o| is_member && *o != member) else {
-                break;
-            };
-            // The name of `a.b` is its last child, and the one before is `a` or `x.a`.
-            let last = match is_name(object) {
-                true => Some(object),
-                false => (object.child_by_field_name("attribute"))
-                    .or(object.child_by_field_name("property")),
-            };
-            let Some(last) = last.filter(|last| is_name(*last)) else {
+        let parent = here.parent().map(|parent| parent.node);
+        let parent = parent.filter(|parent| member_of(*parent).map(|n| n.id()) == Some(node.id()));
+        let mut object = parent.and_then(|parent| parent.child_by_field_name("object"));
+        for part in 0.. {
+            let Some(of) = object else { break };
+            let member = if is_name(of) { Some(of) } else { member_of(of) };
+            let Some(member) = member.filter(|_| part < PARTS) else {
                 path.insert(0, '.');
                 break;
             };
-            path = format!("{}.{path}", text(last));
-            member = last;
+            path = format!("{}.{path}", text(member));
+            object = of.child_by_field_name("object");
         }
         paths.insert(path);
-    }
+        true
+    });
     paths
-}
-
-fn is_pattern(node: Node) -> bool {
-    node.kind() == "shorthand_property_identifier_pattern"
 }
 
 /// The first name and the whole of `b.c` in `import a = b.c`.
