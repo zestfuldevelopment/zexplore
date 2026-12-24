@@ -2148,3 +2148,46 @@ fn exp_cov_002_a_call_of_what_evaluated_code_returns_is_open() {
     }
     assert_eq!(wrong, Vec::<String>::new());
 }
+
+/// The four forms as explore-graph wrote them, with the loaded or evaluated name built from a
+/// parameter and the result called (EXP-COV-002, ZEXP-137).
+#[test]
+fn exp_cov_002_what_is_loaded_or_evaluated_and_then_called_is_open() {
+    let mut wrong = vec![];
+    for (ending, body) in [
+        ("py", "def g(k):\n    return eval(k)()\n"),
+        (
+            "py",
+            "import builtins\ndef g(k):\n    return builtins.eval(k)()\n",
+        ),
+        (
+            "py",
+            "import pkgutil\ndef g(k):\n    return pkgutil.resolve_name(__name__ + ':' + k)()\n",
+        ),
+        (
+            "py",
+            "import pydoc\ndef g(k):\n    return pydoc.locate(__name__ + '.' + k)()\n",
+        ),
+        (
+            "ts",
+            "export function g(k: string) {\n  return eval(k)();\n}\n",
+        ),
+    ] {
+        let (own, import) = match ending {
+            "py" => ("def load():\n    return 3\n", "from lib.own import load\n"),
+            _ => (
+                "export function load() {\n  return 3;\n}\n",
+                "import { load } from './own';\n",
+            ),
+        };
+        let paths = [format!("lib/own.{ending}"), format!("lib/reg.{ending}")];
+        let reg = format!("{import}{body}");
+        let files = [(paths[0].as_str(), own), (paths[1].as_str(), reg.as_str())];
+        let project = super::records::resolved("evaluated-then-called", &files);
+        let answer = serde_json::to_value(project.ask(in_file("load", &paths[0]))).unwrap();
+        if answer["completeness"]["complete"] != false {
+            wrong.push(format!("{body:?}: {}", answer["completeness"]));
+        }
+    }
+    assert_eq!(wrong, Vec::<String>::new());
+}
