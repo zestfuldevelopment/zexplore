@@ -239,6 +239,8 @@ struct World<'a> {
     below_builtins: HashMap<(bool, &'a str), HashSet<&'a str>>,
     /// The names of the methods that traits declare.
     trait_methods: HashSet<&'a str>,
+    /// The Python files that may bind names by means that the source does not show.
+    binding_unseen: HashSet<usize>,
     /// The TypeScript classes that are written as a value, by the names of their members.
     unnamed: HashMap<&'a str, Vec<Rc<Unnamed>>>,
     /// The keys of the lookup in hand.
@@ -295,6 +297,7 @@ impl<'a> World<'a> {
             adrift: HashMap::new(),
             below_builtins: HashMap::new(),
             trait_methods: HashSet::new(),
+            binding_unseen: HashSet::new(),
             unnamed: HashMap::new(),
             keys: RefCell::default(),
             lookups: RefCell::default(),
@@ -336,6 +339,9 @@ impl<'a> World<'a> {
                 }
             }
             let language = facts.language;
+            if language == Language::Python && outside::binds_unseen(facts) {
+                self.binding_unseen.insert(f);
+            }
             let elsewhere = facts.assigned_members.iter();
             self.assigned_outside
                 .extend(elsewhere.map(|member| (language, member.as_str())));

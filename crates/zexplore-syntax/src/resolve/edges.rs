@@ -1395,7 +1395,11 @@ impl World<'_> {
             }
             Found::Local { .. } => Answer::Unresolved(Reason::UntypedReceiver),
             Found::External => Answer::External,
-            Found::Missing if self.builtin(file, site.scope, head) => Answer::External,
+            Found::Missing
+                if self.builtin(file, site.scope, head) && !self.may_be_rebound(file, head) =>
+            {
+                Answer::External
+            }
             Found::Missing => Answer::Unresolved(Reason::UntypedReceiver),
             Found::Items(items) => {
                 let [item] = items[..] else {

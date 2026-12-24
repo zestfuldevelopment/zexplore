@@ -5,8 +5,9 @@
 use std::collections::{HashMap, HashSet};
 
 use super::lookup::Want;
+use super::modules::Module;
 use super::{Found, Item, Key, Trail, World};
-use crate::facts::{Language, Position, ScopeId, SymbolKind};
+use crate::facts::{FileFacts, Language, Position, Qualifier, ScopeId, Site, SymbolKind};
 
 const MAX_DEPTH: u32 = 8;
 
@@ -111,7 +112,74 @@ fn outside_brackets(written: &str, separator: char) -> Vec<&str> {
     parts
 }
 
+/// With one of these, written by itself, a Python file can give any of its names another meaning.
+const PYTHON_BINDERS: [&str; 6] = [
+    "__builtins__",
+    "builtins",
+    "exec",
+    "globals",
+    "locals",
+    "vars",
+];
+
+/// These do so only on a module, and these names give one.
+const PYTHON_WRITES_MEMBERS: [&str; 2] = ["__dict__", "setattr"];
+const PYTHON_GIVES_MODULES: [&str; 4] = ["__import__", "getmodule", "import_module", "modules"];
+
+/// Whether the source of the Python file does not show all that binds its names.
+pub(super) fn binds_unseen(facts: &FileFacts) -> bool {
+    // `cursor.exec()` is a member of its own.
+    let is_binder = |site: &Site| {
+        site.qualifier == Qualifier::None && PYTHON_BINDERS.contains(&site.name.text.as_str())
+    };
+    let is_named = |names: &[&str]| {
+        let mut sites = facts.sites.iter().map(|site| &site.name);
+        let mut imported = facts.imports.iter().filter_map(|i| i.member.as_ref());
+        sites.any(|name| names.contains(&name.text.as_str()))
+            || imported.any(|name| names.contains(&name.text.as_str()))
+    };
+    facts.sites.iter().any(is_binder)
+        || facts
+            .imports
+            .iter()
+            .any(|import| import.module == "builtins")
+        || is_named(&PYTHON_WRITES_MEMBERS) && is_named(&PYTHON_GIVES_MODULES)
+}
+
 impl<'a> World<'a> {
+    /// Whether the Python `file` may have a `name` of its own at run time though its source
+    /// declares none: by what it, or a module that it takes `*` from, does, or because
+    /// something assigns a member of this name, as `builtins.str = A` does.
+    pub(super) fn may_be_rebound(&self, file: usize, name: &str) -> bool {
+        if self.files[file].facts.language != Language::Python {
+            return false;
+        }
+        self.note(Key::Replaced(name.to_owned()));
+        if self.assigned_outside.contains(&(Language::Python, name)) {
+            return true;
+        }
+        let mut reached = vec![file];
+        let mut next = 0;
+        while let Some(&f) = reached.get(next) {
+            next += 1;
+            if self.binding_unseen.contains(&f) {
+                return true;
+            }
+            for &i in self.globs.get(&(f, 0)).into_iter().flatten() {
+                let module = &self.files[f].facts.imports[i].module;
+                if let Module::Found {
+                    item: Item::File(of),
+                    ..
+                } = self.python_module(f, module)
+                    && !reached.contains(&of)
+                {
+                    reached.push(of);
+                }
+            }
+        }
+        false
+    }
+
     /// What a receiver of the written type is. `Found::External` only where no object of the
     /// snapshot that has `member` can be one.
     #[allow(clippy::too_many_arguments)]
@@ -159,7 +227,9 @@ impl<'a> World<'a> {
             Language::Python => {
                 let exception = written.starts_with(char::is_uppercase)
                     && !matches!(written, "True" | "False" | "None" | "NotImplemented");
-                (listed(PYTHON_MAKES, written) || exception) && self.builtin(file, scope, written)
+                (listed(PYTHON_MAKES, written) || exception)
+                    && self.builtin(file, scope, written)
+                    && !self.may_be_rebound(file, written)
             }
             Language::Rust => {
                 self.rust_type(file, scope, written, member, at, trail) == Found::External
@@ -232,7 +302,8 @@ impl<'a> World<'a> {
         let last = base.rsplit('.').next().unwrap_or_default();
         // `typing.List` is imported, and `list` is not.
         let is_concrete = listed(PYTHON_CONCRETE, last)
-            && (found == Found::External || self.builtin(file, scope, base));
+            && (found == Found::External || self.builtin(file, scope, base))
+            && !self.may_be_rebound(file, last);
         self.proven(is_concrete, Language::Python, last, member)
     }
 

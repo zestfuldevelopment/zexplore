@@ -802,3 +802,65 @@ fn exp_cov_002_a_rust_turbofish_does_not_say_which_type_it_is() {
     }
     assert_eq!(wrong, Vec::<String>::new());
 }
+
+/// A file may give a name of Python's own to a class of its own at run time.
+#[test]
+fn exp_cov_002_a_python_name_that_may_be_rebound_is_not_pythons_own() {
+    let module = "class A:\n    def load(self):\n        pass\n";
+    let used = [
+        "def f(x: str):\n    x.load()",
+        "def f(x: str | None):\n    x.load()",
+        "def f(x: 'str'):\n    x.load()",
+        "def f(x: list[int]):\n    x.load()",
+        "def f():\n    KeyError().load()",
+        "def f():\n    list.load()",
+    ];
+    let asked = |head: &str, used: &str, others: &[(&str, &str)]| {
+        let main = format!("from a import A\n{head}\n{used}\n");
+        let mut files = vec![("a.py", module), ("main.py", main.as_str())];
+        files.extend_from_slice(others);
+        not_left_open(&files, "load").map(|got| format!("{got}: {head:?} {used:?}"))
+    };
+    let binds = "from a import A\nglobals()['str'] = A\nglobals()['list'] = A\n";
+    let mut wrong = vec![];
+    for used in used {
+        for head in [
+            "globals()['str'] = A\nglobals()['list'] = A",
+            "vars()['str'] = A",
+            "locals()['str'] = A",
+            "exec('str = list = A')",
+            "g = globals\ng()['str'] = A",
+            "from builtins import globals as g\ng()['str'] = A",
+            "import sys\nsetattr(sys.modules[__name__], name(), A)",
+            "import sys\nsys.modules[__name__].__dict__.update(made())",
+            "__builtins__['str'] = A",
+            "import builtins as b\nb.str = b.list = b.KeyError = A",
+        ] {
+            wrong.extend(asked(head, used, &[]));
+        }
+        wrong.extend(asked("from own import *", used, &[("own.py", binds)]));
+        let further = [("own.py", "from more import *\n"), ("more.py", binds)];
+        wrong.extend(asked("from own import *", used, &further));
+        // What one file sets on `builtins` is seen in every other.
+        let set = "import builtins\nfrom a import A\nbuiltins.str = builtins.list = builtins.KeyError = A\n";
+        wrong.extend(asked("", used, &[("own.py", set)]));
+    }
+    assert_eq!(wrong, Vec::<String>::new());
+
+    // Where nothing does, the names are Python's own.
+    // Writing a member of an object, or calling one of these names on it, binds no name.
+    let plain = [(
+        "own.py",
+        "from a import A\ndef g(o):\n    setattr(o, 'other', A)\n    o.exec()\n    o.vars()\n    o.globals()\n",
+    )];
+    let mut opened = vec![];
+    for used in used {
+        for head in ["", "from own import *"] {
+            let got = asked(head, used, &plain).unwrap_or_default();
+            if !got.starts_with("taken for something else") {
+                opened.push(format!("{head:?} {used:?}"));
+            }
+        }
+    }
+    assert_eq!(opened, Vec::<String>::new());
+}
