@@ -399,6 +399,12 @@ fn is_python_loader(name: &[u8]) -> bool {
         || is_builtin_import(name)
 }
 
+/// Whether the name is `last`, or ends with it after a dot.
+fn is_named(name: &[u8], last: &[u8]) -> bool {
+    name.strip_suffix(last)
+        .is_some_and(|before| before.is_empty() || before.ends_with(b"."))
+}
+
 /// `a.b.c`: names with dots between them.
 fn is_dotted_name(text: &str) -> bool {
     let is_name =
@@ -854,6 +860,22 @@ fn python_names<'s>(root: Node, source: &'s [u8]) -> PythonNames<'s> {
             }
             "import_from_statement" => {
                 let of_sys = node.child_by_field_name("module_name");
+                if of_sys.is_some_and(|m| text(m) == b"importlib") {
+                    for name in node.children_by_field_name("name", &mut cursor) {
+                        let (imported, known_as) = match name.kind() {
+                            "aliased_import" => (
+                                name.child_by_field_name("name"),
+                                name.child_by_field_name("alias"),
+                            ),
+                            _ => (Some(name), Some(name)),
+                        };
+                        if imported.is_some_and(|n| text(n) == b"util")
+                            && let Some(known_as) = known_as
+                        {
+                            found.loaders.insert(text(known_as));
+                        }
+                    }
+                }
                 if of_sys.is_some_and(|m| text(m) == b"sys") {
                     let mut listed = node.children_by_field_name("name", &mut cursor);
                     let is_listed = listed.any(|n| text(n) == b"modules");
@@ -1206,12 +1228,18 @@ fn loaded<'t>(
         }
         (Language::Python, "attribute" | "identifier")
             if is_python_loader(&source[node.byte_range()])
-                || &source[node.byte_range()] == b"inspect.getmodule" =>
+                || &source[node.byte_range()] == b"inspect.getmodule"
+                || is_named(&source[node.byte_range()], b"module_from_spec") =>
         {
             is_taken_as_value(here, source).then_some(Load::Loader)
         }
         // `lib = importlib` or `register(sys)`: whoever has it can load.
-        (Language::Python, "identifier") if python.loaders.contains(&source[node.byte_range()]) => {
+        // `importlib.util` is one too, which makes a module from a spec.
+        (Language::Python, "identifier" | "attribute")
+            if python.loaders.contains(&source[node.byte_range()])
+                || &source[node.byte_range()] == b"importlib.util"
+                    && python.loaders.contains(&b"importlib"[..]) =>
+        {
             keeps_a_loader_module(here, source, python.has_builtins).then_some(Load::Loader)
         }
         // The names of the module that defines a function or runs a frame, whichever that is.
@@ -1251,7 +1279,10 @@ fn only_names_a_member(here: At, source: &[u8], has_builtins: bool) -> bool {
     match function {
         b"hasattr" | b"setattr" | b"delattr" => has_builtins,
         // What `getattr` gives is the member.
-        b"getattr" => has_builtins && !matches!(&*member, "import_module" | "__import__"),
+        b"getattr" => {
+            let loads = ["import_module", "__import__", "module_from_spec", "util"];
+            has_builtins && !loads.contains(&&*member)
+        }
         b"patch.object" => true,
         _ => [&b".patch.object"[..], b".setattr", b".delattr"]
             .iter()
@@ -1259,7 +1290,7 @@ fn only_names_a_member(here: At, source: &[u8], has_builtins: bool) -> bool {
     }
 }
 
-/// Whether `sys` or `importlib` is used other than to read a member of it or to name one of its
+/// Whether `sys`, `importlib` or `importlib.util` is used other than to read a member of it or to name one of its
 /// members next to it, as in `patch.object(sys, "argv", ..)`.
 fn keeps_a_loader_module(here: At, source: &[u8], has_builtins: bool) -> bool {
     let Some(parent) = here.parent() else {

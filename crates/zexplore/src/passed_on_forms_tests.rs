@@ -1787,3 +1787,41 @@ fn exp_cov_002_this_in_the_head_of_a_class_is_that_of_the_script() {
     ];
     assert_eq!(wrong_of_script(&open, &closed, false), Vec::<String>::new());
 }
+
+#[test]
+fn exp_cov_002_the_submodule_that_loads_is_a_loader_module_too() {
+    let run = "def run(o):\n    o.go()\n";
+    let open = [
+        "import importlib.util\nf = getattr(importlib.util, 'module_from_spec')\nregister(f(spec))\n",
+        "import importlib.util\nregister(getattr(importlib.util, 'module_from_spec'))\n",
+        "import importlib.util\nregister(importlib.util)\n",
+        "import importlib.util\nu = importlib.util\nregister(u.module_from_spec)\n",
+        "import importlib.util\nregister(importlib.util.module_from_spec)\n",
+        "from importlib.util import module_from_spec\nregister(module_from_spec)\n",
+        "from importlib import util\nregister(util)\n",
+        "from importlib import util\nf = getattr(util, 'module_from_spec')\nregister(f(spec))\n",
+        "from importlib import util as u\nregister(u)\n",
+        "import importlib\nu = getattr(importlib, 'util')\nregister(u)\n",
+    ];
+    let closed = [
+        "import importlib.util\nimportlib.util.find_spec('x')\n",
+        "from importlib import util\nutil.find_spec('x')\n",
+        "import importlib.util\nregister(importlib.util.find_spec)\n",
+        "import importlib.util\nregister(getattr(importlib.util, 'find_spec'))\n",
+        "import importlib.util\nif hasattr(importlib.util, 'find_spec'):\n    pass\n",
+        "import importlib.util\npatch.object(importlib.util, 'module_from_spec')\n",
+        "from importlib import util\ndef f(util):\n    util = 1\n",
+    ];
+    let cases =
+        (open.iter().map(|main| (*main, true))).chain(closed.iter().map(|main| (*main, false)));
+    let mut wrong = vec![];
+    for (body, expected) in cases {
+        let main = format!("{body}{run}");
+        for (first, last) in [("a.py", "main.py"), ("app/a.py", "app/main.py")] {
+            if is_open(&[(first, PYTHON), (last, &main)]) != expected {
+                wrong.push(format!("{first} {body}: expected open = {expected}"));
+            }
+        }
+    }
+    assert_eq!(wrong, Vec::<String>::new());
+}
