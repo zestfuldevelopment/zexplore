@@ -507,7 +507,7 @@ mod typescript {
             None => Err(Rule::NothingToRead),
             Some((_, between)) => Ok((*a, between)),
         });
-        let first = "const first = (o: any) => Object.values(o)[0] as any;\n";
+        let pick = "const pick = (o: any) => Object.values(o)[0] as any;\n";
         let same = "const same = (o: any) => o;\n";
         let uses: Vec<(&str, Result<String, Rule>)> = vec![
             ("b.a()", Ok(format!("{whole}()"))),
@@ -589,33 +589,33 @@ mod typescript {
             (
                 "f(b)",
                 last.clone()
-                    .map(|(_, before)| format!("{first}first({before})()")),
+                    .map(|(_, before)| format!("{pick}pick({before})()")),
             ),
             (
                 "{ ...b }",
                 last.map(|(_, before)| {
-                    format!("{first}const KEPT = {{ ...{before} }};\nfirst(KEPT)()")
+                    format!("{pick}const KEPT = {{ ...{before} }};\npick(KEPT)()")
                 }),
             ),
             (
                 "{ a: c } = b, f(c)",
                 deep.map(|(a, rest)| {
                     let taken = format!("const {{ {a}: KEPT }} = {it};\n");
-                    format!("{first}{taken}first({})()", member("KEPT", rest))
+                    format!("{pick}{taken}pick({})()", member("KEPT", rest))
                 }),
             ),
             (
                 "{ a: c } = b, a with an escape, f(c)",
                 deep.map(|(a, rest)| {
                     let taken = format!("const {{ {}: KEPT }} = {it};\n", respelled(a));
-                    format!("{first}{taken}first({})()", member("KEPT", rest))
+                    format!("{pick}{taken}pick({})()", member("KEPT", rest))
                 }),
             ),
             (
                 "({ a: c } = b), f(c)",
                 deep.map(|(a, rest)| {
                     let taken = format!("let KEPT: any;\n({{ {a}: KEPT }} = {it});\n");
-                    format!("{first}{taken}first({})()", member("KEPT", rest))
+                    format!("{pick}{taken}pick({})()", member("KEPT", rest))
                 }),
             ),
             (
@@ -625,14 +625,14 @@ mod typescript {
                     let nested = nested.fold("{ ...KEPT }".to_owned(), |inner, name| {
                         format!("{{ {name}: {inner} }}")
                     });
-                    format!("{first}const {{ {a}: {nested} }} = {it};\nfirst(KEPT)()")
+                    format!("{pick}const {{ {a}: {nested} }} = {it};\npick(KEPT)()")
                 }),
             ),
             (
                 "f(b['a'])",
                 deep.map(|(a, rest)| {
                     let own = member(&format!("{it}[\"{a}\"]"), rest);
-                    format!("{first}first({own})()")
+                    format!("{pick}pick({own})()")
                 }),
             ),
         ];
@@ -1053,12 +1053,14 @@ mod python {
             // From here on, no name of what they call is written.
             (
                 "each",
-                last_of(&|_, b| format!("for f in vars({b}).values():\n    f()")),
+                last_of(&|_, b| format!("for f in filter(callable, vars({b}).values()):\n    f()")),
             ),
             (
                 "f(b)",
                 last_of(&|_, b| {
-                    format!("first = lambda o: list(vars(o).values())[0]\nfirst({b})()")
+                    format!(
+                        "pick = lambda o: next(filter(callable, vars(o).values()))\npick({b})()"
+                    )
                 }),
             ),
             (
