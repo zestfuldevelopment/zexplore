@@ -848,16 +848,18 @@ impl World<'_> {
                 }
                 queue.push(below);
                 note(below);
-                found.extend(match self.is_python(below) {
-                    // It can be a sibling's.
-                    true => {
-                        match self.python_member(below, 0, name, Want::Value, &mut Trail::new()) {
-                            Found::Items(items) => items,
-                            _ => Vec::new(),
-                        }
-                    }
-                    false => self.own_members(below, name).0,
-                });
+                if !self.is_python(below) {
+                    found.extend(self.own_members(below, name).0);
+                    continue;
+                }
+                // It can be a sibling's, and a base that cannot be read may have it too.
+                let mut trail = Trail::new();
+                if let Found::Items(items) =
+                    self.python_member(below, 0, name, Want::Value, &mut trail)
+                {
+                    found.extend(items);
+                    found.extend(trail.guessed.then_some(Item::Open));
+                }
             }
         }
         found.sort();
