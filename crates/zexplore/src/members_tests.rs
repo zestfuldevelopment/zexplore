@@ -1263,6 +1263,9 @@ fn exp_cov_003_a_load_by_a_computed_name_is_open_without_any_call() {
 fn exp_cov_003_a_required_module_and_a_quoted_key_hide_no_use() {
     let own = "export function run() {}\n";
     let inner = Some(("app/mid.ts", "export * as inner from './a';\n"));
+    let dashed = Some(("app/mid.ts", "export * as 'in-ner' from './a';\n"));
+    let spaced = Some(("app/mid.ts", "export * as 'in ner' from './a';\n"));
+    let accented = Some(("app/mid.ts", "export * as 'innér' from './a';\n"));
     let renamed = Some(("app/mid.ts", "export { run as go } from './a';\n"));
     let nested = "export namespace N {\n  export function run() {}\n}\n";
     let default = "export default function run() {}\n";
@@ -1335,6 +1338,31 @@ fn exp_cov_003_a_required_module_and_a_quoted_key_hide_no_use() {
             inner,
             "./mid",
             "const { 'inner': { [key]: m } } = ns;\nexport { m };",
+        ),
+        // A name that has to be quoted. The open call can be one of what is handed on.
+        (
+            own,
+            dashed,
+            "./mid",
+            "const { 'in-ner': m } = ns;\nexport const f = m[key];\nother.go();",
+        ),
+        (
+            own,
+            dashed,
+            "./mid",
+            "const { 'in-ner': m } = ns;\nexport { m };\nother.go();",
+        ),
+        (
+            own,
+            spaced,
+            "./mid",
+            "const { 'in ner': m } = ns;\nexport const f = m[key];\nother.go();",
+        ),
+        (
+            own,
+            accented,
+            "./mid",
+            "const { 'innér': m } = ns;\nexport const f = m[key];\nother.go();",
         ),
         (own, inner, "./mid", "import m = ns.inner;\nexport { m };"),
         (own, renamed, "./mid", "ns.go();"),
@@ -1526,6 +1554,18 @@ fn exp_cov_003_a_place_that_hands_on_the_global_object_is_open_without_any_call(
         ("const { event: e } = WINDOW;\nexport { e };", true),
         ("const { frameElement: e } = WINDOW;\nexport { e };", true),
         ("const { parents: w } = WINDOW;\nexport { w };", false),
+        // Functions that run text, and not `evals`.
+        (
+            "const { eval: x } = WINDOW;\nexport const f = x(key);",
+            true,
+        ),
+        (
+            "const { 'Function': F } = WINDOW;\nexport const f = new F('return this')()[key];",
+            true,
+        ),
+        ("const { setTimeout: t } = WINDOW;\nt(key);", true),
+        ("const { setInterval: t } = WINDOW;\nt(key);", true),
+        ("const { evals: x } = WINDOW;\nexport { x };", false),
         ("const { other = WINDOW } = given;\nexport { other };", true),
         ("let w;\n({ ...w } = WINDOW);\nexport { w };", true),
         ("export const f = (k: string) => { WINDOW[k] = 1; };", false),

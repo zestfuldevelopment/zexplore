@@ -596,17 +596,22 @@ pub(crate) fn is_global_object(name: &[u8]) -> bool {
     matches!(name, b"globalThis" | b"window" | b"self" | b"global")
 }
 
-/// Whether one of the names in the pattern can give the global object again: a name of it, or a
-/// member of a page's window that is a window too or leads to one.
+/// Whether one of the names in the pattern can give what a script declares by a name that is not
+/// written: a name of the global object, a member of a page's window that is a window too or leads
+/// to one, or a function that runs text.
 fn names_the_globals(pattern: Node, source: &[u8]) -> bool {
-    const LEAD_BACK: [&[u8]; 8] = [
+    const LEAD_BACK: [&[u8]; 12] = [
+        b"Function",
         b"defaultView",
         b"document",
+        b"eval",
         b"event",
         b"frameElement",
         b"frames",
         b"opener",
         b"parent",
+        b"setInterval",
+        b"setTimeout",
         b"top",
     ];
     let mut has_one = false;
@@ -1635,6 +1640,12 @@ fn is_kept_whole(here: At, language: Language, source: &[u8], has_builtins: bool
         .is_some_and(|(read, is_dunder)| !is_done_with(read, is_dunder, source, has_builtins))
 }
 
+/// Whether the text of a quoted key could stand there without the quotes, in ASCII.
+fn is_plain_name(name: &str) -> bool {
+    let is_in_a_name = |c: char| c.is_ascii_alphanumeric() || matches!(c, '_' | '$');
+    name.chars().all(is_in_a_name) && !name.starts_with(|c: char| c.is_ascii_digit())
+}
+
 /// How deep patterns are followed into each other.
 const MAX_PATTERN: u32 = 32;
 
@@ -1652,10 +1663,12 @@ fn names_its_members(pattern: Node, source: &[u8], depth: u32) -> bool {
             }
             "pair_pattern" => {
                 let key = part.child_by_field_name("key");
-                // A quoted key is a written name too.
+                // A quoted key is a written name too. Under one that is no plain name, as in
+                // `export * as "in-ner"`, no use of the module is found.
                 let is_named = key.is_some_and(|k| {
                     k.kind() == "property_identifier"
-                        || k.kind() == "string" && written(k, source).is_some()
+                        || k.kind() == "string"
+                            && written(k, source).is_some_and(|name| is_plain_name(&name))
                 });
                 let mut into = part.child_by_field_name("value");
                 if into.is_some_and(|v| v.kind() == "assignment_pattern") {
