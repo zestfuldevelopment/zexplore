@@ -1312,7 +1312,14 @@ impl World<'_> {
                     ty => match ty.one().filter(|i| self.is_instance_of(*i)) {
                         Some(class) => self.typed(class, name, call, trail),
                         None if ty == Found::Missing && self.builtin(file, scope, written) => {
-                            Answer::External
+                            // A `Window` is the global object, which holds what a script declares.
+                            let holds_it = language == Language::TypeScript
+                                && written == "Window"
+                                && self.is_global(name);
+                            match holds_it {
+                                true => Answer::Unresolved(Reason::UntypedReceiver),
+                                false => Answer::External,
+                            }
                         }
                         None => Answer::Unresolved(Reason::UntypedReceiver),
                     },

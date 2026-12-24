@@ -1682,3 +1682,69 @@ fn exp_cov_002_a_name_taken_out_of_a_computed_load_and_passed_on_counts_the_load
     let wrong = wrong_of(&cases, TYPESCRIPT, TYPESCRIPT_RUN, "ts");
     assert_eq!(wrong, Vec::<String>::new());
 }
+
+#[test]
+fn exp_cov_002_a_value_typed_as_the_global_object_keeps_the_answer_open() {
+    let script = "function load() { return 1; }\nfunction save() { return 2; }\n";
+    let run = "function run(o: any) { o.go(); }\n";
+    let open = [
+        "export function f(w: Window) { return w.load(); }",
+        "function f(w: Window) { w.load(); }",
+        "const w: Window = get(); w.load();",
+        "function f(w?: Window) { w?.load(); }",
+        "const f = (w: Window) => w.load();",
+        "function f(w: Window) { new w.load(); w.load.call(null); }",
+        "class A { m(w: Window) { register(w.load); } }",
+        "class A { private readonly win: Window = window; m() { this.win.load(); } }",
+        "function f(w: Window<number>) { w.load(); }",
+        "declare const w: Window; w.load();",
+        "let w: Window; w.load();",
+        "class A { win: Window; m() { this.win.load(); } }",
+        "class A { constructor(private win: Window) {} m() { this.win.load(); } }",
+        "interface B { win: Window } function f(b: B) { b.win.load(); }",
+        "function f(w: Window) { const g = w.load; g(); }",
+        "function f(w: Window) { w.window.load(); }",
+        "function f(w: Window) { w.self.load(); }",
+        "function f(w: Window) { (() => w.load())(); }",
+        "function f({ win }: { win: Window }) { win.load(); }",
+        "declare global { interface Window { extra: number } }\nfunction f(w: Window) { w.load(); }",
+        "interface Window { extra: number }\nfunction f(w: Window) { w.load(); }",
+        "function f<T extends Window>(w: T) { w.load(); }",
+        "type W = Window; function f(w: W) { w.load(); }",
+        "interface G extends Window {}\nfunction f(g: G) { g.load(); }",
+        "declare function get(): Window; get().load();",
+        "(x as Window).load();",
+        "(window as Window).load();",
+        "function f(w: Window | null) { w!.load(); }",
+        "function f(w: typeof window) { w.load(); }",
+        "function f(w: typeof globalThis) { w.load(); }",
+        "function f(w: Window & typeof globalThis) { w.load(); }",
+    ];
+    let closed = [
+        "function f(w: Window) { w.save(); }",
+        "function f(w: Window) { w.setTimeout(save); }",
+        "function f(d: Document) { d.load(); }",
+        "export function load2(w: Window) { w.close(); }",
+    ];
+    let cases =
+        (open.iter().map(|main| (*main, true))).chain(closed.iter().map(|main| (*main, false)));
+    let mut wrong = vec![];
+    for (body, expected) in cases {
+        let main = format!("{body}\n{run}");
+        for (first, last) in [("a.ts", "main.ts"), ("app/a.ts", "app/main.ts")] {
+            let files = [(first, script), (last, main.as_str())];
+            if is_open(&files) != expected {
+                wrong.push(format!("{first} {body}: expected open = {expected}"));
+            }
+            // The other function of the script has another name, and stays complete. Unless the
+            // global object is kept, from which each of them can be had.
+            if expected && !body.contains("= window;") {
+                let save = resolved("forms", &files).ask(in_file("save", first));
+                if !unresolved(&save).0.is_empty() {
+                    wrong.push(format!("{first} {body}: save is open"));
+                }
+            }
+        }
+    }
+    assert_eq!(wrong, Vec::<String>::new());
+}
