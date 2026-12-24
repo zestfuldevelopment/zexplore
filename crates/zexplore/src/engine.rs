@@ -1219,8 +1219,6 @@ impl Work<'_> {
             // leads there from where it is written without a link.
             if !python && !name.is_empty() {
                 let last = name.rsplit('.').next().unwrap_or_default();
-                // Its file offers it by that name, and no record of an export says so.
-                names.insert(last.to_owned());
                 let elsewhere = |other: &str| other != path && grant.contains(other);
                 let open = self.view.open_sites(Open::Named(last), 1, elsewhere)?;
                 is_passed_on |= !open.rows.is_empty();
