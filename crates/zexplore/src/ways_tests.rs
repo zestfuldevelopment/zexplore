@@ -436,10 +436,7 @@ mod typescript {
             ),
             (
                 "export const c = b.a",
-                at_top(
-                    format!("export const KEPT = {whole};\n"),
-                    vec!["KEPT", "HELD"],
-                ),
+                at_top(format!("export const KEPT = {whole};\n"), vec!["KEPT"]),
             ),
             (
                 "export default { c: b }",
@@ -1594,7 +1591,9 @@ fn on_threads<T: Send, R: Send>(parts: Vec<T>, work: impl Fn(T) -> R + Sync) -> 
 fn ask_all(cases: &[(usize, Case)]) -> (usize, Vec<String>) {
     let mut project = Project::empty("ways");
     let own = |n: usize, text: &str| {
-        let words = ["GO", "OTHER", "VIA", "MINE", "SPACE", "ALL", "TAKE", "KEPT"];
+        let words = [
+            "GO", "OTHER", "VIA", "MINE", "SPACE", "ALL", "TAKE", "KEPT", "HELD",
+        ];
         let text = words.iter().fold(text.to_owned(), |text, word| {
             text.replace(word, &format!("{}{n}", word.to_lowercase()))
         });
