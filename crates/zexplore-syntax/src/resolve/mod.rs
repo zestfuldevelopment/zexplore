@@ -148,13 +148,24 @@ fn key_of(edge: &Edge) -> (Position, crate::edges::EdgeKind, Option<&Target>) {
 
 /// Sorted, with one edge for each site, kind and target. Of two without a target, the
 /// unresolved one stays, because it keeps an answer from being complete. Of two with the same
-/// target, the stronger claim stays.
+/// target, the stronger claim stays. `eval(k)()` has two calls in one place, and the one that
+/// evaluates code stays, since it may use anything.
 fn distinct(mut edges: Vec<Edge>) -> Vec<Edge> {
     let outside = |e: &Edge| e.outcome == Outcome::External;
+    let evaluates = |e: &Edge| {
+        matches!(
+            e.outcome,
+            Outcome::Unresolved {
+                reason: crate::edges::Reason::EvaluatedCode,
+                ..
+            }
+        )
+    };
     edges.sort_by(|a, b| {
         key_of(a)
             .cmp(&key_of(b))
             .then(outside(a).cmp(&outside(b)))
+            .then(evaluates(b).cmp(&evaluates(a)))
             .then(a.class.cmp(&b.class))
     });
     edges.dedup_by(|later, first| key_of(later) == key_of(first));

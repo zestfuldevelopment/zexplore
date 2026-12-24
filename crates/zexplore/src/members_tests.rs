@@ -2112,3 +2112,39 @@ fn exp_cov_002_a_nameless_class_is_below_the_type_it_extends() {
     }
     assert_eq!(wrong, Vec::<String>::new());
 }
+
+/// What is done with the result of evaluated code does not hide that code is evaluated
+/// (EXP-COV-002, ZEXP-137).
+#[test]
+fn exp_cov_002_a_call_of_what_evaluated_code_returns_is_open() {
+    let mut wrong = vec![];
+    let python = [
+        "eval(k)()",
+        "exec(k)()",
+        "eval(k)()()",
+        "eval(k)()\n    eval(k)",
+    ];
+    let typescript = ["eval(k)()", "Function(k)()", "Function(k)()()"];
+    let cases = python
+        .iter()
+        .map(|body| (".py", format!("def go(k):\n    {body}\n")))
+        .chain(
+            typescript
+                .iter()
+                .map(|body| (".ts", format!("export function go(k: any) {{ {body}; }}\n"))),
+        );
+    for (ending, code) in cases {
+        let a = match ending {
+            ".py" => "def load():\n    pass\n",
+            _ => "export function load() {}\n",
+        };
+        let paths = [format!("a{ending}"), format!("use{ending}")];
+        let files = [(paths[0].as_str(), a), (paths[1].as_str(), code.as_str())];
+        let project = super::records::resolved("evaluated-result", &files);
+        let answer = serde_json::to_value(project.ask(in_file("load", &paths[0]))).unwrap();
+        if answer["completeness"]["complete"] != false {
+            wrong.push(format!("{code:?}: {}", answer["completeness"]));
+        }
+    }
+    assert_eq!(wrong, Vec::<String>::new());
+}
