@@ -1087,33 +1087,7 @@ impl World<'_> {
             lists.push(list);
         }
         lists.push(bases);
-        // C3: take the first head that no list still has further down.
-        let mut order = vec![Ancestor::Class(class)];
-        let mut at = vec![0; lists.len()];
-        loop {
-            let mut heads = lists
-                .iter()
-                .zip(&at)
-                .filter_map(|(l, &i)| l.get(i))
-                .peekable();
-            if heads.peek().is_none() {
-                return Some(order);
-            }
-            let next = *heads.find(|head| {
-                let later =
-                    |(l, &i): (&Vec<Ancestor>, &usize)| l.iter().skip(i + 1).any(|a| a == *head);
-                !lists.iter().zip(&at).any(later)
-            })?;
-            for (list, i) in lists.iter().zip(&mut at) {
-                *i += usize::from(list.get(*i) == Some(&next));
-            }
-            order.push(next);
-            if order.len() > BUDGET as usize {
-                trail.cut = true;
-                trail.limited = true;
-                return None;
-            }
-        }
+        merge(class, &lists, BUDGET as usize, trail)
     }
 
     /// The macros called `name` that `#[macro_export]`, which is not read, may have put in
@@ -1351,4 +1325,68 @@ fn rust_segments(path: &str) -> Vec<&str> {
         .filter(|(i, p)| !p.is_empty() || rooted && *i == 0)
         .map(|(_, p)| p)
         .collect()
+}
+
+/// The order of `class`, made by C3 from those of its bases and the bases themselves: the first
+/// head that no list still has further down comes next. `None` if there is no such order, or it
+/// has more than `most` classes.
+fn merge(
+    class: Item,
+    lists: &[Vec<Ancestor>],
+    most: usize,
+    trail: &mut Trail,
+) -> Option<Vec<Ancestor>> {
+    let mut order = vec![Ancestor::Class(class)];
+    let mut at = vec![0; lists.len()];
+    loop {
+        let mut heads = lists
+            .iter()
+            .zip(&at)
+            .filter_map(|(l, &i)| l.get(i))
+            .peekable();
+        if heads.peek().is_none() {
+            return Some(order);
+        }
+        let next = *heads.find(|head| {
+            let later =
+                |(l, &i): (&Vec<Ancestor>, &usize)| l.iter().skip(i + 1).any(|a| a == *head);
+            !lists.iter().zip(&at).any(later)
+        })?;
+        for (list, i) in lists.iter().zip(&mut at) {
+            *i += usize::from(list.get(*i) == Some(&next));
+        }
+        order.push(next);
+        if order.len() > most {
+            trail.cut = true;
+            trail.limited = true;
+            return None;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// No order for lack of a consistent one is an answer. No order because of a limit is not.
+    #[test]
+    fn exp_cov_003_an_order_of_classes_that_is_too_long_counts_as_cut_off() {
+        let class = |n| Ancestor::Class(Item::File(n));
+        let ordered = |lists: &[Vec<Ancestor>], most| {
+            let mut trail = Trail::new();
+            let order = merge(Item::File(0), lists, most, &mut trail);
+            assert_eq!(trail.cut, trail.limited);
+            (order, trail.limited)
+        };
+        let lists = [
+            vec![class(1), class(3)],
+            vec![class(2), class(3)],
+            vec![class(1), class(2)],
+        ];
+        let all = vec![class(0), class(1), class(2), class(3)];
+        assert!(ordered(&lists, 4) == (Some(all), false));
+        assert!(ordered(&lists, 3) == (None, true));
+        let against = [vec![class(1), class(2)], vec![class(2), class(1)]];
+        assert!(ordered(&against, 4) == (None, false));
+    }
 }
