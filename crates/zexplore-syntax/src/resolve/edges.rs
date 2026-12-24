@@ -6,6 +6,7 @@ use std::rc::Rc;
 use super::builtins::is_builtin;
 use super::lookup::{Ancestor, Found, Trail, Want};
 use super::modules::Module;
+use super::outside::names_two;
 use super::{FolderUse, Item, Key, World};
 use crate::edges::{Edge, EdgeKind, Outcome, Reason, Target};
 use crate::evidence::EvidenceClass;
@@ -1429,20 +1430,15 @@ impl World<'_> {
                         only_if(self.still_outside(file, scope, &written, name, at, trail))
                     }
                     ty => match ty.one().filter(|i| self.is_instance_of(*i)) {
-                        // `B | A` names the first of two classes only, so it is left open.
-                        Some(class)
-                            if made.is_some()
-                                || self
-                                    .receiver_type(file, scope, &written, name, at, trail)
-                                    .one()
-                                    == Some(class) =>
-                        {
-                            self.typed(class, name, call, trail)
+                        // The check from before links the first of `B | A` only.
+                        Some(_) if language == Language::Python && names_two(&written) => {
+                            Answer::Unresolved(Reason::UntypedReceiver)
                         }
+                        Some(class) => self.typed(class, name, call, trail),
                         None if ty == Found::Missing && self.builtin(file, scope, plain) => {
                             only_if(self.still_outside(file, scope, &written, name, at, trail))
                         }
-                        _ => Answer::Unresolved(Reason::UntypedReceiver),
+                        None => Answer::Unresolved(Reason::UntypedReceiver),
                     },
                 }
             }

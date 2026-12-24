@@ -955,3 +955,80 @@ fn exp_cov_002_a_destructured_global_type_and_a_renamed_loader_stay_open() {
     }
     assert_eq!(wrong, Vec::<String>::new());
 }
+
+/// The check before ZEXP-138 links these, however they are spaced, and so does this one.
+#[test]
+fn exp_cov_002_a_type_stays_linked_however_it_is_written() {
+    let mut wrong = vec![];
+    let mut listed = |files: &[(&str, &str)], written: &str| {
+        let got = not_left_open(files, "load");
+        if got.as_deref() != Some("listed") {
+            wrong.push(format!("{written:?}: {got:?}"));
+        }
+    };
+    let module = "pub struct Stack<T>(T);\nimpl<T> Stack<T> { pub fn load(&self) {} }\npub struct Other;\nimpl Other { pub fn loads(&self) {} }\n";
+    let manifest = "[package]\nname = \"p\"\n";
+    let mut types = vec![];
+    for between in ["", " ", "\n", "\t", "/*c*/", " /* <> */ ", " // <c>\n"] {
+        for head in ["Stack", "&Stack", "&'static mut Stack", "crate::a::Stack"] {
+            types.push(format!("{head}{between}<u8>"));
+        }
+    }
+    for arguments in [
+        "<\n    u8,\n>",
+        "<u8 /* > */>",
+        "<std::vec::Vec<u8>>",
+        "<Vec::<u8>>",
+        "<fn(u8) -> u8>",
+        "<{ 1 + 1 }>",
+        "<'static, u8>",
+    ] {
+        types.push(format!("Stack{arguments}"));
+        types.push(format!("Stack\n{arguments}"));
+    }
+    types.push("Stack::<u8>".to_string());
+    for ty in &types {
+        for body in [
+            format!("pub fn f(x: {ty}) {{ x.load(); }}"),
+            format!("pub fn f() {{ let x: {ty} = make(); x.load(); }}"),
+        ] {
+            let main = format!("pub mod a;\nuse crate::a::Stack;\n{body}\n");
+            let files = [
+                ("src/a.rs", module),
+                ("src/lib.rs", main.as_str()),
+                ("Cargo.toml", manifest),
+            ];
+            listed(&files, &body);
+        }
+    }
+    let module = "class Stack:\n    def load(self):\n        pass\n";
+    for ty in [
+        "Stack",
+        "\"Stack\"",
+        "Stack[int]",
+        "Stack [int]",
+        "Stack[\n        int\n    ]",
+        "\"Stack [int]\"",
+        "Stack[Literal[\"|\"]]",
+        "Stack[int | str]",
+        "Stack | None",
+        "Stack[int] | None",
+    ] {
+        let main = format!("from a import Stack\ndef f(\n    x: {ty},\n):\n    x.load()\n");
+        listed(&[("a.py", module), ("main.py", &main)], ty);
+    }
+    let module = "export class Stack<T> { load() {} }\n";
+    for ty in [
+        "Stack",
+        "Stack<number>",
+        "Stack\n<number>",
+        "Stack/*c*/<number>",
+        "Stack<\nnumber\n>",
+    ] {
+        let main = format!(
+            "import {{ Stack }} from \"./a\";\nexport function f(x: {ty}) {{ x.load(); }}\n"
+        );
+        listed(&[("a.ts", module), ("main.ts", &main)], ty);
+    }
+    assert_eq!(wrong, Vec::<String>::new());
+}

@@ -551,8 +551,9 @@ fn callee(b: &mut Builder, f: Node, scope: ScopeId, depth: u32) {
     }
 }
 
-/// The written type of a local without references. A generic one keeps its arguments, which the
-/// resolver needs: a type from outside may lend the methods of what it is given.
+/// The written type of a local without references, as [`base_type`] names it. The arguments of a
+/// generic one follow directly, without the break or comment that may stand before them: the
+/// resolver needs them, since a type from outside may lend the methods of what it is given.
 fn local_type(b: &Builder, mut t: Node) -> String {
     while t.kind() == "reference_type" {
         match t.child_by_field_name("type") {
@@ -560,10 +561,14 @@ fn local_type(b: &Builder, mut t: Node) -> String {
             None => return String::new(),
         }
     }
-    match t.kind() {
-        "generic_type" => b.text(t),
-        _ => base_type(b, t),
+    let mut written = base_type(b, t);
+    if t.kind() == "generic_type"
+        && !written.is_empty()
+        && let Some(arguments) = t.child_by_field_name("type_arguments")
+    {
+        written.push_str(&b.text(arguments));
     }
+    written
 }
 
 /// The type's name without references and generic arguments.
