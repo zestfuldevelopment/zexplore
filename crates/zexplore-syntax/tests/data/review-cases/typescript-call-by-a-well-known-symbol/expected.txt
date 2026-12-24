@@ -1,0 +1,7 @@
+# A well-known symbol names no member that a call by a name could reach, so such a call is one
+# of a value. A `Symbol` of the source can be any value.
+a.ts:1 items calls Unresolved unresolved FunctionValue
+a.ts:2 items calls Unresolved unresolved FunctionValue
+a.ts:3 items calls Unresolved unresolved ComputedName
+b.ts:2 items calls Unresolved unresolved ComputedName
+c.ts:1 items calls Unresolved unresolved ComputedName

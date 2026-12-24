@@ -284,6 +284,7 @@ fn new_scope(parent: Option<ScopeId>, kind: ScopeKind) -> Scope {
         type_name: None,
         bases: Vec::new(),
         unknown_bases: Vec::new(),
+        base_at: None,
         names: BTreeMap::new(),
         reassigned: BTreeSet::new(),
         is_static: false,

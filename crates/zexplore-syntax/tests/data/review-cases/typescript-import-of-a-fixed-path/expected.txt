@@ -1,0 +1,39 @@
+# `import("x")` with a fixed path is an import of that path, where the source shows what is
+# taken from the module. A repository module that is passed on whole, and a path that is
+# worked out, stay imports by a computed name.
+# The class Up of b.ts is not the one that Wrong extends, and which one that is, is not worked out.
+b.ts:1 import none
+b.ts:1 run references Syntactic -> a.ts#run
+b.ts:1 run calls Syntactic -> a.ts#run
+b.ts:2 import none
+b.ts:2 ran calls Syntactic -> a.ts#ran
+b.ts:3 import none
+b.ts:4 import none
+b.ts:4 Foo references Syntactic -> a.ts#Foo
+b.ts:5 import none
+b.ts:6 import none
+b.ts:6 default references Syntactic -> a.ts#Box
+b.ts:6 Case calls Syntactic -> a.ts#Box
+b.ts:7 import none
+b.ts:7 ran references Syntactic -> a.ts#ran
+b.ts:7 ran calls Unresolved unresolved FunctionValue
+b.ts:8 import calls Unresolved unresolved ComputedName
+b.ts:9 import calls Unresolved unresolved ComputedName
+b.ts:9 run calls Unresolved unresolved UntypedReceiver
+b.ts:10 import calls Unresolved unresolved ComputedName
+b.ts:11 import none
+b.ts:12 import calls Unresolved unresolved ComputedName
+b.ts:12 run references Syntactic -> a.ts#run
+b.ts:14 import none
+b.ts:14 Up implements Unresolved unresolved UntypedReceiver
+b.ts:14 make calls Unresolved unresolved NotFound
+# A key that is worked out and a rest inside a pattern do not say what they take. A string does.
+b.ts:15 import calls Unresolved unresolved ComputedName
+b.ts:16 import calls Unresolved unresolved ComputedName
+b.ts:17 import calls Unresolved unresolved ComputedName
+b.ts:17 default references Syntactic -> a.ts#Box
+b.ts:18 import none
+b.ts:18 run references Syntactic -> a.ts#run
+b.ts:18 named references Syntactic -> a.ts#run
+b.ts:19 import none
+b.ts:19 default references Syntactic -> a.ts#Box
