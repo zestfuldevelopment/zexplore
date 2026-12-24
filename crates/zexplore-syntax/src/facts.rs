@@ -75,8 +75,11 @@ pub struct Definition {
     pub scope: ScopeId,
     /// The scope that holds its members, if it has any.
     pub body: Option<ScopeId>,
-    /// The other places that declare it, in source order: overload signatures, and the other
-    /// accessors of a property.
+    /// The scopes that hold more of its members, where TypeScript declarations merge.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub merged: Vec<ScopeId>,
+    /// The other places that declare it, in source order: overload signatures, the other
+    /// accessors of a property, and TypeScript declarations that merge with it.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub declarations: Vec<Declaration>,
 }

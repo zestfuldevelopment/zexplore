@@ -1,0 +1,12 @@
+# `namespace outer.inner` exports inner from outer. two is not exported from inner.
+a.ts:2 inner references Syntactic -> a.ts#outer.inner
+a.ts:2 one calls Syntactic -> a.ts#outer.inner.one
+a.ts:3 outer references Syntactic -> a.ts#outer
+a.ts:3 inner references Syntactic -> a.ts#outer.inner
+a.ts:3 one calls Syntactic -> a.ts#outer.inner.one
+a.ts:4 outer references Syntactic -> a.ts#outer
+a.ts:4 inner references Syntactic -> a.ts#outer.inner
+a.ts:4 two calls Unresolved unresolved NotFound
+a.ts:7 call references Syntactic -> a.ts#call
+a.ts:7 inner references Syntactic -> a.ts#call.inner
+a.ts:7 one calls Syntactic -> a.ts#call.inner.one

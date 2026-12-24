@@ -1,0 +1,8 @@
+# Two enums and a namespace are one symbol, and so are two interfaces.
+a.ts:3 Low references Syntactic -> a.ts#Level.Low
+a.ts:8 Shape references Syntactic -> a.ts#Shape
+a.ts:9 area calls Inferred ~> a.ts#Shape.area
+a.ts:10 parse calls Syntactic -> a.ts#Level.parse
+a.ts:11 name references Inferred -> a.ts#Shape.name
+a.ts:11 High references Syntactic -> a.ts#Level.High
+a.ts:11 Low references Syntactic -> a.ts#Level.Low
