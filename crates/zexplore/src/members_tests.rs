@@ -2191,3 +2191,40 @@ fn exp_cov_002_what_is_loaded_or_evaluated_and_then_called_is_open() {
     }
     assert_eq!(wrong, Vec::<String>::new());
 }
+
+/// A call of what a call by a computed name returns is still a call by a computed name: a
+/// dispatch table of factories may use anything (EXP-COV-002, ZEXP-137).
+#[test]
+fn exp_cov_002_a_call_of_what_a_computed_call_returns_is_open() {
+    let mut wrong = vec![];
+    for (ending, body) in [
+        ("py", "    T[k]()\n"),
+        ("py", "    T[k]()()\n"),
+        ("py", "    T[k]()()()\n"),
+        ("py", "    getattr(o, k)()\n"),
+        ("py", "    getattr(o, k)()()\n"),
+        ("ts", "d[k]();"),
+        ("ts", "d[k]()();"),
+        ("ts", "d[k]()()();"),
+    ] {
+        let code = match ending {
+            "py" => format!("T = {{}}\ndef go(o, k):\n{body}"),
+            _ => format!("export function go(d: any, k: string) {{ {body} }}\n"),
+        };
+        let load = match ending {
+            "py" => "def load():\n    pass\n",
+            _ => "export function load() {}\n",
+        };
+        let paths = [format!("a.{ending}"), format!("use.{ending}")];
+        let files = [
+            (paths[0].as_str(), load),
+            (paths[1].as_str(), code.as_str()),
+        ];
+        let project = super::records::resolved("computed-result", &files);
+        let answer = serde_json::to_value(project.ask(in_file("load", &paths[0]))).unwrap();
+        if answer["completeness"]["complete"] != false {
+            wrong.push(format!("{code:?}: {}", answer["completeness"]));
+        }
+    }
+    assert_eq!(wrong, Vec::<String>::new());
+}
