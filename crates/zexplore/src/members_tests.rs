@@ -1518,6 +1518,64 @@ fn exp_cov_003_a_module_that_is_held_without_a_name_is_open_without_any_call() {
     assert!(wrong.is_empty(), "{} wrong: {wrong:#?}", wrong.len());
 }
 
+/// Text that is run can use anything, so no answer is complete where a function that runs text is
+/// called, or `eval` is kept. `evals` is the similar name (ZEXP-148).
+#[test]
+fn exp_cov_002_text_that_is_run_can_use_anything_however_it_is_run() {
+    let typescript = [
+        ("eval(key)", true),
+        ("(eval)(key)", true),
+        ("(0, eval)(key)", true),
+        ("eval?.(key)", true),
+        ("eval.call(null, key)", true),
+        ("[key].map(eval)", true),
+        ("new Function(key)", true),
+        ("new Function('return this')()[key]", true),
+        ("Function('return this')()", true),
+        ("Function(key)", true),
+        // As in `ssrCompile.ts` of vue-core, line 92, where it is the only such code in its folder.
+        (
+            "(cache[key] = Function('require', code)(fakeRequire))",
+            true,
+        ),
+        (
+            "(cache.key = Functions('require', code)(fakeRequire))",
+            false,
+        ),
+        ("evals(key)", false),
+        ("window.evals(key)", false),
+        ("new Functions(key)", false),
+        ("{ type: Function }", false),
+        ("(x: any) => x instanceof Function", false),
+        ("(g: Function) => g", false),
+        ("Function.prototype.toString", false),
+    ];
+    let python = [
+        ("eval(key)", true),
+        ("exec(key)", true),
+        ("eval(key)()", true),
+        ("list(map(eval, keys))", true),
+        ("evals(key)", false),
+        ("builtins.evals(key)", false),
+    ];
+    let typescript = typescript.map(|(code, open)| (format!("export const f = {code};\n"), open));
+    let python = python.map(|(code, open)| (format!("import builtins\nF = {code}\n"), open));
+    let own = ["export function run() {}\n", "def run(): pass\n"];
+    let mut wrong = vec![];
+    for (language, cases) in [("ts", &typescript[..]), ("py", &python[..])] {
+        let own = own[usize::from(language == "py")];
+        let (first, user) = (format!("a.{language}"), format!("user.{language}"));
+        for (code, is_open) in cases {
+            let files = [(first.as_str(), own), (user.as_str(), code.as_str())];
+            let result = resolved("run-text", &files).ask(in_file("run", &first));
+            if (result.status != Status::Complete) != *is_open {
+                wrong.push(format!("open = {is_open}: {:?} {code}", result.status));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{} {wrong:#?}", wrong.len());
+}
+
 /// What a script declares at its top is a member of the global object. So a place that takes a
 /// member from that by a computed name, or hands the object on, can use it without any call.
 #[test]
