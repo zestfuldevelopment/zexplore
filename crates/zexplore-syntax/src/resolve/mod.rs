@@ -287,7 +287,7 @@ impl<'a> World<'a> {
             self.declared
                 .extend(facts.exports.iter().map(|e| e.exported.text.as_str()));
             for (i, site) in facts.sites.iter().enumerate() {
-                if site.kind == SiteKind::Base {
+                if matches!(site.kind, SiteKind::Base | SiteKind::UnknownBase) {
                     self.bases.entry((f, site.scope)).or_default().push(i);
                 }
             }

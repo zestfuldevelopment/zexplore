@@ -440,7 +440,11 @@ fn supertype(b: &mut Builder, base: Node, inner: ScopeId, depth: u32) {
                 }
             }
         }
-        _ => walk(b, base, outside, depth),
+        "keyword_argument" | "dictionary_splat" | "comment" => walk(b, base, outside, depth),
+        _ => {
+            b.indirect(SiteKind::UnknownBase, base, inner);
+            walk(b, base, outside, depth);
+        }
     }
 }
 

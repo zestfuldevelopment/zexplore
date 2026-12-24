@@ -117,6 +117,9 @@ impl World<'_> {
                 Found::Items(items) => Answer::To(items, Syntactic),
                 Found::External => Answer::External,
                 Found::Local { .. } => Answer::Nothing,
+                Found::Missing if site.qualifier == Qualifier::Expression => {
+                    Answer::Unresolved(Reason::UntypedReceiver)
+                }
                 Found::Missing => self.unknown(file, site.scope, name),
             };
             // The edge is the declaring type's.
@@ -145,6 +148,7 @@ impl World<'_> {
                 self.emit(EdgeKind::Calls, name, from, Answer::Unresolved(reason), out);
                 return;
             }
+            SiteKind::UnknownBase => return,
             SiteKind::Base => unreachable!("handled above"),
         };
         // A bare name in a Rust pattern is a use only if it is a constant's.

@@ -1350,7 +1350,7 @@ impl World<'_> {
     pub(super) fn base(&self, file: usize, site: usize, trail: &mut Trail) -> Found {
         let facts = self.files[file].facts;
         let site = &facts.sites[site];
-        debug_assert_eq!(site.kind, SiteKind::Base);
+        debug_assert!(matches!(site.kind, SiteKind::Base | SiteKind::UnknownBase));
         let outside = facts.scopes[site.scope].parent.unwrap_or(site.scope);
         let written = match &site.qualifier {
             crate::facts::Qualifier::Path(path) => {
@@ -1362,6 +1362,8 @@ impl World<'_> {
                 };
             }
             crate::facts::Qualifier::Name(chain) => format!("{chain}.{}", site.name.text),
+            // `make_base()` or `get().Base`: a class of the same name is not meant.
+            crate::facts::Qualifier::Expression => return Found::Missing,
             crate::facts::Qualifier::TypeMember(chain) => {
                 let mut parts = chain.split('.');
                 let head = parts.next().unwrap_or_default();

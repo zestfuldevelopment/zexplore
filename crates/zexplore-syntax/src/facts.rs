@@ -189,6 +189,9 @@ pub enum SiteKind {
     /// A supertype: a base class, an implemented interface or trait, or a supertrait. Its scope
     /// is the member scope of the type that declares it, and the name is looked up outside it.
     Base,
+    /// A Python base class that no name stands for, as in `class A(make_base(), B)`. It has a
+    /// place in the order of the bases, and no edge. The name is its first token.
+    UnknownBase,
     /// A call whose callee is picked by a computed name, as in `handlers[name](x)`. The name
     /// is the first token of the callee.
     ComputedCall,
