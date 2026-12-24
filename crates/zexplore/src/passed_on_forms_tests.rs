@@ -949,6 +949,69 @@ fn exp_cov_002_what_is_not_listed_as_harmless_passes_a_module_on() {
             "ts",
         ));
     }
+    // A string that is a name, a key or a path, wherever it stands.
+    let written = [
+        (
+            "an escape in the name of an exported namespace",
+            "export * as \"\\u0069nner\" from './a';\n",
+            "import { inner } from './outer';\nregister(inner);\n",
+        ),
+        (
+            "an escape in a required template",
+            "export * as inner from './a';\n",
+            "const { inner } = require(`./\\x6futer`);\nregister(inner);\n",
+        ),
+        (
+            "a path that goes on in the next line",
+            "export * as inner from './a';\n",
+            "import * as ns from './ou\\\nter';\nregister(ns);\n",
+        ),
+        (
+            "an escape by its number",
+            "export * as inner from './a';\n",
+            "const { inner } = require('./\\157uter');\nregister(inner);\n",
+        ),
+    ];
+    for (name, outer, main) in written {
+        let others = [("outer.ts", outer)];
+        wrong.extend(wrong_of(
+            &[(name, &others, main, true)],
+            TYPESCRIPT,
+            TYPESCRIPT_RUN,
+            "ts",
+        ));
+    }
+    // A key with an escape takes a member, and no other open place stands for it.
+    let class = "export class C {\n    get load() {\n        return 1;\n    }\n}\n\
+                 export function make(): unknown {\n    return new C();\n}\n";
+    let get = "import { make } from './a';\nconst c: any = make();\n";
+    for (name, read) in [
+        (
+            "an escaped key in a pattern",
+            "export const { \"\\u006coad\": KEPT } = c;\n",
+        ),
+        (
+            "an escaped computed key",
+            "export const { [\"\\u006coad\"]: KEPT } = c;\n",
+        ),
+    ] {
+        let main = format!("{get}{read}");
+        wrong.extend(wrong_of(&[(name, &[], &main, true)], class, "", "ts"));
+    }
+    // A backslash that spells nothing.
+    let spells_nothing = "import * as ns from './a';\n\
+        // \\u006coad and \\x61\n\
+        /* \\u006c */\n\
+        const rows = /\\d+\\u0041\\//;\n\
+        console.log('a\\n\\r\\t\\\\\\'\\0', `\\`\\$`, rows);\n\
+        console.log('\\u001b[31m', `\\x1b[0m`, '\\/');\n\
+        ns.save();\n";
+    wrong.extend(wrong_of(
+        &[("control: nothing is spelt", &[], spells_nothing, false)],
+        TYPESCRIPT,
+        TYPESCRIPT_RUN,
+        "ts",
+    ));
     // `getattr` of the file's own is not Python's.
     let rebound = "from importlib import import_module\ndef getattr(a, b):\n    return a\n";
     let main = format!("{rebound}getattr(import_module(name).sub, '__name__')\n");
