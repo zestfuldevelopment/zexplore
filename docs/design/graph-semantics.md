@@ -368,6 +368,24 @@ Otherwise the answer is `partial`. Type or data-flow analysis may rule out a sit
 
 An unresolvable site stays a blocker even when all its candidates are known, because the source does not say which one runs. In a label, a `dispatch` site with complete candidates is not a blocker, and `callers` returns it as `possible` for each implementation. A tool's answer about an implementation can still be partial because of it, see [written places](#written-places). Any site with incomplete candidates blocks every caller and reference query, and every `callees` query that expands the function holding it.
 
+**Forms that are not seen yet.** Each is rare or contrived, and can leave an answer `complete` that should be `partial` (ZEXP-152):
+
+- `BaseManager(..).connect()`, which loads what the other process sends.
+- `ForkingPickler.loads(data)` of `multiprocessing.reduction`.
+- A module name that is written in pieces or with an escape, as in `import_module("pick" "le")`.
+- `recv()` in a class of the project below `multiprocessing.connection.Connection`.
+- `getattr(distribution(name), "entry_points")`, which gets the method by its name.
+- `pickle.dumps.__self__.loads(data)`, which reaches the module through one of its functions.
+- `map(getmodule, objects)`, where `getmodule` is handed on and not called.
+- A star import of the project's own `open`, after which `open(..)` is taken for the built-in one.
+- `mock.patch("mod.str", X, create=True)`, which gives the name in `x: str` a class of the project.
+- In TypeScript, `eval` or `Function` reached otherwise than by the bare call: `window.eval`, `globalThis["eval"]`, `(0, eval)`, `const F = Function`, `run(eval)`, `Object.is.constructor` and `Reflect.construct(Function, ..)`.
+- A `Window` got otherwise than as `window` and then passed on, as from `document.defaultView` or as a `Readonly<Window>`.
+- `m["create" + "Require"]`, the function `createRequire` by a computed name.
+- `export * as 'name' from './a'`, with the name in quotes, after which `ns.name` is passed on.
+
+In Rust, where a macro, `include!` or a glob import may bind `String`, `Vec`, `Option` or `u8` to a type of the project, a call on such a value is taken to be outside the project. The answer is `partial` there, and does not list the call.
+
 A partial answer lists its reasons. Every answer says that it covers the authorized scope, in the same words whether or not anything was left out. It never reveals that something was withheld, or any name, count or edge from outside the scope (EXP-ISO-001).
 
 In a label, `completeness` is the strongest claim the source supports and `blockers` names the edges that prevent more. The same blockers apply to references, which is cautious: the site may not name the subject even if it reaches it.
