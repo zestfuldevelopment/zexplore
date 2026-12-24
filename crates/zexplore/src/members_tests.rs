@@ -1990,3 +1990,88 @@ fn exp_fresh_001_a_class_of_another_language_changes_no_answer() {
     update(&changed);
     assert_eq!(asked(&changed), alone);
 }
+
+/// `patch` under another name and `mocker.spy` write a member as `patch` does, and `entry_points`
+/// loads whatever it is called on (EXP-COV-002, ZEXP-137).
+#[test]
+fn exp_cov_002_a_member_written_by_another_name_is_counted() {
+    // `load` is a member, which a write by a computed name may mean, and `parse` a function of the
+    // module, which a load by a computed name may reach.
+    let k = "class K:\n    def load(self):\n        pass\n\n    def loads(self):\n        pass\n\n\
+             def parse():\n    pass\n";
+    let mid = "from importlib import metadata\nV = metadata.version('x')\n";
+    let forms = [
+        (
+            "from unittest.mock import patch as p\ndef go(name):\n    p(name)\n",
+            false,
+        ),
+        (
+            "from unittest.mock import patch as p\ndef go(key):\n    p.object(K, key)\n",
+            false,
+        ),
+        (
+            "from mock import patch as p\ndef go(all):\n    p.multiple(K, **all)\n    p.object(K, *all)\n",
+            false,
+        ),
+        ("def go(mocker, key):\n    mocker.spy(K, key)\n", false),
+        (
+            "def go(module_mocker, key):\n    module_mocker.spy(K, key)\n",
+            false,
+        ),
+        (
+            "from .mid import metadata\ndef go():\n    metadata.entry_points()\n",
+            false,
+        ),
+        (
+            "from .mid import metadata as m\ndef go():\n    m.entry_points(group='x')\n",
+            false,
+        ),
+        (
+            "from . import mid\ndef go():\n    mid.metadata.entry_points()\n",
+            false,
+        ),
+        (
+            "from unittest.mock import patch as p\ndef go():\n    p('os.sep', '/')\n    p.object(K, 'loads')\n",
+            true,
+        ),
+        ("def go(mocker):\n    mocker.spy(K, 'loads')\n", true),
+        ("def go(spies, key):\n    spies.spy(K, key)\n", true),
+        (
+            "from .patches import patch as p\ndef go(name):\n    p(name)\n",
+            true,
+        ),
+        (
+            "from .mid import metadata\ndef go():\n    metadata.version('x')\n",
+            true,
+        ),
+        ("def go(metadata):\n    metadata.entry_point()\n", true),
+    ];
+    let mut wrong = vec![];
+    for (form, complete) in forms {
+        for top in ["", "pkg/"] {
+            let at = |path: &str| format!("{top}{path}");
+            let paths = [
+                at("app/__init__.py"),
+                at("app/a.py"),
+                at("app/mid.py"),
+                at("app/use.py"),
+            ];
+            let user = format!("from .a import K\n{form}");
+            let files: Vec<(&str, &str)> = paths
+                .iter()
+                .map(String::as_str)
+                .zip(["", k, mid, user.as_str()])
+                .collect();
+            let project = super::records::resolved("other-names", &files);
+            let target = match form.contains("entry_point") {
+                true => "parse",
+                false => "load",
+            };
+            let answer = serde_json::to_value(project.ask(in_file(target, &paths[1]))).unwrap();
+            if answer["completeness"]["complete"] != complete {
+                wrong.push(format!("{top}{form:?}: {}", answer["completeness"]));
+            }
+        }
+    }
+    assert_eq!(wrong, Vec::<String>::new());
+}

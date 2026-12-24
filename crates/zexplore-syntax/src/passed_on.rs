@@ -1690,6 +1690,10 @@ fn loaded<'t>(
             if loads_by_a_name(method) {
                 return Some(Load::Loader);
             }
+            // `mid.metadata.entry_points()`, where nothing here says what `mid.metadata` is.
+            if method == "entry_points" {
+                return Some(Load::Loader);
+            }
             // A dictionary that is written here names what stands in it, as written names do.
             if method == "dictConfig" && argument(0).is_none_or(|a| a.kind() != "dictionary") {
                 return Some(Load::Loader);

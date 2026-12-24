@@ -15,9 +15,13 @@ pub(crate) fn members(root: Node, language: Language, source: &[u8]) -> Computed
     if language == Language::Rust {
         return found;
     }
+    let patches = match language {
+        Language::Python => names_of_patch(root, source),
+        _ => Vec::new(),
+    };
     each_node(root, |here| {
         let place = match language {
-            Language::Python => in_python(here, source),
+            Language::Python => in_python(here, source, &patches),
             _ => {
                 if let Some(name) = constant(here, source) {
                     found.constants.push(position(name));
@@ -138,7 +142,29 @@ const HARMLESS_BUILTINS: [&[u8]; 60] = [
     b"zip",
 ];
 
-fn in_python(here: At, source: &[u8]) -> Option<ComputedMember> {
+/// The other names under which the file has `patch` of `mock`.
+fn names_of_patch<'s>(root: Node, source: &'s [u8]) -> Vec<&'s [u8]> {
+    let mut found = Vec::new();
+    each_node(root, |here| {
+        let node = here.node;
+        let text = |n: Node| &source[n.byte_range()];
+        if node.kind() == "import_from_statement"
+            && field(node, "module_name").is_some_and(|m| text(m).ends_with(b"mock"))
+        {
+            let mut cursor = node.walk();
+            let renamed = node.children_by_field_name("name", &mut cursor);
+            found.extend(
+                renamed
+                    .filter(|n| field(*n, "name").is_some_and(|n| text(n) == b"patch"))
+                    .filter_map(|n| field(n, "alias").map(text)),
+            );
+        }
+        true
+    });
+    found
+}
+
+fn in_python(here: At, source: &[u8], patches: &[&[u8]]) -> Option<ComputedMember> {
     let node = here.node;
     let parent = here.parent()?;
     if node.kind() == "string" {
@@ -206,7 +232,7 @@ fn in_python(here: At, source: &[u8]) -> Option<ComputedMember> {
         let is_harmless = names_another_member(here, source);
         return (!is_harmless).then(|| place(node, None, true))?;
     }
-    if let Some(found) = patched(here, source) {
+    if let Some(found) = patched(here, source, patches) {
         return found;
     }
     let mut value = here;
@@ -359,14 +385,21 @@ fn names_a_reader(string: At, source: &[u8]) -> bool {
     is_one && !is_only_asked
 }
 
-/// The place of a write with `mock.patch.object(obj, key)`, `mock.patch.multiple(obj, **all)` or
-/// `patch(path)`, if the node names one of these.
-fn patched(name: At, source: &[u8]) -> Option<Option<ComputedMember>> {
+/// The place of a write with `mock.patch.object(obj, key)`, `mock.patch.multiple(obj, **all)`,
+/// `patch(path)` or `mocker.spy(obj, key)`, if the node names one of these. `patches` are the
+/// other names of `patch` here.
+fn patched(name: At, source: &[u8], patches: &[&[u8]]) -> Option<Option<ComputedMember>> {
     let node = name.node;
     let member = name.parent().filter(|p| p.node.kind() == "attribute");
     let object = member.and_then(|m| field(m.node, "object"));
     let object = object.map(|o| &source[o.byte_range()]);
-    let written_as = match (&source[node.byte_range()], object) {
+    let is_patch = |written: &[u8]| {
+        let last = written.rsplit(|c| *c == b'.').next().unwrap_or(written);
+        last == b"patch" || patches.contains(&written)
+    };
+    let written = &source[node.byte_range()];
+    let written_as = match (written, object) {
+        (other, None) if patches.contains(&other) && node.kind() == "identifier" => None,
         (b"patch", None) => None,
         // `client.patch(url)` is a request.
         (b"patch", Some(object)) => {
@@ -376,11 +409,9 @@ fn patched(name: At, source: &[u8]) -> Option<Option<ComputedMember>> {
             }
             None
         }
-        (one @ (b"object" | b"multiple"), Some(object))
-            if object == b"patch" || object.ends_with(b".patch") =>
-        {
-            Some(one)
-        }
+        (one @ (b"object" | b"multiple"), Some(object)) if is_patch(object) => Some(one),
+        // pytest-mock's `spy` puts a wrapper in the place of the member.
+        (b"spy", Some(object)) if object.ends_with(b"mocker") => Some(b"spy" as &[u8]),
         _ => return None,
     };
     let value = member.unwrap_or(name);
