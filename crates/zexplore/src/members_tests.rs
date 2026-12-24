@@ -1533,6 +1533,12 @@ fn exp_cov_002_text_that_is_run_can_use_anything_however_it_is_run() {
         ("new Function('return this')()[key]", true),
         ("Function('return this')()", true),
         ("Function(key)", true),
+        ("(Function)(key)()", true),
+        ("(Function as any)(key)()", true),
+        ("new (Function)(key)()", true),
+        ("(0, Function)(key)()", true),
+        ("(Functions as any)(key)()", false),
+        ("(Function as any)", false),
         // As in `ssrCompile.ts` of vue-core, line 92, where it is the only such code in its folder.
         (
             "(cache[key] = Function('require', code)(fakeRequire))",

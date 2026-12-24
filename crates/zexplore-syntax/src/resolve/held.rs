@@ -14,6 +14,10 @@ use crate::passed_on::is_global_object;
 /// imports it: another module in its place in `sys.modules` changes no such name.
 const PYTHON_BUILTINS: &str = "builtins.";
 
+/// In [`World::rewritten`]: whatever comes from outside, since the snapshot does not say what it
+/// writes onto.
+const ANYTHING: &str = "*";
+
 /// How many files of the snapshot may pass a module on to each other.
 const MAX_DEPTH: u32 = 8;
 
@@ -83,6 +87,8 @@ impl<'a> World<'a> {
                 .split('.')
                 .any(|part| self.is_put_outside(language, part))
                 || self.is_rewritten(file, scope, before, name)
+                // The class itself: `setattr(lib.Box, name, f)`, `Map.prototype[name] = f`.
+                || self.is_below_rewritten(file, &self.paths_of(file, scope, chain))
         })
     }
 
@@ -94,7 +100,16 @@ impl<'a> World<'a> {
             let replaced = file.facts.replaced_modules.iter().cloned();
             outside.extend(replaced.map(|path| (language, path)));
             for (scope, chain) in &file.facts.rewritten {
+                if chain.is_empty() {
+                    outside.insert((language, ANYTHING.to_owned()));
+                }
                 for path in self.paths_of(f, *scope, chain) {
+                    let path = match path.strip_suffix(".prototype") {
+                        // Every object has the members of these.
+                        Some("globalThis.Object" | "globalThis.Function") => ANYTHING.to_owned(),
+                        Some(class) if language == Language::TypeScript => class.to_owned(),
+                        _ => path,
+                    };
                     match self.own_file(f, &path) {
                         Some(of) => _ = files.insert(of),
                         None => _ = outside.insert((language, path)),
@@ -132,7 +147,10 @@ impl<'a> World<'a> {
         };
         let imports = self.imports_of(file, scope, head);
         if imports.is_empty() && language == Language::TypeScript {
-            if !self.builtin(file, scope, head) {
+            // `self` is no builtin name, since it is a common one of a local: `const self = this`.
+            let is_global =
+                is_global_object(head.as_bytes()) && !self.is_bound_in_reach(file, scope, head);
+            if !is_global && !self.builtin(file, scope, head) {
                 return Vec::new();
             }
             let held = chain.split('.');
@@ -178,6 +196,9 @@ impl<'a> World<'a> {
         if outside.is_empty() && files.is_empty() {
             return false;
         }
+        if outside.contains(&(language, ANYTHING.to_owned())) {
+            return true;
+        }
         let paths = match before {
             // `load` of `from lib import load` is a member of `lib`. A module is none of itself.
             None => {
@@ -200,7 +221,15 @@ impl<'a> World<'a> {
             }
             Some(chain) => self.paths_of(file, scope, chain),
         };
-        let is_there = |path: &String| {
+        self.is_below_rewritten(file, &paths) || files.contains(&file) && !paths.is_empty()
+    }
+
+    /// Whether one of the paths, or what it is below, may have any member.
+    fn is_below_rewritten(&self, file: usize, paths: &[String]) -> bool {
+        let (outside, files) = &self.rewritten;
+        let language = self.files[file].facts.language;
+        self.note(Key::Rewritten);
+        paths.iter().any(|path| {
             let ends = path.match_indices('.').map(|(at, _)| at);
             let has = |end: usize| outside.contains(&(language, path[..end].to_owned()));
             has(0) && language == Language::Python && path != PYTHON_BUILTINS
@@ -208,8 +237,7 @@ impl<'a> World<'a> {
                 || self
                     .own_file(file, path)
                     .is_some_and(|own| files.contains(&own))
-        };
-        paths.iter().any(is_there) || files.contains(&file) && !paths.is_empty()
+        })
     }
 
     /// Whether `chain`, which begins outside the snapshot, may be an object of it all the same: a
@@ -312,6 +340,13 @@ impl<'a> World<'a> {
             at = facts.scopes[s].parent;
         }
         Vec::new()
+    }
+
+    /// Whether the file binds `name` where `scope` can see it, as a local too.
+    fn is_bound_in_reach(&self, file: usize, scope: ScopeId, name: &str) -> bool {
+        let scopes = &self.files[file].facts.scopes;
+        let mut around = std::iter::successors(Some(scope), |s| scopes[*s].parent);
+        around.any(|s| scopes[s].names.get(name).is_some_and(|b| !b.is_empty()))
     }
 
     /// Whether `module` comes with Python or Node, and no file of the snapshot has its name.

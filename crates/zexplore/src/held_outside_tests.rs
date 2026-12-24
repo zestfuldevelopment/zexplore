@@ -579,3 +579,144 @@ fn exp_cov_002_what_a_rewritten_function_or_class_gives_is_not_outside() {
         wrong_ones.len()
     );
 }
+
+/// Further ways to write a member whose name is worked out, each beside one that writes onto
+/// something else. The write is outside the requested files, as a test mostly is, so that nothing
+/// but the use can leave the answer open. `load` and `loads` are similarly named.
+#[test]
+fn exp_cov_002_a_name_that_is_worked_out_opens_what_it_is_written_onto() {
+    let mut wrong_ones = vec![];
+    let mut ask = |extension: &str, user: &str, write: &str, is_open: bool| {
+        let own = match extension {
+            "py" => {
+                "class A:\n    def load(self):\n        return 1\n\ndef loads():\n    return 2\n"
+            }
+            _ => "export class A { load() { return 1; } }\nexport function loads() { return 2; }\n",
+        };
+        let path = |name: &str| format!("{name}.{extension}");
+        let (first, main, last) = (path("a"), path("main"), path("write"));
+        let files = [(first.as_str(), own), (&main, user), (&last, write)];
+        let project = resolved("worked_out", &files);
+        let is_complete = |name: &str| {
+            let question = with(in_file(name, &first), "scope", json!([first, main]));
+            let result = project
+                .engine
+                .answer("r1".into(), project.accepted(question));
+            result.status == Status::Complete
+        };
+        let got = (is_complete("load"), is_complete("loads"));
+        if got != (!is_open, true) {
+            wrong_ones.push(format!(
+                "complete: {got:?}, open = {is_open}: {user:?} {write:?}"
+            ));
+        }
+    };
+    let head = "import json\nimport extlib\nfrom unittest import mock\nfrom unittest.mock import patch\nfrom a import A\n";
+    let of_json = "import json\njson.app.load()\n";
+    let of_box = "from extlib import Box\nBox().load()\n";
+    for (user, write, is_open) in [
+        (of_json, "mock.patch.object(json, k, A())", true),
+        (
+            of_json,
+            "patch.object(target=json, attribute=k, new=A())",
+            true,
+        ),
+        (of_json, "patch.object(mock, k, A())", false),
+        (of_json, "patch(f\"json.{k}\", A())", true),
+        (of_json, "patch(\"json.\" + k, A())", true),
+        (of_json, "patch(\"json.%s\" % k, A())", true),
+        (of_json, "patch(target=TARGET, new=A())", true),
+        // As in a test of s7commplus and in one of django: the last name is written out.
+        (of_json, "patch(f\"{module}.app\", A())", true),
+        (of_json, "patch(module + \".app\", A())", true),
+        (of_json, "patch(f\"{module}._tls_key_log\", A())", false),
+        (
+            of_json,
+            "mock.patch(f\"{module_path}.os.walk\", side_effect=A())",
+            false,
+        ),
+        (of_json, "client.patch(url, A())", false),
+        (of_json, "patch.multiple(json, **fakes)", true),
+        (of_json, "patch.multiple(\"json\", **fakes)", true),
+        (of_json, "patch.multiple(mock, **fakes)", false),
+        (of_json, "monkeypatch.setattr(f\"json.{k}\", A())", true),
+        (of_json, "monkeypatch.setattr(path, A())", true),
+        (of_json, "monkeypatch.setattr(f\"{module}.app\", A())", true),
+        (
+            of_json,
+            "monkeypatch.setattr(f\"{module}.apps\", A())",
+            false,
+        ),
+        (of_box, "setattr(extlib.Box, k, A().load)", true),
+        (of_box, "setattr(extlib.Boxes, k, A().load)", false),
+    ] {
+        ask("py", user, &format!("{head}{write}\n"), is_open);
+    }
+    let head = "import { A } from \"./a\";\nimport { vi as v, vitest } from \"vitest\";\n";
+    let of_process = "export const f = () => process.load();\n";
+    let of_window = "export const f = () => window.load();\n";
+    let of_a_map = "export const f = () => new Map().load();\n";
+    for (user, write, is_open) in [
+        (of_window, "vi.stubGlobal(k, made)", true),
+        (of_window, "vi.stubGlobal(`${k}`, made)", true),
+        (of_window, "v.stubGlobal(k, made)", true),
+        (of_window, "vitest.stubGlobal(\"load\", made)", true),
+        (of_window, "vitest.stubGlobal(\"loaded\", made)", false),
+        (of_window, "self[k] = made", true),
+        (
+            of_window,
+            "export function g(self: any) { self[k] = made; }",
+            false,
+        ),
+        (
+            of_window,
+            "function g() { const self = this; self[k] = made; }",
+            false,
+        ),
+        (of_window, "process[k] = made", false),
+        (of_process, "(<any>process)[k] = made", true),
+        (of_process, "(process satisfies any)[k] = made", true),
+        (of_process, "(process as any as T)![k] = made", true),
+        (of_process, "(<any>console)[k] = made", false),
+        (of_process, "Object.assign(<any>process, m)", true),
+        (of_process, "Object.assign(<any>console, m)", false),
+        (
+            of_process,
+            "Object.defineProperty(<any>process, k, { value: made })",
+            true,
+        ),
+        // As in tests of vue-core, `vi.spyOn(console, "error")`.
+        (
+            of_process,
+            "vi.spyOn(process, \"load\").mockImplementation(made)",
+            true,
+        ),
+        (
+            of_process,
+            "vi.spyOn(process, \"loaded\").mockImplementation(made)",
+            false,
+        ),
+        (
+            of_process,
+            "vi.spyOn(process, k).mockImplementation(made)",
+            true,
+        ),
+        (
+            of_process,
+            "vi.spyOn(console, k).mockImplementation(made)",
+            false,
+        ),
+        (of_a_map, "Map.prototype[k] = made", true),
+        (of_a_map, "(Map.prototype as any)[k] = made", true),
+        (of_a_map, "Object.assign(Map.prototype, m)", true),
+        (of_a_map, "Object.assign(Object.prototype, m)", true),
+        (of_a_map, "WeakMap.prototype[k] = made", false),
+    ] {
+        ask("ts", user, &format!("{head}{write};\n"), is_open);
+    }
+    assert!(
+        wrong_ones.is_empty(),
+        "{} {wrong_ones:#?}",
+        wrong_ones.len()
+    );
+}

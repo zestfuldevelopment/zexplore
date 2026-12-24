@@ -414,11 +414,12 @@ pub struct FileFacts {
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub replaced_properties: BTreeSet<String>,
     /// The names of members that Python's `unittest.mock` replaces here while a test runs, as in
-    /// `patch("a.b.read")` and `patch.object(A, "read")`.
+    /// `patch("a.b.read")` and `patch.object(A, "read")`, and those of `vi.spyOn(a, "read")`.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub patched_members: BTreeSet<String>,
     /// What this file writes a member onto by a name that is not written out, each as the scope and
-    /// the chain of names there: `setattr(lib, name, f)`, `window[name] = f`.
+    /// the chain of names there: `setattr(lib, name, f)`, `window[name] = f`. An empty chain stands
+    /// for anything, as in `patch(path)`.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub rewritten: BTreeSet<(ScopeId, String)>,
     /// The paths of the Python modules that this file replaces, as `sys.modules["a.b"] = ..` does.

@@ -329,7 +329,7 @@ fn visit(b: &mut Builder, node: Node, scope: ScopeId, depth: u32, start: Option<
                 keywords(b, node, args, scope);
                 if let Some(f) = node.child_by_field_name("function") {
                     set_attribute(b, f, args, scope);
-                    patch(b, f, args);
+                    patch(b, f, args, scope);
                     // `patch = classmethod(patch)`
                     if b.text(f).ends_with("classmethod")
                         && let Some(of) = args.named_child(0)
@@ -827,6 +827,9 @@ fn is_own_object(b: &Builder, object: Node, scope: ScopeId) -> bool {
     matches!(name.as_str(), "self" | "cls") && is_receiver(b, scope, &name)
 }
 
+/// In [`FileFacts::rewritten`] in the place of a chain of names: whatever the path says.
+const ANYTHING: &str = "";
+
 /// Records what `setattr(object, "name", value)` or `object.__setattr__` assigns by a name
 /// that is written out, also as a method of a helper such as pytest's `monkeypatch`, which
 /// takes `"module.name"` too.
@@ -860,8 +863,13 @@ fn set_attribute(b: &mut Builder, function: Node, arguments: Node, scope: ScopeI
     };
     let dotted = object
         .filter(|_| name.is_none())
-        .and_then(|o| written(b, o))
-        .and_then(|path| path.rsplit_once('.').map(|(_, last)| last.to_string()));
+        .and_then(|o| name_at_end(b, o));
+    // `monkeypatch.setattr(path, value)`
+    let is_path = attribute.is_some() && !bound && name.is_none() && positional.len() == 2;
+    if is_path && dotted.is_none() && object.is_some_and(|path| written(b, path).is_none()) {
+        b.facts.rewritten.insert((scope, ANYTHING.into()));
+        return;
+    }
     let at = usize::from(!bound);
     let member = dotted.clone().or_else(|| {
         let name = name.or_else(|| positional.get(at).copied());
@@ -875,10 +883,31 @@ fn set_attribute(b: &mut Builder, function: Node, arguments: Node, scope: ScopeI
         }
         b.assigns_member(scope, member, own);
     } else if let Some(object) = object {
-        let chain = b.chain(object, "attribute", "object", "attribute");
-        let chain = chain.map(|chain| (scope, chain));
-        b.facts.rewritten.extend(chain);
+        rewrites(b, object, scope);
     }
+}
+
+/// Records that `object`, a chain of names, gets a member whose name is not written out.
+fn rewrites(b: &mut Builder, object: Node, scope: ScopeId) {
+    let chain = b.chain(object, "attribute", "object", "attribute");
+    let chain = chain.map(|chain| (scope, chain));
+    b.facts.rewritten.extend(chain);
+}
+
+/// The last name of a path in a string, also where what is before it is worked out, as in
+/// `f"{module}.run"` and `module + ".run"`.
+fn name_at_end(b: &Builder, path: Node) -> Option<String> {
+    let last = match path.kind() {
+        "binary_operator" => path.child_by_field_name("right")?,
+        _ => path,
+    };
+    if last.kind() != "string" {
+        return None;
+    }
+    let text = b.text(last);
+    let (_, name) = text.trim_end_matches(['"', '\'']).rsplit_once('.')?;
+    let is_name = !name.is_empty() && name.chars().all(|c| c.is_alphanumeric() || c == '_');
+    is_name.then(|| name.to_string())
 }
 
 /// Whether this is `sys.modules`, also as the text that `patch.dict` takes.
@@ -921,7 +950,7 @@ fn replaced_modules(b: &mut Builder, by: &str, positional: &[Node]) {
 
 /// Records what `patch("a.b.name")`, `patch.object(value, "name")` and `patch.multiple(value,
 /// name=..)` of `unittest.mock` replace, also as a method of a helper such as `mocker`.
-fn patch(b: &mut Builder, function: Node, arguments: Node) {
+fn patch(b: &mut Builder, function: Node, arguments: Node, scope: ScopeId) {
     let last = |node: Node| b.text(node.child_by_field_name("attribute").unwrap_or(node));
     let of = function.child_by_field_name("object").map(last);
     let by = last(function);
@@ -951,13 +980,36 @@ fn patch(b: &mut Builder, function: Node, arguments: Node) {
     let text = |node: Option<Node>| node.and_then(|node| written(b, node));
     match by.as_str() {
         "patch" => {
-            let path = text(target.or(positional.first().copied()));
-            let name = path.as_deref().and_then(|path| path.rsplit_once('.'));
-            names.extend(name.map(|(_, name)| name.to_string()));
+            let path = target.or(positional.first().copied());
+            let name = path.and_then(|path| name_at_end(b, path));
+            // `client.patch(url)` is another one.
+            let is_of_mock = of.is_none_or(|of| of.to_lowercase().contains("mock"));
+            let is_worked_out = path.is_some_and(|path| written(b, path).is_none());
+            if name.is_none() && is_of_mock && is_worked_out {
+                b.facts.rewritten.insert((scope, ANYTHING.into()));
+            }
+            names.extend(name);
         }
         "object" => {
             let at = usize::from(target.is_none());
-            names.extend(text(attribute.or(positional.get(at).copied())));
+            match text(attribute.or(positional.get(at).copied())) {
+                Some(name) => names.push(name),
+                None => {
+                    if let Some(object) = target.or(positional.first().copied()) {
+                        rewrites(b, object, scope);
+                    }
+                }
+            }
+        }
+        // `patch.multiple(value, **others)`
+        _ if positional.iter().any(|a| a.kind() == "dictionary_splat") => {
+            match target.or(positional.first().copied()) {
+                Some(path) if path.kind() == "string" => {
+                    b.facts.rewritten.insert((scope, ANYTHING.into()));
+                }
+                Some(object) => rewrites(b, object, scope),
+                None => {}
+            }
         }
         _ => {}
     }
