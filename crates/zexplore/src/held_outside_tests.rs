@@ -230,10 +230,24 @@ fn exp_cov_002_what_the_project_writes_onto_something_from_outside_is_not_outsid
         ] {
             other = other.replace(name, by);
         }
+        // A parameter typed `WebSocket` is open whatever is written, since ZEXP-138.
+        let by_itself = user.contains("s: WebSocket");
         wrong_ones.extend(wrong(
             "ts",
             &[("main.ts", user), ("write.ts", &other)],
-            false,
+            by_itself,
+        ));
+    }
+    // So the write that says nothing is shown with a type of the language.
+    let typed = "export function f(s: Map<string, number>) { s.load(); }\n";
+    for (write, is_open) in [
+        ("globalThis.Map = made;\n", true),
+        ("globalThis.Other = made;\n", false),
+    ] {
+        wrong_ones.extend(wrong(
+            "ts",
+            &[("main.ts", typed), ("write.ts", write)],
+            is_open,
         ));
     }
     assert!(
@@ -546,13 +560,20 @@ fn exp_cov_002_what_a_rewritten_function_or_class_gives_is_not_outside() {
         "from pathlib import Path\ndef f():\n    p = Path(\"\")\n    p.load()\n",
         "from pathlib import Path\ndef f(p: Path):\n    p.load()\n",
     ];
-    for (users, objects) in [
+    // Since ZEXP-138 a type from a library, or what a call of one gives, is open whatever is
+    // written. These read a member by name, which a write of another name still leaves closed.
+    let of_pathlib_by_name = [
+        "import pathlib\npathlib.load()\n",
+        "from pathlib import Path\nPath.load()\n",
+    ];
+    for (users, objects, by_itself) in [
         // A name of the file itself hides a builtin or an import.
-        (&of_builtins[..], ["builtins", "main"]),
-        (&of_pathlib, ["pathlib", "main"]),
+        (&of_builtins[..], ["builtins", "main"], false),
+        (&of_pathlib, ["pathlib", "main"], true),
+        (&of_pathlib_by_name, ["pathlib", "main"], false),
     ] {
         for user in users {
-            for (object, is_open) in [(objects[0], true), (objects[1], true), ("json", false)] {
+            for (object, is_open) in [(objects[0], true), (objects[1], true), ("json", by_itself)] {
                 let write = format!("{head}setattr({object}, name, Fake)\n");
                 ask(("main.py", user), ("write.py", &write), is_open);
             }
@@ -563,12 +584,21 @@ fn exp_cov_002_what_a_rewritten_function_or_class_gives_is_not_outside() {
     ask(("main.py", of_builtins[0]), ("write.py", &write), false);
     ask(("main.py", of_pathlib[1]), ("write.py", &write), true);
     let head = "function fake() {}\nfunction faked() {}\nclass Fake { load = fake; }\n";
-    for user in [
-        "new WebSocket(\"\").load();\n",
-        "export function f() { const s = new WebSocket(\"\"); s.load(); }\n",
-        "export function f(s: WebSocket) { s.load(); }\n",
+    // A parameter typed `WebSocket` is open whatever is written, since ZEXP-138, so `Map` beside
+    // it shows that a write onto `process` opens nothing.
+    for (user, by_itself) in [
+        ("new WebSocket(\"\").load();\n", false),
+        (
+            "export function f() { const s = new WebSocket(\"\"); s.load(); }\n",
+            false,
+        ),
+        ("export function f(s: WebSocket) { s.load(); }\n", true),
+        (
+            "export function f(s: Map<string, number>) { s.load(); }\n",
+            false,
+        ),
     ] {
-        for (object, is_open) in [("window", true), ("process", false)] {
+        for (object, is_open) in [("window", true), ("process", by_itself)] {
             let write = format!("{head}{object}[key] = Fake;\n");
             ask(("main.ts", user), ("write.ts", &write), is_open);
         }
