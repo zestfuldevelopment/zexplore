@@ -42,8 +42,6 @@ pub(crate) fn modules(
     // The imports inside functions, by function, and the functions that take their `locals()`.
     let mut in_functions: BTreeMap<usize, Vec<Position>> = BTreeMap::new();
     let mut take_locals = BTreeSet::new();
-    // The names that `import x = require(..)` gives, with the paths.
-    let mut required: BTreeMap<&[u8], Vec<Position>> = BTreeMap::new();
     // Where the outermost function or class around the node ends. The nodes come in source order.
     let mut in_scope_to = 0;
     // The same for what gives TypeScript's `this` a meaning of its own. An arrow function does not.
@@ -79,9 +77,6 @@ pub(crate) fn modules(
             Some(Load::Written(text, path)) => {
                 let at = position(path);
                 loaded_paths.insert(at);
-                if let Some(name) = required_as(here, source) {
-                    required.entry(name).or_default().push(at);
-                }
                 if is_kept_whole(here, language, source, has_builtins) {
                     found.whole.insert(at);
                     if language == Language::Python && returns_another(node, &text, source) {
@@ -211,10 +206,6 @@ pub(crate) fn modules(
         {
             found.whole.insert(position(node));
         }
-        // `{ "name": kept }` in a pattern keeps it as `{ name: kept }` does.
-        if is_a_quoted_key(here) && !is_only_read_from(here, language, source) {
-            found.whole.extend(node.named_child(0).map(position));
-        }
         !is_import
     });
     for (function, names) in in_functions {
@@ -228,9 +219,6 @@ pub(crate) fn modules(
         .retain(|at| !found.held_imports.contains(at));
     if !taken.is_empty() {
         count_loads_passed_on(root, source, has_builtins, taken, &mut found);
-    }
-    if !required.is_empty() {
-        count_required_names(root, source, required, &mut found);
     }
     if language == Language::TypeScript {
         count_an_escaped_file(root, source, &mut found);
@@ -356,10 +344,7 @@ fn written_paths(root: Node, places: &BTreeSet<Position>, source: &[u8]) -> BTre
     }
     let text = |node: Node| String::from_utf8_lossy(&source[node.byte_range()]).into_owned();
     // The place of a load is its string, and what it gives has no name yet.
-    let is_name = |node: Node| {
-        node.child_count() == 0
-            && (node.kind().contains("identifier") || node.kind() == "string_fragment")
-    };
+    let is_name = |node: Node| node.child_count() == 0 && node.kind().contains("identifier");
     each_node(root, |here| {
         let node = here.node;
         if !is_name(node) || !places.contains(&position(node)) {
@@ -478,15 +463,6 @@ fn taken_out_of<'s>(load: At, source: &'s [u8]) -> Vec<&'s [u8]> {
     names
 }
 
-/// Whether the node is the key in `{ "name": x }`, where that is a pattern.
-fn is_a_quoted_key(here: At) -> bool {
-    here.node.kind() == "string"
-        && here.parent().is_some_and(|pair| {
-            pair.node.kind() == "pair_pattern"
-                && pair.node.child_by_field_name("key") == Some(here.node)
-        })
-}
-
 /// Whether the identifier is what a declaration or a pattern binds.
 fn is_bound_here(name: At) -> bool {
     let Some(parent) = name.parent() else {
@@ -514,53 +490,6 @@ fn is_called(name: At) -> bool {
         };
         parent.node.child_by_field_name(field) == Some(value.node)
     })
-}
-
-/// The name that `import x = require(..)` gives to the module.
-fn required_as<'s>(here: At, source: &'s [u8]) -> Option<&'s [u8]> {
-    if here.node.kind() != "import_statement" {
-        return None;
-    }
-    let mut cursor = here.node.walk();
-    let mut parts = here.node.named_children(&mut cursor);
-    let clause = parts.find(|part| part.kind() == "import_require_clause")?;
-    Some(&source[clause.named_child(0)?.byte_range()])
-}
-
-/// Counts the module of an `import x = require(..)` as passed on if its file uses the name other
-/// than to read a written member. The resolver does not follow such a name. Every use of it in the
-/// file counts, whichever binding it is of.
-fn count_required_names(
-    root: Node,
-    source: &[u8],
-    mut required: BTreeMap<&[u8], Vec<Position>>,
-    found: &mut ModuleUses,
-) {
-    each_node(root, |here| {
-        let node = here.node;
-        if required_as(here, source).is_some() {
-            return false;
-        }
-        let is_name = matches!(node.kind(), "identifier" | "shorthand_property_identifier");
-        let name = &source[node.byte_range()];
-        if is_name
-            && required.contains_key(name)
-            && !is_only_read_from(here, Language::TypeScript, source)
-        {
-            found
-                .whole
-                .extend(required.remove(name).unwrap_or_default());
-        }
-        // The resolver does not follow `a` after `import a = x.b`.
-        if let Some((first, _)) = alias_of_a_member(node, source) {
-            let name = &source[first.byte_range()];
-            found
-                .whole
-                .extend(required.remove(name).unwrap_or_default());
-        }
-        // A type passes no value on.
-        !matches!(node.kind(), "type_query" | "nested_type_identifier")
-    });
 }
 
 /// Counts a load of which a name that was taken out of it is used other than to call it or to
@@ -594,34 +523,6 @@ fn count_loads_passed_on(
 /// The names of the object whose members the functions of a script are.
 pub(crate) fn is_global_object(name: &[u8]) -> bool {
     matches!(name, b"globalThis" | b"window" | b"self" | b"global")
-}
-
-/// Whether one of the names in the pattern can give what a script declares by a name that is not
-/// written: a name of the global object, a member of a page's window that is a window too or leads
-/// to one, or a function that runs text.
-fn names_the_globals(pattern: Node, source: &[u8]) -> bool {
-    const LEAD_BACK: [&[u8]; 12] = [
-        b"Function",
-        b"defaultView",
-        b"document",
-        b"eval",
-        b"event",
-        b"frameElement",
-        b"frames",
-        b"opener",
-        b"parent",
-        b"setInterval",
-        b"setTimeout",
-        b"top",
-    ];
-    let mut has_one = false;
-    each_node(pattern, |part| {
-        let is_leaf = part.node.child_count() == 0;
-        let name = &source[part.node.byte_range()];
-        has_one |= is_leaf && (is_global_object(name) || LEAD_BACK.contains(&name));
-        !has_one
-    });
-    has_one
 }
 
 /// Whether the global object is used so that a function of a script can be had from it by a name
@@ -665,13 +566,6 @@ fn takes_from_the_globals(here: At, source: &[u8]) -> bool {
                         return !written_to;
                     }
                 }
-            }
-            // `const { other } = window` takes written names, unless one is the object again.
-            "variable_declarator" if is("value") => {
-                let pattern = parent.node.child_by_field_name("name");
-                return !pattern.is_some_and(|p| {
-                    names_its_members(p, source, 0) && !names_the_globals(p, source)
-                });
             }
             // Asked about, and not taken.
             "unary_expression" | "expression_statement" => return false,
@@ -1548,7 +1442,7 @@ fn is_done_with(mut read: At, mut is_dunder: bool, source: &[u8], has_builtins: 
     while let Some(next) = member_read(without_brackets(read), source, has_builtins) {
         (read, is_dunder) = next;
     }
-    is_dunder || is_used_up(without_brackets(read), source)
+    is_dunder || is_used_up(without_brackets(read))
 }
 
 /// What reads a written member of `value`: `value.name`, or in Python `getattr(value, "name")`.
@@ -1584,7 +1478,7 @@ fn member_read<'a, 't>(
 
 /// Whether nothing keeps what is read here: it is called, stands as a statement, or a pattern
 /// takes written names out of it.
-fn is_used_up(read: At, source: &[u8]) -> bool {
+fn is_used_up(read: At) -> bool {
     let Some(parent) = read.parent() else {
         return false;
     };
@@ -1595,7 +1489,7 @@ fn is_used_up(read: At, source: &[u8]) -> bool {
         "expression_statement" => true,
         "variable_declarator" => {
             let pattern = parent.node.child_by_field_name("name");
-            is("value") && pattern.is_some_and(|p| names_its_members(p, source, 0))
+            is("value") && pattern.is_some_and(|p| names_its_members(p, 0))
         }
         _ => false,
     }
@@ -1607,10 +1501,9 @@ fn is_used_up(read: At, source: &[u8]) -> bool {
 /// read from it has to be used up where it is read.
 fn is_kept_whole(here: At, language: Language, source: &[u8], has_builtins: bool) -> bool {
     let node = here.node;
-    // `import x = require(..)` is a name for what it loads, and `count_required_names` looks at
-    // what the file does with it.
+    // `import x = require(..)` is a name for what it loads.
     if node.kind() == "import_statement" {
-        return false;
+        return true;
     }
     let value = without_brackets(here);
     // A statement of its own keeps no value.
@@ -1640,18 +1533,12 @@ fn is_kept_whole(here: At, language: Language, source: &[u8], has_builtins: bool
         .is_some_and(|(read, is_dunder)| !is_done_with(read, is_dunder, source, has_builtins))
 }
 
-/// Whether the text of a quoted key could stand there without the quotes, in ASCII.
-fn is_plain_name(name: &str) -> bool {
-    let is_in_a_name = |c: char| c.is_ascii_alphanumeric() || matches!(c, '_' | '$');
-    name.chars().all(is_in_a_name) && !name.starts_with(|c: char| c.is_ascii_digit())
-}
-
 /// How deep patterns are followed into each other.
 const MAX_PATTERN: u32 = 32;
 
 /// Whether the object pattern takes only members that it names, each into a name or into such a
 /// pattern again. A rest or a computed key takes members that no one can tell.
-fn names_its_members(pattern: Node, source: &[u8], depth: u32) -> bool {
+fn names_its_members(pattern: Node, depth: u32) -> bool {
     if depth > MAX_PATTERN {
         return false;
     }
@@ -1663,20 +1550,13 @@ fn names_its_members(pattern: Node, source: &[u8], depth: u32) -> bool {
             }
             "pair_pattern" => {
                 let key = part.child_by_field_name("key");
-                // A quoted key is a written name too. Under one that is no plain name, as in
-                // `export * as "in-ner"`, no use of the module is found.
-                let is_named = key.is_some_and(|k| {
-                    k.kind() == "property_identifier"
-                        || k.kind() == "string"
-                            && written(k, source).is_some_and(|name| is_plain_name(&name))
-                });
+                let is_named = key.is_some_and(|k| k.kind() == "property_identifier");
                 let mut into = part.child_by_field_name("value");
                 if into.is_some_and(|v| v.kind() == "assignment_pattern") {
                     into = into.and_then(|v| v.child_by_field_name("left"));
                 }
-                let is_followed = into.is_some_and(|v| {
-                    v.kind() == "identifier" || names_its_members(v, source, depth + 1)
-                });
+                let is_followed = into
+                    .is_some_and(|v| v.kind() == "identifier" || names_its_members(v, depth + 1));
                 is_named && is_followed
             }
             _ => false,
@@ -1718,7 +1598,7 @@ fn is_only_read_from(name: At, language: Language, source: &[u8]) -> bool {
         // `const { load } = ns` reads members.
         "variable_declarator" if is(parent, "value", whole) => {
             let pattern = parent.child_by_field_name("name");
-            pattern.is_some_and(|p| names_its_members(p, source, 0))
+            pattern.is_some_and(|p| names_its_members(p, 0))
         }
         _ => false,
     }

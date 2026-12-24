@@ -1095,7 +1095,11 @@ fn exp_cov_003_a_place_that_hands_on_the_module_is_open_without_any_call() {
                 .map(|u| (*u, true))
                 .chain([(uses[0], false)])
             {
-                let is_open = inside && !reads.contains(&used);
+                // `import ns = require(..)` hands the module on by itself, and a quoted key is
+                // not looked at.
+                let is_read =
+                    reads.contains(&used) && !way.contains("ns = ") && !used.contains('"');
+                let is_open = inside && !is_read;
                 let user = if inside { &user } else { &far };
                 if !inside && way.contains("from . ") {
                     continue;
@@ -1123,7 +1127,7 @@ fn exp_cov_003_a_place_that_hands_on_the_module_is_open_without_any_call() {
                 // `runs` in the twin has the similar name, and nobody hands on its module. In the
                 // whole project the user from outside the folder counts too. Only a package that is
                 // handed on has the twin in it as well.
-                let everywhere = !reads.contains(&used);
+                let everywhere = !is_read;
                 for (name, path, scope, is_open) in [
                     ("run", &first, Some("app"), is_open),
                     ("run", &first, None, everywhere),
@@ -1257,12 +1261,13 @@ fn exp_cov_003_a_load_by_a_computed_name_is_open_without_any_call() {
     assert!(wrong.is_empty(), "{} wrong: {wrong:#?}", wrong.len());
 }
 
-/// `import ns = require(..)` hands the module on only if the file uses `ns` as a value, and a
-/// quoted key in a pattern is a written name. Neither may hide a use.
+/// `import ns = require(..)`, a quoted key in a pattern, and an export under a quoted name. None of
+/// them may hide a use.
 #[test]
 fn exp_cov_003_a_required_module_and_a_quoted_key_hide_no_use() {
     let own = "export function run() {}\n";
     let inner = Some(("app/mid.ts", "export * as inner from './a';\n"));
+    let quoted = Some(("app/mid.ts", "export * as 'inner' from './a';\n"));
     let dashed = Some(("app/mid.ts", "export * as 'in-ner' from './a';\n"));
     let spaced = Some(("app/mid.ts", "export * as 'in ner' from './a';\n"));
     let accented = Some(("app/mid.ts", "export * as 'innér' from './a';\n"));
@@ -1364,6 +1369,18 @@ fn exp_cov_003_a_required_module_and_a_quoted_key_hide_no_use() {
             "./mid",
             "const { 'innér': m } = ns;\nexport const f = m[key];\nother.go();",
         ),
+        (
+            own,
+            quoted,
+            "./mid",
+            "const { 'inner': m } = ns;\nexport const f = m[key];\nother.go();",
+        ),
+        (
+            own,
+            quoted,
+            "./mid",
+            "const { 'inner': m = 0 } = ns;\nexport { m };\nother.go();",
+        ),
         (own, inner, "./mid", "import m = ns.inner;\nexport { m };"),
         (own, renamed, "./mid", "ns.go();"),
         (own, renamed, "./mid", "const { 'go': m } = ns;\nm();"),
@@ -1447,13 +1464,14 @@ fn exp_cov_003_a_module_that_is_held_without_a_name_is_open_without_any_call() {
             "import * as ns from './a';\nexport const kept: typeof ns = null;",
             false,
         ),
+        // Such an import counts by itself, whatever its file does with the name.
         (
             "import ns = require('./a');\nexport const kept: typeof ns = null;",
-            false,
+            true,
         ),
         (
             "import ns = require('./a');\nexport let kept: ns.Other;",
-            false,
+            true,
         ),
         ("export const kept = keep('./a');", true),
         ("import './a';", false),
@@ -1522,50 +1540,21 @@ fn exp_cov_003_a_place_that_hands_on_the_global_object_is_open_without_any_call(
         ("export const kept = [WINDOW];", true),
         ("export const f = () => WINDOW.other;", false),
         ("export const f = () => WINDOW['other'];", false),
-        ("const { other } = WINDOW;\nexport { other };", false),
-        ("const { 'other': g } = WINDOW;\nexport { g };", false),
+        // Whatever the name is: `Array.constructor` runs text, and `Image` has the page's window.
+        ("const { other } = WINDOW;\nexport { other };", true),
+        ("const { 'other': g } = WINDOW;\nexport { g };", true),
         (
-            "const { window: w } = WINDOW;\nexport const f = w[key];",
+            "const { Array: x } = WINDOW;\nexport const f = x.constructor(key)();",
             true,
         ),
-        (
-            "const { 'window': w } = WINDOW;\nexport const f = w[key];",
-            true,
-        ),
-        // Other names that lead to a window again, and not `parents`, which is similarly named.
         (
             "const { parent: w } = WINDOW;\nexport const f = w[key];",
             true,
         ),
         (
-            "const { 'top': w = other } = WINDOW;\nexport const f = w[key];",
-            true,
-        ),
-        ("const { frames } = WINDOW;\nexport { frames };", true),
-        ("const { opener: w } = WINDOW;\nexport { w };", true),
-        (
-            "const { document: d } = WINDOW;\nexport const f = d.defaultView[key];",
-            true,
-        ),
-        (
-            "const { document: { defaultView: w } } = WINDOW;\nexport { w };",
-            true,
-        ),
-        ("const { event: e } = WINDOW;\nexport { e };", true),
-        ("const { frameElement: e } = WINDOW;\nexport { e };", true),
-        ("const { parents: w } = WINDOW;\nexport { w };", false),
-        // Functions that run text, and not `evals`.
-        (
             "const { eval: x } = WINDOW;\nexport const f = x(key);",
             true,
         ),
-        (
-            "const { 'Function': F } = WINDOW;\nexport const f = new F('return this')()[key];",
-            true,
-        ),
-        ("const { setTimeout: t } = WINDOW;\nt(key);", true),
-        ("const { setInterval: t } = WINDOW;\nt(key);", true),
-        ("const { evals: x } = WINDOW;\nexport { x };", false),
         ("const { other = WINDOW } = given;\nexport { other };", true),
         ("let w;\n({ ...w } = WINDOW);\nexport { w };", true),
         ("export const f = (k: string) => { WINDOW[k] = 1; };", false),
