@@ -88,6 +88,20 @@ fn builtin_below(language: Language, base: &str) -> Option<&str> {
     listed(concrete, base).then_some(base)
 }
 
+/// The other types of the language whose values can be given where `name` is written.
+fn fits_too(language: Language, name: &str) -> &'static [&'static str] {
+    match (language, name) {
+        (Language::TypeScript, "ReadonlyMap") => &["Map"],
+        (Language::TypeScript, "ReadonlySet") => &["Set"],
+        (Language::TypeScript, "ReadonlyArray") => &["Array"],
+        // Type checkers take an `int` for a `float`, and so on.
+        (Language::Python, "float") => &["int"],
+        (Language::Python, "complex") => &["int", "float"],
+        (Language::Python, "bytes") => &["bytearray"],
+        _ => &[],
+    }
+}
+
 /// `written` cut at each `separator` that stands in no brackets.
 fn outside_brackets(written: &str, separator: char) -> Vec<&str> {
     let (mut depth, mut from, mut parts) = (0i32, 0, Vec::new());
@@ -122,15 +136,7 @@ impl<'a> World<'a> {
     ) -> Found {
         match self.files[file].facts.language {
             Language::TypeScript => {
-                // What a script adds to `String` is added to a `string` too.
-                let written = match written {
-                    "string" => "String",
-                    "number" => "Number",
-                    "boolean" => "Boolean",
-                    "bigint" => "BigInt",
-                    "symbol" => "Symbol",
-                    other => other,
-                };
+                let written = self.unwrapped(file, scope, written);
                 match self.lexical(file, scope, written, at, Want::Type, trail) {
                     Found::External => Found::Missing,
                     Found::Missing => {
@@ -143,6 +149,25 @@ impl<'a> World<'a> {
             }
             Language::Python => self.python_type(file, scope, written, member, at, trail, 0),
             Language::Rust => self.rust_type(file, scope, written, member, at, trail, 0),
+        }
+    }
+
+    /// `Partial~A` is `A` where `Partial` is the language's own. A `Partial` that the snapshot
+    /// declares or imports is a type by itself.
+    pub(super) fn unwrapped<'w>(&self, file: usize, scope: ScopeId, written: &'w str) -> &'w str {
+        let own = |name: &str| self.builtin(file, scope, name) && !self.is_global(name);
+        let mut written = written;
+        while let Some((wrapper, held)) = written.split_once('~') {
+            if !own(wrapper) {
+                return wrapper;
+            }
+            written = held;
+        }
+        // `A[]` is the language's array, whatever the file calls `Array`. Then none is named.
+        match written {
+            "[]" if own("Array") => "Array",
+            "[]" => "?",
+            _ => written,
         }
     }
 
@@ -184,7 +209,8 @@ impl<'a> World<'a> {
             .get(&(language == Language::Python, member));
         let base = builtin_below(language, name);
         let is_below = |kinds: &HashSet<&str>| {
-            kinds.contains(ANY_KIND) || base.is_some_and(|base| kinds.contains(base))
+            let mut fits = base.iter().chain(fits_too(language, name));
+            kinds.contains(ANY_KIND) || fits.any(|kind| kinds.contains(kind))
         };
         match kinds.is_some_and(is_below) {
             true => Found::Missing,
@@ -235,7 +261,10 @@ impl<'a> World<'a> {
             return found;
         }
         let last = base.rsplit('.').next().unwrap_or_default();
-        if let Some(inside) = inside {
+        // A wrapper of the project's own that cannot be read is not the one of `typing`.
+        let head = base.split('.').next().unwrap_or_default();
+        let may_wrap = found == Found::External || !self.takes(file, scope, head);
+        if let Some(inside) = inside.filter(|_| may_wrap) {
             let listed = outside_brackets(inside, ',');
             // What the wrapper holds has the members.
             let held = match last {

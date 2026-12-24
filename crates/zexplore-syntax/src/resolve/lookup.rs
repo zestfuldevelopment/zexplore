@@ -1727,7 +1727,10 @@ impl<'a> World<'a> {
         trail: &mut Trail,
     ) -> Found {
         match self.files[file].facts.language {
-            Language::TypeScript => self.lexical(file, scope, written, at, Want::Type, trail),
+            Language::TypeScript => {
+                let written = self.unwrapped(file, scope, written);
+                self.lexical(file, scope, written, at, Want::Type, trail)
+            }
             _ => self.named_type(file, scope, written, at, trail),
         }
     }

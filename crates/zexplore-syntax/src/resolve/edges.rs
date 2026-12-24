@@ -219,7 +219,7 @@ impl World<'_> {
         }
     }
 
-    fn is_global(&self, name: &str) -> bool {
+    pub(super) fn is_global(&self, name: &str) -> bool {
         self.note(Key::Global(name.to_string()));
         self.globals.contains(name)
     }

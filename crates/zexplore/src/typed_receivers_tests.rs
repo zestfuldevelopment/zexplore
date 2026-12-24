@@ -383,22 +383,23 @@ fn exp_cov_002_a_generic_of_the_language_and_a_union_are_judged_by_their_parts()
 }
 
 #[test]
-fn exp_cov_002_a_primitive_is_outside_and_an_error_unless_a_class_is_one() {
+fn exp_cov_002_an_error_is_outside_unless_a_class_is_one() {
     let head = "import { A } from \"./a\";\n";
     let typed = |ty: &str| format!("export function f(w: {ty}) {{ w.load(); }}\n");
-    let outside = [
-        "string",
-        "number",
-        "boolean",
-        "bigint",
-        "symbol",
-        "Error",
-        "RangeError",
-    ];
-    let written: Vec<String> = outside.iter().map(|ty| typed(ty)).collect();
+    let written: Vec<String> = ["Error", "RangeError", "String"].map(typed).to_vec();
     let cases: Vec<(Option<Found>, &str)> = (written.iter())
         .map(|body| (Some(Found::Else), &**body))
         .collect();
+    assert_eq!(
+        wrong_of("ts", TYPESCRIPT, head, &cases),
+        Vec::<String>::new()
+    );
+
+    // `Object.assign(String.prototype, ..)` gives each string a member, as `main` allows for.
+    let written: Vec<String> = ["string", "number", "boolean", "bigint", "symbol"]
+        .map(typed)
+        .to_vec();
+    let cases: Vec<(Option<Found>, &str)> = written.iter().map(|body| (KEPT, &**body)).collect();
     assert_eq!(
         wrong_of("ts", TYPESCRIPT, head, &cases),
         Vec::<String>::new()
@@ -416,9 +417,9 @@ fn exp_cov_002_a_primitive_is_outside_and_an_error_unless_a_class_is_one() {
     let cases: Vec<(Option<Found>, &str)> = written.iter().map(|body| (KEPT, &**body)).collect();
     assert_eq!(wrong_of("ts", module, head, &cases), Vec::<String>::new());
 
-    // A script can give every `string` a member.
+    // A script can give every `String` a member.
     let module = "export class A {}\ndeclare global { interface String { load(): void } }\n";
-    let written = [typed("string")];
+    let written = [typed("String")];
     let cases: Vec<(Option<Found>, &str)> = written.iter().map(|body| (KEPT, &**body)).collect();
     assert_eq!(wrong_of("ts", module, head, &cases), Vec::<String>::new());
 }
@@ -466,4 +467,143 @@ fn exp_cov_002_a_typescript_base_that_is_not_read_may_be_below_any_type() {
     let module = "export class M extends Set<number> {}\nexport class A extends M { load() {} }\n";
     let other = cases(Some(Found::Else));
     assert_eq!(wrong_of("ts", module, head, &other), Vec::<String>::new());
+}
+
+#[test]
+fn exp_cov_002_a_wrapper_is_read_through_only_where_it_is_the_languages_own() {
+    use Found::{Listed, Open};
+    let head = "import { A } from \"./a\";\n";
+    let typed = |declared: &str, ty: &str| {
+        format!("{declared}\nexport function f(w: {ty}) {{ w.load(); }}\n")
+    };
+    // The call is one of the project's own `load`, and not of `A.load`.
+    let own = [
+        ("Readonly", "class", "Readonly<A>"),
+        ("Partial", "class", "Partial<A>"),
+        ("Partial", "interface", "Partial<A>"),
+        ("Required", "class", "Required<A>"),
+        ("NonNullable", "class", "NonNullable<A>"),
+        ("Pick", "class", "Pick<A>"),
+        ("Omit", "class", "Omit<A>"),
+        ("Awaited", "class", "Awaited<A>"),
+        // `Lazy.load` runs: `Awaited` takes the argument of a `Promise` only.
+        ("Lazy", "class", "Awaited<Lazy<A>>"),
+    ];
+    for (name, kind, ty) in own {
+        let member = if kind == "class" {
+            "load() {}"
+        } else {
+            "load(): void"
+        };
+        let declared = format!("export {kind} {name}<T> {{ v?: T; {member} }}");
+        let main = format!("{head}{}", typed(&declared, ty));
+        let got = found("ts", TYPESCRIPT, &main);
+        assert_ne!(got, Listed, "{kind} {ty}");
+        let project = resolved("typed", &[("a.ts", TYPESCRIPT), ("main.ts", &main)]);
+        let result = project.ask(in_file("load", "main.ts"));
+        let answer = serde_json::to_value(&result).unwrap();
+        let sites = answer["answer"]["sites"].as_array().unwrap();
+        assert_eq!(sites.len(), 1, "{kind} {ty}: {answer}");
+    }
+    let cases = [
+        (
+            Open,
+            typed("import type { Partial } from \"ext\";", "Partial<A>"),
+        ),
+        (
+            Open,
+            typed(
+                "import type { Promise } from \"ext\";",
+                "Awaited<Promise<A>>",
+            ),
+        ),
+        (Listed, typed("", "Awaited<Promise<Promise<A>>>")),
+        (Listed, typed("", "Partial<Readonly<A>>")),
+    ];
+    let cases: Vec<(Option<Found>, &str)> = (cases.iter())
+        .map(|(expected, body)| (Some(*expected), &**body))
+        .collect();
+    assert_eq!(
+        wrong_of("ts", TYPESCRIPT, head, &cases),
+        Vec::<String>::new()
+    );
+
+    let head = "from typing import Union\nfrom a import A\n";
+    let cases = [
+        (
+            Some(Open),
+            "Optional = make()\ndef f(w: Optional[A]):\n    w.load()\n",
+        ),
+        (Some(Open), "list = make()\ndef f(w: list):\n    w.load()\n"),
+        // One part is of the project.
+        (KEPT, "def f(w: Union[A, str]):\n    w.load()\n"),
+    ];
+    assert_eq!(wrong_of("py", PYTHON, head, &cases), Vec::<String>::new());
+}
+
+#[test]
+fn exp_cov_002_a_class_below_a_type_fits_the_types_that_stand_above_it() {
+    let load = "    def load(self):\n        pass\n";
+    // The class of `a.py`, and the types that a value of it can be given as.
+    let python = [
+        (format!("class A(int):\n{load}"), &["float", "complex"][..]),
+        (format!("class A(float):\n{load}"), &["complex"]),
+        (format!("class A(bytearray):\n{load}"), &["bytes"]),
+        (
+            format!("class A(dict):\n{load}"),
+            &["Dict[str, int]", "dict"],
+        ),
+        (
+            format!("from collections import OrderedDict\nclass A(OrderedDict):\n{load}"),
+            &["dict"],
+        ),
+        // `str` is above `J`, and `load` is above it too.
+        (
+            format!("class A:\n{load}class J(A, str):\n    pass\n"),
+            &["str"],
+        ),
+    ];
+    let head = "from typing import Dict\nfrom a import A\n";
+    for (module, types) in &python {
+        for ty in *types {
+            let body = format!("def f(w: {ty}):\n    w.load()\n");
+            assert_eq!(
+                wrong_of("py", module, head, &[(KEPT, &body)]),
+                Vec::<String>::new(),
+                "{module}"
+            );
+        }
+    }
+    let typescript = [
+        (
+            "export class A extends Map { load() {} }\n",
+            "ReadonlyMap<string, A>",
+        ),
+        (
+            "export class A extends Set { load() {} }\n",
+            "ReadonlySet<A>",
+        ),
+        (
+            "export class A extends Array { load() {} }\n",
+            "ReadonlyArray<A>",
+        ),
+    ];
+    let head = "import { A } from \"./a\";\n";
+    for (module, ty) in typescript {
+        let body = format!("export function f(w: {ty}) {{ w.load(); }}\n");
+        assert_eq!(
+            wrong_of("ts", module, head, &[(KEPT, &body)]),
+            Vec::<String>::new(),
+            "{module}"
+        );
+    }
+}
+
+#[test]
+fn exp_cov_002_a_method_that_a_trait_gives_a_type_of_the_language_is_not_outside() {
+    let module = "pub struct A;\nimpl A {\n    pub fn load(&self) {}\n}\n";
+    let main = "mod a;\ntrait T {\n    fn load(&self);\n}\nimpl T for Vec<u8> {\n    fn load(&self) {}\n}\nfn f(x: Vec<u8>) {\n    x.load();\n}\n";
+    let project = resolved("typed", &[("a.rs", module), ("main.rs", main)]);
+    let (places, _) = unresolved(&project.ask(in_file("load", "a.rs")));
+    assert_eq!(places, ["main.rs:9:7"]);
 }
