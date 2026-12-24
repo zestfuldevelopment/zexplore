@@ -146,13 +146,6 @@ pub(super) fn binds_unseen(facts: &FileFacts) -> bool {
         || is_named(&PYTHON_WRITES_MEMBERS) && is_named(&PYTHON_GIVES_MODULES)
 }
 
-/// Whether a written Python type is a union of two or more types besides `None`.
-pub(super) fn names_two(written: &str) -> bool {
-    let written = written.trim().trim_matches(['"', '\'']);
-    let types = outside_brackets(written, '|');
-    types.iter().filter(|one| **one != "None").count() > 1
-}
-
 impl<'a> World<'a> {
     /// Whether the Python `file` may have a `name` of its own at run time though its source
     /// declares none: by what it, or a module that it takes `*` from, does, or because

@@ -85,7 +85,6 @@ fn exp_cov_002_a_python_annotation_says_no_more_than_the_type_does() {
         ),
         // One of several, or nothing that the source names.
         (Some(Open), "def f(w: Union[A, B]):\n    w.load()\n"),
-        (Some(Open), "def f(w: B | A):\n    w.load()\n"),
         (Some(Open), "def f(w: Any):\n    w.load()\n"),
         (Some(Open), "def f(w: object):\n    w.load()\n"),
         (Some(Open), "def f(w: Optional[object]):\n    w.load()\n"),
@@ -379,8 +378,6 @@ fn exp_cov_002_a_mixin_and_a_generic_type_from_outside_stay_open() {
 fn exp_cov_002_a_generic_of_the_language_and_a_union_stay_as_open_as_they_were() {
     let head = "from a import A, B\n";
     let cases = [
-        // `main` listed this for the first class only.
-        (Some(Found::Open), "def f(w: B | A):\n    w.load()\n"),
         (
             Some(Found::Open),
             "def f(w: dict[int, int]):\n    w.load()\n",
@@ -1057,6 +1054,40 @@ fn exp_cov_002_a_rust_type_behind_the_arguments_of_another_is_not_that_one() {
                 ("Cargo.toml", manifest),
             ];
             wrong.extend(not_left_open(&files, "load").map(|got| format!("{got}: {body:?}")));
+        }
+    }
+    assert_eq!(wrong, Vec::<String>::new());
+}
+
+/// A method can be handed around outside the requested folder, through a receiver of a written
+/// union. Only the link of its use there says so, and without it the call of a value inside the
+/// folder is not named as open.
+#[test]
+fn exp_cov_002_a_method_handed_around_on_a_union_stays_handed_around() {
+    let run = "def run(f):\n    f()\n";
+    let mut wrong = vec![];
+    for ty in ["A | str", "A | B"] {
+        let give = format!(
+            "from app.a import A, B\nfrom app.main import run\ndef give(x: {ty}):\n    run(x.load)\n"
+        );
+        let files = [
+            ("app/__init__.py", ""),
+            ("app/a.py", PYTHON),
+            ("app/main.py", run),
+            ("give.py", give.as_str()),
+        ];
+        let project = resolved("union-handed", &files);
+        let asked = with(in_file("load", "app/a.py"), "scope", json!(["app"]));
+        let answer = serde_json::to_value(project.ask(asked)).unwrap();
+        let reasons = answer["completeness"]["reasons"].as_array();
+        let mut open = (reasons.into_iter().flatten())
+            .filter(|reason| reason["code"] == "unresolved_sites")
+            .flat_map(|reason| reason["sites"].as_array().into_iter().flatten());
+        let call = |site: &serde_json::Value| {
+            site["citation"]["path"] == "app/main.py" && site["at"]["line"] == 2
+        };
+        if !open.any(call) {
+            wrong.push(format!("{ty}: {}", answer["completeness"]));
         }
     }
     assert_eq!(wrong, Vec::<String>::new());
