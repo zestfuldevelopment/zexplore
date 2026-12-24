@@ -2439,14 +2439,14 @@ fn exp_cov_003_no_way_out_and_in_differs_without_the_file_of_a_package() {
 }
 
 /// A form in which a review found that the answer lost a use, or a case beside it that may be
-/// `complete`. The table above cannot make these: two of them ask about a member.
+/// `complete`. The table above cannot make these: several of them ask about a member.
 struct Reviewed {
     name: &'static str,
     /// The first file defines what is asked about. The question is about the folder `app`.
     files: &'static [(&'static str, &'static str)],
     asked: &'static str,
-    /// The line and column that the answer has to list or name. It is where the program uses what
-    /// is asked about; for a computed name, where that expression begins. In two rows the engine
+    /// The line and column that the answer has to list or name. It is where the program uses, or can
+    /// use, what is asked about; for a computed name, where that expression begins. In two rows the engine
     /// names no place of the use, and it is where the engine sees the form. `None` if nothing
     /// uses it.
     at: Option<(&'static str, u32, u32)>,
@@ -2475,6 +2475,10 @@ const FUNCTION: (&str, &str) = ("app/a.py", "def load():\n    return \"RAN\"\n")
 const METHODS: (&str, &str) = (
     "app/a.py",
     "class A:\n    def load(self):\n        return \"RAN\"\n\nclass B:\n    def loads(self):\n        return \"B\"\n",
+);
+const CLASSES: (&str, &str) = (
+    "app/a.ts",
+    "export class A { load() { return \"RAN\"; } }\nexport class B { loads() { return \"B\"; } }\n",
 );
 const CALLS_IT: (&str, &str) = ("app/main.py", "def run(f):\n    return f()\n");
 
@@ -2694,6 +2698,58 @@ fn reviewed() -> Vec<Reviewed> {
                 (
                     "give.py",
                     "from app.a import A, B\nfrom app.main import run\ndef give(x: A | str):\n    return run(x.upper)\ngive(\"s\")\n",
+                ),
+            ],
+            asked: "load",
+            at: None,
+            expected: Expected::Complete,
+        },
+        Reviewed {
+            name: "a value that a library holds, in Python",
+            files: &[
+                METHODS,
+                PACKAGE,
+                ("app/main.py", "from extlib import app\napp.load()\n"),
+            ],
+            asked: "load",
+            at: Some(("app/main.py", 2, 5)),
+            expected: Expected::Named,
+        },
+        Reviewed {
+            name: "beside it, a member of the library itself",
+            files: &[
+                METHODS,
+                PACKAGE,
+                ("app/main.py", "import extlib\nextlib.load()\n"),
+            ],
+            asked: "load",
+            at: None,
+            expected: Expected::Complete,
+        },
+        Reviewed {
+            name: "a value that a library holds, in TypeScript",
+            files: &[
+                CLASSES,
+                ("app/main.ts", "import { app } from \"ext\";\napp.load();\n"),
+            ],
+            asked: "load",
+            at: Some(("app/main.ts", 2, 5)),
+            expected: Expected::Named,
+        },
+        Reviewed {
+            name: "a value that the global object holds",
+            files: &[CLASSES, ("app/main.ts", "globalThis.app.load();\n")],
+            asked: "load",
+            at: Some(("app/main.ts", 1, 16)),
+            expected: Expected::Named,
+        },
+        Reviewed {
+            name: "beside them, members of the library itself and of Node's own",
+            files: &[
+                CLASSES,
+                (
+                    "app/main.ts",
+                    "import * as ext from \"ext\";\nimport path from \"path\";\next.load();\nexport function go() {\n    return path.posix.load();\n}\n",
                 ),
             ],
             asked: "load",
