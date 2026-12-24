@@ -124,6 +124,8 @@ The site is the token that names the target. For a call whose callee has no name
 - a keyword argument that sets a field of a Python dataclass
 - `self.x`, read or assigned, where the class body or a base class declares `x`
 
+**One assignment can make every dataclass keyword of a repository `inferred`.** If any code assigns to `__new__` on an object that the source does not identify, as in `klass.__new__ = f`, any dataclass may be the one that it changes. The same holds for `__init__`, and for `dataclasses.dataclass`. The keyword still leads to the same field.
+
 **One token can have several roles. Each role that names a labelled symbol gets an edge,** and a local gets none. Only a token without any such role can be a text match.
 
 | Token | Edges |
