@@ -17,6 +17,7 @@ c.py:1 limit imports Syntactic -> b.py#limit
 c.py:3 count references Syntactic -> c.py#count
 c.py:6 ran none
 c.py:9 Run none
+c.py:11 count references Syntactic -> c.py#count
 c.py:12 run imports Syntactic -> b.py#run
 c.py:13 seek none
 c.py:15 seek none

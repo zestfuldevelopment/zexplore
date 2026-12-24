@@ -1,3 +1,6 @@
 # An assignment runs the setter on every object. Without a setter it fails or does nothing.
 a.ts:5 value references Syntactic -> a.ts#Box.value
 a.ts:5 size references Syntactic -> a.ts#Box.size
+a.ts:8 value references Inferred -> a.ts#Box.value
+a.ts:9 value references Unresolved unresolved UntypedReceiver
+a.ts:10 size references Unresolved unresolved UntypedReceiver
