@@ -55,6 +55,8 @@ pub enum Key {
     Members(String),
     /// Whether anything anywhere declares this name.
     Declared(String),
+    /// Whether a TypeScript script anywhere declares this name at its top level.
+    Global(String),
     /// Whether anything anywhere assigns a member of this name, on any object.
     Replaced(String),
     /// Whether a chain of imports leads from the Python file at this path back to it.
@@ -199,6 +201,8 @@ struct World<'a> {
     replaced_properties: HashSet<(Language, &'a str)>,
     /// Every name that a definition, an import or an export introduces.
     declared: HashSet<&'a str>,
+    /// What the top levels of the TypeScript scripts declare: members of the global object.
+    globals: HashSet<&'a str>,
     impls: HashMap<Item, Vec<Impl>>,
     trait_impls: HashMap<Item, Vec<(usize, ScopeId)>>,
     subtypes: HashMap<Item, Vec<Item>>,
@@ -246,6 +250,7 @@ impl<'a> World<'a> {
             assigned_outside: HashSet::new(),
             replaced_properties: HashSet::new(),
             declared: HashSet::new(),
+            globals: HashSet::new(),
             impls: HashMap::new(),
             trait_impls: HashMap::new(),
             subtypes: HashMap::new(),
@@ -310,6 +315,9 @@ impl<'a> World<'a> {
             for (d, definition) in facts.definitions.iter().enumerate() {
                 let name = definition.name.text.as_str();
                 self.declared.insert(name);
+                if facts.modules.script && definition.scope == 0 {
+                    self.globals.insert(name);
+                }
                 match definition.kind {
                     SymbolKind::Field => {
                         self.field_names.insert(name);

@@ -1447,3 +1447,56 @@ fn exp_cov_002_a_module_reached_as_an_attribute_or_by_a_string_keeps_the_answer_
     wrong.extend(wrong_of(exported, TYPESCRIPT, TYPESCRIPT_RUN, "ts"));
     assert_eq!(wrong, [""; 0]);
 }
+
+#[test]
+fn exp_cov_002_a_script_function_had_from_the_global_object_keeps_the_answer_open() {
+    let script = "function load() { return 1; }\nfunction save() { return 2; }\n";
+    // A call of an unknown function, which leaves the file a script.
+    let run = "function run(o: any) { o.go(); }\n";
+    let open = [
+        "globalThis.load();",
+        "window.load();",
+        "global.load();",
+        "window.window.load();",
+        "globalThis.window.load();",
+        "window?.load();",
+        "window.load?.();",
+        "new window.load();",
+        "window.load`x`;",
+        "const f = globalThis.load; f();",
+        "register(window.load);",
+        "function g(x = window.load) { x(); }",
+        "globalThis.load.call(null);",
+        "window.load.bind(null)();",
+        "export class C { m() { return window.load(); } }",
+        "register(this);",
+        "const all = this;",
+        "const f = () => register(this);",
+    ];
+    let closed = [
+        "window.save();",
+        "window.setTimeout(save);",
+        "Math.load();",
+        "document.load();",
+        "window.other.load();",
+        "this.save();",
+        "class C { m() { register(this); } }",
+        "const f = function () { register(this); };",
+        "const o = { m() { register(this); } };",
+        "export {}; register(this);",
+    ];
+    let cases: Vec<Case> = open
+        .iter()
+        .map(|body| (*body, &[][..], *body, true))
+        .chain(closed.iter().map(|body| (*body, &[][..], *body, false)))
+        .collect();
+    let mut wrong = wrong_of(&cases, script, run, "ts");
+    // A module's export is no member of the global object.
+    wrong.extend(wrong_of(
+        &[("a module", &[], "window.load();", false)],
+        "export function load() { return 1; }\n",
+        run,
+        "ts",
+    ));
+    assert_eq!(wrong, Vec::<String>::new());
+}

@@ -41,6 +41,8 @@ pub(crate) fn modules(
     let mut take_locals = BTreeSet::new();
     // Where the outermost function or class around the node ends. The nodes come in source order.
     let mut in_scope_to = 0;
+    // The same for what gives TypeScript's `this` a meaning of its own. An arrow function does not.
+    let mut this_bound_to = 0;
     each_node(root, |here| {
         let node = here.node;
         let at_top = node.start_byte() >= in_scope_to;
@@ -156,9 +158,20 @@ pub(crate) fn modules(
             found.whole.insert(at);
             found.required.push(Token { text, at });
         }
+        let at_top_of_this = node.start_byte() >= this_bound_to;
+        if at_top_of_this && binds_this(node) {
+            this_bound_to = node.end_byte();
+        }
+        // At the top of a script `this` is the global object too.
+        let is_the_globals = match node.kind() {
+            "identifier" | "shorthand_property_identifier" => {
+                is_global_object(&source[node.byte_range()])
+            }
+            "this" => found.script && at_top_of_this,
+            _ => false,
+        };
         if language == Language::TypeScript
-            && matches!(node.kind(), "identifier" | "shorthand_property_identifier")
-            && is_global_object(&source[node.byte_range()])
+            && is_the_globals
             && takes_from_the_globals(here, source)
         {
             found.reads_globals = true;
@@ -273,8 +286,23 @@ fn is_dotted_name(text: &str) -> bool {
     text.contains('.') && text.split('.').all(is_name)
 }
 
+/// Whether `this` inside the node is another object than the one outside it.
+fn binds_this(node: Node) -> bool {
+    matches!(
+        node.kind(),
+        "function_declaration"
+            | "function_expression"
+            | "generator_function"
+            | "generator_function_declaration"
+            | "method_definition"
+            | "class"
+            | "class_declaration"
+            | "abstract_class_declaration"
+    )
+}
+
 /// The names of the object whose members the functions of a script are.
-fn is_global_object(name: &[u8]) -> bool {
+pub(crate) fn is_global_object(name: &[u8]) -> bool {
     matches!(name, b"globalThis" | b"window" | b"self" | b"global")
 }
 
