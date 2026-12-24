@@ -5,8 +5,10 @@
 # of this file, so Attr has nothing that is known, and neither has Either. Plains has a similar name
 # and no use.
 # T in the head of Sub is its own type parameter and not the T of the file. What REGISTRY["k"] and
-# Made hold is not known, so Taken and Named have an unknown base before Held and Kept. Near and
-# Far have the same one, which stands behind both in an object of Both, so the call in Far is certain.
+# Made hold is not known, so Taken and Named have an unknown base before Held and Kept. In an
+# object of Both, BothKeys or BothAgain an unknown base of the first class comes before the second.
+# Python puts Made behind both Near and Far, but whether a variable holds one class at two places is
+# not worked out. Joined has two unknown bases from one container before Last.
 a.py:17 make calls Inferred -> a.py#Up.make
 a.py:18 val references Inferred -> a.py#Up.val
 a.py:21 make_base calls Syntactic -> a.py#make_base
@@ -41,4 +43,9 @@ a.py:96 Held implements Syntactic -> a.py#Held
 a.py:100 make_base calls Syntactic -> a.py#make_base
 a.py:108 make calls Inferred -> a.py#Kept.make
 a.py:111 Kept implements Syntactic -> a.py#Kept
-a.py:124 make calls Syntactic -> a.py#Far.make
+a.py:124 make calls Inferred -> a.py#Far.make
+a.py:140 make calls Inferred -> a.py#FarKey.make
+a.py:152 make calls Inferred -> a.py#Last.make
+a.py:159 make_base calls Syntactic -> a.py#make_base
+a.py:166 make_base calls Syntactic -> a.py#make_base
+a.py:174 make calls Inferred -> a.py#FarAgain.make

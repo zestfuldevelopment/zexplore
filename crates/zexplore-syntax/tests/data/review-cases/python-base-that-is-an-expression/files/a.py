@@ -126,3 +126,53 @@ class Far(Made):
 
 class Both(Near, Far):
     pass
+
+
+class NearKey(REGISTRY["near"]):
+    pass
+
+
+class FarKey(REGISTRY["far"]):
+    def make(self):
+        pass
+
+    def run(self):
+        self.make()
+
+
+class BothKeys(NearKey, FarKey):
+    pass
+
+
+class Last:
+    def make(self):
+        pass
+
+    def run(self):
+        self.make()
+
+
+class Joined(REGISTRY["first"], REGISTRY["second"], Last):
+    pass
+
+
+Again = make_base()
+
+
+class NearAgain(Again):
+    pass
+
+
+Again = make_base()
+
+
+class FarAgain(Again):
+    def make(self):
+        pass
+
+    def run(self):
+        self.make()
+
+
+class BothAgain(NearAgain, FarAgain):
+    pass
