@@ -1952,3 +1952,41 @@ fn exp_cov_003_a_module_without_a_file_that_is_handed_on_is_open_without_any_cal
     }
     assert!(wrong.is_empty(), "{} wrong: {wrong:#?}", wrong.len());
 }
+
+/// A file of another language that comes or goes leaves the answer as it was, and an updated
+/// index says the same as a new one (EXP-ACC-002, EXP-FRESH-001, ZEXP-142).
+#[test]
+fn exp_fresh_001_a_class_of_another_language_changes_no_answer() {
+    let rs = (
+        "a.rs",
+        "struct A;\nimpl A {\n    fn load(&self) {}\n    fn run(&self) { self.load() }\n}\n",
+    );
+    let ts = ("b.ts", "export class B extends make() { load() {} }\n");
+    let asked = |project: &Project| {
+        let result = project.ask(in_file("load", rs.0));
+        let answer = serde_json::to_value(result).unwrap();
+        (answer["answer"].clone(), answer["completeness"].clone())
+    };
+    let alone = asked(&super::records::resolved("language", &[rs]));
+    let both = super::records::resolved("language", &[rs, ts]);
+    assert_eq!(asked(&both), alone);
+    let update = |project: &Project| {
+        let updater = zexplore_index::update::Updater {
+            worktree: zexplore_index::worktree::Worktree {
+                root: project.engine.worktree.root.clone(),
+                grant: zexplore_index::worktree::Scope::whole(),
+                outer_ignore_rules: String::new(),
+            },
+            index: project.engine.index.clone(),
+        };
+        updater.update(Default::default()).unwrap();
+    };
+    let mut changed = super::records::resolved("language", &[rs]);
+    changed.write(ts.0, ts.1);
+    update(&changed);
+    changed.engine.configuration = both.engine.configuration.clone();
+    assert_eq!(asked(&changed), alone);
+    std::fs::remove_file(changed.engine.worktree.root.join(ts.0)).unwrap();
+    update(&changed);
+    assert_eq!(asked(&changed), alone);
+}

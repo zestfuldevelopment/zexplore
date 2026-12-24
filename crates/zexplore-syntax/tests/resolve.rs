@@ -1016,3 +1016,50 @@ fn exp_acc_001_the_lookups_name_each_change_in_another_file_3() {
 fn exp_acc_001_the_lookups_name_each_change_in_another_file_4() {
     lookups_name_each_change(3);
 }
+
+/// A class on an unknown base, or one written as a value, may be below a class of its own language
+/// and of no other: ZEXP-142. Rust has no such class to add.
+#[test]
+fn exp_acc_002_a_class_of_another_language_is_not_below_a_class() {
+    let rs = (
+        "a.rs",
+        "struct A;\nimpl A {\n    fn load(&self) {}\n    fn run(&self) { self.load() }\n}\n",
+    );
+    let ts = (
+        "a.ts",
+        "export class A {\n  load() {}\n  run() { this.load(); }\n}\n",
+    );
+    let py = (
+        "a.py",
+        "class A:\n    def load(self): pass\n    def run(self): self.load()\n",
+    );
+    let on_a_base = ("b.ts", "export class B extends make() { load() {} }\n");
+    let as_a_value = (
+        "b.ts",
+        "export const mixin = (X: any) => class extends X { load() {} };\n",
+    );
+    let in_python = ("b.py", "class B(make()):\n    def load(self): pass\n");
+    let mut wrong = vec![];
+    for (subject, others, of_its_own) in [
+        (rs, [on_a_base, as_a_value, in_python].as_slice(), false),
+        (ts, [in_python].as_slice(), false),
+        (py, [on_a_base, as_a_value].as_slice(), false),
+        (ts, [on_a_base, as_a_value].as_slice(), true),
+        (py, [in_python].as_slice(), true),
+    ] {
+        let calls = |files: &[(&str, &str)]| {
+            let resolved = resolve(&Memory::of(files));
+            let edges = resolved[subject.0].edges.iter();
+            let edges = edges.filter(|e| e.name.text == "load" && e.kind == EdgeKind::Calls);
+            edges.cloned().collect::<Vec<_>>()
+        };
+        let alone = calls(&[subject]);
+        assert_eq!(alone.len(), 1, "{}", subject.0);
+        for other in others {
+            if (calls(&[subject, *other]) != alone) != of_its_own {
+                wrong.push(format!("{} beside {:?}", subject.0, other.1));
+            }
+        }
+    }
+    assert_eq!(wrong, Vec::<String>::new());
+}

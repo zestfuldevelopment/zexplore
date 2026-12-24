@@ -1341,7 +1341,14 @@ impl<'a> World<'a> {
     }
 
     pub(super) fn is_python(&self, item: Item) -> bool {
-        matches!(item, Item::Def(f, _) if self.files[f].facts.language == Language::Python)
+        self.language_of(item) == Some(Language::Python)
+    }
+
+    fn language_of(&self, item: Item) -> Option<Language> {
+        match item {
+            Item::Def(f, _) => Some(self.files[f].facts.language),
+            _ => None,
+        }
     }
 
     /// The member of a Python class that its method resolution order reaches first, after
@@ -1621,7 +1628,8 @@ impl<'a> World<'a> {
 
     /// What the classes written as a value that may be below `class` have as `name`.
     pub(super) fn unnamed_below(&self, class: Item, name: &str, of_statics: bool) -> Vec<Item> {
-        if self.is_python(class) {
+        // Only TypeScript writes a class as a value, and only a TypeScript class is below none.
+        if self.language_of(class) != Some(Language::TypeScript) {
             return Vec::new();
         }
         self.note(Key::AnywhereBelow(name.to_owned()));
@@ -1681,7 +1689,7 @@ impl<'a> World<'a> {
         let mut found = Vec::new();
         for one in adrift {
             // A known class above or below is none of these, and languages do not mix.
-            if self.is_python(one.class) != self.is_python(class)
+            if self.language_of(one.class) != self.language_of(class)
                 || above.contains(&one.class)
                 || one.before.contains(&class)
                 || one.after.contains(&class)
