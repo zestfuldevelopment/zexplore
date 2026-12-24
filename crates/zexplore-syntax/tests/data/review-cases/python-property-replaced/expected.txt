@@ -1,6 +1,9 @@
+a.py:12 value references Inferred -> a.py#Box.value
+a.py:14 values references Syntactic -> a.py#Box.values
 # Set on the class, value, size and sizes are no properties any more. Set on the object, values
 # stays one.
 a.py:15 value references Inferred -> a.py#Box.value
 a.py:15 values references Syntactic -> a.py#Box.values
 a.py:15 size references Inferred -> a.py#Box.size
 a.py:15 sizes references Inferred -> a.py#Box.sizes
+a.py:16 size references Inferred -> a.py#Box.size

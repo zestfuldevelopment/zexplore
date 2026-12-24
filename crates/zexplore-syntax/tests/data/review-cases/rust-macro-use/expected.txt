@@ -3,3 +3,4 @@
 src/lib.rs:3 shout imports Syntactic -> src/m.rs#shout
 src/lib.rs:5 shout calls Syntactic -> src/m.rs#shout
 src/lib.rs:6 cry calls Inferred -> src/n.rs#cry
+src/m.rs:2 shout re_exports Syntactic -> src/m.rs#shout

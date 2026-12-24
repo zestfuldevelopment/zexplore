@@ -1,0 +1,41 @@
+# Page has two members show, two title and two size: one on the class, and `~2` on its objects.
+# shown is on the class only, and only on the objects, so the other side finds nothing. `this` is
+# the class in a static method, the value of a static field and a static block, and an object
+# elsewhere. In a computed key, as in Keys, it is neither. What a value of the type `Page` runs is
+# inferred. A value that may be the class or an object gets no link.
+a.ts:2 show calls Syntactic -> a.ts#Page.show
+a.ts:2 shown calls Syntactic -> a.ts#Page.shown
+a.ts:2 title references Syntactic -> a.ts#Page.title
+a.ts:3 show calls Syntactic -> a.ts#Page.show~2
+a.ts:3 shown calls Unresolved unresolved NotFound
+a.ts:3 title references Syntactic -> a.ts#Page.title~2
+a.ts:7 title references Syntactic -> a.ts#Page.title
+a.ts:8 title references Syntactic -> a.ts#Page.title~2
+a.ts:9 title references Syntactic -> a.ts#Page.title
+a.ts:10 title references Syntactic -> a.ts#Page.title~2
+a.ts:11 show calls Syntactic -> a.ts#Page.show
+a.ts:11 map calls Unresolved unresolved UntypedReceiver
+a.ts:11 show calls Syntactic -> a.ts#Page.show
+a.ts:12 show calls Syntactic -> a.ts#Page.show~2
+a.ts:13 show calls Syntactic -> a.ts#Page.show
+a.ts:17 show calls Syntactic -> a.ts#Page.show
+a.ts:18 show calls Inferred -> a.ts#Page.show~2
+a.ts:19 title references Syntactic -> a.ts#Page.title
+a.ts:20 size references Syntactic -> a.ts#Page.size
+a.ts:21 only calls Unresolved unresolved UntypedReceiver
+a.ts:22 shown calls Unresolved unresolved NotFound
+a.ts:27 make calls Syntactic -> a.ts#Known.make
+a.ts:28 make calls Inferred -> a.ts#Known.make~2
+a.ts:33 open calls Inferred -> a.ts#Held.open
+a.ts:37 show calls Unresolved unresolved UntypedReceiver
+a.ts:38 show calls Unresolved unresolved UntypedReceiver
+a.ts:40 show calls Unresolved unresolved UntypedReceiver
+a.ts:40 show calls Unresolved unresolved UntypedReceiver
+a.ts:41 show calls Unresolved unresolved UntypedReceiver
+b.ts:2 show calls Inferred -> a.ts#Page.show~2
+b.ts:2 title references Inferred -> a.ts#Page.title~2
+b.ts:2 shown calls Unresolved unresolved NotFound
+b.ts:2 size references Inferred -> a.ts#Page.size~2
+b.ts:3 show references Syntactic -> a.ts#Page.show
+b.ts:3 title references Syntactic -> a.ts#Page.title
+b.ts:4 show calls Syntactic -> a.ts#Page.show

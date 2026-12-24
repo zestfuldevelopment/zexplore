@@ -5,4 +5,5 @@ a.ts:12 hidden calls Syntactic -> a.ts#hidden
 a.ts:12 open calls Syntactic -> a.ts#Tools.open
 a.ts:14 Tools references Syntactic -> a.ts#Tools
 a.ts:14 open calls Syntactic -> a.ts#Tools.open
+a.ts:15 Tools references Syntactic -> a.ts#Tools
 a.ts:15 run calls Syntactic -> a.ts#Tools.run

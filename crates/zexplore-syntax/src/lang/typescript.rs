@@ -34,18 +34,22 @@ fn declaration(node: Node) -> Node {
     node
 }
 
+/// Whether one of `words` stands before the name of a member.
+fn has_word(member: Node, words: &[&str]) -> bool {
+    let name = member.child_by_field_name("name");
+    let mut cursor = member.walk();
+    member
+        .children(&mut cursor)
+        .take_while(|c| Some(*c) != name)
+        .any(|c| words.contains(&c.kind()))
+}
+
 /// Whether `method` is a `get` or `set` with a name that is written out, and then whether it is
 /// static.
 fn accessor(method: Node) -> Option<bool> {
     let name = method.child_by_field_name("name")?;
-    let mut cursor = method.walk();
-    let words: Vec<_> = method
-        .children(&mut cursor)
-        .take_while(|c| *c != name)
-        .map(|c| c.kind())
-        .collect();
-    let accesses = words.contains(&"get") || words.contains(&"set");
-    (accesses && name.kind() != "computed_property_name").then(|| words.contains(&"static"))
+    let accesses = has_word(method, &["get", "set"]);
+    (accesses && name.kind() != "computed_property_name").then(|| has_word(method, &["static"]))
 }
 
 /// Whether `signature` is an overload of what follows it, so that the two are one symbol.
@@ -63,7 +67,8 @@ fn overloads(b: &Builder, signature: Node, next: Node) -> bool {
     let computed = signature
         .child_by_field_name("name")
         .is_some_and(is_computed);
-    fits && !computed && name(signature) == name(next) && accessor(signature).is_none()
+    let one_side = has_word(signature, &["static"]) == has_word(next, &["static"]);
+    fits && !computed && one_side && name(signature) == name(next) && accessor(signature).is_none()
 }
 
 /// Declarations of one name in one list of statements that are one symbol. The numbers are
@@ -259,12 +264,14 @@ fn visit(b: &mut Builder, node: Node, scope: ScopeId, depth: u32, start: Option<
             let accessor =
                 accessor(node).map(|is_static| (scope, is_static, b.text(written(name))));
             let property = accessor.as_ref().and_then(|key| b.accessors.get(key));
+            let is_static = kind == SymbolKind::Method && has_word(node, &["static"]);
             let inner = match property {
                 // A member with a computed key is no symbol.
                 _ if is_computed(name) => b.scope(scope, ScopeKind::Function),
                 Some(def) => b.accessor(*def, written(name), first, node),
                 None => {
                     let def = b.define_or_merge(kind, written(name), first, node, scope);
+                    b.facts.definitions[def.0].is_static = is_static;
                     if let Some(key) = accessor {
                         b.facts.definitions[def.0].property = true;
                         b.accessors.insert(key, def.0);
@@ -275,6 +282,7 @@ fn visit(b: &mut Builder, node: Node, scope: ScopeId, depth: u32, start: Option<
             if kind == SymbolKind::Function {
                 b.own_this.insert(inner);
             }
+            b.facts.scopes[inner].is_static = is_static;
             computed_name(b, name, scope, d);
             for child in children(node) {
                 if child != name {
@@ -451,16 +459,28 @@ fn visit(b: &mut Builder, node: Node, scope: ScopeId, depth: u32, start: Option<
         }
         "public_field_definition" => {
             if let Some(name) = name {
+                let is_static = has_word(node, &["static"]);
                 if !is_computed(name) {
-                    b.define(SymbolKind::Field, written(name), first, node, scope);
+                    let def = b.define(SymbolKind::Field, written(name), first, node, scope);
+                    b.facts.definitions[def].is_static = is_static;
                 }
                 computed_name(b, name, scope, d);
+                let value = node.child_by_field_name("value");
                 for child in children(node) {
-                    if child != name {
+                    if Some(child) == value && is_static {
+                        let inner = b.scope(scope, ScopeKind::Block);
+                        b.facts.scopes[inner].is_static = true;
+                        walk(b, child, inner, d);
+                    } else if child != name {
                         walk(b, child, scope, d);
                     }
                 }
             }
+        }
+        "class_static_block" => {
+            let inner = b.scope(scope, ScopeKind::Block);
+            b.facts.scopes[inner].is_static = true;
+            walk_children(b, node, inner, d, None);
         }
         "required_parameter" | "optional_parameter" => {
             let ty = annotation(b, node);
@@ -1348,7 +1368,13 @@ fn targets<'t>(
 /// Reads the expression in a member's name that is computed, as in `[Flags.A]() {}`.
 fn computed_name(b: &mut Builder, name: Node, scope: ScopeId, depth: u32) {
     if name.kind() == "computed_property_name" {
-        walk(b, name, scope, depth);
+        // It runs outside the class, so its `this` is neither the class nor an object of it.
+        let mut around = scope;
+        if b.facts.scopes[scope].kind == ScopeKind::Type {
+            around = b.scope(scope, ScopeKind::Block);
+            b.own_this.insert(around);
+        }
+        walk(b, name, around, depth);
     }
 }
 

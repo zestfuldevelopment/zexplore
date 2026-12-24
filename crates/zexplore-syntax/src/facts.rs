@@ -67,6 +67,9 @@ pub struct Definition {
     /// A method that runs when the name is read or assigned: a getter, a setter or both.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub property: bool,
+    /// A `static` member of a TypeScript class, which is on the class and not on its objects.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub is_static: bool,
     pub name: Token,
     /// The name with its containers, as in the label IDs: `<FileSource as Source>.read`.
     pub qualified_name: String,
@@ -171,6 +174,10 @@ pub struct Scope {
     /// In a type's body: the members that a method assigns on its own object, as in
     /// `self.read = f`. A method of that name may not be what runs.
     pub reassigned: BTreeSet<String>,
+    /// Whether `this` in here is a TypeScript class itself: a static method, the value of a
+    /// static field, or a static block.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub is_static: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
