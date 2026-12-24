@@ -29,8 +29,19 @@ pub(crate) fn modules(
         _ => PythonNames::default(),
     };
     let has_builtins = python.has_builtins;
+    // Where the outermost function or class around the node ends. The nodes come in source order.
+    let mut in_scope_to = 0;
     each_node(root, |here| {
         let node = here.node;
+        let at_top = node.start_byte() >= in_scope_to;
+        if at_top
+            && matches!(
+                node.kind(),
+                "function_definition" | "class_definition" | "lambda"
+            )
+        {
+            in_scope_to = node.end_byte();
+        }
         // `global a` and `import a` in one function make the module a name of this one.
         if imports_a_global(here, source, &python.globals) {
             each_node(node, |name| {
@@ -47,7 +58,7 @@ pub(crate) fn modules(
                 at: position(root),
             });
         }
-        match loaded(here, language, source, &python.tables) {
+        match loaded(here, language, source, &python.tables, at_top) {
             Some(Load::Written(text, path)) => {
                 let at = position(path);
                 if is_kept_whole(here, language, source, has_builtins) {
@@ -347,6 +358,21 @@ enum Load<'t> {
     Own(Node<'t>),
 }
 
+/// Longer than each name and chain of names that is looked for here.
+const LONGEST: usize = 64;
+
+/// The text of a node, or nothing for a long one. What is called can be a chain as long as the
+/// file, and reading it at each link takes time that grows with the square of its length.
+fn short_text<'s>(node: Node, source: &'s [u8]) -> &'s str {
+    let range = node.byte_range();
+    if range.len() > LONGEST {
+        return "";
+    }
+    #[cfg(test)]
+    tests::READ.with(|read| read.set(read.get() + range.len()));
+    std::str::from_utf8(&source[range]).unwrap_or_default()
+}
+
 /// The module that `node` loads: `require(..)`, `import(..)`, `import x = require(..)`,
 /// `importlib.import_module(..)`, `__import__(..)`, `sys.modules` by one of `tables`, a loader
 /// by itself, or the module's own names.
@@ -355,9 +381,10 @@ fn loaded<'t>(
     language: Language,
     source: &[u8],
     tables: &[String],
+    at_top: bool,
 ) -> Option<Load<'t>> {
     let node = here.node;
-    let text = |n: Node| std::str::from_utf8(&source[n.byte_range()]).unwrap_or_default();
+    let text = |n: Node| short_text(n, source);
     let is_table = |n: Node| tables.iter().any(|table| table == text(n));
     let argument = |at: u32| node.child_by_field_name("arguments")?.named_child(at);
     // A path by what is written for it.
@@ -406,12 +433,6 @@ fn loaded<'t>(
             // Without an argument, `vars` and `locals` give the module's names only outside of a
             // function and a class.
             let arguments = node.child_by_field_name("arguments")?;
-            let at_top = !here.above.iter().any(|n| {
-                matches!(
-                    n.kind(),
-                    "function_definition" | "class_definition" | "lambda"
-                )
-            });
             let is_own = match text(function) {
                 "globals" => true,
                 "vars" | "locals" => at_top,
@@ -432,7 +453,7 @@ fn loaded<'t>(
                 return argument(0).filter(|_| by_key).map(load);
             }
             // A module from a file or a spec that the source does not name.
-            if text(function).ends_with("module_from_spec") {
+            if source[function.byte_range()].ends_with(b"module_from_spec") {
                 return Some(Load::Computed);
             }
             let loads = matches!(
@@ -803,5 +824,45 @@ fn is_only_read_from(name: At, language: Language, source: &[u8]) -> bool {
             pattern.is_some_and(|p| names_its_members(p, source, 0))
         }
         _ => false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::Cell;
+
+    use super::modules;
+    use crate::lang::Grammar;
+
+    thread_local! {
+        /// How many bytes of source have been read as text.
+        pub static READ: Cell<usize> = const { Cell::new(0) };
+    }
+
+    #[test]
+    fn exp_cov_002_a_long_chain_is_not_read_again_at_each_link() {
+        const LINKS: usize = 2_000;
+        let nested = |open: &str| format!("{}x{}", open.repeat(LINKS), ")".repeat(LINKS));
+        let cases = [
+            (Grammar::Python, format!("a{}\n", ".b()".repeat(LINKS))),
+            (Grammar::Python, format!("a{}\n", ".b".repeat(LINKS))),
+            (Grammar::Python, format!("a{}\n", ".modules".repeat(LINKS))),
+            (Grammar::Python, format!("{}\n", nested("f(vars(), "))),
+            (Grammar::TypeScript, format!("a{};\n", ".b()".repeat(LINKS))),
+            (Grammar::TypeScript, format!("a{};\n", ".b".repeat(LINKS))),
+            (Grammar::TypeScript, format!("{};\n", nested("f(require, "))),
+        ];
+        for (grammar, source) in cases {
+            let tree = grammar.parser().parse(&source, None).unwrap();
+            READ.with(|read| read.set(0));
+            modules(tree.root_node(), grammar.language(), source.as_bytes());
+            let read = READ.with(Cell::get);
+            assert!(
+                read <= 4 * source.len(),
+                "{read} bytes read of a file of {}: {}",
+                source.len(),
+                &source[..40]
+            );
+        }
     }
 }
