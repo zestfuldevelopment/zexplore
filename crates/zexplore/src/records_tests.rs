@@ -10,7 +10,7 @@
 //! | Not a use | `parse_config_line`, the comment, the text, the local in `hidden` | The same |
 //!
 //! The parser can place each of them. What it cannot place is in the tests below.
-use super::ways::on_threads;
+use super::ways::{Layout, is_whole, on_threads};
 use super::*;
 use crate::records::{Modules, Places, Subject, Wanted, without_record};
 use zexplore_index::store::{StoredDefinition, StoredEdge};
@@ -1593,7 +1593,7 @@ const SUB: &str = "def go(): return 1\ndef goes(): return 2\n";
 /// `go`, the folder to ask in and whether the answer is complete.
 type Asked = (Vec<(String, String)>, &'static str, &'static str, bool);
 
-/// The cases with another answer. Each has a folder and names of its own.
+/// The cases with another answer, in each layout. Each has names of its own.
 fn other_answers(cases: &[Asked]) -> Vec<String> {
     let own = |n: usize, text: &str| {
         let words = ["go", "goes", "pkg", "sub", "inner", "outer", "mid"];
@@ -1615,11 +1615,13 @@ fn other_answers(cases: &[Asked]) -> Vec<String> {
         }
         out + rest
     };
-    let ask = |part: Vec<(usize, &Asked)>| {
+    let ask = |(layout, part): (Layout, Vec<(usize, &Asked)>)| {
         let mut project = Project::empty("as-a-module");
         for (n, (files, ..)) in &part {
             for (path, text) in files {
-                project.write(&own(*n, &format!("case{n}/{path}")), own(*n, text));
+                if let Some(text) = layout.text(path, text) {
+                    project.write(&own(*n, &layout.path(*n, path)), own(*n, &text));
+                }
             }
         }
         let updater = Updater {
@@ -1634,11 +1636,15 @@ fn other_answers(cases: &[Asked]) -> Vec<String> {
         project.engine.configuration = updater.configuration();
         let mut wrong = vec![];
         for (n, (files, path, scope, is_complete)) in part {
-            let grant = Scope::paths(&[format!("case{n}")]).unwrap();
-            project.force_a_grant_on_a_wider_index(grant);
-            let question = in_file(&own(n, "go"), &own(n, &format!("case{n}/{path}")));
-            let folder = format!("case{n}/{scope}");
-            let question = with(question, "scope", json!([folder.trim_end_matches('/')]));
+            if layout == Layout::Folders {
+                let grant = Scope::paths(&[format!("case{n}")]).unwrap();
+                project.force_a_grant_on_a_wider_index(grant);
+            }
+            let mut question = in_file(&own(n, "go"), &own(n, &layout.path(n, path)));
+            let folder = layout.path(n, scope);
+            if !folder.is_empty() {
+                question = with(question, "scope", json!([folder.trim_end_matches('/')]));
+            }
             let result = project.ask(question);
             assert_eq!(subjects(&result).len(), 1, "{files:?}");
             if (result.status == Status::Complete) != *is_complete {
@@ -1646,14 +1652,20 @@ fn other_answers(cases: &[Asked]) -> Vec<String> {
                 let files = files.collect::<Vec<_>>().join("| ");
                 let (places, _) = unresolved(&result);
                 wrong.push(format!(
-                    "complete should be {is_complete}: {places:?} {files}"
+                    "{layout:?}, complete should be {is_complete}: {places:?} {files}"
                 ));
             }
         }
         wrong
     };
     let numbered: Vec<_> = cases.iter().enumerate().collect();
-    let parts = numbered.chunks(30).map(<[_]>::to_vec).collect();
+    let folders = Layout::Folders.some_of(&numbered, is_whole());
+    let folders = folders.chunks(30);
+    let mut parts: Vec<_> = folders.map(|c| (Layout::Folders, c.to_vec())).collect();
+    for layout in Layout::ALONE {
+        let some = layout.some_of(&numbered, is_whole()).into_iter();
+        parts.extend(some.map(|case| (layout, vec![case])));
+    }
     on_threads(parts, ask).into_iter().flatten().collect()
 }
 
