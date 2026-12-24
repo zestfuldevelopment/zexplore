@@ -370,8 +370,8 @@ impl World<'_> {
     }
 
     /// What `name` means on a TypeScript class itself through a namespace that merged with it or
-    /// with a class above it, unless a member in between can hide that one. The facts do not
-    /// say whether such a member is static, so the answer is then a guess.
+    /// with a class above it. A static member in between hides that one, and one of the instance
+    /// does not. The facts do not say which it is, so the answer is then both.
     fn beside_class(
         &self,
         class: Item,
@@ -403,23 +403,25 @@ impl World<'_> {
             }
         }
         trail.leave();
-        if above.is_some() && !self.own_members(class, name).0.is_empty() {
-            trail.guessed = true;
-            return None;
+        let own = Found::items(self.declared_members(class, name, want));
+        match (self.filter(own, want, Language::TypeScript), above) {
+            (Some(own @ Found::Items(_)), Some(above)) => Some(own.and(above)),
+            (_, above) => above,
         }
-        above
     }
 
     /// What `this.name` or `super.name` means where the object is a `ty`. In a static method
     /// of a TypeScript class it is the class itself, which has what its namespaces export. The
-    /// facts do not say which it is, so the answer is a guess where both have the name.
+    /// facts do not say which it is, so the answer is both where both have the name.
     pub(super) fn on_this(&self, ty: Item, name: &str, want: Want, trail: &mut Trail) -> Found {
-        let beside = self.beside_class(ty, name, want, trail);
         let found = self.type_member(ty, name, want, trail);
-        trail.guessed |= beside.is_some();
-        match beside {
-            Some(beside) if found == Found::Missing => beside,
-            _ => found,
+        match (self.beside_class(ty, name, want, trail), found) {
+            (None, found) => found,
+            (Some(beside), Found::Missing) => {
+                trail.guessed = true;
+                beside
+            }
+            (Some(beside), found) => found.and(beside),
         }
     }
 
