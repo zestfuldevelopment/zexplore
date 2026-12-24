@@ -301,7 +301,36 @@ fn exp_cov_002_a_rust_pointer_stays_open() {
     for ty in written {
         let main = format!("pub mod a;\nuse a::A;\npub fn f(w: {ty}) {{ w.load(); }}\n");
         let files = [("src/a.rs", module), ("src/lib.rs", main.as_str())];
-        assert_eq!(linked_or_complete(&files, "load"), None, "{ty}");
+        assert_eq!(not_left_open(&files, "load"), None, "{ty}");
+    }
+
+    // A type from outside that no list names may lend the methods of what it is given.
+    let written = |head: &str, ty: &str| {
+        let main = format!("pub mod a;\nuse a::A;\n{head}pub fn f(w: {ty}) {{ w.load(); }}\n");
+        // The manifest names the dependencies, so their types are from outside.
+        let manifest = "[package]\nname = \"p\"\n[dependencies]\next = \"1\"\ntokio = \"1\"\n";
+        let files = [
+            ("src/a.rs", module),
+            ("src/lib.rs", main.as_str()),
+            ("Cargo.toml", manifest),
+        ];
+        not_left_open(&files, "load")
+    };
+    for (head, ty) in [
+        ("use ext::Guard;\n", "Guard<A>"),
+        ("use ext::Guard;\n", "Guard<crate::a::A>"),
+        ("use ext::Guard;\n", "Guard<Vec<A>>"),
+        ("use ext::Guard;\n", "&'static Guard<'_, u8, A>"),
+        ("use ext::Guard;\n", "Guard<dyn Fn(u8) -> A>"),
+        ("use ext::Guard;\nuse a::A as Same;\n", "Guard<Same>"),
+        ("use tokio::sync::OwnedMutexGuard;\n", "OwnedMutexGuard<A>"),
+    ] {
+        assert_eq!(written(head, ty), None, "{ty}");
+    }
+    // Given none of the project's types, it has none of their methods.
+    for ty in ["Guard<u8>", "Guard<'static, String>", "Vec<Option<u8>>"] {
+        let got = written("use ext::Guard;\n", ty);
+        assert_eq!(got.as_deref(), Some("taken for something else"), "{ty}");
     }
 
     // Nor is a pointer's own method taken for one of `A`.
@@ -596,19 +625,23 @@ fn exp_cov_002_a_method_that_a_trait_gives_a_type_of_the_language_is_not_outside
     assert_eq!(places, ["main.rs:9:7"]);
 }
 
-/// The reason if a file after the first is listed for `subject` of the first, or the answer is
-/// complete: the call in it must be neither taken for the subject nor for something else.
-fn linked_or_complete(files: &[(&str, &str)], subject: &str) -> Option<String> {
+/// What a call of `subject` in a file after the first is taken for, if not left open: a use of the
+/// first file's one, or of something else. A Rust answer is never complete, so only the list of
+/// open sites tells the second from an open call.
+fn not_left_open(files: &[(&str, &str)], subject: &str) -> Option<String> {
     let project = resolved("typed-open", files);
     let result = project.ask(in_file(subject, files[0].0));
     let answer = serde_json::to_value(&result).unwrap();
+    let elsewhere = |site: &serde_json::Value| site["citation"]["path"] != files[0].0;
     let mut sites = answer["answer"]["sites"].as_array().into_iter().flatten();
-    let listed = sites.any(|site| site["citation"]["path"] != files[0].0);
-    match (listed, result.status == Status::Complete) {
-        (true, _) => Some("listed".to_owned()),
-        (false, true) => Some("complete".to_owned()),
-        (false, false) => None,
+    if sites.any(elsewhere) {
+        return Some("listed".to_owned());
     }
+    let reasons = answer["completeness"]["reasons"].as_array();
+    let mut open = (reasons.into_iter().flatten())
+        .filter(|reason| reason["code"] == "unresolved_sites")
+        .flat_map(|reason| reason["sites"].as_array().into_iter().flatten());
+    (!open.any(elsewhere)).then(|| "taken for something else".to_owned())
 }
 
 /// The examples of the review of PR 127: what only looks like a wrapper of the language.
@@ -616,7 +649,7 @@ fn linked_or_complete(files: &[(&str, &str)], subject: &str) -> Option<String> {
 fn exp_cov_002_what_looks_like_a_wrapper_gives_no_link_and_no_complete_answer() {
     let mut wrong = vec![];
     let mut check = |files: &[(&str, &str)], subject: &str| {
-        if let Some(got) = linked_or_complete(files, subject) {
+        if let Some(got) = not_left_open(files, subject) {
             wrong.push(format!(
                 "{got}: {subject} with {:?}",
                 files[files.len() - 1].1

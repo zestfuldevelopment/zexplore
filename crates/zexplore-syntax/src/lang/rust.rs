@@ -164,7 +164,7 @@ fn visit(b: &mut Builder, node: Node, scope: ScopeId, depth: u32, attribute: Opt
         "parameter" | "let_declaration" => {
             let ty = node
                 .child_by_field_name("type")
-                .map(|t| base_type(b, t))
+                .map(|t| local_type(b, t))
                 .or_else(|| {
                     node.child_by_field_name("value")
                         .and_then(|v| constructor(b, v))
@@ -548,6 +548,21 @@ fn callee(b: &mut Builder, f: Node, scope: ScopeId, depth: u32) {
             b.indirect(kind, f, scope);
             walk(b, f, scope, depth + 1);
         }
+    }
+}
+
+/// The written type of a local without references. A generic one keeps its arguments, which the
+/// resolver needs: a type from outside may lend the methods of what it is given.
+fn local_type(b: &Builder, mut t: Node) -> String {
+    while t.kind() == "reference_type" {
+        match t.child_by_field_name("type") {
+            Some(inner) => t = inner,
+            None => return String::new(),
+        }
+    }
+    match t.kind() {
+        "generic_type" => b.text(t),
+        _ => base_type(b, t),
     }
 }
 

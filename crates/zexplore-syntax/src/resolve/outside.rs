@@ -29,9 +29,10 @@ const TYPESCRIPT_CONCRETE: &str = "Array ReadonlyArray Map ReadonlyMap Set Reado
     SharedArrayBuffer DataView Float32Array Float64Array Int16Array Int32Array Int8Array \
     Uint16Array Uint32Array Uint8Array Uint8ClampedArray";
 
-/// The Rust types whose values also have the methods of what they hold. What is held is not read,
-/// so a use through one of these stays open.
-const RUST_HOLDS: [&str; 11] = [
+/// Holders of the standard library whose values also have the methods of what they hold, so a use
+/// on one stays open. This list only ever makes an answer more careful: what is held is not read,
+/// and no link is made from it.
+const RUST_OPEN_HOLDERS: [&str; 11] = [
     "Box",
     "Rc",
     "Arc",
@@ -235,7 +236,8 @@ impl<'a> World<'a> {
         self.proven(is_concrete, Language::Python, last, member)
     }
 
-    /// A trait of the snapshot may give any type from outside a method.
+    /// A trait of the snapshot may give any type from outside a method, and a type from outside
+    /// that is given one of the snapshot's types may have its methods, as through `Deref`.
     fn rust_type(
         &self,
         file: usize,
@@ -249,9 +251,23 @@ impl<'a> World<'a> {
         if !matches!(found, Found::External | Found::Missing) {
             return found;
         }
-        let path = written.split('<').next().unwrap_or(written);
+        let (path, arguments) = written.split_once('<').unwrap_or((written, ""));
+        let path = path.trim_end_matches(':');
         let last = path.rsplit("::").next().unwrap_or_default().trim();
-        if RUST_HOLDS.contains(&last) {
+        if RUST_OPEN_HOLDERS.contains(&last) {
+            return Found::Missing;
+        }
+        let in_name = |c: char| c.is_alphanumeric() || matches!(c, '_' | ':' | '\'');
+        let mut given = arguments.split(|c| !in_name(c)).filter(|name| {
+            let is_word = matches!(*name, "" | "dyn" | "mut" | "const" | "impl" | "for" | "as");
+            !is_word && !name.starts_with('\'')
+        });
+        if given.any(|name| {
+            matches!(
+                self.named_type(file, scope, name.trim_matches(':'), at, trail),
+                Found::Items(_)
+            )
+        }) {
             return Found::Missing;
         }
         let is_outside = found == Found::External || self.builtin(file, scope, last);
