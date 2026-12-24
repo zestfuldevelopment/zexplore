@@ -870,6 +870,36 @@ fn exp_cov_002_a_loader_is_known_by_what_its_name_is_bound_to() {
             true,
         ),
         (
+            "getattr of a module",
+            "import second\ngetattr(second, 'ALL').save()\n",
+            true,
+        ),
+        (
+            "getattr of a load",
+            "from importlib import import_module\ngetattr(import_module(name), 'ALL').save()\n",
+            true,
+        ),
+        (
+            "further from a getattr",
+            "import second\ngetattr(second, 'ALL').sub.save()\n",
+            true,
+        ),
+        (
+            "the type renamed",
+            "from types import ModuleType as MT\ndef run(m: MT):\n    m.save()\n",
+            true,
+        ),
+        (
+            "a loader in capitals",
+            "from importlib import import_module as IM\ndef run(name):\n    m = IM(name)\n    m.save()\n",
+            true,
+        ),
+        (
+            "one of the module's own names",
+            "globals().get('a').save()\n",
+            true,
+        ),
+        (
             "another name from outside",
             "from os import path as im\nim(name).save()\n",
             false,
@@ -883,7 +913,12 @@ fn exp_cov_002_a_loader_is_known_by_what_its_name_is_bound_to() {
     let module = "def load():\n    pass\n\ndef save():\n    pass\n";
     let mut wrong = vec![];
     for (name, code, is_open) in cases {
-        let files = [("a.py", module), ("compat.py", renamed), ("main.py", code)];
+        let files = [
+            ("a.py", module),
+            ("second.py", "import a as ALL\n"),
+            ("compat.py", renamed),
+            ("main.py", code),
+        ];
         let project = resolved("renamed-loader", &files);
         let answer = project.ask(in_file("save", "a.py"));
         if (answer.status != Status::Complete) != *is_open {
