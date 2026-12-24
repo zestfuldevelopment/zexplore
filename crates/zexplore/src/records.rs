@@ -162,9 +162,6 @@ impl Subject {
     }
 }
 
-/// What [`Modules::imported`] says of an import that it cannot read.
-pub const ANY: &str = "*";
-
 /// The modules that the files here can be, for imports that the resolver did not find. It takes such
 /// a module for one from elsewhere. But a script can import the file beside it, a project can have
 /// more roots than the usual ones, and a bundler can give a folder any name.
@@ -216,76 +213,12 @@ impl Modules {
         !module.starts_with('.') && !self.found.contains(module) && self.may_have(module)
     }
 
-    /// The modules that the file may import and that may mean one of these without the resolver
-    /// knowing. One that this cannot read is [`ANY`]. It looks only at the text around the imports,
-    /// which is much quicker than reading the file as code, and rather finds too many.
-    pub fn imported(&self, bytes: &[u8]) -> BTreeSet<String> {
-        let mut found = BTreeSet::new();
-        let mut add = |module: &[u8]| {
-            let module = String::from_utf8_lossy(module);
-            if module == ANY || self.may_be_unsure(&module) {
-                found.insert(module.into_owned());
-            }
-        };
-        let is_in_module =
-            |b: &u8| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.') || *b > 127;
-        if self.language != Language::Python {
-            // `from "a"`, `import "a"`, `import("a")` or `require("a")`.
-            for start in memchr::memchr3_iter(b'"', b'\'', b'`', bytes) {
-                let before = bytes[..start].trim_ascii_end();
-                let call = before.strip_suffix(b"(").map(<[u8]>::trim_ascii_end);
-                // A comment can stand before the path or before the bracket.
-                let words: &[&[u8]] = match call {
-                    Some(_) => &[b"import", b"require", b"*/", b">"],
-                    None => &[b"from", b"import", b"*/"],
-                };
-                let before = call.unwrap_or(before);
-                if words.iter().any(|word| before.ends_with(word)) {
-                    let rest = &bytes[start + 1..];
-                    let end = rest.iter().position(|b| *b == bytes[start]);
-                    let path = &rest[..end.unwrap_or(rest.len())];
-                    let has_escape = path.contains(&b'\\');
-                    add(if has_escape { ANY.as_bytes() } else { path });
-                }
-            }
-            return found;
-        }
-        for at in memchr::memmem::find_iter(bytes, "import") {
-            let (before, after) = (&bytes[..at], &bytes[at + "import".len()..]);
-            let is_word = |b: Option<&u8>| b.is_some_and(|b| is_in_module(b) && *b != b'.');
-            if is_word(before.last()) || is_word(after.first()) {
-                continue;
-            }
-            let before = before.trim_ascii_end();
-            let start = before.iter().rposition(|b| !is_in_module(b));
-            let (rest, module) = before.split_at(start.map_or(0, |at| at + 1));
-            let rest = rest.trim_ascii_end();
-            if !module.is_empty() && rest.ends_with(b"from") {
-                add(module);
-                continue;
-            }
-            // `from a . b import c` is allowed, and a line can go on after `\`.
-            if module.starts_with(b".") || rest.ends_with(b".") || rest.ends_with(b"\\") {
-                add(ANY.as_bytes());
-                continue;
-            }
-            let line = after.split(|b| *b == b'\n').next().unwrap_or_default();
-            if line.contains(&b'\\') {
-                add(ANY.as_bytes());
-            }
-            for part in line.split(|b| matches!(b, b',' | b';')) {
-                let part = part.trim_ascii_start();
-                let end = part.iter().position(|b| !is_in_module(b));
-                let (module, rest) = part.split_at(end.unwrap_or(part.len()));
-                let has_more = rest.trim_ascii_start().starts_with(b".");
-                add(if has_more { ANY.as_bytes() } else { module });
-            }
-        }
-        found
-    }
-
     /// Whether one of the files or folders may be meant.
     pub fn may_have(&self, module: &str) -> bool {
+        // An escape can stand for any letter.
+        if module.contains('\\') {
+            return !self.by_part.is_empty();
+        }
         if self.language != Language::Python {
             // Node's own modules have a sign that no project can give to a file.
             return !module.starts_with("node:") && self.by_part.contains_key(&last_part(module));
@@ -332,98 +265,6 @@ pub fn last_part(path: &str) -> String {
     };
     let mut parts = path.rsplit('/').map(stem);
     parts.find(|part| part != "index").unwrap_or_default()
-}
-
-/// An import that the resolver takes for one from elsewhere, and that may be a file here.
-#[derive(Clone)]
-pub struct Unsure {
-    pub path: String,
-    pub at: Position,
-    pub module: String,
-    /// Whether the file uses what it gets as a whole, as in `register(module)`.
-    pub is_passed_on: bool,
-    /// Whether others get it from this file.
-    pub is_offered: bool,
-    /// What it is called there.
-    pub name: Option<String>,
-    /// Where its record would be.
-    record: Position,
-}
-
-impl Unsure {
-    /// Those in one file, before its records are asked.
-    pub fn all(path: &str, grammar: Grammar, bytes: &[u8], modules: &Modules) -> Vec<Unsure> {
-        let facts = extract(grammar, bytes);
-        // The resolver looks for a relative path itself, and one that it does not find is open.
-        let may_be = |module: &str| modules.may_be_unsure(module);
-        let imports: Vec<_> = facts.imports.iter().filter(|i| may_be(&i.module)).collect();
-        let whole = match imports.is_empty() {
-            true => BTreeSet::new(),
-            false => used_whole(&facts, bytes),
-        };
-        let is_python = grammar.language() == Language::Python;
-        let imported = imports.into_iter().map(|import| Unsure {
-            path: path.to_owned(),
-            at: import.at,
-            module: import.module.clone(),
-            // `export * as name from` gives the module a name that has no record.
-            is_passed_on: import.local_name.as_ref().is_some_and(|name| {
-                whole.contains(&name.text) || import.re_export && import.member.is_none()
-            }),
-            // In Python an imported name is one of the module's own.
-            is_offered: is_python || import.re_export,
-            name: (import.local_name.as_ref()).map(|name| name.text.clone()),
-            record: token(import).unwrap_or(import.at),
-        });
-        let required = facts
-            .modules
-            .required
-            .iter()
-            .filter(|path| may_be(&path.text));
-        let required = required.map(|module| Unsure {
-            path: path.to_owned(),
-            at: module.at,
-            module: module.text.clone(),
-            is_passed_on: facts.modules.whole.contains(&module.at),
-            is_offered: false,
-            name: None,
-            record: module.at,
-        });
-        imported.chain(required).collect()
-    }
-
-    /// Whether the resolver did not find a file for it.
-    pub fn has_no_target(&self, edges: &[StoredEdge]) -> bool {
-        let mut here = edges.iter().filter(|edge| edge.at == self.record);
-        !here.any(|edge| edge.to.is_some())
-    }
-}
-
-/// The names in the file that are used other than to read a member from them.
-fn used_whole(facts: &FileFacts, bytes: &[u8]) -> BTreeSet<String> {
-    let lines: Vec<&[u8]> = bytes.split(|b| *b == b'\n').collect();
-    let names = facts.modules.whole.iter().map(|at| {
-        let line = lines.get(at.line as usize - 1);
-        let rest = line.and_then(|line| line.get(at.column as usize - 1..));
-        let rest = String::from_utf8_lossy(rest.unwrap_or_default());
-        rest.chars().take_while(|c| is_in_name(*c)).collect()
-    });
-    names.collect()
-}
-
-/// Whether the file uses one of these members as a whole or gives it another name. No record says
-/// what the member is, because the resolver does not know what it stands for in its own file.
-pub fn uses_whole(names: &BTreeSet<&str>, grammar: Grammar, bytes: &[u8]) -> bool {
-    if !names.iter().any(|name| has(bytes, name)) {
-        return false;
-    }
-    let facts = extract(grammar, bytes);
-    let is_renamed = facts.imports.iter().any(|import| {
-        let member = import.member.as_ref().map(|member| &*member.text);
-        let name = import.local_name.as_ref().map(|name| &*name.text);
-        member.is_some_and(|member| names.contains(member)) && member != name
-    });
-    is_renamed || (used_whole(&facts, bytes).iter()).any(|name| names.contains(&**name))
 }
 
 /// The places in one file that have no record, in source order. `elsewhere_is_sure` says whether a

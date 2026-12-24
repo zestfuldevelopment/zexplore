@@ -10,7 +10,7 @@
 //!
 //! A text search reads the files on disk. The index keeps no text, and it says which bytes to
 //! expect.
-use crate::records::{ANY, Modules, Subject, Unsure, Wanted, may_name, uses_whole, without_record};
+use crate::records::{Modules, Subject, Wanted, may_name, without_record};
 use crate::request::{Accepted, Limits, Query};
 use crate::result::{
     Answer, Citation, Declaration, FailureCode, Gap, QueryResult, Reference, Symbol, TextMatch,
@@ -19,7 +19,7 @@ use crate::result::{
 use crate::text::{Encoding, Looked, Names, look_at, places};
 use crate::unread::Paths;
 use memchr::memmem::Finder;
-use std::cell::{Cell, OnceCell, RefCell};
+use std::cell::{Cell, OnceCell};
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
 use std::path::PathBuf;
@@ -28,8 +28,8 @@ use zexplore_index::RULES;
 use zexplore_index::data::{identifiers, is_listed};
 use zexplore_index::snapshot::{ContentState, Sha256, Snapshot, WORKTREE_RULE};
 use zexplore_index::store::{
-    DefinitionKey, First, Open, OpenError, Problem, Reader, StoredDefinition, StoredFile,
-    StoredSite, View,
+    DefinitionKey, First, Open, OpenError, OutsideImport, Problem, Reader, StoredDefinition,
+    StoredFile, StoredSite, View,
 };
 use zexplore_index::worktree::{
     Entry, Known, ListError, Listing, Scope, Worktree, changes, digest,
@@ -236,8 +236,7 @@ impl Engine {
             elsewhere,
             read: BTreeMap::new(),
             modules: OnceCell::new(),
-            may_import: OnceCell::new(),
-            unsure: RefCell::default(),
+            unsure: OnceCell::new(),
             offering: BTreeMap::new(),
             limits: &accepted.limits,
             started,
@@ -270,6 +269,10 @@ impl Engine {
                     if !work.changed.insert(path) {
                         return Err(Failed(FailureCode::InternalError, text));
                     }
+                    // What this attempt found may rest on the file.
+                    work.modules = OnceCell::new();
+                    work.unsure = OnceCell::new();
+                    work.offering.clear();
                 }
             }
         }
@@ -367,10 +370,8 @@ struct Work<'a> {
     read: BTreeMap<String, Vec<u8>>,
     /// The files as modules, in the language of the symbol.
     modules: OnceCell<Modules>,
-    /// What [`Work::may_import_from_here`] found, once it was needed.
-    may_import: OnceCell<Vec<(String, BTreeSet<String>)>>,
-    /// The imports of a file that may be a file here and have no target, for those that were read.
-    unsure: RefCell<BTreeMap<String, Vec<Unsure>>>,
+    /// What [`Work::unsure_imports`] found, once it was needed.
+    unsure: OnceCell<Vec<OutsideImport>>,
     /// What [`Work::modules_that_offer`] found, for a symbol and the file that offers it as well.
     offering: BTreeMap<(DefinitionKey, Option<String>), (BTreeSet<String>, bool)>,
     limits: &'a Limits,
@@ -889,9 +890,9 @@ impl Work<'_> {
         if has_failed.get() || missing.is_empty() && skipped.is_empty() {
             is_outside = self.has_unsure_import(&subject.path)?;
             if is_outside && escapes {
-                let inside = |path: &str, _: &BTreeSet<String>| self.scope.contains(path);
-                let inside = self.unsure_imports(&subject.path, inside)?;
-                missing.extend(inside.into_iter().map(|import| (import.path, import.at)));
+                let inside = self.unsure_imports(&subject.path)?.iter();
+                let inside = inside.filter(|import| self.scope.contains(&import.path));
+                missing.extend(inside.map(|import| (import.path.clone(), import.at)));
             } else if is_outside {
                 let (files, passed_on) = self.follow_unsure(subject, offering)?;
                 offering = files;
@@ -995,15 +996,12 @@ impl Work<'_> {
         &mut self,
         subject: &StoredDefinition,
         mut offering: BTreeSet<String>,
-    ) -> Result<(BTreeSet<String>, Option<Unsure>), Stop> {
+    ) -> Result<(BTreeSet<String>, Option<OutsideImport>), Stop> {
         let language = grammar(&subject.path)?.language();
         loop {
             let modules = Modules::new(language, offering.iter().map(String::as_str));
             let mut more = BTreeSet::new();
-            let may_mean = |_: &str, imported: &BTreeSet<String>| {
-                (imported.iter()).any(|module| module == ANY || modules.may_have(module))
-            };
-            let mut unsure = self.unsure_imports(&subject.path, may_mean)?;
+            let mut unsure = self.unsure_imports(&subject.path)?.to_vec();
             unsure.retain(|import| modules.may_have(&import.module));
             for import in &unsure {
                 if import.is_passed_on {
@@ -1018,17 +1016,19 @@ impl Work<'_> {
                 }
             }
             if more.is_empty() {
-                // In Python it is also an attribute of the file that imports it.
+                // In Python it is also an attribute of the file that imports it. No record says what
+                // the member of a file is, if the resolver does not know what it stands for there.
                 let is_python = language == Language::Python;
                 let offered = unsure.iter().filter(|_| is_python);
                 let names = offered.clone().filter_map(|import| import.name.as_deref());
-                let names = BTreeSet::from_iter(names);
-                let look = |path: &str, bytes: &[u8]| {
-                    uses_whole(&names, Grammar::from_path(path)?, bytes).then_some(())
-                };
-                let is_used = !names.is_empty()
-                    && (self.look_in(language, look).into_iter())
-                        .any(|(_, looked)| matches!(looked, Looked::At(Some(()))));
+                let mut is_used = false;
+                for name in names
+                    .flat_map(|name| name.split('.'))
+                    .collect::<BTreeSet<_>>()
+                {
+                    let files = self.view.whole_name(name)?;
+                    is_used |= files.iter().any(|path| self.is_indexed(path, language));
+                }
                 let first = offered.clone().next();
                 return Ok((offering, first.filter(|_| is_used).cloned()));
             }
@@ -1039,29 +1039,6 @@ impl Work<'_> {
         }
     }
 
-    /// The files in the language of `of` that may import what the resolver takes for a module from
-    /// elsewhere and what may be a file that the caller may read, each with these modules. A data
-    /// file has no names to import.
-    fn may_import_from_here(&self, of: &str) -> Result<&[(String, BTreeSet<String>)], Stop> {
-        if let Some(found) = self.may_import.get() {
-            return Ok(found);
-        }
-        let language = grammar(of)?.language();
-        let modules = self.modules_here(language);
-        let look = |_: &str, bytes: &[u8]| {
-            let imported = modules.imported(bytes);
-            (!imported.is_empty()).then_some(imported)
-        };
-        let looked = self.look_in(language, look).into_iter();
-        // The caller names the limit. The search for the name looks at the same files and says which
-        // it could not read.
-        let found = looked.filter_map(|(path, looked)| match looked {
-            Looked::At(Some(imported)) => Some((path, imported)),
-            _ => None,
-        });
-        Ok(self.may_import.get_or_init(|| found.collect()))
-    }
-
     fn modules_here(&self, language: Language) -> &Modules {
         self.modules.get_or_init(|| {
             let all = self.indexed.keys().chain(self.elsewhere.indexed.keys());
@@ -1070,99 +1047,35 @@ impl Work<'_> {
         })
     }
 
-    /// The imports without a target that may be a file here, in the files that pass `which`.
-    fn unsure_imports(
-        &self,
-        of: &str,
-        which: impl Fn(&str, &BTreeSet<String>) -> bool,
-    ) -> Result<Vec<Unsure>, Stop> {
-        let files = self.may_import_from_here(of)?.iter();
-        let files: Vec<&str> = files
-            .filter(|(path, imported)| which(path, imported))
-            .map(|(path, _)| path.as_str())
-            .collect();
-        self.read_unsure(of, &files)?;
-        let read = self.unsure.borrow();
-        let found = files.iter().filter_map(|path| read.get(*path)).flatten();
-        Ok(found.cloned().collect())
+    /// The imports and loads without a target that may be a file here, in the language of `of` and
+    /// in the files that the caller may read. They come from the index, as the target of each other
+    /// import does.
+    fn unsure_imports(&self, of: &str) -> Result<&[OutsideImport], Stop> {
+        if let Some(found) = self.unsure.get() {
+            return Ok(found);
+        }
+        let language = grammar(of)?.language();
+        let modules = self.modules_here(language);
+        let mut found = self.view.outside_imports()?;
+        found.retain(|import| {
+            self.is_indexed(&import.path, language) && modules.may_be_unsure(&import.module)
+        });
+        Ok(self.unsure.get_or_init(|| found))
+    }
+
+    /// Whether the caller may read the file, it is in the language, and the index knows what is in
+    /// it now. A changed file is a reason of its own.
+    fn is_indexed(&self, path: &str, language: Language) -> bool {
+        let is_current = match self.scope.contains(path) {
+            true => self.is_current(path),
+            false => self.elsewhere.indexed.contains_key(path),
+        };
+        is_current && Grammar::from_path(path).is_some_and(|g| g.language() == language)
     }
 
     /// Whether any file has such an import.
     fn has_unsure_import(&self, of: &str) -> Result<bool, Stop> {
-        let has_one = || self.unsure.borrow().values().any(|found| !found.is_empty());
-        let files = self.may_import_from_here(of)?.iter();
-        let files: Vec<&str> = files.map(|(path, _)| path.as_str()).collect();
-        // Mostly one of the first files has one.
-        let (mut files, mut most) = (&files[..], 8);
-        while !files.is_empty() && !has_one() {
-            let (part, rest) = files.split_at(most.min(files.len()));
-            self.read_unsure(of, part)?;
-            (files, most) = (rest, most * 4);
-        }
-        Ok(has_one())
-    }
-
-    /// Reads these files as code, those that were not read before.
-    fn read_unsure(&self, of: &str, files: &[&str]) -> Result<(), Stop> {
-        let new = files
-            .iter()
-            .filter(|path| !self.unsure.borrow().contains_key(**path));
-        let entry = |path: &str| self.indexed.get(path).or(self.elsewhere.indexed.get(path));
-        let new: Vec<(String, &Sha256)> = new
-            .filter_map(|path| match entry(path) {
-                Some(Entry::File { sha256 }) => Some((path.to_string(), sha256)),
-                _ => None,
-            })
-            .collect();
-        if new.is_empty() {
-            return Ok(());
-        }
-        let modules = self.modules_here(grammar(of)?.language());
-        let (wall_ms, started) = (self.limits.wall_ms, self.started);
-        let looked = look_at(
-            &self.engine.worktree,
-            &new,
-            || is_late(wall_ms, started),
-            |path, bytes| Some(Unsure::all(path, Grammar::from_path(path)?, bytes, modules)),
-        );
-        for ((path, _), looked) in new.into_iter().zip(looked) {
-            let mut found = match looked {
-                Looked::At(found) => found.unwrap_or_default(),
-                _ => vec![],
-            };
-            if !found.is_empty() {
-                let edges = self.view.edges(&path)?;
-                found.retain(|import| import.has_no_target(&edges));
-            }
-            self.unsure.borrow_mut().insert(path, found);
-        }
-        Ok(())
-    }
-
-    /// Looks at every file in the language that the caller may read, inside the requested scope or
-    /// outside it.
-    fn look_in<T: Send>(
-        &self,
-        language: Language,
-        look: impl Fn(&str, &[u8]) -> Option<T> + Sync,
-    ) -> Vec<(String, Looked<Option<T>>)> {
-        let has_language = |path: &str| {
-            let grammar = Grammar::from_path(path);
-            grammar.is_some_and(|grammar| grammar.language() == language)
-        };
-        let all = self.indexed.iter().chain(&self.elsewhere.indexed);
-        let files: Vec<_> = all
-            .filter(|(path, _)| has_language(path))
-            .filter_map(|(path, entry)| match entry {
-                Entry::File { sha256 } => Some((path.clone(), sha256)),
-                _ => None,
-            })
-            .collect();
-        let (wall_ms, started) = (self.limits.wall_ms, self.started);
-        let is_late = || is_late(wall_ms, started);
-        let looked = look_at(&self.engine.worktree, &files, is_late, look);
-        let paths = files.iter().map(|(path, _)| path.clone());
-        paths.zip(looked).collect()
+        Ok(!self.unsure_imports(of)?.is_empty())
     }
 
     /// Lists the loads in the requested files and counts all of them.

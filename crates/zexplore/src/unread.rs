@@ -31,8 +31,9 @@ impl Paths {
     /// Whether the file imports one of the modules and may take more from it than members by their
     /// names. What is not sure counts.
     pub fn may_be_passed_on(&self, bytes: &[u8]) -> bool {
-        // UTF-16 has a zero beside each ASCII letter.
-        let letters: Vec<u8> = bytes.iter().copied().filter(|b| *b != 0).collect();
+        // UTF-16 has a zero beside each ASCII letter, and a line can end with two characters.
+        let is_letter = |b: &u8| !matches!(b, 0 | b'\r');
+        let letters: Vec<u8> = bytes.iter().copied().filter(is_letter).collect();
         let text = String::from_utf8_lossy(&letters);
         let may_be = |text: &str| match self.language {
             Language::Python => self.in_python(text),
@@ -81,7 +82,17 @@ impl Paths {
                 after.len() < rest.len() && takes_all(after)
             })
         };
-        self.has_index && is_dots(text)
+        // What gives a module by the text of its name can stand anywhere in the file.
+        let has_loader = [
+            "import_module",
+            "__import__",
+            "modules",
+            "runpy",
+            "importlib",
+        ]
+        .iter()
+        .any(|word| text.contains(word));
+        self.has_index && (is_dots(text) || has_loader)
             || names.any(|name| {
                 text.match_indices(name.as_str()).any(|(at, _)| {
                     let (before, after) = (&text[..at], &text[at + name.len()..]);
@@ -94,10 +105,15 @@ impl Paths {
                     let since =
                         since.filter(|since| !before[..before.len() - since.len()].ends_with('@'));
                     let is_imported = since.is_some_and(|since| {
+                        let lines = since.split('\n');
+                        let code = lines.map(|line| line.split('#').next().unwrap_or(line));
+                        let since = code.collect::<Vec<_>>().join("\n");
                         let is_open = since.contains('(') && !since.contains(')');
                         is_open || !since.replace("\\\n", " ").contains('\n')
                     });
-                    is_imported || takes_all(after.trim_start_matches(|c| is_word(c) || c == '.'))
+                    has_loader
+                        || is_imported
+                        || takes_all(after.trim_start_matches(|c| is_word(c) || c == '.'))
                 })
             })
     }

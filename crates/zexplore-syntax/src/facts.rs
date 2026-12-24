@@ -289,6 +289,10 @@ pub struct ModuleUses {
     /// whole. Any module of the language may be reached through them.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub computed_loads: Vec<Position>,
+    /// The names at the places of `whole` with all that is written before them: `pkg.first` in
+    /// `register(pkg.first)`. One that starts with a dot begins with something else than a name.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub whole_paths: BTreeSet<String>,
 }
 
 impl ModuleUses {

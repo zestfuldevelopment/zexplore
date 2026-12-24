@@ -1087,61 +1087,6 @@ fn exp_cov_003_a_module_that_is_passed_on_may_come_back_through_an_unsure_import
     }
 }
 
-/// The quick look at the text of a file must not miss an import that the parser sees.
-#[test]
-fn exp_cov_003_the_quick_look_misses_no_import() {
-    let python = Modules::new(Language::Python, ["app/first.py", "top.py"].into_iter());
-    for (text, expected) in [
-        ("import first\n", true),
-        ("import os, first as f\n", true),
-        ("import os; import first\n", true),
-        ("if a: import first\n", true),
-        ("import app.first\n", false),
-        ("import os, \\\n    first\n", true),
-        ("from first import go\n", true),
-        ("from first import(go)\n", true),
-        ("from first import (\n    go,\n)\n", true),
-        ("from first \\\n    import go\n", true),
-        ("from\tfirst\timport\tgo\n", true),
-        ("from x . first import go\n", true),
-        ("import x . first\n", true),
-        ("from first import *", true),
-        // The resolver finds these, or looks for them itself.
-        ("import top\n", false),
-        ("from .first import go\n", false),
-        ("from . import first\n", false),
-        ("import firsts\n", false),
-        ("important = first\n", false),
-    ] {
-        assert_eq!(
-            !python.imported(text.as_bytes()).is_empty(),
-            expected,
-            "{text}"
-        );
-    }
-    let typescript = Modules::new(Language::TypeScript, ["src/first.ts"].into_iter());
-    for (text, expected) in [
-        ("import { go } from \"@/first\";", true),
-        ("import { go } from'@/first';", true),
-        ("import \"@/first\";", true),
-        ("export * from \"@/first\";", true),
-        ("import f = require(\"@/first\");", true),
-        ("const f = await import(`@/first`);", true),
-        ("import { go } from /* here */ \"@/first\";", true),
-        ("import { go } from \"@/f\\u0069rst\";", true),
-        ("import { go } from \"./first\";", false),
-        ("import { go } from \"react\";", false),
-        ("const f = require /* here */ (\"@/first\");", true),
-        ("const f = require(/* here */ \"@/first\");", true),
-        ("const f = require<First>(\"@/first\");", true),
-        ("const f = \"first\";", false),
-        ("describe(\"first\", run);", false),
-    ] {
-        let found = !typescript.imported(text.as_bytes()).is_empty();
-        assert_eq!(found, expected, "{text}");
-    }
-}
-
 /// The setter of `size` stands apart from its getter. An answer about `size` lists it in
 /// `declarations`, so it is no place without a record. `sizes` has a similar name.
 #[test]

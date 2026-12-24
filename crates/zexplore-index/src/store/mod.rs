@@ -3,10 +3,12 @@
 //! A writer publishes each generation in one transaction, and a reader answers from one read
 //! transaction, so it sees a whole generation or none (EXP-RES-001, EXP-PLAT-004). An index that
 //! never published is [`OpenError::NoIndex`] and never an empty answer (EXP-COV-003).
+mod outside;
 mod place;
 mod tables;
 
 use crate::snapshot::{Sha256, Snapshot};
+pub use outside::OutsideImport;
 pub use place::{ACCESS_DIGITS, FORMAT, WAIT};
 use place::{InUse, Place, Purpose};
 use rusqlite::{Connection, ErrorCode, FileControl, OpenFlags, Transaction, TransactionBehavior};
@@ -191,6 +193,14 @@ impl View<'_> {
     /// whole, in the order of the paths.
     pub fn computed_loads(&self) -> Result<Vec<(String, Position)>, OpenError> {
         tables::computed_loads(&self.tx)
+    }
+    /// The imports and loads that the resolver found no file for.
+    pub fn outside_imports(&self) -> Result<Vec<OutsideImport>, OpenError> {
+        tables::outside_imports(&self.tx)
+    }
+    /// The Python files that use this name for all that it stands for, or give it another name.
+    pub fn whole_name(&self, name: &str) -> Result<Vec<String>, OpenError> {
+        tables::whole_name(&self.tx, name)
     }
     /// The sites that keep an answer from being complete, in the files that pass `in_file`. A token
     /// counts once, and the rows are all open edges of the first `limit` tokens.
