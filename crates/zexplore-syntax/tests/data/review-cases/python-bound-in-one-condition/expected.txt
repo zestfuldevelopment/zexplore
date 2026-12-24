@@ -1,0 +1,39 @@
+# What stands under a condition may be left out. Then pick is what another statement or the file
+# around a class leaves there, step and size are those of Base, and input is the builtin. only and
+# lone have nothing behind them: the use reaches them or fails. sizes is assigned in any case.
+attributes.py:5 Base implements Syntactic -> attributes.py#Base
+attributes.py:9 sizes references Syntactic -> attributes.py#Sub.sizes
+attributes.py:10 size references Unresolved unresolved Ambiguous
+attributes.py:10 sizes references Syntactic -> attributes.py#Sub.sizes
+attributes.py:15 size references Syntactic -> attributes.py#Alone.size
+attributes.py:16 size references Unresolved unresolved Ambiguous
+attributes.py:17 size references Syntactic -> attributes.py#Alone.size
+attributes.py:18 Sub references Syntactic -> attributes.py#Sub
+attributes.py:18 size references Unresolved unresolved Ambiguous
+classes.py:6 step calls Inferred ~> classes.py#Base.step [classes.py#Sub.step]
+classes.py:6 stop calls Syntactic -> classes.py#Base.stop
+classes.py:7 Base implements Syntactic -> classes.py#Base
+classes.py:9 step overrides Syntactic -> classes.py#Base.step
+classes.py:10 step calls Unresolved unresolved Ambiguous [classes.py#Sub.step]
+classes.py:10 stop calls Syntactic -> classes.py#Base.stop
+classes.py:11 Sub calls Syntactic -> classes.py#Sub
+classes.py:11 step calls Unresolved unresolved Ambiguous [classes.py#Sub.step]
+classes.py:15 pick calls Unresolved unresolved Ambiguous [classes.py#Outer.pick]
+classes.py:21 Two implements Syntactic -> classes.py#Two
+classes.py:22 open overrides Inferred -> classes.py#Two.open
+classes.py:26 Alone calls Syntactic -> classes.py#Alone
+classes.py:26 lone calls Inferred -> classes.py#Alone.lone
+guarded.py:4 pick calls Unresolved unresolved Ambiguous [guarded.py#pick]
+guarded.py:8 only calls Syntactic -> guarded.py#only
+guarded.py:11 input calls Unresolved unresolved Ambiguous [guarded.py#input]
+twice.py:3 pick imports Syntactic -> other.py#pick
+twice.py:5 pick imports Syntactic -> other.py#pick
+twice.py:6 pick calls Unresolved unresolved Ambiguous [other.py#pick]
+uses.py:1 guarded imports Syntactic -> guarded.py#
+uses.py:2 twice imports Syntactic -> twice.py#
+uses.py:3 guarded references Syntactic -> guarded.py#
+uses.py:3 pick calls Syntactic -> guarded.py#pick~2
+uses.py:4 guarded references Syntactic -> guarded.py#
+uses.py:4 only calls Syntactic -> guarded.py#only
+uses.py:5 twice references Syntactic -> twice.py#
+uses.py:5 pick calls Unresolved unresolved Ambiguous [other.py#pick]

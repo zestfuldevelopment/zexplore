@@ -568,7 +568,12 @@ fn exp_cov_002_what_is_not_listed_as_harmless_passes_a_module_on() {
         ("vars by a key", "f = vars()[key]\n", true),
         ("on the left of in", "found = globals() in seen\n", true),
         ("a key with an escape", "f = globals()['l\\x6fad']\n", true),
-        ("another key", "f = globals()['save']\n", false),
+        ("another key", "f = globals()['save']\n", true),
+        (
+            "another key, read and called",
+            "globals()['save'].run()\n",
+            false,
+        ),
         ("a key set", "globals()[key] = 1\n", false),
         ("a key deleted", "del globals()[key]\n", false),
         ("updated", "globals().update(x=1)\n", false),
@@ -739,5 +744,116 @@ fn exp_cov_002_what_is_not_listed_as_harmless_passes_a_module_on() {
         ),
     ];
     wrong.extend(wrong_of(loaded, PYTHON, PYTHON_RUN, "py"));
+    let chain = [
+        ("second.py", "import mid\n"),
+        ("mid.py", "import a as ALL\n"),
+    ];
+    let out = "register(getattr(second, 'mid').ALL)\n";
+    let passed: &[Case] = &[
+        (
+            "read from a getattr",
+            &chain,
+            &format!("import second\n{out}"),
+            true,
+        ),
+        (
+            "a written key kept",
+            &[],
+            "import a\nregister(globals()['a'])\n",
+            true,
+        ),
+        (
+            "a written key of a star",
+            &second,
+            "from second import *\nx = globals()['ALL']\n",
+            true,
+        ),
+        (
+            "control: a written key read and called",
+            &[],
+            "import a\nglobals()['a'].other()\n",
+            false,
+        ),
+    ];
+    wrong.extend(wrong_of(passed, PYTHON, PYTHON_RUN, "py"));
+    let builtins: &[Case] = &[
+        (
+            "from the builtins",
+            &[],
+            "register(__builtins__.__import__(name))\n",
+            true,
+        ),
+        (
+            "from the builtins, a written path",
+            &[],
+            "register(__builtins__.__import__('a'))\n",
+            true,
+        ),
+        (
+            "from the builtins among the module's names",
+            &[],
+            "register(globals()['__builtins__'].__import__(name))\n",
+            true,
+        ),
+        (
+            "from the builtins by a key",
+            &[],
+            "register(__builtins__['__import__'](name))\n",
+            true,
+        ),
+        (
+            "from the builtins by getattr",
+            &[],
+            "register(getattr(__builtins__, '__import__')(name))\n",
+            true,
+        ),
+        (
+            "control: a call with a name",
+            &[],
+            "register(name)\n",
+            false,
+        ),
+    ];
+    wrong.extend(wrong_of(builtins, PYTHON, PYTHON_RUN, "py"));
+    let outer = [("outer.ts", "export * as inner from './a';\n")];
+    let escaped: &[Case] = &[
+        (
+            "an escape in a key",
+            &outer,
+            "import * as ns from './outer';\nconst { \\u0069nner: i } = ns;\nregister(i);\n",
+            true,
+        ),
+        (
+            "an escape in an import",
+            &outer,
+            "import { \\u0069nner as i } from './outer';\nregister(i);\n",
+            true,
+        ),
+        (
+            "an escape in an import of its own name",
+            &outer,
+            "import { \\u0069nner } from './outer';\nregister(inner);\n",
+            true,
+        ),
+        (
+            "an escape in a re-export",
+            &outer,
+            "export { \\u0069nner as i } from './outer';\n",
+            true,
+        ),
+        (
+            "an escape in a member",
+            &outer,
+            "import * as ns from './outer';\nregister(ns.\\u0069nner);\n",
+            true,
+        ),
+        (
+            "an escape in a shorthand",
+            &outer,
+            "import * as ns from './outer';\nconst { \\u0069nner } = ns;\nregister(inner);\n",
+            true,
+        ),
+    ];
+    wrong.extend(wrong_of(escaped, TYPESCRIPT, TYPESCRIPT_RUN, "ts"));
     assert_eq!(wrong, [""; 0]);
 }

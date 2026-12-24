@@ -1,4 +1,4 @@
 # A method and a field called retry. Client writes its __init__, so its keyword is a
-# parameter. Row may take its fields as keywords: decorators are not read.
+# parameter. Row has no decorator that says so, but may take its fields as keywords.
 a.py:7 retry none
 a.py:8 retry references Inferred -> a.py#Row.retry

@@ -9,8 +9,8 @@ use super::{Item, Key, World};
 use crate::edges::{Edge, EdgeKind, Outcome, Reason, Target};
 use crate::evidence::EvidenceClass;
 use crate::facts::{
-    Binding, DefinitionId, Holds, Import, Language, Position, Qualifier, ScopeId, ScopeKind, Site,
-    SiteKind, SymbolKind, Token,
+    Binding, Dataclass, DefinitionId, Holds, Import, Language, Means, Position, Qualifier, ScopeId,
+    ScopeKind, Site, SiteKind, SymbolKind, Token,
 };
 
 use EvidenceClass::{Inferred, Syntactic};
@@ -51,7 +51,7 @@ impl World<'_> {
         let (file, qualified_name) = match item {
             Item::Def(f, d) => (f, self.files[f].facts.definitions[d].qualified_name.clone()),
             Item::File(f) => (f, String::new()),
-            Item::Dir(_) => return None,
+            Item::Dir(_) | Item::Open => return None,
         };
         Some(Target {
             path: self.files[file].path.clone(),
@@ -77,6 +77,7 @@ impl World<'_> {
                 let dir = &self.python_dirs[d];
                 dir.rsplit('/').next().unwrap_or_default().to_string()
             }
+            Item::Open => String::new(),
         }
     }
 
@@ -321,7 +322,10 @@ impl World<'_> {
                     Found::Local { scope, .. } if call => {
                         match self.runs_nothing_named(file, scope, name, at, trail) {
                             true => Answer::Nothing,
-                            false => Answer::Unresolved(Reason::FunctionValue),
+                            false => {
+                                let named = self.named_in(file, scope, name, trail);
+                                Answer::Among(Reason::FunctionValue, named)
+                            }
                         }
                     }
                     Found::Local { .. } => Answer::Nothing,
@@ -330,8 +334,8 @@ impl World<'_> {
                     Found::Missing => self.unknown(file, site.scope, &site.name),
                 }
             }
-            Qualifier::Write => self.written(file, site.scope, name),
-            Qualifier::Global { write: true } => self.written(file, 0, name),
+            Qualifier::Write => self.written(file, site.scope, name, trail),
+            Qualifier::Global { write: true } => self.written(file, 0, name, trail),
             Qualifier::Global { write: false } => {
                 let module = Site {
                     qualifier: Qualifier::None,
@@ -437,7 +441,7 @@ impl World<'_> {
                 let found = self.annotated_type(file, site.scope, written, at, trail);
                 match found {
                     Found::External if !keyword => Answer::External,
-                    Found::Items(_) => match found.one() {
+                    Found::Items(ref all) => match found.one() {
                         Some(ty) if self.is_instance_of(ty) => {
                             match self.type_member(ty, name, Want::Value, trail) {
                                 Found::Items(items) if keyword => {
@@ -451,6 +455,23 @@ impl World<'_> {
                                 Found::Items(items) => Answer::To(items, Syntactic),
                                 _ if keyword => Answer::Nothing,
                                 _ => Answer::Unresolved(Reason::NotFound),
+                            }
+                        }
+                        // One of several, and a class among them may take the field.
+                        None if keyword => {
+                            let mut fields = Vec::new();
+                            for ty in all.iter().filter(|ty| self.is_instance_of(**ty)) {
+                                if let Found::Items(items) =
+                                    self.type_member(*ty, name, Want::Value, trail)
+                                    && let Answer::To(found, _) =
+                                        self.dataclass_field(*ty, items, trail)
+                                {
+                                    fields.extend(found);
+                                }
+                            }
+                            match fields.is_empty() {
+                                true => Answer::Nothing,
+                                false => Answer::Among(Reason::Ambiguous, fields),
                             }
                         }
                         _ => Answer::Nothing,
@@ -467,15 +488,166 @@ impl World<'_> {
     }
 
     /// The field that a Python keyword names, where a call of the class takes its fields: it
-    /// does so through a generated `__init__`, as of a dataclass. Whether one is generated is
-    /// not read, so this is a guess, and no `__init__` may be written.
+    /// does so through a generated `__init__`, as of a dataclass. Where the source does not show
+    /// that one is generated and runs, this is a guess, and no `__init__` may be written.
     fn dataclass_field(&self, class: Item, mut items: Vec<Item>, trail: &mut Trail) -> Answer {
         items.retain(|i| self.kind_of(*i) == Some(SymbolKind::Field));
-        let written = self.type_member(class, "__init__", Want::Call, trail) != Found::Missing;
+        // The decorator writes a new one, whatever the classes above have.
+        let generated = self.dataclass(class, trail).is_some_and(|of| of.init);
+        if let [field] = items[..]
+            && generated
+            && self.takes_field(class, field, trail)
+        {
+            return Answer::To(items, Syntactic);
+        }
+        let written =
+            !generated && self.type_member(class, "__init__", Want::Call, trail) != Found::Missing;
         match items.is_empty() || written {
             true => Answer::Nothing,
             false => Answer::To(items, Inferred),
         }
+    }
+
+    /// Whether the source shows that a call of `class`, a dataclass with a generated `__init__`,
+    /// takes `field` as a keyword. The class has it itself or from another dataclass, and
+    /// nothing comes between the call and that `__init__`.
+    fn takes_field(&self, class: Item, field: Item, trail: &mut Trail) -> bool {
+        let Item::Def(file, d) = field else {
+            return false;
+        };
+        let facts = self.files[file].facts;
+        let definition = &facts.definitions[d];
+        let Some(owner) = facts.scopes[definition.scope].definition else {
+            return false;
+        };
+        // Code elsewhere may put something else in the place of any of these.
+        let set = |name: &str| {
+            self.note(Key::Replaced(name.to_string()));
+            self.assigned_outside.contains(&(Language::Python, name))
+        };
+        let made = self
+            .dataclass(Item::Def(file, owner), trail)
+            .and_then(|of| of.fields.get(&definition.name.text));
+        let is_plain = match made {
+            None => false,
+            Some(None) => true,
+            Some(Some((by, at))) => {
+                !set("field")
+                    && self.of_dataclasses(file, definition.scope, by, *at, "field", trail)
+            }
+        };
+        let methods = ["__init__", "__new__"];
+        is_plain
+            && !set("dataclass")
+            && !methods.iter().any(|m| set(m) || self.replaced(class, m))
+            && self.order(class, trail).is_some_and(|order| {
+                order.iter().all(|above| match above {
+                    Ancestor::Class(above) => self.makes_plainly(*above),
+                    // Its head is that of a class here, which is looked at in its turn.
+                    Ancestor::Unknown(..) => true,
+                })
+            })
+    }
+
+    /// Whether the head and the body of a Python class leave a call to `__init__` alone: no
+    /// `__new__`, no metaclass, and no base that is not here, which might have either.
+    fn makes_plainly(&self, class: Item) -> bool {
+        let Item::Def(f, d) = class else { return false };
+        let facts = self.files[f].facts;
+        let Some(body) = facts.definitions[d].body else {
+            return false;
+        };
+        let here = &facts.scopes[body];
+        let sites = self.bases.get(&(f, body)).map_or(&[][..], Vec::as_slice);
+        // A keyword, `*bases` and `make()` are written there and are no site.
+        here.bases.len() == sites.len()
+            && !here.names.contains_key("__new__")
+            && !here
+                .bases
+                .iter()
+                .any(|base| base.contains('=') || base.starts_with("**"))
+            && sites.iter().all(|site| {
+                let base = &facts.sites[*site];
+                self.base(f, *site, &mut Trail::new()).one().is_some()
+                    || base.name.text == "object"
+                        && base.qualifier == Qualifier::None
+                        && self.builtin(f, facts.definitions[d].scope, "object")
+            })
+    }
+
+    /// What the decorator says about this class, if it is the one of the standard library.
+    fn dataclass(&self, class: Item, trail: &mut Trail) -> Option<&Dataclass> {
+        let Item::Def(file, d) = class else {
+            return None;
+        };
+        let facts = self.files[file].facts;
+        let definition = &facts.definitions[d];
+        let mut all = facts.dataclasses.iter();
+        let of = all.find(|of| of.name_at == definition.name.at)?;
+        let scope = definition.scope;
+        self.of_dataclasses(file, scope, &of.decorator, of.at, "dataclass", trail)
+            .then_some(of)
+    }
+
+    /// Whether `written` can only mean `member` of the standard library's `dataclasses`.
+    fn of_dataclasses(
+        &self,
+        file: usize,
+        scope: ScopeId,
+        written: &str,
+        at: Position,
+        member: &str,
+        trail: &mut Trail,
+    ) -> bool {
+        let facts = self.files[file].facts;
+        let (module, name) = match written.rsplit_once('.') {
+            Some((module, name)) => (Some(module), name),
+            None => (None, written),
+        };
+        let head = module.unwrap_or(name);
+        // Whatever else could have the name, this has to be the only thing that it means.
+        let found = self.lexical(file, scope, head, at, Want::Value, trail);
+        if found != Found::External || module.is_some() && name != member {
+            return false;
+        }
+        let bound = std::iter::successors(Some(scope), |s| facts.scopes[*s].parent)
+            .find_map(|s| facts.scopes[s].names.get(head));
+        let is_real = |binding: &Binding| match binding {
+            Binding::Import(i) => {
+                let import = &facts.imports[*i];
+                let taken = import.member.as_ref().map(|m| m.text.as_str());
+                import.module == "dataclasses" && taken == module.is_none().then_some(member)
+            }
+            _ => false,
+        };
+        let outside = |binding: &Binding| match binding {
+            Binding::Import(i) => self.import(file, *i, &mut Trail::new()) == Found::External,
+            _ => false,
+        };
+        // Of several bindings, `lexical` has ruled out those inside the repository.
+        let bound = bound.into_iter().flatten();
+        let mut outside = bound.filter(|b| outside(b)).peekable();
+        outside.peek().is_some() && outside.all(is_real)
+    }
+
+    /// What the definitions and imports among the bindings of a local name stand for.
+    fn named_in(&self, file: usize, scope: ScopeId, name: &str, trail: &mut Trail) -> Vec<Item> {
+        let bound = self.files[file].facts.scopes[scope].names.get(name);
+        let mut items = Vec::new();
+        for binding in bound.into_iter().flatten() {
+            match binding {
+                Binding::Definition(d) => items.push(Item::Def(file, *d)),
+                Binding::Import(i) => {
+                    if let Found::Items(found) = self.import(file, *i, trail) {
+                        items.extend(found);
+                    }
+                }
+                Binding::Local { .. } => {}
+            }
+        }
+        items.sort();
+        items.dedup();
+        items
     }
 
     /// Whether a call of this local can only run a function written in place or one from
@@ -511,6 +683,11 @@ impl World<'_> {
         match facts.language {
             Language::Rust => locals.next_back().is_some_and(&mut harmless),
             _ => {
+                // A definition or an import of the name may be what runs.
+                let mut others = bound.into_iter().flatten();
+                if others.any(|binding| !matches!(binding, Binding::Local { .. })) {
+                    return false;
+                }
                 let all: Vec<_> = locals.collect();
                 !all.is_empty() && all.into_iter().all(harmless)
             }
@@ -550,7 +727,7 @@ impl World<'_> {
     /// declares it, from `scope` outwards. There is a certain link only if that is all that
     /// binds the name. With an import, a function, a class or a type alias beside it, in
     /// either order, there is none, as none of them is used by giving the name another value.
-    fn written(&self, file: usize, scope: ScopeId, name: &str) -> Answer {
+    fn written(&self, file: usize, scope: ScopeId, name: &str, trail: &mut Trail) -> Answer {
         let facts = self.files[file].facts;
         let mut at = Some(scope);
         while let Some(s) = at {
@@ -571,22 +748,20 @@ impl World<'_> {
                         && variable(binding).is_none()
                 };
                 // After `global name`, what a function imports or defines is the module's.
+                let rebound = facts.rebound.iter().filter(|rebound| rebound.scope == s);
+                let mut again = rebound.filter_map(|rebound| rebound.names.get(name));
+                let again = again.next();
                 let through_global = || {
-                    facts.sites.iter().any(|site| {
-                        matches!(site.qualifier, Qualifier::Global { write: true })
-                            && site.name.text == name
-                            && facts.scopes[site.scope]
-                                .names
-                                .get(name)
-                                .is_some_and(|b| b.iter().any(other))
-                    })
+                    let mut again = again.into_iter().flatten();
+                    again.any(|bound| bound.through_global && bound.means != Means::Other)
                 };
                 // A star import may bring the name.
-                let starred = || {
-                    facts
-                        .imports
+                let mut starred = || match again {
+                    Some(again) => again
                         .iter()
-                        .any(|i| i.scope == s && i.member.is_none() && i.local_name.is_none())
+                        .any(|bound| self.may_come_by_star(file, name, bound, trail)),
+                    None => { facts.imports.iter() }
+                        .any(|i| i.scope == s && i.member.is_none() && i.local_name.is_none()),
                 };
                 let own: Vec<Item> = bound.iter().filter_map(variable).collect();
                 let shared = bound.iter().any(other) || s == 0 && (through_global() || starred());
@@ -804,6 +979,8 @@ impl World<'_> {
                         true => self.python_reaches(below, class, name, after),
                         false => own,
                     };
+                    // Its class body puts something else in the method's place.
+                    hidden |= members.contains(&Item::Open);
                     found.extend(
                         members
                             .into_iter()
@@ -929,10 +1106,16 @@ impl World<'_> {
                         (written.as_str(), ty)
                     }
                 };
+                // `m: ModuleType` or `m = IM(x)`: a module, and not which, whatever the file
+                // calls the type or the loader.
+                let is_module = |name: &str| name.ends_with("ModuleType") || gives_a_module(name);
                 match ty {
-                    // The type says that the value is a module, and not which.
                     Found::External
-                        if language == Language::Python && written.ends_with("ModuleType") =>
+                        if language == Language::Python
+                            && (is_module(written)
+                                || self
+                                    .imported_name(file, scope, written, 0)
+                                    .is_some_and(|name| is_module(&name))) =>
                     {
                         Answer::Unresolved(Reason::UntypedReceiver)
                     }
@@ -959,6 +1142,9 @@ impl World<'_> {
                     };
                     return Answer::Among(Reason::Ambiguous, among);
                 };
+                if item == Item::Open {
+                    return Answer::Unresolved(Reason::UntypedReceiver);
+                }
                 let kind = self.kind_of(item);
                 let module = matches!(kind, None | Some(SymbolKind::Module));
                 match self.member(item, name, want, trail) {
@@ -1030,6 +1216,9 @@ impl World<'_> {
         let [item] = items[..] else {
             return Answer::To(items, Syntactic);
         };
+        if item == Item::Open {
+            return Answer::To(items, Syntactic);
+        }
         // In an object of a subtype, another class can come in between.
         let (reached, _) = self.reached_below(class, name, true);
         let others: Vec<Item> = reached.iter().copied().filter(|o| *o != item).collect();
@@ -1052,6 +1241,7 @@ impl World<'_> {
         use SymbolKind::*;
         if let Answer::To(items, evidence) = &answer
             && let [item] = items[..]
+            && item != Item::Open
             && (self.is_property(item)
                 || !matches!(
                     self.kind_of(item),
@@ -1140,7 +1330,7 @@ impl World<'_> {
                 EvidenceClass::Unresolved,
             ),
             Answer::To(items, class) => match items[..] {
-                [item] => match self.target(item) {
+                [item] if item != Item::Open => match self.target(item) {
                     Some(to) => (Outcome::Exact { to }, class),
                     None => return,
                 },
@@ -1379,9 +1569,13 @@ impl World<'_> {
             };
             let overridden = supers.into_iter().find_map(|base| {
                 match self.type_member(base, name, Want::Call, trail) {
-                    Found::Items(items) => items
-                        .into_iter()
-                        .find(|i| self.kind_of(*i) == Some(SymbolKind::Method)),
+                    Found::Items(items) => {
+                        // One of several is a guess.
+                        trail.guessed |= items.len() > 1;
+                        items
+                            .into_iter()
+                            .find(|i| self.kind_of(*i) == Some(SymbolKind::Method))
+                    }
                     _ => None,
                 }
             });
@@ -1409,6 +1603,7 @@ fn gives_a_module(callee: &str) -> bool {
     let (of, last) = callee.rsplit_once('.').unwrap_or(("", callee));
     matches!(
         last,
-        "import_module" | "__import__" | "module_from_spec" | "run_module" | "run_path"
+        // `getattr` gives whatever the name holds, also a module.
+        "import_module" | "__import__" | "module_from_spec" | "run_module" | "run_path" | "getattr"
     ) || matches!(last, "get" | "pop" | "setdefault") && of.ends_with("modules")
 }
