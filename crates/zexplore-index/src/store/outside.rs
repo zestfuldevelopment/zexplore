@@ -4,6 +4,7 @@
 //! engine has to know then whether the file uses it as a whole or hands it on.
 
 use std::collections::BTreeSet;
+use unicode_normalization::UnicodeNormalization;
 use zexplore_syntax::facts::{FileFacts, Import, Language, Position};
 
 /// An import or a load without a file.
@@ -94,22 +95,24 @@ fn has_all(used: &str, module: &str) -> bool {
     }
 }
 
-/// The names that a Python file uses as a whole or gives another name. An imported name is an
-/// attribute of the file that imports it, so another file can take it there.
-pub(super) fn whole_names(facts: &FileFacts) -> BTreeSet<String> {
+/// The names that a Python file uses as a whole, and those that a relative import gives another name
+/// without a record of what they are. Of other such imports [`imports`] has the new name. An imported
+/// name is an attribute of the file that imports it, so another file can take it there. The names
+/// are in Unicode form NFKC, as Python compares them.
+pub(super) fn whole_names(facts: &FileFacts, found: impl Fn(Position) -> bool) -> BTreeSet<String> {
     if facts.language != Language::Python {
         return BTreeSet::new();
     }
     let renamed = facts.imports.iter().filter_map(|import| {
         let member = import.member.as_ref()?;
         let is_same = import.local_name.as_ref().map(|name| &name.text) == Some(&member.text);
-        (!is_same).then(|| member.text.clone())
+        let is_known = !import.module.starts_with('.') || found(record(import));
+        (!is_same && !is_known).then(|| member.text.clone())
     });
     let whole = facts.modules.whole_paths.iter();
-    whole
-        .map(|used| last(used).to_owned())
-        .chain(renamed)
-        .collect()
+    // The last name says what is used: `register(package.module)` hands on `module`.
+    let names = whole.map(|used| last(used).to_owned()).chain(renamed);
+    names.map(|name| name.nfkc().collect()).collect()
 }
 
 #[cfg(test)]
@@ -137,6 +140,25 @@ mod tests {
         found
     }
 
+    /// Whether `first` is recorded. `firsts` is the similar name, and `known` has a target.
+    #[test]
+    fn exp_cov_002_a_name_is_recorded_where_all_of_it_is_used() {
+        for (text, expected) in [
+            ("use(pkg.first)\n", true),
+            ("use(pkg.\u{fb01}rst)\n", true),
+            ("use(pkg.firsts)\npkg.first.go()\n", false),
+            ("from . import first as f\nf.go()\n", true),
+            ("from . import first\nfirst.go()\n", false),
+            // The import itself is recorded with its new name.
+            ("from pkg import first as f\nf.go()\n", false),
+        ] {
+            let facts = extract(Grammar::Python, text.as_bytes());
+            let has = |found| whole_names(&facts, |_| found).contains("first");
+            assert_eq!(has(false), expected, "{text}");
+            assert_eq!(has(true), expected && !text.starts_with("from"), "{text}");
+        }
+    }
+
     /// Every form that names a module, and the similar name `firsts` beside `first`.
     #[test]
     fn exp_cov_002_each_module_without_a_file_is_recorded() {
@@ -161,6 +183,8 @@ mod tests {
             ("import pkg.first\nuse(pkg.first.go)\n", "pkg.first"),
             ("import pkg.first\nuse(other.first)\n", "pkg.first"),
             ("import pkg.first as f\nuse(f)\n", "pkg.first whole"),
+            // One letter that Python reads as `fi`.
+            ("import first\nuse(\u{fb01}rst)\n", "first whole"),
             ("from first import (\n    go,\n)\nuse(go)\n", "first whole"),
             ("from first import *\n", "first"),
             (
@@ -186,6 +210,10 @@ mod tests {
         }
         for (text, expected) in [
             ("import { go } from \"@/first\";", "@/first"),
+            (
+                "import * as first from \"@/first\";\nuse(f\\u0069rst);",
+                "@/first whole",
+            ),
             (
                 "import * as m from // mapped\n  \"@/first\";\nuse(m);",
                 "@/first whole",

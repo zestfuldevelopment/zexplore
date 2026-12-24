@@ -1570,7 +1570,7 @@ fn cover(mut table: Table, columns: &[(&[usize], Fill)]) -> (Vec<Case>, BTreeMap
 }
 
 /// Runs the work on four threads and returns what each part gave.
-fn on_threads<T: Send, R: Send>(parts: Vec<T>, work: impl Fn(T) -> R + Sync) -> Vec<R> {
+pub(super) fn on_threads<T: Send, R: Send>(parts: Vec<T>, work: impl Fn(T) -> R + Sync) -> Vec<R> {
     let (parts, found) = (Mutex::new(parts.into_iter()), Mutex::new(vec![]));
     std::thread::scope(|scope| {
         for _ in 0..4 {

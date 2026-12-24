@@ -10,7 +10,7 @@
 //!
 //! A text search reads the files on disk. The index keeps no text, and it says which bytes to
 //! expect.
-use crate::records::{Modules, Subject, Wanted, may_name, without_record};
+use crate::records::{Modules, Subject, Wanted, may_name, module_name, without_record};
 use crate::request::{Accepted, Limits, Query};
 use crate::result::{
     Answer, Citation, Declaration, FailureCode, Gap, QueryResult, Reference, Symbol, TextMatch,
@@ -352,6 +352,14 @@ fn lines_in(bytes: &[u8]) -> u32 {
     u32::try_from(lines.max(1)).unwrap_or(u32::MAX)
 }
 
+/// What can hand a symbol on.
+#[derive(Clone)]
+struct Offering {
+    files: BTreeSet<String>,
+    /// What these modules are called where another file imports or exports them.
+    names: BTreeSet<String>,
+}
+
 struct Work<'a> {
     engine: &'a Engine,
     view: &'a View<'a>,
@@ -373,7 +381,7 @@ struct Work<'a> {
     /// What [`Work::unsure_imports`] found, once it was needed.
     unsure: OnceCell<Vec<OutsideImport>>,
     /// What [`Work::modules_that_offer`] found, for a symbol and the file that offers it as well.
-    offering: BTreeMap<(DefinitionKey, Option<String>), (BTreeSet<String>, bool)>,
+    offering: BTreeMap<(DefinitionKey, Option<String>), (Offering, bool)>,
     limits: &'a Limits,
     started: Instant,
 }
@@ -939,7 +947,7 @@ impl Work<'_> {
         about: &Subject,
         names: &BTreeSet<String>,
         path_of: &str,
-        offering: &BTreeSet<String>,
+        offering: &Offering,
     ) -> Result<bool, Stop> {
         let wanted = Wanted::new(names);
         // If this fails, no such record is a proof.
@@ -949,7 +957,10 @@ impl Work<'_> {
         };
         let unsupported = &self.elsewhere.unsupported;
         // A file that no parser here reads can also pass a whole module on.
-        let modules = Paths::new(grammar(path_of)?.language(), offering);
+        let modules = Paths::new(grammar(path_of)?.language(), &offering.files);
+        // It can take the module by the name that another file gives it.
+        let is_named =
+            |bytes: &[u8]| !offering.names.is_empty() && may_name(&offering.names, bytes);
         let files = self.elsewhere.indexed.iter();
         let files: Vec<_> = files
             .filter(|(path, _)| Grammar::from_path(path).is_some() || unsupported.contains(*path))
@@ -966,7 +977,10 @@ impl Work<'_> {
             |path, bytes| match Grammar::from_path(path) {
                 Some(grammar) => wanted.places(grammar, bytes).map(Ok),
                 None => {
-                    (may_name(names, bytes) || modules.may_be_passed_on(bytes)).then_some(Err(()))
+                    let may_be = may_name(names, bytes)
+                        || is_named(bytes)
+                        || modules.may_be_passed_on(bytes);
+                    may_be.then_some(Err(()))
                 }
             },
         );
@@ -997,11 +1011,11 @@ impl Work<'_> {
     fn follow_unsure(
         &mut self,
         subject: &StoredDefinition,
-        mut offering: BTreeSet<String>,
-    ) -> Result<(BTreeSet<String>, Option<OutsideImport>), Stop> {
+        mut offering: Offering,
+    ) -> Result<(Offering, Option<OutsideImport>), Stop> {
         let language = grammar(&subject.path)?.language();
         loop {
-            let modules = Modules::new(language, offering.iter().map(String::as_str));
+            let modules = Modules::new(language, offering.files.iter().map(String::as_str));
             let mut more = BTreeSet::new();
             let mut unsure = self.unsure_imports(&subject.path)?.to_vec();
             unsure.retain(|import| modules.may_have(&import.module));
@@ -1009,7 +1023,7 @@ impl Work<'_> {
                 if import.is_passed_on {
                     return Ok((offering, Some(import.clone())));
                 }
-                if import.is_offered && !offering.contains(&import.path) {
+                if import.is_offered && !offering.files.contains(&import.path) {
                     more.insert(import.path.clone());
                 }
                 // Another file may use it as a whole.
@@ -1018,25 +1032,33 @@ impl Work<'_> {
                 }
             }
             if more.is_empty() {
+                if language != Language::Python {
+                    // A file that offers a module under a name is offered again, and no record says
+                    // what others do with that name.
+                    let again = unsure.into_iter().find(|import| import.is_offered);
+                    let again = again.filter(|_| !offering.names.is_empty());
+                    return Ok((offering, again));
+                }
                 // In Python it is also an attribute of the file that imports it. No record says what
                 // the member of a file is, if the resolver does not know what it stands for there.
-                let is_python = language == Language::Python;
-                let offered = unsure.iter().filter(|_| is_python);
-                let names = offered.clone().filter_map(|import| import.name.as_deref());
+                // It can be a package that has one of the other modules as its member.
+                let written = unsure.iter().filter_map(|import| import.name.as_deref());
+                let written = written.flat_map(|name| name.split('.')).map(str::to_owned);
+                offering.names.extend(written);
+                let modules = offering.files.iter().map(|path| module_name(path));
                 let mut is_used = false;
-                for name in names
-                    .flat_map(|name| name.split('.'))
-                    .collect::<BTreeSet<_>>()
-                {
-                    let files = self.view.whole_name(name)?;
+                for name in modules.chain(offering.names.iter().cloned()) {
+                    let files = self.view.whole_name(&name)?;
                     is_used |= files.iter().any(|path| self.is_indexed(path, language));
                 }
-                let first = offered.clone().next();
-                return Ok((offering, first.filter(|_| is_used).cloned()));
+                let first = unsure.into_iter().next();
+                return Ok((offering, first.filter(|_| is_used)));
             }
             for path in more {
-                offering.extend(self.modules_that_offer(subject, Some(&path))?.0);
-                offering.insert(path);
+                let found = self.modules_that_offer(subject, Some(&path))?.0;
+                offering.files.extend(found.files);
+                offering.names.extend(found.names);
+                offering.files.insert(path);
             }
         }
     }
@@ -1140,14 +1162,16 @@ impl Work<'_> {
         &mut self,
         subject: &StoredDefinition,
         also: Option<&str>,
-    ) -> Result<(BTreeSet<String>, bool), Stop> {
+    ) -> Result<(Offering, bool), Stop> {
         let asked = (subject.key, also.map(str::to_owned));
         if let Some(found) = self.offering.get(&asked) {
             return Ok(found.clone());
         }
         let mut modules = self.modules_around(subject)?;
         if modules.is_empty() {
-            return Ok((BTreeSet::from([subject.path.clone()]), false));
+            let files = BTreeSet::from([subject.path.clone()]);
+            let names = BTreeSet::new();
+            return Ok((Offering { files, names }, false));
         }
         modules.extend(also.map(|path| (path.to_owned(), String::new())));
         let grant = &self.engine.worktree.grant;
@@ -1155,10 +1179,11 @@ impl Work<'_> {
         let python = grammar(&subject.path)?.language() == Language::Python;
         let offering = |key| -> Result<_, Stop> {
             let paths = self.view.offered_by(key, python)?.into_iter();
-            let paths = paths.filter(|path| grant.contains(path));
-            Ok(paths.map(|path| (path, String::new())))
+            Ok(paths.filter(|(path, _)| grant.contains(path)))
         };
-        modules.extend(offering(subject.key)?);
+        let file = |(path, _)| (path, String::new());
+        modules.extend(offering(subject.key)?.map(file));
+        let mut names = BTreeSet::new();
         let mut seen = BTreeSet::new();
         let mut is_passed_on = false;
         // Once one is passed on, the others change nothing.
@@ -1192,10 +1217,12 @@ impl Work<'_> {
                 let open = self.view.open_sites(Open::Named(last), 1, elsewhere)?;
                 is_passed_on |= !open.rows.is_empty();
             }
-            modules.extend(offering(module.key)?);
+            let by: Vec<_> = offering(module.key)?.collect();
+            names.extend(by.iter().filter_map(|(_, name)| name.clone()));
+            modules.extend(by.into_iter().map(file));
         }
-        let files = seen.into_iter().map(|(path, _)| path);
-        let found = (files.collect::<BTreeSet<_>>(), is_passed_on);
+        let files = seen.into_iter().map(|(path, _)| path).collect();
+        let found = (Offering { files, names }, is_passed_on);
         self.offering.insert(asked, found.clone());
         Ok(found)
     }

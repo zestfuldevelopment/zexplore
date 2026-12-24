@@ -7,6 +7,7 @@ use crate::snapshot::Sha256;
 use crate::worktree::{Entry, sha256};
 use rusqlite::{Connection, OptionalExtension, Params, Row, Statement, Transaction, params};
 use std::collections::{BTreeMap, BTreeSet};
+use unicode_normalization::UnicodeNormalization;
 use zexplore_syntax::edges::{Edge, EdgeKind, Outcome, Reason, Target};
 use zexplore_syntax::evidence::EvidenceClass;
 use zexplore_syntax::facts::{
@@ -474,8 +475,8 @@ impl Update<'_> {
         facts: &FileFacts,
         found: impl Fn(Position) -> bool,
     ) -> Result<bool, OpenError> {
-        let imports = outside::imports(facts, found);
-        let names = outside::whole_names(facts);
+        let imports = outside::imports(facts, &found);
+        let names = outside::whole_names(facts, &found);
         let old_imports = self
             .0
             .prepare_cached(
@@ -855,28 +856,31 @@ fn first_sites(
     Ok(found)
 }
 
-/// The files that export this target again, each once, and with `imports` also those that
-/// import it, as the target or as a candidate. Far fewer rows than all the sites of a module that
-/// much code uses.
+/// The files that export this target again, and with `imports` also those that import it, as the
+/// target or as a candidate. Each comes once for each name that it gives the target, and without one
+/// for `export * from "./a"`. Far fewer rows
+/// than all the sites of a module that much code uses.
 pub(super) fn offered_by(
     db: &Connection,
     target: DefinitionKey,
     imports: bool,
-) -> Result<Vec<String>, OpenError> {
+) -> Result<Vec<(String, Option<String>)>, OpenError> {
     let again = number(&KINDS, EdgeKind::ReExports);
     let taken = match imports {
         true => number(&KINDS, EdgeKind::Imports),
         false => again,
     };
     let mut find = db.prepare_cached(
-        "SELECT f.path FROM edge e JOIN file f ON f.id = e.file
+        "SELECT f.path, COALESCE(e.alias, iif(e.name GLOB '.*', NULL, e.name)) FROM edge e JOIN file f ON f.id = e.file
          WHERE e.target = ?1 AND e.kind IN (?2, ?3)
          UNION
-         SELECT f.path FROM candidate c
+         SELECT f.path, COALESCE(e.alias, iif(e.name GLOB '.*', NULL, e.name)) FROM candidate c
          JOIN edge e USING (file, line, column, kind, n) JOIN file f ON f.id = e.file
          WHERE c.target = ?1 AND e.kind IN (?2, ?3)",
     )?;
-    let paths = find.query_map(params![target.0, again, taken], |r| r.get(0))?;
+    let paths = find.query_map(params![target.0, again, taken], |r| {
+        Ok((r.get(0)?, r.get(1)?))
+    })?;
     Ok(paths.collect::<Result<_, _>>()?)
 }
 
@@ -927,6 +931,7 @@ pub(super) fn whole_name(db: &Connection, name: &str) -> Result<Vec<String>, Ope
         "SELECT f.path FROM whole_name w JOIN file f ON f.id = w.file WHERE w.name = ?
          ORDER BY f.path",
     )?;
+    let name: String = name.nfkc().collect();
     let paths = find.query_map([name], |r| r.get(0))?;
     Ok(paths.collect::<Result<_, _>>()?)
 }

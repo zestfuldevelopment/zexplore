@@ -48,13 +48,14 @@ impl Paths {
         let is_quote = |c: char| matches!(c, '"' | '\'' | '`');
         let ends = text.match_indices(is_quote);
         ends.into_iter().any(|(end, quote)| {
-            // The text up to the quote before it, whether or not a string starts there.
-            let before = &text[..end];
-            let start = before.rfind(|c: char| is_quote(c) || c.is_whitespace());
-            let Some(start) = start.filter(|&start| before[start..].starts_with(quote)) else {
+            // The text up to the same sign before it, whether or not a string starts there. A path
+            // can have a space or another quotation mark in it.
+            let Some(start) = text[..end].rfind(quote) else {
                 return false;
             };
-            let path = &before[start + 1..];
+            // `./a.js?v=2` loads the file `a.js`.
+            let path = &text[start + 1..end];
+            let path = path.split(['?', '#']).next().unwrap_or(path);
             let last = path.rsplit('/').next().unwrap_or(path);
             let is_folder = self.has_index && !path.is_empty() && matches!(last, "" | "." | "..");
             // A string of dots is often another path. It is a module right after an import.
@@ -117,8 +118,13 @@ impl Paths {
                         let is_open = since.contains('(') && !since.contains(')');
                         is_open || !since.replace("\\\n", " ").contains('\n')
                     });
+                    // `package.module`, other than in `from package.module import name`.
+                    let is_member = before.ends_with('.')
+                        && !after.trim_start().starts_with("import")
+                        && !after.starts_with('.');
                     has_loader
                         || is_imported
+                        || is_member
                         || takes_all(after.trim_start_matches(|c| is_word(c) || c == '.'))
                 })
             })
@@ -298,6 +304,10 @@ mod tests {
             ("const { load } = require(\"./plugins\"), all = 1;", true),
             ("register({ load } = require(\"./plugins\"));", true),
             ("load(\"./pl\\u0075gins\");", true),
+            ("module.exports = require(\"../my app/plugins\");", true),
+            ("module.exports = require(\"../a's app/plugins.js\");", true),
+            ("export * from './plugins.js?v=2';", true),
+            ("const { load } = require(\"../my app/plugins\");", false),
             ("jest.mock(\"./plugins\", { load });", true),
             (
                 "import { load } from \"./other\";\nregister(\"@/plugins\");",
@@ -331,6 +341,7 @@ mod tests {
             ("export const p = await import(/* any */ name);", true),
             ("const load = require;\nregister(load(name));", true),
             ("run({ require, name });", true),
+            ("const load = require\r\nregister(load(name))", true),
             (
                 "import { createRequire as make } from \"node:module\";\nregister(make(url)(name));",
                 true,
@@ -396,6 +407,8 @@ mod tests {
                 "register(importlib.import_module(\n    \"app.plugins\"))\n",
                 true,
             ),
+            ("import app\nregister(app.plugins)\n", true),
+            ("import app\napp.plugins.load()\n", false),
             ("from app.plugins import load\nregister(load)\n", false),
             ("from app.plugins import (load, save)\n", false),
             ("import app.plugins_old\n", false),
@@ -413,6 +426,7 @@ mod tests {
                 "from importlib import import_module as load\nregister(load(name))\n",
                 true,
             ),
+            ("load = import_module\r\nregister(load(name))\r\n", true),
             ("register(import_module(\"app.other\"))\n", false),
             ("register(sys.modules[__name__])\n", true),
             // A licence.

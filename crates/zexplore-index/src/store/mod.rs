@@ -177,12 +177,13 @@ impl View<'_> {
     pub fn references(&self, target: DefinitionKey) -> Result<Vec<StoredSite>, OpenError> {
         tables::references(&self.tx, target)
     }
-    /// The files that export this definition again, and with `imports` those that import it too.
+    /// The files that export this definition again, and with `imports` those that import it too,
+    /// each with the name that it has there, if any.
     pub fn offered_by(
         &self,
         target: DefinitionKey,
         imports: bool,
-    ) -> Result<Vec<String>, OpenError> {
+    ) -> Result<Vec<(String, Option<String>)>, OpenError> {
         tables::offered_by(&self.tx, target, imports)
     }
     /// The sites where this module is passed on whole: it is the target there, or a candidate.
