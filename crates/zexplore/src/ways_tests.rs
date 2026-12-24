@@ -437,7 +437,10 @@ mod typescript {
             ),
             (
                 "export const c = b.a",
-                at_top(format!("export const KEPT = {whole};\n"), vec!["KEPT"]),
+                at_top(
+                    format!("export const KEPT = {whole};\n"),
+                    vec!["KEPT", "HELD"],
+                ),
             ),
             (
                 "export default { c: b }",
@@ -527,29 +530,29 @@ mod typescript {
             (
                 "{ a: c } = b",
                 some.map(|(a, rest)| {
-                    format!("const {{ {a}: KEPT }} = {it};\n{}()", member("KEPT", rest))
+                    format!("const {{ {a}: HELD }} = {it};\n{}()", member("HELD", rest))
                 }),
             ),
             (
                 "{ 'a': c } = b",
                 some.map(|(a, rest)| {
                     format!(
-                        "const {{ \"{a}\": KEPT }} = {it};\n{}()",
-                        member("KEPT", rest)
+                        "const {{ \"{a}\": HELD }} = {it};\n{}()",
+                        member("HELD", rest)
                     )
                 }),
             ),
             (
                 "({ a: c } = b)",
                 some.map(|(a, rest)| {
-                    let text = format!("let KEPT: any;\n({{ {a}: KEPT }} = {it});\n");
-                    format!("{text}{}()", member("KEPT", rest))
+                    let text = format!("let HELD: any;\n({{ {a}: HELD }} = {it});\n");
+                    format!("{text}{}()", member("HELD", rest))
                 }),
             ),
-            ("c = b.a", Ok(format!("const KEPT = {whole};\nKEPT()"))),
+            ("c = b.a", Ok(format!("const HELD = {whole};\nHELD()"))),
             (
                 "c = b",
-                Ok(format!("const KEPT = {it};\n{}()", member("KEPT", given))),
+                Ok(format!("const HELD = {it};\n{}()", member("HELD", given))),
             ),
             ("f(b.a)()", Ok(format!("{same}same({whole})()"))),
             (
@@ -568,7 +571,7 @@ mod typescript {
                 "{ a: c } = b, a with an escape",
                 some.map(|(a, rest)| {
                     let a = respelled(a);
-                    format!("const {{ {a}: KEPT }} = {it};\n{}()", member("KEPT", rest))
+                    format!("const {{ {a}: HELD }} = {it};\n{}()", member("HELD", rest))
                 }),
             ),
             (
@@ -576,8 +579,8 @@ mod typescript {
                 some.map(|(a, rest)| {
                     let a = respelled(a);
                     format!(
-                        "const {{ \"{a}\": KEPT }} = {it};\n{}()",
-                        member("KEPT", rest)
+                        "const {{ \"{a}\": HELD }} = {it};\n{}()",
+                        member("HELD", rest)
                     )
                 }),
             ),
@@ -595,38 +598,38 @@ mod typescript {
             (
                 "{ ...b }",
                 last.map(|(_, before)| {
-                    format!("{pick}const KEPT = {{ ...{before} }};\npick(KEPT)()")
+                    format!("{pick}const HELD = {{ ...{before} }};\npick(HELD)()")
                 }),
             ),
             (
                 "{ a: c } = b, f(c)",
                 deep.map(|(a, rest)| {
-                    let taken = format!("const {{ {a}: KEPT }} = {it};\n");
-                    format!("{pick}{taken}pick({})()", member("KEPT", rest))
+                    let taken = format!("const {{ {a}: HELD }} = {it};\n");
+                    format!("{pick}{taken}pick({})()", member("HELD", rest))
                 }),
             ),
             (
                 "{ a: c } = b, a with an escape, f(c)",
                 deep.map(|(a, rest)| {
-                    let taken = format!("const {{ {}: KEPT }} = {it};\n", respelled(a));
-                    format!("{pick}{taken}pick({})()", member("KEPT", rest))
+                    let taken = format!("const {{ {}: HELD }} = {it};\n", respelled(a));
+                    format!("{pick}{taken}pick({})()", member("HELD", rest))
                 }),
             ),
             (
                 "({ a: c } = b), f(c)",
                 deep.map(|(a, rest)| {
-                    let taken = format!("let KEPT: any;\n({{ {a}: KEPT }} = {it});\n");
-                    format!("{pick}{taken}pick({})()", member("KEPT", rest))
+                    let taken = format!("let HELD: any;\n({{ {a}: HELD }} = {it});\n");
+                    format!("{pick}{taken}pick({})()", member("HELD", rest))
                 }),
             ),
             (
                 "{ a: { ...c } } = b",
                 deep.map(|(a, rest)| {
                     let nested = rest.iter().rev();
-                    let nested = nested.fold("{ ...KEPT }".to_owned(), |inner, name| {
+                    let nested = nested.fold("{ ...HELD }".to_owned(), |inner, name| {
                         format!("{{ {name}: {inner} }}")
                     });
-                    format!("{pick}const {{ {a}: {nested} }} = {it};\npick(KEPT)()")
+                    format!("{pick}const {{ {a}: {nested} }} = {it};\npick(HELD)()")
                 }),
             ),
             (
@@ -1026,10 +1029,10 @@ mod python {
         let globals = format!("{it}.main.__globals__[input()]");
         vec![
             ("b.a()", Ok(format!("{whole}()"))),
-            ("c = b.a", Ok(format!("KEPT = {whole}\nKEPT()"))),
+            ("c = b.a", Ok(format!("HELD = {whole}\nHELD()"))),
             (
                 "c = b",
-                Ok(format!("KEPT = {it}\n{}()", reads("KEPT", given))),
+                Ok(format!("HELD = {it}\n{}()", reads("HELD", given))),
             ),
             (
                 "f(b.a)()",
