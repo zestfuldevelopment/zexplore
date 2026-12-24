@@ -329,6 +329,7 @@ fn visit(b: &mut Builder, node: Node, scope: ScopeId, depth: u32, start: Option<
                 keywords(b, node, args, scope);
                 if let Some(f) = node.child_by_field_name("function") {
                     set_attribute(b, f, args, scope);
+                    patch(b, f, args);
                     // `patch = classmethod(patch)`
                     if b.text(f).ends_with("classmethod")
                         && let Some(of) = args.named_child(0)
@@ -776,6 +777,14 @@ fn is_receiver(b: &Builder, scope: ScopeId, name: &str) -> bool {
 
 /// Records the member that `target` assigns, where it is one.
 fn assigned_member(b: &mut Builder, target: Node, scope: ScopeId) {
+    if target.kind() == "subscript"
+        && let Some(table) = target.child_by_field_name("value")
+        && let Some(key) = target.child_by_field_name("subscript")
+        && is_module_table(b, table)
+    {
+        let path = module_path(b, key);
+        b.facts.replaced_modules.extend(path);
+    }
     let (Some(object), Some(attribute)) = (
         target.child_by_field_name("object"),
         target.child_by_field_name("attribute"),
@@ -865,7 +874,94 @@ fn set_attribute(b: &mut Builder, function: Node, arguments: Node, scope: ScopeI
             None => sets_property(b, object, member.clone(), scope),
         }
         b.assigns_member(scope, member, own);
+    } else if let Some(object) = object {
+        let chain = b.chain(object, "attribute", "object", "attribute");
+        let chain = chain.map(|chain| (scope, chain));
+        b.facts.rewritten.extend(chain);
     }
+}
+
+/// Whether this is `sys.modules`, also as the text that `patch.dict` takes.
+fn is_module_table(b: &Builder, node: Node) -> bool {
+    let text = b.text(node);
+    matches!(text.trim_matches(['"', '\'']), "sys.modules" | "modules")
+}
+
+/// The path that a key of `sys.modules` names, or an empty one if it is not written out. A file that
+/// puts something in its own place, by `__name__`, says so.
+fn module_path(b: &Builder, key: Node) -> Option<String> {
+    let is_own = b.text(key) == "__name__";
+    (!is_own).then(|| written(b, key).unwrap_or_default())
+}
+
+/// Records the modules that `patch.dict(sys.modules, {"a.b": ..})` and pytest's
+/// `monkeypatch.setitem(sys.modules, "a.b", ..)` replace.
+fn replaced_modules(b: &mut Builder, by: &str, positional: &[Node]) {
+    let [table, what, ..] = positional else {
+        return;
+    };
+    if !is_module_table(b, *table) {
+        return;
+    }
+    let paths: Vec<String> = match (by, what.kind()) {
+        ("setitem", _) => module_path(b, *what).into_iter().collect(),
+        (_, "dictionary") => children(*what)
+            .into_iter()
+            .filter(|entry| entry.kind() != "comment")
+            .filter_map(|entry| match entry.child_by_field_name("key") {
+                Some(key) => module_path(b, key),
+                // `**others`
+                None => Some(String::new()),
+            })
+            .collect(),
+        _ => vec![String::new()],
+    };
+    b.facts.replaced_modules.extend(paths);
+}
+
+/// Records what `patch("a.b.name")`, `patch.object(value, "name")` and `patch.multiple(value,
+/// name=..)` of `unittest.mock` replace, also as a method of a helper such as `mocker`.
+fn patch(b: &mut Builder, function: Node, arguments: Node) {
+    let last = |node: Node| b.text(node.child_by_field_name("attribute").unwrap_or(node));
+    let of = function.child_by_field_name("object").map(last);
+    let by = last(function);
+    let of_patch = of.as_deref() == Some("patch");
+    if of_patch && by == "dict" || by == "setitem" {
+        return replaced_modules(b, &by, &children(arguments));
+    }
+    if by != "patch" && !(of_patch && matches!(by.as_str(), "object" | "multiple")) {
+        return;
+    }
+    let (mut target, mut attribute, mut positional) = (None, None, Vec::new());
+    let mut names = Vec::new();
+    for argument in children(arguments) {
+        if argument.kind() != "keyword_argument" {
+            positional.push(argument);
+            continue;
+        }
+        let keyword = argument.child_by_field_name("name").map(|k| b.text(k));
+        let value = argument.child_by_field_name("value");
+        match keyword.as_deref() {
+            Some("target") => target = value,
+            Some("attribute") => attribute = value,
+            Some(name) if by == "multiple" => names.push(name.to_string()),
+            _ => {}
+        }
+    }
+    let text = |node: Option<Node>| node.and_then(|node| written(b, node));
+    match by.as_str() {
+        "patch" => {
+            let path = text(target.or(positional.first().copied()));
+            let name = path.as_deref().and_then(|path| path.rsplit_once('.'));
+            names.extend(name.map(|(_, name)| name.to_string()));
+        }
+        "object" => {
+            let at = usize::from(target.is_none());
+            names.extend(text(attribute.or(positional.get(at).copied())));
+        }
+        _ => {}
+    }
+    b.facts.patched_members.extend(names);
 }
 
 /// The text of a string that is written out, with nothing computed in it.

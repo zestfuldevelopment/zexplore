@@ -1382,11 +1382,19 @@ fn set_members(b: &mut Builder, function: Node, arguments: Node, scope: ScopeId)
         (
             "Object.defineProperty" | "Reflect.defineProperty" | "Reflect.set",
             [object, name, ..],
-        ) => {
-            members.extend(literal(b, *name).map(|member| (*object, member)));
+        ) => match literal(b, *name) {
+            Some(member) => members.push((*object, member)),
+            None => rewrites(b, *object, scope),
+        },
+        ("vi.stubGlobal", [name, ..]) => {
+            members.extend(literal(b, *name).map(|member| (*name, member)));
         }
         ("Object.assign" | "Object.defineProperties", [object, sources @ ..]) => {
-            for source in sources.iter().filter(|s| s.kind() == "object") {
+            for source in sources {
+                if source.kind() != "object" {
+                    rewrites(b, *object, scope);
+                    continue;
+                }
                 for entry in children(*source) {
                     let key = match entry.kind() {
                         "pair" => entry.child_by_field_name("key"),
@@ -1399,7 +1407,11 @@ fn set_members(b: &mut Builder, function: Node, arguments: Node, scope: ScopeId)
                         "computed_property_name" => None,
                         _ => Some(b.text(key)),
                     });
-                    members.extend(member.map(|member| (*object, member)));
+                    match member {
+                        Some(member) => members.push((*object, member)),
+                        None if entry.kind() == "comment" => {}
+                        None => rewrites(b, *object, scope),
+                    }
                 }
             }
         }
@@ -1414,6 +1426,22 @@ fn set_members(b: &mut Builder, function: Node, arguments: Node, scope: ScopeId)
         let own = object.kind() == "this" && is_class_this(b, scope);
         b.assigns_member(scope, member, own);
     }
+}
+
+/// Records that `object`, a chain of names, gets a member whose name is not written out.
+fn rewrites(b: &mut Builder, mut object: Node, scope: ScopeId) {
+    while matches!(
+        object.kind(),
+        "parenthesized_expression" | "as_expression" | "non_null_expression"
+    ) {
+        let Some(inner) = object.named_child(0) else {
+            return;
+        };
+        object = inner;
+    }
+    let chain = b.chain(object, "member_expression", "object", "property");
+    let chain = chain.map(|chain| (scope, chain));
+    b.facts.rewritten.extend(chain);
 }
 
 /// Whether `value` is `left.bind(..)`.
@@ -1446,9 +1474,18 @@ fn assigned(b: &mut Builder, left: Node, scope: ScopeId, holds: Holds) {
                         .and_then(|index| literal(b, index)),
                 };
                 let object = node.child_by_field_name("object");
-                if let (Some(object), Some(member)) = (object, member) {
-                    let own = object.kind() == "this" && is_class_this(b, scope);
-                    b.assigns_member(scope, member, own);
+                match (object, member) {
+                    (Some(object), Some(member)) => {
+                        let own = object.kind() == "this" && is_class_this(b, scope);
+                        b.assigns_member(scope, member, own);
+                    }
+                    (Some(object), None) => {
+                        let index = node.child_by_field_name("index");
+                        if index.is_some_and(|index| index.kind() != "number") {
+                            rewrites(b, object, scope);
+                        }
+                    }
+                    _ => {}
                 }
             }
             _ => stack.extend(children(node)),

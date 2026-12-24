@@ -65,6 +65,8 @@ pub enum Key {
     Global(String),
     /// Whether anything anywhere assigns a member of this name, on any object.
     Replaced(String),
+    /// What anywhere is replaced as a whole, or gets members by names that are not to be read.
+    Rewritten,
     /// Whether a chain of imports leads from the Python file at this path back to it.
     Cycle(String),
 }
@@ -223,6 +225,11 @@ struct World<'a> {
     /// The members that some file assigns on an object that is not of a class known by
     /// name, with the language of the file.
     assigned_outside: HashSet<(Language, &'a str)>,
+    /// The members that some test replaces while it runs, with the language of the file.
+    patched: HashSet<(Language, &'a str)>,
+    /// What may have any member, since the snapshot replaces the whole or writes a member whose name
+    /// is not to be read: what is outside, by its path in the language, and files of the snapshot.
+    rewritten: (HashSet<(Language, String)>, HashSet<usize>),
     /// The members that some file sets in a way that replaces a property too.
     replaced_properties: HashSet<(Language, &'a str)>,
     /// Every name that a definition, an import or an export introduces.
@@ -288,6 +295,8 @@ impl<'a> World<'a> {
             macros: HashMap::new(),
             assigns: HashMap::new(),
             assigned_outside: HashSet::new(),
+            patched: HashSet::new(),
+            rewritten: Default::default(),
             replaced_properties: HashSet::new(),
             declared: HashSet::new(),
             globals: HashSet::new(),
@@ -345,6 +354,9 @@ impl<'a> World<'a> {
             let elsewhere = facts.assigned_members.iter();
             self.assigned_outside
                 .extend(elsewhere.map(|member| (language, member.as_str())));
+            let patched = facts.patched_members.iter();
+            self.patched
+                .extend(patched.map(|member| (language, member.as_str())));
             let properties = facts.replaced_properties.iter();
             self.replaced_properties
                 .extend(properties.map(|member| (language, member.as_str())));
@@ -597,6 +609,7 @@ impl<'a> World<'a> {
         for (base, ty) in below {
             self.subtypes.entry(base).or_default().push(ty);
         }
+        self.rewritten = self.rewritten_outside();
         self.adrift = self.classes_adrift();
         self.below_builtins = self.classes_below_builtins();
         self.trait_methods = self.methods_of_traits();

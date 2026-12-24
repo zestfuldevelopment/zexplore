@@ -512,7 +512,7 @@ impl<'a> World<'a> {
 
     /// Whether `s`, seen from `from` inside it, has `name` as a member only, which a bare
     /// name does not reach: `self.name` or `Self::name` does.
-    fn members_only(&self, file: usize, s: ScopeId, from: ScopeId, name: &str) -> bool {
+    pub(super) fn members_only(&self, file: usize, s: ScopeId, from: ScopeId, name: &str) -> bool {
         let facts = self.files[file].facts;
         let here = &facts.scopes[s];
         if here.kind != ScopeKind::Type {

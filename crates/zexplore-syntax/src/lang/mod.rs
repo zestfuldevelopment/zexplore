@@ -154,6 +154,9 @@ fn on_this_thread(grammar: Grammar, source: &[u8]) -> FileFacts {
             modules: Box::default(),
             computed: Box::default(),
             replaced_properties: BTreeSet::new(),
+            patched_members: BTreeSet::new(),
+            rewritten: BTreeSet::new(),
+            replaced_modules: BTreeSet::new(),
             rebound: Vec::new(),
             dataclasses: Vec::new(),
             gaps: Gaps {
