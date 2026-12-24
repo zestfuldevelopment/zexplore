@@ -37,8 +37,8 @@ a.ts:34 build overrides Syntactic -> a.ts#Up.build~2
 a.ts:34 end overrides Syntactic -> a.ts#Up.end
 a.ts:36 makes references Syntactic -> a.ts#Fields.makes
 a.ts:37 makes references Inferred -> a.ts#Fields.makes~2
-a.ts:38 make calls Inferred -> a.ts#Tall.make
-a.ts:38 make calls Inferred -> a.ts#Tall.make
+a.ts:38 make calls Inferred ~> a.ts#Tall.make
+a.ts:38 make calls Inferred ~> a.ts#Tall.make
 a.ts:39 make calls Unresolved unresolved FunctionValue
 a.ts:39 make references Syntactic -> a.ts#Held.make
 a.ts:39 make calls Syntactic -> a.ts#Tall.make
