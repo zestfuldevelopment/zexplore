@@ -806,30 +806,70 @@ fn exp_cov_003_a_read_through_a_static_this_may_be_of_a_class_below() {
 /// a method. The call above can run that function, so the answer about it names the call.
 #[test]
 fn exp_cov_003_a_field_below_may_take_the_call_of_a_method() {
-    let ts = "function target() {}\nfunction targets() {}\nexport class Up {\n  make() {}\n  run() { this.make(); }\n}\nexport class Low extends Up { make = target; }\nnew Low().run();\ntargets();\n";
-    let ts_static = "function target() {}\nfunction targets() {}\nexport class Up {\n  static make() {}\n  static run() { this.make(); }\n}\nexport class Low extends Up { static make = target; }\nLow.run();\ntargets();\n";
-    let py = "def target(self):\n    pass\ndef targets():\n    pass\nclass Up:\n    def make(self):\n        pass\n    def run(self):\n        self.make()\nclass Low(Up):\n    make = target\nLow().run()\ntargets()\n";
-    // An object of Both goes through Left, Right and Base.
-    let py_super = "def target(self):\n    pass\ndef targets():\n    pass\nclass Base:\n    def make(self):\n        pass\nclass Left(Base):\n    def run(self):\n        super().make()\nclass Right(Base):\n    make = target\nclass Both(Left, Right):\n    pass\nBoth().run()\ntargets()\n";
-    // An object of Both goes through Side before Up.
-    let py_side = "def target(self):\n    pass\ndef targets():\n    pass\nclass Up:\n    def make(self):\n        pass\n    def run(self):\n        self.make()\nclass Side:\n    make = target\nclass Both(Side, Up):\n    pass\nBoth().run()\ntargets()\n";
-    for (case, path, source, call) in [
-        ("py-side", "a.py", py_side, "a.py:9:"),
-        ("ts", "a.ts", ts, "a.ts:5:"),
-        ("ts-static", "a.ts", ts_static, "a.ts:5:"),
-        ("py", "a.py", py, "a.py:9:"),
-        ("py-super", "a.py", py_super, "a.py:10:"),
+    let ts_up = "export class Up {\n  make() {}\n  static open() {}\n  run() { this.make(); }\n  static go() { this.open(); }\n}\n";
+    let ts_low = "import { Up } from \"./up\";\nfunction target() {}\nfunction targets() {}\nclass Low extends Up { make = target; }\nnew Low().run();\ntargets();\n";
+    let ts_static = "import { Up } from \"./up\";\nfunction target() {}\nfunction targets() {}\nclass Low extends Up { static open = target; }\nLow.go();\ntargets();\n";
+    let py_up = "class Base:\n    def make(self):\n        pass\nclass Up(Base):\n    def run(self):\n        self.make()\nclass Left(Base):\n    def run(self):\n        super().make()\n";
+    let py = |classes: &str| {
+        format!(
+            "from up import Base, Left, Up\ndef target(self):\n    pass\ndef targets():\n    pass\n{classes}\ntargets()\n"
+        )
+    };
+    let below = py("class Low(Up):\n    make = target\nLow().run()");
+    // An object of Both goes through Side before Up and Base.
+    let beside =
+        py("class Side:\n    make = target\nclass Both(Side, Up):\n    pass\nBoth().run()");
+    // And here through Left, Right and Base.
+    let between = py(
+        "class Right(Base):\n    make = target\nclass Both(Left, Right):\n    pass\nBoth().run()",
+    );
+    for (case, [up, low], sources, field, call) in [
+        (
+            "ts",
+            ["up.ts", "low.ts"],
+            [ts_up, ts_low],
+            "make",
+            "up.ts:4:",
+        ),
+        (
+            "static",
+            ["up.ts", "low.ts"],
+            [ts_up, ts_static],
+            "open",
+            "up.ts:5:",
+        ),
+        (
+            "below",
+            ["up.py", "low.py"],
+            [py_up, &below],
+            "make",
+            "up.py:6:",
+        ),
+        (
+            "beside",
+            ["up.py", "low.py"],
+            [py_up, &beside],
+            "make",
+            "up.py:6:",
+        ),
+        (
+            "between",
+            ["up.py", "low.py"],
+            [py_up, &between],
+            "make",
+            "up.py:9:",
+        ),
     ] {
-        let project = resolved(&format!("field-takes-call-{case}"), &[(path, source)]);
-        let result = project.ask(references("target"));
-        assert_ne!(result.status, Status::Complete, "{case}");
-        let open = unresolved(&result).0;
-        assert!(
-            open.iter().any(|at| at.starts_with(call)),
-            "{case}: {open:?}"
-        );
+        let files = [(up, sources[0]), (low, sources[1])];
+        let project = resolved(&format!("field-takes-call-{case}"), &files);
+        for name in ["target", field] {
+            let result = project.ask(in_file(name, low));
+            let open = unresolved(&result).0;
+            let is_named = open.iter().any(|at| at.starts_with(call));
+            assert!(is_named, "{case} {name}: {:?} {open:?}", codes(&result));
+        }
         // No field holds the function with the similar name.
-        let similar = project.ask(references("targets"));
+        let similar = project.ask(in_file("targets", low));
         assert_eq!(similar.status, Status::Complete, "{case}");
     }
 }
