@@ -717,6 +717,9 @@ fn exp_cov_002_a_name_that_is_worked_out_opens_what_it_is_written_onto() {
             "def t():\n    patch(to, A())\n    to = \"os.app\"",
             false,
         ),
+        // Two strings side by side are one, as in a fourth.
+        (of_json, "patch(\"os.\" \"app\", A())", true),
+        (of_json, "patch(\"os.ap\" \"ps\", A())", false),
         (of_box, "setattr(extlib.Box, k, A().load)", true),
         (of_box, "setattr(extlib.Boxes, k, A().load)", false),
     ] {

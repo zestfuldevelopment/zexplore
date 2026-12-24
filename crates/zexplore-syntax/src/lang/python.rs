@@ -900,6 +900,11 @@ fn name_at_end(b: &Builder, path: Node) -> Option<String> {
         let text = b.text(node);
         (node.kind() == "string").then(|| text.trim_matches(['"', '\'']).to_string())
     };
+    // `"os." "run"` is one string.
+    if path.kind() == "concatenated_string" {
+        let whole: String = children(path).into_iter().filter_map(string).collect();
+        return whole.rsplit_once('.').map(|(_, name)| name.to_string());
+    }
     let template = template(b, path);
     let mut last = match template {
         Some(template) => template,
