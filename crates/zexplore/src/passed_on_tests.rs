@@ -751,3 +751,116 @@ fn exp_cov_002_a_module_that_is_loaded_by_a_computed_name_may_be_any_of_them() {
     }
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
+
+/// A load is cited like any other place: not from a file that is another one by now, and it is
+/// not counted either.
+#[test]
+fn exp_fresh_004_a_load_in_a_file_that_changed_is_neither_cited_nor_counted() {
+    let files = [
+        ("app/plugins.py", "def load():\n    pass\n"),
+        ("app/run.py", "def run(o):\n    o.go()\n"),
+        (
+            "app/loader.py",
+            "from importlib import import_module\nregister(import_module(name))\n",
+        ),
+        (
+            "lib/loader.py",
+            "from importlib import import_module\nregister(import_module(name))\n",
+        ),
+    ];
+    let total = |gaps: &[Gap]| {
+        gaps.iter().find_map(|gap| match gap {
+            Gap::ComputedLoad { sites, total } => Some((sites.len(), *total)),
+            _ => None,
+        })
+    };
+    let question = || with(in_file("load", "app/plugins.py"), "scope", json!(["app"]));
+
+    let project = resolved("stale-load", &files);
+    let request = project.accepted(question());
+    // It changes after it was compared, so the citation is what finds out.
+    let edit = || project.write("app/loader.py", "\n\n\n");
+    let answered = project.engine.run(&request, Instant::now(), edit);
+    let (_, _, gaps) = answered.ok().unwrap();
+    assert_eq!(total(&gaps), Some((0, 1)), "{gaps:?}");
+    let stale = |gap: &Gap| matches!(gap, Gap::StaleFiles { .. });
+    assert!(gaps.iter().any(stale), "{gaps:?}");
+
+    let project = resolved("stale-load-before", &files);
+    project.write("app/loader.py", "\n");
+    project.write("lib/loader.py", "\n");
+    let result = project.ask(question());
+    let reasons = result.completeness.expect("an answer").reasons;
+    assert_eq!(total(&reasons), None, "{reasons:?}");
+    assert!(reasons.iter().any(stale), "{reasons:?}");
+}
+
+/// A name read from what a loader gives stays open by that name, whatever the loader is called
+/// there. What something else gives from outside stays outside.
+#[test]
+fn exp_cov_002_a_loader_is_known_by_what_its_name_is_bound_to() {
+    let renamed = "from importlib import import_module as im\n";
+    let cases: &[(&str, &str, bool)] = &[
+        (
+            "renamed",
+            "from importlib import import_module as im\nim(name).save()\n",
+            true,
+        ),
+        (
+            "renamed, in a function",
+            "def run(name):\n    from importlib import import_module as im\n    im(name).save()\n",
+            true,
+        ),
+        (
+            "renamed table",
+            "from sys import modules as mods\nmods.get(name).save()\n",
+            true,
+        ),
+        (
+            "through another file",
+            "from compat import im\nim(name).save()\n",
+            true,
+        ),
+        (
+            "through a star",
+            "from compat import *\nim(name).save()\n",
+            true,
+        ),
+        (
+            "on the other file",
+            "import compat\ncompat.im(name).save()\n",
+            true,
+        ),
+        (
+            "renamed runpy",
+            "from runpy import run_module as r\nr(name).save()\n",
+            true,
+        ),
+        (
+            "a parameter that is a module",
+            "import types\ndef run(m: types.ModuleType):\n    m.save()\n",
+            true,
+        ),
+        (
+            "another name from outside",
+            "from os import path as im\nim(name).save()\n",
+            false,
+        ),
+        (
+            "another maker from outside",
+            "from outside import make\nmake(name).save()\n",
+            false,
+        ),
+    ];
+    let module = "def load():\n    pass\n\ndef save():\n    pass\n";
+    let mut wrong = vec![];
+    for (name, code, is_open) in cases {
+        let files = [("a.py", module), ("compat.py", renamed), ("main.py", code)];
+        let project = resolved("renamed-loader", &files);
+        let answer = project.ask(in_file("save", "a.py"));
+        if (answer.status != Status::Complete) != *is_open {
+            wrong.push(format!("{name}: expected open = {is_open}"));
+        }
+    }
+    assert_eq!(wrong, [""; 0]);
+}

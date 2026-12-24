@@ -407,7 +407,13 @@ impl World<'_> {
                 self.on_name(file, site, chain, call, trail)
             }
             // What a loader gives may be a module of the snapshot, though the loader is not.
-            Qualifier::New(written) if language == Language::Python && gives_a_module(written) => {
+            Qualifier::New(written)
+                if language == Language::Python
+                    && (gives_a_module(written)
+                        || self
+                            .imported_name(file, site.scope, written, 0)
+                            .is_some_and(|name| gives_a_module(&name))) =>
+            {
                 Answer::Unresolved(Reason::UntypedReceiver)
             }
             Qualifier::New(written) => {
@@ -899,6 +905,12 @@ impl World<'_> {
                     }
                 };
                 match ty {
+                    // The type says that the value is a module, and not which.
+                    Found::External
+                        if language == Language::Python && written.ends_with("ModuleType") =>
+                    {
+                        Answer::Unresolved(Reason::UntypedReceiver)
+                    }
                     Found::External => Answer::External,
                     ty => match ty.one().filter(|i| self.is_instance_of(*i)) {
                         Some(class) => self.typed(class, name, call, trail),
@@ -1370,6 +1382,8 @@ impl World<'_> {
 /// Whether a Python call written as `callee` gives a module.
 fn gives_a_module(callee: &str) -> bool {
     let (of, last) = callee.rsplit_once('.').unwrap_or(("", callee));
-    matches!(last, "import_module" | "__import__" | "module_from_spec")
-        || matches!(last, "get" | "pop" | "setdefault") && of.ends_with("modules")
+    matches!(
+        last,
+        "import_module" | "__import__" | "module_from_spec" | "run_module" | "run_path"
+    ) || matches!(last, "get" | "pop" | "setdefault") && of.ends_with("modules")
 }
