@@ -198,9 +198,9 @@ impl View<'_> {
     pub fn is_script(&self, path: &str) -> Result<bool, OpenError> {
         tables::is_script(&self.tx, path)
     }
-    /// The files that take from the global object by a computed name.
-    pub fn globals_readers(&self) -> Result<Vec<String>, OpenError> {
-        tables::globals_readers(&self.tx)
+    /// The places that take from the global object by a computed name, or take the object itself.
+    pub fn globals_reads(&self) -> Result<Vec<(String, Position)>, OpenError> {
+        tables::globals_reads(&self.tx)
     }
     /// The sites where this module is passed on whole: it is the target there, or a candidate.
     pub fn passed_on(&self, module: DefinitionKey) -> Result<Vec<StoredSite>, OpenError> {

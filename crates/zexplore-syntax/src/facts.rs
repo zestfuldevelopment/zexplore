@@ -322,10 +322,10 @@ pub struct ModuleUses {
     /// of the global object.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub script: bool,
-    /// Whether the TypeScript file takes from the global object by a computed name, or takes the
-    /// object itself.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub reads_globals: bool,
+    /// The places where the TypeScript file takes from the global object by a computed name, or
+    /// takes the object itself.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub globals_reads: Vec<Position>,
     /// The names of the Python imports inside a function. They are no names of the module, unless
     /// declared `global`.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]

@@ -188,7 +188,7 @@ pub(crate) fn modules(
             && is_the_globals
             && takes_from_the_globals(here, source)
         {
-            found.reads_globals = true;
+            found.globals_reads.push(position(node));
         }
         // An import says what a name stands for and passes nothing on. `import a = b.c` does
         // count, as the resolver does not follow `a`.
@@ -596,6 +596,17 @@ pub(crate) fn is_global_object(name: &[u8]) -> bool {
     matches!(name, b"globalThis" | b"window" | b"self" | b"global")
 }
 
+/// Whether one of the names in the pattern is a name of the global object.
+fn names_the_globals(pattern: Node, source: &[u8]) -> bool {
+    let mut has_one = false;
+    each_node(pattern, |part| {
+        let is_leaf = part.node.child_count() == 0;
+        has_one |= is_leaf && is_global_object(&source[part.node.byte_range()]);
+        !has_one
+    });
+    has_one
+}
+
 /// Whether the global object is used so that a function of a script can be had from it by a name
 /// that is not written: the object itself is kept or handed on, or a member is taken by a key.
 fn takes_from_the_globals(here: At, source: &[u8]) -> bool {
@@ -637,6 +648,13 @@ fn takes_from_the_globals(here: At, source: &[u8]) -> bool {
                         return !written_to;
                     }
                 }
+            }
+            // `const { other } = window` takes written names, unless one is the object again.
+            "variable_declarator" if is("value") => {
+                let pattern = parent.node.child_by_field_name("name");
+                return !pattern.is_some_and(|p| {
+                    names_its_members(p, source, 0) && !names_the_globals(p, source)
+                });
             }
             // Asked about, and not taken.
             "unary_expression" | "expression_statement" => return false,
@@ -727,8 +745,9 @@ fn count_an_escaped_file(root: Node, source: &[u8], found: &mut ModuleUses) {
             None => found.computed_loads.push(position(path)),
         }
     }
-    // A script's function may be called by such a name with no import.
-    found.reads_globals = true;
+    // A script's function may be called by such a name with no import. Where is not told, so it is
+    // the start of the file.
+    found.globals_reads.push(Position { line: 1, column: 1 });
     // The empty path is the file itself. It stands in column 0, where no name or string starts:
     // an edge at the place of one would account for it.
     found.required.push(Token {

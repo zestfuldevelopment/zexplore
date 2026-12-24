@@ -756,7 +756,7 @@ impl Work<'_> {
             let around = self.modules_around(subject)?;
             if !around.is_empty() {
                 held.push(grammar(&subject.path)?.language());
-                escapes |= self.is_read_from_the_globals(subject)?;
+                escapes |= !self.reads_of_the_globals(subject)?.is_empty();
             }
             escapes |= self.escapes(subject)? || self.modules_that_offer(subject, None)?.1;
         }
@@ -952,8 +952,9 @@ impl Work<'_> {
             missing.extend(offering.passed_on.iter().cloned());
             if !self.modules_around(subject)?.is_empty() {
                 let language = grammar(&subject.path)?.language();
-                let loads = self.computed_loads(&[language])?.into_iter();
-                missing.extend(loads.filter(|(path, _)| self.is_current(path)));
+                let mut places = self.computed_loads(&[language])?;
+                places.extend(self.reads_of_the_globals(subject)?);
+                missing.extend(places.into_iter().filter(|(path, _)| self.is_current(path)));
             }
         }
         if !sees_definition && !skipped.contains(&subject.path) {
@@ -1233,14 +1234,19 @@ impl Work<'_> {
         Ok(places)
     }
 
-    /// Whether the symbol of a script can be taken from the global object by a computed name.
-    fn is_read_from_the_globals(&self, subject: &StoredDefinition) -> Result<bool, Stop> {
+    /// Where the symbol of a script can be taken from the global object by a computed name, or
+    /// with the whole object.
+    fn reads_of_the_globals(
+        &self,
+        subject: &StoredDefinition,
+    ) -> Result<Vec<(String, Position)>, Stop> {
         if !self.view.is_script(&subject.path)? {
-            return Ok(false);
+            return Ok(Vec::new());
         }
         let grant = &self.engine.worktree.grant;
-        let readers = self.view.globals_readers()?;
-        Ok(readers.iter().any(|path| grant.contains(path)))
+        let mut places = self.view.globals_reads()?;
+        places.retain(|(path, _)| grant.contains(path));
+        Ok(places)
     }
 
     /// The module of the symbol's file and the namespaces around it, as path and name. It is

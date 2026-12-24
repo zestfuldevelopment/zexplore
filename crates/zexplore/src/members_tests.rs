@@ -1443,3 +1443,179 @@ fn exp_cov_003_a_module_that_is_held_without_a_name_is_open_without_any_call() {
     }
     assert!(wrong.is_empty(), "{} wrong: {wrong:#?}", wrong.len());
 }
+
+/// What a script declares at its top is a member of the global object. So a place that takes a
+/// member from that by a computed name, or hands the object on, can use it without any call.
+#[test]
+fn exp_cov_003_a_place_that_hands_on_the_global_object_is_open_without_any_call() {
+    let of_the_object = [
+        ("export const f = (k: string) => WINDOW[k];", true),
+        ("export const f = (k: string) => (WINDOW as any)[k];", true),
+        ("export const f = (k: string) => WINDOW.window[k];", true),
+        ("export const f = () => WINDOW;", true),
+        ("export const f = () => ({ ...WINDOW });", true),
+        ("export const f = () => Object.values(WINDOW);", true),
+        (
+            "export const f = (k: string) => { const { [k]: g } = WINDOW; return g; };",
+            true,
+        ),
+        (
+            "export const f = () => { const { ...g } = WINDOW; return g; };",
+            true,
+        ),
+        ("export const kept = [WINDOW];", true),
+        ("export const f = () => WINDOW.other;", false),
+        ("export const f = () => WINDOW['other'];", false),
+        ("const { other } = WINDOW;\nexport { other };", false),
+        ("const { 'other': g } = WINDOW;\nexport { g };", false),
+        (
+            "const { window: w } = WINDOW;\nexport const f = w[key];",
+            true,
+        ),
+        (
+            "const { 'window': w } = WINDOW;\nexport const f = w[key];",
+            true,
+        ),
+        ("const { other = WINDOW } = given;\nexport { other };", true),
+        ("let w;\n({ ...w } = WINDOW);\nexport { w };", true),
+        ("export const f = (k: string) => { WINDOW[k] = 1; };", false),
+        ("export const f = typeof WINDOW === 'undefined';", false),
+        ("export const f = (w: typeof WINDOW) => w.other;", false),
+    ];
+    let mut cases: Vec<_> = ["window", "globalThis", "self", "global"]
+        .iter()
+        .flat_map(|object| of_the_object.map(|(code, open)| (code.replace("WINDOW", object), open)))
+        .collect();
+    // In another script `this` is the object as well.
+    cases.push(("const kept = this;".into(), true));
+    cases.push(("const kept = window[key];".into(), true));
+    // The object's name in an escape.
+    cases.push((
+        "export const f = (k: string) => wind\\u006fw[k];".into(),
+        true,
+    ));
+    let mut wrong = vec![];
+    for (code, is_open) in cases {
+        let code = format!("{code}\n");
+        let files = [
+            (
+                "app/a.ts",
+                "function run() {}\nnamespace Inner {\n  export function walk() {}\n}\n",
+            ),
+            ("app/module.ts", "export function runs() {}\n"),
+            ("app/user.ts", &code),
+        ];
+        let project = resolved("globals", &files);
+        for scope in [None, Some("app")] {
+            for (name, path, is_open) in [
+                ("run", "app/a.ts", is_open),
+                ("walk", "app/a.ts", is_open),
+                ("runs", "app/module.ts", false),
+            ] {
+                let mut question = in_file(name, path);
+                if let Some(scope) = scope {
+                    question = with(question, "scope", json!([scope]));
+                }
+                let result = project.ask(question);
+                let places = unresolved(&result).0;
+                let is_named = places.iter().any(|at| at.starts_with("app/user.ts:"));
+                if (result.status != Status::Complete) != is_open || is_named != is_open {
+                    wrong.push(format!(
+                        "{name} in {scope:?}, open = {is_open}: {:?} {places:?} {code}",
+                        result.status
+                    ));
+                }
+            }
+        }
+    }
+    // Outside the asked folder it is no use there, and no call can receive it.
+    let files = [
+        ("app/a.ts", "function run() {}\n"),
+        (
+            "lib/user.ts",
+            "export const f = (k: string) => window[k];\n",
+        ),
+    ];
+    let project = resolved("globals-outside", &files);
+    let result = project.ask(with(in_file("run", "app/a.ts"), "scope", json!(["app"])));
+    if result.status != Status::Complete {
+        wrong.push(format!("outside: {:?}", codes(&result)));
+    }
+    assert!(wrong.is_empty(), "{} wrong: {wrong:#?}", wrong.len());
+}
+
+/// Taking a written name out of the global object is no computed read, and it hides no use of the
+/// function with that name.
+#[test]
+fn exp_cov_003_a_written_name_out_of_the_global_object_hides_no_use() {
+    let takes = [
+        "const { run: go } = window;",
+        "const { 'run': go } = window;",
+        "const { run: go = other } = window;",
+        "const { window: { run: go } } = window;",
+        "const { window: { [key]: go } } = window;",
+        "const { Inner: { run: go } } = window;",
+        "const { Inner: go } = window;",
+        "const { 'Inner': go } = window;",
+        "const { run: go } = window as any;",
+        "const { run: go } = (globalThis);",
+        "const { r\\u0075n: go } = window;",
+        "const { ...go } = window;",
+        "const go = window.run;",
+        "const go = window['run'];",
+        "const { run: go } = window || {};",
+    ];
+    let mut wrong = vec![];
+    for own in [
+        "function run() {}\n",
+        "namespace Inner {\n  export function run() {}\n}\n",
+    ] {
+        // What the script does not have is not taken from it.
+        let is_inner = own.contains("Inner");
+        for code in takes {
+            if code.contains("Inner") != is_inner
+                && !code.contains("...")
+                && !code.contains("[key]")
+            {
+                continue;
+            }
+            for user in ["app/user.ts", "lib/user.ts"] {
+                let gives = format!("{code}\nexport {{ go }};\n");
+                let from = if user.starts_with("lib") {
+                    "../lib/user"
+                } else {
+                    "./user"
+                };
+                for call in [
+                    "go();",
+                    "go.run();",
+                    "go[key]();",
+                    "export const kept = go;",
+                ] {
+                    let main = format!("import {{ go }} from '{from}';\n{call}\n");
+                    let files = [("app/a.ts", own), (user, &gives), ("app/main.ts", &main)];
+                    let project = resolved("globals-taken", &files);
+                    for scope in [None, Some("app")] {
+                        // The use is where the value is taken. To keep the variable that has it
+                        // is a use of the variable.
+                        let is_taken_outside = user.starts_with("lib") && scope.is_some();
+                        if is_taken_outside && call.contains("kept") {
+                            continue;
+                        }
+                        let mut question = in_file("run", "app/a.ts");
+                        if let Some(scope) = scope {
+                            question = with(question, "scope", json!([scope]));
+                        }
+                        let result = project.ask(question);
+                        if result.status == Status::Complete && sites(&result).is_empty() {
+                            wrong.push(format!(
+                                "{scope:?} {user}: {code} {call} is_inner {is_inner}"
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{} hide a use: {wrong:#?}", wrong.len());
+}

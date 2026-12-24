@@ -106,8 +106,11 @@ CREATE TABLE IF NOT EXISTS script(
     file INTEGER PRIMARY KEY REFERENCES file DEFERRABLE INITIALLY DEFERRED
 );
 CREATE TABLE IF NOT EXISTS globals_read(
-    file INTEGER PRIMARY KEY REFERENCES file DEFERRABLE INITIALLY DEFERRED
-);
+    file INTEGER NOT NULL REFERENCES file DEFERRABLE INITIALLY DEFERRED,
+    line INTEGER NOT NULL,
+    column INTEGER NOT NULL,
+    PRIMARY KEY (file, line, column)
+) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS import_place(
     file INTEGER NOT NULL REFERENCES file DEFERRABLE INITIALLY DEFERRED,
     line INTEGER NOT NULL,
@@ -450,10 +453,10 @@ impl Update<'_> {
                     .execute(params![id, at.line, at.column, held])?;
             }
         }
-        if modules.is_some_and(|m| m.reads_globals) {
+        for at in modules.iter().flat_map(|m| &m.globals_reads) {
             self.0
-                .prepare_cached("INSERT INTO globals_read VALUES (?)")?
-                .execute([id])?;
+                .prepare_cached("INSERT OR IGNORE INTO globals_read VALUES (?, ?, ?)")?
+                .execute(params![id, at.line, at.column])?;
         }
         for at in facts.iter().flat_map(|facts| &facts.modules.computed_loads) {
             self.0
@@ -1116,12 +1119,16 @@ pub(super) fn is_script(db: &Connection, path: &str) -> Result<bool, OpenError> 
     Ok(find.query_row([path], |r| r.get(0))?)
 }
 
-/// The files that take from the global object by a computed name.
-pub(super) fn globals_readers(db: &Connection) -> Result<Vec<String>, OpenError> {
-    let mut find =
-        db.prepare_cached("SELECT f.path FROM globals_read g JOIN file f ON f.id = g.file")?;
-    let paths = find.query_map([], |r| r.get(0))?;
-    Ok(paths.collect::<Result<_, _>>()?)
+/// The places that take from the global object by a computed name, or take the object itself.
+pub(super) fn globals_reads(db: &Connection) -> Result<Vec<(String, Position)>, OpenError> {
+    let mut find = db.prepare_cached(
+        "SELECT f.path, g.line, g.column FROM globals_read g JOIN file f ON f.id = g.file",
+    )?;
+    let places = find.query_map([], |r| {
+        let (line, column) = (r.get(1)?, r.get(2)?);
+        Ok((r.get(0)?, Position { line, column }))
+    })?;
+    Ok(places.collect::<Result<_, _>>()?)
 }
 
 /// The sites where a module is passed on, with this one as the target or as a candidate. A
