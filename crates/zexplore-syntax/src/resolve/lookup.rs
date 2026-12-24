@@ -79,8 +79,7 @@ enum Step {
 pub(super) enum Ancestor {
     Class(Item),
     /// A base that is no class of the snapshot: the class that names it, its place among that
-    /// class's bases, and whether it is outside the repository. For a base that a variable holds,
-    /// the variable and 0.
+    /// class's bases, and whether it is outside the repository.
     Unknown(Item, usize, bool),
 }
 
@@ -1203,6 +1202,10 @@ impl World<'_> {
         members
     }
 
+    pub(super) fn is_class(&self, item: Item) -> bool {
+        self.kind_of(item) == Some(SymbolKind::Class)
+    }
+
     pub(super) fn is_python(&self, item: Item) -> bool {
         matches!(item, Item::Def(f, _) if self.files[f].facts.language == Language::Python)
     }
@@ -1267,11 +1270,8 @@ impl World<'_> {
         let mut lists = Vec::new();
         let mut bases = Vec::new();
         for (i, base) in self.supertypes(class, trail).into_iter().enumerate() {
-            let list = match base.one() {
-                // A variable can hold any class. It is the same one wherever it is a base.
-                Some(base) if self.kind_of(base) != Some(SymbolKind::Class) => {
-                    vec![Ancestor::Unknown(base, 0, false)]
-                }
+            // A variable can hold any class, and at another place another one.
+            let list = match base.one().filter(|b| self.is_class(*b)) {
                 Some(base) => self.order(base, trail)?.to_vec(),
                 None => vec![Ancestor::Unknown(class, i, base == Found::External)],
             };
