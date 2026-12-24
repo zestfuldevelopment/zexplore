@@ -648,6 +648,35 @@ pub(super) fn resolved(name: &str, files: &[(&str, &str)]) -> Project {
     project
 }
 
+/// EXP-COV-003: the resolver finds the file of an import, and not what the name in it is. The name
+/// can still be the module that the file has from an uncertain import.
+#[test]
+fn exp_cov_003_a_name_that_a_found_file_has_from_elsewhere_may_be_a_file_here() {
+    let own = ("tools/pkg/sub.py", "def go(): return 1\n");
+    let files = [
+        ("tools/pkg/__init__.py", "from . import sub\n"),
+        own,
+        ("app/__init__.py", ""),
+        ("app/mid.py", "from pkg import sub\n"),
+    ];
+    let each = "def run(m):\n    for f in filter(callable, vars(m).values()): f()\n";
+    for (import, uses) in [
+        ("from app.mid import sub as n\n", "run(n)\n"),
+        ("from app.mid import sub as n\n", "k = n\nrun(k)\n"),
+        ("from .mid import sub as n\n", "run(n)\n"),
+    ] {
+        let text = format!("{import}{each}{uses}");
+        let files = [&files[..], &[("app/caller.py", &text)]].concat();
+        let result = resolved("found", &files).ask(in_file("go", own.0));
+        assert_ne!(result.status, Status::Complete, "{text}");
+    }
+    // Here nothing hands it on, and the only use has a name of its own.
+    let text = "from app.mid import sub as n\nn.goes()\n";
+    let files = [&files[..], &[("app/caller.py", text)]].concat();
+    let result = resolved("found", &files).ask(in_file("go", own.0));
+    assert_eq!(result.status, Status::Complete, "{result:?}");
+}
+
 /// Any file can make a symbol its default export. An import whose file is not found may mean it.
 #[test]
 fn exp_cov_003_another_file_can_export_it_as_the_default() {

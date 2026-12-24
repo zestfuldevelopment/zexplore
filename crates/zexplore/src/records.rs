@@ -223,10 +223,9 @@ impl Modules {
         }
     }
 
-    /// Whether an import of it may mean one of them without the resolver knowing. If it finds the
-    /// module and not the name in it, the import that brings the name there counts.
-    pub fn may_be_unsure(&self, module: &str) -> bool {
-        !module.starts_with('.') && !self.found.contains(module) && self.may_have(module)
+    /// Whether the resolver finds the module. It may still not find the name in it.
+    pub fn has_found(&self, module: &str) -> bool {
+        self.found.contains(module)
     }
 
     /// Whether one of the files or folders may be meant.

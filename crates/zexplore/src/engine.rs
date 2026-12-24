@@ -236,7 +236,7 @@ impl Engine {
             elsewhere,
             read: BTreeMap::new(),
             modules: OnceCell::new(),
-            unsure: OnceCell::new(),
+            outside: OnceCell::new(),
             offering: BTreeMap::new(),
             limits: &accepted.limits,
             started,
@@ -271,7 +271,7 @@ impl Engine {
                     }
                     // What this attempt found may rest on the file.
                     work.modules = OnceCell::new();
-                    work.unsure = OnceCell::new();
+                    work.outside = OnceCell::new();
                     work.offering.clear();
                 }
             }
@@ -378,8 +378,8 @@ struct Work<'a> {
     read: BTreeMap<String, Vec<u8>>,
     /// The files as modules, in the language of the symbol.
     modules: OnceCell<Modules>,
-    /// What [`Work::unsure_imports`] found, once it was needed.
-    unsure: OnceCell<Vec<OutsideImport>>,
+    /// What [`Work::outside_imports`] found, once it was needed.
+    outside: OnceCell<Vec<OutsideImport>>,
     /// What [`Work::modules_that_offer`] found, for a symbol and the file that offers it as well.
     offering: BTreeMap<(DefinitionKey, Option<String>), (Offering, bool)>,
     limits: &'a Limits,
@@ -901,7 +901,7 @@ impl Work<'_> {
         if has_failed.get() || missing.is_empty() && skipped.is_empty() {
             is_outside = self.has_unsure_import(&subject.path)?;
             if is_outside && escapes {
-                let inside = self.unsure_imports(&subject.path)?.iter();
+                let inside = self.unsure_imports(&subject.path)?;
                 let inside = inside.filter(|import| self.scope.contains(&import.path));
                 missing.extend(inside.map(|import| (import.path.clone(), import.at)));
             } else if is_outside {
@@ -1018,7 +1018,9 @@ impl Work<'_> {
         loop {
             let modules = Modules::new(language, offering.files.iter().map(String::as_str));
             let mut more = BTreeSet::new();
-            let mut unsure = self.unsure_imports(&subject.path)?.to_vec();
+            // If the file is found and the name in it is not, the import counts once the file is
+            // known to offer the module.
+            let mut unsure = self.outside_imports(&subject.path)?.to_vec();
             unsure.retain(|import| modules.may_have(&import.module));
             for import in &unsure {
                 if import.is_passed_on {
@@ -1079,17 +1081,26 @@ impl Work<'_> {
     /// The imports and loads without a target that may be a file here, in the language of `of` and
     /// in the files that the caller may read. They come from the index, as the target of each other
     /// import does.
-    fn unsure_imports(&self, of: &str) -> Result<&[OutsideImport], Stop> {
-        if let Some(found) = self.unsure.get() {
+    fn outside_imports(&self, of: &str) -> Result<&[OutsideImport], Stop> {
+        if let Some(found) = self.outside.get() {
             return Ok(found);
         }
         let language = grammar(of)?.language();
         let modules = self.modules_here(language);
         let mut found = self.view.outside_imports()?;
         found.retain(|import| {
-            self.is_indexed(&import.path, language) && modules.may_be_unsure(&import.module)
+            self.is_indexed(&import.path, language)
+                && !import.module.starts_with('.')
+                && modules.may_have(&import.module)
         });
-        Ok(self.unsure.get_or_init(|| found))
+        Ok(self.outside.get_or_init(|| found))
+    }
+
+    /// Those of them whose file the resolver did not find.
+    fn unsure_imports(&self, of: &str) -> Result<impl Iterator<Item = &OutsideImport>, Stop> {
+        let modules = self.modules_here(grammar(of)?.language());
+        let imports = self.outside_imports(of)?.iter();
+        Ok(imports.filter(|import| !modules.has_found(&import.module)))
     }
 
     /// Whether the caller may read the file, it is in the language, and the index knows what is in
@@ -1104,7 +1115,7 @@ impl Work<'_> {
 
     /// Whether any file has such an import.
     fn has_unsure_import(&self, of: &str) -> Result<bool, Stop> {
-        Ok(!self.unsure_imports(of)?.is_empty())
+        Ok(self.unsure_imports(of)?.next().is_some())
     }
 
     /// Lists the loads in the requested files and counts all of them.
