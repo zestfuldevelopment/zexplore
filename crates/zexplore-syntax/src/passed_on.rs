@@ -1101,6 +1101,14 @@ fn short_text<'s>(node: Node, source: &'s [u8]) -> &'s str {
     std::str::from_utf8(&source[range]).unwrap_or_default()
 }
 
+/// What the test tools give to load a module, as in `vi.importActual(..)`.
+fn is_a_tools_loader(name: &str) -> bool {
+    matches!(
+        name,
+        "importActual" | "importMock" | "requireActual" | "requireMock"
+    )
+}
+
 /// The module that `node` loads: `require(..)`, `import(..)`, `import x = require(..)`,
 /// `importlib.import_module(..)`, `__import__(..)`, `sys.modules`, a loader by itself, or the
 /// module's own names.
@@ -1164,17 +1172,29 @@ fn loaded<'t>(
         (Language::TypeScript, "call_expression") => {
             let function = node.child_by_field_name("function")?;
             let loads = function.kind() == "import" || text(function) == "require";
-            // What the test tools call to load a module. A written path counts in any call.
-            let by_a_tool = function.child_by_field_name("property").is_some_and(|p| {
-                matches!(
-                    text(p),
-                    "importActual" | "importMock" | "requireActual" | "requireMock"
-                )
-            });
+            // A written path counts in any call.
+            let by_a_tool = function
+                .child_by_field_name("property")
+                .is_some_and(|p| is_a_tools_loader(text(p)));
             if by_a_tool && argument(0).is_some_and(|a| written(a, source).is_none()) {
                 return Some(Load::Loader);
             }
             argument(0).filter(|_| loads).map(load)
+        }
+        // `const { importActual } = vi`, also with another name for it.
+        (Language::TypeScript, "shorthand_property_identifier_pattern" | "property_identifier")
+            if is_a_tools_loader(text(node)) =>
+        {
+            let is_taken = node.kind() != "property_identifier"
+                || here
+                    .parent()
+                    .is_some_and(|p| p.node.kind() == "pair_pattern");
+            is_taken.then_some(Load::Loader)
+        }
+        (Language::TypeScript, "member_expression")
+            if is_a_tools_loader(text(node.child_by_field_name("property")?)) =>
+        {
+            is_taken_as_value(here, source).then_some(Load::Loader)
         }
         // `module.require`, and what bundlers give to load each file that a pattern matches.
         (Language::TypeScript, "member_expression") => {

@@ -1157,6 +1157,13 @@ fn exp_cov_003_a_load_by_a_computed_name_is_open_without_any_call() {
         ("export const load = require;", true),
         ("export const load = module.require;", true),
         ("export const load = import.meta.glob;", true),
+        ("export const load = vi.importActual;", true),
+        ("export const load = jest.requireActual;", true),
+        ("export const all = names.map(vi.importMock);", true),
+        ("const { requireMock } = jest;", true),
+        ("const { importActual: load } = vi;", true),
+        ("export const load = vi.importOther;", false),
+        ("vi.importActual('./b');", false),
         ("export const f = (x: any) => typeof x.require;", false),
         (
             "import { createRequire } from 'module';\nexport const load = createRequire(import.meta.url);",
