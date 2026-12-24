@@ -4,7 +4,7 @@
 //! `register(require("./plugins"))`. Only the path of the module says so. If the path is computed,
 //! or the loader has another name, the file may load any module. Nothing can be seen in a compiled
 //! or compressed file.
-use crate::records::{decoded, last_part, module_name};
+use crate::records::{decoded, module_name, without_end, written_parts};
 use std::collections::BTreeSet;
 use zexplore_syntax::facts::Language;
 
@@ -53,11 +53,10 @@ impl Paths {
             let Some(start) = text[..end].rfind(quote) else {
                 return false;
             };
-            // `./a.js?v=2` loads the file `a.js`.
             let path = &text[start + 1..end];
-            let path = path.split(['?', '#']).next().unwrap_or(path);
-            let last = path.rsplit('/').next().unwrap_or(path);
-            let is_folder = self.has_index && !path.is_empty() && matches!(last, "" | "." | "..");
+            let own = without_end(path);
+            let last = own.rsplit('/').next().unwrap_or(own);
+            let is_folder = self.has_index && !own.is_empty() && matches!(last, "" | "." | "..");
             // A string of dots is often another path. It is a module right after an import.
             let is_import = |before: &str| {
                 let before = before.trim_end();
@@ -72,7 +71,8 @@ impl Paths {
                     .any(|word| call.ends_with(word))
             };
             let before = &text[..start];
-            (is_folder && is_import(before) || self.names.contains(&last_part(path)))
+            (is_folder && is_import(before)
+                || written_parts(path).any(|part| self.names.contains(&part)))
                 && !takes_names(before, &text[end + 1..])
         })
     }
@@ -307,6 +307,14 @@ mod tests {
             ("module.exports = require(\"../my app/plugins\");", true),
             ("module.exports = require(\"../a's app/plugins.js\");", true),
             ("export * from './plugins.js?v=2';", true),
+            ("export * from './plugins.js?v=2#x';", true),
+            ("export * from '#own/src/plugins';", true),
+            ("export * from '#own/src/plugins?x';", true),
+            ("export * from '#plugins';", true),
+            ("export * from '#own/src/plugin';", false),
+            ("export * from '#';", false),
+            ("export * from '?plugins';", false),
+            ("export * from '#?plugins';", false),
             ("const { load } = require(\"../my app/plugins\");", false),
             ("jest.mock(\"./plugins\", { load });", true),
             (

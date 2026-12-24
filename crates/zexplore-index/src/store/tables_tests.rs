@@ -56,6 +56,7 @@ fn facts(definitions: Vec<Definition>) -> FileFacts {
         exports: vec![],
         assigned_members: Default::default(),
         modules: Default::default(),
+        computed: Default::default(),
         rebound: Default::default(),
         dataclasses: Default::default(),
         replaced_properties: Default::default(),

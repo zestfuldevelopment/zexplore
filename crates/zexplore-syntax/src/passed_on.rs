@@ -959,13 +959,13 @@ fn written(string: Node, source: &[u8]) -> Option<String> {
 /// A node and those around it, the nearest last. `Node::parent` walks down from the root, which
 /// takes too long at each name of a deeply nested file.
 #[derive(Clone, Copy)]
-struct At<'a, 't> {
-    node: Node<'t>,
+pub(crate) struct At<'a, 't> {
+    pub(crate) node: Node<'t>,
     above: &'a [Node<'t>],
 }
 
 impl At<'_, '_> {
-    fn parent(self) -> Option<Self> {
+    pub(crate) fn parent(self) -> Option<Self> {
         let (&node, above) = self.above.split_last()?;
         Some(At { node, above })
     }
@@ -973,7 +973,7 @@ impl At<'_, '_> {
 
 /// Calls `visit` for `root` and each node below it, in the order of the source. What is below a
 /// node for which it says `false` is left out.
-fn each_node<'t>(root: Node<'t>, mut visit: impl FnMut(At<'_, 't>) -> bool) {
+pub(crate) fn each_node<'t>(root: Node<'t>, mut visit: impl FnMut(At<'_, 't>) -> bool) {
     let mut cursor = root.walk();
     let mut above = Vec::new();
     loop {
@@ -995,7 +995,7 @@ fn each_node<'t>(root: Node<'t>, mut visit: impl FnMut(At<'_, 't>) -> bool) {
     }
 }
 
-fn position(node: Node) -> Position {
+pub(crate) fn position(node: Node) -> Position {
     let at = node.start_position();
     Position {
         line: at.row as u32 + 1,

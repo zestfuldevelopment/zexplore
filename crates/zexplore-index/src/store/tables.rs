@@ -13,6 +13,7 @@ use zexplore_syntax::evidence::EvidenceClass;
 use zexplore_syntax::facts::{
     Declaration, Definition, FileFacts, Gaps, Lines, Position, SymbolKind, Token,
 };
+use zexplore_syntax::resolve::FolderUse;
 
 /// References between rows are checked at the commit, so files can be written in any order and an
 /// update that leaves an edge without its target publishes nothing.
@@ -115,6 +116,24 @@ CREATE TABLE IF NOT EXISTS import_place(
     held INTEGER NOT NULL,
     PRIMARY KEY (file, line, column)
 ) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS computed_member(
+    file INTEGER NOT NULL REFERENCES file DEFERRABLE INITIALLY DEFERRED,
+    line INTEGER NOT NULL,
+    column INTEGER NOT NULL,
+    -- The name that the key consists of, or NULL.
+    key_line INTEGER,
+    key_column INTEGER,
+    kept INTEGER NOT NULL,
+    number INTEGER NOT NULL,
+    PRIMARY KEY (file, line, column)
+) WITHOUT ROWID;
+-- The names of constants whose value is written out.
+CREATE TABLE IF NOT EXISTS written_constant(
+    file INTEGER NOT NULL REFERENCES file DEFERRABLE INITIALLY DEFERRED,
+    line INTEGER NOT NULL,
+    column INTEGER NOT NULL,
+    PRIMARY KEY (file, line, column)
+) WITHOUT ROWID;
 -- The imports and loads that the resolver found no file for.
 CREATE TABLE IF NOT EXISTS outside_import(
     file INTEGER NOT NULL REFERENCES file DEFERRABLE INITIALLY DEFERRED,
@@ -125,8 +144,23 @@ CREATE TABLE IF NOT EXISTS outside_import(
     name TEXT,
     passed_on INTEGER NOT NULL,
     offered INTEGER NOT NULL,
+    -- Where its edge is, or its place in `folder_use`.
+    edge_line INTEGER NOT NULL,
+    edge_column INTEGER NOT NULL,
     PRIMARY KEY (file, n)
 ) WITHOUT ROWID;
+-- The places that stand for a Python package without a file. An import gives it a name.
+CREATE TABLE IF NOT EXISTS folder_use(
+    file INTEGER NOT NULL REFERENCES file DEFERRABLE INITIALLY DEFERRED,
+    n INTEGER NOT NULL,
+    line INTEGER NOT NULL,
+    column INTEGER NOT NULL,
+    folder TEXT NOT NULL,
+    name TEXT,
+    whole INTEGER NOT NULL,
+    PRIMARY KEY (file, n)
+) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS folder_use_folder ON folder_use(folder);
 -- The names that a file uses for all that they stand for. In Python also those it renames.
 CREATE TABLE IF NOT EXISTS whole_name(
     file INTEGER NOT NULL REFERENCES file DEFERRABLE INITIALLY DEFERRED,
@@ -396,6 +430,8 @@ impl Update<'_> {
             "script",
             "globals_read",
             "import_place",
+            "computed_member",
+            "written_constant",
         ];
         self.clear(id, &by_file)?;
         let modules = facts.map(|facts| &*facts.modules);
@@ -424,13 +460,45 @@ impl Update<'_> {
                 .prepare_cached("INSERT OR IGNORE INTO computed_load VALUES (?, ?, ?)")?
                 .execute(params![id, at.line, at.column])?;
         }
+        for place in facts.iter().flat_map(|facts| &facts.computed.places) {
+            let (at, key) = (place.at, place.key);
+            // Two at one place count as the one that is kept.
+            self.0
+                .prepare_cached(
+                    "INSERT INTO computed_member VALUES (?, ?, ?, ?, ?, ?, ?)
+                     ON CONFLICT DO UPDATE SET kept = max(kept, excluded.kept),
+                         number = min(number, excluded.number),
+                         key_line = NULL, key_column = NULL",
+                )?
+                .execute(params![
+                    id,
+                    at.line,
+                    at.column,
+                    key.map(|key| key.line),
+                    key.map(|key| key.column),
+                    place.is_kept,
+                    place.is_number
+                ])?;
+        }
+        for at in facts.iter().flat_map(|facts| &facts.computed.constants) {
+            self.0
+                .prepare_cached("INSERT OR IGNORE INTO written_constant VALUES (?, ?, ?)")?
+                .execute(params![id, at.line, at.column])?;
+        }
         for name in names {
             self.0
                 .prepare_cached("INSERT INTO data_name VALUES (?, ?)")?
                 .execute(params![name, id])?;
         }
         if facts.is_none() {
-            self.clear(id, &["candidate", "edge", "outside_import", "whole_name"])?;
+            let tables = [
+                "candidate",
+                "edge",
+                "outside_import",
+                "folder_use",
+                "whole_name",
+            ];
+            self.clear(id, &tables)?;
             self.count_open_sites(id, 0)?;
         }
         self.put_definitions(id, facts)
@@ -523,7 +591,8 @@ impl Update<'_> {
         let old_imports = self
             .0
             .prepare_cached(
-                "SELECT line, column, module, name, passed_on, offered FROM outside_import
+                "SELECT line, column, module, name, passed_on, offered, edge_line, edge_column, NULL
+                 FROM outside_import
                  WHERE file = ? ORDER BY n",
             )?
             .query_map([file], |r| outside_import(String::new(), r, 0))?
@@ -539,7 +608,7 @@ impl Update<'_> {
         self.clear(file, &["outside_import", "whole_name"])?;
         for (n, import) in imports.iter().enumerate() {
             self.0
-                .prepare_cached("INSERT INTO outside_import VALUES (?, ?, ?, ?, ?, ?, ?, ?)")?
+                .prepare_cached("INSERT INTO outside_import VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")?
                 .execute(params![
                     file,
                     n as i64,
@@ -548,7 +617,9 @@ impl Update<'_> {
                     import.module,
                     import.name,
                     import.is_passed_on,
-                    import.is_offered
+                    import.is_offered,
+                    import.edge_at.line,
+                    import.edge_at.column
                 ])?;
         }
         for name in names {
@@ -570,7 +641,10 @@ impl Update<'_> {
             "script",
             "globals_read",
             "import_place",
+            "computed_member",
+            "written_constant",
             "outside_import",
+            "folder_use",
             "whole_name",
             "definition",
         ];
@@ -579,6 +653,44 @@ impl Update<'_> {
             .prepare_cached("DELETE FROM file WHERE id = ?")?
             .execute([id])?;
         Ok(())
+    }
+
+    /// Replaces the places of a file that stand for a package without a file, as `put_edges` does its
+    /// edges. Returns whether anything changed.
+    pub fn put_folders(&self, path: &str, folders: &[FolderUse]) -> Result<bool, OpenError> {
+        let file = self.file_id(path)?;
+        let mut old = self.0.prepare_cached(
+            "SELECT line, column, folder, name, whole FROM folder_use WHERE file = ? ORDER BY n",
+        )?;
+        let old = old.query_map([file], |r| {
+            Ok(FolderUse {
+                at: Position {
+                    line: r.get(0)?,
+                    column: r.get(1)?,
+                },
+                folder: r.get(2)?,
+                name: r.get(3)?,
+                whole: r.get(4)?,
+            })
+        })?;
+        if old.collect::<Result<Vec<_>, _>>()? == folders {
+            return Ok(false);
+        }
+        self.clear(file, &["folder_use"])?;
+        for (n, used) in folders.iter().enumerate() {
+            self.0
+                .prepare_cached("INSERT INTO folder_use VALUES (?, ?, ?, ?, ?, ?, ?)")?
+                .execute(params![
+                    file,
+                    n as i64,
+                    used.at.line,
+                    used.at.column,
+                    used.folder,
+                    used.name,
+                    used.whole
+                ])?;
+        }
+        Ok(true)
     }
 
     /// Replaces the edges of a file, after every file that they name was put. `from` counts in
@@ -772,6 +884,17 @@ pub struct StoredDefinition {
     pub declarations: Vec<Declaration>,
 }
 
+/// A place that stands for a Python package without a file.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StoredFolderUse {
+    pub path: String,
+    pub at: Position,
+    /// What the package is called in the file, if others can take it from there.
+    pub name: Option<String>,
+    /// Whether all that is in the package is handed on.
+    pub is_passed_on: bool,
+}
+
 /// A use of a name.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct StoredSite {
@@ -955,6 +1078,33 @@ pub(super) fn held_by_an_import(
     Ok(paths.collect::<Result<_, _>>()?)
 }
 
+/// The places that stand for this package without a file. An import that no other file can take the
+/// name from is none, as in [`offered_by`].
+pub(super) fn folder_uses(
+    db: &Connection,
+    folder: &str,
+) -> Result<Vec<StoredFolderUse>, OpenError> {
+    let mut find = db.prepare_cached(
+        "SELECT f.path, u.line, u.column, iif(p.held IS 0, NULL, u.name),
+                u.whole OR COALESCE(p.held, 0)
+         FROM folder_use u JOIN file f ON f.id = u.file
+         LEFT JOIN import_place p ON p.file = u.file AND p.line = u.line AND p.column = u.column
+         WHERE u.folder = ? ORDER BY f.path, u.n",
+    )?;
+    let uses = find.query_map([folder], |r| {
+        Ok(StoredFolderUse {
+            path: r.get(0)?,
+            at: Position {
+                line: r.get(1)?,
+                column: r.get(2)?,
+            },
+            name: r.get(3)?,
+            is_passed_on: r.get(4)?,
+        })
+    })?;
+    Ok(uses.collect::<Result<_, _>>()?)
+}
+
 /// Whether what the file declares at its top is a member of the global object.
 pub(super) fn is_script(db: &Connection, path: &str) -> Result<bool, OpenError> {
     let mut find = db.prepare_cached(
@@ -999,14 +1149,23 @@ fn outside_import(path: String, r: &Row, first: usize) -> rusqlite::Result<Outsi
         name: r.get(first + 3)?,
         is_passed_on: r.get(first + 4)?,
         is_offered: r.get(first + 5)?,
+        edge_at: Position {
+            line: r.get(first + 6)?,
+            column: r.get(first + 7)?,
+        },
+        folder: r.get(first + 8)?,
     })
 }
 
 /// The imports and loads that the resolver found no file for, in the order of the paths.
 pub(super) fn outside_imports(db: &Connection) -> Result<Vec<OutsideImport>, OpenError> {
     let mut find = db.prepare_cached(
-        "SELECT f.path, i.line, i.column, i.module, i.name, i.passed_on, i.offered
-         FROM outside_import i JOIN file f ON f.id = i.file ORDER BY f.path, i.n",
+        "SELECT f.path, i.line, i.column, i.module, i.name, i.passed_on, i.offered,
+                i.edge_line, i.edge_column, u.folder
+         FROM outside_import i JOIN file f ON f.id = i.file
+         LEFT JOIN folder_use u
+         ON u.file = i.file AND u.line = i.edge_line AND u.column = i.edge_column
+         ORDER BY f.path, i.n",
     )?;
     let imports = find.query_map([], |r| outside_import(r.get(0)?, r, 1))?;
     Ok(imports.collect::<Result<_, _>>()?)
@@ -1051,6 +1210,47 @@ pub(super) fn computed_loads(db: &Connection) -> Result<Vec<(String, Position)>,
     };
     let loads = find.query_map([], row)?;
     Ok(loads.collect::<Result<_, _>>()?)
+}
+
+/// A place that uses a member by a computed name, as in `obj[key]`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ComputedUse {
+    pub path: String,
+    pub at: Position,
+    /// Whether the value can get anywhere else from there.
+    pub is_kept: bool,
+    /// Whether the key gives a number.
+    pub is_number: bool,
+    /// The file of the constant that is the key, if its value is written out there. Whoever may
+    /// read that file sees the name, and nothing is computed.
+    pub constant: Option<String>,
+}
+
+/// The places that use a member by a computed name, in the order of the paths.
+pub(super) fn computed_members(db: &Connection) -> Result<Vec<ComputedUse>, OpenError> {
+    let mut find = db.prepare_cached(
+        "SELECT f.path, c.line, c.column, c.kept, c.number,
+             (SELECT g.path FROM edge e JOIN definition d ON d.id = e.target
+              JOIN written_constant w ON (w.file, w.line, w.column) = (d.file, d.line, d.column)
+              JOIN file g ON g.id = d.file
+              WHERE (e.file, e.line, e.column) = (c.file, c.key_line, c.key_column) AND e.open = 0)
+         FROM computed_member c JOIN file f ON f.id = c.file
+         ORDER BY f.path, c.line, c.column",
+    )?;
+    let row = |r: &Row| {
+        Ok(ComputedUse {
+            path: r.get(0)?,
+            at: Position {
+                line: r.get(1)?,
+                column: r.get(2)?,
+            },
+            is_kept: r.get(3)?,
+            is_number: r.get(4)?,
+            constant: r.get(5)?,
+        })
+    };
+    let places = find.query_map([], row)?;
+    Ok(places.collect::<Result<_, _>>()?)
 }
 
 /// The sites whose target is this definition. A site that has it only as a candidate names
