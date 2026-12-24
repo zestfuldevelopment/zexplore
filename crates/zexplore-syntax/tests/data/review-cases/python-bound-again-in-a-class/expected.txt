@@ -1,0 +1,12 @@
+# The last binding of the class body counts. close holds something else by then. In Bag the last
+# one stands in a condition. An object that a call makes is at most inferred, whatever it has.
+# In an object of Leaf, shut is no method any more.
+a.py:7 open calls Syntactic -> a.py#Box.open~2
+a.py:8 close calls Unresolved unresolved Ambiguous
+a.py:14 open calls Unresolved unresolved Ambiguous [a.py#Bag.open, a.py#Bag.open~2]
+a.py:15 open calls Inferred -> a.py#Box.open~2
+a.py:18 open calls Syntactic -> a.py#Box.open~2
+a.py:19 close calls Unresolved unresolved Ambiguous
+a.py:24 open calls Unresolved unresolved UntypedReceiver
+a.py:29 shut calls Inferred -> a.py#Root.shut
+a.py:30 show calls Syntactic -> a.py#Root.show
