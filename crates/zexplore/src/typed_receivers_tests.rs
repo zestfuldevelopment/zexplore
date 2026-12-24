@@ -895,3 +895,49 @@ fn exp_cov_002_a_type_that_is_not_one_name_is_as_open_as_it_was() {
     }
     assert_eq!(wrong, Vec::<String>::new());
 }
+
+/// The two places of the review of 5e117a1: a destructured name of a global type, and a module
+/// loader under the name of a type or a builtin of Python's.
+#[test]
+fn exp_cov_002_a_destructured_global_type_and_a_renamed_loader_stay_open() {
+    let mut wrong = vec![];
+    let custom = "export class CustomError {\n    get message() { return \"boom\"; }\n}\n";
+    for ty in [
+        "Error",
+        "Map<string, number>",
+        "Date",
+        "Array<number>",
+        "Promise<number>",
+    ] {
+        for body in [
+            format!("export function read({{ message }}: {ty}) {{\n    return message;\n}}\n"),
+            format!("declare const e: unknown;\nconst {{ message }}: {ty} = e as any;\n"),
+        ] {
+            let main = format!("import {{ CustomError }} from \"./a\";\n{body}");
+            let files = [("a.ts", custom), ("main.ts", main.as_str())];
+            wrong.extend(not_left_open(&files, "message").map(|got| format!("{got}: {body:?}")));
+        }
+    }
+    let module = "def load():\n    return 42\n";
+    let asked = |main: &str, own: &str| {
+        let files = [("a.py", module), ("main.py", main), ("own.py", own)];
+        not_left_open(&files, "load").map(|got| format!("{got}: {main:?} {own:?}"))
+    };
+    let used = "import a\ndef f(m: NAME):\n    return m.load()\nf(a)\n";
+    for name in ["List", "str", "Dict", "int", "ValueError", "open"] {
+        let typed = used.replace("NAME", name);
+        let from = format!("from types import ModuleType as {name}\n");
+        wrong.extend(asked(&format!("{from}{typed}"), ""));
+        wrong.extend(asked(&format!("from own import *\n{typed}"), &from));
+        wrong.extend(asked(&format!("from own import {name}\n{typed}"), &from));
+    }
+    for name in ["open", "str", "list", "ValueError"] {
+        let from = format!("from importlib import import_module as {name}\n");
+        let call = format!("{name}(\"a\").load()\n");
+        wrong.extend(asked(&format!("{from}{call}"), ""));
+        wrong.extend(asked(&format!("from own import *\n{call}"), &from));
+        let kept = format!("def f():\n    m = {name}(\"a\")\n    m.load()\n");
+        wrong.extend(asked(&format!("from own import *\n{kept}"), &from));
+    }
+    assert_eq!(wrong, Vec::<String>::new());
+}

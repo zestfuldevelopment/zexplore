@@ -243,6 +243,53 @@ impl World<'_> {
         }
     }
 
+    /// Whether a use on a local of this written type, or `new X`, would be `external` by the
+    /// type's name alone. What is said of the type beside that only takes from it.
+    fn was_external(
+        &self,
+        file: usize,
+        scope: ScopeId,
+        written: &str,
+        at: Position,
+        trail: &mut Trail,
+    ) -> bool {
+        let language = self.files[file].facts.language;
+        let (written, ty) = match written.strip_prefix("new ") {
+            Some(made) => (made, self.named_type(file, scope, made, at, trail)),
+            None => {
+                // The Rust extractor keeps the generic arguments of a local.
+                let written = match written.split_once('<') {
+                    Some((head, _))
+                        if language == Language::Rust
+                            && written.ends_with('>')
+                            && !written.contains("::<") =>
+                    {
+                        head.trim_end()
+                    }
+                    _ => written,
+                };
+                (
+                    written,
+                    self.annotated_type(file, scope, written, at, trail),
+                )
+            }
+        };
+        // `m: ModuleType` or `m = IM(x)`: a module, and not which, whatever the file calls the
+        // type or the loader.
+        let is_module = |name: &str| name.ends_with("ModuleType") || gives_a_module(name);
+        match ty {
+            Found::External => {
+                language != Language::Python
+                    || !(is_module(written)
+                        || self
+                            .imported_name(file, scope, written, 0)
+                            .is_some_and(|name| is_module(&name)))
+            }
+            Found::Missing => self.builtin(file, scope, written),
+            _ => false,
+        }
+    }
+
     fn macro_answer(&self, file: usize, site: &Site, trail: &mut Trail) -> Answer {
         let facts = self.files[file].facts;
         let name = &site.name.text;
@@ -340,12 +387,13 @@ impl World<'_> {
         };
         match &site.qualifier {
             Qualifier::Typed(written) => {
-                match self.receiver_type(file, site.scope, written, name, at, trail) {
-                    Found::External => Answer::External,
-                    found => match found.one() {
-                        Some(class) => self.typed(class, name, call, trail),
-                        None => Answer::Unresolved(Reason::UntypedReceiver),
-                    },
+                // A type from outside is no proof, and a global one, as `Error`, is left open.
+                match self
+                    .annotated_type(file, site.scope, written, at, trail)
+                    .one()
+                {
+                    Some(class) => self.typed(class, name, call, trail),
+                    None => Answer::Unresolved(Reason::UntypedReceiver),
                 }
             }
             Qualifier::None | Qualifier::Type | Qualifier::Namespace => {
@@ -478,6 +526,16 @@ impl World<'_> {
             }
             Qualifier::Name(chain) | Qualifier::TypeMember(chain) => {
                 self.on_name(file, site, chain, call, trail)
+            }
+            // What a loader gives may be a module of the snapshot, though the loader is not.
+            Qualifier::New(written)
+                if language == Language::Python
+                    && (gives_a_module(written)
+                        || self
+                            .imported_name(file, site.scope, written, 0)
+                            .is_some_and(|name| gives_a_module(&name))) =>
+            {
+                Answer::Unresolved(Reason::UntypedReceiver)
             }
             Qualifier::New(written) => {
                 let found = self.named_type(file, site.scope, written, at, trail);
@@ -1386,6 +1444,9 @@ impl World<'_> {
                     None => self.receiver_type(file, scope, &written, name, at, trail),
                 };
                 match ty {
+                    Found::External if !self.was_external(file, scope, &written, at, trail) => {
+                        Answer::Unresolved(Reason::UntypedReceiver)
+                    }
                     Found::External => Answer::External,
                     ty => match ty.one().filter(|i| self.is_instance_of(*i)) {
                         Some(class) => self.typed(class, name, call, trail),
@@ -1944,4 +2005,14 @@ impl World<'_> {
             out.append(&mut edges);
         }
     }
+}
+
+/// Whether a Python call written as `callee` gives a module.
+fn gives_a_module(callee: &str) -> bool {
+    let (of, last) = callee.rsplit_once('.').unwrap_or(("", callee));
+    matches!(
+        last,
+        // `getattr` gives whatever the name holds, also a module.
+        "import_module" | "__import__" | "module_from_spec" | "run_module" | "run_path" | "getattr"
+    ) || matches!(last, "get" | "pop" | "setdefault") && of.ends_with("modules")
 }

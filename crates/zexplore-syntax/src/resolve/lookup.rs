@@ -69,6 +69,9 @@ pub(super) enum Want {
     Offered,
 }
 
+/// How many files a renamed import is followed through.
+const MAX_RENAMES: u32 = 8;
+
 #[derive(Clone, PartialEq, Eq)]
 enum Step {
     Import(usize, ImportId),
@@ -740,6 +743,82 @@ impl<'a> World<'a> {
             (true, true) => Some(Found::External),
             (true, false) => None,
         }
+    }
+
+    /// The full name of what `dotted` is bound to in `scope`, where imports take it from
+    /// outside the snapshot: `importlib.import_module` for `il.import_module` after
+    /// `import importlib as il`, or for `im` after a `from` import as `im`, also through other
+    /// files of the snapshot.
+    pub(super) fn imported_name(
+        &self,
+        file: usize,
+        scope: ScopeId,
+        dotted: &str,
+        depth: u32,
+    ) -> Option<String> {
+        if depth > MAX_RENAMES {
+            return None;
+        }
+        let (head, rest) = match dotted.split_once('.') {
+            Some((head, rest)) => (head, Some(rest)),
+            None => (dotted, None),
+        };
+        let facts = self.files[file].facts;
+        self.note(Key::Name {
+            path: self.files[file].path.clone(),
+            name: head.to_string(),
+        });
+        let mut s = scope;
+        let bindings = loop {
+            match (facts.scopes[s].names.get(head), facts.scopes[s].parent) {
+                (Some(bindings), _) => break Some(bindings),
+                (None, Some(parent)) => s = parent,
+                (None, None) => break None,
+            }
+        };
+        let joined = |parts: [Option<&str>; 3]| {
+            let parts: Vec<&str> = parts.into_iter().flatten().collect();
+            parts.join(".")
+        };
+        let Some(bindings) = bindings else {
+            // A `*` import may bring it in.
+            let globs = facts.imports.iter();
+            let mut globs = globs.filter(|i| i.member.is_none() && i.local_name.is_none());
+            return globs.find_map(|glob| {
+                let Module::Found { item, .. } = self.python_module(file, &glob.module) else {
+                    return None;
+                };
+                let Item::File(of) = item else {
+                    return None;
+                };
+                self.imported_name(of, 0, dotted, depth + 1)
+            });
+        };
+        bindings.iter().find_map(|binding| {
+            let Binding::Import(id) = binding else {
+                return None;
+            };
+            let import = &facts.imports[*id];
+            let member = import.member.as_ref().map(|m| m.text.as_str());
+            // `import a.b` binds `a`.
+            let first = import.module.split('.').next().unwrap_or_default();
+            let local = import.local_name.as_ref().map(|l| l.text.as_str());
+            let module = match member {
+                None if local == Some(first) => first,
+                _ => &import.module,
+            };
+            match self.python_module(file, module) {
+                Module::Found {
+                    item: Item::File(of),
+                    ..
+                } => {
+                    let inside = joined([member, rest, None]);
+                    self.imported_name(of, 0, &inside, depth + 1)
+                }
+                Module::Found { .. } => None,
+                _ => Some(joined([Some(module), member, rest])),
+            }
+        })
     }
 
     /// What an import brings in.

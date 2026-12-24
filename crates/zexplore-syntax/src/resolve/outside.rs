@@ -192,8 +192,7 @@ impl<'a> World<'a> {
         at: Position,
         trail: &mut Trail,
     ) -> Found {
-        let language = self.files[file].facts.language;
-        let found = match language {
+        match self.files[file].facts.language {
             Language::TypeScript => {
                 match self.lexical(file, scope, written, at, Want::Type, trail) {
                     Found::External => Found::Missing,
@@ -207,23 +206,6 @@ impl<'a> World<'a> {
             }
             Language::Python => self.python_type(file, scope, written, member, at, trail, 0),
             Language::Rust => self.rust_type(file, scope, written, member, at, trail),
-        };
-        if found != Found::External {
-            return found;
-        }
-        // What is above only takes `external` away. A type as a whole, without the generic
-        // arguments that the Rust extractor keeps here, has to name something outside by itself
-        // too: `str | None`, `'str'` and `list[int]` do not.
-        let whole = match language {
-            Language::Rust if !written.contains("::<") => {
-                written.split_once('<').map_or(written, |(name, _)| name)
-            }
-            _ => written,
-        };
-        match self.named_type(file, scope, whole, at, trail) {
-            Found::External => Found::External,
-            Found::Missing if self.builtin(file, scope, whole) => Found::External,
-            _ => Found::Missing,
         }
     }
 
