@@ -1716,7 +1716,7 @@ impl Layout {
             (Layout::Folders, _) if is_whole => all.len(),
             (Layout::Folders, _) => 600,
             (_, Ok(most)) => most.parse().expect("a number of cases"),
-            (Layout::Top, _) if is_whole => all.len(),
+            (Layout::Top | Layout::NoPackageFile, _) if is_whole => all.len(),
             (Layout::Top, _) => 400,
             _ => 60,
         };
@@ -1914,6 +1914,32 @@ fn exp_cov_003_no_combination_of_every_way_hides_a_call() {
         None => &[Layout::Folders],
     };
     check(build(&columns), layouts, true);
+}
+
+/// EXP-COV-003: nobody notices a table that runs nowhere.
+#[test]
+fn exp_cov_003_a_hosted_job_runs_the_whole_table() {
+    let path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../.github/workflows/checks.yml"
+    );
+    let text = std::fs::read_to_string(path).unwrap();
+    let lines = text
+        .lines()
+        .filter(|line| !line.trim_start().starts_with('#'));
+    let text = lines.collect::<Vec<_>>().join("\n");
+    let mut steps = text.split("\n      - ");
+    let whole = |step: &&str| step.contains("ZEXPLORE_WAYS: whole");
+    let step = steps.find(whole).expect("a step for the whole table");
+    assert!(step.contains("Packages: "), "{step}");
+    assert!(
+        step.contains("cargo test") && step.contains("no_way_out_and_in"),
+        "{step}"
+    );
+    // It runs on one host, which has to be there.
+    let (_, host) = step.split_once("if: matrix.name == '").expect("a host");
+    let (host, _) = host.split_once('\'').unwrap();
+    assert!(text.contains(&format!("{{ name: {host}, ")), "{host}");
 }
 
 /// A way in which a file comes to a package. `app/sub/first.py` defines the function.

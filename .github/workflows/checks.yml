@@ -131,6 +131,8 @@ jobs:
             jq -r 'select(.executable != null and .profile.test) | .executable' | tr -d '\r')
           test -f "$engine"
           log="$RUNNER_TEMP/engine-offline.log"
+          # The table of ways takes long and needs no second run. Its run is below, with a network.
+          tests=(--test-threads 4 --skip no_way_out_and_in)
           case $RUNNER_OS in
             Linux)
               # A network namespace with nothing in it, for the whole process tree.
@@ -141,13 +143,13 @@ jobs:
                 .github/scripts/offline-reader.sh "$reader" out 5
               # Without its own home, Git would look for settings in the one of root.
               sudo unshare --net -- setpriv --reuid="$(id -u)" --regid="$(id -g)" --init-groups \
-                env HOME="$HOME" PATH="$PATH" "$engine" --test-threads 4 | tee "$log" ;;
+                env HOME="$HOME" PATH="$PATH" "$engine" "${tests[@]}" | tee "$log" ;;
             macOS)
               how="macOS sandbox profile denying network"
               deny='(version 1)(allow default)(deny network*)'
               sandbox-exec -p "$deny" bash -c "set -e; $no_network; exit 0" sh "${probe[@]}"
               sandbox-exec -p "$deny" .github/scripts/offline-reader.sh "$reader" out 5
-              sandbox-exec -p "$deny" "$engine" --test-threads 4 | tee "$log" ;;
+              sandbox-exec -p "$deny" "$engine" "${tests[@]}" | tee "$log" ;;
             Windows)
               # Windows blocks by program path, not by process tree. curl stands
               # at each path first, to show that the rule holds there. The rule
@@ -167,7 +169,7 @@ jobs:
               cp "$reader.exe" "$RUNNER_TEMP/offline/zexplore-eval.exe"
               .github/scripts/offline-reader.sh "$RUNNER_TEMP/offline/zexplore-eval.exe" out 5
               cp "$engine" "$RUNNER_TEMP/offline/engine.exe"
-              "$RUNNER_TEMP/offline/engine.exe" --test-threads 4 | tee "$log" ;;
+              "$RUNNER_TEMP/offline/engine.exe" "${tests[@]}" | tee "$log" ;;
           esac
           # Kept per host and never compared across hosts.
           jq -n --arg host "$HOST" --arg how "$how" --arg image "$ImageOS $ImageVersion" \
@@ -179,7 +181,9 @@ jobs:
           echo "Reader output without a network equals the run with one ($how)." >> "$GITHUB_STEP_SUMMARY"
           jq -c . out/timing.json | tee -a "$GITHUB_STEP_SUMMARY"
           grep -q 'exp_priv_001_a_query_runs_and_writes_nothing ... ok' "$log"
-          echo "Engine tests without a network: $(grep '^test result:' "$log" | tr -d '\r')" >> "$GITHUB_STEP_SUMMARY"
+          echo "Engine tests without a network: $(grep '^test result:' "$log" | tr -d '\r')" | tee -a "$GITHUB_STEP_SUMMARY"
+          echo "Left out of this run: the table of ways (no_way_out_and_in). The workspace tests run a sample of it." |
+            tee -a "$GITHUB_STEP_SUMMARY"
 
       - name: A changed fixture byte is rejected
         run: |
@@ -218,6 +222,24 @@ jobs:
         run: |
           echo "Session tests are not part of this check; see the session-tests jobs." >> "$GITHUB_STEP_SUMMARY"
           cargo test --workspace --locked --no-default-features
+
+      # The other hosts run a sample of these tables, as part of the workspace tests.
+      # The whole does not depend on the system (EXP-COV-003, ZEXP-110). A sample of the fourth layout,
+      # everything in `src/`, runs here too.
+      - name: The whole table of ways, in three layouts
+        if: matrix.name == 'linux-arm64'
+        env:
+          ZEXPLORE_WAYS: whole
+        run: |
+          cargo test --locked -p zexplore --lib -- --nocapture --test-threads 1 \
+            no_way_out_and_in records::exp_cov 2>&1 | tee ways.log
+          for layout in Folders Top NoPackageFile; do
+            grep -E "^$layout: ([0-9]+) of \1 cases, [1-9][0-9]* complete, 0 of them wrong" ways.log |
+              tee -a "$GITHUB_STEP_SUMMARY"
+          done
+          # Packages with and without a file, about 2,000 cases with four answers each.
+          grep -E "Packages: [1-9][0-9]* of [0-9]+ cases, [1-9][0-9]* complete, 0 of them wrong" ways.log |
+            tee -a "$GITHUB_STEP_SUMMARY"
 
       - name: Keep the digests
         if: always()
