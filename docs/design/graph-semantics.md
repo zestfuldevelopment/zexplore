@@ -225,7 +225,7 @@ If the one that is meant has merged with others, the target is their common symb
 
 **`this` or `self` in a method can be an object of a class below,** at any depth and in any file. So a call, a read or a write of a member through it is a `dispatch` to the member that its class has and to those that the classes below have. This holds for fields and accessors as for methods. A TypeScript class that only implements another does not run its methods and does not count. In Python the member can also come from a class beside it, as with `class Both(Side, Up)`. If such a class has a base outside the snapshot before the one with the member, that base may have the name too, and a read or write is `inferred`. If nothing below has the name, the link is as certain as without subclasses. A call of what a field or accessor holds is `unresolvable` with the reason `function_value`, and the read in it is at most `inferred` if a class below has the name.
 
-**A write to a field of the class above, as in `self.val = 1`, is a use of that field** and no member of its own. The same write to a method replaces it, see [the evidence classes](#evidence-classes-for-tools), and to an accessor it runs the setter.
+**A write to a field of the class above, as in `self.val = 1`, is a use of that field** and no member of its own. The same write to a method replaces it, see [the evidence classes](#evidence-classes-for-tools), and to an accessor it runs the setter. Python's `cached_property` has no setter, so a write replaces it like a method.
 
 A subclass outside the snapshot does not count, because nothing in the source shows it. So a `syntactic` link through `this` or `self` says what the classes in the snapshot leave, and not what another project can add.
 
