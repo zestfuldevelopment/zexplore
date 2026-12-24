@@ -196,6 +196,12 @@ pub enum SiteKind {
     /// A call whose callee is picked by a computed name, as in `handlers[name](x)`. The name
     /// is the first token of the callee.
     ComputedCall,
+    /// A TypeScript `import("x")` of a fixed path whose module is passed on whole, so that its
+    /// members can be used where no name says so.
+    ModuleValue,
+    /// A call of `x[Symbol.iterator]` or of another well-known symbol, if `Symbol` is the
+    /// language's own.
+    SymbolCall,
     /// A call of any other value that no name stands for, as in `make()(x)`.
     ValueCall,
 }
@@ -226,6 +232,9 @@ pub enum Qualifier {
     Typed(String),
     /// A name written as a type in TypeScript. A value of the same name does not hide it.
     Type,
+    /// A member of the module of a fixed path, as `run` in `(await import("x")).run`. The text
+    /// is the path.
+    Imported(String),
     /// A name before a dot in a type, `ns` in `x: ns.Part`. It is a namespace, so a value of
     /// the same name does not hide it.
     Namespace,

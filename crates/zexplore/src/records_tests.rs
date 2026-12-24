@@ -1911,3 +1911,100 @@ fn exp_cov_003_a_read_above_may_be_of_a_member_below() {
         }
     }
 }
+
+/// A fixed text as key names a member. The use is in the answer, or the answer says that
+/// something may be missing (ZEXP-102). `parseConfigLine` has a similar name and no use.
+#[test]
+fn exp_cov_002_a_member_by_a_fixed_key_is_never_missed_in_silence() {
+    let own = "export function parseConfig(text: string) {\n  return text;\n}\n\
+               export function parseConfigLine(text: string) {\n  return text;\n}\n";
+    let mut silent = vec![];
+    let forms = [
+        "config[\"parseConfig\"](\"\");",
+        "export const a = config[\"parseConfig\"];",
+        "config?.[\"parseConfig\"](\"\");",
+        "config![\"parseConfig\"](\"\");",
+        "(config)[\"parseConfig\"](\"\");",
+        "export const a = (config)[\"parseConfig\"];",
+        "config[(\"parseConfig\")](\"\");",
+        "export const a = config[(\"parseConfig\")];",
+        "config[\"parse\\u0043onfig\"](\"\");",
+        "export const a = config[\"parse\\u0043onfig\"];",
+        "export const a = config[`parseConfig`];",
+        "export const a = config[\"parseConfig\" as const];",
+        "export const a = config[\"parseConfig\" satisfies string];",
+        "export const { \"parseConfig\": a } = config;",
+        "export const { [\"parseConfig\"]: a } = config;",
+        "export const { [\"parse\\u0043onfig\"]: a } = config;",
+        "export type A = (typeof config)[\"parseConfig\"];",
+        "const key = \"parseConfig\";\nexport const a = config[key];",
+        "export const a = (config as any)[\"parseConfig\"];",
+        "export const a = Reflect.get(config, \"parseConfig\");",
+    ];
+    for (i, form) in forms.iter().enumerate() {
+        let uses = format!("import * as config from \"./config\";\n{form}\n");
+        let files = [("config.ts", own), ("uses.ts", uses.as_str())];
+        let project = resolved(&format!("key-{i}"), &files);
+        let result = project.ask(references("parseConfig"));
+        let shown = matches!(&result.answer, Some(Answer::References { sites, .. })
+            if sites.iter().any(|s| s.at.line > 1));
+        if !shown && result.status == Status::Complete {
+            silent.push(*form);
+        }
+        // The similar name is no use of the other one.
+        let other = project.ask(references("parseConfigLine"));
+        let sites = match &other.answer {
+            Some(Answer::References { sites, .. }) => sites.len(),
+            _ => usize::MAX,
+        };
+        assert_eq!(sites, 0, "{form}");
+    }
+    assert_eq!(silent, [""; 0]);
+}
+
+/// A pattern on a loaded module that does not say what it takes may take any of its symbols.
+#[test]
+fn exp_cov_002_a_loaded_module_taken_apart_by_a_computed_key_opens_an_answer() {
+    let own = "export function run() {}\nexport function runs() {}\n";
+    let forms = [
+        ("const { [k]: g } = await import(\"./a\"); return g;", false),
+        (
+            "const { [`r${k}`]: g } = await import(\"./a\"); return g;",
+            false,
+        ),
+        (
+            "const { runs, [k]: g } = await import(\"./a\"); return g;",
+            false,
+        ),
+        (
+            "const { ns: { [k]: g } } = await import(\"./c\"); return g;",
+            false,
+        ),
+        (
+            "const { ns: { ...all } } = await import(\"./c\"); return all;",
+            false,
+        ),
+        (
+            "const { ns: { [k]: g } = {} } = await import(\"./c\"); return g;",
+            false,
+        ),
+        ("return import(\"./a\").then(({ [k]: g }) => g);", false),
+        // These name the other symbol only.
+        ("const { runs } = await import(\"./a\"); return runs;", true),
+        (
+            "const { runs = k } = await import(\"./a\"); return runs;",
+            true,
+        ),
+    ];
+    for (i, (form, is_complete)) in forms.iter().enumerate() {
+        let uses = format!("export async function f(k: string) {{ {form} }}\n");
+        let files = [
+            ("a.ts", own),
+            ("b.ts", uses.as_str()),
+            ("c.ts", "export * as ns from \"./a\";\n"),
+        ];
+        let project = resolved(&format!("taken-apart-{i}"), &files);
+        let status = project.ask(references("run")).status;
+        assert_eq!(status == Status::Complete, *is_complete, "{form}");
+    }
+}
