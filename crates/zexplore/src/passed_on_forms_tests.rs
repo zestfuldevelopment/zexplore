@@ -20,7 +20,13 @@ const EITHER: &str = "try:\n    import a as m\nexcept ImportError:\n    import b
 /// the list of open places.
 fn is_open(files: &[(&str, &str)]) -> bool {
     let result = resolved("forms", files).ask(in_file("load", files[0].0));
-    let (places, _) = unresolved(&result);
+    let (mut places, _) = unresolved(&result);
+    // A member that is read by a computed name has a reason of its own (ZEXP-113).
+    for gap in gaps(&result) {
+        if let Gap::ComputedMember { sites, .. } = gap {
+            places.extend(sites.iter().map(|s| format!("{:?}", s.at)));
+        }
+    }
     assert_eq!(
         result.status == Status::Complete,
         places.is_empty(),

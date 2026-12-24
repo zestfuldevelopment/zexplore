@@ -152,6 +152,7 @@ fn on_this_thread(grammar: Grammar, source: &[u8]) -> FileFacts {
             exports: Vec::new(),
             assigned_members: BTreeSet::new(),
             modules: Box::default(),
+            computed: Box::default(),
             replaced_properties: BTreeSet::new(),
             rebound: Vec::new(),
             dataclasses: Vec::new(),
@@ -172,6 +173,7 @@ fn on_this_thread(grammar: Grammar, source: &[u8]) -> FileFacts {
     }
     b.settle_assignments();
     let (modules, imported) = crate::passed_on::modules(root, b.facts.language, source);
+    b.facts.computed = Box::new(crate::computed::members(root, b.facts.language, source));
     b.settle_properties();
     drop_nameless(&mut b.facts);
     let mut modules = written_at_uses(&b.facts, modules);

@@ -16,6 +16,8 @@ use zexplore_syntax::lang::extract;
 
 #[path = "left_out_tests.rs"]
 mod left_out;
+#[path = "members_tests.rs"]
+mod members;
 #[path = "passed_on_tests.rs"]
 mod passed_on;
 #[path = "passed_on_forms_tests.rs"]

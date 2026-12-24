@@ -515,16 +515,20 @@ fn exp_fresh_001_edits_that_reach_each_table_equal_a_clean_build() {
              load(name)\n",
         ),
         ("web/draw.ts", "function draw() {}\nfunction erase() {}\n"),
-        ("web/part.ts", "export class Part { draw() {} }\n"),
+        (
+            "web/part.ts",
+            "export class Part { draw() {} }\nexport const KEY = \"draw\";\n",
+        ),
         (
             "web/low.ts",
             "import { Part } from \"./part\";\nexport class Low extends Part { draw() {} }\n",
         ),
         (
             "web/use.ts",
-            "import { Part } from \"./part\";\nimport { gone } from \"./gone\";\n\
+            "import { KEY, Part } from \"./part\";\nimport { gone } from \"./gone\";\n\
              import * as part from \"./part\";\nregister(gone, part);\nwindow.draw();\n\
-             run(globalThis[key]);\nnew Part().draw();\nconst p: Part = make();\np.draw();\n",
+             run(globalThis[key]);\nnew Part().draw();\nconst p: Part = make();\np.draw();\n\
+             run(p[KEY]);\n",
         ),
     ];
     let files = files.map(|(path, text)| (path.to_owned(), text.to_owned()));

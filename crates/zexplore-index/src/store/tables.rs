@@ -116,6 +116,24 @@ CREATE TABLE IF NOT EXISTS import_place(
     held INTEGER NOT NULL,
     PRIMARY KEY (file, line, column)
 ) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS computed_member(
+    file INTEGER NOT NULL REFERENCES file DEFERRABLE INITIALLY DEFERRED,
+    line INTEGER NOT NULL,
+    column INTEGER NOT NULL,
+    -- The name that the key consists of, or NULL.
+    key_line INTEGER,
+    key_column INTEGER,
+    kept INTEGER NOT NULL,
+    number INTEGER NOT NULL,
+    PRIMARY KEY (file, line, column)
+) WITHOUT ROWID;
+-- The names of constants whose value is written out.
+CREATE TABLE IF NOT EXISTS written_constant(
+    file INTEGER NOT NULL REFERENCES file DEFERRABLE INITIALLY DEFERRED,
+    line INTEGER NOT NULL,
+    column INTEGER NOT NULL,
+    PRIMARY KEY (file, line, column)
+) WITHOUT ROWID;
 -- The imports and loads that the resolver found no file for.
 CREATE TABLE IF NOT EXISTS outside_import(
     file INTEGER NOT NULL REFERENCES file DEFERRABLE INITIALLY DEFERRED,
@@ -412,6 +430,8 @@ impl Update<'_> {
             "script",
             "globals_read",
             "import_place",
+            "computed_member",
+            "written_constant",
         ];
         self.clear(id, &by_file)?;
         let modules = facts.map(|facts| &*facts.modules);
@@ -438,6 +458,31 @@ impl Update<'_> {
         for at in facts.iter().flat_map(|facts| &facts.modules.computed_loads) {
             self.0
                 .prepare_cached("INSERT OR IGNORE INTO computed_load VALUES (?, ?, ?)")?
+                .execute(params![id, at.line, at.column])?;
+        }
+        for place in facts.iter().flat_map(|facts| &facts.computed.places) {
+            let (at, key) = (place.at, place.key);
+            // Two at one place count as the one that is kept.
+            self.0
+                .prepare_cached(
+                    "INSERT INTO computed_member VALUES (?, ?, ?, ?, ?, ?, ?)
+                     ON CONFLICT DO UPDATE SET kept = max(kept, excluded.kept),
+                         number = min(number, excluded.number),
+                         key_line = NULL, key_column = NULL",
+                )?
+                .execute(params![
+                    id,
+                    at.line,
+                    at.column,
+                    key.map(|key| key.line),
+                    key.map(|key| key.column),
+                    place.is_kept,
+                    place.is_number
+                ])?;
+        }
+        for at in facts.iter().flat_map(|facts| &facts.computed.constants) {
+            self.0
+                .prepare_cached("INSERT OR IGNORE INTO written_constant VALUES (?, ?, ?)")?
                 .execute(params![id, at.line, at.column])?;
         }
         for name in names {
@@ -596,6 +641,8 @@ impl Update<'_> {
             "script",
             "globals_read",
             "import_place",
+            "computed_member",
+            "written_constant",
             "outside_import",
             "folder_use",
             "whole_name",
@@ -1163,6 +1210,47 @@ pub(super) fn computed_loads(db: &Connection) -> Result<Vec<(String, Position)>,
     };
     let loads = find.query_map([], row)?;
     Ok(loads.collect::<Result<_, _>>()?)
+}
+
+/// A place that uses a member by a computed name, as in `obj[key]`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ComputedUse {
+    pub path: String,
+    pub at: Position,
+    /// Whether the value can get anywhere else from there.
+    pub is_kept: bool,
+    /// Whether the key gives a number.
+    pub is_number: bool,
+    /// The file of the constant that is the key, if its value is written out there. Whoever may
+    /// read that file sees the name, and nothing is computed.
+    pub constant: Option<String>,
+}
+
+/// The places that use a member by a computed name, in the order of the paths.
+pub(super) fn computed_members(db: &Connection) -> Result<Vec<ComputedUse>, OpenError> {
+    let mut find = db.prepare_cached(
+        "SELECT f.path, c.line, c.column, c.kept, c.number,
+             (SELECT g.path FROM edge e JOIN definition d ON d.id = e.target
+              JOIN written_constant w ON (w.file, w.line, w.column) = (d.file, d.line, d.column)
+              JOIN file g ON g.id = d.file
+              WHERE (e.file, e.line, e.column) = (c.file, c.key_line, c.key_column) AND e.open = 0)
+         FROM computed_member c JOIN file f ON f.id = c.file
+         ORDER BY f.path, c.line, c.column",
+    )?;
+    let row = |r: &Row| {
+        Ok(ComputedUse {
+            path: r.get(0)?,
+            at: Position {
+                line: r.get(1)?,
+                column: r.get(2)?,
+            },
+            is_kept: r.get(3)?,
+            is_number: r.get(4)?,
+            constant: r.get(5)?,
+        })
+    };
+    let places = find.query_map([], row)?;
+    Ok(places.collect::<Result<_, _>>()?)
 }
 
 /// The sites whose target is this definition. A site that has it only as a candidate names

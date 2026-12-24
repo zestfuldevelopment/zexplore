@@ -28,8 +28,8 @@ use zexplore_index::RULES;
 use zexplore_index::data::{identifiers, is_listed};
 use zexplore_index::snapshot::{ContentState, Sha256, Snapshot, WORKTREE_RULE};
 use zexplore_index::store::{
-    DefinitionKey, First, Open, OpenError, OutsideImport, Problem, Reader, StoredDefinition,
-    StoredFile, StoredSite, View, is_looked_up,
+    ComputedUse, DefinitionKey, First, Open, OpenError, OutsideImport, Problem, Reader,
+    StoredDefinition, StoredFile, StoredSite, View, is_looked_up,
 };
 use zexplore_index::update::is_built_for;
 use zexplore_index::worktree::{
@@ -468,9 +468,9 @@ impl Work<'_> {
             .collect::<Result<_, _>>()?;
 
         let open = gaps.iter().flat_map(|gap| match gap {
-            Gap::UnresolvedSites { sites, .. } | Gap::ComputedLoad { sites, .. } => {
-                sites.as_slice()
-            }
+            Gap::UnresolvedSites { sites, .. }
+            | Gap::ComputedLoad { sites, .. }
+            | Gap::ComputedMember { sites, .. } => sites.as_slice(),
             _ => &[],
         });
         let declared = symbols.iter().flat_map(|s| &s.declarations);
@@ -736,8 +736,15 @@ impl Work<'_> {
         is_default: bool,
     ) -> Result<Vec<Gap>, Stop> {
         // The languages in which a module hands a subject on.
-        let (mut escapes, mut held) = (false, Vec::new());
+        let (mut escapes, mut held, mut members) = (false, Vec::new(), Vec::new());
         for subject in subjects {
+            if self.is_member(subject)? {
+                let name = &subject.name.text;
+                let first = name.trim_matches(['"', '\'', '-']).chars().next();
+                let is_number = first.is_some_and(|c| c.is_ascii_digit())
+                    || matches!(name.as_str(), "NaN" | "Infinity");
+                members.push((grammar(&subject.path)?.language(), is_number));
+            }
             let around = self.modules_around(subject)?;
             if !around.is_empty() {
                 held.push(grammar(&subject.path)?.language());
@@ -747,6 +754,10 @@ impl Work<'_> {
         }
         // A module that is loaded by a computed name may be any of them.
         let computed = self.computed_loads(&held)?;
+        // And what is read from an object by a computed name may be any member. Inside the scope it
+        // is a use. A value from outside can only get to an open site.
+        let read = self.computed_members(&members)?;
+        let is_read_here = read.iter().any(|(path, _)| self.scope.contains(path));
         let (mut in_data, mut open) = (BTreeSet::new(), vec![]);
         for name in names {
             // A name is stored as the identifiers in it, and a file has to have all of them.
@@ -767,7 +778,7 @@ impl Work<'_> {
         open.sort_by(|a, b| (&a.path, a.name.at).cmp(&(&b.path, b.name.at)));
         open.extend(self.open_sites(Open::ForAnySubject, u32::MAX)?.rows);
         let mut total = None;
-        if escapes || !computed.is_empty() {
+        if escapes || !computed.is_empty() || !read.is_empty() {
             // This list has the others in it and can be very long. So many rows are enough to
             // fill the list even if all of the others come first.
             let enough = u32::try_from(open.len() + LISTED).unwrap_or(u32::MAX);
@@ -785,6 +796,10 @@ impl Work<'_> {
         // The loads are a reason only if there is an open site that they make count.
         if total.is_some_and(|total| total > 0) {
             gaps.extend(self.computed_load(computed));
+        }
+        if is_read_here || total.is_some_and(|total| total > 0) {
+            let (sites, total) = self.shown(read);
+            gaps.extend((total > 0).then_some(Gap::ComputedMember { sites, total }));
         }
         gaps.extend(unresolved(open, total));
         Ok(gaps)
@@ -1133,16 +1148,20 @@ impl Work<'_> {
         Ok(self.unsure_imports(of)?.next().is_some())
     }
 
-    /// Lists the loads in the requested files and counts all of them.
     fn computed_load(&self, loads: Vec<(String, Position)>) -> Option<Gap> {
-        let total = loads.len() as u64;
-        let shown = loads.into_iter().filter(|(path, _)| self.is_current(path));
+        let (sites, total) = self.shown(loads);
+        (total > 0).then_some(Gap::ComputedLoad { sites, total })
+    }
+
+    /// The places in the requested files, and the number of all.
+    fn shown(&self, places: Vec<(String, Position)>) -> (Vec<TextMatch>, u64) {
+        let total = places.len() as u64;
+        let shown = places.into_iter().filter(|(path, _)| self.is_current(path));
         let shown = shown.map(|(path, at)| TextMatch {
             citation: line(path, at),
             at,
         });
-        let (sites, _) = first(shown.collect());
-        (total > 0).then_some(Gap::ComputedLoad { sites, total })
+        (first(shown.collect()).0, total)
     }
 
     /// Open sites in the files that the caller may ask about, and their number there.
@@ -1328,6 +1347,46 @@ impl Work<'_> {
             grant.contains(path) && is_current && language.is_some_and(|l| languages.contains(&l))
         });
         Ok(loads)
+    }
+
+    /// Whether the symbol is a member of a class or an object. A module's own have rules of their
+    /// own, and what stands in a function is no member of it.
+    fn is_member(&self, subject: &StoredDefinition) -> Result<bool, Stop> {
+        let Some((around, _)) = subject.qualified_name.rsplit_once('.') else {
+            return Ok(false);
+        };
+        use SymbolKind::{Function, Method, Module};
+        let around = self.view.definition(&subject.path, around)?;
+        Ok(around.is_none_or(|around| !matches!(around.kind, Function | Method | Module)))
+    }
+
+    /// The places that use a member by a computed name and can reach one of these languages: any
+    /// in the requested scope, and those outside it that keep the value. Each member comes with
+    /// whether its name is a number. A key that gives a number can only mean such a one.
+    fn computed_members(
+        &self,
+        members: &[(Language, bool)],
+    ) -> Result<Vec<(String, Position)>, Stop> {
+        if members.is_empty() {
+            return Ok(Vec::new());
+        }
+        let grant = &self.engine.worktree.grant;
+        let places = self.view.computed_members()?.into_iter();
+        let counts = |place: &ComputedUse| {
+            let language = Grammar::from_path(&place.path).map(|g| g.language());
+            // What the index says about a file that changed is about another one.
+            let is_current = match self.scope.contains(&place.path) {
+                true => self.is_current(&place.path),
+                false => place.is_kept && self.elsewhere.indexed.contains_key(&place.path),
+            };
+            // The search for the name sees a constant that the caller may read.
+            let is_known = place.is_number
+                || (place.constant.as_ref()).is_some_and(|path| grant.contains(path));
+            let is_meant =
+                |member: &(Language, bool)| Some(member.0) == language && (member.1 || !is_known);
+            is_current && members.iter().any(is_meant)
+        };
+        Ok(places.filter(counts).map(|p| (p.path, p.at)).collect())
     }
 
     /// Whether a decorator or an attribute may have received the symbol. The index does not record

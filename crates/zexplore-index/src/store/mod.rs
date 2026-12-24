@@ -15,8 +15,8 @@ use rusqlite::{Connection, ErrorCode, FileControl, OpenFlags, Transaction, Trans
 use std::path::Path;
 use std::time::Duration;
 pub use tables::{
-    Content, DefinitionKey, First, Open, Problem, StoredDefinition, StoredEdge, StoredFile,
-    StoredFolderUse, StoredSite, Update,
+    ComputedUse, Content, DefinitionKey, First, Open, Problem, StoredDefinition, StoredEdge,
+    StoredFile, StoredFolderUse, StoredSite, Update,
 };
 use zexplore_syntax::facts::{FileFacts, Position};
 
@@ -211,6 +211,11 @@ impl View<'_> {
     /// whole, in the order of the paths.
     pub fn computed_loads(&self) -> Result<Vec<(String, Position)>, OpenError> {
         tables::computed_loads(&self.tx)
+    }
+
+    /// The places that use a member by a computed name.
+    pub fn computed_members(&self) -> Result<Vec<ComputedUse>, OpenError> {
+        tables::computed_members(&self.tx)
     }
     /// The imports and loads that the resolver found no file for.
     pub fn outside_imports(&self) -> Result<Vec<OutsideImport>, OpenError> {
