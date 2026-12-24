@@ -493,3 +493,217 @@ fn exp_cov_003_a_member_whose_name_is_a_number_is_not_missed() {
     }
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
+
+/// Each way to reach `Object` and `Reflect` beside each way to use them. In front of the code stands
+/// what it needs, and `IT` is the object.
+#[test]
+fn exp_cov_003_a_member_can_be_had_through_each_way_to_the_global_objects() {
+    let reached = |name: &str| {
+        let taken = format!("const {{ {name}: taken }} = globalThis as any;\n");
+        [
+            (String::new(), name.to_owned()),
+            (String::new(), format!("({name} as any)")),
+            (String::new(), format!("({name})")),
+            (String::new(), format!("globalThis.{name}")),
+            (String::new(), format!("window.{name}")),
+            (String::new(), format!("self?.{name}")),
+            (String::new(), format!("global\n  .{name}")),
+            (String::new(), format!("(globalThis as any).{name}")),
+            (String::new(), format!("globalThis[\"{name}\"]")),
+            (String::new(), format!("window.window.{name}")),
+            (String::new(), name.replacen('e', "\\u0065", 1)),
+            (taken, "taken".into()),
+            (format!("const own = {name};\n"), "own".into()),
+            (format!("const own = window.{name};\n"), "own".into()),
+        ]
+    };
+    let of_object = [
+        ("run(IT.values(obj));", Everywhere),
+        ("run(IT\n  .values(obj));", Everywhere),
+        ("run(IT?.values(obj));", Everywhere),
+        ("run(IT.values?.(obj));", Everywhere),
+        ("run(IT[\"values\"](obj));", Everywhere),
+        ("run(IT[key](obj));", Everywhere),
+        ("run(IT.entries(obj));", Everywhere),
+        ("run(IT.values);", Everywhere),
+        ("run(IT.values.call(null, obj));", Everywhere),
+        ("const { values: all } = IT;", Everywhere),
+        ("run(IT.getOwnPropertyDescriptor(obj, key));", Everywhere),
+        ("run(IT.getOwnPropertyDescriptor(...all));", Everywhere),
+        (
+            "run(IT.getOwnPropertyDescriptor(...all, \"save\"));",
+            Everywhere,
+        ),
+        ("run(IT.getOwnPropertyDescriptors(obj));", Everywhere),
+        (
+            "run(IT.prototype.__lookupGetter__.call(obj, key));",
+            Everywhere,
+        ),
+        ("IT.defineProperty(obj, key, { value: 3 });", Inside),
+        ("IT.defineProperty(...all);", Inside),
+        ("IT.defineProperties(obj, { [key]: { value: 3 } });", Inside),
+        ("IT.defineProperties(obj, all);", Inside),
+        ("IT.assign(obj, { [key]: 3 });", Inside),
+        ("run(IT.defineProperty);", Everywhere),
+    ];
+    let of_reflect = [
+        ("run(IT.get(obj, key));", Everywhere),
+        ("run(IT\n  .get(obj, key));", Everywhere),
+        ("run(IT?.get(obj, key));", Everywhere),
+        ("run(IT[\"get\"](obj, key));", Everywhere),
+        ("run(IT.get(...all, \"save\"));", Everywhere),
+        ("run(IT.get(obj, /* of */ key));", Everywhere),
+        ("run(IT.get.call(null, obj, key));", Everywhere),
+        ("run(IT.get.bind(null, obj));", Everywhere),
+        ("run(IT.getOwnPropertyDescriptor(obj, key));", Everywhere),
+        ("IT.set(obj, key, 3);", Inside),
+        ("IT.deleteProperty(obj, key);", Inside),
+        ("IT.defineProperty(obj, key, { value: 3 });", Inside),
+    ];
+    let mut wrong = vec![];
+    for (name, uses) in [("Object", &of_object[..]), ("Reflect", &of_reflect[..])] {
+        for (before, it) in reached(name) {
+            for (code, counts) in uses {
+                let code = format!("{before}{}\n", code.replace("IT", &it));
+                for is_inside in [true, false] {
+                    let (codes, ..) = with_a_read("ts", &code, is_inside)("load");
+                    let is_named = codes.iter().any(|code| code == "computed_member");
+                    // A name for the whole object counts wherever it is.
+                    let expected = is_inside
+                        || *counts == Everywhere
+                        || !before.is_empty()
+                        || it.contains('\\');
+                    if is_named != expected {
+                        wrong.push(format!("{code} inside: {is_inside}"));
+                    }
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{} are wrong: {wrong:#?}", wrong.len());
+}
+
+/// What touches no member by a name that is not written.
+#[test]
+fn exp_cov_003_a_harmless_use_of_the_global_objects_keeps_no_answer_open() {
+    let mut wrong = vec![];
+    for code in [
+        "Object.freeze(obj);",
+        "window.Object.freeze(obj);",
+        "Object?.keys(obj);",
+        "names.map(Object.keys);",
+        "Object.create(null);",
+        "Object.create(null, { save: { value: 1 } });",
+        "Object.assign(obj, other);",
+        "Object.assign(obj, { save: 1 });",
+        "Object.assign(obj, { ...other });",
+        "Object.assign({}, { ['save']: 1 });",
+        "Object.defineProperty(obj, 'save', { value: 1 });",
+        "Object.defineProperties(obj, { save: { value: 1 } });",
+        "Object.getOwnPropertyDescriptor(obj, 'save');",
+        "Reflect.get(obj, /* of */ 'save');",
+        "Reflect.set(obj, 'save', 1);",
+        "Reflect.has(obj, key);",
+        "Reflect.ownKeys(obj);",
+        "Object.prototype.hasOwnProperty.call(obj, key);",
+        "Object(obj);",
+        "new Object();",
+        "if (obj instanceof Object) {}",
+        "if (obj.constructor === Object) {}",
+        "if (typeof Object === 'function') {}",
+        "let x: Object = 1;",
+        "let x: { Object: number };",
+        "const all = { Object: 1 };",
+        "Type.Object({ a: 1 });",
+        "const text = 'Object';",
+    ] {
+        let (codes, ..) = with_a_read("ts", &format!("{code}\n"), true)("load");
+        if codes.iter().any(|code| code == "computed_member") {
+            wrong.push(code);
+        }
+    }
+    for code in [
+        "import builtins\nbuiltins.print(obj)",
+        "import builtins\nbuiltins.getattr(obj, 'save')",
+        "__builtins__.setattr(obj, 'save', 1)",
+        "obj.__setattr__('save', key)",
+        "C.__setattr__(obj, 'save', key)",
+        "super().__getattribute__('save')",
+        "object.__getattribute__(obj, 'save')",
+        "obj.__delattr__('save')",
+        "if obj.__module__ == 'builtins':\n    pass",
+        "text = 'getattr'",
+    ] {
+        let (codes, ..) = with_a_read("py", &format!("{code}\n"), true)("load");
+        if codes.iter().any(|code| code == "computed_member") {
+            wrong.push(code);
+        }
+    }
+    assert_eq!(wrong, [""; 0]);
+}
+
+/// Each way to reach Python's own functions beside each of them. `F` is the function.
+#[test]
+fn exp_cov_003_a_member_can_be_had_through_each_way_to_the_builtins() {
+    let ways = [
+        ("", "F"),
+        ("import builtins\n", "builtins.F"),
+        ("", "__builtins__.F"),
+        ("import builtins as b\n", "b.F"),
+        ("from builtins import F as own\n", "own"),
+        ("own = F\n", "own"),
+        ("import builtins\nb = builtins\n", "b.F"),
+        ("import builtins\n", "vars(builtins)[\"F\"]"),
+        ("import builtins\n", "builtins.__dict__[\"F\"]"),
+        ("import builtins\n", "getattr(builtins, \"F\")"),
+        ("", "__builtins__[\"F\"]"),
+        ("", "globals()[\"__builtins__\"][\"F\"]"),
+        ("import sys\n", "sys.modules[\"builtins\"].F"),
+        (
+            "from importlib import import_module\n",
+            "import_module('builtins').F",
+        ),
+        ("", "__import__(\"builtins\").F"),
+    ];
+    let mut wrong = vec![];
+    let mut check = |code: String, is_everywhere: bool| {
+        for is_inside in [true, false] {
+            let (codes, ..) = with_a_read("py", &code, is_inside)("load");
+            let is_named = codes.iter().any(|code| code == "computed_member");
+            if is_named != (is_inside || is_everywhere) {
+                wrong.push(format!("{code} inside: {is_inside}"));
+            }
+        }
+    };
+    for (before, reached) in ways {
+        for (function, call, is_kept) in [
+            ("getattr", "run(IT(obj, key))\n", true),
+            ("vars", "run(IT(obj))\n", true),
+            ("setattr", "IT(obj, key, 3)\n", false),
+            ("delattr", "IT(obj, key)\n", false),
+        ] {
+            let call = call.replace("IT", reached);
+            let code = format!("{before}{call}").replace('F', function);
+            // A use of the module or a new name for the function counts wherever it is.
+            let is_direct = matches!(reached, "F" | "builtins.F" | "__builtins__.F");
+            check(code, is_kept || !is_direct);
+        }
+    }
+    for (code, is_everywhere) in [
+        ("obj.__setattr__(key, \"c\")\n", false),
+        ("obj.__setattr__(key, value)\n", false),
+        ("C.__setattr__(obj, key, \"c\")\n", false),
+        ("object.__setattr__(\"c\", key, \"c\")\n", false),
+        ("super().__setattr__(key, \"c\")\n", false),
+        ("obj.__setattr__(*both)\n", false),
+        ("obj.__setattr__(*first, \"save\", \"c\")\n", false),
+        ("obj.__delattr__(key)\n", false),
+        ("C.__delattr__(\"c\", key)\n", false),
+        ("run(obj.__getattribute__(key))\n", true),
+        ("run(C.__getattribute__(\"c\", key))\n", true),
+        ("run(obj.__setattr__)\n", true),
+    ] {
+        check(code.to_owned(), is_everywhere);
+    }
+    assert!(wrong.is_empty(), "{} are wrong: {wrong:#?}", wrong.len());
+}
