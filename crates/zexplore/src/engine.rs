@@ -743,7 +743,15 @@ impl Work<'_> {
                 let first = name.trim_matches(['"', '\'', '-']).chars().next();
                 let is_number = first.is_some_and(|c| c.is_ascii_digit() || c == '.')
                     || matches!(name.as_str(), "NaN" | "Infinity");
-                members.push((grammar(&subject.path)?.language(), is_number));
+                members.push(Member {
+                    language: grammar(&subject.path)?.language(),
+                    is_number,
+                    can_be_called: !self.cannot_be_called(subject)?,
+                });
+            }
+            // No call reaches it, whatever is passed on.
+            if self.cannot_be_called(subject)? {
+                continue;
             }
             let around = self.modules_around(subject)?;
             if !around.is_empty() {
@@ -758,6 +766,7 @@ impl Work<'_> {
         // is a use. A value from outside can only get to an open site.
         let read = self.computed_members(&members)?;
         let is_read_here = read.iter().any(|(path, _)| self.scope.contains(path));
+        let is_called = !read.is_empty() && members.iter().any(|m| m.can_be_called);
         let (mut in_data, mut open) = (BTreeSet::new(), vec![]);
         for name in names {
             // A name is stored as the identifiers in it, and a file has to have all of them.
@@ -778,7 +787,7 @@ impl Work<'_> {
         open.sort_by(|a, b| (&a.path, a.name.at).cmp(&(&b.path, b.name.at)));
         open.extend(self.open_sites(Open::ForAnySubject, u32::MAX)?.rows);
         let mut total = None;
-        if escapes || !computed.is_empty() || !read.is_empty() {
+        if escapes || !computed.is_empty() || is_called {
             // This list has the others in it and can be very long. So many rows are enough to
             // fill the list even if all of the others come first.
             let enough = u32::try_from(open.len() + LISTED).unwrap_or(u32::MAX);
@@ -1170,6 +1179,26 @@ impl Work<'_> {
         Ok(self.view.open_sites(which, limit, current)?)
     }
 
+    /// Whether no call can reach the symbol, however it is passed on: a TypeScript interface, type
+    /// alias or enum member.
+    ///
+    /// Such a name can also stand for something that runs, as with `interface Turn` beside
+    /// `class Turn`. Then this is false, also where the rules call them two symbols.
+    fn cannot_be_called(&self, subject: &StoredDefinition) -> Result<bool, Stop> {
+        use SymbolKind::{EnumMember, Interface, TypeAlias};
+        let never_runs = |kind| matches!(kind, EnumMember | Interface | TypeAlias);
+        let language = Grammar::from_path(&subject.path).map(Grammar::language);
+        if language != Some(Language::TypeScript) || !never_runs(subject.kind) {
+            return Ok(false);
+        }
+        let place = without_numbers(&subject.qualified_name);
+        let named = self.view.definitions(&subject.name.text)?;
+        let mut here = named.iter().filter(|other| {
+            other.path == subject.path && without_numbers(&other.qualified_name) == place
+        });
+        Ok(here.all(|other| never_runs(other.kind)))
+    }
+
     /// Whether the symbol is used as a value, so that a call under any name may reach it.
     ///
     /// A use outside the requested scope counts too. It can bring the symbol to a call inside.
@@ -1361,12 +1390,10 @@ impl Work<'_> {
     }
 
     /// The places that use a member by a computed name and can reach one of these languages: any
-    /// in the requested scope, and those outside it that keep the value. Each member comes with
-    /// whether its name is a number. A key that gives a number can only mean such a one.
-    fn computed_members(
-        &self,
-        members: &[(Language, bool)],
-    ) -> Result<Vec<(String, Position)>, Stop> {
+    /// in the requested scope, and those outside it that keep the value. A value
+    /// from outside is only a use if it is called. A key that gives a number can only mean a member
+    /// with a number as its name.
+    fn computed_members(&self, members: &[Member]) -> Result<Vec<(String, Position)>, Stop> {
         if members.is_empty() {
             return Ok(Vec::new());
         }
@@ -1382,8 +1409,12 @@ impl Work<'_> {
             // The search for the name sees a constant that the caller may read.
             let is_known = place.is_number
                 || (place.constant.as_ref()).is_some_and(|path| grant.contains(path));
-            let is_meant =
-                |member: &(Language, bool)| Some(member.0) == language && (member.1 || !is_known);
+            let is_inside = self.scope.contains(&place.path);
+            let is_meant = |member: &Member| {
+                Some(member.language) == language
+                    && (member.is_number || !is_known)
+                    && (member.can_be_called || is_inside)
+            };
             is_current && members.iter().any(is_meant)
         };
         Ok(places.filter(counts).map(|p| (p.path, p.at)).collect())
@@ -1428,6 +1459,23 @@ impl Work<'_> {
                 .filter(|_| is_whole),
         }
     }
+}
+
+/// What decides which computed reads can mean a member of a class or an object.
+struct Member {
+    language: Language,
+    /// Whether its name is a number.
+    is_number: bool,
+    can_be_called: bool,
+}
+
+/// The name without the `~2` that tells symbols of one name apart.
+fn without_numbers(qualified_name: &str) -> String {
+    let mut parts = qualified_name.split('~');
+    let first = parts.next().unwrap_or_default().to_owned();
+    parts.fold(first, |name, part| {
+        name + part.trim_start_matches(|c: char| c.is_ascii_digit())
+    })
 }
 
 /// The sites in the order given, each place once. `total` is their number if not all are given.
