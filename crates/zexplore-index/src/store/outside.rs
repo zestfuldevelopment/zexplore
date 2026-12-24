@@ -20,6 +20,10 @@ pub struct OutsideImport {
     pub is_passed_on: bool,
     /// Whether others get it from this file.
     pub is_offered: bool,
+    /// Where the edge of the import is, if it has one.
+    pub edge_at: Position,
+    /// The folder that the resolver finds there, if it is a Python package without a file.
+    pub folder: Option<String>,
 }
 
 /// Where the edges of an import are. `import x from "./m"` names its target `x`.
@@ -71,6 +75,8 @@ pub(super) fn imports(facts: &FileFacts, found: impl Fn(Position) -> bool) -> Ve
             is_passed_on: is_whole || name.is_some() && import.re_export && import.member.is_none(),
             // In Python an imported name is one of the module's own.
             is_offered: facts.language == Language::Python || import.re_export,
+            edge_at: record(import),
+            folder: None,
         }
     });
     let required = facts.modules.required.iter();
@@ -82,6 +88,8 @@ pub(super) fn imports(facts: &FileFacts, found: impl Fn(Position) -> bool) -> Ve
         name: None,
         is_passed_on: facts.modules.whole.contains(&module.at),
         is_offered: false,
+        edge_at: module.at,
+        folder: None,
     });
     imports.chain(required).collect()
 }

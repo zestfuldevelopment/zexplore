@@ -1092,6 +1092,10 @@ impl Work<'_> {
             self.is_indexed(&import.path, language)
                 && !is_looked_up(&import.module)
                 && modules.may_have(&import.module)
+                // The resolver knows the package, although it has no file.
+                && import.folder.as_ref().is_none_or(|folder| {
+                    modules.may_have_another(&import.module, folder)
+                })
         });
         Ok(self.outside.get_or_init(|| found))
     }
@@ -1237,6 +1241,17 @@ impl Work<'_> {
                     };
                     if package != path && grant.contains(&package) {
                         modules.push((package, String::new()));
+                    }
+                    // Without that file no edge leads to the package.
+                    if seen.insert((folder.to_owned(), String::new())) {
+                        let uses = self.view.folder_uses(folder)?.into_iter();
+                        for used in uses.filter(|used| grant.contains(&used.path)) {
+                            is_passed_on |= used.is_passed_on;
+                            if let Some(name) = used.name {
+                                names.insert(name);
+                                modules.push((used.path, String::new()));
+                            }
+                        }
                     }
                 }
             }

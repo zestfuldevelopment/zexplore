@@ -503,6 +503,7 @@ fn exp_fresh_001_edits_that_reach_each_table_equal_a_clean_build() {
             "pkg/__init__.py",
             "from .first import run\nfrom .missing import gone\n",
         ),
+        ("bare/first.py", "def run():\n    pass\n"),
         ("pkg/first.py", "def run():\n    pass\n"),
         ("pkg/second.py", "def run():\n    pass\n"),
         (
@@ -510,6 +511,7 @@ fn exp_fresh_001_edits_that_reach_each_table_equal_a_clean_build() {
             "from importlib import import_module as load\nimport pkg\n\ndef local():\n    from pkg import first\n    \
              first.run()\n\ndef held():\n    from pkg import second\n    return locals()\n\n\
              class Box:\n    from pkg import first\n\nregister(pkg)\n\
+             import bare.first\nregister(bare)\n\
              load(name)\n",
         ),
         ("web/draw.ts", "function draw() {}\nfunction erase() {}\n"),

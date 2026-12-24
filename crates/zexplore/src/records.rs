@@ -228,6 +228,27 @@ impl Modules {
         self.found.contains(module)
     }
 
+    /// Whether an import may mean another file or folder than this one, which the resolver found. One
+    /// with a file comes before a folder without one, wherever it is.
+    pub fn may_have_another(&self, module: &str, folder: &str) -> bool {
+        let found: Vec<&str> = folder.split('/').collect();
+        let written: Vec<&str> = module.split('.').collect();
+        let last = found.last().copied().unwrap_or_default();
+        // `from app import sub` finds `app/sub`, and `import app.sub` too.
+        let written = match found.ends_with(&written) {
+            true => written,
+            false => [&written[..], &[last]].concat(),
+        };
+        let ends = self.by_part.get(last).into_iter().flatten();
+        let mut others = ends.filter(|parts| *parts != &found);
+        others.any(|parts| {
+            parts.len() >= written.len()
+                && (parts.iter().rev())
+                    .zip(written.iter().rev())
+                    .all(|(a, b)| a == b)
+        })
+    }
+
     /// Whether one of the files or folders may be meant.
     pub fn may_have(&self, module: &str) -> bool {
         // An escape can stand for any letter.

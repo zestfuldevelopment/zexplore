@@ -371,7 +371,8 @@ impl Updater {
             }
             for (path, resolved) in &resolved {
                 let is_new = update.put_edges(path, files.facts[path], &resolved.edges)?;
-                updated.files_with_new_edges += usize::from(is_new);
+                let has_new_folders = update.put_folders(path, &resolved.folders)?;
+                updated.files_with_new_edges += usize::from(is_new || has_new_folders);
             }
             Ok(())
         };
