@@ -684,19 +684,35 @@ fn exp_cov_002_a_module_that_is_loaded_by_a_computed_name_may_be_any_of_them() {
     if with_a_load("ToolExecutor", "ts", main).0 != ["unresolved_sites"] {
         wrong.push("the name that is taken".into());
     }
-    // A name read from a computed key of the table is open by that name. That `load` stays
-    // complete there is the case "table member".
-    let files = [
-        (
-            "app/plugins.py",
-            "def load():\n    pass\n\ndef save():\n    pass\n",
-        ),
-        ("lib/main.py", "import sys\nsys.modules[name].save()\n"),
+    // A written name that is read from a loaded module is open by that name.
+    let python = [
+        "import sys\nsys.modules[name].save()\n",
+        "import sys\nsys.modules.get(name).save()\n",
+        "from sys import modules\nmodules.pop(name).save()\n",
+        "from importlib import import_module\nimport_module(name).save()\n",
+        "from importlib import import_module\nx = import_module(name).save\n",
+        "import importlib\nimportlib.import_module('app.plugins').save()\n",
+        "__import__(name).save()\n",
+        "from importlib import util\nutil.module_from_spec(spec).save()\n",
     ];
-    let project = resolved("computed-load", &files);
-    let question = with(in_file("save", "app/plugins.py"), "scope", json!(["app"]));
-    if codes(&project.ask(question)) != ["unresolved_sites"] {
-        wrong.push("a member of a computed key of the table".into());
+    let typescript = [
+        "require(name).save();\n",
+        "const { save } = require(name);\nsave();\n",
+        "export async function all() { (await import(name)).save(); }\n",
+    ];
+    let read = python.iter().map(|code| ("py", *code));
+    for (language, code) in read.chain(typescript.iter().map(|code| ("ts", *code))) {
+        let module = match language {
+            "py" => "def load():\n    pass\n\ndef save():\n    pass\n",
+            _ => "export function load() {}\nexport function save() {}\n",
+        };
+        let [plugins, main] = ["plugins", "main"].map(|file| format!("app/{file}.{language}"));
+        let files = [(plugins.as_str(), module), (main.as_str(), code)];
+        let project = resolved("computed-load", &files);
+        let answer = project.ask(in_file("save", &plugins));
+        if answer.status == Status::Complete {
+            wrong.push(format!("the name read by {code:?}"));
+        }
     }
     // A load in one language says nothing of the modules of another.
     let files = [
