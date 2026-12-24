@@ -167,10 +167,11 @@ pub(crate) fn modules(
             found.whole.insert(at);
             found.required.push(Token { text, at });
         }
-        let at_top_of_this = node.start_byte() >= this_bound_to;
-        if at_top_of_this && binds_this(here) {
+        if node.start_byte() >= this_bound_to && binds_this(here) {
             this_bound_to = node.end_byte();
         }
+        // Not so for a node that is itself what binds, as in `x = this` in a class.
+        let at_top_of_this = node.start_byte() >= this_bound_to;
         // At the top of a script `this` is the global object too.
         let is_the_globals = match node.kind() {
             "identifier" | "shorthand_property_identifier" => {
@@ -425,7 +426,14 @@ fn binds_this(here: At) -> bool {
         _ => here.parent().is_some_and(|parent| {
             let is = |field: &str| parent.node.child_by_field_name(field) == Some(here.node);
             match parent.node.kind() {
-                "method_definition" => is("parameters") || is("body"),
+                "method_definition" => is("body"),
+                // Not the decorator of a parameter, which is run with the class.
+                "required_parameter" | "optional_parameter" => {
+                    let list = parent.parent();
+                    let of = list.and_then(|list| list.parent());
+                    (is("pattern") || is("value"))
+                        && of.is_some_and(|of| of.node.kind() == "method_definition")
+                }
                 "public_field_definition" => is("value"),
                 _ => false,
             }
