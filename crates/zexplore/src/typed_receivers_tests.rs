@@ -27,11 +27,6 @@ fn found(extension: &str, module: &str, main: &str) -> Found {
     let project = resolved("typed", &[(&first, module), (&last, main)]);
     let result = project.ask(in_file("load", &first));
     let answer = serde_json::to_value(&result).unwrap();
-    if main.contains("class Box") {
-        eprintln!("{answer}");
-        let other = project.ask(in_file("load", "main.py"));
-        eprintln!("{}", serde_json::to_value(&other).unwrap());
-    }
     let mut sites = answer["answer"]["sites"].as_array().into_iter().flatten();
     if sites.any(|site| site["citation"]["path"] == last.as_str()) {
         Found::Listed
@@ -69,24 +64,21 @@ fn exp_cov_002_a_python_annotation_says_no_more_than_the_type_does() {
     let cases = [
         (Some(Listed), "def f(w: A):\n    w.load()\n"),
         (Some(Listed), "def f(w: \"A\"):\n    w.load()\n"),
-        (Some(Listed), "def f(w: Optional[A]):\n    w.load()\n"),
+        (Some(Open), "def f(w: Optional[A]):\n    w.load()\n"),
         (
-            Some(Listed),
+            Some(Open),
             "def f(w: t.Optional[A] = None):\n    if w:\n        w.load()\n",
         ),
-        (Some(Listed), "def f(w: \"Optional[A]\"):\n    w.load()\n"),
-        (Some(Listed), "def f(w: Optional[\"A\"]):\n    w.load()\n"),
-        (Some(Listed), "def f(w: Final[A]):\n    w.load()\n"),
-        (Some(Listed), "def f(w: ClassVar[A]):\n    w.load()\n"),
-        (Some(Listed), "def f(w: Annotated[A, 1]):\n    w.load()\n"),
-        (Some(Listed), "def f(w: Union[A, None]):\n    w.load()\n"),
+        (Some(Open), "def f(w: \"Optional[A]\"):\n    w.load()\n"),
+        (Some(Open), "def f(w: Optional[\"A\"]):\n    w.load()\n"),
+        (Some(Open), "def f(w: Final[A]):\n    w.load()\n"),
+        (Some(Open), "def f(w: ClassVar[A]):\n    w.load()\n"),
+        (Some(Open), "def f(w: Annotated[A, 1]):\n    w.load()\n"),
+        (Some(Open), "def f(w: Union[A, None]):\n    w.load()\n"),
         (KEPT, "def f(w: Type[A]):\n    w.load()\n"),
         (Some(Listed), "def f(w: A | None):\n    w.load()\n"),
         (Some(Listed), "def f(w: None | A):\n    w.load()\n"),
-        (
-            Some(Listed),
-            "def f(w: Optional[Final[A]]):\n    w.load()\n",
-        ),
+        (Some(Open), "def f(w: Optional[Final[A]]):\n    w.load()\n"),
         (
             KEPT,
             "def make() -> Optional[A]:\n    pass\ndef f():\n    make().load()\n",
@@ -122,34 +114,34 @@ fn exp_cov_002_a_python_annotation_says_no_more_than_the_type_does() {
         // No object of the snapshot's classes is one of these.
         (Some(Else), "def f(w: str):\n    w.load()\n"),
         (Some(Else), "def f(w: int | None):\n    w.load()\n"),
-        (Some(Else), "def f(w: Optional[bytes]):\n    w.load()\n"),
+        (Some(Open), "def f(w: Optional[bytes]):\n    w.load()\n"),
         (Some(Else), "def f(w: list[A]):\n    w.load()\n"),
         (Some(Else), "def f(w: List[A]):\n    w.load()\n"),
         (Some(Else), "def f(w: t.Dict[str, A]):\n    w.load()\n"),
-        (Some(Else), "def f(w: Final[tuple]):\n    w.load()\n"),
+        (Some(Open), "def f(w: Final[tuple]):\n    w.load()\n"),
     ];
     assert_eq!(wrong_of("py", PYTHON, head, &cases), Vec::<String>::new());
 }
 
 #[test]
-fn exp_cov_002_a_type_that_keeps_the_members_of_another_is_read_through() {
+fn exp_cov_002_a_type_that_keeps_the_members_of_another_is_not_read_through() {
     use Found::{Else, Listed, Open};
     let head = "import { A, B } from \"./a\";\n";
     let typed = |ty: &str| format!("export function f(w: {ty}) {{ w.load(); }}\n");
     let written = [
         (Some(Listed), typed("A")),
-        (Some(Listed), typed("Readonly<A>")),
-        (Some(Listed), typed("Partial<A>")),
-        (Some(Listed), typed("Required<A>")),
-        (Some(Listed), typed("NonNullable<A>")),
-        (Some(Listed), typed("Pick<A, \"load\">")),
-        (Some(Listed), typed("Omit<A, \"other\">")),
-        (Some(Listed), typed("Awaited<Promise<A>>")),
-        (Some(Listed), typed("Readonly<Partial<A>>")),
+        (Some(Open), typed("Readonly<A>")),
+        (Some(Open), typed("Partial<A>")),
+        (Some(Open), typed("Required<A>")),
+        (Some(Open), typed("NonNullable<A>")),
+        (Some(Open), typed("Pick<A, \"load\">")),
+        (Some(Open), typed("Omit<A, \"other\">")),
+        (Some(Open), typed("Awaited<Promise<A>>")),
+        (Some(Open), typed("Readonly<Partial<A>>")),
         (Some(Open), typed("Readonly<A | B>")),
         (Some(Open), typed("Readonly<{ load(): void }>")),
         (Some(Open), typed("InstanceType<typeof A>")),
-        (Some(Else), typed("Readonly<A[]>")),
+        (Some(Open), typed("Readonly<A[]>")),
         (Some(Else), typed("Promise<A>")),
         (Some(Else), typed("Map<string, A>")),
         (
@@ -294,11 +286,9 @@ fn exp_cov_002_a_builtin_type_is_no_proof_where_a_class_derives_from_it() {
 }
 
 #[test]
-fn exp_cov_002_a_rust_pointer_has_the_methods_of_what_it_holds() {
+fn exp_cov_002_a_rust_pointer_stays_open() {
     let module = "pub struct A;\nimpl A { pub fn load(&self) {} }\npub struct B;\nimpl B { pub fn loads(&self) {} }\n";
     let written = [
-        "A",
-        "&A",
         "Box<A>",
         "std::rc::Rc<A>",
         "std::sync::Arc<A>",
@@ -308,21 +298,13 @@ fn exp_cov_002_a_rust_pointer_has_the_methods_of_what_it_holds() {
         "std::sync::MutexGuard<A>",
         "std::borrow::Cow<A>",
     ];
-    let mut wrong = vec![];
     for ty in written {
         let main = format!("pub mod a;\nuse a::A;\npub fn f(w: {ty}) {{ w.load(); }}\n");
         let files = [("src/a.rs", module), ("src/lib.rs", main.as_str())];
-        let project = resolved("typed-rust", &files);
-        let result = project.ask(in_file("load", "src/a.rs"));
-        let answer = serde_json::to_value(&result).unwrap();
-        let mut sites = answer["answer"]["sites"].as_array().into_iter().flatten();
-        if !sites.any(|site| site["citation"]["path"] == "src/lib.rs") {
-            wrong.push(ty);
-        }
+        assert_eq!(linked_or_complete(&files, "load"), None, "{ty}");
     }
-    assert_eq!(wrong, Vec::<&str>::new());
 
-    // The pointer's own methods come first, so these are not of `A`.
+    // Nor is a pointer's own method taken for one of `A`.
     let module = "pub struct A;\nimpl A { pub fn borrow(&self) {} }\n";
     let main = "pub mod a;\nuse a::A;\npub fn f(w: std::sync::Arc<A>) { w.borrow(); }\n";
     let project = resolved("typed-rust", &[("src/a.rs", module), ("src/lib.rs", main)]);
@@ -470,7 +452,7 @@ fn exp_cov_002_a_typescript_base_that_is_not_read_may_be_below_any_type() {
 }
 
 #[test]
-fn exp_cov_002_a_wrapper_is_read_through_only_where_it_is_the_languages_own() {
+fn exp_cov_002_a_type_of_the_project_named_like_a_wrapper_is_that_type() {
     use Found::{Listed, Open};
     let head = "import { A } from \"./a\";\n";
     let typed = |declared: &str, ty: &str| {
@@ -486,8 +468,6 @@ fn exp_cov_002_a_wrapper_is_read_through_only_where_it_is_the_languages_own() {
         ("Pick", "class", "Pick<A>"),
         ("Omit", "class", "Omit<A>"),
         ("Awaited", "class", "Awaited<A>"),
-        // `Lazy.load` runs: `Awaited` takes the argument of a `Promise` only.
-        ("Lazy", "class", "Awaited<Lazy<A>>"),
     ];
     for (name, kind, ty) in own {
         let member = if kind == "class" {
@@ -517,8 +497,16 @@ fn exp_cov_002_a_wrapper_is_read_through_only_where_it_is_the_languages_own() {
                 "Awaited<Promise<A>>",
             ),
         ),
-        (Listed, typed("", "Awaited<Promise<Promise<A>>>")),
-        (Listed, typed("", "Partial<Readonly<A>>")),
+        (Open, typed("", "Awaited<Promise<Promise<A>>>")),
+        (Open, typed("", "Partial<Readonly<A>>")),
+        // `Lazy.load` runs.
+        (
+            Open,
+            typed(
+                "export class Lazy<T> { v?: T; load() {} }",
+                "Awaited<Lazy<A>>",
+            ),
+        ),
     ];
     let cases: Vec<(Option<Found>, &str)> = (cases.iter())
         .map(|(expected, body)| (Some(*expected), &**body))
@@ -606,4 +594,87 @@ fn exp_cov_002_a_method_that_a_trait_gives_a_type_of_the_language_is_not_outside
     let project = resolved("typed", &[("a.rs", module), ("main.rs", main)]);
     let (places, _) = unresolved(&project.ask(in_file("load", "a.rs")));
     assert_eq!(places, ["main.rs:9:7"]);
+}
+
+/// The reason if a file after the first is listed for `subject` of the first, or the answer is
+/// complete: the call in it must be neither taken for the subject nor for something else.
+fn linked_or_complete(files: &[(&str, &str)], subject: &str) -> Option<String> {
+    let project = resolved("typed-open", files);
+    let result = project.ask(in_file(subject, files[0].0));
+    let answer = serde_json::to_value(&result).unwrap();
+    let mut sites = answer["answer"]["sites"].as_array().into_iter().flatten();
+    let listed = sites.any(|site| site["citation"]["path"] != files[0].0);
+    match (listed, result.status == Status::Complete) {
+        (true, _) => Some("listed".to_owned()),
+        (false, true) => Some("complete".to_owned()),
+        (false, false) => None,
+    }
+}
+
+/// The examples of the review of PR 127: what only looks like a wrapper of the language.
+#[test]
+fn exp_cov_002_what_looks_like_a_wrapper_gives_no_link_and_no_complete_answer() {
+    let mut wrong = vec![];
+    let mut check = |files: &[(&str, &str)], subject: &str| {
+        if let Some(got) = linked_or_complete(files, subject) {
+            wrong.push(format!(
+                "{got}: {subject} with {:?}",
+                files[files.len() - 1].1
+            ));
+        }
+    };
+
+    for head in [
+        "from ext import Optional\ndef f(w: Optional[A]):\n",
+        "import ext\ndef f(w: ext.Optional[A]):\n",
+        "from typing import List as Optional\ndef f(w: Optional[A]):\n",
+    ] {
+        let main = format!("from a import A\n{head}    w.load()\n");
+        check(&[("a.py", PYTHON), ("main.py", &main)], "load");
+    }
+
+    // A global type of the project that a module declares.
+    let globals = "export {};\ndeclare global { class Partial<T> { v?: T; load() {} } }\n";
+    let main = "import { A } from \"./a\";\nexport function f(w: Partial<A>) { w.load(); }\n";
+    let files = [
+        ("a.ts", TYPESCRIPT),
+        ("globals.ts", globals),
+        ("main.ts", main),
+    ];
+    check(&files, "load");
+    let files = [
+        ("globals.ts", globals),
+        ("a.ts", TYPESCRIPT),
+        ("main.ts", main),
+    ];
+    let project = resolved("typed-open", &files);
+    let result = project.ask(in_file("load", "globals.ts"));
+    let answer = serde_json::to_value(&result).unwrap();
+    let none = answer["answer"]["sites"] == serde_json::json!([]);
+    assert!(!(none && result.status == Status::Complete), "{answer}");
+
+    // A generic type of a dependency may take its keys from its argument.
+    for head in [
+        "import type { Mocked } from \"lib\";\nexport const w: Readonly<Mocked<A>>",
+        "import type { Partial } from \"ext\";\nexport const w: Partial<A>",
+    ] {
+        let main = format!("import {{ A }} from \"./a\";\n{head} = {{ load: () => 1 }};\n");
+        check(&[("a.ts", TYPESCRIPT), ("main.ts", &main)], "load");
+    }
+
+    let module = "pub struct A;\nimpl A {\n    pub fn load(&self) {}\n    pub fn is_borrowed(&self) {}\n    \
+                  pub fn as_deref(&self) {}\n}\npub struct B;\nimpl B { pub fn loads(&self) {} }\n";
+    for (head, ty, method) in [
+        ("use ext::Ref;\n", "Ref<A>", "load"),
+        ("", "Ref<A>", "load"),
+        ("use a::B;\n", "Box<B, A>", "load"),
+        ("", "std::borrow::Cow<'_, A>", "is_borrowed"),
+        ("", "std::pin::Pin<Box<A>>", "as_deref"),
+    ] {
+        let main = format!("pub mod a;\nuse a::A;\n{head}pub fn f(w: {ty}) {{ w.{method}(); }}\n");
+        check(&[("src/a.rs", module), ("src/lib.rs", &main)], method);
+    }
+    let main = "pub mod a;\nuse a::A;\npub fn f() { let w = Box::new(A); w.load(); }\n";
+    check(&[("src/a.rs", module), ("src/lib.rs", main)], "load");
+    assert_eq!(wrong, Vec::<String>::new());
 }

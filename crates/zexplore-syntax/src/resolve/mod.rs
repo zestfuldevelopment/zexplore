@@ -18,7 +18,6 @@ mod edges;
 mod lookup;
 mod modules;
 mod outside;
-pub(crate) use outside::RUST_HOLDS;
 mod rebound;
 
 use std::cell::{OnceCell, RefCell};

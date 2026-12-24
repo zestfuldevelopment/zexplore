@@ -29,8 +29,9 @@ const TYPESCRIPT_CONCRETE: &str = "Array ReadonlyArray Map ReadonlyMap Set Reado
     SharedArrayBuffer DataView Float32Array Float64Array Int16Array Int32Array Int8Array \
     Uint16Array Uint32Array Uint8Array Uint8ClampedArray";
 
-/// The Rust types whose values have the methods of what they hold.
-pub(crate) const RUST_HOLDS: [&str; 11] = [
+/// The Rust types whose values also have the methods of what they hold. What is held is not read,
+/// so a use through one of these stays open.
+const RUST_HOLDS: [&str; 11] = [
     "Box",
     "Rc",
     "Arc",
@@ -43,18 +44,6 @@ pub(crate) const RUST_HOLDS: [&str; 11] = [
     "Pin",
     "ManuallyDrop",
 ];
-
-/// Whether `holder.member()` runs what the holder has.
-fn holders_own(holder: &str, member: &str) -> bool {
-    let own = match holder {
-        "Rc" | "Arc" => "clone as_ref borrow to_owned eq ne cmp partial_cmp hash into try_into",
-        "Box" => "as_ref as_mut borrow borrow_mut",
-        "Pin" => "clone as_ref as_mut get_mut into_inner set",
-        "Cow" => "clone to_owned into_owned to_mut as_ref borrow",
-        _ => "",
-    };
-    listed(own, member)
-}
 
 fn listed(list: &str, name: &str) -> bool {
     list.split_whitespace().any(|n| n == name)
@@ -136,7 +125,6 @@ impl<'a> World<'a> {
     ) -> Found {
         match self.files[file].facts.language {
             Language::TypeScript => {
-                let written = self.unwrapped(file, scope, written);
                 match self.lexical(file, scope, written, at, Want::Type, trail) {
                     Found::External => Found::Missing,
                     Found::Missing => {
@@ -148,26 +136,7 @@ impl<'a> World<'a> {
                 }
             }
             Language::Python => self.python_type(file, scope, written, member, at, trail, 0),
-            Language::Rust => self.rust_type(file, scope, written, member, at, trail, 0),
-        }
-    }
-
-    /// `Partial~A` is `A` where `Partial` is the language's own. A `Partial` that the snapshot
-    /// declares or imports is a type by itself.
-    pub(super) fn unwrapped<'w>(&self, file: usize, scope: ScopeId, written: &'w str) -> &'w str {
-        let own = |name: &str| self.builtin(file, scope, name) && !self.is_global(name);
-        let mut written = written;
-        while let Some((wrapper, held)) = written.split_once('~') {
-            if !own(wrapper) {
-                return wrapper;
-            }
-            written = held;
-        }
-        // `A[]` is the language's array, whatever the file calls `Array`. Then none is named.
-        match written {
-            "[]" if own("Array") => "Array",
-            "[]" => "?",
-            _ => written,
+            Language::Rust => self.rust_type(file, scope, written, member, at, trail),
         }
     }
 
@@ -192,7 +161,7 @@ impl<'a> World<'a> {
                 (listed(PYTHON_MAKES, written) || exception) && self.builtin(file, scope, written)
             }
             Language::Rust => {
-                self.rust_type(file, scope, written, member, at, trail, 0) == Found::External
+                self.rust_type(file, scope, written, member, at, trail) == Found::External
             }
         }
     }
@@ -218,8 +187,8 @@ impl<'a> World<'a> {
         }
     }
 
-    /// `Optional[A]` holds an `A`, and `Any`, `object` or a type from outside may hold one,
-    /// wrap one or be a base of one.
+    /// `Any`, `object` or a type from outside may hold an object of the snapshot, as `Optional`
+    /// does, wrap one or be a base of one.
     #[allow(clippy::too_many_arguments)]
     fn python_type(
         &self,
@@ -252,41 +221,21 @@ impl<'a> World<'a> {
                 };
             }
         };
-        let (base, inside) = match written.split_once('[') {
-            Some((base, rest)) => (base.trim(), rest.strip_suffix(']')),
-            None => (written, None),
-        };
+        let base = written
+            .split_once('[')
+            .map_or(written, |(base, _)| base.trim());
         let found = self.named_type(file, scope, base, at, trail);
         if !matches!(found, Found::External | Found::Missing) {
             return found;
         }
         let last = base.rsplit('.').next().unwrap_or_default();
-        // A wrapper of the project's own that cannot be read is not the one of `typing`.
-        let head = base.split('.').next().unwrap_or_default();
-        let may_wrap = found == Found::External || !self.takes(file, scope, head);
-        if let Some(inside) = inside.filter(|_| may_wrap) {
-            let listed = outside_brackets(inside, ',');
-            // What the wrapper holds has the members.
-            let held = match last {
-                // Not `type[A]`: a class is no instance, and assigning on it runs no setter.
-                "Optional" | "Final" | "ClassVar" | "Annotated" | "Required" | "NotRequired"
-                | "ReadOnly" => listed.first().map(|one| (*one).to_owned()),
-                "Union" => Some(listed.join("|")),
-                _ => None,
-            };
-            if let Some(held) = held {
-                return self.python_type(file, scope, &held, member, at, trail, depth + 1);
-            }
-        }
         // `typing.List` is imported, and `list` is not.
         let is_concrete = listed(PYTHON_CONCRETE, last)
             && (found == Found::External || self.builtin(file, scope, base));
         self.proven(is_concrete, Language::Python, last, member)
     }
 
-    /// A `Box<A>` has the methods of `A`, and a trait of the snapshot may give any type from
-    /// outside a method.
-    #[allow(clippy::too_many_arguments)]
+    /// A trait of the snapshot may give any type from outside a method.
     fn rust_type(
         &self,
         file: usize,
@@ -295,29 +244,15 @@ impl<'a> World<'a> {
         member: &str,
         at: Position,
         trail: &mut Trail,
-        depth: u32,
     ) -> Found {
         let found = self.named_type(file, scope, written, at, trail);
         if !matches!(found, Found::External | Found::Missing) {
             return found;
         }
-        let written = written.trim_start_matches('&').trim_start();
-        let written = written.strip_prefix("mut ").unwrap_or(written);
-        let (path, inside) = match written.split_once('<') {
-            Some((path, rest)) => (path.trim_end_matches(':'), rest.strip_suffix('>')),
-            None => (written, None),
-        };
-        let last = path.rsplit("::").next().unwrap_or_default();
-        // A method of the holder itself, or of a trait that it has, comes before that of what it
-        // holds.
-        if RUST_HOLDS.contains(&last) && !holders_own(last, member) {
-            let held = inside.and_then(|inside| outside_brackets(inside, ',').pop());
-            return match held {
-                Some(held) if depth < MAX_DEPTH => {
-                    self.rust_type(file, scope, held, member, at, trail, depth + 1)
-                }
-                _ => Found::Missing,
-            };
+        let path = written.split('<').next().unwrap_or(written);
+        let last = path.rsplit("::").next().unwrap_or_default().trim();
+        if RUST_HOLDS.contains(&last) {
+            return Found::Missing;
         }
         let is_outside = found == Found::External || self.builtin(file, scope, last);
         self.note(Key::Declared(member.to_owned()));
