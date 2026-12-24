@@ -165,7 +165,7 @@ struct File<'a> {
 type Memo = HashMap<(Item, String), (Found, Vec<Key>, bool)>;
 
 /// The methods of one name below a type, and the keys of the types that were looked through.
-type Below = HashMap<(Item, String, bool), (Rc<[Item]>, bool, Rc<[Key]>)>;
+type Below = HashMap<(Item, String, bool), (Rc<[Item]>, bool, bool, Rc<[Key]>)>;
 
 /// The same for all that objects of the types below have under the name.
 type Held = HashMap<(Item, String, bool), (Rc<[Item]>, bool, Rc<[Key]>)>;

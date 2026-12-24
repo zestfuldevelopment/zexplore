@@ -403,13 +403,7 @@ impl World<'_> {
                         };
                         let runs = call && items.iter().all(|i| self.is_run(*i));
                         match runs || language == Language::Rust {
-                            true => {
-                                // A base of a class below that cannot be read may have it.
-                                let in_doubt = language == Language::Python
-                                    && self.held_below(class, name, false).1;
-                                let evidence = if in_doubt { Inferred } else { class_of };
-                                self.on_instance(class, items, name, call, evidence)
-                            }
+                            true => self.on_instance(class, items, name, call, class_of, true),
                             false => self.read_on_self(class, items, name, call),
                         }
                     }
@@ -789,7 +783,7 @@ impl World<'_> {
             false => Want::Value,
         };
         match self.type_member(class, name, want, trail) {
-            Found::Items(items) => self.on_instance(class, items, name, call, Inferred),
+            Found::Items(items) => self.on_instance(class, items, name, call, Inferred, false),
             _ => Answer::Unresolved(Reason::NotFound),
         }
     }
@@ -859,16 +853,9 @@ impl World<'_> {
                     continue;
                 }
                 // It can be a sibling's, and a base that cannot be read may have it too.
-                let mut trail = Trail::new();
-                let Some(skip) = self.steps_to(below, class, after) else {
-                    continue;
-                };
-                if let Found::Items(items) =
-                    self.python_member(below, skip, name, Want::Value, &mut trail)
-                {
-                    found.extend(items);
-                    found.extend(trail.guessed.then_some(Item::Open));
-                }
+                let (items, guessed) = self.python_reaches(below, class, name, after, Want::Value);
+                found.extend(items);
+                found.extend(guessed.then_some(Item::Open));
             }
         }
         found.sort();
@@ -945,6 +932,7 @@ impl World<'_> {
         name: &str,
         call: bool,
         evidence: EvidenceClass,
+        on_self: bool,
     ) -> Answer {
         let [item] = items[..] else {
             return Answer::To(items, evidence);
@@ -956,8 +944,9 @@ impl World<'_> {
                 return Answer::Among(Reason::FunctionValue, items);
             }
             // So may a subtype that declares the name as a field.
-            let (below, hidden) = self.reached_below(class, name, false);
-            let evidence = match hidden {
+            // On `self`, so may a base of a class below that cannot be read.
+            let (below, hidden, unread) = self.reached_below(class, name, false);
+            let evidence = match hidden || on_self && unread {
                 true => Inferred,
                 false => evidence,
             };
@@ -1081,18 +1070,18 @@ impl World<'_> {
 
     /// The methods called `name` that the types below `class` run: from the object, or
     /// with `after`, from `super()` in a method of a Python class.
-    fn reached_below(&self, class: Item, name: &str, after: bool) -> (Rc<[Item]>, bool) {
+    fn reached_below(&self, class: Item, name: &str, after: bool) -> (Rc<[Item]>, bool, bool) {
         if let Item::Def(f, d) = class {
             let written = &self.files[f].facts.definitions[d].name.text;
             self.note(Key::Members(written.clone()));
         }
         let key = (class, name.to_string(), after);
-        if let Some((found, hidden, types)) = self.below.borrow().get(&key) {
+        if let Some((found, hidden, unread, types)) = self.below.borrow().get(&key) {
             self.keys.borrow_mut().extend(types.iter().cloned());
-            return (found.clone(), *hidden);
+            return (found.clone(), *hidden, *unread);
         }
         let mut found = Vec::new();
-        let mut hidden = false;
+        let (mut hidden, mut unread) = (false, false);
         // For a trait, what each `impl` of it has, whatever type that is for.
         let impls = self.trait_impls.get(&class).filter(|_| !after);
         for &(file, scope) in impls.into_iter().flatten() {
@@ -1120,7 +1109,12 @@ impl World<'_> {
                         .iter()
                         .any(|i| self.kind_of(*i) != Some(SymbolKind::Method));
                     let members = match self.is_python(below) {
-                        true => self.python_reaches(below, class, name, after),
+                        true => {
+                            let (members, guessed) =
+                                self.python_reaches(below, class, name, after, Want::Call);
+                            unread |= guessed;
+                            members
+                        }
                         false => own,
                     };
                     // Its class body puts something else in the method's place.
@@ -1143,32 +1137,38 @@ impl World<'_> {
         types.sort();
         types.dedup();
         self.keys.borrow_mut().extend(types.iter().cloned());
-        let entry = (found.clone(), hidden, types.into());
+        let entry = (found.clone(), hidden, unread, types.into());
         self.below.borrow_mut().insert(key, entry);
-        (found, hidden)
+        (found, hidden, unread)
     }
 
     /// The member that an object of the Python class `object` runs: from itself, or with
-    /// `after`, from `super()` in a method of `class`.
-    fn python_reaches(&self, object: Item, class: Item, name: &str, after: bool) -> Vec<Item> {
-        let Some(skip) = self.steps_to(object, class, after) else {
-            return Vec::new();
+    /// `after`, from `super()` in a method of `class`. And whether a base that cannot be read comes
+    /// before it, which may have the name too.
+    fn python_reaches(
+        &self,
+        object: Item,
+        class: Item,
+        name: &str,
+        after: bool,
+        want: Want,
+    ) -> (Vec<Item>, bool) {
+        let skip = match after {
+            false => 0,
+            true => {
+                let order = self.order(object, &mut Trail::new());
+                let place = order.and_then(|o| o.iter().position(|a| *a == Ancestor::Class(class)));
+                match place {
+                    Some(place) => place + 1,
+                    None => return (Vec::new(), false),
+                }
+            }
         };
-        match self.python_member(object, skip, name, Want::Call, &mut Trail::new()) {
-            Found::Items(items) => items,
-            _ => Vec::new(),
+        let mut trail = Trail::new();
+        match self.python_member(object, skip, name, want, &mut trail) {
+            Found::Items(items) => (items, trail.guessed),
+            _ => (Vec::new(), false),
         }
-    }
-
-    /// How many classes of the order of `object` come before the search for a member: none, or with
-    /// `after` those up to `class`.
-    fn steps_to(&self, object: Item, class: Item, after: bool) -> Option<usize> {
-        if !after {
-            return Some(0);
-        }
-        let order = self.order(object, &mut Trail::new())?;
-        let place = order.iter().position(|a| *a == Ancestor::Class(class))?;
-        Some(place + 1)
     }
 
     /// `a.name`, where `a` may be a chain.
@@ -1305,7 +1305,7 @@ impl World<'_> {
                                 }
                             }
                             [one] if !module => {
-                                self.on_instance(item, vec![one], name, call, evidence)
+                                self.on_instance(item, vec![one], name, call, evidence, false)
                             }
                             _ => Answer::To(found, evidence),
                         }
@@ -1350,10 +1350,12 @@ impl World<'_> {
             return Answer::To(items, Syntactic);
         }
         // In an object of a subtype, another class can come in between.
-        let (held, in_doubt) = self.held_below(class, name, true);
-        let reached = match call {
-            true => self.reached_below(class, name, true).0,
-            false => held,
+        let (reached, in_doubt) = match call {
+            true => {
+                let (reached, _, unread) = self.reached_below(class, name, true);
+                (reached, unread)
+            }
+            false => self.held_below(class, name, true),
         };
         let others: Vec<Item> = reached.iter().copied().filter(|o| *o != item).collect();
         match others.is_empty() {
