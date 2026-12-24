@@ -1809,12 +1809,17 @@ fn only_names_a_member(here: At, source: &[u8], python: &PythonNames) -> bool {
     let function = &source[function.byte_range()];
     match function {
         b"hasattr" | b"setattr" | b"delattr" => has_builtins,
-        // What `getattr` gives is the member.
+        // What `getattr` gives is the member. A name may stand for two modules, and it is the
+        // member that says which of them counts.
         b"getattr" => {
             has_builtins
                 && !matches!(&*member, "import_module" | "__import__")
-                && names_a_loading(here.node, source, python)
-                    .is_none_or(|module| only_looks(&format!("{module}.{member}")))
+                && (names_a_loading(here.node, source, python).is_none()
+                    || dotted(here.node, source)
+                        .and_then(|chain| {
+                            in_a_loading_module(&format!("{chain}.{member}"), &python.bound)
+                        })
+                        .is_none_or(|full| only_looks(&full)))
         }
         b"patch.object" => true,
         _ => [&b".patch.object"[..], b".setattr", b".delattr"]

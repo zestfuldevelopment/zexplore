@@ -2389,3 +2389,41 @@ fn exp_cov_002_a_loader_that_one_name_or_one_form_hid_is_counted() {
     ));
     assert_eq!(wrong, Vec::<String>::new());
 }
+
+#[test]
+fn exp_cov_002_a_member_by_string_is_asked_of_every_meaning_of_a_name() {
+    let run = "def run(o):\n    o.go()\n";
+    let twice = |other: &str, loader: &str, member: &str| {
+        format!(
+            "import {other} as m\ndef go(d):\n    import {loader} as m\n    getattr(m, \"{member}\")(d)()\n"
+        )
+    };
+    let mut cases = vec![];
+    for other in [
+        "multiprocessing",
+        "importlib.metadata",
+        "json",
+        "shelve",
+        "marshal",
+    ] {
+        for (loader, member) in [
+            ("pickle", "loads"),
+            ("pickle", "_loads"),
+            ("pkgutil", "resolve_name"),
+            ("pydoc", "locate"),
+        ] {
+            cases.push((twice(other, loader, member), true));
+        }
+    }
+    // A member that neither meaning loads with.
+    cases.push((twice("multiprocessing", "pickle", "dumps"), false));
+    cases.push((twice("marshal", "pickle", "dumps"), false));
+    let mut wrong = vec![];
+    for (body, expected) in cases {
+        let main = format!("{body}{run}");
+        if is_open(&[("a.py", PYTHON), ("main.py", &main)]) != expected {
+            wrong.push(format!("{body}: expected open = {expected}"));
+        }
+    }
+    assert_eq!(wrong, Vec::<String>::new());
+}
