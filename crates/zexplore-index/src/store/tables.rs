@@ -113,7 +113,7 @@ CREATE TABLE IF NOT EXISTS outside_import(
     offered INTEGER NOT NULL,
     PRIMARY KEY (file, n)
 ) WITHOUT ROWID;
--- The names that a Python file uses for all that they stand for, or gives another name.
+-- The names that a file uses for all that they stand for. In Python also those it renames.
 CREATE TABLE IF NOT EXISTS whole_name(
     file INTEGER NOT NULL REFERENCES file DEFERRABLE INITIALLY DEFERRED,
     name TEXT NOT NULL,
@@ -934,6 +934,19 @@ pub(super) fn whole_name(db: &Connection, name: &str) -> Result<Vec<String>, Ope
     )?;
     let name: String = name.nfkc().collect();
     let paths = find.query_map([name], |r| r.get(0))?;
+    Ok(paths.collect::<Result<_, _>>()?)
+}
+
+/// An edge without a target does not say that its place keeps the value, so the names of the file do.
+pub(super) fn kept_by_name(db: &Connection, name: &str) -> Result<Vec<String>, OpenError> {
+    let mut find = db.prepare_cached(
+        "SELECT DISTINCT f.path FROM edge e INDEXED BY edge_open
+         JOIN whole_name w ON w.file = e.file AND w.name = ?2
+         JOIN file f ON f.id = e.file
+         WHERE e.open > 0 AND e.open = 1 AND e.name = ?1 ORDER BY f.path",
+    )?;
+    let composed: String = name.nfkc().collect();
+    let paths = find.query_map([name, &composed], |r| r.get(0))?;
     Ok(paths.collect::<Result<_, _>>()?)
 }
 

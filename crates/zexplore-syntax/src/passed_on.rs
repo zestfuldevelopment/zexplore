@@ -145,8 +145,16 @@ fn written_paths(root: Node, places: &BTreeSet<Position>, source: &[u8]) -> BTre
         if !is_name(node) || !places.contains(&position(node)) {
             return true;
         }
-        let mut path = text(node);
         let parent = here.parent().map(|parent| parent.node);
+        // `namespace inner {}` gives a name to something and uses nothing.
+        let declares = |parent: Node| {
+            (parent.kind().ends_with("_declaration") || parent.kind() == "internal_module")
+                && parent.child_by_field_name("name").map(|n| n.id()) == Some(node.id())
+        };
+        if parent.is_some_and(declares) {
+            return true;
+        }
+        let mut path = text(node);
         let parent = parent.filter(|parent| member_of(*parent).map(|n| n.id()) == Some(node.id()));
         let mut object = parent.and_then(|parent| parent.child_by_field_name("object"));
         for part in 0.. {

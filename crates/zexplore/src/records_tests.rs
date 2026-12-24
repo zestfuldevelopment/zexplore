@@ -1489,6 +1489,237 @@ fn exp_cov_002_a_module_can_come_back_under_a_name_from_a_mapped_path() {
     );
 }
 
+/// A file can take the module by its name and offer nothing itself, from a mapped path or from one
+/// that the resolver finds. `inners` is the similar name.
+#[test]
+fn exp_cov_002_a_module_can_be_taken_by_its_name() {
+    let own = "export function go() { return 1; }\nexport function goes() { return 2; }\n";
+    let inside = "export namespace inner {\n  export function go() { return 1; }\n  \
+                  export function goes() { return 2; }\n}\n";
+    let run = "const run = (o) => Object.values(o).forEach((f) => f());\n";
+    let mut takes = vec![];
+    for load in [
+        "import * as m from \"@/outer\";\n",
+        "import m = require(\"@/outer\");\n",
+        "const m = require(\"@/outer\");\n",
+        "const m = await import(\"@/outer\");\n",
+    ] {
+        for take in [
+            "const x = m.inner;\n",
+            "const x = m?.inner;\n",
+            "const x = m[\"inner\"];\n",
+            "const { inner: x } = m;\n",
+            "const { inner: x = 1 } = m;\n",
+            "const { \"inner\": x } = m;\n",
+            "const { [\"inner\"]: x } = m;\n",
+            "const { inner: { ...x } } = m;\n",
+            "const { inner } = m;\nconst x = inner;\n",
+            "let x;\n({ inner: x } = m);\n",
+            "let inner;\n({ inner } = m);\nconst x = inner;\n",
+        ] {
+            takes.push(format!("{load}{take}"));
+        }
+    }
+    for take in [
+        "import x = m.inner;\n",
+        "import t = m;\nconst x = t.inner;\n",
+        "const t = m;\nconst x = t.inner;\n",
+    ] {
+        takes.push(format!("import * as m from \"@/outer\";\n{take}"));
+    }
+    for take in [
+        "import { inner as x } from \"@/outer\";\n",
+        "import { \"inner\" as x } from \"@/outer\";\n",
+        "import { inner } from \"@/outer\";\nconst x = inner;\n",
+        "const x = require(\"@/outer\").inner;\n",
+        "const x = require(\"@/outer\")[\"inner\"];\n",
+        "const x = (await import(\"@/outer\")).inner;\n",
+        "const { inner: x } = require(\"@/outer\");\n",
+        "const { inner } = require(\"@/outer\");\nconst x = inner;\n",
+        "const { inner: x = 1 } = require(\"@/outer\");\n",
+        "const { \"inner\": x } = require(\"@/outer\");\n",
+        "const { inner: { ...x } } = require(\"@/outer\");\n",
+        "let x;\n({ inner: x } = require(\"@/outer\"));\n",
+        "const { inner } = await import(\"@/outer\");\nconst x = inner;\n",
+        "const { inner: x } = await import(process.argv[2]!);\n",
+        "const { inner } = require(process.argv[2]!);\nconst x = inner;\n",
+        "const { inner: x } = await import(\"@/outer\");\n",
+        "const x = await import(\"@/outer\").then((t) => t.inner);\n",
+        "const x = await import(\"@/outer\").then(({ inner }) => inner);\n",
+    ] {
+        takes.push(take.to_owned());
+    }
+    let mut cases: Vec<Asked> = vec![];
+    for (own, outer) in [
+        (
+            own,
+            vec![("app/outer.ts", "export * as inner from \"./a\";\n")],
+        ),
+        (
+            own,
+            vec![
+                ("app/mid.ts", "export * as all from \"./a\";\n"),
+                ("app/outer.ts", "export { all as inner } from \"./mid\";\n"),
+            ],
+        ),
+        (
+            own,
+            vec![
+                ("app/mid.ts", "export * as inner from \"./a\";\n"),
+                ("app/outer.ts", "export * from \"./mid\";\n"),
+            ],
+        ),
+        (inside, vec![("app/outer.ts", "export * from \"./a\";\n")]),
+        (
+            &inside.replace("inner", "all"),
+            vec![("app/outer.ts", "export { all as inner } from \"./a\";\n")],
+        ),
+        (
+            &(inside.replace("export namespace inner", "namespace all") + "export default all;\n"),
+            vec![(
+                "app/outer.ts",
+                "export { default as inner } from \"./a\";\n",
+            )],
+        ),
+        (
+            inside,
+            vec![("app/outer.ts", "export { inner } from \"./a\";\n")],
+        ),
+    ] {
+        for take in &takes {
+            let bridge = format!("{take}export const bag = x;\n");
+            let there = "import { bag } from \"../lib/bridge\";\n";
+            for (caller, bridge) in [
+                (format!("{take}{run}run(x);\n"), None),
+                (format!("{take}{run}run({{ ...x }});\n"), None),
+                (format!("{there}{run}run(bag);\n"), Some(&bridge)),
+            ] {
+                for scope in ["app", ""] {
+                    let mut files = vec![("app/a.ts", own), ("app/caller.ts", &*caller)];
+                    files.extend(&outer);
+                    files.extend(bridge.map(|text| ("lib/bridge.ts", text.as_str())));
+                    // The same with a path that the resolver finds.
+                    let found = files.iter().map(|(path, text)| {
+                        (path.to_string(), text.replace("@/outer", "../app/outer"))
+                    });
+                    cases.push((found.collect(), "app/a.ts", scope, false));
+                    cases.push((owned(&files), "app/a.ts", scope, false));
+                }
+            }
+        }
+        // Another name is another thing, and a call of a member keeps nothing.
+        for take in [
+            "m.inner.goes();\n",
+            "run(m.inners);\n",
+            "run(m.inner.goes);\n",
+        ] {
+            let caller = format!("import * as m from \"@/outer\";\n{run}{take}");
+            let mut files = vec![("app/a.ts", own), ("app/caller.ts", &*caller)];
+            files.extend(&outer);
+            // The name of a namespace around the symbol counts where a mapped path may give it, and
+            // `export default all` passes the namespace on.
+            let is_name = own.contains("namespace") && !take.contains("inners");
+            let is_complete = !is_name && !own.contains("export default");
+            cases.push((owned(&files), "app/a.ts", "app", is_complete));
+        }
+    }
+    let wrong = other_answers(&cases);
+    let (n, all) = (wrong.len(), cases.len());
+    assert!(
+        wrong.is_empty(),
+        "{n} of {all} wrong: {:#?}",
+        &wrong[..n.min(40)]
+    );
+}
+
+/// The folder has no open place, and a module is passed on. A file that no parser here reads can
+/// still give the symbol another name, through any file that offers the module.
+#[test]
+fn exp_cov_002_a_module_that_is_passed_on_does_not_hide_the_others_that_offer_it() {
+    let own = "export function go() { return 1; }\nexport function goes() { return 2; }\n";
+    let mut cases: Vec<Asked> = vec![];
+    for (chain, reads) in [
+        (vec![("app/outer.ts", "export * from \"./a\";\n")], ""),
+        (
+            vec![
+                ("app/mid.ts", "export * from \"./a\";\n"),
+                ("app/outer.ts", "export * from \"./mid\";\n"),
+            ],
+            "",
+        ),
+        (
+            vec![("app/outer.ts", "export * as inner from \"./a\";\n")],
+            ".inner",
+        ),
+        (
+            vec![
+                ("app/mid.ts", "export * from \"./a\";\n"),
+                ("app/outer.ts", "export * as inner from \"./mid\";\n"),
+            ],
+            ".inner",
+        ),
+        (
+            vec![
+                ("app/mid.ts", "export * as inner from \"./a\";\n"),
+                ("app/outer.ts", "export * from \"./mid\";\n"),
+            ],
+            ".inner",
+        ),
+    ] {
+        for passes in ["a", "mid", "outer"] {
+            if passes == "mid" && chain.len() == 1 {
+                continue;
+            }
+            let pass = format!("import * as all from \"../app/{passes}\";\nconsole.log(all);\n");
+            for (helper, is_complete) in [
+                (
+                    format!(
+                        "export const bag = Object.values(require(\"../app/outer.js\"){reads})[0];\n"
+                    ),
+                    false,
+                ),
+                (
+                    format!(
+                        "import * as o from \"../app/outer.js\";\nexport const bag = Object.values(o{reads})[0];\n"
+                    ),
+                    false,
+                ),
+                (
+                    "export const bag = Object.values(require(\"../app/outers.js\"))[0];\n".into(),
+                    true,
+                ),
+            ] {
+                for bridge in [
+                    "import { bag } from \"./helper.js\";\nexport const renamed = bag;\n",
+                    "export { bag as renamed } from \"./helper.js\";\n",
+                ] {
+                    let mut files = vec![
+                        ("app/a.ts", own),
+                        ("lib/pass.ts", &*pass),
+                        ("lib/helper.js", &*helper),
+                        ("lib/bridge.ts", bridge),
+                        (
+                            "app/caller.ts",
+                            "import { renamed } from \"../lib/bridge\";\nexport const copy = renamed;\n",
+                        ),
+                    ];
+                    files.extend(&chain);
+                    // What the second form exports is an open place where it is used.
+                    let is_complete = is_complete && bridge.starts_with("import");
+                    cases.push((owned(&files), "app/a.ts", "app", is_complete));
+                }
+            }
+        }
+    }
+    let wrong = other_answers(&cases);
+    let (n, all) = (wrong.len(), cases.len());
+    assert!(
+        wrong.is_empty(),
+        "{n} of {all} wrong: {:#?}",
+        &wrong[..n.min(40)]
+    );
+}
+
 /// `this` in a static method can be a class below, so a read there may be of what that one has.
 /// `vals` has a similar name, and nothing in the file of `Up` can mean it.
 #[test]

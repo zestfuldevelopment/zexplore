@@ -199,7 +199,12 @@ impl View<'_> {
     pub fn outside_imports(&self) -> Result<Vec<OutsideImport>, OpenError> {
         tables::outside_imports(&self.tx)
     }
-    /// The Python files that use this name for all that it stands for, or give it another name.
+    /// The files that have an open place with this name and keep what the name stands for as a value.
+    pub fn kept_by_name(&self, name: &str) -> Result<Vec<String>, OpenError> {
+        tables::kept_by_name(&self.tx, name)
+    }
+    /// The files that use this name for all that it stands for, and in Python also those that give
+    /// it another name.
     pub fn whole_name(&self, name: &str) -> Result<Vec<String>, OpenError> {
         tables::whole_name(&self.tx, name)
     }

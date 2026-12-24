@@ -97,19 +97,17 @@ fn has_all(used: &str, module: &str) -> bool {
     }
 }
 
-/// The names that a Python file uses as a whole, and those that a relative import gives another name
-/// without a record of what they are. Of other such imports [`imports`] has the new name. An imported
-/// name is an attribute of the file that imports it, so another file can take it there. The names
-/// are in Unicode form NFKC, as Python compares them.
+/// The names that a file uses as a whole, and in Python those that a relative import gives another
+/// name without a record of what they are. Of other such imports [`imports`] has the new name. An
+/// imported name is an attribute of the Python file that imports it, so another file can take it
+/// there. The names are in Unicode form NFKC, as Python compares them.
 pub(super) fn whole_names(facts: &FileFacts, found: impl Fn(Position) -> bool) -> BTreeSet<String> {
-    if facts.language != Language::Python {
-        return BTreeSet::new();
-    }
+    let is_python = facts.language == Language::Python;
     let renamed = facts.imports.iter().filter_map(|import| {
         let member = import.member.as_ref()?;
         let is_same = import.local_name.as_ref().map(|name| &name.text) == Some(&member.text);
         let is_known = !import.module.starts_with('.') || found(record(import));
-        (!is_same && !is_known).then(|| member.text.clone())
+        (is_python && !is_same && !is_known).then(|| member.text.clone())
     });
     let whole = facts.modules.whole_paths.iter();
     // The last name says what is used: `register(package.module)` hands on `module`.
@@ -158,6 +156,28 @@ mod tests {
             let has = |found| whole_names(&facts, |_| found).contains("first");
             assert_eq!(has(false), expected, "{text}");
             assert_eq!(has(true), expected && !text.starts_with("from"), "{text}");
+        }
+    }
+
+    #[test]
+    fn exp_cov_002_a_name_that_typescript_keeps_is_recorded() {
+        for (text, expected) in [
+            ("run(m.first);\n", true),
+            ("const { first: x } = m;\n", true),
+            ("const { first } = m;\n", true),
+            ("run(m.firsts);\nm.first.go();\n", false),
+            ("export { first } from \"./a\";\n", false),
+            // A declaration only gives a name.
+            ("export namespace first {}\n", false),
+            (
+                "export function first() {}\nexport class firsts {}\n",
+                false,
+            ),
+            ("export namespace first {}\nrun(first);\n", true),
+        ] {
+            let facts = extract(Grammar::TypeScript, text.as_bytes());
+            let has = whole_names(&facts, |_| false).contains("first");
+            assert_eq!(has, expected, "{text}");
         }
     }
 

@@ -1032,22 +1032,26 @@ impl Work<'_> {
                 }
             }
             if more.is_empty() {
-                if language != Language::Python {
+                let mut names = offering.names.clone();
+                if language == Language::Python {
+                    // In Python it is also an attribute of the file that imports it. No record says
+                    // what the member of a file is, if the resolver does not know what it stands for
+                    // there. It can be a package that has one of the other modules as its member.
+                    let written = unsure.iter().filter_map(|import| import.name.as_deref());
+                    let written = written.flat_map(|name| name.split('.')).map(str::to_owned);
+                    offering.names.extend(written);
+                    names.clone_from(&offering.names);
+                    names.extend(offering.files.iter().map(|path| module_name(path)));
+                } else if !names.is_empty()
+                    && let Some(again) = unsure.iter().find(|import| import.is_offered)
+                {
                     // A file that offers a module under a name is offered again, and no record says
                     // what others do with that name.
-                    let again = unsure.into_iter().find(|import| import.is_offered);
-                    let again = again.filter(|_| !offering.names.is_empty());
-                    return Ok((offering, again));
+                    return Ok((offering, Some(again.clone())));
                 }
-                // In Python it is also an attribute of the file that imports it. No record says what
-                // the member of a file is, if the resolver does not know what it stands for there.
-                // It can be a package that has one of the other modules as its member.
-                let written = unsure.iter().filter_map(|import| import.name.as_deref());
-                let written = written.flat_map(|name| name.split('.')).map(str::to_owned);
-                offering.names.extend(written);
-                let modules = offering.files.iter().map(|path| module_name(path));
+                // One that is not offered again can still be read: `run(m.inner)`.
                 let mut is_used = false;
-                for name in modules.chain(offering.names.iter().cloned()) {
+                for name in names {
                     let files = self.view.whole_name(&name)?;
                     is_used |= files.iter().any(|path| self.is_indexed(path, language));
                 }
@@ -1186,8 +1190,8 @@ impl Work<'_> {
         let mut names = BTreeSet::new();
         let mut seen = BTreeSet::new();
         let mut is_passed_on = false;
-        // Once one is passed on, the others change nothing.
-        while let Some((path, name)) = modules.pop().filter(|_| !is_passed_on) {
+        // One that is passed on answers the second question only. The callers need all the files.
+        while let Some((path, name)) = modules.pop() {
             if !seen.insert((path.clone(), name.clone())) {
                 continue;
             }
@@ -1207,12 +1211,16 @@ impl Work<'_> {
             let Some(module) = self.view.definition(&path, &name)? else {
                 continue;
             };
-            let sites = self.view.passed_on(module.key)?;
-            is_passed_on = sites.iter().any(|s| grant.contains(&s.path));
+            if !is_passed_on {
+                let sites = self.view.passed_on(module.key)?;
+                is_passed_on = sites.iter().any(|s| grant.contains(&s.path));
+            }
             // A namespace of a TypeScript script is a name in every other file, and no edge
             // leads there from where it is written without a link.
             if !python && !name.is_empty() {
                 let last = name.rsplit('.').next().unwrap_or_default();
+                // Its file offers it by that name, and no record of an export says so.
+                names.insert(last.to_owned());
                 let elsewhere = |other: &str| other != path && grant.contains(other);
                 let open = self.view.open_sites(Open::Named(last), 1, elsewhere)?;
                 is_passed_on |= !open.rows.is_empty();
@@ -1220,6 +1228,18 @@ impl Work<'_> {
             let by: Vec<_> = offering(module.key)?.collect();
             names.extend(by.iter().filter_map(|(_, name)| name.clone()));
             modules.extend(by.into_iter().map(file));
+        }
+        // `const { inner: kept } = require("./outer")` keeps the module `inner`. What a load gives is
+        // not followed, so the place is open and has only the name. Python's rule for a load counts
+        // each member that is kept.
+        if !python {
+            for name in &names {
+                if is_passed_on {
+                    break;
+                }
+                let kept = self.view.kept_by_name(name)?;
+                is_passed_on = kept.iter().any(|path| grant.contains(path));
+            }
         }
         let files = seen.into_iter().map(|(path, _)| path).collect();
         let found = (Offering { files, names }, is_passed_on);
