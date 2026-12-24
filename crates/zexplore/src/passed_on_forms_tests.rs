@@ -30,7 +30,7 @@ fn is_open(files: &[(&str, &str)]) -> bool {
 }
 
 /// The cases with another answer than the expected one.
-fn wrong(cases: &[Case], module: &str, run: &str, extension: &str) -> Vec<String> {
+fn wrong_of(cases: &[Case], module: &str, run: &str, extension: &str) -> Vec<String> {
     let (first, last) = (format!("a.{extension}"), format!("main.{extension}"));
     let mut wrong = vec![];
     for (name, others, main, expected) in cases {
@@ -281,7 +281,7 @@ fn exp_cov_002_each_way_to_hand_a_python_module_on_keeps_the_answer_open() {
             true,
         ),
     ];
-    assert_eq!(wrong(cases, PYTHON, PYTHON_RUN, "py"), [""; 0]);
+    assert_eq!(wrong_of(cases, PYTHON, PYTHON_RUN, "py"), [""; 0]);
 }
 
 #[test]
@@ -553,5 +553,191 @@ fn exp_cov_002_each_way_to_hand_a_typescript_module_on_keeps_the_answer_open() {
             false,
         ),
     ];
-    assert_eq!(wrong(cases, TYPESCRIPT, TYPESCRIPT_RUN, "ts"), [""; 0]);
+    assert_eq!(wrong_of(cases, TYPESCRIPT, TYPESCRIPT_RUN, "ts"), [""; 0]);
+}
+
+/// Forms that are close to a harmless one. Only what is listed as harmless passes nothing on.
+#[test]
+fn exp_cov_002_what_is_not_listed_as_harmless_passes_a_module_on() {
+    let own = [
+        (
+            "a key that is put together",
+            "def call(k):\n    f = globals()[k]\n",
+            true,
+        ),
+        ("vars by a key", "f = vars()[key]\n", true),
+        ("on the left of in", "found = globals() in seen\n", true),
+        ("a key with an escape", "f = globals()['l\\x6fad']\n", true),
+        ("another key", "f = globals()['save']\n", false),
+        ("a key set", "globals()[key] = 1\n", false),
+        ("a key deleted", "del globals()[key]\n", false),
+        ("updated", "globals().update(x=1)\n", false),
+        (
+            "globals of a function",
+            "f = other.__globals__[key]\n",
+            true,
+        ),
+        (
+            "globals of a function, written",
+            "f = other.__globals__['load']\n",
+            true,
+        ),
+        (
+            "globals of a frame",
+            "f = sys._getframe().f_globals[key]\n",
+            true,
+        ),
+        (
+            "globals of a function, set",
+            "other.__globals__[key] = 1\n",
+            false,
+        ),
+    ];
+    let mut wrong = vec![];
+    for (name, code, expected) in own {
+        let module = format!("{PYTHON}{code}{PYTHON_RUN}");
+        if is_open(&[("a.py", &module)]) != expected {
+            wrong.push(format!("{name}: expected open = {expected}"));
+        }
+    }
+    let inner = ("outer.ts", "export * as inner from './a';\n");
+    let typescript: &[Case] = &[
+        (
+            "a key in quotes",
+            &[inner],
+            "import * as ns from './outer';\nconst { \"inner\": i } = ns;\nregister(i);\n",
+            true,
+        ),
+        (
+            "a key with an escape",
+            &[],
+            "import * as ns from './a';\nconst { \"\\u006coad\": f } = ns;\nf();\n",
+            true,
+        ),
+        (
+            "a plain key",
+            &[],
+            "import * as ns from './a';\nconst { save: s } = ns;\ns();\n",
+            false,
+        ),
+        (
+            "a path with an escape",
+            &[],
+            "register(require('./\\x61'));\n",
+            true,
+        ),
+        (
+            "require as a default",
+            &[],
+            "export const get = (r = require) => r(x);\n",
+            true,
+        ),
+        (
+            "require called by call",
+            &[],
+            "register(require.call(null, name));\n",
+            true,
+        ),
+        (
+            "require as a shorthand",
+            &[],
+            "register({ require });\n",
+            true,
+        ),
+        (
+            "createRequire taken",
+            &[],
+            "import * as m from 'module';\nexport const make = m.createRequire;\n",
+            true,
+        ),
+        ("require resolved", &[], "require.resolve('./a');\n", false),
+        (
+            "require compared",
+            &[],
+            "if (require.main === module) {}\n",
+            false,
+        ),
+    ];
+    wrong.extend(wrong_of(typescript, TYPESCRIPT, TYPESCRIPT_RUN, "ts"));
+    let package = [("pkg/__init__.py", ""), ("pkg/a.py", "")];
+    let python: &[Case] = &[
+        (
+            "a path with an escape",
+            &[],
+            "from importlib import import_module\nregister(import_module('\\x61'))\n",
+            true,
+        ),
+        (
+            "a package that is put together",
+            &package,
+            "from importlib import import_module\nregister(import_module('.a', pkg))\n",
+            true,
+        ),
+        (
+            "a level above a package",
+            &package,
+            "from importlib import import_module\nregister(import_module('..a', 'pkg'))\n",
+            true,
+        ),
+        (
+            "the top of a dotted name",
+            &package,
+            "register(__import__('pkg.a'))\n",
+            true,
+        ),
+        (
+            "a fromlist",
+            &package,
+            "register(__import__('pkg', fromlist=['a']))\n",
+            true,
+        ),
+        (
+            "the table from a star",
+            &[],
+            "from sys import *\nregister(modules[name])\n",
+            true,
+        ),
+        (
+            "spec loader renamed",
+            &[],
+            "from importlib.util import module_from_spec as make\nregister(make(spec))\n",
+            true,
+        ),
+        (
+            "spec loader of a renamed util",
+            &[],
+            "import importlib.util as u\nregister(u.module_from_spec(spec))\n",
+            true,
+        ),
+    ];
+    wrong.extend(wrong_of(python, PYTHON, PYTHON_RUN, "py"));
+    let second = [("second.py", "import a as ALL\n")];
+    let loaded: &[Case] = &[
+        (
+            "__import__ renamed",
+            &[],
+            "from builtins import __import__ as load\nfor f in vars(load('a')).values():\n    f()\n",
+            true,
+        ),
+        (
+            "a module out of a written load",
+            &second,
+            "from importlib import import_module\nfor f in vars(import_module('second').ALL).values():\n    f()\n",
+            true,
+        ),
+        (
+            "a module out of the table",
+            &second,
+            "import sys\nregister(sys.modules.get('second').ALL)\n",
+            true,
+        ),
+        (
+            "a module out of a load, by getattr",
+            &second,
+            "from importlib import import_module\nregister(getattr(import_module('second'), 'ALL'))\n",
+            true,
+        ),
+    ];
+    wrong.extend(wrong_of(loaded, PYTHON, PYTHON_RUN, "py"));
+    assert_eq!(wrong, [""; 0]);
 }

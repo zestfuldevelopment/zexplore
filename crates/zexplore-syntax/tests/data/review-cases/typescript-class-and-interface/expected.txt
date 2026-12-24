@@ -1,0 +1,12 @@
+# The interface comes first, and the symbol stands at the class. Its members are those of both.
+# What the interface only declares, some other code has to supply.
+a.ts:5 code references Syntactic -> a.ts#Fault.code
+a.ts:5 origin calls Syntactic ~> a.ts#Base.origin
+a.ts:6 report calls Syntactic ~> a.ts#Fault.report
+a.ts:6 show calls Syntactic -> a.ts#Fault.show
+a.ts:8 Fault references Syntactic -> a.ts#Fault
+a.ts:8 Fault calls Syntactic -> a.ts#Fault
+a.ts:9 Fault references Syntactic -> a.ts#Fault
+a.ts:9 code references Inferred -> a.ts#Fault.code
+b.ts:1 Fault imports Syntactic -> a.ts#Fault
+b.ts:2 Fault implements Syntactic -> a.ts#Fault

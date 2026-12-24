@@ -449,7 +449,9 @@ impl Work<'_> {
             .collect::<Result<_, _>>()?;
 
         let open = gaps.iter().flat_map(|gap| match gap {
-            Gap::UnresolvedSites { sites, .. } => sites.as_slice(),
+            Gap::UnresolvedSites { sites, .. } | Gap::ComputedLoad { sites, .. } => {
+                sites.as_slice()
+            }
             _ => &[],
         });
         let declared = symbols.iter().flat_map(|s| &s.declarations);
@@ -1208,7 +1210,12 @@ impl Work<'_> {
         let mut loads = self.view.computed_loads()?;
         loads.retain(|(path, _)| {
             let language = Grammar::from_path(path).map(|g| g.language());
-            grant.contains(path) && language.is_some_and(|l| languages.contains(&l))
+            // What the index says about a file that changed is about another one.
+            let is_current = match self.scope.contains(path) {
+                true => !self.changed.contains(path),
+                false => self.elsewhere.indexed.contains_key(path),
+            };
+            grant.contains(path) && is_current && language.is_some_and(|l| languages.contains(&l))
         });
         Ok(loads)
     }

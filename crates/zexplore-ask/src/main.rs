@@ -1,13 +1,15 @@
 use std::path::Path;
 use std::process::ExitCode;
+use zexplore_ask::Pace;
 
 const HELP: &str = "\
 zexplore-ask: asks the engine many questions, for the accuracy scorers
 
   answers <questions.jsonl> --fixtures <dir> --work <empty dir> --out <folder>
       Write results.jsonl: each question of `zexplore-eval score questions` with its answer.
-  sample --repository <dir> --copy <dir> --work <empty dir> --out <folder>
-      Write reported.jsonl, complete.jsonl, folders.jsonl and definitions.jsonl.
+  sample --repository <dir> --copy <dir> --work <empty dir> --out <folder> [--threads <n>]
+      Write reported.jsonl, complete.jsonl, folders.jsonl and definitions.jsonl. If it was
+      stopped, the same command goes on. It asks 4 questions at a time, or <n>.
 
 Both also write run.json, with the engine's commit, the kind of build and the digest of each
 file, and print it. They print no name, path or answer.
@@ -44,9 +46,21 @@ fn main() -> ExitCode {
             work,
             "--out",
             out,
+            ref threads @ ..,
         ] => {
             let [repository, copy, work, out] = [repository, copy, work, out].map(Path::new);
-            zexplore_ask::sample(repository, copy, work, out)
+            let pace = match threads {
+                [] => Ok(Pace::default()),
+                ["--threads", n] => match n.parse() {
+                    Ok(threads @ 1..=64) => Ok(Pace {
+                        threads,
+                        ..Pace::default()
+                    }),
+                    _ => Err("--threads takes a number from 1 to 64".to_string()),
+                },
+                _ => Err(format!("unrecognised arguments\n\n{HELP}")),
+            };
+            pace.and_then(|pace| zexplore_ask::sample(repository, copy, work, out, pace))
         }
         _ => Err(format!("unrecognised arguments\n\n{HELP}")),
     };
