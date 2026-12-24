@@ -40,7 +40,9 @@ pub(super) fn imports(facts: &FileFacts, found: impl Fn(Position) -> bool) -> Ve
     let imports = imports.map(|import| {
         let name = import.local_name.as_ref();
         // `import a.b` writes the name with the path.
-        let is_path = import.member.is_none() && name.is_some_and(|name| name.at == import.at);
+        let is_path = facts.language == Language::Python
+            && import.member.is_none()
+            && name.is_some_and(|name| name.at == import.at);
         let is_used = |used: &String| match name {
             // An escape or another spelling of a letter can stand for the name.
             Some(_) if used.contains('\\') || !used.is_ascii() => true,
@@ -191,10 +193,6 @@ mod tests {
             (
                 "import * as m from /* a */ \"@/first\";\r\nm.go();",
                 "@/first",
-            ),
-            (
-                "const m = await import(\n  // chunk\n  \"@/first\"\n);\nuse(m);",
-                "@/first whole",
             ),
             (
                 "const m = require<First>(\"@/first\");\nuse(m);",

@@ -13,12 +13,13 @@
 //! each. What a language does not allow has a [`Rule`], and the tests print how many pairs each
 //! rule leaves out. The expected answer is the last line of the calling file.
 //!
-//! There are far too many cases to run all. The test that always runs takes, for each place of the
-//! file between, every pair of entries from two columns at least once. The other one takes every
-//! three and is for a change to the rules of a complete answer:
+//! There are far too many cases to run all. The test that always runs takes every pair of entries
+//! from two columns, each in two of the six places that the file between can have. The other one
+//! takes every pair and every three in all places. It is for a change to the rules of a complete
+//! answer:
 //! `cargo test --release -p zexplore --lib -- --ignored --nocapture every_way`
-//! Both leave out the pair of columns 2 and 4, where only the other test takes every pair. Two files
-//! that each load a module meet only through what the first of them offers.
+//! Only the other one crosses columns 2 and 4: two files that each load a module meet only through
+//! what the first of them offers.
 //!
 //! Every case has a folder and names of its own, and the caller may read only that folder.
 use super::*;
@@ -1320,7 +1321,10 @@ fn is_plain(column: usize, name: &str) -> bool {
 /// How many cases a combination gets.
 #[derive(Clone, Copy, PartialEq)]
 enum Fill {
-    /// One with plain entries in the other columns, which take turns.
+    /// One with plain entries in the other columns, which take turns, and only in two of the six
+    /// places, which take turns too.
+    InTwoPlaces,
+    /// One with plain entries in the other columns.
     One,
     /// One with each of them.
     Each,
@@ -1345,10 +1349,15 @@ fn cover(mut table: Table, columns: &[(&[usize], Fill)]) -> (Vec<Case>, BTreeMap
                 row[*column] = rest % sizes[*column];
                 rest /= sizes[*column];
             }
+            let place = table.between as usize;
+            let turn = place + own.iter().map(|column| row[*column]).sum::<usize>();
+            if *fill == Fill::InTwoPlaces && turn % 3 != 0 {
+                continue;
+            }
             let (mut rule, mut is_there) = (None, false);
             // If no plain ones fit, any do. Only then is the combination left out.
             for step in 0..few + all {
-                if is_there && (*fill == Fill::One || step >= few) {
+                if is_there && (*fill != Fill::Each || step >= few) {
                     break;
                 }
                 let mut rest = if step < few {
@@ -1522,7 +1531,7 @@ const PAIRS: [&[usize]; 9] = [
 
 #[test]
 fn exp_cov_003_no_way_out_and_in_hides_a_call() {
-    check(&PAIRS.map(|pair| (pair, Fill::One)));
+    check(&PAIRS.map(|pair| (pair, Fill::InTwoPlaces)));
 }
 
 #[test]
