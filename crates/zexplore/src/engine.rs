@@ -1313,11 +1313,16 @@ impl Work<'_> {
         modules.extend(also.map(|path| (path.to_owned(), String::new(), None)));
         let offering = |key| -> Result<_, Stop> {
             let paths = self.view.offered_by(key, python)?.into_iter();
-            Ok(paths.filter(|(path, _)| grant.contains(path)))
+            Ok(paths.filter(|(path, ..)| grant.contains(path)))
         };
         let named = |name: Option<String>| name.map(|name| BTreeSet::from([name]));
         let direct = offering(subject.key)?;
-        modules.extend(direct.map(|(path, name)| (path, String::new(), named(name))));
+        // The path of an `export *` is no name under which it has the subject.
+        modules.extend(
+            direct.map(|(path, name, is_star)| {
+                (path, String::new(), named(name.filter(|_| !is_star)))
+            }),
+        );
         let mut names = BTreeSet::new();
         let mut seen: BTreeMap<(String, String), Option<BTreeSet<String>>> = BTreeMap::new();
         let mut is_passed_on = false;
@@ -1387,9 +1392,9 @@ impl Work<'_> {
                 is_passed_on |= !open.rows.is_empty();
             }
             let by: Vec<_> = offering(module.key)?.collect();
-            for (path, name) in by {
+            for (path, name, is_star) in by {
                 names.extend(name.clone());
-                let given = match (name, &given) {
+                let given = match (name.filter(|_| !is_star), &given) {
                     (Some(name), _) => named(Some(name)),
                     // `export *` brings what the file doesn't export itself by the same name.
                     (None, Some(given)) => {

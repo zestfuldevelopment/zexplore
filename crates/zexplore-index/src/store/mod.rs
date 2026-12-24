@@ -183,7 +183,7 @@ impl View<'_> {
         &self,
         target: DefinitionKey,
         imports: bool,
-    ) -> Result<Vec<(String, Option<String>)>, OpenError> {
+    ) -> Result<Vec<(String, Option<String>, bool)>, OpenError> {
         tables::offered_by(&self.tx, target, imports)
     }
     /// Whether the TypeScript file certainly exports a value of its own by this name, which hides

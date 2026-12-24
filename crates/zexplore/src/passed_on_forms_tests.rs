@@ -2161,3 +2161,85 @@ fn exp_cov_003_a_module_reaches_its_own_functions_by_a_computed_name_in_many_way
     }
     assert_eq!(wrong, [""; 0]);
 }
+
+/// EXP-COV-002: the path of an `export *` is no name that the file takes. `lib` in
+/// `export * from 'lib'` must not be taken for `export { lib }`, or a file further up that exports
+/// its own `lib` would seem to hide what the star brings.
+#[test]
+fn exp_cov_002_the_path_of_a_star_export_is_no_name_that_it_brings() {
+    let load = "export function load() {}\n";
+    let hand_on = "import * as m from './top';\nregister(m);\n";
+    let package = |mid: &'static str, top: &'static str| {
+        [
+            ("pkg/lib/index.ts", load),
+            (
+                "package.json",
+                "{\"private\":true,\"workspaces\":[\"pkg/*\"]}",
+            ),
+            (
+                "pkg/lib/package.json",
+                "{\"name\":\"lib\",\"main\":\"index.ts\"}",
+            ),
+            ("pkg/app/mid.ts", mid),
+            ("pkg/app/top.ts", top),
+            ("pkg/app/c.ts", hand_on),
+        ]
+    };
+    let based = |mid: &'static str, top: &'static str| {
+        [
+            ("a.ts", load),
+            ("tsconfig.json", "{\"compilerOptions\":{\"baseUrl\":\".\"}}"),
+            ("mid.ts", mid),
+            ("top.ts", top),
+            ("c.ts", hand_on),
+        ]
+    };
+    let cases = [
+        (
+            "a package, and its name further up",
+            is_open(&package(
+                "export * from 'lib';\n",
+                "export * from './mid';\nexport const lib = 1;\n",
+            )),
+            true,
+        ),
+        (
+            "a package, and its name in the same file",
+            is_open(&package(
+                "export * from 'lib';\nexport const lib = 1;\n",
+                "export * from './mid';\n",
+            )),
+            true,
+        ),
+        (
+            "a path from the base folder, and its name further up",
+            is_open(&based(
+                "export * from 'a';\n",
+                "export * from './mid';\nexport const a = 1;\n",
+            )),
+            true,
+        ),
+        (
+            "a package, and the function's name further up",
+            is_open(&package(
+                "export * from 'lib';\n",
+                "export * from './mid';\nexport function load() {}\n",
+            )),
+            false,
+        ),
+        (
+            "a path from the base folder, and the function's name in the same file",
+            is_open(&based(
+                "export * from 'a';\nexport function load() {}\n",
+                "export * from './mid';\n",
+            )),
+            false,
+        ),
+    ];
+    let wrong: Vec<_> = cases
+        .iter()
+        .filter(|(_, is_open, expected)| is_open != expected)
+        .map(|(name, _, _)| *name)
+        .collect();
+    assert_eq!(wrong, [""; 0]);
+}

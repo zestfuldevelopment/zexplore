@@ -130,6 +130,13 @@ CREATE TABLE IF NOT EXISTS computed_member(
     number INTEGER NOT NULL,
     PRIMARY KEY (file, line, column)
 ) WITHOUT ROWID;
+-- Where a TypeScript file writes `export * from`. The edge there has the path for a name.
+CREATE TABLE IF NOT EXISTS star(
+    file INTEGER NOT NULL REFERENCES file DEFERRABLE INITIALLY DEFERRED,
+    line INTEGER NOT NULL,
+    column INTEGER NOT NULL,
+    PRIMARY KEY (file, line, column)
+) WITHOUT ROWID;
 -- What a TypeScript file with an `export *` exports itself, by the name that others import and the
 -- place where the file writes its own name for it.
 CREATE TABLE IF NOT EXISTS own_export(
@@ -452,6 +459,7 @@ impl Update<'_> {
             "computed_member",
             "written_constant",
             "own_export",
+            "star",
             "erased",
         ];
         self.clear(id, &by_file)?;
@@ -504,6 +512,11 @@ impl Update<'_> {
         for at in modules.iter().flat_map(|m| &m.erased) {
             self.0
                 .prepare_cached("INSERT INTO erased VALUES (?, ?, ?)")?
+                .execute(params![id, at.line, at.column])?;
+        }
+        for at in facts.map(star_exports).unwrap_or_default() {
+            self.0
+                .prepare_cached("INSERT OR IGNORE INTO star VALUES (?, ?, ?)")?
                 .execute(params![id, at.line, at.column])?;
         }
         for (name, at) in facts
@@ -678,6 +691,7 @@ impl Update<'_> {
             "computed_member",
             "written_constant",
             "own_export",
+            "star",
             "erased",
             "outside_import",
             "folder_use",
@@ -1062,14 +1076,15 @@ fn first_sites(
 }
 
 /// The files that export this target again, and with `imports` also those that import it, as the
-/// target or as a candidate. Each comes once for each name that it gives the target, and without one
-/// for `export * from "./a"`. Far fewer rows
-/// than all the sites of a module that much code uses.
+/// target or as a candidate. Each comes once for each name that it gives the target, and says
+/// whether it does so by `export *`. The name is then none for a relative path, and otherwise the
+/// path, which is no name that anybody takes. Far fewer rows than all the sites of a module that
+/// much code uses.
 pub(super) fn offered_by(
     db: &Connection,
     target: DefinitionKey,
     imports: bool,
-) -> Result<Vec<(String, Option<String>)>, OpenError> {
+) -> Result<Vec<(String, Option<String>, bool)>, OpenError> {
     let again = number(&KINDS, EdgeKind::ReExports);
     let taken = match imports {
         true => number(&KINDS, EdgeKind::Imports),
@@ -1077,21 +1092,34 @@ pub(super) fn offered_by(
     };
     // An import that is local to a function is no name of the module.
     let mut find = db.prepare_cached(
-        "SELECT f.path, COALESCE(e.alias, iif(e.name GLOB '.*', NULL, e.name)) FROM edge e JOIN file f ON f.id = e.file
+        "SELECT f.path, COALESCE(e.alias, iif(e.name GLOB '.*', NULL, e.name)),
+         EXISTS(SELECT 1 FROM star s WHERE s.file = e.file AND s.line = e.line AND s.column = e.column)
+         FROM edge e JOIN file f ON f.id = e.file
          WHERE e.target = ?1 AND e.kind IN (?2, ?3)
          AND NOT EXISTS(SELECT 1 FROM import_place p WHERE p.file = e.file
                         AND p.line = e.line AND p.column = e.column AND NOT p.held)
          UNION
-         SELECT f.path, COALESCE(e.alias, iif(e.name GLOB '.*', NULL, e.name)) FROM candidate c
+         SELECT f.path, COALESCE(e.alias, iif(e.name GLOB '.*', NULL, e.name)),
+         EXISTS(SELECT 1 FROM star s WHERE s.file = e.file AND s.line = e.line AND s.column = e.column)
+         FROM candidate c
          JOIN edge e USING (file, line, column, kind, n) JOIN file f ON f.id = e.file
          WHERE c.target = ?1 AND e.kind IN (?2, ?3)
          AND NOT EXISTS(SELECT 1 FROM import_place p WHERE p.file = e.file
                         AND p.line = e.line AND p.column = e.column AND NOT p.held)",
     )?;
     let paths = find.query_map(params![target.0, again, taken], |r| {
-        Ok((r.get(0)?, r.get(1)?))
+        Ok((r.get(0)?, r.get(1)?, r.get(2)?))
     })?;
     Ok(paths.collect::<Result<_, _>>()?)
+}
+
+/// Where a TypeScript file writes `export * from`.
+fn star_exports(facts: &FileFacts) -> Vec<Position> {
+    let is_star = |i: &&Import| i.re_export && i.local_name.is_none() && i.member.is_none();
+    match facts.language {
+        Language::TypeScript => facts.imports.iter().filter(is_star).map(|i| i.at).collect(),
+        _ => Vec::new(),
+    }
 }
 
 /// What a file with an `export *` exports itself, which hides the same name there: each name, and
