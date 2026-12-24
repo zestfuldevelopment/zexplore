@@ -47,7 +47,7 @@ pub(crate) fn modules(
                 at: position(root),
             });
         }
-        match loaded(here, language, source, &python.tables) {
+        match loaded(here, language, source, &python) {
             Some(Load::Written(text, path)) => {
                 let at = position(path);
                 if is_kept_whole(here, language, source, has_builtins) {
@@ -76,6 +76,15 @@ pub(crate) fn modules(
             }
             _ => {}
         }
+        // A function that gets the path of a module may hand the module on, as `vi.importActual`
+        // and `jest.requireActual` do (ZEXP-115).
+        if language == Language::TypeScript
+            && let Some(text) = path_in_a_call(here, source)
+        {
+            let at = position(node);
+            found.whole.insert(at);
+            found.required.push(Token { text, at });
+        }
         // An import says what a name stands for and passes nothing on. `import a = b.c` does
         // count, as the resolver does not follow `a`.
         let is_import = matches!(node.kind(), "import_statement" | "import_from_statement")
@@ -100,6 +109,47 @@ pub(crate) fn modules(
         !is_import
     });
     (found, imported)
+}
+
+/// The relative path that stands here as an argument of a call which is no load itself.
+fn path_in_a_call(here: At, source: &[u8]) -> Option<String> {
+    let text = written(here.node, source)?;
+    if !(text.starts_with("./") || text.starts_with("../") || matches!(&*text, "." | "..")) {
+        return None;
+    }
+    let list = here.parent().filter(|p| p.node.kind() == "arguments")?;
+    let call = list.parent()?.node;
+    let function = call
+        .child_by_field_name("function")
+        .or_else(|| call.child_by_field_name("constructor"))?;
+    // `require.resolve` gives the path of a file.
+    let is_other = !matches!(
+        &source[function.byte_range()],
+        b"require" | b"import" | b"require.resolve"
+    );
+    (is_other && !is_mock_without_the_module(list.node, &source[function.byte_range()]))
+        .then_some(text)
+}
+
+/// Whether the call replaces a module in a test and nothing in it can get the module: there is
+/// no factory, or one that takes no argument.
+fn is_mock_without_the_module(arguments: Node, function: &[u8]) -> bool {
+    let is_mock = matches!(
+        function,
+        b"vi.mock" | b"vi.doMock" | b"vi.unmock" | b"vi.doUnmock"
+    ) || matches!(
+        function,
+        b"jest.mock" | b"jest.doMock" | b"jest.unmock" | b"jest.dontMock"
+    );
+    let mut cursor = arguments.walk();
+    let mut listed = arguments.named_children(&mut cursor);
+    let factory = listed.by_ref().filter(|a| a.kind() != "comment").nth(1);
+    is_mock
+        && factory.is_none_or(|f| {
+            f.kind() == "object"
+                || f.child_by_field_name("parameters")
+                    .is_some_and(|p| p.named_child_count() == 0)
+        })
 }
 
 /// Whether `__import__` returns another module than the path that is written for it:
@@ -157,6 +207,8 @@ struct PythonNames<'s> {
     tables: Vec<String>,
     /// The names of the `global` statements.
     globals: BTreeSet<&'s [u8]>,
+    /// Which of `sys` and `importlib` the file imports under these names.
+    loaders: BTreeSet<&'s [u8]>,
 }
 
 fn python_names<'s>(root: Node, source: &'s [u8]) -> PythonNames<'s> {
@@ -164,6 +216,7 @@ fn python_names<'s>(root: Node, source: &'s [u8]) -> PythonNames<'s> {
         has_builtins: true,
         tables: vec!["sys.modules".to_owned()],
         globals: BTreeSet::new(),
+        loaders: BTreeSet::new(),
     };
     each_node(root, |here| {
         let node = here.node;
@@ -174,6 +227,16 @@ fn python_names<'s>(root: Node, source: &'s [u8]) -> PythonNames<'s> {
                 found.has_builtins &= here.parent().is_some_and(|p| {
                     p.node.kind() == "call" && p.node.child_by_field_name("function") == Some(node)
                 });
+            }
+            "import_statement" => {
+                for name in node.children_by_field_name("name", &mut cursor) {
+                    let first = text(name).split(|c| *c == b'.').next();
+                    if name.kind() == "dotted_name"
+                        && let Some(first @ (b"sys" | b"importlib")) = first
+                    {
+                        found.loaders.insert(first);
+                    }
+                }
             }
             "global_statement" => {
                 let listed = node.named_children(&mut cursor);
@@ -208,6 +271,7 @@ fn keeps_the_table(here: At, source: &[u8]) -> bool {
     let is = |field: &str| parent_node.child_by_field_name(field) == Some(node);
     match parent_node.kind() {
         "subscript" if is("value") => false,
+        "comparison_operator" => !is_asked_about(node, parent_node),
         // The last name of `a.modules` is not the table that `modules` alone names.
         "attribute" if is("attribute") => false,
         "attribute" => {
@@ -344,18 +408,27 @@ enum Load<'t> {
 }
 
 /// The module that `node` loads: `require(..)`, `import(..)`, `import x = require(..)`,
-/// `importlib.import_module(..)`, `__import__(..)`, `sys.modules` by one of `tables`, a loader
-/// by itself, or the module's own names.
+/// `importlib.import_module(..)`, `__import__(..)`, `sys.modules`, a loader by itself, or the
+/// module's own names.
 fn loaded<'t>(
     here: At<'_, 't>,
     language: Language,
     source: &[u8],
-    tables: &[String],
+    python: &PythonNames,
 ) -> Option<Load<'t>> {
     let node = here.node;
     let text = |n: Node| std::str::from_utf8(&source[n.byte_range()]).unwrap_or_default();
-    let is_table = |n: Node| tables.iter().any(|table| table == text(n));
-    let argument = |at: u32| node.child_by_field_name("arguments")?.named_child(at);
+    let is_table = |n: Node| {
+        // `mid.sys.modules` is the table that another file imports.
+        python.tables.iter().any(|table| table == text(n)) || text(n).ends_with(".sys.modules")
+    };
+    // A comment between the brackets is no argument.
+    let argument = |at: usize| {
+        let arguments = node.child_by_field_name("arguments")?;
+        let mut cursor = arguments.walk();
+        let mut listed = arguments.named_children(&mut cursor);
+        listed.by_ref().filter(|a| a.kind() != "comment").nth(at)
+    };
     // A path by what is written for it.
     let load = |path: Node<'t>| match written(path, source) {
         Some(value) => Load::Written(value, path),
@@ -395,7 +468,26 @@ fn loaded<'t>(
         (Language::TypeScript, "call_expression") => {
             let function = node.child_by_field_name("function")?;
             let loads = function.kind() == "import" || text(function) == "require";
+            // What the test tools call to load a module. A written path counts in any call.
+            let by_a_tool = function.child_by_field_name("property").is_some_and(|p| {
+                matches!(
+                    text(p),
+                    "importActual" | "importMock" | "requireActual" | "requireMock"
+                )
+            });
+            if by_a_tool && argument(0).is_some_and(|a| written(a, source).is_none()) {
+                return Some(Load::Loader);
+            }
             argument(0).filter(|_| loads).map(load)
+        }
+        // `module.require`, and what bundlers give to load each file that a pattern matches.
+        (Language::TypeScript, "member_expression") => {
+            let of = text(node.child_by_field_name("object")?);
+            let member = text(node.child_by_field_name("property")?);
+            let loads = of == "module" && member == "require"
+                || of == "import.meta"
+                    && (member.starts_with("glob") || member == "webpackContext");
+            loads.then_some(Load::Loader)
         }
         (Language::Python, "call") => {
             let function = node.child_by_field_name("function")?;
@@ -431,10 +523,7 @@ fn loaded<'t>(
             if text(function).ends_with("module_from_spec") {
                 return Some(Load::Computed);
             }
-            let loads = matches!(
-                text(function),
-                "importlib.import_module" | "import_module" | "__import__"
-            );
+            let loads = is_python_loader(text(function));
             let load = argument(0).filter(|_| loads).map(load)?;
             let Load::Written(path, at) = load else {
                 return Some(load);
@@ -474,13 +563,12 @@ fn loaded<'t>(
             }
             Some(load(key))
         }
-        (Language::Python, "attribute" | "identifier")
-            if matches!(
-                text(node),
-                "import_module" | "importlib.import_module" | "__import__"
-            ) =>
-        {
+        (Language::Python, "attribute" | "identifier") if is_python_loader(text(node)) => {
             is_taken_as_value(here, source).then_some(Load::Loader)
+        }
+        // `lib = importlib` or `register(sys)`: whoever has it can load.
+        (Language::Python, "identifier") if python.loaders.contains(&source[node.byte_range()]) => {
+            keeps_a_loader_module(here, source).then_some(Load::Loader)
         }
         // The names of the module that defines a function or runs a frame, whichever that is.
         (Language::Python, "attribute")
@@ -494,6 +582,39 @@ fn loaded<'t>(
             keeps_the_table(here, source).then_some(Load::Loader)
         }
         _ => None,
+    }
+}
+
+fn is_python_loader(name: &str) -> bool {
+    matches!(
+        name,
+        "import_module"
+            | "importlib.import_module"
+            | "__import__"
+            | "importlib.__import__"
+            | "builtins.__import__"
+            | "__builtins__.__import__"
+    ) || name.ends_with(".importlib.import_module")
+}
+
+/// Whether `sys` or `importlib` is used other than to read a member of it or to name one of its
+/// members next to it, as in `patch.object(sys, "argv", ..)`.
+fn keeps_a_loader_module(here: At, source: &[u8]) -> bool {
+    let Some(parent) = here.parent() else {
+        return false;
+    };
+    let (node, parent) = (here.node, parent.node);
+    let is = |field: &str| parent.child_by_field_name(field) == Some(node);
+    match parent.kind() {
+        "attribute" | "parameters" | "lambda_parameters" | "typed_parameter" | "dotted_name"
+        | "global_statement" | "nonlocal_statement" => false,
+        "argument_list" => {
+            let member = node.next_named_sibling().and_then(|m| written(m, source));
+            member.is_none_or(|m| matches!(&*m, "modules" | "__dict__"))
+        }
+        "keyword_argument" | "default_parameter" | "typed_default_parameter" => !is("name"),
+        "assignment" | "for_statement" | "for_in_clause" => !is("left"),
+        _ => true,
     }
 }
 
@@ -514,11 +635,8 @@ fn imports_a_loader(node: Node, source: &[u8]) -> bool {
         };
         match (from, name) {
             (None, Some(b"runpy")) => true,
-            (None, Some(name)) => {
-                renamed
-                    && (name == b"sys" || name.split(|c| *c == b'.').next() == Some(b"importlib"))
-            }
-            (Some(b"builtins"), Some(b"__import__"))
+            (None, Some(b"sys" | b"importlib" | b"importlib.util")) => renamed,
+            (Some(b"builtins" | b"importlib"), Some(b"__import__"))
             | (Some(b"importlib"), Some(b"import_module"))
             | (Some(b"importlib.util"), Some(b"module_from_spec"))
             | (Some(b"sys"), Some(b"modules")) => renamed,
@@ -560,6 +678,14 @@ fn is_taken_as_value(here: At, source: &[u8]) -> bool {
     }
 }
 
+/// Whether the comparison only asks whether something is in `node`.
+fn is_asked_about(node: Node, comparison: Node) -> bool {
+    let count = comparison.child_count();
+    let operator = count.checked_sub(2).and_then(|at| comparison.child(at));
+    let asks = operator.is_some_and(|o| matches!(o.kind(), "in" | "not in"));
+    asks && comparison.child(count.saturating_sub(1)) == Some(node)
+}
+
 /// Whether the mapping of a module's own names is used in another way than these, which pass
 /// nothing on: as a statement, to set or delete a key, to read one key that is written out, which
 /// is recorded as a use of that name, to ask whether a key is in it, and to update it.
@@ -581,12 +707,7 @@ fn gives_own_names(here: At, source: &[u8]) -> bool {
             !is_target && key.and_then(|k| written(k, source)).is_none()
         }
         // `"x" in globals()`
-        "comparison_operator" => {
-            let count = parent.child_count();
-            let operator = count.checked_sub(2).and_then(|at| parent.child(at));
-            let asks = operator.is_some_and(|o| matches!(o.kind(), "in" | "not in"));
-            !(asks && parent.child(count.saturating_sub(1)) == Some(node))
-        }
+        "comparison_operator" => !is_asked_about(node, parent),
         "attribute" => {
             let taken = parent.child_by_field_name("attribute");
             taken.is_none_or(|t| &source[t.byte_range()] != b"update")

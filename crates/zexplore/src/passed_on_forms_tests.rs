@@ -896,7 +896,128 @@ fn exp_cov_002_a_loader_by_another_way_keeps_the_answer_open() {
             false,
         ),
     ];
-    let mut all = wrong(python, PYTHON, PYTHON_RUN, "py");
-    all.extend(wrong(typescript, TYPESCRIPT, TYPESCRIPT_RUN, "ts"));
+    let mut all = wrong_of(python, PYTHON, PYTHON_RUN, "py");
+    all.extend(wrong_of(typescript, TYPESCRIPT, TYPESCRIPT_RUN, "ts"));
+    let mid = ("mid.py", "import importlib\n");
+    let more_python: &[Case] = &[
+        (
+            "importlib of another file",
+            &[mid],
+            "import mid\nregister(mid.importlib.import_module(n))\n",
+            true,
+        ),
+        (
+            "sys through getattr",
+            &[],
+            "import sys\ngetattr(sys, name)\n",
+            true,
+        ),
+        (
+            "sys with the name of the table",
+            &[],
+            "import sys\nregister(getattr(sys, 'modules'))\n",
+            true,
+        ),
+        (
+            "__import__ of importlib, renamed",
+            &[],
+            "from importlib import __import__ as load\nregister(load(n))\n",
+            true,
+        ),
+        (
+            "control: a member of sys replaced in a test",
+            &[],
+            "import sys\npatch.object(sys, 'argv', [])\n",
+            false,
+        ),
+        (
+            "control: a member of sys asked for",
+            &[],
+            "import sys\nfrozen = getattr(sys, 'frozen', False)\n",
+            false,
+        ),
+        (
+            "control: a variable sys",
+            &[],
+            "for sys in systems:\n    register(sys)\n",
+            false,
+        ),
+    ];
+    all.extend(wrong_of(more_python, PYTHON, PYTHON_RUN, "py"));
+    let string_name: &[(&str, &str)] = &[("kept.ts", "export * as KEPT from './a';\n")];
+    let more_typescript: &[Case] = &[
+        (
+            "a path in any other call",
+            &[],
+            "const m = await bring('./a');\nregister(m);\n",
+            true,
+        ),
+        ("a path to a constructor", &[], "new Plugin('./a');\n", true),
+        (
+            "jest.requireActual",
+            &[],
+            "register(jest.requireActual('./a'));\n",
+            true,
+        ),
+        (
+            "requireActual with a computed path",
+            &[],
+            "register(jest.requireActual(n));\n",
+            true,
+        ),
+        (
+            "import.meta.globEager",
+            &[],
+            "register(import.meta.globEager('./*.ts'));\n",
+            true,
+        ),
+        (
+            "a mock with the original",
+            &[],
+            "jest.mock('./a', (original) => original);\n",
+            true,
+        ),
+        (
+            "a comment before the path",
+            &[],
+            "const { save } = require(/* the first */ './a');\nsave();\n",
+            false,
+        ),
+        (
+            "a string name for a namespace",
+            string_name,
+            "import { 'KEPT' as b } from './kept';\nregister(b);\n",
+            true,
+        ),
+        (
+            "control: a mock with its own module",
+            &[],
+            "vi.mock('./a', () => ({ save: vi.fn() }));\n",
+            false,
+        ),
+        (
+            "control: the path of a file",
+            &[],
+            "require.resolve('./a');\n",
+            false,
+        ),
+        (
+            "control: a path of a package",
+            &[],
+            "register('a');\n",
+            false,
+        ),
+    ];
+    all.extend(wrong_of(more_typescript, TYPESCRIPT, TYPESCRIPT_RUN, "ts"));
+    // The namespace of a script is one name in all scripts.
+    let script = "namespace Both {\n  export function load(): void {}\n}\n";
+    for other in [
+        "namespace Both {\n  export function save(): void {}\n}\nregister(Both);\n",
+        "namespace Both {\n  export function save(): void {}\n  register(Both);\n}\n",
+    ] {
+        if !is_open(&[("a.ts", script), ("b.ts", other)]) {
+            all.push(format!("a namespace of two scripts: {other}"));
+        }
+    }
     assert_eq!(all, [""; 0]);
 }

@@ -676,7 +676,7 @@ fn exp_cov_002_a_module_that_is_loaded_by_a_computed_name_may_be_any_of_them() {
         (
             "table asked",
             "import sys\nfound = name in sys.modules\n",
-            true,
+            false,
         ),
         (
             "table of a renamed sys",

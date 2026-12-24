@@ -974,6 +974,12 @@ impl Work<'_> {
             // leads there from where it is written without a link.
             if !python && !name.is_empty() {
                 let last = name.rsplit('.').next().unwrap_or_default();
+                // Other scripts may add to it, and what passes theirs on passes this one.
+                let same = self.view.definitions(last)?.into_iter();
+                let same =
+                    same.filter(|d| d.kind == SymbolKind::Module && d.qualified_name == name);
+                let same = same.filter(|d| grant.contains(&d.path));
+                modules.extend(same.map(|d| (d.path, d.qualified_name)));
                 let elsewhere = |other: &str| other != path && grant.contains(other);
                 let open = self.view.open_sites(Open::Named(last), 1, elsewhere)?;
                 if !open.rows.is_empty() {
