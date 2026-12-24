@@ -173,8 +173,15 @@ fn exp_acc_005_the_engine_meets_the_floors_on_the_fixtures() {
         let enough = floor["at_least"].as_u64().unwrap() as usize;
         assert!(left.count() >= enough, "{language}: too many let through");
     }
+    let failing = known.iter().map(|(id, ticket)| {
+        assert!(ticket.starts_with("ZEXP-"), "{id} needs a ticket");
+        let fixture = id.split(": ").next().unwrap();
+        let manifest = read(fixtures.join(fixture).join("manifest.json"));
+        strings(&manifest["languages"]).next().unwrap()
+    });
+    let failing: BTreeSet<String> = failing.collect();
     for (language, scored) in languages {
-        if !known.keys().any(|id| id.starts_with(language.as_str())) {
+        if !failing.contains(language) {
             assert_eq!(scored["passed"], true, "{language}: {report:#}");
         }
     }
