@@ -437,10 +437,7 @@ mod typescript {
             ),
             (
                 "export const c = b.a",
-                at_top(
-                    format!("export const KEPT = {whole};\n"),
-                    vec!["KEPT", "HELD"],
-                ),
+                at_top(format!("export const KEPT = {whole};\n"), vec!["KEPT"]),
             ),
             (
                 "export default { c: b }",
@@ -1604,7 +1601,7 @@ pub(super) fn on_threads<T: Send, R: Send>(parts: Vec<T>, work: impl Fn(T) -> R 
 /// The text of a case with names that no other case has.
 pub(super) fn own_names(n: usize, text: &str) -> String {
     let words = [
-        "GO", "OTHER", "VIA", "MINE", "SPACE", "ALL", "TAKE", "KEPT", "BOX",
+        "GO", "OTHER", "VIA", "MINE", "SPACE", "ALL", "TAKE", "KEPT", "HELD", "BOX",
     ];
     let text = words.iter().fold(text.to_owned(), |text, word| {
         text.replace(word, &format!("{}{n}", word.to_lowercase()))
