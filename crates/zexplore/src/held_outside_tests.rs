@@ -642,6 +642,13 @@ fn exp_cov_002_a_name_that_is_worked_out_opens_what_it_is_written_onto() {
             false,
         ),
         (of_json, "client.patch(url, A())", false),
+        // Nor is an address the path of a thing to replace.
+        (of_json, "client.patch(f\"/items/{key}.app\")", false),
+        (
+            of_json,
+            "def t():\n    url = \"/items/1.app\"\n    client.patch(url)",
+            false,
+        ),
         (of_json, "patch(f\"jsonschema.{k}\", A())", false),
         (of_json, "monkeypatch.setattr(\"json.%s\" % k, A())", true),
         (of_json, "patch.multiple(\"jsonschema\", **fakes)", false),

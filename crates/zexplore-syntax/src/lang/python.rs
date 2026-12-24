@@ -1087,12 +1087,14 @@ fn patch(b: &mut Builder, function: Node, arguments: Node, scope: ScopeId) {
     let text = |node: Option<Node>| node.and_then(|node| written(b, node));
     match by.as_str() {
         "patch" => {
-            let path = target
-                .or(positional.first().copied())
-                .map(|path| held(b, path));
-            let name = path.and_then(|path| name_at_end(b, path));
-            // `client.patch(url)` is another one.
+            // `client.patch(url)` is another one, of which only a written path counts.
             let is_of_mock = of.is_none_or(|of| of.to_lowercase().contains("mock"));
+            let path = target.or(positional.first().copied());
+            let path = path.map(|path| if is_of_mock { held(b, path) } else { path });
+            let name = match is_of_mock {
+                true => path.and_then(|path| name_at_end(b, path)),
+                false => text(path).and_then(|p| Some(p.rsplit_once('.')?.1.to_string())),
+            };
             let is_worked_out = path.is_some_and(|path| written(b, path).is_none());
             if name.is_none() && is_of_mock && is_worked_out {
                 let module = path.and_then(|path| module_at_start(b, path));
