@@ -1911,3 +1911,218 @@ fn exp_cov_003_a_read_above_may_be_of_a_member_below() {
         }
     }
 }
+
+/// A fixed text as key names a member. The use is in the answer, or the answer says that
+/// something may be missing (ZEXP-102). `parseConfigLine` has a similar name and no use.
+#[test]
+fn exp_cov_002_a_member_by_a_fixed_key_is_never_missed_in_silence() {
+    let own = "export function parseConfig(text: string) {\n  return text;\n}\n\
+               export function parseConfigLine(text: string) {\n  return text;\n}\n";
+    let mut silent = vec![];
+    let forms = [
+        "config[\"parseConfig\"](\"\");",
+        "export const a = config[\"parseConfig\"];",
+        "config?.[\"parseConfig\"](\"\");",
+        "config![\"parseConfig\"](\"\");",
+        "(config)[\"parseConfig\"](\"\");",
+        "export const a = (config)[\"parseConfig\"];",
+        "config[(\"parseConfig\")](\"\");",
+        "export const a = config[(\"parseConfig\")];",
+        "config[\"parse\\u0043onfig\"](\"\");",
+        "export const a = config[\"parse\\u0043onfig\"];",
+        "export const a = config[`parseConfig`];",
+        "export const a = config[\"parseConfig\" as const];",
+        "export const a = config[\"parseConfig\" satisfies string];",
+        "export const { \"parseConfig\": a } = config;",
+        "export const { [\"parseConfig\"]: a } = config;",
+        "export const { [\"parse\\u0043onfig\"]: a } = config;",
+        "export type A = (typeof config)[\"parseConfig\"];",
+        "const key = \"parseConfig\";\nexport const a = config[key];",
+        "export const a = (config as any)[\"parseConfig\"];",
+        "export const a = Reflect.get(config, \"parseConfig\");",
+    ];
+    for (i, form) in forms.iter().enumerate() {
+        let uses = format!("import * as config from \"./config\";\n{form}\n");
+        let files = [("config.ts", own), ("uses.ts", uses.as_str())];
+        let project = resolved(&format!("key-{i}"), &files);
+        let result = project.ask(references("parseConfig"));
+        let shown = matches!(&result.answer, Some(Answer::References { sites, .. })
+            if sites.iter().any(|s| s.at.line > 1));
+        if !shown && result.status == Status::Complete {
+            silent.push(*form);
+        }
+        // The similar name is no use of the other one.
+        let other = project.ask(references("parseConfigLine"));
+        let sites = match &other.answer {
+            Some(Answer::References { sites, .. }) => sites.len(),
+            _ => usize::MAX,
+        };
+        assert_eq!(sites, 0, "{form}");
+    }
+    assert_eq!(silent, [""; 0]);
+}
+
+/// A pattern on a loaded module that does not say what it takes may take any of its symbols.
+#[test]
+fn exp_cov_002_a_loaded_module_taken_apart_by_a_computed_key_opens_an_answer() {
+    let own = "export function run() {}\nexport function runs() {}\n";
+    let forms = [
+        ("const { [k]: g } = await import(\"./a\"); return g;", false),
+        (
+            "const { [`r${k}`]: g } = await import(\"./a\"); return g;",
+            false,
+        ),
+        (
+            "const { runs, [k]: g } = await import(\"./a\"); return g;",
+            false,
+        ),
+        (
+            "const { ns: { [k]: g } } = await import(\"./c\"); return g;",
+            false,
+        ),
+        (
+            "const { ns: { ...all } } = await import(\"./c\"); return all;",
+            false,
+        ),
+        (
+            "const { ns: { [k]: g } = {} } = await import(\"./c\"); return g;",
+            false,
+        ),
+        ("return import(\"./a\").then(({ [k]: g }) => g);", false),
+        // These name the other symbol only.
+        ("const { runs } = await import(\"./a\"); return runs;", true),
+        (
+            "const { runs = k } = await import(\"./a\"); return runs;",
+            true,
+        ),
+    ];
+    for (i, (form, is_complete)) in forms.iter().enumerate() {
+        let uses = format!("export async function f(k: string) {{ {form} }}\n");
+        let files = [
+            ("a.ts", own),
+            ("b.ts", uses.as_str()),
+            ("c.ts", "export * as ns from \"./a\";\n"),
+        ];
+        let project = resolved(&format!("taken-apart-{i}"), &files);
+        let status = project.ask(references("run")).status;
+        assert_eq!(status == Status::Complete, *is_complete, "{form}");
+    }
+}
+
+/// A base that a call makes may be below any class that is used as a value. A method of a class
+/// on such a base can then be run through `this` or `self` in that class.
+#[test]
+fn exp_cov_003_a_method_below_an_unknown_base_may_be_called() {
+    let forms = [
+        (
+            "up.ts",
+            "export class Up {\n  make() {}\n  run() { this.make(); }\n}\nexport class Alone {\n  \
+             make() {}\n}\n",
+            "low.ts",
+            &[
+                "import { Up } from \"./up\";\nconst Mixed = mix(Up);\nclass Low extends Mixed { make() {} }\n",
+                "import { Up } from \"./up\";\nclass Low extends mix(Up) { make() {} }\n",
+                "import { Up } from \"./up\";\nconst Low = class extends Up { make() {} };\n",
+                "import { Up } from \"./up\";\nconst mixin = (Base: any) => class extends Base { make() {} };\nmixin(Up);\n",
+            ][..],
+            "const Other = class extends HTMLElement { make() {} };\n",
+        ),
+        (
+            "up.py",
+            "class Up:\n    def make(self):\n        pass\n\n    def run(self):\n        self.make()\n",
+            "low.py",
+            &[
+                "from up import Up\nMixed = mix(Up)\nclass Low(Mixed):\n    def make(self):\n        pass\n",
+                "from up import Up\nclass Low(mix(Up)):\n    def make(self):\n        pass\n",
+            ][..],
+            "class Other(Exception):\n    def make(self):\n        pass\n",
+        ),
+    ];
+    let mut silent = vec![];
+    for (up, declared, low, uses, other) in forms {
+        for (i, text) in uses.iter().enumerate() {
+            let files = [(up, declared), (low, *text)];
+            let project = resolved(&format!("unknown-below-{i}-{up}"), &files);
+            let result = project.ask(in_file("make", low));
+            if result.status == Status::Complete {
+                silent.push(*text);
+            }
+        }
+        // A base that the language declares is below no class of the project.
+        let project = resolved(
+            &format!("known-below-{up}"),
+            &[(up, declared), (low, other)],
+        );
+        let result = project.ask(in_file("make", low));
+        assert_eq!(result.status, Status::Complete, "{other}");
+    }
+    assert_eq!(silent, [""; 0]);
+}
+
+/// What a class that is written as a value extends is looked up in its own file only if it is a
+/// name alone. Another class or an import of that name is not what `this.Base` holds.
+#[test]
+fn exp_cov_003_the_base_of_a_class_written_as_a_value_is_no_name_beside_it() {
+    let up = "export class Up {\n  make() {}\n  run() { this.make(); }\n}\n";
+    let beside = [
+        "import { Up, Base } from \"outside\";\n",
+        "class Up {}\nclass Base {}\n",
+    ];
+    let forms = [
+        "export async function f() { return class extends (await import(\"./up\")).Up { make() {} }; }\n",
+        "export const Low = class extends (await import(\"./up\")).Up { make() {} };\n",
+        "class Factory { Base: any; build() { return class extends this.Base { make() {} }; } }\n",
+        "class Factory extends Of { build() { return class extends super.Base { make() {} }; } }\n",
+        "export const Low = class extends new Holder().Base { make() {} };\n",
+        "export const Low = class extends held().Base { make() {} };\n",
+        "export const Low = class extends held.Base { make() {} };\n",
+        "export const Low = class extends held[\"Base\"] { make() {} };\n",
+        "export const Low = class extends (held as any).Base { make() {} };\n",
+        "export const Low = class extends held!.Base { make() {} };\n",
+    ];
+    let mut silent = vec![];
+    for (i, beside) in beside.iter().enumerate() {
+        for (n, form) in forms.iter().enumerate() {
+            let low = format!("{beside}{form}");
+            let files = [("up.ts", up), ("low.ts", &low[..])];
+            let project = resolved(&format!("value-base-{i}-{n}"), &files);
+            let result = project.ask(in_file("make", "low.ts"));
+            if result.status == Status::Complete {
+                silent.push(low);
+            }
+        }
+    }
+    assert_eq!(silent, [""; 0], "{silent:#?}");
+}
+
+/// A number has many spellings, and none of them is the name of the member. So it is read like a
+/// key that is worked out.
+#[test]
+fn exp_cov_003_a_number_as_a_key_may_name_any_member() {
+    let members = ["1000", "1_000", "1e3", "0x3e8", "\"1000\"", "1000.0"];
+    let keys = [
+        "1000", "1_000", "1e3", "0x3e8", "\"1000\"", "1000.0", "`1000`",
+    ];
+    let mut silent = vec![];
+    for (i, member) in members.iter().enumerate() {
+        for (n, key) in keys.iter().enumerate() {
+            let slots = format!("export const slots = {{ {member}() {{}} }};\n");
+            let call = format!("import {{ slots }} from \"./slots\";\nslots[{key}]();\n");
+            let files = [("slots.ts", &slots[..]), ("call.ts", &call[..])];
+            let project = resolved(&format!("number-key-{i}-{n}"), &files);
+            let question = in_file(member.trim_matches('"'), "slots.ts");
+            // The text at a name in quotes begins with the quote, which `ask` does not expect.
+            let result = project
+                .engine
+                .answer("r1".into(), project.accepted(question));
+            assert_eq!(subjects(&result).len(), 1, "{member}");
+            let is_there = sites(&result)
+                .iter()
+                .any(|site| site.contains("call.ts:2:"));
+            if result.status == Status::Complete && !is_there {
+                silent.push(format!("{member} by {key}"));
+            }
+        }
+    }
+    assert_eq!(silent, [""; 0], "{silent:#?}");
+}

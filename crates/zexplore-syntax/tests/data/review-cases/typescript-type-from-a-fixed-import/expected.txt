@@ -1,0 +1,11 @@
+# a.ts has an interface Both and a constant Both, which are two symbols. In a type, `import("x").Both`
+# is the interface. After `typeof`, and on the module that is awaited, it is the constant. Fool has a
+# similar name and no use.
+b.ts:1 import none
+b.ts:1 Foo references Syntactic -> a.ts#Foo
+b.ts:2 import none
+b.ts:2 Both references Syntactic -> a.ts#Both
+b.ts:3 import none
+b.ts:3 Both references Syntactic -> a.ts#Both~2
+b.ts:4 import none
+b.ts:4 Both references Syntactic -> a.ts#Both~2

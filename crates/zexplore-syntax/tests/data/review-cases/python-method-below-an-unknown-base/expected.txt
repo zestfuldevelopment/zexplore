@@ -1,0 +1,20 @@
+# What Mixed holds and what mix(Up) makes is not known. It may be a class below Up, so `self` in Up
+# can be a Low or a Direct, beside Mid and Side, which are known. A call or a read through it is a
+# guess. In a Both, `super()` in Mid can reach Side, which is below Up itself.
+# Field has a field in the place of load, which can hold any function, so that call is open.
+# Alone has the same make. That no base here is made from it is not worked out, so its call is a
+# guess too.
+# The built-in Exception and what comes from outside have no class of this repository above them, so
+# paint and render are certain, and so is the similar name maker.
+a.py:11 make calls Inferred ~> a.py#Up.make [a.py#Mid.make, a.py#Side.make]
+a.py:14 size references Inferred -> a.py#Up.size
+a.py:22 build calls Inferred -> a.py#Up.build
+a.py:26 make overrides Syntactic -> a.py#Up.make
+a.py:27 make calls Inferred -> a.py#Up.make
+a.py:31 make overrides Syntactic -> a.py#Up.make
+a.py:78 maker calls Syntactic -> a.py#Maker.maker
+a.py:79 paint calls Syntactic -> a.py#Maker.paint
+a.py:80 render calls Syntactic -> a.py#Maker.render
+a.py:102 make calls Inferred -> a.py#Alone.make
+a.py:110 load calls Inferred ~> a.py#Holds.load
+a.py:118 target references Syntactic -> a.py#target

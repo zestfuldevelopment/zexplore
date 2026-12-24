@@ -1,0 +1,24 @@
+# What Mixed holds and what mix(Up) makes is not known. It may be a class that extends Up, so `this`
+# in Up can be a Low, a Direct or a Lower, and a call or a read through it is a guess. Field has a
+# field in the place of load, which can hold any function, so that call is open.
+# Alone has the same make. That no base here is made from it is not worked out, so its call is a
+# guess too.
+# The built-in HTMLElement and what comes from outside extend no class of this repository, so paint
+# and render are certain, and so is the similar name maker. `Up.build()` names the class itself.
+# Other and Twin both get fold from Kept. An Other has the same fold as a Twin, so it brings no doubt.
+a.ts:4 make calls Inferred -> a.ts#Up.make
+a.ts:5 size references Inferred -> a.ts#Up.size
+a.ts:7 build calls Inferred -> a.ts#Up.build
+a.ts:13 maker calls Syntactic -> a.ts#Maker.maker
+a.ts:13 paint calls Syntactic -> a.ts#Maker.paint
+a.ts:13 render calls Syntactic -> a.ts#Maker.render
+a.ts:17 make calls Inferred -> a.ts#Alone.make
+a.ts:21 load calls Inferred ~> a.ts#Holds.load
+b.ts:10 Direct implements Syntactic -> b.ts#Direct
+b.ts:10 make overrides Syntactic -> b.ts#Direct.make
+b.ts:15 build calls Syntactic -> a.ts#Up.build
+b.ts:18 target references Syntactic -> b.ts#target
+b.ts:21 Kept implements Syntactic -> b.ts#Kept
+b.ts:22 Kept implements Syntactic -> b.ts#Kept
+b.ts:23 fold calls Syntactic -> b.ts#Kept.fold
+b.ts:24 fold calls Syntactic -> b.ts#Kept.fold~2

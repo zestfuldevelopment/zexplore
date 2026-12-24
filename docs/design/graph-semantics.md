@@ -227,6 +227,12 @@ If the one that is meant has merged with others, the target is their common symb
 
 **A write to a field of the class above, as in `self.val = 1`, is a use of that field** and no member of its own. The same write to a method replaces it, see [the evidence classes](#evidence-classes-for-tools), and to an accessor it runs the setter. Python's `cached_property` has no setter, so a write replaces it like a method.
 
+**A base that the source does not show may be below any class of the snapshot in the same language** (ZEXP-126). Examples are `class Low(make_base())`, `const Mixed = mix(Up); class Low extends Mixed {}` and a class whose base is a parameter. If a class on such a base has another member of the name, a use of that name through `this`, `self`, `cls` or `super()` in any other class is `inferred`. If what it has is a field, a call is a `dispatch`. A base that the language declares, or that is imported from outside the snapshot, is below no class of it.
+
+A TypeScript class written as a value, as in `const Low = class extends Up {}` or `(Base) => class extends Base {}`, counts in the same way below what it extends. It has no symbol of its own, so it is not listed as a target.
+
+**This has a price that can surprise.** One class on an unknown base anywhere in the repository makes such uses less certain in all files of that language, also in classes that have nothing to do with it. It takes no more than a common method name, such as `clear` or `create`, on both sides. The target of the link stays the same, but a guess explains no [written place](#written-places). So an answer about any other symbol of that name is then `partial`, also about a function in a file that has nothing to do with either class. The engine doesn't work out what a function returns or what a variable holds, even if a reader can see it: with `def make_base(): return object`, a class on `make_base()` counts as one on an unknown base.
+
 A subclass outside the snapshot does not count, because nothing in the source shows it. So a `syntactic` link through `this` or `self` says what the classes in the snapshot leave, and not what another project can add.
 
 ### Least evidence

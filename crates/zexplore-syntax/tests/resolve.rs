@@ -13,7 +13,7 @@ use common::{Memory, files_below};
 use serde_json::Value;
 use zexplore_syntax::edges::{Edge, EdgeKind, Outcome, Target};
 use zexplore_syntax::evidence::EvidenceClass;
-use zexplore_syntax::facts::{Position, SymbolKind};
+use zexplore_syntax::facts::{FileFacts, Position, SymbolKind};
 use zexplore_syntax::resolve::{Key, Resolved, resolve};
 
 const FIXTURES: [&str; 16] = [
@@ -38,7 +38,7 @@ const FIXTURES: [&str; 16] = [
 /// Labels that the resolver does not find yet, and the ticket that changes that. The engine
 /// changes and not the label, so this list only gets shorter. It is empty before the engine is
 /// frozen for the accuracy sample.
-const KNOWN_FAILURES: [(&str, &str); 1] = [("typescript-access-forms e12", "ZEXP-102")];
+const KNOWN_FAILURES: [(&str, &str); 0] = [];
 
 fn corpus() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../corpus/fixtures")
@@ -764,6 +764,47 @@ fn exp_acc_001_the_lookups_name_every_type_below_and_every_file_a_mod_could_be()
     }
 }
 
+/// A class on an unknown base, or one written as a value, may be added in any file. It changes a use
+/// in a class that it doesn't name, so the use notes that it looked for such classes everywhere.
+#[test]
+fn exp_acc_001_the_lookups_name_what_a_class_elsewhere_may_add() {
+    let ts = "export class Up {\n  size = 1;\n  make() {}\n  static all() {}\n  read() { return this.size; }\n  \
+              run() { this.make(); }\n  static go() { this.all(); }\n}\n";
+    let py = "class Up:\n    def make(self): pass\n    def run(self): self.make()\n";
+    let low_ts =
+        "const Mixed = mix();\nclass Low extends Mixed { size = 2; make() {} static all() {} }\n";
+    let value_ts =
+        "const mixin = (B: any) => class extends B { size = 2; make() {} static all() {} };\n";
+    let low_py = "class Low(mix()):\n    def make(self): pass\n";
+    for (up, text, lows) in [
+        ("up.ts", ts, &[low_ts, value_ts][..]),
+        ("up.py", py, &[low_py]),
+    ] {
+        let alone = resolve(&Memory::of(&[(up, text)]));
+        let alone = &alone[up];
+        for low in lows {
+            let other = up.replace("up", "low");
+            let both = resolve(&Memory::of(&[(up, text), (&other, *low)]));
+            let mut changed = 0;
+            for (before, after) in alone.edges.iter().zip(&both[up].edges) {
+                assert_eq!(before.name, after.name);
+                if before == after {
+                    continue;
+                }
+                changed += 1;
+                let looked = alone
+                    .lookups
+                    .get(&Key::AnywhereBelow(before.name.text.clone()));
+                assert!(
+                    looked.is_some_and(|at| at.contains(&before.name.at)),
+                    "{low}: {before:?}"
+                );
+            }
+            assert_eq!(changed, if up == "up.ts" { 3 } else { 1 }, "{low}");
+        }
+    }
+}
+
 #[test]
 fn exp_acc_001_an_annotation_belongs_to_its_function() {
     let source = "class Config: pass\nclass Other: pass\ndef load(x: Config) -> Other:\n    pass\n";
@@ -809,4 +850,169 @@ fn exp_acc_001_a_default_value_belongs_to_its_function() {
             );
         }
     }
+}
+
+/// `{ size: 1 }` may set a field of any type, wherever it is. It has an edge only if some file has a
+/// field of that name, so it notes the question also where none has.
+#[test]
+fn exp_acc_001_a_key_of_a_literal_notes_that_no_field_has_its_name() {
+    let use_it = ("use.ts", "take({ size: 1, sizes: 2 });\n");
+    let alone = resolve(&Memory::of(&[use_it]));
+    let with = [use_it, ("low.ts", "export class Low { size = 2; }\n")];
+    let with = resolve(&Memory::of(&with));
+    let of = |resolved: &BTreeMap<String, Resolved>| {
+        let edges = resolved["use.ts"].edges.iter();
+        edges.filter(|e| e.name.text.starts_with("size")).count()
+    };
+    assert_eq!((of(&alone), of(&with)), (0, 1));
+    let noted = &alone["use.ts"].lookups;
+    assert!(
+        noted.contains_key(&Key::Declared("size".into())),
+        "{noted:?}"
+    );
+}
+
+/// Whether what `key` asks about differs between two states that differ in the file at `path` only.
+fn is_changed(key: &Key, path: &str, old: &Memory, new: &Memory) -> bool {
+    let differs = |of: &dyn Fn(&FileFacts) -> Vec<String>| {
+        let of = |project: &Memory| project.facts.get(path).map(of).unwrap_or_default();
+        of(old) != of(new)
+    };
+    let binds = |name: &str| {
+        differs(&|facts| {
+            let definitions = facts.definitions.iter().filter(|d| d.name.text == name);
+            let imports = facts.imports.iter();
+            let imports = imports.filter(|i| i.local_name.as_ref().is_none_or(|l| l.text == name));
+            let exports = facts.exports.iter().filter(|e| e.exported.text == name);
+            let rebound = facts.rebound.iter().filter_map(|r| r.names.get(name));
+            let all = definitions.map(|d| format!("{d:?}"));
+            let all = all.chain(imports.map(|i| format!("{i:?}")));
+            let all = all.chain(exports.map(|e| format!("{e:?}")));
+            all.chain(rebound.map(|r| format!("{r:?}"))).collect()
+        })
+    };
+    match key {
+        Key::File(at) => {
+            let is_there = |project: &Memory| {
+                let mut paths = project.sources.keys();
+                paths.any(|p| p == at || at.ends_with('/') && p.starts_with(at.as_str()))
+            };
+            let is_setting =
+                at == path && !old.facts.contains_key(at) && !new.facts.contains_key(at);
+            is_setting || is_there(old) != is_there(new)
+        }
+        Key::Name { path: at, name } => at == path && binds(name),
+        Key::Declared(name) => binds(name),
+        Key::Global(name) => differs(&|facts| {
+            let mut top = facts.definitions.iter().filter(|d| d.scope == 0);
+            let is_global = facts.modules.script && top.any(|d| d.name.text == *name);
+            vec![is_global.to_string()]
+        }),
+        Key::Members(name) => differs(&|facts| {
+            let here = facts.definitions.iter().any(|d| d.name.text == *name)
+                || facts.sites.iter().any(|s| s.name.text == *name);
+            let all =
+                here.then(|| format!("{:?}", (&facts.definitions, &facts.scopes, &facts.sites)));
+            all.into_iter().collect()
+        }),
+        // Any change to a class or to what a base can be reached by, so this one is coarse.
+        Key::AnywhereBelow(_) => differs(&|facts| {
+            let all = (
+                &facts.definitions,
+                &facts.scopes,
+                &facts.imports,
+                &facts.exports,
+            );
+            vec![format!("{all:?}")]
+        }),
+        Key::Replaced(name) => differs(&|facts| {
+            let of_scopes = facts.scopes.iter().filter(|s| s.reassigned.contains(name));
+            let elsewhere = facts.assigned_members.contains(name);
+            let property = facts.replaced_properties.contains(name);
+            vec![format!("{elsewhere} {property} {}", of_scopes.count())]
+        }),
+        Key::Cycle(_) => differs(&|facts| facts.imports.iter().map(|i| format!("{i:?}")).collect()),
+    }
+}
+
+/// Of every labelled case, each file is taken away and put back, and so is each line of it. A use in
+/// another file whose edges change has to have noted a lookup that the edit changes. An update
+/// resolves every file today, so a missing note makes no wrong answer yet. An update that goes by
+/// the notes would keep an old edge.
+fn lookups_name_each_change(part: usize) {
+    let mut cases: Vec<_> = std::fs::read_dir(data("review-cases"))
+        .unwrap()
+        .map(|c| c.unwrap().path())
+        .collect();
+    cases.sort();
+    let at_each_place = |resolved: &Resolved| {
+        let mut all: BTreeMap<Position, Vec<Edge>> = BTreeMap::new();
+        for edge in &resolved.edges {
+            all.entry(edge.name.at).or_default().push(edge.clone());
+        }
+        all
+    };
+    let (mut moved, mut missed) = (0, Vec::new());
+    for case in cases.iter().skip(part).step_by(4) {
+        let files = files_below(&case.join("files"));
+        let whole = Memory::read(&files);
+        let whole = (&whole, resolve(&whole));
+        for (n, (path, source)) in files.iter().enumerate() {
+            let lines: Vec<&[u8]> = source.split_inclusive(|b| *b == b'\n').collect();
+            // Nothing for the whole file. An empty line takes a line's place, so nothing moves.
+            for line in std::iter::once(None).chain((0..lines.len()).map(Some)) {
+                let mut less = files.clone();
+                match line {
+                    None => drop(less.remove(n)),
+                    Some(line) => {
+                        let mut kept = lines.clone();
+                        kept[line] = b"\n";
+                        less[n].1 = kept.concat();
+                    }
+                }
+                let less = Memory::read(&less);
+                let less = (&less, resolve(&less));
+                for ((old, before), (new, after)) in [(&whole, &less), (&less, &whole)] {
+                    for (file, resolved) in before.iter().filter(|(file, _)| *file != path) {
+                        let (was, is) = (at_each_place(resolved), at_each_place(&after[file]));
+                        let places: BTreeSet<_> = was.keys().chain(is.keys()).collect();
+                        for at in places.into_iter().filter(|at| was.get(at) != is.get(at)) {
+                            moved += 1;
+                            let mut noted = resolved.lookups.iter().filter(|(_, p)| p.contains(at));
+                            if !noted.any(|(key, _)| is_changed(key, path, old, new)) {
+                                let case = case.file_name().unwrap().display();
+                                let line = line.map(|l| l + 1);
+                                missed.push(format!(
+                                    "{case}: {path} line {line:?} moves {file} {at:?}"
+                                ));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert!(moved > 200, "only {moved} changes");
+    assert!(
+        missed.is_empty(),
+        "{} of {moved}: {missed:#?}",
+        missed.len()
+    );
+}
+
+#[test]
+fn exp_acc_001_the_lookups_name_each_change_in_another_file_1() {
+    lookups_name_each_change(0);
+}
+#[test]
+fn exp_acc_001_the_lookups_name_each_change_in_another_file_2() {
+    lookups_name_each_change(1);
+}
+#[test]
+fn exp_acc_001_the_lookups_name_each_change_in_another_file_3() {
+    lookups_name_each_change(2);
+}
+#[test]
+fn exp_acc_001_the_lookups_name_each_change_in_another_file_4() {
+    lookups_name_each_change(3);
 }

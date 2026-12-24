@@ -172,6 +172,10 @@ pub struct Scope {
     /// without the keywords: 0 in `class A(make_base(), B)`. They are no uses and have no site.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub unknown_bases: Vec<usize>,
+    /// Where a TypeScript class that is written as a value names what it extends. The site there
+    /// is an ordinary use. If no name stands for the base, it is in `unknown_bases`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base_at: Option<Position>,
     /// Every declaration of a name, in source order. `if` and `else`, or two `#[cfg]` items, can
     /// declare one name twice, and the resolver then gives no edge.
     pub names: BTreeMap<String, Vec<Binding>>,
@@ -196,6 +200,12 @@ pub enum SiteKind {
     /// A call whose callee is picked by a computed name, as in `handlers[name](x)`. The name
     /// is the first token of the callee.
     ComputedCall,
+    /// A TypeScript `import("x")` of a fixed path whose module is passed on whole, so that its
+    /// members can be used where no name says so.
+    ModuleValue,
+    /// A call of `x[Symbol.iterator]` or of another well-known symbol, if `Symbol` is the
+    /// language's own.
+    SymbolCall,
     /// A call of any other value that no name stands for, as in `make()(x)`.
     ValueCall,
 }
@@ -226,6 +236,11 @@ pub enum Qualifier {
     Typed(String),
     /// A name written as a type in TypeScript. A value of the same name does not hide it.
     Type,
+    /// A member of the module of a fixed path, as `run` in `(await import("x")).run`. The text
+    /// is the path.
+    Imported(String),
+    /// The same in a type, as `Foo` in `x: import("x").Foo`.
+    ImportedType(String),
     /// A name before a dot in a type, `ns` in `x: ns.Part`. It is a namespace, so a value of
     /// the same name does not hide it.
     Namespace,

@@ -24,7 +24,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::rc::Rc;
 
 use config::{Crate, Package, TsConfig, ancestors, join, parent};
-use lookup::{Ancestor, Found, Trail};
+use lookup::{Adrift, Ancestor, Found, Trail, Unnamed};
 
 use crate::edges::{Edge, Outcome, Target};
 use crate::evidence::Producer;
@@ -45,6 +45,8 @@ pub trait Project {
 }
 
 /// Something that was looked up to resolve a site. A change to it can change the answer.
+/// A manifest that was not there, a `package.json` or a `Cargo.toml`, has no key: a new one can move
+/// the files of a whole directory. When one comes or goes, resolve every file again.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Key {
     /// A file or directory at this path, or that there is none.
@@ -53,8 +55,11 @@ pub enum Key {
     Name { path: String, name: String },
     /// The members, `impl` blocks and subtypes of every type of this name, wherever written.
     Members(String),
-    /// Whether anything anywhere declares this name.
+    /// What anywhere declares this name, if anything does.
     Declared(String),
+    /// The classes, wherever written, whose objects have a member of this name and that have a
+    /// base the source does not show or are written as a value. Each may be below any other class.
+    AnywhereBelow(String),
     /// Whether a TypeScript script anywhere declares this name at its top level.
     Global(String),
     /// Whether anything anywhere assigns a member of this name, on any object.
@@ -209,6 +214,11 @@ struct World<'a> {
     impls: HashMap<Item, Vec<Impl>>,
     trait_impls: HashMap<Item, Vec<(usize, ScopeId)>>,
     subtypes: HashMap<Item, Vec<Item>>,
+    /// The classes with a base that the source does not show, by the names of the members that
+    /// their objects can have. Such a class may stand below any other.
+    adrift: HashMap<&'a str, Vec<Adrift>>,
+    /// The TypeScript classes that are written as a value, by the names of their members.
+    unnamed: HashMap<&'a str, Vec<Rc<Unnamed>>>,
     /// The keys of the lookup in hand.
     keys: RefCell<Vec<Key>>,
     lookups: RefCell<BTreeMap<Key, BTreeSet<Position>>>,
@@ -258,6 +268,8 @@ impl<'a> World<'a> {
             impls: HashMap::new(),
             trait_impls: HashMap::new(),
             subtypes: HashMap::new(),
+            adrift: HashMap::new(),
+            unnamed: HashMap::new(),
             keys: RefCell::default(),
             lookups: RefCell::default(),
             memo: RefCell::default(),
@@ -552,6 +564,8 @@ impl<'a> World<'a> {
         for (base, ty) in below {
             self.subtypes.entry(base).or_default().push(ty);
         }
+        self.adrift = self.classes_adrift();
+        self.unnamed = self.unnamed_classes();
     }
 
     fn note(&self, key: Key) {
@@ -585,7 +599,15 @@ impl<'a> World<'a> {
         }
     }
 
+    /// The file of a `mod x;`. Making or removing one changes the answer.
     fn mod_child(&self, file: usize, import: ImportId) -> Option<usize> {
+        if self.files[file].facts.language != Language::Rust {
+            return None;
+        }
+        let root = self.is_root(&self.files[file].path);
+        for path in self.module_files(file, import, root).into_iter().flatten() {
+            self.note(Key::File(path));
+        }
         self.rust_children.get(&(file, import)).copied()
     }
 
