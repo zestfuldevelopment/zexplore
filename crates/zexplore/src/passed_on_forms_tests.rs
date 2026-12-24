@@ -1574,6 +1574,8 @@ fn exp_cov_002_a_script_function_had_from_the_global_object_keeps_the_answer_ope
     let open = [
         "globalThis.load();",
         "window.load();",
+        "window[\"load\"]();",
+        "globalThis['load']();",
         "global.load();",
         "window.window.load();",
         "globalThis.window.load();",
