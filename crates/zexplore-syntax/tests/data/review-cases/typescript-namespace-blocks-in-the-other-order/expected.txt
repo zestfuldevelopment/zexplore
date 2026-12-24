@@ -4,7 +4,7 @@
 a.ts:3 helped calls Syntactic -> a.ts#helped
 a.ts:8 helper calls Syntactic -> a.ts#parse.helper~2
 a.ts:14 open calls Syntactic -> a.ts#Tools.open~2
-a.ts:15 show calls Inferred -> a.ts#Page.show
+a.ts:15 show calls Unresolved unresolved Ambiguous [a.ts#Page.show, a.ts#Page.show~2]
 a.ts:17 parse references Syntactic -> a.ts#parse
 a.ts:17 helper calls Syntactic -> a.ts#parse.helper
 b.ts:1 parse imports Syntactic -> a.ts#parse
