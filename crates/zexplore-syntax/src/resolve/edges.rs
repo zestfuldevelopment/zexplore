@@ -1448,8 +1448,13 @@ impl World<'_> {
     fn required_edges(&self, file: usize, out: &mut Vec<Edge>) {
         let facts = self.files[file].facts;
         for path in &facts.modules.required {
+            // How a path names the file itself.
+            let own = match facts.language {
+                Language::Python => "__name__",
+                _ => "",
+            };
             let module = match facts.language {
-                Language::Python if path.text == "__name__" => {
+                _ if path.text == own => {
                     let item = Item::File(file);
                     let answer = Answer::To(vec![item], Syntactic);
                     self.emit(EdgeKind::Imports, path, None, answer, out);

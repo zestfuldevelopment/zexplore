@@ -35,7 +35,9 @@ pub(super) fn imports(facts: &FileFacts, found: impl Fn(Position) -> bool) -> Ve
     }
     let whole = &facts.modules.whole_paths;
     // The resolver looks for a relative path itself, and one that it does not find is open.
-    let is_outside = |module: &str, at: Position| !module.starts_with('.') && !found(at);
+    // The empty path is the file itself.
+    let is_outside =
+        |module: &str, at: Position| !module.is_empty() && !module.starts_with('.') && !found(at);
     let imports = facts.imports.iter();
     let imports = imports.filter(|import| is_outside(&import.module, record(import)));
     let imports = imports.map(|import| {
@@ -212,7 +214,11 @@ mod tests {
             ("import { go } from \"@/first\";", "@/first"),
             (
                 "import * as first from \"@/first\";\nuse(f\\u0069rst);",
-                "@/first whole",
+                "@/first whole|@/first whole",
+            ),
+            (
+                "import { go } from \"@/first\";\nimport { f\\u0069rsts } from \"./firsts\";",
+                "@/first|@/first whole",
             ),
             (
                 "import * as m from // mapped\n  \"@/first\";\nuse(m);",
