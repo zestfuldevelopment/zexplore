@@ -1,0 +1,8 @@
+# What the first block exports is a name in the second one too, before anything outside. hidden is
+# not exported, so the second block sees the one outside.
+a.ts:12 shared calls Syntactic -> a.ts#Tools.shared
+a.ts:12 hidden calls Syntactic -> a.ts#hidden
+a.ts:12 open calls Syntactic -> a.ts#Tools.open
+a.ts:14 Tools references Syntactic -> a.ts#Tools
+a.ts:14 open calls Syntactic -> a.ts#Tools.open
+a.ts:15 run calls Syntactic -> a.ts#Tools.run
