@@ -359,6 +359,33 @@ impl<'a> World<'a> {
         }
     }
 
+    /// `eval`, `exec` and every name that a Python import gives to one of them, directly or to a
+    /// name that another import gave.
+    pub(super) fn names_of_evaluators(&self) -> HashSet<&'a str> {
+        let renames: Vec<(&str, &str)> = self
+            .files
+            .iter()
+            .filter(|file| file.facts.language == Language::Python)
+            .flat_map(|file| &file.facts.imports)
+            .filter_map(|import| {
+                let (member, local) = (import.member.as_ref()?, import.local_name.as_ref()?);
+                Some((member.text.as_str(), local.text.as_str()))
+            })
+            .collect();
+        let mut names = HashSet::from(["eval", "exec"]);
+        loop {
+            let known = names.len();
+            for &(member, local) in &renames {
+                if names.contains(member) {
+                    names.insert(local);
+                }
+            }
+            if names.len() == known {
+                return names;
+            }
+        }
+    }
+
     /// The members of the classes below each type of the language, by name and by whether the
     /// classes are Python ones.
     pub(super) fn classes_below_builtins(&self) -> HashMap<(bool, &'a str), HashSet<&'a str>> {

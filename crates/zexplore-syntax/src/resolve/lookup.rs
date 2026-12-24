@@ -760,8 +760,28 @@ impl<'a> World<'a> {
         dotted: &str,
         depth: u32,
     ) -> Option<String> {
+        self.renamed(file, scope, dotted, depth, &mut HashMap::new())
+    }
+
+    /// [`Self::imported_name`], with the files asked so far and how many renames led to each.
+    /// Modules that import each other by `*` can be reached in more ways than can be tried.
+    fn renamed(
+        &self,
+        file: usize,
+        scope: ScopeId,
+        dotted: &str,
+        depth: u32,
+        seen: &mut HashMap<(usize, String), u32>,
+    ) -> Option<String> {
         if depth > MAX_RENAMES {
             return None;
+        }
+        // Only the module scope of another file is asked, at a depth above 0.
+        if depth > 0 {
+            match seen.get(&(file, dotted.to_string())) {
+                Some(&at) if at <= depth => return None,
+                _ => seen.insert((file, dotted.to_string()), depth),
+            };
         }
         let (head, rest) = match dotted.split_once('.') {
             Some((head, rest)) => (head, Some(rest)),
@@ -795,7 +815,7 @@ impl<'a> World<'a> {
                 let Item::File(of) = item else {
                     return None;
                 };
-                self.imported_name(of, 0, dotted, depth + 1)
+                self.renamed(of, 0, dotted, depth + 1, seen)
             });
         };
         bindings.iter().find_map(|binding| {
@@ -827,7 +847,7 @@ impl<'a> World<'a> {
                 Module::Found {
                     item: Item::File(of),
                     ..
-                } => self.imported_name(of, 0, inside, depth + 1),
+                } => self.renamed(of, 0, inside, depth + 1, seen),
                 Module::Found { .. } => None,
                 _ => {
                     let inside = Some(inside).filter(|i| !i.is_empty());

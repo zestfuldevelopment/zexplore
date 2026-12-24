@@ -357,6 +357,11 @@ impl World<'_> {
     /// somewhere else.
     fn is_evaluator(&self, file: usize, site: &Site) -> bool {
         let name = site.name.text.as_str();
+        // Only such a name can be either of them, and to ask what any other stands for, through
+        // every `*` import, costs far more.
+        if !self.evaluator_names.contains(name) {
+            return false;
+        }
         let is_one = matches!(name, "eval" | "exec");
         let imported = |written: &str| self.imported_name(file, site.scope, written, 0);
         match &site.qualifier {

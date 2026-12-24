@@ -2197,15 +2197,20 @@ fn exp_cov_002_what_is_loaded_or_evaluated_and_then_called_is_open() {
 #[test]
 fn exp_cov_002_a_call_of_what_a_computed_call_returns_is_open() {
     let mut wrong = vec![];
-    for (ending, body) in [
-        ("py", "    T[k]()\n"),
-        ("py", "    T[k]()()\n"),
-        ("py", "    T[k]()()()\n"),
-        ("py", "    getattr(o, k)()\n"),
-        ("py", "    getattr(o, k)()()\n"),
-        ("ts", "d[k]();"),
-        ("ts", "d[k]()();"),
-        ("ts", "d[k]()()();"),
+    for (ending, body, complete) in [
+        ("py", "    T[k]()\n", false),
+        ("py", "    T[k]()()\n", false),
+        ("py", "    T[k]()()()\n", false),
+        ("py", "    getattr(o, k)()\n", false),
+        ("py", "    getattr(o, k)()()\n", false),
+        ("ts", "d[k]();", false),
+        ("ts", "d[k]()();", false),
+        ("ts", "d[k]()()();", false),
+        // Their neighbours, by a written name or key.
+        ("py", "    T['x']()()\n", true),
+        ("py", "    getattr(o, 'x')()()\n", true),
+        ("ts", "d['x']()();", true),
+        ("ts", "d.x()();", true),
     ] {
         let code = match ending {
             "py" => format!("T = {{}}\ndef go(o, k):\n{body}"),
@@ -2222,7 +2227,7 @@ fn exp_cov_002_a_call_of_what_a_computed_call_returns_is_open() {
         ];
         let project = super::records::resolved("computed-result", &files);
         let answer = serde_json::to_value(project.ask(in_file("load", &paths[0]))).unwrap();
-        if answer["completeness"]["complete"] != false {
+        if answer["completeness"]["complete"] != complete {
             wrong.push(format!("{code:?}: {}", answer["completeness"]));
         }
     }

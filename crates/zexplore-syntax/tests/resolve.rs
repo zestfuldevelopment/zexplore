@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 
 use common::{Memory, files_below};
 use serde_json::Value;
-use zexplore_syntax::edges::{Edge, EdgeKind, Outcome, Target};
+use zexplore_syntax::edges::{Edge, EdgeKind, Outcome, Reason, Target};
 use zexplore_syntax::evidence::EvidenceClass;
 use zexplore_syntax::facts::{FileFacts, Position, SymbolKind};
 use zexplore_syntax::resolve::{Key, Resolved, resolve};
@@ -507,6 +507,16 @@ fn exp_cov_002_hostile_input_ends() {
     let body = body + "absent()\n";
     let files: Vec<(&str, &str)> = names.iter().map(|n| (n.as_str(), body.as_str())).collect();
     assert_eq!(resolve(&Memory::of(&files)).len(), 60);
+    // One of them gives `eval` the name that all of them call, so each call is followed there.
+    let renamed = format!("from builtins import eval as absent\n{body}");
+    let mut files = files;
+    files[59].1 = &renamed;
+    let resolved = resolve(&Memory::of(&files));
+    let is_evaluated = |e: &Edge| {
+        let evaluated = Reason::EvaluatedCode;
+        matches!(&e.outcome, Outcome::Unresolved { reason, .. } if *reason == evaluated)
+    };
+    assert!(resolved["m0.py"].edges.iter().any(is_evaluated));
 }
 
 #[test]
@@ -1232,4 +1242,29 @@ fn exp_acc_002_a_receiver_of_a_union_may_be_of_either_class() {
         }
     }
     assert_eq!(wrong, Vec::<String>::new());
+}
+
+/// Two calls in one place keep an edge each where their reasons differ: ZEXP-137. The call of a
+/// function value, and beside it the evaluation or the computed name that gave the value.
+#[test]
+fn exp_cov_002_two_calls_in_one_place_keep_both_edges() {
+    let code = "def go(o, k):\n    eval(k)()\n    o[k]()()\n    k()()\n";
+    let resolved = resolve(&Memory::of(&[("use.py", code)]));
+    let mut got: Vec<String> = resolved["use.py"]
+        .edges
+        .iter()
+        .filter_map(|e| match e.outcome {
+            Outcome::Unresolved { reason, .. } => Some(format!("{} {reason:?}", e.name.at.line)),
+            _ => None,
+        })
+        .collect();
+    got.sort();
+    let want = [
+        "2 EvaluatedCode",
+        "2 FunctionValue",
+        "3 ComputedName",
+        "3 FunctionValue",
+        "4 FunctionValue",
+    ];
+    assert_eq!(got, want);
 }

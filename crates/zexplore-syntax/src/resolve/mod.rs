@@ -146,30 +146,26 @@ fn key_of(edge: &Edge) -> (Position, crate::edges::EdgeKind, Option<&Target>) {
     (edge.name.at, edge.kind, target)
 }
 
-/// Sorted, with one edge for each site, kind and target. Of two without a target, the
-/// unresolved one stays, because it keeps an answer from being complete. Of two with the same
-/// target, the stronger claim stays. `eval(k)()` and `table[k]()()` have two calls in one place,
-/// and the one that may use any name stays: it evaluates code, or picks by a computed name.
+/// Sorted, with one edge for each site, kind and target, and of those without a target one for
+/// each reason. `eval(k)()` and `table[k]()()` have two calls in one place, and both stay. Of an
+/// unresolved edge and an external one, the unresolved one stays, because it keeps an answer from
+/// being complete. Of two with the same target, the stronger claim stays.
 fn distinct(mut edges: Vec<Edge>) -> Vec<Edge> {
     let outside = |e: &Edge| e.outcome == Outcome::External;
-    let opens_any = |e: &Edge| {
-        use crate::edges::Reason::{ComputedName, EvaluatedCode};
-        matches!(
-            e.outcome,
-            Outcome::Unresolved {
-                reason: ComputedName | EvaluatedCode,
-                ..
-            }
-        )
+    let reason = |e: &Edge| match e.outcome {
+        Outcome::Unresolved { reason, .. } => Some(reason),
+        _ => None,
     };
     edges.sort_by(|a, b| {
         key_of(a)
             .cmp(&key_of(b))
             .then(outside(a).cmp(&outside(b)))
-            .then(opens_any(b).cmp(&opens_any(a)))
+            .then(reason(a).cmp(&reason(b)))
             .then(a.class.cmp(&b.class))
     });
-    edges.dedup_by(|later, first| key_of(later) == key_of(first));
+    edges.dedup_by(|later, first| {
+        key_of(later) == key_of(first) && (outside(later) || reason(later) == reason(first))
+    });
     edges
 }
 
@@ -251,6 +247,8 @@ struct World<'a> {
     below_builtins: HashMap<(bool, &'a str), HashSet<&'a str>>,
     /// The names of the methods that traits declare.
     trait_methods: HashSet<&'a str>,
+    /// `eval`, `exec` and the names that a Python import gives to one of those.
+    evaluator_names: HashSet<&'a str>,
     /// The Python files that may bind names by means that the source does not show.
     binding_unseen: HashSet<usize>,
     /// The TypeScript classes that are written as a value, by the names of their members.
@@ -311,6 +309,7 @@ impl<'a> World<'a> {
             adrift: HashMap::new(),
             below_builtins: HashMap::new(),
             trait_methods: HashSet::new(),
+            evaluator_names: HashSet::new(),
             binding_unseen: HashSet::new(),
             unnamed: HashMap::new(),
             any_unread: false,
@@ -615,6 +614,7 @@ impl<'a> World<'a> {
         self.adrift = self.classes_adrift();
         self.below_builtins = self.classes_below_builtins();
         self.trait_methods = self.methods_of_traits();
+        self.evaluator_names = self.names_of_evaluators();
         self.unnamed = self.unnamed_classes();
         let mut scopes = self.files.iter().flat_map(|file| &file.facts.scopes);
         self.any_unread = scopes.any(|s| s.unread_members || s.unread_statics);
