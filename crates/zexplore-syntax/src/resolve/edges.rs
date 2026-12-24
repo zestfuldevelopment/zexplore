@@ -797,13 +797,12 @@ impl World<'_> {
         let [item] = items[..] else {
             return Answer::To(items, Syntactic);
         };
+        // What a getter returns is called, and not the getter.
         let is_run = |i: &Item| {
-            matches!(
-                self.kind_of(*i),
-                Some(SymbolKind::Method | SymbolKind::Function)
-            )
+            let kind = self.kind_of(*i);
+            matches!(kind, Some(SymbolKind::Method | SymbolKind::Function)) && !self.is_property(*i)
         };
-        let call = want == Want::Call && !self.is_property(item) && is_run(&item);
+        let call = want == Want::Call && is_run(&item);
         if call && self.replaced(class, name) {
             return Answer::Among(Reason::FunctionValue, items);
         }
@@ -821,7 +820,14 @@ impl World<'_> {
                 }
             }
         }
-        let evidence = match others.iter().all(is_run) {
+        if others.is_empty() {
+            return Answer::To(items, Syntactic);
+        }
+        // A read gives whatever the class below has.
+        if want != Want::Call {
+            return Answer::Dispatch(item, others, Syntactic);
+        }
+        let evidence = match call && others.iter().all(is_run) {
             true => Syntactic,
             false => Inferred,
         };
@@ -1181,7 +1187,17 @@ impl World<'_> {
                         match found[..] {
                             // The class is named, so no class below it is meant.
                             [one] if self.has_statics(item) => {
-                                match call && !self.is_property(one) && self.replaced(item, name) {
+                                // What a field or a variable holds is not known anyway.
+                                let holds = self.is_property(one)
+                                    || matches!(
+                                        self.kind_of(one),
+                                        Some(
+                                            SymbolKind::Field
+                                                | SymbolKind::Constant
+                                                | SymbolKind::Variable
+                                        )
+                                    );
+                                match call && !holds && self.replaced(item, name) {
                                     true => Answer::Among(Reason::FunctionValue, vec![one]),
                                     false => Answer::To(vec![one], evidence),
                                 }

@@ -164,6 +164,36 @@ impl World<'_> {
         }
     }
 
+    /// Whether the item exists when the code runs. A TypeScript interface or type alias does
+    /// not, nor does a namespace that holds nothing else.
+    fn is_value(&self, item: Item) -> bool {
+        let Item::Def(f, d) = item else { return true };
+        let facts = self.files[f].facts;
+        if facts.language != Language::TypeScript {
+            return true;
+        }
+        match facts.definitions[d].kind {
+            SymbolKind::Interface | SymbolKind::TypeAlias => false,
+            SymbolKind::Module => self.bodies(f, d).any(|s| {
+                let mut bound = facts.scopes[s].names.values().flatten();
+                let of_types = |q: &Qualifier| {
+                    matches!(
+                        q,
+                        Qualifier::Type | Qualifier::Namespace | Qualifier::TypeMember(_)
+                    )
+                };
+                bound.any(|binding| match binding {
+                    Binding::Definition(d) => self.is_value(Item::Def(f, *d)),
+                    _ => true,
+                }) || facts
+                    .sites
+                    .iter()
+                    .any(|site| site.scope == s && !of_types(&site.qualifier))
+            }),
+            _ => true,
+        }
+    }
+
     /// The part of `found` that fits, or `None` to look further.
     fn filter(&self, found: Found, want: Want, language: Language) -> Option<Found> {
         match found {
@@ -364,7 +394,17 @@ impl World<'_> {
         let facts = self.files[f].facts;
         let definition = &facts.definitions[d];
         self.note(Key::Members(definition.name.text.clone()));
-        let fits = |found| self.filter(found, want, Language::TypeScript);
+        // A type that the namespace exports is not there when the code runs, so it leaves the
+        // name to a static member.
+        let of_a_value = matches!(want, Want::Value | Want::Call);
+        let fits = |found| {
+            let found = self.filter(found, want, Language::TypeScript)?;
+            let Found::Items(mut items) = found else {
+                return Some(found);
+            };
+            items.retain(|i| !of_a_value || self.is_value(*i));
+            (!items.is_empty()).then_some(Found::Items(items))
+        };
         if let Some(found) = self.of_namespaces(f, d, name, trail).and_then(fits) {
             return Some(found);
         }
@@ -817,7 +857,8 @@ impl World<'_> {
             | SymbolKind::Class
             | SymbolKind::Interface
             | SymbolKind::EnumMember => match self.has_statics(container) {
-                true => self.static_member(container, name, want, trail),
+                // It fits already. A static field stays in where it is called.
+                true => return self.static_member(container, name, want, trail),
                 false => self.type_member(container, name, want, trail),
             },
             // A method of an object literal is named after the variable that holds it.

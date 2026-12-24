@@ -779,3 +779,25 @@ fn exp_cov_003_another_declaration_of_the_symbol_has_a_record() {
         assert_eq!(missing(id, &[(file, source)], &edges, "size"), [""; 0]);
     }
 }
+
+/// `this` in a static method can be a class below, so a read there may be of what that one has.
+/// `vals` has a similar name, and nothing in the file of `Up` can mean it.
+#[test]
+fn exp_cov_003_a_read_through_a_static_this_may_be_of_a_class_below() {
+    let up = "export class Up {\n  static val = 1;\n  static get size() { return 1; }\n  \
+              static make() {}\n  static read() { return [this.val, this.size, this.make]; }\n}\n";
+    let low = "import { Up } from \"./up\";\nexport class Low extends Up {\n  static val = 2;\n  \
+               static get size() { return 2; }\n  static make() {}\n  static vals = 2;\n}\n\
+               Low.read();\n";
+    let project = resolved("static-below", &[("up.ts", up), ("low.ts", low)]);
+    for (name, place) in [
+        ("val", "up.ts:5:32"),
+        ("size", "up.ts:5:42"),
+        ("make", "up.ts:5:53"),
+    ] {
+        let result = project.ask(in_file(name, "low.ts"));
+        assert_eq!(unresolved(&result).0, [place], "{name}");
+        assert_eq!(result.status, Status::Partial, "{name}");
+    }
+    assert_eq!(unresolved(&project.ask(references("vals"))).0, [""; 0]);
+}

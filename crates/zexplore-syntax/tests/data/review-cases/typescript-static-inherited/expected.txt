@@ -42,6 +42,8 @@ a.ts:38 make calls Inferred -> a.ts#Tall.make
 a.ts:39 make calls Unresolved unresolved FunctionValue
 a.ts:39 make references Syntactic -> a.ts#Held.make
 a.ts:39 make calls Syntactic -> a.ts#Tall.make
-a.ts:41 make calls Unresolved unresolved UntypedReceiver
-a.ts:42 make calls Unresolved unresolved UntypedReceiver
+a.ts:41 make calls Unresolved unresolved FunctionValue
+a.ts:41 make references Syntactic -> a.ts#Held.make
+a.ts:42 make calls Unresolved unresolved FunctionValue
+a.ts:42 make references Syntactic -> a.ts#Held.make
 a.ts:43 make calls Syntactic -> a.ts#Tall.make

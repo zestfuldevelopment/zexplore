@@ -221,7 +221,7 @@ If the one that is meant has merged with others, the target is their common symb
 | `super` | The class that is extended, on the side where `super` stands |
 | `this` in a computed key, as in `[this.name]() {}` | Neither. It is the `this` around the class. |
 
-`this` in a static method can also be a class below, so a call through it is a `dispatch` to what those have. A static field takes the name from a static method above it, and a call of it is `unresolvable` with the reason `function_value`. A class that is only implemented hands on no static member. If the source does not show which side a value is on, as with `Config | typeof Config`, there is no `exact` edge.
+`this` in a static method can also be a class below, so a call or a read through it is a `dispatch` to what those have. A static field takes the name from a static method above it, and a call of it is `unresolvable` with the reason `function_value`. A class that is only implemented hands on no static member. If the source does not show which side a value is on, as with `Config | typeof Config`, there is no `exact` edge.
 
 ### Least evidence
 
