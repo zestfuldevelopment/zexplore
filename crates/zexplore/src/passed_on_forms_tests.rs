@@ -741,3 +741,162 @@ fn exp_cov_002_what_is_not_listed_as_harmless_passes_a_module_on() {
     wrong.extend(wrong_of(loaded, PYTHON, PYTHON_RUN, "py"));
     assert_eq!(wrong, [""; 0]);
 }
+
+/// Forms that no rule of ZEXP-107 sees (ZEXP-115), with the ones beside them that hand nothing on.
+#[test]
+fn exp_cov_002_a_loader_by_another_way_keeps_the_answer_open() {
+    let global = "def f():\n    global m\n    import a as m\ndef g():\n    ";
+    let (passed, read) = (
+        format!("{global}register(m)\n"),
+        format!("{global}m.save()\n"),
+    );
+    let mid = ("mid.py", "import sys\n");
+    let python: &[Case] = &[
+        ("global import, passed on", &[], &passed, true),
+        ("cautious: global import, read", &[], &read, true),
+        (
+            "global import in another file",
+            &[("mid.py", "def f():\n    global a\n    import a\n")],
+            "import mid\nregister(mid.a)\n",
+            true,
+        ),
+        (
+            "importlib as a value",
+            &[],
+            "import importlib\nlib = importlib\nlib.import_module(n)\n",
+            true,
+        ),
+        (
+            "importlib passed on",
+            &[],
+            "import importlib\nregister(importlib)\n",
+            true,
+        ),
+        (
+            "sys as a value",
+            &[],
+            "import sys\ns = sys\ns.modules[n].go()\n",
+            true,
+        ),
+        (
+            "sys of another file",
+            &[mid],
+            "import mid\nregister(mid.sys.modules)\n",
+            true,
+        ),
+        (
+            "all of importlib",
+            &[],
+            "from importlib import *\nregister(import_module(n))\n",
+            true,
+        ),
+        (
+            "importlib.__import__",
+            &[],
+            "import importlib\nregister(importlib.__import__(n))\n",
+            true,
+        ),
+        (
+            "builtins.__import__",
+            &[],
+            "import builtins\nregister(builtins.__import__(n))\n",
+            true,
+        ),
+        (
+            "control: importlib.resources",
+            &[],
+            "import importlib.resources as r\nr.files('x')\n",
+            false,
+        ),
+        (
+            "control: importlib.reload",
+            &[("b.py", PYTHON)],
+            "import importlib, b\nimportlib.reload(b)\n",
+            false,
+        ),
+        (
+            "control: sys.argv",
+            &[],
+            "import sys\nregister(sys.argv)\n",
+            false,
+        ),
+        (
+            "control: a name in sys.modules",
+            &[],
+            "import sys\nif 'json' in sys.modules:\n    pass\n",
+            false,
+        ),
+        (
+            "control: a parameter import_module",
+            &[],
+            "def f(import_module):\n    pass\n",
+            false,
+        ),
+    ];
+    let typescript: &[Case] = &[
+        (
+            "require as a shorthand",
+            &[],
+            "register({ require });\n",
+            true,
+        ),
+        (
+            "module.require",
+            &[],
+            "register(module.require(n));\n",
+            true,
+        ),
+        (
+            "require.context",
+            &[],
+            "register(require.context('./', true));\n",
+            true,
+        ),
+        (
+            "import.meta.glob",
+            &[],
+            "register(import.meta.glob('./*.ts'));\n",
+            true,
+        ),
+        ("require with a cast", &[], "(require as any)(n);\n", true),
+        (
+            "vi.importActual",
+            &[],
+            "const m = await vi.importActual('./a');\nregister(m);\n",
+            true,
+        ),
+        (
+            "vi.importActual, computed",
+            &[],
+            "const m = await vi.importActual(n);\nregister(m);\n",
+            true,
+        ),
+        (
+            "the original in a vi.mock",
+            &[],
+            "vi.mock('./a', async (orig) => ({ ...(await orig()) }));\n",
+            true,
+        ),
+        (
+            "control: require.resolve",
+            &[],
+            "require.resolve(n);\n",
+            false,
+        ),
+        (
+            "control: typeof require",
+            &[],
+            "if (typeof require === 'function') {}\n",
+            false,
+        ),
+        (
+            "control: a key require",
+            &[],
+            "const o2 = { require: 1 };\n",
+            false,
+        ),
+    ];
+    let mut all = wrong(python, PYTHON, PYTHON_RUN, "py");
+    all.extend(wrong(typescript, TYPESCRIPT, TYPESCRIPT_RUN, "ts"));
+    assert_eq!(all, [""; 0]);
+}
