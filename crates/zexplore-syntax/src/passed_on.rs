@@ -576,7 +576,7 @@ fn gives_own_names(here: At, source: &[u8]) -> bool {
         }
         // `"x" in globals()`
         "comparison_operator" => {
-            let count = parent.child_count() as u32;
+            let count = parent.child_count();
             let operator = count.checked_sub(2).and_then(|at| parent.child(at));
             let asks = operator.is_some_and(|o| matches!(o.kind(), "in" | "not in"));
             !(asks && parent.child(count.saturating_sub(1)) == Some(node))
