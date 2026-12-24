@@ -406,6 +406,10 @@ impl World<'_> {
             Qualifier::Name(chain) | Qualifier::TypeMember(chain) => {
                 self.on_name(file, site, chain, call, trail)
             }
+            // What a loader gives may be a module of the snapshot, though the loader is not.
+            Qualifier::New(written) if language == Language::Python && gives_a_module(written) => {
+                Answer::Unresolved(Reason::UntypedReceiver)
+            }
             Qualifier::New(written) => {
                 match self.named_type(file, site.scope, written, at, trail) {
                     Found::External => Answer::External,
@@ -1361,4 +1365,11 @@ impl World<'_> {
             out.append(&mut edges);
         }
     }
+}
+
+/// Whether a Python call written as `callee` gives a module.
+fn gives_a_module(callee: &str) -> bool {
+    let (of, last) = callee.rsplit_once('.').unwrap_or(("", callee));
+    matches!(last, "import_module" | "__import__" | "module_from_spec")
+        || matches!(last, "get" | "pop" | "setdefault") && of.ends_with("modules")
 }
