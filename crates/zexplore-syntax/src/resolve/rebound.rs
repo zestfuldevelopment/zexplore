@@ -45,8 +45,29 @@ impl World<'_> {
             path: self.files[file].path.clone(),
             name: name.to_string(),
         });
+        let reaching = self.reaching(file, of, name, bindings, when, trail);
+        // Beside a star import that is not seen to bring the name, a name that is only ever
+        // assigned is a variable, unless that import can have run last. In a class it is one
+        // unless it may be left out.
+        let here = &self.files[file].facts.scopes[scope];
+        let is_doubtful = |b: &Option<&Bound>| match b {
+            Some(b) => matches!(b.means, Means::Star(_)),
+            None => here.kind == ScopeKind::Type,
+        };
+        let is_variable = here.names.contains_key(name)
+            && bindings.iter().all(|b| match b.means {
+                Means::Other => true,
+                Means::Star(id) => {
+                    let module = self.import(file, id, trail).one();
+                    !matches!(module, Some(Item::File(_))) || !self.can_bring(file, name, b, trail)
+                }
+                _ => false,
+            });
+        if is_variable && !reaching.iter().any(is_doubtful) {
+            return None;
+        }
         let mut meant = Meant::default();
-        for bound in self.reaching(file, of, name, bindings, when, trail) {
+        for bound in reaching {
             self.brings(file, name, bound, &mut meant, trail);
         }
         Some(meant.found())
@@ -69,10 +90,7 @@ impl World<'_> {
         };
         // A file that is imported before it has run to its end shows any of its bindings.
         if at.is_none() && of.scope == 0 && self.in_a_cycle(file) {
-            let can = |b: &&Bound| match b.means {
-                Means::Star(_) => self.star(file, name, b, trail).is_some(),
-                _ => true,
-            };
+            let can = |b: &&Bound| self.can_bring(file, name, b, trail);
             return bindings.iter().filter(can).map(Some).collect();
         }
         let start = |b: &Bound| if in_function { b.inside } else { b.from };
@@ -113,6 +131,7 @@ impl World<'_> {
         };
         reach.extend(
             own.filter(|b| !before(b) && (in_function || from_a_loop(b)))
+                .filter(|b| self.can_bring(file, name, b, trail))
                 .map(Some),
         );
         // What a function binds through `global` can come at any time after it is made.
@@ -126,15 +145,57 @@ impl World<'_> {
         if reach.iter().flatten().any(|b| b.through_global) {
             reach.push(None);
         }
-        // Nothing may have bound it, and then the name is one from further out.
-        let in_class = self.files[file].facts.scopes[of.scope].kind == ScopeKind::Type;
+        // Every one of them may have been left out. Then the name is one from further out, or
+        // what another binding leaves there. With only one, the use reaches that or fails.
         if last.is_none()
             && !reach.is_empty()
-            && (in_class && at.is_some() || builtins::is_builtin(Language::Python, name))
+            && (self.hides(file, of.scope, name, at.is_some())
+                || self.is_bound_again(file, name, bindings, trail))
         {
             reach.push(None);
         }
         reach
+    }
+
+    /// Whether the name means something else as long as the scope has not bound it. `inside`
+    /// says that the use stands in the scope and not behind an object of the class.
+    fn hides(&self, file: usize, scope: ScopeId, name: &str, inside: bool) -> bool {
+        let here = &self.files[file].facts.scopes[scope];
+        let inherits = !here.bases.is_empty();
+        match here.kind {
+            ScopeKind::Type => inside || inherits,
+            _ => builtins::is_builtin(Language::Python, name),
+        }
+    }
+
+    /// Whether the bindings of a name are more than one thing. Overloads and the accessors of a
+    /// property are one, and so are assignments. A star import counts if it can bring the name.
+    fn is_bound_again(
+        &self,
+        file: usize,
+        name: &str,
+        bindings: &[Bound],
+        trail: &mut Trail,
+    ) -> bool {
+        let mut can = { bindings.iter() }.filter(|b| self.can_bring(file, name, b, trail));
+        let first = can.next();
+        can.any(|b| Some(b.means) != first.map(|f| f.means))
+    }
+
+    /// Whether this can bind the name: a star import may lead to a module without it.
+    fn can_bring(&self, file: usize, name: &str, bound: &Bound, trail: &mut Trail) -> bool {
+        !matches!(bound.means, Means::Star(_)) || self.star(file, name, bound, trail).is_some()
+    }
+
+    /// Whether this is a star import that brings the name, or one of a module that is not read.
+    pub(super) fn may_come_by_star(
+        &self,
+        file: usize,
+        name: &str,
+        bound: &Bound,
+        trail: &mut Trail,
+    ) -> bool {
+        matches!(bound.means, Means::Star(_)) && self.can_bring(file, name, bound, trail)
     }
 
     /// Whether a star import brings `name`: `None` if the module has no such name, and

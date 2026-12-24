@@ -328,8 +328,8 @@ impl World<'_> {
                     Found::Missing => self.unknown(file, site.scope, &site.name),
                 }
             }
-            Qualifier::Write => self.written(file, site.scope, name),
-            Qualifier::Global { write: true } => self.written(file, 0, name),
+            Qualifier::Write => self.written(file, site.scope, name, trail),
+            Qualifier::Global { write: true } => self.written(file, 0, name, trail),
             Qualifier::Global { write: false } => {
                 let module = Site {
                     qualifier: Qualifier::None,
@@ -654,7 +654,7 @@ impl World<'_> {
     /// declares it, from `scope` outwards. There is a certain link only if that is all that
     /// binds the name. With an import, a function, a class or a type alias beside it, in
     /// either order, there is none, as none of them is used by giving the name another value.
-    fn written(&self, file: usize, scope: ScopeId, name: &str) -> Answer {
+    fn written(&self, file: usize, scope: ScopeId, name: &str, trail: &mut Trail) -> Answer {
         let facts = self.files[file].facts;
         let mut at = Some(scope);
         while let Some(s) = at {
@@ -675,21 +675,20 @@ impl World<'_> {
                         && variable(binding).is_none()
                 };
                 // After `global name`, what a function imports or defines is the module's.
+                let rebound = facts.rebound.iter().filter(|rebound| rebound.scope == s);
+                let mut again = rebound.filter_map(|rebound| rebound.names.get(name));
+                let again = again.next();
                 let through_global = || {
-                    facts
-                        .rebound
-                        .iter()
-                        .filter(|rebound| rebound.scope == s)
-                        .filter_map(|rebound| rebound.names.get(name))
-                        .flatten()
-                        .any(|bound| bound.through_global && bound.means != Means::Other)
+                    let mut again = again.into_iter().flatten();
+                    again.any(|bound| bound.through_global && bound.means != Means::Other)
                 };
                 // A star import may bring the name.
-                let starred = || {
-                    facts
-                        .imports
+                let mut starred = || match again {
+                    Some(again) => again
                         .iter()
-                        .any(|i| i.scope == s && i.member.is_none() && i.local_name.is_none())
+                        .any(|bound| self.may_come_by_star(file, name, bound, trail)),
+                    None => { facts.imports.iter() }
+                        .any(|i| i.scope == s && i.member.is_none() && i.local_name.is_none()),
                 };
                 let own: Vec<Item> = bound.iter().filter_map(variable).collect();
                 let shared = bound.iter().any(other) || s == 0 && (through_global() || starred());
@@ -1365,9 +1364,13 @@ impl World<'_> {
             };
             let overridden = supers.into_iter().find_map(|base| {
                 match self.type_member(base, name, Want::Call, trail) {
-                    Found::Items(items) => items
-                        .into_iter()
-                        .find(|i| self.kind_of(*i) == Some(SymbolKind::Method)),
+                    Found::Items(items) => {
+                        // One of several is a guess.
+                        trail.guessed |= items.len() > 1;
+                        items
+                            .into_iter()
+                            .find(|i| self.kind_of(*i) == Some(SymbolKind::Method))
+                    }
                     _ => None,
                 }
             });

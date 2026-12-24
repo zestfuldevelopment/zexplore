@@ -19,3 +19,5 @@ Own.make();
 class Other { static make() {} }
 class Kid extends Other implements Page { show() {} }
 Kid.make();
+class Low extends Page { make() {} }
+Low.make();

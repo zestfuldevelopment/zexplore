@@ -50,7 +50,7 @@ const PYTHON: &str = "ArithmeticError AssertionError AttributeError BaseExceptio
     slice sorted staticmethod str sum super tuple type vars zip __name__ __file__ __doc__ \
     __package__ __spec__ __import__ __build_class__ __debug__ __builtins__ __loader__ __path__";
 
-pub(super) fn is_builtin(language: Language, name: &str) -> bool {
+pub(crate) fn is_builtin(language: Language, name: &str) -> bool {
     let names = match language {
         Language::Rust => RUST,
         Language::TypeScript => TYPESCRIPT,
