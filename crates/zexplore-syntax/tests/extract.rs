@@ -308,12 +308,15 @@ fn exp_acc_006_a_name_declared_twice_keeps_both_declarations() {
     // Assigning to a variable again is not a second declaration.
     let f = facts(Grammar::Python, "count = 0\ncount = 1\n");
     assert_eq!(names(&f), ["count"]);
-    // A function replaced by a value has two meanings.
+    // A function replaced by a value has two meanings, and the value is no symbol.
     let f = facts(Grammar::Python, "def f():\n    pass\nf = wrap(f)\n");
     assert!(matches!(
         f.scopes[0].names["f"][..],
-        [Binding::Definition(_), Binding::Definition(_)]
+        [Binding::Definition(_), Binding::Local { .. }]
     ));
+    assert_eq!(names(&f), ["f"]);
+    let f = facts(Grammar::Python, "from b import limit\nlimit = 3\n");
+    assert!(f.definitions.is_empty());
 }
 
 #[test]

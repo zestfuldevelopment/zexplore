@@ -1,0 +1,16 @@
+# init replaces the builtin open for the whole file, once it has run. Above it, open is the
+# builtin, and so is input everywhere. counter is only ever assigned and stays one variable.
+a.py:2 open calls Syntactic external
+a.py:4 counter references Syntactic -> a.py#counter
+a.py:5 custom_open references Syntactic -> a.py#custom_open
+a.py:6 counter references Syntactic -> a.py#counter
+a.py:7 open calls Unresolved unresolved Ambiguous
+a.py:7 input calls Syntactic external
+a.py:8 init calls Syntactic -> a.py#init
+a.py:9 open calls Unresolved unresolved Ambiguous
+a.py:11 counter references Syntactic -> a.py#counter
+b.py:1 open imports Unresolved unresolved Ambiguous
+b.py:2 a imports Syntactic -> a.py#
+b.py:3 open calls Unresolved unresolved Ambiguous
+b.py:4 a references Syntactic -> a.py#
+b.py:4 open calls Unresolved unresolved Ambiguous

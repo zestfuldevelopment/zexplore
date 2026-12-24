@@ -1,0 +1,1 @@
+def star(): pass
