@@ -1,0 +1,20 @@
+# Low puts fields that hold functions over make, draw, load and the static open of Up. In a Low, the
+# call in Up runs what the field holds, so its link to the method of Up is a guess, and an open one:
+# other functions can run. stay has a method in Low and shut has nothing there. Other is not related.
+# Its make is a method, and its stay hides nothing of Up. `Up.open()` names the class itself.
+a.ts:1 brought imports Syntactic -> b.ts#brought
+a.ts:11 make calls Inferred ~> a.ts#Up.make
+a.ts:11 draw calls Inferred ~> a.ts#Up.draw
+a.ts:11 load calls Inferred ~> a.ts#Up.load
+a.ts:11 stay calls Syntactic ~> a.ts#Up.stay [a.ts#Low.stay]
+a.ts:12 open calls Inferred ~> a.ts#Up.open
+a.ts:12 shut calls Syntactic -> a.ts#Up.shut
+a.ts:15 target references Syntactic -> a.ts#target
+a.ts:16 targets calls Syntactic -> a.ts#targets
+a.ts:17 brought references Syntactic -> b.ts#brought
+a.ts:18 stay overrides Syntactic -> a.ts#Up.stay
+a.ts:19 target references Syntactic -> a.ts#target
+a.ts:23 target references Syntactic -> a.ts#target
+a.ts:24 make calls Syntactic -> a.ts#Other.make
+a.ts:26 make calls Inferred ~> a.ts#Up.make
+a.ts:26 open calls Syntactic -> a.ts#Up.open

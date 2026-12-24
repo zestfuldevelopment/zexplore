@@ -802,6 +802,78 @@ fn exp_cov_003_a_read_through_a_static_this_may_be_of_a_class_below() {
     assert_eq!(unresolved(&project.ask(references("vals"))).0, [""; 0]);
 }
 
+/// EXP-COV-002, EXP-COV-003: a class below can put a field that holds a function in the place of
+/// a method. The call above can run that function, so the answer about it names the call.
+#[test]
+fn exp_cov_003_a_field_below_may_take_the_call_of_a_method() {
+    let ts_up = "export class Up {\n  make() {}\n  static open() {}\n  run() { this.make(); }\n  static go() { this.open(); }\n}\n";
+    let ts_low = "import { Up } from \"./up\";\nfunction target() {}\nfunction targets() {}\nclass Low extends Up { make = target; }\nnew Low().run();\ntargets();\n";
+    let ts_static = "import { Up } from \"./up\";\nfunction target() {}\nfunction targets() {}\nclass Low extends Up { static open = target; }\nLow.go();\ntargets();\n";
+    let py_up = "class Base:\n    def make(self):\n        pass\nclass Up(Base):\n    def run(self):\n        self.make()\nclass Left(Base):\n    def run(self):\n        super().make()\n";
+    let py = |classes: &str| {
+        format!(
+            "from up import Base, Left, Up\ndef target(self):\n    pass\ndef targets():\n    pass\n{classes}\ntargets()\n"
+        )
+    };
+    let below = py("class Low(Up):\n    make = target\nLow().run()");
+    // An object of Both goes through Side before Up and Base.
+    let beside =
+        py("class Side:\n    make = target\nclass Both(Side, Up):\n    pass\nBoth().run()");
+    // And here through Left, Right and Base.
+    let between = py(
+        "class Right(Base):\n    make = target\nclass Both(Left, Right):\n    pass\nBoth().run()",
+    );
+    for (case, [up, low], sources, field, call) in [
+        (
+            "ts",
+            ["up.ts", "low.ts"],
+            [ts_up, ts_low],
+            "make",
+            "up.ts:4:",
+        ),
+        (
+            "static",
+            ["up.ts", "low.ts"],
+            [ts_up, ts_static],
+            "open",
+            "up.ts:5:",
+        ),
+        (
+            "below",
+            ["up.py", "low.py"],
+            [py_up, &below],
+            "make",
+            "up.py:6:",
+        ),
+        (
+            "beside",
+            ["up.py", "low.py"],
+            [py_up, &beside],
+            "make",
+            "up.py:6:",
+        ),
+        (
+            "between",
+            ["up.py", "low.py"],
+            [py_up, &between],
+            "make",
+            "up.py:9:",
+        ),
+    ] {
+        let files = [(up, sources[0]), (low, sources[1])];
+        let project = resolved(&format!("field-takes-call-{case}"), &files);
+        for name in ["target", field] {
+            let result = project.ask(in_file(name, low));
+            let open = unresolved(&result).0;
+            let is_named = open.iter().any(|at| at.starts_with(call));
+            assert!(is_named, "{case} {name}: {:?} {open:?}", codes(&result));
+        }
+        // No field holds the function with the similar name.
+        let similar = project.ask(in_file("targets", low));
+        assert_eq!(similar.status, Status::Complete, "{case}");
+    }
+}
+
 /// EXP-COV-002, EXP-COV-003: `this` or `self` in a method can be an object of a class below. An
 /// answer about what that class has is not complete while it leaves out the read above.
 #[test]
