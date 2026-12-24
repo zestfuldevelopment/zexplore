@@ -700,6 +700,14 @@ fn exp_acc_001_the_lookups_name_every_type_below_and_every_file_a_mod_could_be()
         ("pkg/__init__.py", ""),
         ("pkg/use.py", "from . import sub\n"),
         ("main.ts", "import { f } from './sub';\n"),
+        (
+            "up.ts",
+            "export class Up {\n  static run() { this.load(); }\n  static load() {}\n}\n",
+        ),
+        (
+            "low.ts",
+            "import { Up } from './up';\nclass Low extends Up {}\nclass Lowest extends Low {}\n",
+        ),
         // A call through a written type is `inferred`, and an assignment would still change it.
         (
             "t.py",
@@ -710,6 +718,14 @@ fn exp_acc_001_the_lookups_name_every_type_below_and_every_file_a_mod_could_be()
     // Both calls, though the second is answered from what the first worked out.
     let leaf = &resolved["a.py"].lookups[&Key::Members("Leaf".into())];
     assert_eq!(leaf.len(), 2, "{leaf:?}");
+    // `this` in a static method can be any class below.
+    for below in ["Up", "Low", "Lowest"] {
+        let lookups = &resolved["up.ts"].lookups;
+        assert!(
+            lookups.contains_key(&Key::Members(below.into())),
+            "{below}: {lookups:?}"
+        );
+    }
     for path in ["src/sub.rs", "src/sub/mod.rs"] {
         let lookups = &resolved["src/lib.rs"].lookups;
         assert!(lookups.contains_key(&Key::File(path.into())), "{lookups:?}");

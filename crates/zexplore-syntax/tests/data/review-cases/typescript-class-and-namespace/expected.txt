@@ -1,12 +1,12 @@
 # Page has a method show, and its namespace a function show. Page.show is the function, and
-# page.show the method. `this` in start is the class itself, and in run an object. The facts do not
-# say which, nor whether the make of a class below is static, so both are named. A class gets
-# nothing from one that it only implements: Kid.make is the one of Other.
-a.ts:3 show calls Unresolved unresolved Ambiguous [a.ts#Page.show, a.ts#Page.show~2]
-a.ts:4 show calls Unresolved unresolved Ambiguous [a.ts#Page.show, a.ts#Page.show~2]
-a.ts:4 make calls Inferred -> a.ts#Page.make
+# page.show the method. `this` in start is the class itself, and in run an object. Own has a static
+# make of its own. The make of Low is on its objects only, so Low.make is the function. A class
+# gets nothing from one that it only implements: Kid.make is the one of Other.
+a.ts:3 show calls Syntactic ~> a.ts#Page.show [a.ts#Kid.show]
+a.ts:4 show calls Syntactic -> a.ts#Page.show~2
+a.ts:4 make calls Syntactic ~> a.ts#Page.make [a.ts#Own.make]
 a.ts:11 Page implements Syntactic -> a.ts#Page
-a.ts:11 show calls Unresolved unresolved Ambiguous [a.ts#Page.show, a.ts#Page.show~2]
+a.ts:11 show calls Syntactic -> a.ts#Page.show
 a.ts:12 Page references Syntactic -> a.ts#Page
 a.ts:12 Sheet references Syntactic -> a.ts#Sheet
 a.ts:12 show calls Inferred ~> a.ts#Page.show [a.ts#Kid.show]
@@ -22,7 +22,7 @@ a.ts:16 Sheet references Syntactic -> a.ts#Sheet
 a.ts:16 show calls Syntactic -> a.ts#Page.show~2
 a.ts:17 Page implements Syntactic -> a.ts#Page
 a.ts:18 Own references Syntactic -> a.ts#Own
-a.ts:18 make calls Unresolved unresolved Ambiguous [a.ts#Page.make, a.ts#Own.make]
+a.ts:18 make calls Syntactic -> a.ts#Own.make
 a.ts:20 Other implements Syntactic -> a.ts#Other
 a.ts:20 Page implements Syntactic -> a.ts#Page
 a.ts:20 show overrides Syntactic -> a.ts#Page.show
@@ -30,4 +30,4 @@ a.ts:21 Kid references Syntactic -> a.ts#Kid
 a.ts:21 make calls Syntactic -> a.ts#Other.make
 a.ts:22 Page implements Syntactic -> a.ts#Page
 a.ts:23 Low references Syntactic -> a.ts#Low
-a.ts:23 make calls Unresolved unresolved Ambiguous [a.ts#Page.make, a.ts#Low.make]
+a.ts:23 make calls Syntactic -> a.ts#Page.make
