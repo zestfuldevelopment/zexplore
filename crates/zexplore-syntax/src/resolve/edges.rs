@@ -117,6 +117,9 @@ impl World<'_> {
                 Found::Items(items) => Answer::To(items, Syntactic),
                 Found::External => Answer::External,
                 Found::Local { .. } => Answer::Nothing,
+                Found::Missing if site.qualifier == Qualifier::Expression => {
+                    Answer::Unresolved(Reason::UntypedReceiver)
+                }
                 Found::Missing => self.unknown(file, site.scope, name),
             };
             // The edge is the declaring type's.
@@ -563,7 +566,8 @@ impl World<'_> {
                 .any(|base| base.contains('=') || base.starts_with("**"))
             && sites.iter().all(|site| {
                 let base = &facts.sites[*site];
-                self.base(f, *site, &mut Trail::new()).one().is_some()
+                let found = self.base(f, *site, &mut Trail::new()).one();
+                found.is_some_and(|b| self.is_class(b))
                     || base.name.text == "object"
                         && base.qualifier == Qualifier::None
                         && self.builtin(f, facts.definitions[d].scope, "object")

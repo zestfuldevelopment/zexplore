@@ -1202,6 +1202,10 @@ impl World<'_> {
         members
     }
 
+    pub(super) fn is_class(&self, item: Item) -> bool {
+        self.kind_of(item) == Some(SymbolKind::Class)
+    }
+
     pub(super) fn is_python(&self, item: Item) -> bool {
         matches!(item, Item::Def(f, _) if self.files[f].facts.language == Language::Python)
     }
@@ -1266,7 +1270,8 @@ impl World<'_> {
         let mut lists = Vec::new();
         let mut bases = Vec::new();
         for (i, base) in self.supertypes(class, trail).into_iter().enumerate() {
-            let list = match base.one() {
+            // A variable can hold any class, and at another place another one.
+            let list = match base.one().filter(|b| self.is_class(*b)) {
                 Some(base) => self.order(base, trail)?.to_vec(),
                 None => vec![Ancestor::Unknown(class, i, base == Found::External)],
             };
@@ -1334,8 +1339,15 @@ impl World<'_> {
         };
         let mut found = Vec::new();
         for body in self.bodies(f, d) {
-            for &s in self.bases.get(&(f, body)).into_iter().flatten() {
-                found.push(self.base(f, s, trail));
+            let unknown = &self.files[f].facts.scopes[body].unknown_bases;
+            let named = self.bases.get(&(f, body)).map_or(&[][..], Vec::as_slice);
+            let mut named = named.iter();
+            for place in 0..named.len() + unknown.len() {
+                let site = match unknown.contains(&place) {
+                    true => None,
+                    false => named.next(),
+                };
+                found.push(site.map_or(Found::Missing, |s| self.base(f, *s, trail)));
             }
         }
         for block in self.impls.get(&ty).into_iter().flatten() {
@@ -1362,6 +1374,8 @@ impl World<'_> {
                 };
             }
             crate::facts::Qualifier::Name(chain) => format!("{chain}.{}", site.name.text),
+            // `get().Base`: a class of the same name is not meant.
+            crate::facts::Qualifier::Expression => return Found::Missing,
             crate::facts::Qualifier::TypeMember(chain) => {
                 let mut parts = chain.split('.');
                 let head = parts.next().unwrap_or_default();

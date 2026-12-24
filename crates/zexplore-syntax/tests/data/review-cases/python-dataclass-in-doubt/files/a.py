@@ -78,3 +78,18 @@ class Real:
     a: int = field(default=1)
 More(a=1, b=1)
 Real(a=1)
+Made = opts
+HELD = {}
+@dataclass
+class OfMade(Made):
+    a: int
+@dataclass
+class OfHeld(HELD["k"]):
+    a: int
+class Between(Made): pass
+@dataclass
+class Through(Between):
+    a: int
+OfMade(a=1)
+OfHeld(a=1)
+Through(a=1)

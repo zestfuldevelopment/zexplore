@@ -168,6 +168,10 @@ pub struct Scope {
     pub type_name: Option<String>,
     /// Supertypes as written. For a Rust `impl Trait for Type` block, the trait.
     pub bases: Vec<String>,
+    /// The places of the Python base classes that no name stands for, counted among all bases
+    /// without the keywords: 0 in `class A(make_base(), B)`. They are no uses and have no site.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unknown_bases: Vec<usize>,
     /// Every declaration of a name, in source order. `if` and `else`, or two `#[cfg]` items, can
     /// declare one name twice, and the resolver then gives no edge.
     pub names: BTreeMap<String, Vec<Binding>>,

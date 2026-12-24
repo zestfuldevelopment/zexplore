@@ -802,6 +802,46 @@ fn exp_cov_003_a_read_through_a_static_this_may_be_of_a_class_below() {
     assert_eq!(unresolved(&project.ask(references("vals"))).0, [""; 0]);
 }
 
+/// EXP-COV-002: a base that is an expression is no use of its own. The names in it have their
+/// records, so an answer about another symbol of such a name stays complete.
+#[test]
+fn exp_cov_002_a_base_that_is_an_expression_opens_no_answer() {
+    for (case, name, source) in [
+        (
+            "call",
+            "make_base",
+            "def make_base():\n    return object\nclass Called(make_base()):\n    pass\n",
+        ),
+        (
+            "subscript",
+            "make_base",
+            "def make_base():\n    return {}\nclass Part(make_base()[0]):\n    pass\n",
+        ),
+        (
+            "attribute",
+            "make_base",
+            "def make_base():\n    return object\nclass Attr(make_base().Up):\n    pass\n",
+        ),
+        (
+            "either",
+            "Plain",
+            "class Plain:\n    pass\nclass Star:\n    pass\nclass Either(Plain if Star else Star):\n    pass\n",
+        ),
+        (
+            "starred",
+            "bases",
+            "def f(bases):\n    class Starred(*bases):\n        pass\n",
+        ),
+    ] {
+        let other = format!("def {name}():\n    pass\n");
+        let files = [("a.py", source), ("b.py", other.as_str())];
+        let project = resolved(&format!("base-expression-{case}"), &files);
+        let result = project.ask(in_file(name, "b.py"));
+        let open = unresolved(&result).0;
+        assert_eq!(result.status, Status::Complete, "{case}: {open:?}");
+    }
+}
+
 /// EXP-COV-002, EXP-COV-003: a class below can put a field that holds a function in the place of
 /// a method. The call above can run that function, so the answer about it names the call.
 #[test]
