@@ -110,3 +110,19 @@ class Kept:
 
 class Named(Made, Kept):
     pass
+
+
+class Near(Made):
+    pass
+
+
+class Far(Made):
+    def make(self):
+        pass
+
+    def run(self):
+        self.make()
+
+
+class Both(Near, Far):
+    pass
