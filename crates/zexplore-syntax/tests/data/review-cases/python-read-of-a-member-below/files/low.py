@@ -12,6 +12,10 @@ class Low(Up):
     def make(self):
         pass
 
+    def swapped(self, other):
+        self.turn = other
+        self.wide = 2
+
     def fill(self):
         self.held = 3
         return [self.val, self.far, self.held]
@@ -20,3 +24,11 @@ class Low(Up):
 class Lower(Low):
     far = 2
     val = 3
+
+
+class Side:
+    vals = 4
+
+
+class Both(Side, Up):
+    pass

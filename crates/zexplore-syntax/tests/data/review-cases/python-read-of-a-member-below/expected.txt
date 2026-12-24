@@ -1,34 +1,54 @@
-# to do
+# `self` in a method of Up can be a Low or a Lower. Both have their own val, size comes from Low
+# and far only from Lower, a subclass of a subclass. So each read and write of them names all that
+# can be meant, and so does make. An object of Both has the vals of Side, which stands before Up.
+# Nothing below has its own held or wide: Low only writes to the field and the property of Up. Low
+# puts a function in the place of turn, so no use of it is certain. Only Low has lone: the read of
+# it in Up has no record, and an answer about lone is partial there. Other is not related and has
+# the same names. Up.val names the class itself, and a call of what a field or property holds has
+# no known target.
 low.py:1 Up imports Syntactic -> up.py#Up
 low.py:4 Up implements Syntactic -> up.py#Up
 low.py:8 property calls Syntactic external
 low.py:9 size overrides Syntactic -> up.py#Up.size
 low.py:12 make overrides Syntactic -> up.py#Up.make
-low.py:16 held references Syntactic -> up.py#Up.held
-low.py:17 val references Syntactic ~> low.py#Low.val [low.py#Lower.val]
-low.py:17 far references Syntactic ~> up.py#Up.far [low.py#Lower.far]
-low.py:17 held references Syntactic -> up.py#Up.held
-low.py:20 Low implements Syntactic -> low.py#Low
+low.py:16 turn references Inferred -> up.py#Up.turn
+low.py:17 wide references Syntactic -> up.py#Up.wide
+low.py:20 held references Syntactic -> up.py#Up.held
+low.py:21 val references Syntactic ~> low.py#Low.val [low.py#Lower.val]
+low.py:21 far references Syntactic ~> up.py#Up.far [low.py#Lower.far]
+low.py:21 held references Syntactic -> up.py#Up.held
+low.py:24 Low implements Syntactic -> low.py#Low
+low.py:33 Side implements Syntactic -> low.py#Side
+low.py:33 Up implements Syntactic -> up.py#Up
 up.py:7 property calls Syntactic external
-up.py:15 val references Syntactic ~> up.py#Up.val [low.py#Low.val, low.py#Lower.val]
-up.py:15 vals references Syntactic -> up.py#Up.vals
-up.py:15 size references Syntactic ~> up.py#Up.size [low.py#Low.size]
-up.py:15 make references Syntactic ~> up.py#Up.make [low.py#Low.make]
-up.py:15 far references Syntactic ~> up.py#Up.far [low.py#Lower.far]
-up.py:15 held references Inferred -> up.py#Up.held
-up.py:18 val references Syntactic ~> up.py#Up.val [low.py#Low.val, low.py#Lower.val]
-up.py:19 vals references Syntactic -> up.py#Up.vals
-up.py:22 val calls Unresolved unresolved FunctionValue
-up.py:22 val references Inferred -> up.py#Up.val
-up.py:23 size calls Unresolved unresolved FunctionValue
-up.py:23 size references Inferred -> up.py#Up.size
-up.py:24 make calls Syntactic ~> up.py#Up.make [low.py#Low.make]
-up.py:26 classmethod calls Syntactic external
-up.py:28 val references Syntactic ~> up.py#Up.val [low.py#Low.val, low.py#Lower.val]
-up.py:28 vals references Syntactic -> up.py#Up.vals
-up.py:36 val references Syntactic -> up.py#Other.val
-up.py:36 size references Syntactic -> up.py#Other.size
-up.py:39 Up references Syntactic -> up.py#Up
-up.py:39 val references Syntactic -> up.py#Up.val
-up.py:40 Up calls Syntactic -> up.py#Up
-up.py:40 val references Inferred -> up.py#Up.val
+up.py:11 size references Syntactic -> up.py#Up.size
+up.py:11 setter calls Syntactic external
+up.py:21 property calls Syntactic external
+up.py:25 wide references Syntactic -> up.py#Up.wide
+up.py:25 setter calls Syntactic external
+up.py:30 val references Syntactic ~> up.py#Up.val [low.py#Low.val, low.py#Lower.val]
+up.py:30 vals references Syntactic ~> up.py#Up.vals [low.py#Side.vals]
+up.py:30 size references Syntactic ~> up.py#Up.size [low.py#Low.size]
+up.py:30 make references Syntactic ~> up.py#Up.make [low.py#Low.make]
+up.py:30 far references Syntactic ~> up.py#Up.far [low.py#Lower.far]
+up.py:30 held references Syntactic -> up.py#Up.held
+up.py:33 val references Syntactic ~> up.py#Up.val [low.py#Low.val, low.py#Lower.val]
+up.py:34 vals references Syntactic ~> up.py#Up.vals [low.py#Side.vals]
+up.py:35 size references Syntactic ~> up.py#Up.size [low.py#Low.size]
+up.py:38 val calls Unresolved unresolved FunctionValue
+up.py:38 val references Inferred -> up.py#Up.val
+up.py:39 size calls Unresolved unresolved FunctionValue
+up.py:39 size references Inferred -> up.py#Up.size
+up.py:40 make calls Syntactic ~> up.py#Up.make [low.py#Low.make]
+up.py:43 turn calls Unresolved unresolved FunctionValue [up.py#Up.turn]
+up.py:44 turn references Inferred -> up.py#Up.turn
+up.py:44 wide references Syntactic -> up.py#Up.wide
+up.py:46 classmethod calls Syntactic external
+up.py:48 val references Syntactic ~> up.py#Up.val [low.py#Low.val, low.py#Lower.val]
+up.py:48 vals references Syntactic ~> up.py#Up.vals [low.py#Side.vals]
+up.py:56 val references Syntactic -> up.py#Other.val
+up.py:56 size references Syntactic -> up.py#Other.size
+up.py:59 Up references Syntactic -> up.py#Up
+up.py:59 val references Syntactic -> up.py#Up.val
+up.py:60 Up calls Syntactic -> up.py#Up
+up.py:60 val references Inferred -> up.py#Up.val

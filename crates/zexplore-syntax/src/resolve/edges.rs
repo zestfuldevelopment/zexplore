@@ -805,14 +805,8 @@ impl World<'_> {
         }
         let (below, in_doubt) = self.held_below(class, name);
         let others: Vec<Item> = below.iter().copied().filter(|o| *o != item).collect();
-        // In Python, `self.name = 1` in a method below hides what a class has. In TypeScript it
-        // writes the same field.
-        let assigned = self.kind_of(item) == Some(SymbolKind::Field) && self.is_python(item) && {
-            self.note(Key::Replaced(name.to_string()));
-            let assigners = self.assigns.get(name).into_iter().flatten();
-            { assigners }.any(|a| *a != class && self.above(*a).contains(&class))
-        };
-        let evidence = match in_doubt || assigned {
+        // `self.name = 1` in a method below writes this field, and is recorded as a use of it.
+        let evidence = match in_doubt {
             true => Inferred,
             false => Syntactic,
         };
