@@ -243,50 +243,20 @@ impl World<'_> {
         }
     }
 
-    /// Whether a use on a local of this written type, or `new X`, would be `external` by the
-    /// type's name alone. What is said of the type beside that only takes from it.
-    fn was_external(
+    /// Whether the written type of a local, or what made it, can hold no object of the snapshot
+    /// that has `member`. Asked only through [`only_if`].
+    fn still_outside(
         &self,
         file: usize,
         scope: ScopeId,
         written: &str,
+        member: &str,
         at: Position,
         trail: &mut Trail,
     ) -> bool {
-        let language = self.files[file].facts.language;
-        let (written, ty) = match written.strip_prefix("new ") {
-            Some(made) => (made, self.named_type(file, scope, made, at, trail)),
-            None => {
-                // The Rust extractor keeps the generic arguments of a local.
-                let written = match written.split_once('<') {
-                    Some((head, _))
-                        if language == Language::Rust
-                            && written.ends_with('>')
-                            && !written.contains("::<") =>
-                    {
-                        head.trim_end()
-                    }
-                    _ => written,
-                };
-                (
-                    written,
-                    self.annotated_type(file, scope, written, at, trail),
-                )
-            }
-        };
-        // `m: ModuleType` or `m = IM(x)`: a module, and not which, whatever the file calls the
-        // type or the loader.
-        let is_module = |name: &str| name.ends_with("ModuleType") || gives_a_module(name);
-        match ty {
-            Found::External => {
-                language != Language::Python
-                    || !(is_module(written)
-                        || self
-                            .imported_name(file, scope, written, 0)
-                            .is_some_and(|name| is_module(&name)))
-            }
-            Found::Missing => self.builtin(file, scope, written),
-            _ => false,
+        match written.strip_prefix("new ") {
+            Some(made) => self.makes_outside(file, scope, made, member, at, trail),
+            None => self.receiver_type(file, scope, written, member, at, trail) == Found::External,
         }
     }
 
@@ -387,13 +357,15 @@ impl World<'_> {
         };
         match &site.qualifier {
             Qualifier::Typed(written) => {
-                // A type from outside is no proof, and a global one, as `Error`, is left open.
-                match self
-                    .annotated_type(file, site.scope, written, at, trail)
-                    .one()
-                {
-                    Some(class) => self.typed(class, name, call, trail),
-                    None => Answer::Unresolved(Reason::UntypedReceiver),
+                match self.annotated_type(file, site.scope, written, at, trail) {
+                    Found::External => {
+                        let still = self.receiver_type(file, site.scope, written, name, at, trail);
+                        only_if(still == Found::External)
+                    }
+                    found => match found.one() {
+                        Some(class) => self.typed(class, name, call, trail),
+                        None => Answer::Unresolved(Reason::UntypedReceiver),
+                    },
                 }
             }
             Qualifier::None | Qualifier::Type | Qualifier::Namespace => {
@@ -538,16 +510,19 @@ impl World<'_> {
                 Answer::Unresolved(Reason::UntypedReceiver)
             }
             Qualifier::New(written) => {
-                let found = self.named_type(file, site.scope, written, at, trail);
-                if let Some(class) = found.one().filter(|i| self.is_instance_of(*i)) {
-                    return self.typed(class, name, call, trail);
-                }
-                // A dependency's function may give an object of the snapshot.
-                let outside = found == Found::External
-                    || found == Found::Missing && self.builtin(file, site.scope, written);
-                match outside && self.makes_outside(file, site.scope, written, name, at, trail) {
-                    true => Answer::External,
-                    false => Answer::Unresolved(Reason::UntypedReceiver),
+                match self.named_type(file, site.scope, written, at, trail) {
+                    Found::External => {
+                        only_if(self.makes_outside(file, site.scope, written, name, at, trail))
+                    }
+                    found => match found.one().filter(|i| self.is_instance_of(*i)) {
+                        Some(class) => self.typed(class, name, call, trail),
+                        None if found == Found::Missing
+                            && self.builtin(file, site.scope, written) =>
+                        {
+                            only_if(self.makes_outside(file, site.scope, written, name, at, trail))
+                        }
+                        None => Answer::Unresolved(Reason::UntypedReceiver),
+                    },
                 }
             }
             Qualifier::Expression => Answer::Unresolved(Reason::UntypedReceiver),
@@ -1428,38 +1403,53 @@ impl World<'_> {
                 scope,
             } => {
                 // `new X()` names the value `X`, and a written type names a type.
-                let ty = match written.strip_prefix("new ") {
-                    Some(made) => {
-                        let found = self.named_type(file, scope, made, at, trail);
-                        let outside = found == Found::External
-                            || found == Found::Missing && self.builtin(file, scope, made);
-                        match outside {
-                            true if self.makes_outside(file, scope, made, name, at, trail) => {
-                                Found::External
-                            }
-                            true => Found::Missing,
-                            false => found,
-                        }
+                let (made, ty) = match written.strip_prefix("new ") {
+                    Some(made) => (Some(made), self.named_type(file, scope, made, at, trail)),
+                    None => {
+                        let plain = without_arguments(language, &written);
+                        let ty = self.annotated_type(file, scope, plain, at, trail);
+                        (None, ty)
                     }
-                    None => self.receiver_type(file, scope, &written, name, at, trail),
                 };
+                let plain = made.unwrap_or_else(|| without_arguments(language, &written));
+                // `m: ModuleType` or `m = IM(x)`: a module, and not which, whatever the file
+                // calls the type or the loader.
+                let is_module = |name: &str| name.ends_with("ModuleType") || gives_a_module(name);
                 match ty {
-                    Found::External if !self.was_external(file, scope, &written, at, trail) => {
+                    Found::External
+                        if language == Language::Python
+                            && (is_module(plain)
+                                || self
+                                    .imported_name(file, scope, plain, 0)
+                                    .is_some_and(|name| is_module(&name))) =>
+                    {
                         Answer::Unresolved(Reason::UntypedReceiver)
                     }
-                    Found::External => Answer::External,
+                    Found::External => {
+                        only_if(self.still_outside(file, scope, &written, name, at, trail))
+                    }
                     ty => match ty.one().filter(|i| self.is_instance_of(*i)) {
-                        Some(class) => self.typed(class, name, call, trail),
-                        None => Answer::Unresolved(Reason::UntypedReceiver),
+                        // `B | A` names the first of two classes only, so it is left open.
+                        Some(class)
+                            if made.is_some()
+                                || self
+                                    .receiver_type(file, scope, &written, name, at, trail)
+                                    .one()
+                                    == Some(class) =>
+                        {
+                            self.typed(class, name, call, trail)
+                        }
+                        None if ty == Found::Missing && self.builtin(file, scope, plain) => {
+                            only_if(self.still_outside(file, scope, &written, name, at, trail))
+                        }
+                        _ => Answer::Unresolved(Reason::UntypedReceiver),
                     },
                 }
             }
             Found::Local { .. } => Answer::Unresolved(Reason::UntypedReceiver),
             Found::External => Answer::External,
-            Found::Missing
-                if self.builtin(file, site.scope, head) && !self.may_be_rebound(file, head) =>
-            {
-                Answer::External
+            Found::Missing if self.builtin(file, site.scope, head) => {
+                only_if(!self.may_be_rebound(file, head))
             }
             Found::Missing => Answer::Unresolved(Reason::UntypedReceiver),
             Found::Items(items) => {
@@ -1554,6 +1544,9 @@ impl World<'_> {
                 .iter()
                 .flat_map(|o| o.iter())
                 .any(|a| matches!(a, Ancestor::Unknown(_, _, true)));
+            if !outside {
+                return Answer::Unresolved(Reason::NotFound);
+            }
             // A subtype can put a class of the snapshot after this one, before the base from
             // outside, as a mixin is meant to be used.
             let (reached, in_doubt) = match call {
@@ -1565,8 +1558,7 @@ impl World<'_> {
             };
             return match reached.is_empty() {
                 false => Answer::Among(Reason::Ambiguous, reached.to_vec()),
-                true if outside && !in_doubt => Answer::External,
-                true => Answer::Unresolved(Reason::NotFound),
+                true => only_if(!in_doubt),
             };
         };
         let [item] = items[..] else {
@@ -2004,6 +1996,29 @@ impl World<'_> {
             self.record(method.name.at, &keys);
             out.append(&mut edges);
         }
+    }
+}
+
+/// ZEXP-138 is held here. The checks that say a use is `external` are the ones from before it,
+/// and only where one of them does so are its own rules asked, as `rule`. They can turn that
+/// `external` into an open use, and can do nothing else.
+fn only_if(rule: bool) -> Answer {
+    match rule {
+        true => Answer::External,
+        false => Answer::Unresolved(Reason::UntypedReceiver),
+    }
+}
+
+/// A written type as the checks from before ZEXP-138 had it: the Rust extractor now keeps the
+/// generic arguments of a local, for its rules.
+fn without_arguments(language: Language, written: &str) -> &str {
+    match written.split_once('<') {
+        Some((head, _))
+            if language == Language::Rust && written.ends_with('>') && !written.contains("::<") =>
+        {
+            head.trim_end()
+        }
+        _ => written,
     }
 }
 

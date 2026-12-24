@@ -77,7 +77,7 @@ fn exp_cov_002_a_python_annotation_says_no_more_than_the_type_does() {
         (Some(Open), "def f(w: Union[A, None]):\n    w.load()\n"),
         (KEPT, "def f(w: Type[A]):\n    w.load()\n"),
         (Some(Listed), "def f(w: A | None):\n    w.load()\n"),
-        (Some(Listed), "def f(w: None | A):\n    w.load()\n"),
+        (Some(Open), "def f(w: None | A):\n    w.load()\n"),
         (Some(Open), "def f(w: Optional[Final[A]]):\n    w.load()\n"),
         (
             KEPT,
@@ -908,10 +908,18 @@ fn exp_cov_002_a_destructured_global_type_and_a_renamed_loader_stay_open() {
         "Date",
         "Array<number>",
         "Promise<number>",
+        "RegExp",
+        "Set<number>",
+        "String",
+        "Symbol",
+        "Number",
     ] {
         for body in [
             format!("export function read({{ message }}: {ty}) {{\n    return message;\n}}\n"),
-            format!("declare const e: unknown;\nconst {{ message }}: {ty} = e as any;\n"),
+            format!("export const read = ({{ message: m }}: {ty}) => m;\n"),
+            format!("export class R {{\n    read({{ message = 1 }}: {ty}) {{}}\n}}\n"),
+            format!("declare const e: any;\nconst {{ message }}: {ty} = e;\n"),
+            format!("declare const e: any;\nlet {{ message: m }}: {ty} = e;\n"),
         ] {
             let main = format!("import {{ CustomError }} from \"./a\";\n{body}");
             let files = [("a.ts", custom), ("main.ts", main.as_str())];
@@ -931,7 +939,13 @@ fn exp_cov_002_a_destructured_global_type_and_a_renamed_loader_stay_open() {
         wrong.extend(asked(&format!("from own import *\n{typed}"), &from));
         wrong.extend(asked(&format!("from own import {name}\n{typed}"), &from));
     }
-    for name in ["open", "str", "list", "ValueError"] {
+    for name in ["Dict", "int", "str", "List"] {
+        let body = format!(
+            "def g():\n    from types import ModuleType as {name}\n    def f(m: {name}):\n        m.load()\n"
+        );
+        wrong.extend(asked(&body, ""));
+    }
+    for name in ["open", "str", "list", "ValueError", "len", "map", "object"] {
         let from = format!("from importlib import import_module as {name}\n");
         let call = format!("{name}(\"a\").load()\n");
         wrong.extend(asked(&format!("{from}{call}"), ""));
