@@ -123,6 +123,9 @@ impl World<'_> {
                 Found::Items(items) => Answer::To(items, Syntactic),
                 Found::External => Answer::External,
                 Found::Local { .. } => Answer::Nothing,
+                Found::Missing if site.qualifier == Qualifier::Expression => {
+                    Answer::Unresolved(Reason::UntypedReceiver)
+                }
                 Found::Missing => self.unknown(file, site.scope, name),
             };
             // The edge is the declaring type's.
@@ -390,7 +393,14 @@ impl World<'_> {
                 let Some(class) = self.self_type(file, site.scope, trail) else {
                     return Answer::Unresolved(Reason::UntypedReceiver);
                 };
-                match self.on_this(class, name, want, trail) {
+                if self.has_statics(class) && self.is_in_static(file, site.scope) {
+                    return match self.static_member(class, name, want, trail) {
+                        Found::Items(items) => self.on_this_class(class, items, name, want, trail),
+                        Found::External => Answer::External,
+                        _ => Answer::Unresolved(Reason::NotFound),
+                    };
+                }
+                match self.type_member(class, name, want, trail) {
                     Found::Items(items) => {
                         let (own, _) = self.own_members(class, name);
                         let trusted = language != Language::Rust
@@ -400,7 +410,11 @@ impl World<'_> {
                             true => Syntactic,
                             false => Inferred,
                         };
-                        self.on_instance(class, items, name, call, class_of)
+                        let runs = call && items.iter().all(|i| self.is_run(*i));
+                        match runs || language == Language::Rust {
+                            true => self.on_instance(class, items, name, call, class_of, true),
+                            false => self.read_on_self(class, items, name, call),
+                        }
                     }
                     // Python's `self.x = 1` makes an attribute that is no symbol.
                     Found::Missing if !call && language == Language::Python => Answer::Nothing,
@@ -568,7 +582,8 @@ impl World<'_> {
                 .any(|base| base.contains('=') || base.starts_with("**"))
             && sites.iter().all(|site| {
                 let base = &facts.sites[*site];
-                self.base(f, *site, &mut Trail::new()).one().is_some()
+                let found = self.base(f, *site, &mut Trail::new()).one();
+                found.is_some_and(|b| self.is_class(b))
                     || base.name.text == "object"
                         && base.qualifier == Qualifier::None
                         && self.builtin(f, facts.definitions[d].scope, "object")
@@ -788,8 +803,144 @@ impl World<'_> {
             false => Want::Value,
         };
         match self.type_member(class, name, want, trail) {
-            Found::Items(items) => self.on_instance(class, items, name, call, Inferred),
+            Found::Items(items) => self.on_instance(class, items, name, call, Inferred, false),
             _ => Answer::Unresolved(Reason::NotFound),
+        }
+    }
+
+    /// Whether a call of the item runs it. What a getter returns is called, and not the getter.
+    fn is_run(&self, item: Item) -> bool {
+        let kind = self.kind_of(item);
+        matches!(kind, Some(SymbolKind::Method | SymbolKind::Function)) && !self.is_property(item)
+    }
+
+    /// The members read on `this` or `self` in a method, also if what they hold is then called.
+    /// The object can be of a class below, and a read gives whatever that one has.
+    fn read_on_self(&self, class: Item, items: Vec<Item>, name: &str, call: bool) -> Answer {
+        let [item] = items[..] else {
+            return Answer::To(items, Syntactic);
+        };
+        if item == Item::Open {
+            return Answer::To(items, Syntactic);
+        }
+        let (below, in_doubt) = self.held_below(class, name, false);
+        let others: Vec<Item> = below.iter().copied().filter(|o| *o != item).collect();
+        // `self.name = 1` in a method below writes this field, and is recorded as a use of it.
+        let evidence = match in_doubt {
+            true => Inferred,
+            false => Syntactic,
+        };
+        match others.is_empty() {
+            true => Answer::To(items, evidence),
+            false if call => Answer::To(items, Inferred),
+            false => Answer::Dispatch(item, others, evidence),
+        }
+    }
+
+    /// What objects of the classes below `class` have as `name`, and whether one of them may have
+    /// something that is no symbol. With `after`, what `super()` in a Python class finds there.
+    fn held_below(&self, class: Item, name: &str, after: bool) -> (Rc<[Item]>, bool) {
+        let note = |ty: Item| {
+            if let Item::Def(f, d) = ty {
+                let written = &self.files[f].facts.definitions[d].name.text;
+                self.note(Key::Members(written.clone()));
+            }
+        };
+        note(class);
+        let key = (class, name.to_string(), after);
+        if let Some((found, in_doubt, types)) = self.held.borrow().get(&key) {
+            self.keys.borrow_mut().extend(types.iter().cloned());
+            return (found.clone(), *in_doubt);
+        }
+        let noted = self.keys.borrow().len();
+        let mut found = Vec::new();
+        let (mut seen, mut queue) = (BTreeSet::from([class]), vec![class]);
+        while let Some(ty) = queue.pop() {
+            for &below in self.subtypes.get(&ty).into_iter().flatten() {
+                // A TypeScript class that only implements another does not run its methods.
+                let inherits = !self.has_statics(below)
+                    || self
+                        .extended(below, &mut Trail::new())
+                        .and_then(|base| base.one())
+                        == Some(ty);
+                if !inherits || !seen.insert(below) {
+                    continue;
+                }
+                queue.push(below);
+                note(below);
+                if !self.is_python(below) {
+                    found.extend(self.own_members(below, name).0);
+                    continue;
+                }
+                // It can be a sibling's, and a base that cannot be read may have it too.
+                let (items, guessed) = self.python_reaches(below, class, name, after, Want::Value);
+                found.extend(items);
+                found.extend(guessed.then_some(Item::Open));
+            }
+        }
+        found.sort();
+        found.dedup();
+        let in_doubt = found.contains(&Item::Open);
+        found.retain(|i| *i != Item::Open);
+        let found: Rc<[Item]> = found.into();
+        // As in `reached_below`: the members of types cover who is a subtype of whom.
+        let mut types = self.keys.borrow_mut().split_off(noted);
+        types.retain(|k| matches!(k, Key::Members(_)));
+        types.sort();
+        types.dedup();
+        self.keys.borrow_mut().extend(types.iter().cloned());
+        let entry = (found.clone(), in_doubt, types.into());
+        self.held.borrow_mut().insert(key, entry);
+        (found, in_doubt)
+    }
+
+    /// The members found on `this` where it is a TypeScript class itself. It can be a class
+    /// below, which may have its own.
+    fn on_this_class(
+        &self,
+        class: Item,
+        items: Vec<Item>,
+        name: &str,
+        want: Want,
+        trail: &mut Trail,
+    ) -> Answer {
+        let [item] = items[..] else {
+            return Answer::To(items, Syntactic);
+        };
+        let is_run = |i: &Item| self.is_run(*i);
+        let call = want == Want::Call && is_run(&item);
+        if call && self.replaced(class, name) {
+            return Answer::Among(Reason::FunctionValue, items);
+        }
+        let mut others = Vec::new();
+        let (mut seen, mut queue) = (BTreeSet::from([class]), vec![class]);
+        while let Some(ty) = queue.pop() {
+            for &below in self.subtypes.get(&ty).into_iter().flatten() {
+                let extends = self.extended(below, trail).and_then(|base| base.one());
+                if extends == Some(ty) && seen.insert(below) {
+                    queue.push(below);
+                    match self.own_statics(below, name, want, trail) {
+                        Some(Found::Items(own)) => others.extend(own),
+                        _ => continue,
+                    }
+                }
+            }
+        }
+        if others.is_empty() {
+            return Answer::To(items, Syntactic);
+        }
+        // A read gives whatever the class below has.
+        if want != Want::Call {
+            return Answer::Dispatch(item, others, Syntactic);
+        }
+        let evidence = match call && others.iter().all(is_run) {
+            true => Syntactic,
+            false => Inferred,
+        };
+        others.retain(is_run);
+        match call {
+            true => Answer::Dispatch(item, others, evidence),
+            false => Answer::To(items, evidence),
         }
     }
 
@@ -801,6 +952,7 @@ impl World<'_> {
         name: &str,
         call: bool,
         evidence: EvidenceClass,
+        on_self: bool,
     ) -> Answer {
         let [item] = items[..] else {
             return Answer::To(items, evidence);
@@ -812,8 +964,9 @@ impl World<'_> {
                 return Answer::Among(Reason::FunctionValue, items);
             }
             // So may a subtype that declares the name as a field.
-            let (below, hidden) = self.reached_below(class, name, false);
-            let evidence = match hidden {
+            // On `self`, so may a base of a class below that cannot be read.
+            let (below, hidden, unread) = self.reached_below(class, name, false);
+            let evidence = match hidden || on_self && unread {
                 true => Inferred,
                 false => evidence,
             };
@@ -824,7 +977,7 @@ impl World<'_> {
             let others: Vec<Item> = below.iter().copied().filter(|o| *o != item).collect();
             let declared_only =
                 self.kind_of(class) == Some(SymbolKind::Interface) || self.is_of_interface(item);
-            if declared_only || !others.is_empty() {
+            if declared_only || hidden || !others.is_empty() {
                 return Answer::Dispatch(item, others, evidence);
             }
             return Answer::To(items, evidence);
@@ -937,18 +1090,18 @@ impl World<'_> {
 
     /// The methods called `name` that the types below `class` run: from the object, or
     /// with `after`, from `super()` in a method of a Python class.
-    fn reached_below(&self, class: Item, name: &str, after: bool) -> (Rc<[Item]>, bool) {
+    fn reached_below(&self, class: Item, name: &str, after: bool) -> (Rc<[Item]>, bool, bool) {
         if let Item::Def(f, d) = class {
             let written = &self.files[f].facts.definitions[d].name.text;
             self.note(Key::Members(written.clone()));
         }
         let key = (class, name.to_string(), after);
-        if let Some((found, hidden, types)) = self.below.borrow().get(&key) {
+        if let Some((found, hidden, unread, types)) = self.below.borrow().get(&key) {
             self.keys.borrow_mut().extend(types.iter().cloned());
-            return (found.clone(), *hidden);
+            return (found.clone(), *hidden, *unread);
         }
         let mut found = Vec::new();
-        let mut hidden = false;
+        let (mut hidden, mut unread) = (false, false);
         // For a trait, what each `impl` of it has, whatever type that is for.
         let impls = self.trait_impls.get(&class).filter(|_| !after);
         for &(file, scope) in impls.into_iter().flatten() {
@@ -971,21 +1124,19 @@ impl World<'_> {
                         self.note(Key::Members(written.clone()));
                     }
                     // What an instance of a Python subtype runs can be a sibling's method.
-                    let own = self.own_members(below, name).0;
-                    hidden |= own
-                        .iter()
-                        .any(|i| self.kind_of(*i) != Some(SymbolKind::Method));
                     let members = match self.is_python(below) {
-                        true => self.python_reaches(below, class, name, after),
-                        false => own,
+                        true => {
+                            let (members, guessed) =
+                                self.python_reaches(below, class, name, after, Want::Call);
+                            unread |= guessed;
+                            members
+                        }
+                        false => self.own_members(below, name).0,
                     };
-                    // Its class body puts something else in the method's place.
-                    hidden |= members.contains(&Item::Open);
-                    found.extend(
-                        members
-                            .into_iter()
-                            .filter(|i| self.kind_of(*i) == Some(SymbolKind::Method)),
-                    );
+                    // A field, or something that is not known, stands in the method's place.
+                    let is_method = |i: &Item| self.kind_of(*i) == Some(SymbolKind::Method);
+                    hidden |= !members.iter().all(is_method);
+                    found.extend(members.into_iter().filter(is_method));
                 }
             }
         }
@@ -999,14 +1150,22 @@ impl World<'_> {
         types.sort();
         types.dedup();
         self.keys.borrow_mut().extend(types.iter().cloned());
-        let entry = (found.clone(), hidden, types.into());
+        let entry = (found.clone(), hidden, unread, types.into());
         self.below.borrow_mut().insert(key, entry);
-        (found, hidden)
+        (found, hidden, unread)
     }
 
     /// The member that an object of the Python class `object` runs: from itself, or with
-    /// `after`, from `super()` in a method of `class`.
-    fn python_reaches(&self, object: Item, class: Item, name: &str, after: bool) -> Vec<Item> {
+    /// `after`, from `super()` in a method of `class`. And whether a base that cannot be read comes
+    /// before it, which may have the name too.
+    fn python_reaches(
+        &self,
+        object: Item,
+        class: Item,
+        name: &str,
+        after: bool,
+        want: Want,
+    ) -> (Vec<Item>, bool) {
         let skip = match after {
             false => 0,
             true => {
@@ -1014,13 +1173,14 @@ impl World<'_> {
                 let place = order.and_then(|o| o.iter().position(|a| *a == Ancestor::Class(class)));
                 match place {
                     Some(place) => place + 1,
-                    None => return Vec::new(),
+                    None => return (Vec::new(), false),
                 }
             }
         };
-        match self.python_member(object, skip, name, Want::Call, &mut Trail::new()) {
-            Found::Items(items) => items,
-            _ => Vec::new(),
+        let mut trail = Trail::new();
+        match self.python_member(object, skip, name, want, &mut trail) {
+            Found::Items(items) => (items, trail.guessed),
+            _ => (Vec::new(), false),
         }
     }
 
@@ -1052,12 +1212,23 @@ impl World<'_> {
             if let Some(class) = class.filter(|c| self.is_python(*c)) {
                 return self.python_super(class, name, call, trail);
             }
-            let bases = class.map(|c| self.supertypes(c, trail)).unwrap_or_default();
+            let is_static = self.is_in_static(file, site.scope);
+            let bases = match class {
+                Some(class) if self.has_statics(class) => {
+                    self.extended(class, trail).into_iter().collect()
+                }
+                Some(class) => self.supertypes(class, trail),
+                None => Vec::new(),
+            };
             let mut external = false;
             for base in bases {
                 match base.one() {
                     Some(base) => {
-                        if let Found::Items(items) = self.on_this(base, name, want, trail) {
+                        let found = match is_static {
+                            true => self.static_member(base, name, want, trail),
+                            false => self.type_member(base, name, want, trail),
+                        };
+                        if let Found::Items(items) = found {
                             return Answer::To(items, Syntactic);
                         }
                     }
@@ -1156,8 +1327,25 @@ impl World<'_> {
                             _ => Inferred,
                         };
                         match found[..] {
+                            // The class is named, so no class below it is meant.
+                            [one] if self.has_statics(item) => {
+                                // What a field or a variable holds is not known anyway.
+                                let holds = self.is_property(one)
+                                    || matches!(
+                                        self.kind_of(one),
+                                        Some(
+                                            SymbolKind::Field
+                                                | SymbolKind::Constant
+                                                | SymbolKind::Variable
+                                        )
+                                    );
+                                match call && !holds && self.replaced(item, name) {
+                                    true => Answer::Among(Reason::FunctionValue, vec![one]),
+                                    false => Answer::To(vec![one], evidence),
+                                }
+                            }
                             [one] if !module => {
-                                self.on_instance(item, vec![one], name, call, evidence)
+                                self.on_instance(item, vec![one], name, call, evidence, false)
                             }
                             _ => Answer::To(found, evidence),
                         }
@@ -1220,9 +1408,18 @@ impl World<'_> {
             return Answer::To(items, Syntactic);
         }
         // In an object of a subtype, another class can come in between.
-        let (reached, _) = self.reached_below(class, name, true);
+        let (reached, hidden, in_doubt) = match call {
+            true => self.reached_below(class, name, true),
+            false => {
+                let (held, in_doubt) = self.held_below(class, name, true);
+                (held, false, in_doubt)
+            }
+        };
         let others: Vec<Item> = reached.iter().copied().filter(|o| *o != item).collect();
         match others.is_empty() {
+            // A field there can hold any function.
+            true if hidden && self.is_run(item) => Answer::Dispatch(item, others, Inferred),
+            true if in_doubt => Answer::To(items, Inferred),
             true => Answer::To(items, Syntactic),
             false if call => Answer::Dispatch(item, others, Inferred),
             false => Answer::To(items, Inferred),
@@ -1566,6 +1763,12 @@ impl World<'_> {
                     .into_iter()
                     .collect(),
                 (Some(_), Language::Rust) => Vec::new(),
+                // A class that is only implemented hands on nothing of its own.
+                (Some(class), _) if method.is_static => self
+                    .extended(Item::Def(file, class), trail)
+                    .and_then(|base| base.one())
+                    .into_iter()
+                    .collect(),
                 (Some(class), _) => self
                     .supertypes(Item::Def(file, class), trail)
                     .iter()
@@ -1573,7 +1776,11 @@ impl World<'_> {
                     .collect(),
             };
             let overridden = supers.into_iter().find_map(|base| {
-                match self.type_member(base, name, Want::Call, trail) {
+                let found = match method.is_static {
+                    true => self.static_member(base, name, Want::Call, trail),
+                    false => self.type_member(base, name, Want::Call, trail),
+                };
+                match found {
                     Found::Items(items) => {
                         // One of several is a guess.
                         trail.guessed |= items.len() > 1;

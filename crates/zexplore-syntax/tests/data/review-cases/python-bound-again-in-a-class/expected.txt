@@ -8,5 +8,6 @@ a.py:15 open calls Inferred -> a.py#Box.open~2
 a.py:18 open calls Syntactic -> a.py#Box.open~2
 a.py:19 close calls Unresolved unresolved Ambiguous
 a.py:24 open calls Unresolved unresolved UntypedReceiver
-a.py:29 shut calls Inferred -> a.py#Root.shut
+a.py:29 shut calls Inferred ~> a.py#Root.shut
 a.py:30 show calls Syntactic -> a.py#Root.show
+a.py:32 shut overrides Syntactic -> a.py#Root.shut

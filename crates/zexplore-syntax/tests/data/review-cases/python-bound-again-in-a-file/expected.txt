@@ -1,5 +1,7 @@
 # Outside functions, a use means the last binding above it. late stands below them all, so it
 # means the last one. early can run at any time.
+a.py:1 pick imports Syntactic -> other.py#pick
+a.py:1 picks imports Syntactic -> other.py#picks
 a.py:2 pick calls Unresolved unresolved Ambiguous [a.py#pick, a.py#pick~2, other.py#pick]
 a.py:3 pick calls Syntactic -> other.py#pick
 a.py:5 pick calls Syntactic -> a.py#pick

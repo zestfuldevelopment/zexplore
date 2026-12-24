@@ -10,23 +10,26 @@
 //!
 //! A text search reads the files on disk. The index keeps no text, and it says which bytes to
 //! expect.
-use crate::records::{Subject, Wanted, without_record};
+use crate::records::{Modules, Subject, Wanted, may_name, module_name, without_record};
 use crate::request::{Accepted, Limits, Query};
 use crate::result::{
     Answer, Citation, Declaration, FailureCode, Gap, QueryResult, Reference, Symbol, TextMatch,
     UnsupportedFile, Usage,
 };
 use crate::text::{Encoding, Looked, Names, look_at, places};
+use crate::unread::Paths;
 use memchr::memmem::Finder;
+use std::cell::{Cell, OnceCell};
 use std::collections::{BTreeMap, BTreeSet};
+use std::ops::Range;
 use std::path::PathBuf;
 use std::time::Instant;
 use zexplore_index::RULES;
-use zexplore_index::data::identifiers;
+use zexplore_index::data::{identifiers, is_listed};
 use zexplore_index::snapshot::{ContentState, Sha256, Snapshot, WORKTREE_RULE};
 use zexplore_index::store::{
-    DefinitionKey, First, Open, OpenError, Problem, Reader, StoredDefinition, StoredFile,
-    StoredSite, View,
+    DefinitionKey, First, Open, OpenError, OutsideImport, Problem, Reader, StoredDefinition,
+    StoredFile, StoredSite, View,
 };
 use zexplore_index::worktree::{
     Entry, Known, ListError, Listing, Scope, Worktree, changes, digest,
@@ -36,6 +39,7 @@ use zexplore_syntax::evidence::{Evidence, EvidenceClass, Producer};
 use zexplore_syntax::facts::{Gaps, Language, Lines, Position, SiteKind, SymbolKind};
 use zexplore_syntax::lang::{Grammar, extract};
 use zexplore_syntax::resolve;
+use zexplore_syntax::written::default_values;
 
 /// How many files or sites a reason lists. Its total counts all of them.
 pub const LISTED: usize = 20;
@@ -189,8 +193,10 @@ impl Engine {
             // What the index says about a file that changed is about another one.
             let current = |path: &str| outside(path) && !changed.contains_key(path);
             for (path, problem) in view.problem_files(u32::MAX, current)?.rows {
-                if let Problem::Unread = problem {
-                    skipped.insert(path);
+                match problem {
+                    Problem::Unread => _ = skipped.insert(path),
+                    Problem::Unsupported => _ = elsewhere.unsupported.insert(path),
+                    _ => {}
                 }
             }
             skipped.retain(|path| outside(path));
@@ -229,6 +235,9 @@ impl Engine {
             listing,
             elsewhere,
             read: BTreeMap::new(),
+            modules: OnceCell::new(),
+            unsure: OnceCell::new(),
+            offering: BTreeMap::new(),
             limits: &accepted.limits,
             started,
         };
@@ -260,6 +269,10 @@ impl Engine {
                     if !work.changed.insert(path) {
                         return Err(Failed(FailureCode::InternalError, text));
                     }
+                    // What this attempt found may rest on the file.
+                    work.modules = OnceCell::new();
+                    work.unsure = OnceCell::new();
+                    work.offering.clear();
                 }
             }
         }
@@ -284,8 +297,26 @@ struct Elsewhere {
     changed: bool,
     /// What was indexed there and is still the same.
     indexed: BTreeMap<String, Entry>,
+    /// Those of them that no parser here reads.
+    unsupported: BTreeSet<String>,
     /// Those that are not in the index.
     skipped: BTreeSet<String>,
+}
+
+/// Where the names stand that a file makes its default export.
+pub fn default_exports(grammar: Grammar, bytes: &[u8]) -> Vec<Range<Position>> {
+    if memchr::memmem::find(bytes, b"default").is_none() {
+        return vec![];
+    }
+    let exports = extract(grammar, bytes).exports.into_iter();
+    let exports = exports.filter(|e| e.exported.text == "default");
+    let only = |at: Position| {
+        let column = at.column + 1;
+        at..Position { column, ..at }
+    };
+    let mut places = default_values(grammar, bytes);
+    places.extend(exports.map(|e| only(e.local.at)));
+    places
 }
 
 /// What is in the listing and has no content in any index. Of two names that collide, the one that
@@ -321,6 +352,14 @@ fn lines_in(bytes: &[u8]) -> u32 {
     u32::try_from(lines.max(1)).unwrap_or(u32::MAX)
 }
 
+/// What can hand a symbol on.
+#[derive(Clone)]
+struct Offering {
+    files: BTreeSet<String>,
+    /// What these modules are called where another file imports or exports them.
+    names: BTreeSet<String>,
+}
+
 struct Work<'a> {
     engine: &'a Engine,
     view: &'a View<'a>,
@@ -337,6 +376,12 @@ struct Work<'a> {
     changed: BTreeSet<String>,
     /// The bytes of the files that were opened.
     read: BTreeMap<String, Vec<u8>>,
+    /// The files as modules, in the language of the symbol.
+    modules: OnceCell<Modules>,
+    /// What [`Work::unsure_imports`] found, once it was needed.
+    unsure: OnceCell<Vec<OutsideImport>>,
+    /// What [`Work::modules_that_offer`] found, for a symbol and the file that offers it as well.
+    offering: BTreeMap<(DefinitionKey, Option<String>), (Offering, bool)>,
     limits: &'a Limits,
     started: Instant,
 }
@@ -381,6 +426,13 @@ impl Work<'_> {
             // The files with the name are read as code only if nothing else is in the way.
             if let ([subject], true) = (&definitions[..], gaps.is_empty()) {
                 gaps = self.places_without_record(subject, &names)?;
+                // What holds the symbol gives it under each name that it has itself.
+                for (around, names) in self.namespaces(subject)? {
+                    if !gaps.is_empty() {
+                        break;
+                    }
+                    gaps = self.places_without_record(&around, &names)?;
+                }
             }
         } else {
             let evaluated = self.open_sites(Open::ForAnySubject, u32::MAX)?.rows;
@@ -680,7 +732,7 @@ impl Work<'_> {
                 held.push(grammar(&subject.path)?.language());
                 escapes |= self.is_read_from_the_globals(subject)?;
             }
-            escapes |= self.escapes(subject)? || self.is_passed_on(subject, around)?;
+            escapes |= self.escapes(subject)? || self.modules_that_offer(subject, None)?.1;
         }
         // A module that is loaded by a computed name may be any of them.
         let computed = self.computed_loads(&held)?;
@@ -739,13 +791,13 @@ impl Work<'_> {
         }
         for subject in subjects {
             // Any file can export it, also one outside the requested scope.
-            let exports = self.view.references(subject.key)?.into_iter();
-            let exports = exports.filter(|site| site.kind == EdgeKind::ReExports);
-            let own = (subject.path.clone(), subject.name.at);
-            for (path, at) in std::iter::once(own).chain(exports.map(|s| (s.path, s.name.at))) {
-                if !self.engine.worktree.grant.contains(&path) {
-                    continue;
-                }
+            let mut places =
+                BTreeMap::from([(subject.path.clone(), BTreeSet::from([subject.name.at]))]);
+            for site in self.view.references(subject.key)? {
+                places.entry(site.path).or_default().insert(site.name.at);
+            }
+            places.retain(|path, _| self.engine.worktree.grant.contains(path));
+            for (path, places) in places {
                 let grammar = grammar(&path)?;
                 if grammar.language() != Language::TypeScript {
                     continue;
@@ -764,16 +816,39 @@ impl Work<'_> {
                     _ if !self.scope.contains(&path) => return Ok(true),
                     _ => self.bytes(&path)?,
                 };
-                if memchr::memmem::find(bytes, b"default").is_none() {
-                    continue;
-                }
-                let exports = extract(grammar, bytes).exports;
-                if (exports.iter()).any(|e| e.exported.text == "default" && e.local.at == at) {
+                let mut exported = default_exports(grammar, bytes).into_iter();
+                if exported.any(|place| places.range(place).next().is_some()) {
                     return Ok(true);
                 }
             }
         }
         Ok(false)
+    }
+
+    /// The namespaces that the symbol lies in, each with its names. What lies in a class or an
+    /// object is reached through that.
+    fn namespaces(
+        &mut self,
+        of: &StoredDefinition,
+    ) -> Result<Vec<(StoredDefinition, BTreeSet<String>)>, Stop> {
+        let grant = &self.engine.worktree.grant;
+        let mut found = vec![];
+        for (end, _) in of.qualified_name.match_indices('.') {
+            let around = self.view.definition(&of.path, &of.qualified_name[..end])?;
+            let Some(around) = around.filter(|d| d.kind == SymbolKind::Module) else {
+                return Ok(vec![]);
+            };
+            let names = self.view.names(around.key, |path| grant.contains(path))?;
+            let mut names = BTreeSet::from_iter(names);
+            names.insert(around.name.text.clone());
+            found.push((around, names));
+        }
+        for (around, names) in &mut found {
+            if self.is_default_export(std::slice::from_ref(around), names)? {
+                names.insert("default".into());
+            }
+        }
+        Ok(found)
     }
 
     /// The places that write the subject's name and are neither in the answer nor known to be
@@ -786,6 +861,15 @@ impl Work<'_> {
     ) -> Result<Vec<Gap>, Stop> {
         let about = Subject::new(self.view, subject)?;
         let wanted = Wanted::new(names);
+        let (mut offering, is_passed_on) = self.modules_that_offer(subject, None)?;
+        let escapes = is_passed_on || self.escapes(subject)?;
+        // An error ends the question below.
+        let has_failed = Cell::new(false);
+        let is_sure = || {
+            let has_unsure = self.has_unsure_import(&subject.path);
+            has_failed.set(has_failed.get() || has_unsure.is_err());
+            has_unsure.is_ok_and(|has_unsure| !has_unsure)
+        };
         let code = self
             .indexed
             .keys()
@@ -808,19 +892,41 @@ impl Work<'_> {
             };
             sees_definition |=
                 path == subject.path && places.written.iter().any(|w| w.at == subject.name.at);
-            let without = without_record(&places, &self.view.edges(&path)?, &about);
+            let without = without_record(&places, &self.view.edges(&path)?, &about, &is_sure);
             missing.extend(without.into_iter().map(|at| (path.clone(), at)));
+        }
+        // Used as a value, the subject can have any name in a file that the resolver takes for one
+        // from elsewhere. If not, it is reached there only through a module that offers it.
+        let mut is_outside = false;
+        if has_failed.get() || missing.is_empty() && skipped.is_empty() {
+            is_outside = self.has_unsure_import(&subject.path)?;
+            if is_outside && escapes {
+                let inside = self.unsure_imports(&subject.path)?.iter();
+                let inside = inside.filter(|import| self.scope.contains(&import.path));
+                missing.extend(inside.map(|import| (import.path.clone(), import.at)));
+            } else if is_outside {
+                let (files, passed_on) = self.follow_unsure(subject, offering)?;
+                offering = files;
+                is_outside = passed_on.is_some();
+                let inside = passed_on.filter(|import| self.scope.contains(&import.path));
+                missing.extend(inside.map(|import| (import.path, import.at)));
+            }
         }
         if !sees_definition && !skipped.contains(&subject.path) {
             missing.push((subject.path.clone(), subject.name.at));
         }
         missing.sort();
+        missing.dedup();
         let mut gaps = vec![];
         if !skipped.is_empty() {
             let (paths, total) = first(skipped);
             gaps.push(Gap::SkippedFiles { paths, total });
         }
-        if missing.is_empty() && gaps.is_empty() && self.may_be_renamed_outside(&about, &wanted)? {
+        if missing.is_empty()
+            && gaps.is_empty()
+            && (is_outside
+                || self.may_be_renamed_outside(&about, names, &subject.path, &offering)?)
+        {
             missing.push((subject.path.clone(), subject.name.at));
         }
         if !missing.is_empty() {
@@ -835,12 +941,30 @@ impl Work<'_> {
     }
 
     /// Whether a file in the grant that the request leaves out may give the subject another name,
-    /// in a form that its resolver does not know. The requested files can then use that name, and
-    /// nothing in them says so. The answer does not name such a place.
-    fn may_be_renamed_outside(&mut self, about: &Subject, wanted: &Wanted) -> Result<bool, Stop> {
+    /// in a form that its resolver does not know or in a language that has none. The requested files
+    /// can then use that name, and nothing in them says so. The answer does not name such a place.
+    fn may_be_renamed_outside(
+        &self,
+        about: &Subject,
+        names: &BTreeSet<String>,
+        path_of: &str,
+        offering: &Offering,
+    ) -> Result<bool, Stop> {
+        let wanted = Wanted::new(names);
+        // If this fails, no such record is a proof.
+        let is_sure = &|| {
+            self.has_unsure_import(path_of)
+                .is_ok_and(|has_unsure| !has_unsure)
+        };
+        let unsupported = &self.elsewhere.unsupported;
+        // A file that no parser here reads can also pass a whole module on.
+        let modules = Paths::new(grammar(path_of)?.language(), &offering.files);
+        // It can take the module by the name that another file gives it.
+        let is_named =
+            |bytes: &[u8]| !offering.names.is_empty() && may_name(&offering.names, bytes);
         let files = self.elsewhere.indexed.iter();
         let files: Vec<_> = files
-            .filter(|(path, _)| Grammar::from_path(path).is_some())
+            .filter(|(path, _)| Grammar::from_path(path).is_some() || unsupported.contains(*path))
             .filter_map(|(path, entry)| match entry {
                 Entry::File { sha256 } => Some((path.clone(), sha256)),
                 _ => None,
@@ -851,15 +975,23 @@ impl Work<'_> {
             &self.engine.worktree,
             &files,
             || is_late(wall_ms, started),
-            |path, bytes| wanted.places(Grammar::from_path(path)?, bytes),
+            |path, bytes| match Grammar::from_path(path) {
+                Some(grammar) => wanted.places(grammar, bytes).map(Ok),
+                None => {
+                    let may_be = may_name(names, bytes)
+                        || is_named(bytes)
+                        || modules.may_be_passed_on(bytes);
+                    may_be.then_some(Err(()))
+                }
+            },
         );
         for ((path, _), looked) in files.iter().zip(looked) {
             let places = match looked {
-                Looked::At(Some(places)) => places,
+                Looked::At(Some(Ok(places))) => places,
                 Looked::At(None) => continue,
                 // The caller names the limit.
                 Looked::Late => return Ok(false),
-                Looked::TooLarge | Looked::Changed => return Ok(true),
+                Looked::At(Some(Err(()))) | Looked::TooLarge | Looked::Changed => return Ok(true),
             };
             let calls = places.facts.sites.iter();
             let calls: BTreeSet<_> = calls
@@ -867,12 +999,112 @@ impl Work<'_> {
                 .map(|site| site.name.at)
                 .collect();
             // A direct call gives it no name.
-            let without = without_record(&places, &self.view.edges(path)?, about);
+            let without = without_record(&places, &self.view.edges(path)?, about, is_sure);
             if without.iter().any(|at| !calls.contains(at)) {
                 return Ok(true);
             }
         }
         Ok(false)
+    }
+
+    /// The files that offer the subject, if each import that may be a file here is one, and the first
+    /// place where such an import is used as a whole.
+    fn follow_unsure(
+        &mut self,
+        subject: &StoredDefinition,
+        mut offering: Offering,
+    ) -> Result<(Offering, Option<OutsideImport>), Stop> {
+        let language = grammar(&subject.path)?.language();
+        loop {
+            let modules = Modules::new(language, offering.files.iter().map(String::as_str));
+            let mut more = BTreeSet::new();
+            let mut unsure = self.unsure_imports(&subject.path)?.to_vec();
+            unsure.retain(|import| modules.may_have(&import.module));
+            for import in &unsure {
+                if import.is_passed_on {
+                    return Ok((offering, Some(import.clone())));
+                }
+                if import.is_offered && !offering.files.contains(&import.path) {
+                    more.insert(import.path.clone());
+                }
+                // Another file may use it as a whole.
+                if import.is_offered && self.modules_that_offer(subject, Some(&import.path))?.1 {
+                    return Ok((offering, Some(import.clone())));
+                }
+            }
+            if more.is_empty() {
+                let mut names = offering.names.clone();
+                if language == Language::Python {
+                    // In Python it is also an attribute of the file that imports it. No record says
+                    // what the member of a file is, if the resolver does not know what it stands for
+                    // there. It can be a package that has one of the other modules as its member.
+                    let written = unsure.iter().filter_map(|import| import.name.as_deref());
+                    let written = written.flat_map(|name| name.split('.')).map(str::to_owned);
+                    offering.names.extend(written);
+                    names.clone_from(&offering.names);
+                    names.extend(offering.files.iter().map(|path| module_name(path)));
+                } else if !names.is_empty()
+                    && let Some(again) = unsure.iter().find(|import| import.is_offered)
+                {
+                    // A file that offers a module under a name is offered again, and no record says
+                    // what others do with that name.
+                    return Ok((offering, Some(again.clone())));
+                }
+                // One that is not offered again can still be read: `run(m.inner)`.
+                let mut is_used = false;
+                for name in names {
+                    let files = self.view.whole_name(&name)?;
+                    is_used |= files.iter().any(|path| self.is_indexed(path, language));
+                }
+                let first = unsure.into_iter().next();
+                return Ok((offering, first.filter(|_| is_used)));
+            }
+            for path in more {
+                let found = self.modules_that_offer(subject, Some(&path))?.0;
+                offering.files.extend(found.files);
+                offering.names.extend(found.names);
+                offering.files.insert(path);
+            }
+        }
+    }
+
+    fn modules_here(&self, language: Language) -> &Modules {
+        self.modules.get_or_init(|| {
+            let all = self.indexed.keys().chain(self.elsewhere.indexed.keys());
+            let files = all.filter(|path| !is_listed(path));
+            Modules::new(language, files.map(String::as_str))
+        })
+    }
+
+    /// The imports and loads without a target that may be a file here, in the language of `of` and
+    /// in the files that the caller may read. They come from the index, as the target of each other
+    /// import does.
+    fn unsure_imports(&self, of: &str) -> Result<&[OutsideImport], Stop> {
+        if let Some(found) = self.unsure.get() {
+            return Ok(found);
+        }
+        let language = grammar(of)?.language();
+        let modules = self.modules_here(language);
+        let mut found = self.view.outside_imports()?;
+        found.retain(|import| {
+            self.is_indexed(&import.path, language) && modules.may_be_unsure(&import.module)
+        });
+        Ok(self.unsure.get_or_init(|| found))
+    }
+
+    /// Whether the caller may read the file, it is in the language, and the index knows what is in
+    /// it now. A changed file is a reason of its own.
+    fn is_indexed(&self, path: &str, language: Language) -> bool {
+        let is_current = match self.scope.contains(path) {
+            true => self.is_current(path),
+            false => self.elsewhere.indexed.contains_key(path),
+        };
+        is_current && Grammar::from_path(path).is_some_and(|g| g.language() == language)
+    }
+
+    /// Whether any file has such an import.
+    fn has_unsure_import(&self, of: &str) -> Result<bool, Stop> {
+        Ok(!self.unsure_imports(of)?.is_empty())
     }
 
     /// Lists the loads in the requested files and counts all of them.
@@ -946,28 +1178,40 @@ impl Work<'_> {
         Ok(modules)
     }
 
-    /// Whether a module that can hand the symbol on is used other than as `module.name`, an
-    /// import or a re-export. Each symbol that it offers is then used as a value (ZEXP-107,
-    /// EXP-COV-002). The modules are those around it, and those that import or export it or one
+    /// The files whose modules can hand the symbol on, and whether one of these modules is used
+    /// other than as `module.name`, an import or a re-export. Each symbol that it offers is then
+    /// used as a value (ZEXP-107, EXP-COV-002), and the files are not all of them. The modules are
+    /// those around the symbol, that of the file `also`, and those that import or export it or one
     /// of them again. A use outside the requested scope counts too.
-    fn is_passed_on(
-        &self,
+    fn modules_that_offer(
+        &mut self,
         subject: &StoredDefinition,
-        mut modules: Vec<(String, String)>,
-    ) -> Result<bool, Stop> {
-        if modules.is_empty() {
-            return Ok(false);
+        also: Option<&str>,
+    ) -> Result<(Offering, bool), Stop> {
+        let asked = (subject.key, also.map(str::to_owned));
+        if let Some(found) = self.offering.get(&asked) {
+            return Ok(found.clone());
         }
+        let mut modules = self.modules_around(subject)?;
+        if modules.is_empty() {
+            let files = BTreeSet::from([subject.path.clone()]);
+            let names = BTreeSet::new();
+            return Ok((Offering { files, names }, false));
+        }
+        modules.extend(also.map(|path| (path.to_owned(), String::new())));
         let grant = &self.engine.worktree.grant;
         // In Python an imported name is one of the module's own.
         let python = grammar(&subject.path)?.language() == Language::Python;
         let offering = |key| -> Result<_, Stop> {
             let paths = self.view.offered_by(key, python)?.into_iter();
-            let paths = paths.filter(|path| grant.contains(path));
-            Ok(paths.map(|path| (path, String::new())))
+            Ok(paths.filter(|(path, _)| grant.contains(path)))
         };
-        modules.extend(offering(subject.key)?);
+        let file = |(path, _)| (path, String::new());
+        modules.extend(offering(subject.key)?.map(file));
+        let mut names = BTreeSet::new();
         let mut seen = BTreeSet::new();
+        let mut is_passed_on = false;
+        // One that is passed on answers the second question only. The callers need all the files.
         while let Some((path, name)) = modules.pop() {
             if !seen.insert((path.clone(), name.clone())) {
                 continue;
@@ -988,11 +1232,10 @@ impl Work<'_> {
             let Some(module) = self.view.definition(&path, &name)? else {
                 continue;
             };
-            let sites = self.view.passed_on(module.key)?;
-            if sites.iter().any(|s| grant.contains(&s.path))
-                || self.is_held_by_an_import(module.key)?
-            {
-                return Ok(true);
+            if !is_passed_on {
+                let sites = self.view.passed_on(module.key)?;
+                is_passed_on = sites.iter().any(|s| grant.contains(&s.path))
+                    || self.is_held_by_an_import(module.key)?;
             }
             // A namespace of a TypeScript script is a name in every other file, and no edge
             // leads there from where it is written without a link.
@@ -1006,13 +1249,28 @@ impl Work<'_> {
                 modules.extend(same.map(|d| (d.path, d.qualified_name)));
                 let elsewhere = |other: &str| other != path && grant.contains(other);
                 let open = self.view.open_sites(Open::Named(last), 1, elsewhere)?;
-                if !open.rows.is_empty() {
-                    return Ok(true);
-                }
+                is_passed_on |= !open.rows.is_empty();
             }
-            modules.extend(offering(module.key)?);
+            let by: Vec<_> = offering(module.key)?.collect();
+            names.extend(by.iter().filter_map(|(_, name)| name.clone()));
+            modules.extend(by.into_iter().map(file));
         }
-        Ok(false)
+        // `const { inner: kept } = require("./outer")` keeps the module `inner`. What a load gives is
+        // not followed, so the place is open and has only the name. Python's rule for a load counts
+        // each member that is kept.
+        if !python {
+            for name in &names {
+                if is_passed_on {
+                    break;
+                }
+                let kept = self.view.kept_by_name(name)?;
+                is_passed_on = kept.iter().any(|path| grant.contains(path));
+            }
+        }
+        let files = seen.into_iter().map(|(path, _)| path).collect();
+        let found = (Offering { files, names }, is_passed_on);
+        self.offering.insert(asked, found.clone());
+        Ok(found)
     }
 
     /// The places that load a module of one of these languages by a computed path. Any module of

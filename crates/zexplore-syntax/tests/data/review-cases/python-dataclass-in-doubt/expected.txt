@@ -24,3 +24,8 @@ a.py:69 a references Syntactic -> a.py#Good.a
 a.py:79 a references Inferred -> a.py#More.a
 a.py:79 b references Inferred -> a.py#More.b
 a.py:80 a references Syntactic -> a.py#Real.a
+# What Made and HELD["k"] hold is not known. It may have a __new__ or a metaclass, also for Through,
+# which has it by way of Between.
+a.py:93 a references Inferred -> a.py#OfMade.a
+a.py:94 a references Inferred -> a.py#OfHeld.a
+a.py:95 a references Inferred -> a.py#Through.a

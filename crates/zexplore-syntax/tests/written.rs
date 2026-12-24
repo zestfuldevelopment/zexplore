@@ -58,6 +58,20 @@ fn exp_cov_003_every_place_in_python_is_sorted() {
             ("lambda parse: 1", Some(Declares)),
             ("(parse := 1)", Some(Declares)),
             ("match a:\n  case parse: pass", Some(Declares)),
+            // A type parameter, and what only looks like one.
+            ("def f[parse](a): pass", Some(Declares)),
+            ("class C[A, parse]: pass", Some(Declares)),
+            ("def f[parse: int](a): pass", Some(Declares)),
+            ("def f[*parse](a): pass", Some(Declares)),
+            ("def f[**parse](a): pass", Some(Declares)),
+            ("type A[parse] = int", Some(Declares)),
+            ("type A[parse: int] = int", Some(Declares)),
+            ("def f[T: parse](a): pass", Some(Code)),
+            ("def f[T: list[parse]](a): pass", Some(Code)),
+            ("def f(a: list[parse]): pass", Some(Code)),
+            ("a: parse[int] = 1", Some(Code)),
+            ("type A[T] = list[parse]", Some(Code)),
+            ("type parse[T] = int", Some(Code)),
             // A target that is no plain name, a default, an annotation and a compared value.
             ("parse[0] = 1", Some(Code)),
             ("def f(a=parse): pass", Some(Code)),
@@ -96,8 +110,8 @@ fn exp_cov_003_every_place_in_python_is_sorted() {
 #[test]
 fn exp_cov_003_every_place_in_typescript_is_sorted() {
     use What::{
-        Code, Declares, DeclaresType, Key, Member, Naming, NotFollowed, Signature, Type,
-        VariableAndKey,
+        Code, Declares, DeclaresType, Key, Member, Naming, NamingMember, NotFollowed, Signature,
+        Type, VariableAndKey,
     };
     check(
         Grammar::TypeScript,
@@ -155,7 +169,11 @@ fn exp_cov_003_every_place_in_typescript_is_sorted() {
             // Strings.
             ("x = 'parse'", Some(Naming)),
             ("x = `parse`", Some(Naming)),
-            ("x['parse']", Some(Naming)),
+            ("x['parse']", Some(NamingMember)),
+            ("const { 'parse': a } = b", Some(NamingMember)),
+            ("import { 'parse' as a } from 'b'", Some(NamingMember)),
+            ("let a: B['parse']", Some(NamingMember)),
+            ("x['parse' + a]", Some(Naming)),
             ("type A = Pick<B, 'parse'>", Some(Naming)),
             ("x = 'p\\u{61}rse'", Some(Naming)),
             // Half of a character and a whole one.

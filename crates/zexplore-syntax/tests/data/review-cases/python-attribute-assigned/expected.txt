@@ -2,3 +2,4 @@
 # so a call of it runs something else. close is never assigned.
 a.py:5 read calls Unresolved unresolved FunctionValue [a.py#A.read]
 a.py:6 close calls Syntactic -> a.py#A.close
+a.py:9 read references Inferred -> a.py#A.read

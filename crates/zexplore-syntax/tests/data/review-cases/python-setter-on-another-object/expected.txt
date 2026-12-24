@@ -1,7 +1,15 @@
 # box and made are instances, so the setter of value runs. size has no setter, so its assignment
 # fails, and it stays too. Nothing says that other is no class, and kind is one: on a class the
 # assignment replaces the property.
+a.py:4 value references Syntactic -> a.py#Box.value
+a.py:10 held references Inferred -> a.py#Box.held
+a.py:14 depth references Inferred -> a.py#Box.depth
 a.py:17 value references Syntactic -> a.py#Box.value
 a.py:17 size references Syntactic -> a.py#Box.size
 a.py:17 held references Inferred -> a.py#Box.held
 a.py:17 depth references Inferred -> a.py#Box.depth
+a.py:19 value references Inferred -> a.py#Box.value
+a.py:20 size references Inferred -> a.py#Box.size
+a.py:22 value references Inferred -> a.py#Box.value
+a.py:24 held references Unresolved unresolved UntypedReceiver
+a.py:25 depth references Unresolved unresolved UntypedReceiver

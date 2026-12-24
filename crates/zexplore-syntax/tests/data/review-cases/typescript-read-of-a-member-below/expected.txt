@@ -1,0 +1,48 @@
+# `this` in a method of Up can be a Low or a Lower. Both have their own val, size comes from Low
+# and far only from Lower, a subclass of a subclass. So each read and write of them names all that
+# can be meant, and so does make. Nothing below has its own vals, and Low only writes to held and
+# wide, which are the field and the accessor of Up. Those stay with Up. Low puts a function in the
+# place of turn, so no use of it is certain. Other is not related and has the same names. Shape only
+# implements Up, so its vals is none of a method of Up. `new Up()` is no subclass, and a call of
+# what a field or getter holds has no known target.
+low.ts:1 Up imports Syntactic -> up.ts#Up
+low.ts:2 Up implements Syntactic -> up.ts#Up
+low.ts:5 size overrides Syntactic -> up.ts#Up.size
+low.ts:7 make overrides Syntactic -> up.ts#Up.make
+low.ts:8 turn references Inferred -> up.ts#Up.turn
+low.ts:8 wide references Syntactic -> up.ts#Up.wide
+low.ts:9 held references Syntactic -> up.ts#Up.held
+low.ts:9 val references Syntactic ~> low.ts#Low.val [low.ts#Lower.val]
+low.ts:9 far references Syntactic ~> up.ts#Up.far [low.ts#Lower.far]
+low.ts:9 make references Syntactic -> up.ts#Up.make
+low.ts:11 Low implements Syntactic -> low.ts#Low
+up.ts:13 val references Syntactic ~> up.ts#Up.val [low.ts#Low.val, low.ts#Lower.val]
+up.ts:13 vals references Syntactic -> up.ts#Up.vals
+up.ts:13 size references Syntactic ~> up.ts#Up.size [low.ts#Low.size]
+up.ts:13 make references Syntactic ~> up.ts#Up.make [low.ts#Low.make]
+up.ts:13 far references Syntactic ~> up.ts#Up.far [low.ts#Lower.far]
+up.ts:14 val references Syntactic ~> up.ts#Up.val [low.ts#Low.val, low.ts#Lower.val]
+up.ts:14 vals references Syntactic -> up.ts#Up.vals
+up.ts:14 held references Syntactic -> up.ts#Up.held
+up.ts:14 size references Syntactic ~> up.ts#Up.size [low.ts#Low.size]
+up.ts:15 val calls Unresolved unresolved FunctionValue
+up.ts:15 val references Inferred -> up.ts#Up.val
+up.ts:15 size calls Unresolved unresolved FunctionValue
+up.ts:15 size references Inferred -> up.ts#Up.size
+up.ts:15 make calls Syntactic ~> up.ts#Up.make [low.ts#Low.make]
+up.ts:15 vals calls Unresolved unresolved FunctionValue
+up.ts:15 vals references Syntactic -> up.ts#Up.vals
+up.ts:16 turn calls Unresolved unresolved FunctionValue [up.ts#Up.turn]
+up.ts:16 turn references Inferred -> up.ts#Up.turn
+up.ts:16 wide references Syntactic -> up.ts#Up.wide
+up.ts:17 kind references Syntactic ~> up.ts#Up.kind [low.ts#Low.kind]
+up.ts:19 val references Syntactic -> up.ts#Other.val
+up.ts:19 size references Syntactic -> up.ts#Other.size
+up.ts:19 make references Syntactic -> up.ts#Other.make
+up.ts:20 Up implements Syntactic -> up.ts#Up
+up.ts:20 read overrides Syntactic -> up.ts#Up.read
+up.ts:20 vals references Syntactic -> up.ts#Shape.vals
+up.ts:21 Up calls Syntactic -> up.ts#Up
+up.ts:21 val references Inferred -> up.ts#Up.val
+up.ts:22 Up calls Syntactic -> up.ts#Up
+up.ts:22 size references Inferred -> up.ts#Up.size

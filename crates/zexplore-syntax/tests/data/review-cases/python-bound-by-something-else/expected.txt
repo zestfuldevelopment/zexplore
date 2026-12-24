@@ -2,6 +2,7 @@
 # has, and stars is not one of them.
 a.py:2 pick calls Syntactic -> a.py#pick
 a.py:4 pick calls Unresolved unresolved Ambiguous
+a.py:6 picks references Syntactic -> a.py#picks
 a.py:7 picks calls Unresolved unresolved Ambiguous
 a.py:11 star calls Syntactic -> other.py#star
 a.py:12 stars calls Syntactic -> a.py#stars

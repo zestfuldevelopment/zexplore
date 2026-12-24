@@ -23,9 +23,11 @@ use crate::facts::{
 /// How deep the walkers follow the parse tree. Parts below this are counted and left out.
 const MAX_DEPTH: u32 = 1000;
 
-/// The walkers recurse, and a debug build needs some 6 KiB a level. A main thread on Windows has
-/// 1 MiB, so they run on a thread with a stack that holds [`MAX_DEPTH`] levels.
-const WALKER_STACK: usize = 16 << 20;
+/// The walkers recurse, and a debug build needs up to 17 KiB a level: it adds up what each branch of
+/// a walker keeps, so every new form costs a little. A main thread on Windows has 1 MiB, so they
+/// run on a thread with a stack that holds [`MAX_DEPTH`] levels twice, which a test measures. Only
+/// what is used of it takes memory.
+const WALKER_STACK: usize = 40 << 20;
 
 /// The grammar that reads a file.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -281,8 +283,10 @@ fn new_scope(parent: Option<ScopeId>, kind: ScopeKind) -> Scope {
         definition: None,
         type_name: None,
         bases: Vec::new(),
+        unknown_bases: Vec::new(),
         names: BTreeMap::new(),
         reassigned: BTreeSet::new(),
+        is_static: false,
     }
 }
 
@@ -431,6 +435,7 @@ impl Builder<'_> {
         self.facts.definitions.push(Definition {
             kind,
             property: false,
+            is_static: false,
             extent,
             name,
             qualified_name,
@@ -811,6 +816,78 @@ impl Builder<'_> {
     }
 
     fn cut_off(&mut self) {
+        #[cfg(test)]
+        tests::note_depth();
         self.facts.gaps.depth_cutoffs += 1;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::cell::Cell;
+
+    thread_local! {
+        /// The lowest place of the stack at which a walker stopped because of the depth.
+        static DEEPEST: Cell<usize> = const { Cell::new(usize::MAX) };
+    }
+
+    /// Where the stack is now.
+    fn place() -> usize {
+        let here = 0_u8;
+        std::ptr::from_ref(std::hint::black_box(&here)) as usize
+    }
+
+    pub fn note_depth() {
+        DEEPEST.set(DEEPEST.get().min(place()));
+    }
+
+    /// EXP-COV-002: a file that is nested as deep as the walkers go takes at most half of their
+    /// stack. A new form in a walker can cost more than it seems, and too much ends the program.
+    #[test]
+    fn exp_cov_002_the_deepest_nesting_takes_at_most_half_of_the_stack() {
+        let deep = |open: &str, close: &str| {
+            let times = 2 * MAX_DEPTH as usize;
+            format!("{}x{}", open.repeat(times), close.repeat(times))
+        };
+        for (grammar, source) in [
+            (Grammar::Rust, format!("fn f() {{ {} }}", deep("(", ")"))),
+            (Grammar::Rust, format!("fn f() {}", deep("{", "}"))),
+            (
+                Grammar::Rust,
+                format!("fn f() {{ a{}; }}", ".b()".repeat(2000)),
+            ),
+            (Grammar::TypeScript, format!("f({});", deep("[", "]"))),
+            (Grammar::TypeScript, format!("a{};", ".b()".repeat(2000))),
+            (
+                Grammar::TypeScript,
+                format!("f({});", deep("() => { const a = ", "; }")),
+            ),
+            (
+                Grammar::TypeScript,
+                format!("f({});", deep("class { a = ", "; }")),
+            ),
+            (Grammar::TypeScript, format!("f({});", deep("{ a: ", "}"))),
+            (Grammar::Tsx, format!("const x = {};", deep("<a>", "</a>"))),
+            (Grammar::Python, format!("x = {}\n", deep("[", "]"))),
+            (Grammar::Python, format!("a{}\n", ".b()".repeat(2000))),
+        ] {
+            let used = on_walker_thread(|| {
+                let top = place();
+                let facts = on_this_thread(grammar, source.as_bytes());
+                assert!(
+                    facts.gaps.depth_cutoffs > 0,
+                    "{grammar:?} {}",
+                    &source[..20]
+                );
+                top - DEEPEST.get()
+            });
+            println!("{grammar:?} {:20} {:6} KiB", &source[..20], used >> 10);
+            assert!(
+                used <= WALKER_STACK / 2,
+                "{grammar:?} {}: {used}",
+                &source[..20]
+            );
+        }
     }
 }

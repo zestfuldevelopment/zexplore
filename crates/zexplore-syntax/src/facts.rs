@@ -67,6 +67,9 @@ pub struct Definition {
     /// A method that runs when the name is read or assigned: a getter, a setter or both.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub property: bool,
+    /// A `static` member of a TypeScript class, which is on the class and not on its objects.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub is_static: bool,
     pub name: Token,
     /// The name with its containers, as in the label IDs: `<FileSource as Source>.read`.
     pub qualified_name: String,
@@ -165,12 +168,20 @@ pub struct Scope {
     pub type_name: Option<String>,
     /// Supertypes as written. For a Rust `impl Trait for Type` block, the trait.
     pub bases: Vec<String>,
+    /// The places of the Python base classes that no name stands for, counted among all bases
+    /// without the keywords: 0 in `class A(make_base(), B)`. They are no uses and have no site.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unknown_bases: Vec<usize>,
     /// Every declaration of a name, in source order. `if` and `else`, or two `#[cfg]` items, can
     /// declare one name twice, and the resolver then gives no edge.
     pub names: BTreeMap<String, Vec<Binding>>,
     /// In a type's body: the members that a method assigns on its own object, as in
     /// `self.read = f`. A method of that name may not be what runs.
     pub reassigned: BTreeSet<String>,
+    /// Whether `this` in here is a TypeScript class itself: a static method, the value of a
+    /// static field, or a static block.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub is_static: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -308,6 +319,10 @@ pub struct ModuleUses {
     /// class body, or in a function that takes its `locals()`.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub held_imports: BTreeSet<Position>,
+    /// The names at the places of `whole` with all that is written before them: `pkg.first` in
+    /// `register(pkg.first)`. One that starts with a dot begins with something else than a name.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub whole_paths: BTreeSet<String>,
 }
 
 impl ModuleUses {

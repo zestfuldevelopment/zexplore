@@ -1,0 +1,23 @@
+# A write on an object takes the place of a cached_property, which has no setter: the next read gives
+# the object's own value. So no use of val and held is certain, because Low.fill writes to them. A
+# write to a property runs its setter, and size stays certain. Nothing writes to vals, of which there
+# are two that are not related.
+a.py:1 cached_property imports Syntactic external
+a.py:3 functional imports Syntactic external
+a.py:7 cached_property calls Syntactic external
+a.py:11 functional references Syntactic external
+a.py:11 cached_property calls Syntactic external
+a.py:15 cached_property calls Syntactic external
+a.py:19 property calls Syntactic external
+a.py:23 size references Syntactic -> a.py#Up.size
+a.py:23 setter calls Syntactic external
+a.py:28 val references Inferred -> a.py#Up.val
+a.py:28 held references Inferred -> a.py#Up.held
+a.py:28 vals references Syntactic -> a.py#Up.vals
+a.py:28 size references Syntactic -> a.py#Up.size
+a.py:31 Up implements Syntactic -> a.py#Up
+a.py:33 val references Inferred -> a.py#Up.val
+a.py:34 held references Inferred -> a.py#Up.held
+a.py:35 size references Syntactic -> a.py#Up.size
+a.py:39 cached_property calls Syntactic external
+a.py:44 vals references Syntactic -> a.py#Other.vals

@@ -169,18 +169,18 @@ fn exp_res_008_files_of_other_versions_keep_every_byte() {
 #[test]
 fn exp_res_008_an_unusable_index_names_the_version_found() {
     let dir = Dir::new("unusable");
-    sqlite_file(&dir.index(""), APPLICATION_ID, 7);
+    sqlite_file(&dir.index(""), APPLICATION_ID, FORMAT + 1);
     let found = read(&dir).unwrap_err();
-    assert!(matches!(found, OpenError::Unusable { version: Some(7) }));
+    assert!(matches!(found, OpenError::Unusable { version: Some(v) } if v == FORMAT + 1));
 }
 
 #[test]
 fn exp_res_008_a_file_of_unknown_kind_does_not_hide_the_version_found() {
     let dir = Dir::new("versions");
-    sqlite_file(&dir.index(""), APPLICATION_ID, 7);
+    sqlite_file(&dir.index(""), APPLICATION_ID, FORMAT + 1);
     fs::write(dir.index("-2"), "something else").unwrap();
     let found = read(&dir).unwrap_err();
-    assert!(matches!(found, OpenError::Unusable { version: Some(7) }));
+    assert!(matches!(found, OpenError::Unusable { version: Some(v) } if v == FORMAT + 1));
 }
 
 #[test]
@@ -349,7 +349,7 @@ fn exp_res_006_a_read_only_location_gains_no_file() {
 fn exp_res_008_without_write_access_the_version_found_is_reported() {
     use std::os::unix::fs::PermissionsExt;
     let dir = Dir::new("read-only-version");
-    sqlite_file(&dir.index(""), APPLICATION_ID, 7);
+    sqlite_file(&dir.index(""), APPLICATION_ID, FORMAT + 1);
     let before = dir.all();
     let allow = |mode| fs::set_permissions(&dir.0, fs::Permissions::from_mode(mode)).unwrap();
     allow(0o500);
@@ -362,7 +362,7 @@ fn exp_res_008_without_write_access_the_version_found_is_reported() {
     allow(0o700);
     for found in [read, build] {
         assert!(
-            matches!(found, Err(OpenError::Unusable { version: Some(7) })),
+            matches!(found, Err(OpenError::Unusable { version: Some(v) }) if v == FORMAT + 1),
             "{found:?}"
         );
     }

@@ -1,3 +1,4 @@
+src/lib.rs:5 PICK references Syntactic -> src/lib.rs#PICK
 # A call through a function pointer is open, whether it is assigned again or not.
 src/lib.rs:6 PICK calls Unresolved unresolved FunctionValue
 src/lib.rs:6 PICK references Syntactic -> src/lib.rs#PICK
