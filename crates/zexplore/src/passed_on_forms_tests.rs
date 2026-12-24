@@ -1810,15 +1810,93 @@ fn exp_cov_002_the_submodule_that_loads_is_a_loader_module_too() {
         "from importlib import util\nf = getattr(util, 'module_from_spec')\nregister(f(spec))\n",
         "from importlib import util as u\nregister(u)\n",
         "import importlib\nu = getattr(importlib, 'util')\nregister(u)\n",
+        "import importlib.util\nregister(importlib.util.find_spec)\n",
+        "import importlib.util\nregister(getattr(importlib.util, 'find_spec'))\n",
     ];
     let closed = [
         "import importlib.util\nimportlib.util.find_spec('x')\n",
         "from importlib import util\nutil.find_spec('x')\n",
-        "import importlib.util\nregister(importlib.util.find_spec)\n",
-        "import importlib.util\nregister(getattr(importlib.util, 'find_spec'))\n",
         "import importlib.util\nif hasattr(importlib.util, 'find_spec'):\n    pass\n",
         "import importlib.util\npatch.object(importlib.util, 'module_from_spec')\n",
         "from importlib import util\ndef f(util):\n    util = 1\n",
+    ];
+    let cases =
+        (open.iter().map(|main| (*main, true))).chain(closed.iter().map(|main| (*main, false)));
+    let mut wrong = vec![];
+    for (body, expected) in cases {
+        let main = format!("{body}{run}");
+        for (first, last) in [("a.py", "main.py"), ("app/a.py", "app/main.py")] {
+            if is_open(&[(first, PYTHON), (last, &main)]) != expected {
+                wrong.push(format!("{first} {body}: expected open = {expected}"));
+            }
+        }
+    }
+    assert_eq!(wrong, Vec::<String>::new());
+}
+
+#[test]
+fn exp_cov_002_a_call_of_a_module_that_can_load_loads_by_a_computed_name() {
+    let run = "def run(o):\n    o.go()\n";
+    let open = [
+        "import importlib.machinery\nm = importlib.machinery.SourceFileLoader(n, p).load_module()\nregister(m)\n",
+        "import importlib.machinery\nimportlib.machinery.SourceFileLoader(n, p)\n",
+        "from importlib.machinery import SourceFileLoader\nSourceFileLoader(n, p)\n",
+        "from importlib.machinery import SourceFileLoader as L\nregister(L)\n",
+        "import importlib.machinery\nregister(importlib.machinery)\n",
+        "from importlib import machinery\nregister(machinery)\n",
+        "import importlib.util\nspec = importlib.util.spec_from_file_location(n, p)\n",
+        "import importlib.util\nspec = importlib.util.find_spec(n)\n",
+        "import importlib.util\nregister(importlib.util.find_spec(n))\n",
+        "import importlib.util\nx = importlib.util.find_spec(n).loader\n",
+        "import importlib.util\nx = y or importlib.util.find_spec(n)\n",
+        "import pkgutil\npkgutil.resolve_name(n)\n",
+        "from pkgutil import resolve_name as r\nr(n)\n",
+        "import pkgutil\nf = pkgutil.resolve_name\n",
+        "import pkgutil\nfor f in pkgutil.walk_packages(p):\n    register(f)\n",
+        "import pkgutil\nregister(pkgutil)\n",
+        "import pkgutil as pk\npk.get_loader(n)\n",
+        "from pkgutil import *\n",
+        "import zipimport\nzipimport.zipimporter(p)\n",
+        "import zipimport\nz = zipimport\n",
+        "import imp\nimp.load_source(n, p)\n",
+        "import pydoc\npydoc.locate(n)\n",
+        "from imp import load_source\nload_source(n, p)\n",
+        "import imp\nregister(imp.find_module)\n",
+        "import runpy\nrunpy.run_path(p)\n",
+        "import importlib.metadata\nfor e in importlib.metadata.entry_points(group='g'):\n    register(e)\n",
+        "from importlib.metadata import entry_points\nentry_points()\n",
+        "from importlib import metadata\nx = metadata.distribution(n).entry_points\n",
+        "__import__('pkgutil').resolve_name(n)\n",
+        "from importlib import import_module\nimport_module('runpy').run_path(p)\n",
+        "import sys\nregister(sys.modules['pkgutil'])\n",
+        "import mid\nmid.pkgutil.resolve_name(n)\n",
+        "from mid import pkgutil\npkgutil.resolve_name(n)\n",
+        "loader.load_module(n)\n",
+        "module.__loader__.exec_module(m)\n",
+    ];
+    // What only looks, and what names a class or a type of such a module.
+    let closed = [
+        "import importlib.metadata\nimportlib.metadata.version('x')\n",
+        "from importlib.metadata import version\nregister(version)\n",
+        "from importlib import metadata\nregister(metadata)\n",
+        "import importlib.resources\nregister(importlib.resources.files('x'))\n",
+        "from importlib import resources\nresources.files('x')\n",
+        "import pkgutil\nfor m in pkgutil.iter_modules(p):\n    register(m.name)\n",
+        "__path__ = __import__('pkgutil').extend_path(__path__, __name__)\n",
+        "import importlib.util\nif importlib.util.find_spec('x') is None:\n    pass\n",
+        "import importlib.util\nif importlib.util.find_spec('x'):\n    pass\n",
+        "import importlib.util\nif y and not importlib.util.find_spec('x'):\n    pass\n",
+        "import importlib.util\nx = importlib.util.find_spec('x') is not None\n",
+        "import importlib\nimportlib.invalidate_caches()\n",
+        "from importlib.util import find_spec as fs\nif fs('x'):\n    pass\n",
+        "from importlib import metadata as md\nmd.version('x')\n",
+        "import importlib\nimportlib.reload(m)\n",
+        "import importlib.abc\nclass F(importlib.abc.MetaPathFinder):\n    pass\n",
+        "import importlib.machinery\ndef f(s: importlib.machinery.ModuleSpec):\n    pass\n",
+        "import importlib.metadata\ntry:\n    pass\nexcept importlib.metadata.PackageNotFoundError:\n    pass\n",
+        "import importlib.machinery\nif isinstance(x, importlib.machinery.SourceFileLoader):\n    pass\n",
+        "import imp_tools\nimp_tools.load_source(n)\n",
+        "def f(imp):\n    imp.load_source(1)\n",
     ];
     let cases =
         (open.iter().map(|main| (*main, true))).chain(closed.iter().map(|main| (*main, false)));

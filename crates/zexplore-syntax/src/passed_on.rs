@@ -75,6 +75,9 @@ pub(crate) fn modules(
         }
         match loaded(here, language, source, &python, at_top) {
             Some(Load::Written(text, path)) => {
+                if language == Language::Python && gives_a_loading_module(here, source, &text) {
+                    found.computed_loads.push(position(node));
+                }
                 let at = position(path);
                 loaded_paths.insert(at);
                 if is_kept_whole(here, language, source, has_builtins) {
@@ -833,6 +836,9 @@ struct PythonNames<'s> {
     globals: BTreeSet<&'s [u8]>,
     /// Which of `sys` and `importlib` the file imports under these names.
     loaders: BTreeSet<&'s [u8]>,
+    /// What each name stands for that an import binds to a module that can load code, or to a
+    /// part of one.
+    bound: BTreeMap<&'s [u8], String>,
 }
 
 fn python_names<'s>(root: Node, source: &'s [u8]) -> PythonNames<'s> {
@@ -841,6 +847,7 @@ fn python_names<'s>(root: Node, source: &'s [u8]) -> PythonNames<'s> {
         tables: vec!["sys.modules".to_owned()],
         globals: BTreeSet::new(),
         loaders: BTreeSet::new(),
+        bound: BTreeMap::new(),
     };
     each_node(root, |here| {
         let node = here.node;
@@ -860,6 +867,7 @@ fn python_names<'s>(root: Node, source: &'s [u8]) -> PythonNames<'s> {
                     {
                         found.loaders.insert(first);
                     }
+                    bind_a_loading_name(name, None, source, &mut found.bound);
                 }
             }
             "global_statement" => {
@@ -868,21 +876,8 @@ fn python_names<'s>(root: Node, source: &'s [u8]) -> PythonNames<'s> {
             }
             "import_from_statement" => {
                 let of_sys = node.child_by_field_name("module_name");
-                if of_sys.is_some_and(|m| text(m) == b"importlib") {
-                    for name in node.children_by_field_name("name", &mut cursor) {
-                        let (imported, known_as) = match name.kind() {
-                            "aliased_import" => (
-                                name.child_by_field_name("name"),
-                                name.child_by_field_name("alias"),
-                            ),
-                            _ => (Some(name), Some(name)),
-                        };
-                        if imported.is_some_and(|n| text(n) == b"util")
-                            && let Some(known_as) = known_as
-                        {
-                            found.loaders.insert(text(known_as));
-                        }
-                    }
+                for name in node.children_by_field_name("name", &mut cursor) {
+                    bind_a_loading_name(name, of_sys, source, &mut found.bound);
                 }
                 if of_sys.is_some_and(|m| text(m) == b"sys") {
                     let mut listed = node.children_by_field_name("name", &mut cursor);
@@ -1066,6 +1061,158 @@ fn short_text<'s>(node: Node, source: &'s [u8]) -> &'s str {
     std::str::from_utf8(&source[range]).unwrap_or_default()
 }
 
+/// The modules of the standard library that can load code (ZEXP-132).
+const LOADING: [&str; 6] = ["importlib", "runpy", "pkgutil", "zipimport", "imp", "pydoc"];
+
+fn is_loading(name: &str) -> bool {
+    LOADING.contains(&name.split('.').next().unwrap_or_default())
+}
+
+/// Records what a name of an import stands for, if that is in a module that can load code.
+/// `from` is the module of a `from` import.
+fn bind_a_loading_name<'s>(
+    name: Node,
+    from: Option<Node>,
+    source: &'s [u8],
+    bound: &mut BTreeMap<&'s [u8], String>,
+) {
+    let renamed = name.kind() == "aliased_import";
+    let (imported, alias) = match renamed {
+        true => (
+            name.child_by_field_name("name"),
+            name.child_by_field_name("alias"),
+        ),
+        false => (Some(name), None),
+    };
+    let text = |n: Node| &source[n.byte_range()];
+    let Some(imported) = imported.and_then(|n| std::str::from_utf8(text(n)).ok()) else {
+        return;
+    };
+    let from = from.and_then(|n| std::str::from_utf8(text(n)).ok());
+    let first = imported.split('.').next().unwrap_or_default();
+    let stands_for = match from {
+        // `from mid import pkgutil` gives the module that another file imports.
+        Some(from) if is_loading(from) => format!("{from}.{imported}"),
+        _ if renamed => imported.to_owned(),
+        // `import a.b` binds `a`.
+        _ => first.to_owned(),
+    };
+    if !is_loading(&stands_for) {
+        return;
+    }
+    let known_as = match alias {
+        Some(alias) => text(alias),
+        None => &source[name.start_byte()..name.start_byte() + first.len()],
+    };
+    bound.insert(known_as, stands_for);
+}
+
+/// What a chain such as `util.find_spec` names in a module that can load code.
+fn in_a_loading_module(chain: &str, bound: &BTreeMap<&[u8], String>) -> Option<String> {
+    // Most names are one word that no import binds, and every node is asked about.
+    if !chain.contains('.') && !bound.contains_key(chain.as_bytes()) {
+        return None;
+    }
+    let chain: String = chain.split_whitespace().collect();
+    // Only names with dots between them: not what is read from a call or a subscript.
+    if !(chain.chars()).all(|c| c == '.' || c == '_' || c.is_alphanumeric()) {
+        return None;
+    }
+    let (head, rest) = chain.split_at(chain.find('.').unwrap_or(chain.len()));
+    if let Some(stands_for) = bound.get(head.as_bytes()) {
+        return Some(format!("{stands_for}{rest}"));
+    }
+    // `mid.pkgutil` is the module that another file imports. An attribute `imp` may be anything.
+    let another = |at: usize| {
+        let after = &chain[at + 1..];
+        let name = after.split('.').next().unwrap_or_default();
+        (name != "imp" && LOADING.contains(&name)).then(|| after.to_owned())
+    };
+    chain.match_indices('.').find_map(|(at, _)| another(at))
+}
+
+/// Whether the member of such a module only looks, and gives nothing that loads. `reload` runs
+/// again a module that whoever calls it holds already.
+fn only_looks(name: &str) -> bool {
+    let is_in = |module: &str| {
+        name.strip_prefix(module)
+            .is_some_and(|rest| rest.is_empty() || rest.starts_with('.'))
+    };
+    // An entry point loads what it names.
+    let gives_entry_points = name.contains(".entry_points") || name.contains(".EntryPoint");
+    is_in("importlib.metadata") && !gives_entry_points
+        || is_in("importlib.resources")
+        || matches!(
+            name,
+            "importlib.invalidate_caches"
+                | "importlib.reload"
+                | "imp.reload"
+                | "pkgutil.iter_modules"
+                | "pkgutil.extend_path"
+        )
+}
+
+/// Whether nothing is taken from what stands here but whether there is one, or where it is.
+fn is_only_tested(here: At) -> bool {
+    let Some(parent) = here.parent() else {
+        return false;
+    };
+    let (node, above) = (here.node, parent.node);
+    let is = |field: &str| above.child_by_field_name(field) == Some(node);
+    let mut cursor = above.walk();
+    match above.kind() {
+        "expression_statement" | "not_operator" | "assert_statement" => true,
+        "comparison_operator" => above
+            .named_children(&mut cursor)
+            .any(|c| c.kind() == "none"),
+        "if_statement" | "elif_clause" | "while_statement" => is("condition"),
+        "conditional_expression" => above.named_child(1) == Some(node),
+        "boolean_operator" | "parenthesized_expression" => is_only_tested(parent),
+        _ => false,
+    }
+}
+
+/// Whether what such a module gives is handed on: used other than to call it, to read a member
+/// of it, to name a class or a type, or to ask about a value.
+fn is_handed_on(here: At, source: &[u8], python: &PythonNames) -> bool {
+    let Some(parent) = here.parent() else {
+        return false;
+    };
+    let above = parent.node;
+    match above.kind() {
+        "call" if above.child_by_field_name("function") == Some(here.node) => return false,
+        "except_clause" | "type" => return false,
+        "argument_list" => {
+            let call = parent.parent().map(|call| call.node);
+            if call.is_some_and(|c| c.kind() == "class_definition") {
+                return false;
+            }
+            let asks = call
+                .and_then(|c| c.child_by_field_name("function"))
+                .is_some_and(|f| matches!(&source[f.byte_range()], b"isinstance" | b"issubclass"));
+            if asks && above.named_child(0) != Some(here.node) {
+                return false;
+            }
+        }
+        _ => {}
+    }
+    keeps_a_loader_module(here, source, python)
+}
+
+/// Whether a load of such a module by its written name, as in `__import__("pkgutil")`, gives
+/// more than what only looks.
+fn gives_a_loading_module(here: At, source: &[u8], name: &str) -> bool {
+    let read = here.parent().and_then(|p| {
+        let member = p.node.child_by_field_name("attribute")?;
+        std::str::from_utf8(&source[member.byte_range()]).ok()
+    });
+    let full = match read {
+        Some(member) => format!("{name}.{member}"),
+        None => name.to_owned(),
+    };
+    is_loading(name) && !only_looks(&full)
+}
+
 /// The module that `node` loads: `require(..)`, `import(..)`, `import x = require(..)`,
 /// `importlib.import_module(..)`, `__import__(..)`, `sys.modules`, a loader by itself, or the
 /// module's own names.
@@ -1163,6 +1310,28 @@ fn loaded<'t>(
             if is_own && arguments.named_child_count() == 0 {
                 return Some(Load::Own(arguments));
             }
+            // What a loader of any kind is asked to load.
+            let asked = function.child_by_field_name("attribute").map(text);
+            if matches!(asked, Some("load_module" | "exec_module")) {
+                return Some(Load::Loader);
+            }
+            // A call of anything from a module that can load code loads by a computed name, unless
+            // it only looks. What goes by the path it is given has its own rules below.
+            let by_path = |name: &str| {
+                matches!(
+                    name,
+                    "importlib.import_module"
+                        | "importlib.__import__"
+                        | "importlib.util.module_from_spec"
+                )
+            };
+            if let Some(full) = in_a_loading_module(text(function), &python.bound)
+                && !by_path(&full)
+            {
+                let looks =
+                    only_looks(&full) || full.ends_with(".find_spec") && is_only_tested(here);
+                return (!looks).then_some(Load::Loader);
+            }
             let (name, of) = match function.kind() {
                 "attribute" => (
                     function.child_by_field_name("attribute").map(text),
@@ -1241,14 +1410,29 @@ fn loaded<'t>(
         {
             is_taken_as_value(here, source).then_some(Load::Loader)
         }
-        // `lib = importlib` or `register(sys)`: whoever has it can load.
-        // `importlib.util` is one too, which makes a module from a spec.
-        (Language::Python, "identifier" | "attribute")
-            if python.loaders.contains(&source[node.byte_range()])
-                || &source[node.byte_range()] == b"importlib.util"
-                    && python.loaders.contains(&b"importlib"[..]) =>
+        // `dist.entry_points`: an entry point loads what it names.
+        (Language::Python, "attribute")
+            if node
+                .child_by_field_name("attribute")
+                .is_some_and(|a| text(a) == "entry_points")
+                && python
+                    .bound
+                    .values()
+                    .any(|name| name.starts_with("importlib"))
+                && !is_called(here) =>
         {
-            keeps_a_loader_module(here, source, python.has_builtins).then_some(Load::Loader)
+            Some(Load::Loader)
+        }
+        // `u = importlib.util` or `register(resolve_name)`: whoever has it can load.
+        (Language::Python, "identifier" | "attribute")
+            if in_a_loading_module(text(node), &python.bound).is_some() =>
+        {
+            let full = in_a_loading_module(text(node), &python.bound)?;
+            (!only_looks(&full) && is_handed_on(here, source, python)).then_some(Load::Loader)
+        }
+        // `register(sys)`
+        (Language::Python, "identifier") if python.loaders.contains(&source[node.byte_range()]) => {
+            keeps_a_loader_module(here, source, python).then_some(Load::Loader)
         }
         // The names of the module that defines a function or runs a frame, whichever that is.
         (Language::Python, "attribute")
@@ -1267,7 +1451,8 @@ fn loaded<'t>(
 
 /// Whether the argument and the string after it are a member for a function that hands on neither
 /// the module nor anything that loads: one that asks about it, sets it or replaces it.
-fn only_names_a_member(here: At, source: &[u8], has_builtins: bool) -> bool {
+fn only_names_a_member(here: At, source: &[u8], python: &PythonNames) -> bool {
+    let has_builtins = python.has_builtins;
     let Some(arguments) = here.parent() else {
         return false;
     };
@@ -1288,8 +1473,12 @@ fn only_names_a_member(here: At, source: &[u8], has_builtins: bool) -> bool {
         b"hasattr" | b"setattr" | b"delattr" => has_builtins,
         // What `getattr` gives is the member.
         b"getattr" => {
-            let loads = ["import_module", "__import__", "module_from_spec", "util"];
-            has_builtins && !loads.contains(&&*member)
+            let module = std::str::from_utf8(&source[here.node.byte_range()]).unwrap_or_default();
+            has_builtins
+                && match in_a_loading_module(module, &python.bound) {
+                    Some(module) => only_looks(&format!("{module}.{member}")),
+                    None => !matches!(&*member, "import_module" | "__import__"),
+                }
         }
         b"patch.object" => true,
         _ => [&b".patch.object"[..], b".setattr", b".delattr"]
@@ -1298,9 +1487,9 @@ fn only_names_a_member(here: At, source: &[u8], has_builtins: bool) -> bool {
     }
 }
 
-/// Whether `sys`, `importlib` or `importlib.util` is used other than to read a member of it or to name one of its
-/// members next to it, as in `patch.object(sys, "argv", ..)`.
-fn keeps_a_loader_module(here: At, source: &[u8], has_builtins: bool) -> bool {
+/// Whether `sys` or a module that can load code is used other than to read a member of it or to
+/// name one of its members next to it, as in `patch.object(sys, "argv", ..)`.
+fn keeps_a_loader_module(here: At, source: &[u8], python: &PythonNames) -> bool {
     let Some(parent) = here.parent() else {
         return false;
     };
@@ -1309,7 +1498,7 @@ fn keeps_a_loader_module(here: At, source: &[u8], has_builtins: bool) -> bool {
     match parent.kind() {
         "attribute" | "parameters" | "lambda_parameters" | "typed_parameter" | "dotted_name"
         | "global_statement" | "nonlocal_statement" => false,
-        "argument_list" => !only_names_a_member(here, source, has_builtins),
+        "argument_list" => !only_names_a_member(here, source, python),
         "keyword_argument" | "default_parameter" | "typed_default_parameter" => !is("name"),
         "assignment" | "for_statement" | "for_in_clause" => !is("left"),
         _ => true,
@@ -1325,6 +1514,14 @@ fn imports_a_loader(node: Node, source: &[u8]) -> bool {
         return true;
     }
     let mut cursor = node.walk();
+    let starred = (node.children(&mut cursor)).any(|c| c.kind() == "wildcard_import");
+    if starred
+        && from
+            .and_then(|f| std::str::from_utf8(f).ok())
+            .is_some_and(is_loading)
+    {
+        return true;
+    }
     (node.children_by_field_name("name", &mut cursor)).any(|entry| {
         let renamed = entry.kind() == "aliased_import";
         let name = match renamed {
