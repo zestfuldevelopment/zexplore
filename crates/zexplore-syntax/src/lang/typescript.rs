@@ -1624,7 +1624,12 @@ fn type_name(b: &Builder, t: Node, depth: u32) -> Option<String> {
         }
         t = name;
     }
-    (t.kind() == "type_identifier").then(|| b.text(t))
+    let primitive = t.kind() == "predefined_type"
+        && matches!(
+            b.text(t).as_str(),
+            "string" | "number" | "boolean" | "bigint" | "symbol"
+        );
+    (t.kind() == "type_identifier" || primitive).then(|| b.text(t))
 }
 
 /// A written type that no name stands for, so what has it stays open.

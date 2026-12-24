@@ -207,7 +207,6 @@ fn exp_cov_002_a_typescript_type_from_outside_is_no_proof_wherever_it_stands() {
     let typed = |ty: &str| format!("export function f(w: {ty}) {{ w.load(); }}\n");
     let kept = [
         typed("HTMLElement"),
-        typed("Error"),
         typed("Object"),
         typed("Function"),
         typed("EventTarget"),
@@ -322,6 +321,14 @@ fn exp_cov_002_a_rust_pointer_has_the_methods_of_what_it_holds() {
         }
     }
     assert_eq!(wrong, Vec::<&str>::new());
+
+    // The pointer's own methods come first, so these are not of `A`.
+    let module = "pub struct A;\nimpl A { pub fn borrow(&self) {} }\n";
+    let main = "pub mod a;\nuse a::A;\npub fn f(w: std::sync::Arc<A>) { w.borrow(); }\n";
+    let project = resolved("typed-rust", &[("src/a.rs", module), ("src/lib.rs", main)]);
+    let result = project.ask(in_file("borrow", "src/a.rs"));
+    let answer = serde_json::to_value(&result).unwrap();
+    assert_eq!(answer["answer"]["sites"], serde_json::json!([]), "{answer}");
 }
 
 #[test]
@@ -355,4 +362,56 @@ fn exp_cov_002_a_mixin_and_a_generic_type_from_outside_stay_open() {
         wrong_of("ts", TYPESCRIPT, head, &cases),
         Vec::<String>::new()
     );
+}
+
+#[test]
+fn exp_cov_002_a_generic_of_the_language_and_a_union_are_judged_by_their_parts() {
+    let head = "from a import A, B\n";
+    let cases = [
+        // `main` listed this for the first class only.
+        (Some(Found::Open), "def f(w: B | A):\n    w.load()\n"),
+        (
+            Some(Found::Else),
+            "def f(w: dict[int, int]):\n    w.load()\n",
+        ),
+        (
+            Some(Found::Else),
+            "def f(w: list[int] | None):\n    w.load()\n",
+        ),
+    ];
+    assert_eq!(wrong_of("py", PYTHON, head, &cases), Vec::<String>::new());
+}
+
+#[test]
+fn exp_cov_002_a_primitive_is_outside_and_an_error_unless_a_class_is_one() {
+    let head = "import { A } from \"./a\";\n";
+    let typed = |ty: &str| format!("export function f(w: {ty}) {{ w.load(); }}\n");
+    let outside = [
+        "string",
+        "number",
+        "boolean",
+        "bigint",
+        "symbol",
+        "Error",
+        "RangeError",
+    ];
+    let written: Vec<String> = outside.iter().map(|ty| typed(ty)).collect();
+    let cases: Vec<(Option<Found>, &str)> = (written.iter())
+        .map(|body| (Some(Found::Else), &**body))
+        .collect();
+    assert_eq!(
+        wrong_of("ts", TYPESCRIPT, head, &cases),
+        Vec::<String>::new()
+    );
+
+    let module = "export class A extends TypeError { load() {} }\n";
+    let written = [typed("Error"), typed("TypeError")];
+    let cases: Vec<(Option<Found>, &str)> = written.iter().map(|body| (KEPT, &**body)).collect();
+    assert_eq!(wrong_of("ts", module, head, &cases), Vec::<String>::new());
+
+    // A script can give every `string` a member.
+    let module = "export class A {}\ndeclare global { interface String { load(): void } }\n";
+    let written = [typed("string")];
+    let cases: Vec<(Option<Found>, &str)> = written.iter().map(|body| (KEPT, &**body)).collect();
+    assert_eq!(wrong_of("ts", module, head, &cases), Vec::<String>::new());
 }

@@ -235,6 +235,15 @@ A TypeScript class written as a value, as in `const Low = class extends Up {}` o
 
 A subclass outside the snapshot does not count, because nothing in the source shows it. So a `syntactic` link through `this` or `self` says what the classes in the snapshot leave, and not what another project can add.
 
+**A type or a call from outside the snapshot does not make a use `external`** (ZEXP-138). A type from a dependency says what a value offers, not that no class of the snapshot offers it: a `Base` can be a class that derives from it, an `Any` can be anything, and `extlib.make().load()` may run the project's `load`. So a use through such a value is `unresolvable` with the reason `untyped_receiver`. It is `external` in two cases:
+
+- The written type is one of the language's own, such as `str`, `list[A]`, `dict`, `Map` or `Date`, and no class of the snapshot that has the member derives from it.
+- The value is what such a type's constructor or a builtin such as `len` gives, or in TypeScript what `new` makes.
+
+Wrappers that keep the members are read through: `Optional[A]`, `Union[A, None]`, `Annotated[A, …]`, `Final[A]`, `Readonly<A>`, `Partial<A>` and `Awaited<…>`, and in Rust `Box<A>`, `Rc<A>`, `Arc<A>`, guards and `Cow`, except for the pointer's own methods, such as `Arc::clone`. In Rust a type from outside also leaves a use open where a trait of the snapshot declares a method of the name. `super()` over a base from outside is open where a class below can put a class of the snapshot first. A key of an object literal whose type is a dependency's generic of a project type, as `Mocked<A>`, is open.
+
+This does not judge a value that is read from a library by its name, as in `extlib.app.load()`. That still counts as `external`, though the library may have been given an object of the project. A class that has every member of a type of the language, without deriving from it or saying that it implements it, also goes unseen.
+
 ### Least evidence
 
 | `requires` | Enough to establish the fact |

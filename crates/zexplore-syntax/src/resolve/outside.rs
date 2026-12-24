@@ -21,7 +21,8 @@ const PYTHON_MAKES: &str = "str bytes bytearray int float complex bool list dict
     ascii ord hash id input open print isinstance issubclass callable hasattr all any";
 
 const TYPESCRIPT_CONCRETE: &str = "Array ReadonlyArray Map ReadonlyMap Set ReadonlySet WeakMap \
-    WeakSet WeakRef Promise Date RegExp String Number Boolean BigInt Symbol ArrayBuffer \
+    WeakSet WeakRef Promise Date RegExp String Number Boolean BigInt Symbol ArrayBuffer Error \
+    EvalError RangeError ReferenceError SyntaxError TypeError URIError \
     SharedArrayBuffer DataView Float32Array Float64Array Int16Array Int32Array Int8Array \
     Uint16Array Uint32Array Uint8Array Uint8ClampedArray";
 
@@ -40,6 +41,18 @@ pub(crate) const RUST_HOLDS: [&str; 11] = [
     "ManuallyDrop",
 ];
 
+/// Whether `holder.member()` runs what the holder has.
+fn holders_own(holder: &str, member: &str) -> bool {
+    let own = match holder {
+        "Rc" | "Arc" => "clone as_ref borrow to_owned eq ne cmp partial_cmp hash into try_into",
+        "Box" => "as_ref as_mut borrow borrow_mut",
+        "Pin" => "clone as_ref as_mut get_mut into_inner set",
+        "Cow" => "clone to_owned into_owned to_mut as_ref borrow",
+        _ => "",
+    };
+    listed(own, member)
+}
+
 fn listed(list: &str, name: &str) -> bool {
     list.split_whitespace().any(|n| n == name)
 }
@@ -57,6 +70,12 @@ fn builtin_below(language: Language, base: &str) -> Option<&str> {
         ) => "dict",
         (Language::Python, "StrEnum") => "str",
         (Language::Python, "IntEnum" | "IntFlag") => "int",
+        // What derives from one of these is an `Error`.
+        (
+            Language::TypeScript,
+            "EvalError" | "RangeError" | "ReferenceError" | "SyntaxError" | "TypeError"
+            | "URIError",
+        ) => "Error",
         _ => base,
     };
     let concrete = match language {
@@ -100,6 +119,15 @@ impl<'a> World<'a> {
     ) -> Found {
         match self.files[file].facts.language {
             Language::TypeScript => {
+                // What a script adds to `String` is added to a `string` too.
+                let written = match written {
+                    "string" => "String",
+                    "number" => "Number",
+                    "boolean" => "Boolean",
+                    "bigint" => "BigInt",
+                    "symbol" => "Symbol",
+                    other => other,
+                };
                 match self.lexical(file, scope, written, at, Want::Type, trail) {
                     Found::External => Found::Missing,
                     Found::Missing => {
@@ -245,9 +273,9 @@ impl<'a> World<'a> {
             None => (written, None),
         };
         let last = path.rsplit("::").next().unwrap_or_default();
-        // `Rc::clone` and `Arc::clone` come before that of what they hold.
-        let own = matches!(last, "Rc" | "Arc") && member == "clone";
-        if RUST_HOLDS.contains(&last) && !own {
+        // A method of the holder itself, or of a trait that it has, comes before that of what it
+        // holds.
+        if RUST_HOLDS.contains(&last) && !holders_own(last, member) {
             let held = inside.and_then(|inside| outside_brackets(inside, ',').pop());
             return match held {
                 Some(held) if depth < MAX_DEPTH => {
@@ -274,6 +302,16 @@ impl<'a> World<'a> {
                 continue;
             }
             for (d, definition) in file.facts.definitions.iter().enumerate() {
+                // `interface String { .. }` adds to the type of the language itself.
+                if definition.kind == SymbolKind::Interface
+                    && language == Language::TypeScript
+                    && let Some(kind) = builtin_below(language, &definition.name.text)
+                    && let Some(body) = definition.body
+                {
+                    for name in file.facts.scopes[body].names.keys() {
+                        all.entry((false, name.as_str())).or_default().insert(kind);
+                    }
+                }
                 if definition.kind != SymbolKind::Class {
                     continue;
                 }
