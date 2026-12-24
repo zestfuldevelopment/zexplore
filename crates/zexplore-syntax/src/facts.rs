@@ -346,6 +346,38 @@ impl ModuleUses {
     }
 }
 
+/// Where a member is read or written by a name that is a value, as in `obj[key]`. Any member of any
+/// object may be meant there.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ComputedMember {
+    pub at: Position,
+    /// A name that the key consists of. The place does not count if this is one of the
+    /// [constants](ComputedMembers::constants) of a file.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key: Option<Position>,
+    /// Whether the value can get anywhere else, as in `run(obj[key])` and not in `obj[key]()`.
+    pub is_kept: bool,
+    /// The key is a number, so only a member whose name is one can be meant.
+    #[serde(default)]
+    pub is_number: bool,
+}
+
+/// What a file says about members that are used by a computed name.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ComputedMembers {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub places: Vec<ComputedMember>,
+    /// The names of the TypeScript constants whose value is written out.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub constants: Vec<Position>,
+}
+
+impl ComputedMembers {
+    fn is_empty(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
 /// What the parser could not see (EXP-COV-002). Anything but zero makes the facts incomplete.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Gaps {
@@ -374,6 +406,8 @@ pub struct FileFacts {
     /// In a box, so that these lists add little to the size of `FileFacts`.
     #[serde(default, skip_serializing_if = "ModuleUses::is_empty")]
     pub modules: Box<ModuleUses>,
+    #[serde(default, skip_serializing_if = "ComputedMembers::is_empty")]
+    pub computed: Box<ComputedMembers>,
     /// The names of members that this file sets in a way that replaces a property of that name
     /// too, as `Object.defineProperty(A.prototype, "size", ..)` or, on a Python class, `A.size = f`
     /// does. An assignment on an object only runs the property's setter.

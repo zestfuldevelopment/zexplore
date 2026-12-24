@@ -6,7 +6,7 @@ use std::rc::Rc;
 use super::builtins::is_builtin;
 use super::lookup::{Ancestor, Found, Trail, Want};
 use super::modules::Module;
-use super::{Item, Key, World};
+use super::{FolderUse, Item, Key, World};
 use crate::edges::{Edge, EdgeKind, Outcome, Reason, Target};
 use crate::evidence::EvidenceClass;
 use crate::facts::{
@@ -110,6 +110,12 @@ impl World<'_> {
         self.export_edges(file, out);
         self.required_edges(file, out);
         self.override_edges(file, out);
+        let folders = self.folders.take().into_iter().map(|mut used| {
+            used.whole = facts.modules.whole.contains(&used.at);
+            used
+        });
+        let folders = folders.collect();
+        self.folders.replace(folders);
         for edge in &mut out[first..] {
             let at = edge.name.at;
             edge.whole &= facts.modules.whole.contains(&at) && !self.aliases_a_type(file, at);
@@ -1588,6 +1594,22 @@ impl World<'_> {
             };
             (outcome, EvidenceClass::Unresolved)
         };
+        let meant = match &answer {
+            Answer::To(items, _) | Answer::Among(_, items) => &items[..],
+            Answer::Dispatch(_, candidates, _) => candidates,
+            _ => &[],
+        };
+        for item in meant {
+            if let Item::Dir(folder) = item {
+                self.folders.borrow_mut().insert(FolderUse {
+                    at: name.at,
+                    folder: self.python_dirs[*folder].clone(),
+                    name: matches!(kind, EdgeKind::Imports | EdgeKind::ReExports)
+                        .then(|| name.text.clone()),
+                    whole: false,
+                });
+            }
+        }
         let replaced = matches!(kind, EdgeKind::Calls | EdgeKind::References)
             && match &answer {
                 Answer::To(items, Syntactic) => items.iter().any(|i| self.may_be_replaced(*i)),
@@ -1728,6 +1750,14 @@ impl World<'_> {
             for edge in &mut out[before..] {
                 edge.alias = Some(local.clone());
             }
+            let folders = self.folders.take().into_iter().map(|mut used| {
+                if used.at == token.at && used.name.is_some() {
+                    used.name = Some(local.text.clone());
+                }
+                used
+            });
+            let folders = folders.collect();
+            self.folders.replace(folders);
         }
     }
 

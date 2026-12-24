@@ -169,6 +169,12 @@ pub enum Gap {
         sites: Vec<TextMatch>,
         total: u64,
     },
+    /// A member is used by a computed name, as in `obj[key]`, so it may be the subject. The list
+    /// has the places in the requested files, and `total` counts those elsewhere too.
+    ComputedMember {
+        sites: Vec<TextMatch>,
+        total: u64,
+    },
     /// A limit of the request or the launch ended the work.
     LimitReached {
         limit: String,

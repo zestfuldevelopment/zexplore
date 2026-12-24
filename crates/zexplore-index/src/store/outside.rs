@@ -20,6 +20,10 @@ pub struct OutsideImport {
     pub is_passed_on: bool,
     /// Whether others get it from this file.
     pub is_offered: bool,
+    /// Where the edge of the import is, if it has one.
+    pub edge_at: Position,
+    /// The folder that the resolver finds there, if it is a Python package without a file.
+    pub folder: Option<String>,
 }
 
 /// Where the edges of an import are. `import x from "./m"` names its target `x`.
@@ -28,16 +32,21 @@ fn record(import: &Import) -> Position {
     token.map_or(import.at, |token| token.at)
 }
 
+/// Whether the resolver looks for this path itself and knows that no file here has it. It does not
+/// know the file in `./work.ts?worker`, where a bundler reads the end.
+pub fn is_looked_up(module: &str) -> bool {
+    module.starts_with('.') && !module.contains(['?', '#'])
+}
+
 /// Those without a target. `found` tells whether the record at a place has one.
 pub(super) fn imports(facts: &FileFacts, found: impl Fn(Position) -> bool) -> Vec<OutsideImport> {
     if facts.language == Language::Rust {
         return Vec::new();
     }
     let whole = &facts.modules.whole_paths;
-    // The resolver looks for a relative path itself, and one that it does not find is open.
     // The empty path is the file itself.
     let is_outside =
-        |module: &str, at: Position| !module.is_empty() && !module.starts_with('.') && !found(at);
+        |module: &str, at: Position| !module.is_empty() && !is_looked_up(module) && !found(at);
     let imports = facts.imports.iter();
     let imports = imports.filter(|import| is_outside(&import.module, record(import)));
     let imports = imports.map(|import| {
@@ -53,7 +62,9 @@ pub(super) fn imports(facts: &FileFacts, found: impl Fn(Position) -> bool) -> Ve
             Some(name) => last(used) == name.text,
             None => false,
         };
-        let is_whole = whole.iter().any(is_used);
+        // A class keeps what its body imports, and hands it on with itself.
+        let is_held = name.is_some_and(|name| facts.modules.held_imports.contains(&name.at));
+        let is_whole = is_held || whole.iter().any(is_used);
         OutsideImport {
             path: String::new(),
             at: import.at,
@@ -66,6 +77,8 @@ pub(super) fn imports(facts: &FileFacts, found: impl Fn(Position) -> bool) -> Ve
             is_passed_on: is_whole || name.is_some() && import.re_export && import.member.is_none(),
             // In Python an imported name is one of the module's own.
             is_offered: facts.language == Language::Python || import.re_export,
+            edge_at: record(import),
+            folder: None,
         }
     });
     let required = facts.modules.required.iter();
@@ -77,6 +90,8 @@ pub(super) fn imports(facts: &FileFacts, found: impl Fn(Position) -> bool) -> Ve
         name: None,
         is_passed_on: facts.modules.whole.contains(&module.at),
         is_offered: false,
+        edge_at: module.at,
+        folder: None,
     });
     imports.chain(required).collect()
 }

@@ -223,10 +223,34 @@ impl Modules {
         }
     }
 
-    /// Whether an import of it may mean one of them without the resolver knowing. If it finds the
-    /// module and not the name in it, the import that brings the name there counts.
-    pub fn may_be_unsure(&self, module: &str) -> bool {
-        !module.starts_with('.') && !self.found.contains(module) && self.may_have(module)
+    /// Whether the resolver finds the module. It may still not find the name in it.
+    pub fn has_found(&self, module: &str) -> bool {
+        self.found.contains(module)
+    }
+
+    /// Whether an import may mean another file or folder than this one, which the resolver found. One
+    /// with a file comes before a folder without one, wherever it is.
+    pub fn may_have_another(&self, module: &str, folder: &str) -> bool {
+        let found: Vec<&str> = folder.split('/').collect();
+        let written: Vec<&str> = module.split('.').collect();
+        let last = found.last().copied().unwrap_or_default();
+        // `from app import sub` finds `app/sub`, and `import app.sub` too.
+        let with_name = [&written[..], &[last]].concat();
+        let written = match () {
+            () if found.ends_with(&written) => written,
+            () if found.ends_with(&with_name) => with_name,
+            // The import takes it from a file that has it from another import, or it is relative.
+            // What is written there is not known here, only that it ends with this name.
+            () => vec![last],
+        };
+        let ends = self.by_part.get(last).into_iter().flatten();
+        let mut others = ends.filter(|parts| *parts != &found);
+        others.any(|parts| {
+            parts.len() >= written.len()
+                && (parts.iter().rev())
+                    .zip(written.iter().rev())
+                    .all(|(a, b)| a == b)
+        })
     }
 
     /// Whether one of the files or folders may be meant.
@@ -237,7 +261,8 @@ impl Modules {
         }
         if self.language != Language::Python {
             // Node's own modules have a sign that no project can give to a file.
-            return !module.starts_with("node:") && self.by_part.contains_key(&last_part(module));
+            return !module.starts_with("node:")
+                && written_parts(module).any(|part| self.by_part.contains_key(&part));
         }
         // The whole path is written. Only its root is not known.
         let module: Vec<&str> = module.split('.').collect();
@@ -281,6 +306,28 @@ pub fn last_part(path: &str) -> String {
     };
     let mut parts = path.rsplit('/').map(stem);
     parts.find(|part| part != "index").unwrap_or_default()
+}
+
+/// What the last part of a path in the text of an import can stand for. `./work.ts?worker` is the
+/// file `work.ts`. A `#` at the start is a part of the path, as in `#own/work`, and `#work` is
+/// often the file `work`.
+pub fn written_parts(path: &str) -> impl Iterator<Item = String> {
+    let own = without_end(path);
+    let bare = own.strip_prefix('#').filter(|bare| !bare.is_empty());
+    // A file can have one of these signs in its name.
+    [Some(path), Some(own), bare]
+        .into_iter()
+        .flatten()
+        .map(last_part)
+}
+
+/// The path without what a bundler reads: from the first `?` or `#`, but for one at the start.
+pub fn without_end(path: &str) -> &str {
+    let end = path
+        .char_indices()
+        .skip(1)
+        .find(|(_, c)| matches!(c, '?' | '#'));
+    end.map_or(path, |(at, _)| &path[..at])
 }
 
 /// The places in one file that have no record, in source order. `elsewhere_is_sure` says whether a
