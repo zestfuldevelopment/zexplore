@@ -2008,3 +2008,53 @@ fn exp_cov_002_a_loaded_module_taken_apart_by_a_computed_key_opens_an_answer() {
         assert_eq!(status == Status::Complete, *is_complete, "{form}");
     }
 }
+
+/// A base that a call makes may be below any class that is used as a value. A method of a class
+/// on such a base can then be run through `this` or `self` in that class.
+#[test]
+fn exp_cov_003_a_method_below_an_unknown_base_may_be_called() {
+    let forms = [
+        (
+            "up.ts",
+            "export class Up {\n  make() {}\n  run() { this.make(); }\n}\nexport class Alone {\n  \
+             make() {}\n}\n",
+            "low.ts",
+            &[
+                "import { Up } from \"./up\";\nconst Mixed = mix(Up);\nclass Low extends Mixed { make() {} }\n",
+                "import { Up } from \"./up\";\nclass Low extends mix(Up) { make() {} }\n",
+                "import { Up } from \"./up\";\nconst Low = class extends Up { make() {} };\n",
+                "import { Up } from \"./up\";\nconst mixin = (Base: any) => class extends Base { make() {} };\nmixin(Up);\n",
+            ][..],
+            "const Other = class extends HTMLElement { make() {} };\n",
+        ),
+        (
+            "up.py",
+            "class Up:\n    def make(self):\n        pass\n\n    def run(self):\n        self.make()\n",
+            "low.py",
+            &[
+                "from up import Up\nMixed = mix(Up)\nclass Low(Mixed):\n    def make(self):\n        pass\n",
+                "from up import Up\nclass Low(mix(Up)):\n    def make(self):\n        pass\n",
+            ][..],
+            "class Other(Exception):\n    def make(self):\n        pass\n",
+        ),
+    ];
+    let mut silent = vec![];
+    for (up, declared, low, uses, other) in forms {
+        for (i, text) in uses.iter().enumerate() {
+            let files = [(up, declared), (low, *text)];
+            let project = resolved(&format!("unknown-below-{i}-{up}"), &files);
+            let result = project.ask(in_file("make", low));
+            if result.status == Status::Complete {
+                silent.push(*text);
+            }
+        }
+        // A base that the language declares is below no class of the project.
+        let project = resolved(
+            &format!("known-below-{up}"),
+            &[(up, declared), (low, other)],
+        );
+        let result = project.ask(in_file("make", low));
+        assert_eq!(result.status, Status::Complete, "{other}");
+    }
+    assert_eq!(silent, [""; 0]);
+}

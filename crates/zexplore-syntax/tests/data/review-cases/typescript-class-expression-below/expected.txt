@@ -1,0 +1,12 @@
+# A class that is written as a value has no name to be found by, and its methods run like any other.
+# What Base is, is not known, so `this` in Up can be an object of the class in mixin, or that class.
+# Low extends Known and nothing else, so the draw of Beside is certain and that of Known is not. The
+# last class has a field in the place of load, so that call is open. HTMLElement and Component
+# extend no class of this repository and Plain extends none, so the paint of Page is certain.
+a.ts:3 make calls Inferred -> a.ts#Up.make
+a.ts:5 build calls Inferred -> a.ts#Up.build
+a.ts:9 draw calls Inferred -> a.ts#Known.draw
+a.ts:13 draw calls Syntactic -> a.ts#Beside.draw
+a.ts:17 paint calls Syntactic -> a.ts#Page.paint
+a.ts:21 load calls Inferred ~> a.ts#Holds.load
+b.ts:10 target references Syntactic -> b.ts#target

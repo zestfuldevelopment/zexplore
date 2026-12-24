@@ -1,0 +1,17 @@
+# No class here has an unknown base and a make of its own, so each call of make is certain. In First
+# the unknown base comes after Plain and takes nothing, and what First has as make is that of Plain.
+# Generic[T] is a subscript of a known name, metaclass=type is no base, and neither is item=T, where T
+# is the type parameter of Sub. Plains has a similar name and no use.
+# The same classes stand in python-base-that-is-an-expression beside others that make these calls a
+# guess.
+a.py:15 make calls Syntactic -> a.py#Plain.make
+a.py:18 Plain implements Syntactic -> a.py#Plain
+a.py:18 make_base calls Syntactic -> a.py#make_base
+a.py:22 Plain implements Syntactic -> a.py#Plain
+a.py:22 T references Syntactic -> a.py#T
+a.py:24 make calls Syntactic -> a.py#Plain.make
+a.py:27 Plain implements Syntactic -> a.py#Plain
+a.py:29 make calls Syntactic -> a.py#Plain.make
+a.py:37 T none
+a.py:37 Plain implements Syntactic -> a.py#Plain
+a.py:39 make calls Syntactic -> a.py#Plain.make
