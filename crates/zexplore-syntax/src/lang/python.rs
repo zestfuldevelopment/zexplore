@@ -200,7 +200,9 @@ fn visit(b: &mut Builder, node: Node, scope: ScopeId, depth: u32, start: Option<
                         base.kind(),
                         "keyword_argument" | "dictionary_splat" | "comment"
                     ) {
-                        walk(b, base, scope, d);
+                        // The type parameters of the class can be used here.
+                        let outside = b.facts.scopes[inner].parent.unwrap_or(scope);
+                        walk(b, base, outside, d);
                         continue;
                     }
                     if !supertype(b, base, inner, d) {
