@@ -1741,3 +1741,61 @@ fn exp_cov_003_a_read_through_a_static_this_may_be_of_a_class_below() {
     }
     assert_eq!(unresolved(&project.ask(references("vals"))).0, [""; 0]);
 }
+
+/// EXP-COV-002, EXP-COV-003: `this` or `self` in a method can be an object of a class below. An
+/// answer about what that class has is not complete while it leaves out the read above.
+#[test]
+fn exp_cov_003_a_read_above_may_be_of_a_member_below() {
+    let ts_up = "export class Up {\n  val = 1;\n  vals = 1;\n  get size() { return 1; }\n  make() {}\n  far = 1;\n  read() { return [this.val, this.vals, this.size, this.make, this.far]; }\n}\nexport class Other { val = 1; }\n";
+    let ts_low = "import { Up } from \"./up\";\nexport class Low extends Up {\n  val = 2;\n  get size() { return 2; }\n  make() {}\n  own = 2;\n}\nexport class Lower extends Low { far = 2; }\nnew Lower().read();\n";
+    let py_up = "class Up:\n    val = 1\n    vals = 1\n    far = 1\n    @property\n    def size(self):\n        return 1\n    def make(self):\n        pass\n    def read(self):\n        return [self.val, self.vals, self.size, self.make, self.far]\n";
+    let py_low = "from up import Up\n\nclass Low(Up):\n    val = 2\n    own = 2\n    @property\n    def size(self):\n        return 2\n    def make(self):\n        pass\n\nclass Lower(Low):\n    far = 2\n\nLower().read()\n";
+    for (language, [up, low], sources, line) in [
+        ("ts", ["up.ts", "low.ts"], [ts_up, ts_low], "up.ts:7:"),
+        ("py", ["up.py", "low.py"], [py_up, py_low], "up.py:11:"),
+    ] {
+        let files = [(up, sources[0]), (low, sources[1])];
+        let project = resolved(&format!("read-above-{language}"), &files);
+        for name in ["val", "size", "make", "far"] {
+            for path in [low, up] {
+                let result = project.ask(in_file(name, path));
+                let open = unresolved(&result).0;
+                let is_named = open.iter().any(|at| at.starts_with(line));
+                assert!(is_named, "{language} {name} {path}: {open:?}");
+            }
+        }
+        // Nothing above reads it.
+        assert_eq!(
+            project.ask(in_file("own", low)).status,
+            Status::Complete,
+            "{language}"
+        );
+    }
+    // Nothing below has the name, so the read is as certain as without a subclass.
+    for (language, [up, low], sources) in [
+        (
+            "ts",
+            ["up.ts", "low.ts"],
+            [
+                "export class Up {\n  val = 1;\n  read() { return this.val; }\n}\n",
+                "import { Up } from \"./up\";\nexport class Low extends Up { vals = 2; }\nexport class Other { val = 2; }\n",
+            ],
+        ),
+        (
+            "py",
+            ["up.py", "low.py"],
+            [
+                "class Up:\n    val = 1\n    def read(self):\n        return self.val\n",
+                "from up import Up\n\nclass Low(Up):\n    vals = 2\n\nclass Other:\n    val = 2\n",
+            ],
+        ),
+    ] {
+        let files = [(up, sources[0]), (low, sources[1])];
+        let project = resolved(&format!("read-alone-{language}"), &files);
+        for (path, uses) in [(up, 1), (low, 0)] {
+            let result = project.ask(in_file("val", path));
+            assert_eq!(result.status, Status::Complete, "{language} {path}");
+            assert_eq!(sites(&result).len(), uses, "{language} {path}");
+        }
+    }
+}

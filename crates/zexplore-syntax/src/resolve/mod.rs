@@ -165,7 +165,10 @@ struct File<'a> {
 type Memo = HashMap<(Item, String), (Found, Vec<Key>, bool)>;
 
 /// The methods of one name below a type, and the keys of the types that were looked through.
-type Below = HashMap<(Item, String, bool), (Rc<[Item]>, bool, Rc<[Key]>)>;
+type Below = HashMap<(Item, String, bool), (Rc<[Item]>, bool, bool, Rc<[Key]>)>;
+
+/// The same for all that objects of the types below have under the name.
+type Held = HashMap<(Item, String, bool), (Rc<[Item]>, bool, Rc<[Key]>)>;
 
 /// The method resolution order of a class, the keys that gave it, and whether a guess did.
 type Orders = HashMap<Item, (Option<Rc<[Ancestor]>>, Vec<Key>, bool)>;
@@ -208,6 +211,7 @@ struct World<'a> {
     memo: RefCell<Memo>,
     /// The methods of one name below a type, which many calls ask for.
     below: RefCell<Below>,
+    held: RefCell<Held>,
     orders: RefCell<Orders>,
     /// Whether each file is on a chain of Python imports that leads back to it.
     cycles: OnceCell<Vec<bool>>,
@@ -253,6 +257,7 @@ impl<'a> World<'a> {
             lookups: RefCell::default(),
             memo: RefCell::default(),
             below: RefCell::default(),
+            held: RefCell::default(),
             orders: RefCell::default(),
             cycles: OnceCell::new(),
         };
