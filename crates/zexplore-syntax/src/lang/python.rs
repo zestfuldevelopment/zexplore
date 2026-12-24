@@ -747,6 +747,14 @@ fn member(b: &mut Builder, node: Node, kind: SiteKind, scope: ScopeId, depth: u3
                     called => called.map_or(Qualifier::Expression, Qualifier::New),
                 }
             }
+            // `sys.modules[name]` may be `builtins`, whose `eval` and `exec` run code.
+            "subscript"
+                if matches!(b.text(attr).as_str(), "eval" | "exec")
+                    && o.child_by_field_name("value")
+                        .is_some_and(|v| b.text(v) == "sys.modules") =>
+            {
+                Qualifier::Name("__builtins__".to_owned())
+            }
             _ => b
                 .chain(o, "attribute", "object", "attribute")
                 .map_or(Qualifier::Expression, Qualifier::Name),

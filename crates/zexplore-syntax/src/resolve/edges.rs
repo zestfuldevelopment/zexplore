@@ -212,7 +212,12 @@ impl World<'_> {
                 let segment = matches!(site.qualifier, Qualifier::Segment(_));
                 // A name that nothing declares cannot be any symbol's.
                 let answer = match answer {
-                    Answer::Unresolved(_) if !self.declares(&name.text) => Answer::Nothing,
+                    // Code that is kept to be run may use any symbol.
+                    Answer::Unresolved(reason)
+                        if reason != Reason::EvaluatedCode && !self.declares(&name.text) =>
+                    {
+                        Answer::Nothing
+                    }
                     // As `std` in `std::mem::take`.
                     Answer::External if segment && !self.declares(&name.text) => Answer::Nothing,
                     // No token names a file's own module, as `a` in `a::State` would.
@@ -347,6 +352,34 @@ impl World<'_> {
             if f == file && self.files[f].facts.definitions[d].name.at > at)
     }
 
+    /// Whether the use names Python's `eval` or `exec` by one of the ways beside a call of the
+    /// bare name: by another name of it, as a member of `builtins`, or kept to be called
+    /// somewhere else.
+    fn is_evaluator(&self, file: usize, site: &Site) -> bool {
+        let name = site.name.text.as_str();
+        let is_one = matches!(name, "eval" | "exec");
+        let imported = |written: &str| self.imported_name(file, site.scope, written, 0);
+        match &site.qualifier {
+            Qualifier::None => match imported(name) {
+                // `from builtins import eval as run`, also through another file.
+                Some(full) => matches!(full.as_str(), "builtins.eval" | "builtins.exec"),
+                None => {
+                    let (scope, at, want) = (site.scope, site.name.at, Want::Value);
+                    let found = self.lexical(file, scope, name, at, want, &mut Trail::new());
+                    is_one && matches!(found, Found::Missing | Found::External)
+                }
+            },
+            // `builtins.exec`, also as `b.exec` after `import builtins as b`, and as
+            // `mid.builtins.exec` where another file imports it.
+            Qualifier::Name(chain) if is_one => {
+                let last = chain.rsplit('.').next().unwrap_or(chain);
+                matches!(last, "builtins" | "__builtins__")
+                    || imported(chain).as_deref() == Some("builtins")
+            }
+            _ => false,
+        }
+    }
+
     fn answer(&self, file: usize, site: &Site, call: bool, trail: &mut Trail) -> Answer {
         let language = self.files[file].facts.language;
         let name = site.name.text.as_str();
@@ -358,6 +391,9 @@ impl World<'_> {
             false if matches!(site.qualifier, Qualifier::TypeMember(_)) => Want::Type,
             false => Want::Value,
         };
+        if language == Language::Python && self.is_evaluator(file, site) {
+            return Answer::Unresolved(Reason::EvaluatedCode);
+        }
         match &site.qualifier {
             Qualifier::Typed(written) => {
                 match self.annotated_type(file, site.scope, written, at, trail) {

@@ -2439,3 +2439,92 @@ fn exp_cov_002_a_member_by_string_is_asked_of_every_meaning_of_a_name() {
     }
     assert_eq!(wrong, Vec::<String>::new());
 }
+
+/// `eval` and `exec` run code under any name they are had by, also when they are only kept, and
+/// no other method of those names does (EXP-COV-002, ZEXP-137).
+#[test]
+fn exp_cov_002_eval_and_exec_are_had_through_builtins() {
+    let mid = "import builtins\nfrom builtins import eval as run\n";
+    let forms = [
+        ("def go(c):\n    eval(c)\n", false),
+        ("import builtins\ndef go(c):\n    builtins.eval(c)\n", false),
+        ("import builtins\ndef go(c):\n    builtins.exec(c)\n", false),
+        ("import builtins as b\ndef go(c):\n    b.exec(c)\n", false),
+        ("def go(c):\n    __builtins__.eval(c)\n", false),
+        ("def go(c):\n    __builtins__['eval'](c)\n", false),
+        (
+            "from builtins import eval\ndef go(c):\n    eval(c)\n",
+            false,
+        ),
+        (
+            "from builtins import eval as run\ndef go(c):\n    run(c)\n",
+            false,
+        ),
+        (
+            "from builtins import exec as x\ndef go(c):\n    x(c)\n",
+            false,
+        ),
+        ("from builtins import *\ndef go(c):\n    eval(c)\n", false),
+        ("import builtins\nF = [builtins.eval]\n", false),
+        ("from builtins import exec as x\nF = [x]\n", false),
+        ("def go(xs):\n    return map(eval, xs)\n", false),
+        ("F = exec\n", false),
+        (
+            "import sys\ndef go(n, c):\n    sys.modules[n].eval(c)\n",
+            false,
+        ),
+        (
+            "from .mid import builtins\ndef go(c):\n    builtins.eval(c)\n",
+            false,
+        ),
+        (
+            "from . import mid\ndef go(c):\n    mid.builtins.exec(c)\n",
+            false,
+        ),
+        ("from .mid import run\ndef go(c):\n    run(c)\n", false),
+        ("def go(model, c):\n    model.eval()\n    c.exec()\n", true),
+        ("from torch import nn\ndef go(c):\n    nn.eval(c)\n", true),
+        (
+            "def eval(x):\n    return x\nF = [eval]\ndef go(c):\n    eval(c)\n",
+            true,
+        ),
+        ("import builtins\ndef go(c):\n    builtins.print(c)\n", true),
+        (
+            "import builtins\ndef go(c):\n    builtins.compile(c, 'f', 'exec')\n",
+            true,
+        ),
+        (
+            "import sys\ndef go(n):\n    sys.modules[n].evaluate()\n",
+            true,
+        ),
+        ("from .mid import run\ndef go():\n    pass\n", true),
+    ];
+    let mut wrong = vec![];
+    for (form, complete) in forms {
+        let used = match form.contains("mid") {
+            true => mid,
+            false => "",
+        };
+        for top in ["", "pkg/"] {
+            let at = |path: &str| format!("{top}{path}");
+            let paths = [
+                at("app/__init__.py"),
+                at("app/a.py"),
+                at("app/mid.py"),
+                at("app/use.py"),
+            ];
+            let load = "def load():\n    pass\ndef loads():\n    pass\n";
+            let files: Vec<(&str, &str)> = paths
+                .iter()
+                .map(String::as_str)
+                .zip(["", load, used, form])
+                .collect();
+            let project = resolved("evaluators", &files);
+            let answer = serde_json::to_value(project.ask(in_file("load", &paths[1]))).unwrap();
+            if answer["completeness"]["complete"] != complete {
+                wrong.push(format!("{top}{form:?}: {}", answer["completeness"]));
+            }
+        }
+    }
+    assert_eq!(wrong, Vec::<String>::new());
+}
