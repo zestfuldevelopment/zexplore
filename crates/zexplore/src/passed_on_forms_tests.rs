@@ -1309,6 +1309,61 @@ fn exp_cov_002_a_loader_by_another_way_keeps_the_answer_open() {
         ),
     ];
     all.extend(wrong_of(more_typescript, TYPESCRIPT, TYPESCRIPT_RUN, "ts"));
+    // A relative path to another call, written with an escape, which is not decoded.
+    let escaped: &[Case] = &[
+        (
+            "an escape in the path",
+            &[],
+            r"register(pull('./\u0061'));",
+            true,
+        ),
+        (
+            "an escape for the dot",
+            &[],
+            r"register(pull('\x2e/a'));",
+            true,
+        ),
+        (
+            "an escape for the second dot",
+            &[],
+            r"register(pull('.\u{2e}/a'));",
+            true,
+        ),
+        (
+            "an escape for the slash",
+            &[],
+            r"register(pull('.\/a'));",
+            true,
+        ),
+        ("in a template", &[], r"register(pull(`./\x61`));", true),
+        ("given to new", &[], r"register(new Pull('./\141'));", true),
+        (
+            "a line that goes on",
+            &[],
+            "register(pull('\\\n./a'));",
+            true,
+        ),
+        (
+            "control: colour codes to a call",
+            &[],
+            "import * as ns from './a';\nns.save();\n\
+             console.log('\\x1b[31m', '\\u001b[0m', '...\\u2026', '.hidden\\u2026', '\\056gitignore');",
+            false,
+        ),
+        (
+            "control: an address",
+            &[],
+            "import * as ns from './a';\nns.save();\nnew URL('./\\u0061', import.meta.url);",
+            false,
+        ),
+    ];
+    let escaped: Vec<_> = (escaped.iter())
+        .map(|(name, others, main, open)| (*name, *others, format!("{main}\n"), *open))
+        .collect();
+    let escaped: Vec<Case> = (escaped.iter())
+        .map(|(name, others, main, open)| (*name, *others, main.as_str(), *open))
+        .collect();
+    all.extend(wrong_of(&escaped, TYPESCRIPT, TYPESCRIPT_RUN, "ts"));
     // The namespace of a script is one name in all scripts.
     let script = "namespace Both {\n  export function load(): void {}\n}\n";
     for other in [

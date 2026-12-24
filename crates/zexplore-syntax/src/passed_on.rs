@@ -206,22 +206,74 @@ pub(crate) fn modules(
 /// The relative path that stands here as an argument of a call which is no load itself.
 fn path_in_a_call(here: At, source: &[u8]) -> Option<String> {
     let text = written(here.node, source)?;
-    if !(text.starts_with("./") || text.starts_with("../") || matches!(&*text, "." | "..")) {
-        return None;
-    }
-    let list = here.parent().filter(|p| p.node.kind() == "arguments")?;
-    let call = list.parent()?.node;
-    let function = call
+    let is_relative =
+        text.starts_with("./") || text.starts_with("../") || matches!(&*text, "." | "..");
+    (is_relative && is_given_to_another_call(here, source)).then_some(text)
+}
+
+/// Whether the string is an argument of a call or `new` which is no load itself, and so may load
+/// what the string names.
+fn is_given_to_another_call(here: At, source: &[u8]) -> bool {
+    let Some(list) = here.parent().filter(|p| p.node.kind() == "arguments") else {
+        return false;
+    };
+    let Some(call) = list.parent() else {
+        return false;
+    };
+    let call = call.node;
+    let Some(function) = call
         .child_by_field_name("function")
-        .or_else(|| call.child_by_field_name("constructor"))?;
+        .or_else(|| call.child_by_field_name("constructor"))
+    else {
+        return false;
+    };
     // `require.resolve` gives the path of a file, and `new URL` its address. What loads such a
     // path does so by a computed name.
     let is_other = !matches!(
         &source[function.byte_range()],
         b"require" | b"import" | b"require.resolve" | b"URL"
     );
-    (is_other && !is_mock_without_the_module(list.node, &source[function.byte_range()], source))
-        .then_some(text)
+    is_other && !is_mock_without_the_module(list.node, &source[function.byte_range()], source)
+}
+
+/// How many bytes at the start of a text spell a dot, as `.` or an escape for it does.
+fn dot(text: &[u8]) -> Option<usize> {
+    let is_dot = |digits: &[u8], radix| {
+        let digits = std::str::from_utf8(digits).ok();
+        digits.and_then(|d| u32::from_str_radix(d, radix).ok()) == Some(u32::from(b'.'))
+    };
+    match text {
+        [b'.', ..] => Some(1),
+        [b'\\', b'.', ..] => Some(2),
+        [b'\\', b'x', a, b, ..] => is_dot(&[*a, *b], 16).then_some(4),
+        [b'\\', b'u', b'{', rest @ ..] => {
+            let end = rest.iter().position(|b| *b == b'}')?;
+            is_dot(&rest[..end], 16).then_some(end + 4)
+        }
+        [b'\\', b'u', rest @ ..] => is_dot(rest.get(..4)?, 16).then_some(6),
+        [b'\\', rest @ ..] => {
+            let digits = rest.iter().take(3).take_while(|b| matches!(b, b'0'..=b'7'));
+            let end = digits.count();
+            is_dot(&rest[..end], 8).then_some(end + 1)
+        }
+        _ => None,
+    }
+}
+
+/// Whether the string, with its quotes, may be a relative path: `.`, `..`, or what starts with
+/// `./` or `../`, also with an escape for one of these signs.
+fn may_be_a_relative_path(quoted: &[u8]) -> bool {
+    let text = quoted.get(1..).unwrap_or_default();
+    // A line that goes on writes nothing.
+    if matches!(text, [b'\\', b'\n' | b'\r' | 0xE2, ..]) {
+        return true;
+    }
+    let Some(first) = dot(text) else {
+        return false;
+    };
+    let text = &text[first..];
+    let text = &text[dot(text).unwrap_or(0)..];
+    matches!(text.first(), Some(b'/' | b'\\' | b'"' | b'\'' | b'`'))
 }
 
 /// Whether the call replaces a module in a test and nothing in it can get the module: there is
@@ -434,9 +486,17 @@ fn count_an_escaped_file(root: Node, source: &[u8], found: &mut ModuleUses) {
             }
             "string" | "template_string" => {
                 strings.push(node.byte_range());
-                // Where an import or a re-export takes from.
+                // Where an import or a re-export takes from, and a path with an escape that
+                // another call gets. A load is taken up below.
                 let parent = here.parent().map(|p| p.node);
-                if parent.and_then(|p| p.child_by_field_name("source")) == Some(node) {
+                let is_source = parent.and_then(|p| p.child_by_field_name("source")) == Some(node);
+                let text = &source[node.byte_range()];
+                let is_path = text.contains(&b'\\')
+                    && may_be_a_relative_path(text)
+                    && is_given_to_another_call(here, source)
+                    && (here.parent().and_then(At::parent))
+                        .is_none_or(|call| loader(call.node, source).is_none());
+                if is_source || is_path {
                     paths.push(node);
                 }
             }
@@ -519,6 +579,12 @@ fn may_name(string: At, source: &[u8]) -> bool {
     );
     let is_field = |field: &str| outer.child_by_field_name(field) == Some(node);
     if is_part_of_a_name || ["key", "name", "index", "source"].into_iter().any(is_field) {
+        return true;
+    }
+    // Any other call that gets the path of a module may load it, as `path_in_a_call` has it.
+    if may_be_a_relative_path(&source[node.byte_range()])
+        && is_given_to_another_call(string, source)
+    {
         return true;
     }
     // Also in a list of them.
