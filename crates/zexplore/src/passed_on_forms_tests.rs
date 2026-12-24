@@ -1911,3 +1911,53 @@ fn exp_cov_002_a_call_of_a_module_that_can_load_loads_by_a_computed_name() {
     }
     assert_eq!(wrong, Vec::<String>::new());
 }
+
+#[test]
+fn exp_cov_002_what_reload_gives_back_is_handed_on() {
+    let run = "def run(o):\n    o.go()\n";
+    // `reload` gives the module back, so what takes that has the module.
+    let open = [
+        "import a, importlib\nregister(importlib.reload(a))\n",
+        "import a, importlib\nx = importlib.reload(a)\nregister(x)\n",
+        "import a\nfrom importlib import reload\nregister(reload(a))\n",
+        "import a\nfrom importlib import reload as again\nx = again(a)\nregister(x)\n",
+        "import a, imp\nregister(imp.reload(a))\n",
+        "import a, imp\nx = imp.reload(a)\nregister(x)\n",
+        "from importlib import import_module, reload\nregister(reload(import_module(name)))\n",
+        "from importlib import import_module, reload\nm = import_module(name)\nx = reload(m)\nregister(x)\n",
+        "import importlib, sys\nregister(importlib.reload(sys.modules[name]))\n",
+        "import a, importlib\ndef f():\n    return importlib.reload(a)\n",
+        "import a, importlib\nx = [importlib.reload(a)]\n",
+        "import a, importlib\nregister(module=importlib.reload(a))\n",
+        "import a, importlib\nself.module = importlib.reload(a)\n",
+        "import a, importlib\nif (x := importlib.reload(a)):\n    register(x)\n",
+        "import a, importlib\nx = {'k': importlib.reload(a)}\n",
+        "import a, importlib\nfor f in vars(importlib.reload(a)).values():\n    f()\n",
+    ];
+    // A bare one gives nothing that anything keeps.
+    let closed = [
+        "import b, importlib\nimportlib.reload(b)\n",
+        "import importlib\ndef f(m):\n    importlib.reload(m)\n",
+    ];
+    let cases =
+        (open.iter().map(|main| (*main, true))).chain(closed.iter().map(|main| (*main, false)));
+    let mut wrong = vec![];
+    for (body, expected) in cases {
+        let main = format!("{body}{run}");
+        for (first, last) in [("a.py", "main.py"), ("app/a.py", "app/main.py")] {
+            let body_here = match first.starts_with("app/") {
+                true => main.replace("import a", "from app import a"),
+                false => main.clone(),
+            };
+            let files = [
+                (first, PYTHON),
+                ("b.py", PYTHON),
+                (last, body_here.as_str()),
+            ];
+            if is_open(&files) != expected {
+                wrong.push(format!("{first} {body}: expected open = {expected}"));
+            }
+        }
+    }
+    assert_eq!(wrong, Vec::<String>::new());
+}
