@@ -122,10 +122,11 @@ fn path_in_a_call(here: At, source: &[u8]) -> Option<String> {
     let function = call
         .child_by_field_name("function")
         .or_else(|| call.child_by_field_name("constructor"))?;
-    // `require.resolve` gives the path of a file.
+    // `require.resolve` gives the path of a file, and `new URL` its address. What loads such a
+    // path does so by a computed name.
     let is_other = !matches!(
         &source[function.byte_range()],
-        b"require" | b"import" | b"require.resolve"
+        b"require" | b"import" | b"require.resolve" | b"URL"
     );
     (is_other && !is_mock_without_the_module(list.node, &source[function.byte_range()]))
         .then_some(text)

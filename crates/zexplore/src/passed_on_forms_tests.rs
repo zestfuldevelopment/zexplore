@@ -1002,6 +1002,12 @@ fn exp_cov_002_a_loader_by_another_way_keeps_the_answer_open() {
             false,
         ),
         (
+            "control: the address of a file",
+            &[],
+            "register(new URL('./a', import.meta.url));\n",
+            false,
+        ),
+        (
             "control: a path of a package",
             &[],
             "register('a');\n",
