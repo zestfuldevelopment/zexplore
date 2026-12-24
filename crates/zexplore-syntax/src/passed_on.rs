@@ -1326,7 +1326,8 @@ fn in_a_loading_module(chain: &str, bound: &Bound) -> Option<String> {
 }
 
 /// Whether an import takes from such a module a name that the file does not use itself. It is
-/// there for another file, and the reader of that one cannot tell what it is.
+/// there for another file, and the reader of that one cannot tell what it is. What unpickles is
+/// there for it also if the file reads it: `p.__name__` here says nothing about `p.loads` there.
 fn imports_for_another(node: Node, source: &[u8], python: &PythonNames) -> bool {
     let from = node.child_by_field_name("module_name");
     let mut cursor = node.walk();
@@ -1338,9 +1339,13 @@ fn imports_for_another(node: Node, source: &[u8], python: &PythonNames) -> bool 
         };
         let known_there = std::str::from_utf8(known_as)
             .is_ok_and(|name| LOADING.contains(&name) || name == BACKPORT);
+        let unpickles = matches!(
+            stands_for.split('.').next(),
+            Some("pickle" | "_pickle" | "shelve")
+        );
         another_name
             && !known_there
-            && !python.used.contains(known_as)
+            && (unpickles || !python.used.contains(known_as))
             && !only_looks(&stands_for)
             // Their own rules find these by the name alone, or by what is asked of the answer.
             && !is_by_path(&stands_for)

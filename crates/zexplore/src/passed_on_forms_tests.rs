@@ -2607,3 +2607,68 @@ fn exp_cov_002_tests_and_settings_are_loaded_by_name() {
     }
     assert_eq!(wrong, Vec::<String>::new());
 }
+
+/// A file that has `pickle` under another name hands it to whoever imports it from there, also
+/// if it only looks at it itself (EXP-COV-002, ZEXP-137).
+#[test]
+fn exp_cov_002_what_unpickles_is_had_through_another_file() {
+    let users = [
+        "from .mid import p\ndef go(d):\n    p.loads(d)()\n",
+        "from .mid import p as q\ndef go(d):\n    q(d)\n",
+        "from . import mid\ndef go(d):\n    mid.p.loads(d)()\n",
+        "from .mid import *\ndef go(d):\n    p.loads(d)()\n",
+        "from . import mid\ndef go(d):\n    getattr(mid, 'p').loads(d)()\n",
+    ];
+    let mids = [
+        ("import pickle as p\nV = p.__name__\n", false),
+        ("from pickle import loads as p\nV = p.__name__\n", false),
+        ("from pickle import Unpickler as p\nV = p.__name__\n", false),
+        (
+            "import shelve as p\ndef keep(x):\n    p.BsdDbShelf.__name__\n",
+            false,
+        ),
+        (
+            "import pickle as p\ndef keep(x):\n    return p.dumps(x)\n",
+            false,
+        ),
+        ("import json as p\nV = p.__name__\n", true),
+        ("from pickle import dumps as p\nV = p.__name__\n", true),
+        (
+            "import pickle\ndef keep(x):\n    return pickle.dumps(x)\n",
+            true,
+        ),
+        (
+            "from pickle import PicklingError as p\nV = p.__name__\n",
+            true,
+        ),
+    ];
+    let mut wrong = vec![];
+    for (mid, complete) in mids {
+        for user in users {
+            for top in ["", "pkg/"] {
+                let at = |path: &str| format!("{top}{path}");
+                let paths = [
+                    at("app/__init__.py"),
+                    at("app/a.py"),
+                    at("app/mid.py"),
+                    at("app/use.py"),
+                ];
+                let load = "def load():\n    pass\ndef loads():\n    pass\n";
+                let files: Vec<(&str, &str)> = paths
+                    .iter()
+                    .map(String::as_str)
+                    .zip(["", load, mid, user])
+                    .collect();
+                let project = resolved("through-a-file", &files);
+                let answer = serde_json::to_value(project.ask(in_file("load", &paths[1]))).unwrap();
+                if answer["completeness"]["complete"] != complete {
+                    wrong.push(format!(
+                        "{top}{mid:?} {user:?}: {}",
+                        answer["completeness"]["complete"]
+                    ));
+                }
+            }
+        }
+    }
+    assert_eq!(wrong, Vec::<String>::new());
+}
