@@ -63,6 +63,7 @@ fn facts(definitions: Vec<Definition>) -> FileFacts {
         patched_members: Default::default(),
         rewritten: Default::default(),
         replaced_modules: Default::default(),
+        key_arguments: Default::default(),
         gaps: Gaps::default(),
     }
 }

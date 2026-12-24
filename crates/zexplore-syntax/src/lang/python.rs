@@ -633,6 +633,7 @@ fn assignment(b: &mut Builder, node: Node, scope: ScopeId, depth: u32, first: u3
             let taken = Binding::Local {
                 name_at: Builder::position(name),
                 written_type: None,
+                full_type: None,
                 from: None,
                 or_constant: None,
                 holds: Holds::Unknown,

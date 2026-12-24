@@ -28,6 +28,8 @@ mod passed_on_forms;
 mod records;
 #[path = "search_tests.rs"]
 mod search;
+#[path = "typed_receivers_tests.rs"]
+mod typed_receivers;
 #[path = "types_tests.rs"]
 mod types;
 #[path = "ways_tests.rs"]

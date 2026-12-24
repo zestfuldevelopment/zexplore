@@ -122,6 +122,9 @@ pub enum Binding {
         /// Where the name is written that binds it.
         name_at: Position,
         written_type: Option<String>,
+        /// The same with its generic arguments, where a Rust type has them, for the rules of
+        /// ZEXP-138 alone. `written_type` stays the name that every other rule reads.
+        full_type: Option<String>,
         /// Where it starts to be seen, for a Rust `let`: after its initializer. A site before
         /// this, in this scope or one inside it, does not see the binding. None: the whole
         /// scope sees it.
@@ -425,6 +428,10 @@ pub struct FileFacts {
     /// An empty one stands for a path that is not written out.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub replaced_modules: BTreeSet<String>,
+    /// For the keys of a TypeScript object literal of a written generic type: where each key is
+    /// written, and the names among the type's arguments, joined by `,`. In the order of the
+    /// places. The type's own name is that of the key's [`Qualifier::Field`].
+    pub key_arguments: Vec<(Position, String)>,
     /// The Python names that more than one statement binds, a definition or an import among them,
     /// by the scope of the file or class body. Sorted by scope.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]

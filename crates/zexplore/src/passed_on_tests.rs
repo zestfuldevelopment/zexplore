@@ -900,15 +900,17 @@ fn exp_cov_002_a_loader_is_known_by_what_its_name_is_bound_to() {
             true,
         ),
         ("one that nobody uses", "print(1)\n", true),
+        // What a function from outside gives may be a module of the project, whatever the
+        // function is.
         (
             "another name from outside",
             "from os import path as im\nim(name).save()\n",
-            false,
+            true,
         ),
         (
             "another maker from outside",
             "from outside import make\nmake(name).save()\n",
-            false,
+            true,
         ),
     ];
     let module = "def load():\n    pass\n\ndef save():\n    pass\n";

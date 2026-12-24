@@ -128,6 +128,8 @@ fn on_this_thread(grammar: Grammar, source: &[u8]) -> FileFacts {
         elsewhere: HashSet::new(),
         bare: Vec::new(),
         is_static: false,
+        full_type: None,
+        key_arguments: None,
         own_this: HashSet::new(),
         is_class_method: false,
         class_methods: HashSet::new(),
@@ -157,6 +159,7 @@ fn on_this_thread(grammar: Grammar, source: &[u8]) -> FileFacts {
             patched_members: BTreeSet::new(),
             rewritten: BTreeSet::new(),
             replaced_modules: BTreeSet::new(),
+            key_arguments: Vec::new(),
             rebound: Vec::new(),
             dataclasses: Vec::new(),
             gaps: Gaps {
@@ -179,6 +182,7 @@ fn on_this_thread(grammar: Grammar, source: &[u8]) -> FileFacts {
     b.facts.computed = Box::new(crate::computed::members(root, b.facts.language, source));
     b.settle_properties();
     drop_nameless(&mut b.facts);
+    b.facts.key_arguments.sort();
     let mut modules = written_at_uses(&b.facts, modules);
     modules.whole.extend(imported);
     b.facts.modules = Box::new(modules);
@@ -330,6 +334,10 @@ struct Builder<'a> {
     /// Bare names in Rust patterns that cannot fail, to judge when the whole file is read.
     /// The last number is the place of the binding among those of its name.
     bare: Vec<(ScopeId, Token, usize)>,
+    /// The full type of the Rust locals that are about to be bound, if it has arguments.
+    full_type: Option<String>,
+    /// The arguments of the type of the object literal that is about to be read.
+    key_arguments: Option<String>,
     /// Set while a Python function that is a `staticmethod` is about to be read.
     is_static: bool,
     /// Function scopes of TypeScript that have a `this` of their own, as all but arrows do
@@ -585,9 +593,11 @@ impl Builder<'_> {
             };
             self.site(SiteKind::Reference, name, q, scope);
         } else {
+            let full_type = written_type.as_ref().and(self.full_type.clone());
             let binding = Binding::Local {
                 name_at: self.token(name).at,
                 written_type,
+                full_type,
                 from,
                 or_constant,
                 holds: Holds::Unknown,
