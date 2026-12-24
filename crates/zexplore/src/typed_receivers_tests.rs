@@ -783,3 +783,22 @@ fn exp_cov_002_a_rust_path_that_cannot_be_followed_is_judged_as_a_whole() {
         assert_eq!(got.as_deref(), Some("taken for something else"), "{ty}");
     }
 }
+
+/// A macro or a glob may bring in a `Vec` of its own, so a turbofish is judged as on a path.
+#[test]
+fn exp_cov_002_a_rust_turbofish_does_not_say_which_type_it_is() {
+    let module = "pub struct A;\nimpl A { pub fn load(&self) {} }\n";
+    let mut wrong = vec![];
+    for head in [
+        "macro_rules! mk { ($n:ident) => { pub use crate::a::A as $n; } }\nmk!(Vec);",
+        "mod own { include!(\"gen.in\"); }\nuse own::*;",
+        "",
+    ] {
+        for used in ["Vec::<u8>::new()", "Vec::<u8>::default()"] {
+            let main = format!("pub mod a;\n{head}\nfn f() {{ let w = {used}; w.load(); }}\n");
+            let files = [("src/a.rs", module), ("src/lib.rs", main.as_str())];
+            wrong.extend(not_left_open(&files, "load").map(|got| format!("{got}: {main:?}")));
+        }
+    }
+    assert_eq!(wrong, Vec::<String>::new());
+}

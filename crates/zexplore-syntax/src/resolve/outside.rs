@@ -252,8 +252,8 @@ impl<'a> World<'a> {
             return found;
         }
         let (path, arguments) = written.split_once('<').unwrap_or((written, ""));
-        let path = path.trim_end_matches(':');
-        let last = path.rsplit("::").next().unwrap_or_default().trim();
+        let name = path.trim_end_matches(':');
+        let last = name.rsplit("::").next().unwrap_or_default().trim();
         if RUST_OPEN_HOLDERS.contains(&last) {
             return Found::Missing;
         }
@@ -271,6 +271,7 @@ impl<'a> World<'a> {
             return Found::Missing;
         }
         // A path that cannot be followed may lead to a type of the snapshot, whatever it ends in.
+        // `Vec::<u8>` is a path too: a macro or glob of the file may bring in a `Vec` of its own.
         let is_prelude = !path.contains("::") && self.builtin(file, scope, last);
         let is_outside = found == Found::External || is_prelude;
         self.note(Key::Declared(member.to_owned()));
