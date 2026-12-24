@@ -1533,3 +1533,32 @@ fn exp_cov_002_a_loader_module_or_a_nonlocal_import_is_not_hidden_by_its_form() 
     let wrong = wrong_of(&cases, PYTHON, PYTHON_RUN, "py");
     assert_eq!(wrong, Vec::<String>::new());
 }
+
+#[test]
+fn exp_cov_002_a_name_taken_out_of_a_computed_load_and_passed_on_counts_the_load() {
+    let open = [
+        "const { inner } = require(path);\nregister(inner);\n",
+        "const { inner: i } = require(path);\nregister(i);\n",
+        "const { x: { inner } } = require(path);\nregister(inner);\n",
+        "const { inner = other } = require(path);\nregister(inner);\n",
+        "const { ...rest } = require(path);\nregister(rest);\n",
+        "const { inner } = require(path).sub;\nregister({ inner });\n",
+        "let inner;\n({ inner } = require(path));\nregister(inner);\n",
+        "const { inner } = require(path);\nexport { inner };\n",
+        // Open before this test too: `import()` of a computed path is an open place itself.
+        "const { inner } = await import(path);\nregister(inner);\n",
+    ];
+    let closed = [
+        "const { inner } = require(path);\ninner();\n",
+        "const { inner } = require(path);\ninner.save();\n",
+        "const { inner, other } = require(path);\nnew inner();\nother.go();\n",
+        "const { inner: i } = require(path);\ni.save();\nregister(inner);\n",
+    ];
+    let cases: Vec<Case> = open
+        .iter()
+        .map(|main| (*main, &[][..], *main, true))
+        .chain(closed.iter().map(|main| (*main, &[][..], *main, false)))
+        .collect();
+    let wrong = wrong_of(&cases, TYPESCRIPT, TYPESCRIPT_RUN, "ts");
+    assert_eq!(wrong, Vec::<String>::new());
+}

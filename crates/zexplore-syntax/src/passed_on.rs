@@ -34,6 +34,8 @@ pub(crate) fn modules(
         found.script = !(root.named_children(&mut cursor))
             .any(|s| matches!(s.kind(), "import_statement" | "export_statement"));
     }
+    // The names that patterns take out of computed loads, with the places of those loads.
+    let mut taken: BTreeMap<&[u8], Vec<Position>> = BTreeMap::new();
     // The paths that a loader is given, which its own rule follows.
     let mut loaded_paths = BTreeSet::new();
     // The imports inside functions, by function, and the functions that take their `locals()`.
@@ -84,6 +86,12 @@ pub(crate) fn modules(
             }
             Some(Load::Computed) if is_kept_whole(here, language, source, has_builtins) => {
                 found.computed_loads.push(position(node));
+            }
+            // `const { sub } = require(x)` takes out a name that may be a module again.
+            Some(Load::Computed) if language == Language::TypeScript => {
+                for name in taken_out_of(here, source) {
+                    taken.entry(name).or_default().push(position(node));
+                }
             }
             // What gives any module counts, however it is used.
             Some(Load::Loader) => found.computed_loads.push(position(node)),
@@ -208,6 +216,9 @@ pub(crate) fn modules(
     found
         .local_imports
         .retain(|at| !found.held_imports.contains(at));
+    if !taken.is_empty() {
+        count_loads_passed_on(root, source, has_builtins, taken, &mut found);
+    }
     if language == Language::TypeScript {
         count_an_escaped_file(root, source, &mut found);
     }
@@ -299,6 +310,105 @@ fn binds_this(node: Node) -> bool {
             | "class_declaration"
             | "abstract_class_declaration"
     )
+}
+
+/// The names that a pattern takes out of what the load gives, if it stands before one.
+fn taken_out_of<'s>(load: At, source: &'s [u8]) -> Vec<&'s [u8]> {
+    let mut value = load;
+    let pattern = loop {
+        let Some(parent) = value.parent() else {
+            return Vec::new();
+        };
+        let is = |field: &str| parent.node.child_by_field_name(field) == Some(value.node);
+        match parent.node.kind() {
+            "await_expression"
+            | "parenthesized_expression"
+            | "as_expression"
+            | "satisfies_expression"
+            | "non_null_expression"
+            | "type_assertion" => {}
+            "member_expression" | "subscript_expression" if is("object") => {}
+            "variable_declarator" if is("value") => {
+                break parent.node.child_by_field_name("name");
+            }
+            "assignment_expression" if is("right") => {
+                break parent.node.child_by_field_name("left");
+            }
+            _ => return Vec::new(),
+        }
+        value = parent;
+    };
+    let mut names = Vec::new();
+    if let Some(pattern) =
+        pattern.filter(|p| matches!(p.kind(), "object_pattern" | "array_pattern"))
+    {
+        each_node(pattern, |name| {
+            if name.node.kind() == "shorthand_property_identifier_pattern"
+                || name.node.kind() == "identifier" && is_bound_here(name)
+            {
+                names.push(&source[name.node.byte_range()]);
+            }
+            true
+        });
+    }
+    names
+}
+
+/// Whether the identifier is what a declaration or a pattern binds.
+fn is_bound_here(name: At) -> bool {
+    let Some(parent) = name.parent() else {
+        return false;
+    };
+    let is = |field: &str| parent.node.child_by_field_name(field) == Some(name.node);
+    match parent.node.kind() {
+        "array_pattern" | "rest_pattern" => true,
+        "pair_pattern" => is("value"),
+        "assignment_pattern" | "object_assignment_pattern" => is("left"),
+        "variable_declarator" => is("name"),
+        _ => false,
+    }
+}
+
+/// Whether the name is what a call, a `new` or a JSX element runs.
+fn is_called(name: At) -> bool {
+    let value = without_brackets(name);
+    value.parent().is_some_and(|parent| {
+        let field = match parent.node.kind() {
+            "call_expression" => "function",
+            "new_expression" => "constructor",
+            "jsx_opening_element" | "jsx_closing_element" | "jsx_self_closing_element" => "name",
+            _ => return false,
+        };
+        parent.node.child_by_field_name(field) == Some(value.node)
+    })
+}
+
+/// Counts a load of which a name that was taken out of it is used other than to call it or to
+/// read a member of it. Every use of the name in the file counts, whichever binding it is of.
+fn count_loads_passed_on(
+    root: Node,
+    source: &[u8],
+    has_builtins: bool,
+    mut taken: BTreeMap<&[u8], Vec<Position>>,
+    found: &mut ModuleUses,
+) {
+    let mut counted = BTreeSet::new();
+    each_node(root, |here| {
+        let kind = here.node.kind();
+        let is_use =
+            kind == "shorthand_property_identifier" || kind == "identifier" && !is_bound_here(here);
+        let name = &source[here.node.byte_range()];
+        if is_use
+            && taken.contains_key(name)
+            && !is_called(here)
+            && is_kept_whole(here, Language::TypeScript, source, has_builtins)
+        {
+            counted.extend(taken.remove(name).unwrap_or_default());
+        }
+        true
+    });
+    counted.retain(|at| !found.computed_loads.contains(at));
+    found.computed_loads.extend(counted);
 }
 
 /// The names of the object whose members the functions of a script are.
