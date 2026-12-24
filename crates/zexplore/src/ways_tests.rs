@@ -1152,11 +1152,14 @@ impl Between {
     }
 }
 
-struct Case {
-    name: String,
-    files: Vec<(String, String)>,
+pub(super) struct Case {
+    pub name: String,
+    /// The first one defines the function.
+    pub files: Vec<(String, String)>,
     /// The name of the calling file.
-    user: String,
+    pub user: String,
+    /// What it reads as the computed name, if the case has one of its own.
+    pub key: String,
 }
 
 /// The columns of the table.
@@ -1415,7 +1418,14 @@ impl Table {
         let language = if self.is_python { "python " } else { "" };
         let name = format!("{}: {language}{}", self.between.name(), names.join(" | "));
         let user = files[1].0.clone();
-        Ok((Case { name, files, user }, counts))
+        let key = String::new();
+        let case = Case {
+            name,
+            files,
+            user,
+            key,
+        };
+        Ok((case, counts))
     }
 
     fn uses(&self, got: &Got) -> Vec<(String, Result<String, Rule>)> {
@@ -1568,7 +1578,7 @@ fn cover(mut table: Table, columns: &[(&[usize], Fill)]) -> (Vec<Case>, BTreeMap
 }
 
 /// Runs the work on four threads and returns what each part gave.
-fn on_threads<T: Send, R: Send>(parts: Vec<T>, work: impl Fn(T) -> R + Sync) -> Vec<R> {
+pub(super) fn on_threads<T: Send, R: Send>(parts: Vec<T>, work: impl Fn(T) -> R + Sync) -> Vec<R> {
     let (parts, found) = (Mutex::new(parts.into_iter()), Mutex::new(vec![]));
     std::thread::scope(|scope| {
         for _ in 0..4 {
@@ -1585,25 +1595,42 @@ fn on_threads<T: Send, R: Send>(parts: Vec<T>, work: impl Fn(T) -> R + Sync) -> 
     found.into_inner().unwrap()
 }
 
+/// The text of a case with names that no other case has.
+pub(super) fn own_names(n: usize, text: &str) -> String {
+    let words = [
+        "GO", "OTHER", "VIA", "MINE", "SPACE", "ALL", "TAKE", "KEPT", "BOX",
+    ];
+    let text = words.iter().fold(text.to_owned(), |text, word| {
+        text.replace(word, &format!("{}{n}", word.to_lowercase()))
+    });
+    let mut parts = text.split(MARK);
+    let first = parts.next().unwrap().to_owned();
+    parts.fold(first, |text, part| {
+        let letter = part.chars().next().unwrap();
+        let rest = &part[letter.len_utf8()..];
+        format!("{text}\\u{:04x}{rest}", letter as u32)
+    })
+}
+
+/// The numbered cases in parts that each get an index of their own.
+pub(super) fn in_parts(cases: Vec<Case>) -> Vec<Vec<(usize, Case)>> {
+    let mut parts = vec![];
+    let mut cases = cases.into_iter().enumerate();
+    loop {
+        let part: Vec<_> = cases.by_ref().take(60).collect();
+        if part.is_empty() {
+            return parts;
+        }
+        parts.push(part);
+    }
+}
+
 /// What the cases of one index say: how many answers are complete, and which of them lack the call.
-fn ask_all(cases: &[(usize, Case)]) -> (usize, Vec<String>) {
+pub(super) fn ask_all(cases: &[(usize, Case)]) -> (usize, Vec<String>) {
     let mut project = Project::empty("ways");
-    let own = |n: usize, text: &str| {
-        let words = ["GO", "OTHER", "VIA", "MINE", "SPACE", "ALL", "TAKE", "KEPT"];
-        let text = words.iter().fold(text.to_owned(), |text, word| {
-            text.replace(word, &format!("{}{n}", word.to_lowercase()))
-        });
-        let mut parts = text.split(MARK);
-        let first = parts.next().unwrap().to_owned();
-        parts.fold(first, |text, part| {
-            let letter = part.chars().next().unwrap();
-            let rest = &part[letter.len_utf8()..];
-            format!("{text}\\u{:04x}{rest}", letter as u32)
-        })
-    };
     for (n, case) in cases {
         for (path, text) in &case.files {
-            project.write(&format!("case{n}/{path}"), own(*n, text));
+            project.write(&format!("case{n}/{path}"), own_names(*n, text));
         }
     }
     let worktree = |grant| Worktree {
@@ -1658,17 +1685,8 @@ fn check(columns: &[(&[usize], Fill)]) {
         }
     }
     let all = cases.len();
-    let mut parts = vec![];
-    let mut cases = cases.into_iter().enumerate();
-    loop {
-        let part: Vec<_> = cases.by_ref().take(60).collect();
-        if part.is_empty() {
-            break;
-        }
-        parts.push(part);
-    }
     let (mut complete, mut wrong) = (0, vec![]);
-    for (some, names) in on_threads(parts, |part| ask_all(&part)) {
+    for (some, names) in on_threads(in_parts(cases), |part| ask_all(&part)) {
         complete += some;
         wrong.extend(names);
     }
