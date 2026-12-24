@@ -397,6 +397,46 @@ fn exp_fresh_004_a_read_in_a_changed_file_is_not_cited() {
     assert_eq!(read(&result.completeness.unwrap().reasons), None);
 }
 
+/// `10`, `0xa` and `1_0` name the same member. Each way to declare it stands beside each way to read
+/// it, so none of the answers may be complete without the use.
+#[test]
+fn exp_cov_003_a_member_whose_name_is_a_number_may_be_read_by_another_spelling() {
+    let mut wrong = vec![];
+    let spellings = [&["10", "0xa", "1_0", "\"10\""][..], &["0.5", ".5", "5e-1"]];
+    for same in spellings {
+        for member in same {
+            for key in same {
+                for code in [
+                    "const f = obj[KEY];\nf();\n",
+                    "const { KEY: f } = obj;\nf();\n",
+                    "const { [KEY]: f } = obj;\nf();\n",
+                    "(obj[KEY])();\n",
+                    "obj[KEY].call(null);\n",
+                    "Reflect.get(obj, KEY)();\n",
+                    "run(obj[KEY]);\n",
+                ] {
+                    let module = format!("export const C = {{ {member}() {{}}, 8() {{}} }};\n");
+                    let code = code.replace("KEY", key);
+                    let files = [
+                        ("app/plugins.ts", module.as_str()),
+                        ("app/run.ts", TYPESCRIPT.1),
+                        ("app/main.ts", &code),
+                    ];
+                    let project = resolved("number-spellings", &files);
+                    let question = in_file(member.trim_matches('"'), "app/plugins.ts");
+                    let question = project.accepted(question);
+                    let result = project.engine.answer("r1".into(), question);
+                    assert_eq!(subjects(&result).len(), 1, "{member}");
+                    if result.status == Status::Complete && sites(&result).is_empty() {
+                        wrong.push(format!("{member}: {code:?}"));
+                    }
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{} are missed: {wrong:#?}", wrong.len());
+}
+
 /// A number is no computed name. If a member has a number as its name, it is found as a written
 /// one or counts as computed.
 #[test]

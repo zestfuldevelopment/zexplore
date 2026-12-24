@@ -208,6 +208,12 @@ fn in_typescript(here: At, source: &[u8]) -> Option<ComputedMember> {
                 false => None,
             }
         }
+        // `const { 0xa: read } = obj`, and `{ 0xa() {} }` itself: a use can write that name as `10`.
+        "number" => {
+            let parent = here.parent()?.node;
+            let is_name = is_field(parent, "key", node) || is_field(parent, "name", node);
+            is_name.then(|| keyed(node, node, true, source))?
+        }
         "member_expression" => {
             let text = &source[node.byte_range()];
             let text = text.strip_prefix(b"globalThis.").unwrap_or(text);
