@@ -29,8 +29,19 @@ pub(crate) fn modules(
         _ => PythonNames::default(),
     };
     let has_builtins = python.has_builtins;
+    // Where the outermost function or class around the node ends. The nodes come in source order.
+    let mut in_scope_to = 0;
     each_node(root, |here| {
         let node = here.node;
+        let at_top = node.start_byte() >= in_scope_to;
+        if at_top
+            && matches!(
+                node.kind(),
+                "function_definition" | "class_definition" | "lambda"
+            )
+        {
+            in_scope_to = node.end_byte();
+        }
         // `global a` and `import a` in one function make the module a name of this one.
         if imports_a_global(here, source, &python.globals) {
             each_node(node, |name| {
@@ -47,7 +58,7 @@ pub(crate) fn modules(
                 at: position(root),
             });
         }
-        match loaded(here, language, source, &python.tables) {
+        match loaded(here, language, source, &python.tables, at_top) {
             Some(Load::Written(text, path)) => {
                 let at = position(path);
                 if is_kept_whole(here, language, source, has_builtins) {
@@ -93,7 +104,7 @@ pub(crate) fn modules(
         );
         if is_name
             && !is_only_read_from(here, language, source)
-            && !(has_builtins && is_reflected(here, language, source))
+            && !(has_builtins && is_reflected(here, source))
         {
             found.whole.insert(position(node));
         }
@@ -274,7 +285,7 @@ fn keeps_the_table(here: At, source: &[u8]) -> bool {
 /// boolean, or in `getattr(name, "member")` that reads one member as `name.member` does. The
 /// member may be a module itself, so only a double-underscore name or a result that is read
 /// from or called counts.
-fn is_reflected(name: At, language: Language, source: &[u8]) -> bool {
+fn is_reflected(name: At, source: &[u8]) -> bool {
     let mut whole = name;
     if let Some(parent) = whole.parent()
         && parent.node.kind() == "attribute"
@@ -306,8 +317,12 @@ fn is_reflected(name: At, language: Language, source: &[u8]) -> bool {
                 let is_called = outer.parent().is_some_and(|p| {
                     p.node.kind() == "call" && p.node.child_by_field_name("function") == Some(call)
                 });
+                // What is read from the member has to be used up too.
                 !is_of_the_whole
-                    && (is_dunder || is_called || is_only_read_from(outer, language, source))
+                    && (is_dunder
+                        || is_called
+                        || is_only_read_from(outer, Language::Python, source)
+                            && is_done_with(outer, false, source))
             })
         }
         _ => false,
@@ -391,6 +406,21 @@ enum Load<'t> {
     Own(Node<'t>),
 }
 
+/// Longer than each name and chain of names that is looked for here.
+const LONGEST: usize = 64;
+
+/// The text of a node, or nothing for a long one. What is called can be a chain as long as the
+/// file, and reading it at each link takes time that grows with the square of its length.
+fn short_text<'s>(node: Node, source: &'s [u8]) -> &'s str {
+    let range = node.byte_range();
+    if range.len() > LONGEST {
+        return "";
+    }
+    #[cfg(test)]
+    tests::READ.with(|read| read.set(read.get() + range.len()));
+    std::str::from_utf8(&source[range]).unwrap_or_default()
+}
+
 /// The module that `node` loads: `require(..)`, `import(..)`, `import x = require(..)`,
 /// `importlib.import_module(..)`, `__import__(..)`, `sys.modules` by one of `tables`, a loader
 /// by itself, or the module's own names.
@@ -399,9 +429,10 @@ fn loaded<'t>(
     language: Language,
     source: &[u8],
     tables: &[String],
+    at_top: bool,
 ) -> Option<Load<'t>> {
     let node = here.node;
-    let text = |n: Node| std::str::from_utf8(&source[n.byte_range()]).unwrap_or_default();
+    let text = |n: Node| short_text(n, source);
     let is_table = |n: Node| tables.iter().any(|table| table == text(n));
     let argument = |at: u32| node.child_by_field_name("arguments")?.named_child(at);
     // A path by what is written for it.
@@ -450,12 +481,6 @@ fn loaded<'t>(
             // Without an argument, `vars` and `locals` give the module's names only outside of a
             // function and a class.
             let arguments = node.child_by_field_name("arguments")?;
-            let at_top = !here.above.iter().any(|n| {
-                matches!(
-                    n.kind(),
-                    "function_definition" | "class_definition" | "lambda"
-                )
-            });
             let is_own = match text(function) {
                 "globals" => true,
                 "vars" | "locals" => at_top,
@@ -476,7 +501,7 @@ fn loaded<'t>(
                 return argument(0).filter(|_| by_key).map(load);
             }
             // A module from a file or a spec that the source does not name.
-            if text(function).ends_with("module_from_spec") {
+            if source[function.byte_range()].ends_with(b"module_from_spec") {
                 return Some(Load::Computed);
             }
             let loads = matches!(
@@ -626,7 +651,17 @@ fn gives_own_names(here: At, source: &[u8]) -> bool {
                     || p.node.kind() == "assignment" && is(p.node, "left", parent)
             });
             let key = parent.child_by_field_name("subscript");
-            !is_target && key.and_then(|k| written(k, source)).is_none()
+            let key = key.and_then(|k| written(k, source));
+            // The key may be a module that the file imports, so what it gives is followed.
+            let is_done = key.is_some_and(|k| {
+                let is_dunder = k.starts_with("__") && k.ends_with("__");
+                let read = At {
+                    node: parent,
+                    above: &here.above[..here.above.len() - 1],
+                };
+                is_done_with(read, is_dunder, source)
+            });
+            !is_target && !is_done
         }
         // `"x" in globals()`
         "comparison_operator" => {
@@ -673,6 +708,15 @@ fn without_brackets<'a, 't>(mut value: At<'a, 't>) -> At<'a, 't> {
     value
 }
 
+/// Whether all that is read from `read`, itself read by a written name, is used up where it is
+/// read. A member may be a module again. `is_dunder` says so of the name of `read`.
+fn is_done_with(mut read: At, mut is_dunder: bool, source: &[u8]) -> bool {
+    while let Some(next) = member_read(without_brackets(read), source) {
+        (read, is_dunder) = next;
+    }
+    is_dunder || is_used_up(without_brackets(read), source)
+}
+
 /// What reads a written member of `value`: `value.name`, or in Python `getattr(value, "name")`.
 /// Also whether the name has two underscores at each end.
 fn member_read<'a, 't>(value: At<'a, 't>, source: &[u8]) -> Option<(At<'a, 't>, bool)> {
@@ -701,7 +745,7 @@ fn member_read<'a, 't>(value: At<'a, 't>, source: &[u8]) -> Option<(At<'a, 't>, 
 
 /// Whether nothing keeps what is read here: it is called, stands as a statement, or a pattern
 /// takes written names out of it.
-fn is_used_up(read: At) -> bool {
+fn is_used_up(read: At, source: &[u8]) -> bool {
     let Some(parent) = read.parent() else {
         return false;
     };
@@ -712,7 +756,7 @@ fn is_used_up(read: At) -> bool {
         "expression_statement" => true,
         "variable_declarator" => {
             let pattern = parent.node.child_by_field_name("name");
-            is("value") && pattern.is_some_and(|p| names_its_members(p, 0))
+            is("value") && pattern.is_some_and(|p| names_its_members(p, source, 0))
         }
         _ => false,
     }
@@ -747,18 +791,13 @@ fn is_kept_whole(here: At, language: Language, source: &[u8], has_builtins: bool
         && node
             .child_by_field_name("function")
             .is_some_and(|f| f.kind() == "import");
-    let is_read = is_only_read_from(value, language, source)
-        || has_builtins && is_reflected(value, language, source);
+    let is_read =
+        is_only_read_from(value, language, source) || has_builtins && is_reflected(value, source);
     if is_promise || !is_read {
         return true;
     }
-    let Some((mut read, mut is_dunder)) = member_read(value, source) else {
-        return false;
-    };
-    while let Some(next) = member_read(without_brackets(read), source) {
-        (read, is_dunder) = next;
-    }
-    !is_dunder && !is_used_up(without_brackets(read))
+    member_read(value, source)
+        .is_some_and(|(read, is_dunder)| !is_done_with(read, is_dunder, source))
 }
 
 /// How deep patterns are followed into each other.
@@ -766,25 +805,29 @@ const MAX_PATTERN: u32 = 32;
 
 /// Whether the object pattern takes only members that it names, each into a name or into such a
 /// pattern again. A rest or a computed key takes members that no one can tell.
-fn names_its_members(pattern: Node, depth: u32) -> bool {
+fn names_its_members(pattern: Node, source: &[u8], depth: u32) -> bool {
     if depth > MAX_PATTERN {
         return false;
     }
+    // A name with an escape stands for another one, and nothing here decodes it.
+    let is_plain = |name: Node| !source[name.byte_range()].contains(&b'\\');
     let mut cursor = pattern.walk();
     pattern.kind() == "object_pattern"
         && (pattern.named_children(&mut cursor)).all(|part| match part.kind() {
-            "shorthand_property_identifier_pattern" | "object_assignment_pattern" | "comment" => {
-                true
-            }
+            "comment" => true,
+            "shorthand_property_identifier_pattern" => is_plain(part),
+            "object_assignment_pattern" => part.child_by_field_name("left").is_some_and(is_plain),
             "pair_pattern" => {
                 let key = part.child_by_field_name("key");
-                let is_named = key.is_some_and(|k| k.kind() == "property_identifier");
+                let is_named =
+                    key.is_some_and(|k| k.kind() == "property_identifier" && is_plain(k));
                 let mut into = part.child_by_field_name("value");
                 if into.is_some_and(|v| v.kind() == "assignment_pattern") {
                     into = into.and_then(|v| v.child_by_field_name("left"));
                 }
-                let is_followed = into
-                    .is_some_and(|v| v.kind() == "identifier" || names_its_members(v, depth + 1));
+                let is_followed = into.is_some_and(|v| {
+                    v.kind() == "identifier" || names_its_members(v, source, depth + 1)
+                });
                 is_named && is_followed
             }
             _ => false,
@@ -826,8 +869,48 @@ fn is_only_read_from(name: At, language: Language, source: &[u8]) -> bool {
         // `const { load } = ns` reads members.
         "variable_declarator" if is(parent, "value", whole) => {
             let pattern = parent.child_by_field_name("name");
-            pattern.is_some_and(|p| names_its_members(p, 0))
+            pattern.is_some_and(|p| names_its_members(p, source, 0))
         }
         _ => false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::Cell;
+
+    use super::modules;
+    use crate::lang::Grammar;
+
+    thread_local! {
+        /// How many bytes of source have been read as text.
+        pub static READ: Cell<usize> = const { Cell::new(0) };
+    }
+
+    #[test]
+    fn exp_cov_002_a_long_chain_is_not_read_again_at_each_link() {
+        const LINKS: usize = 2_000;
+        let nested = |open: &str| format!("{}x{}", open.repeat(LINKS), ")".repeat(LINKS));
+        let cases = [
+            (Grammar::Python, format!("a{}\n", ".b()".repeat(LINKS))),
+            (Grammar::Python, format!("a{}\n", ".b".repeat(LINKS))),
+            (Grammar::Python, format!("a{}\n", ".modules".repeat(LINKS))),
+            (Grammar::Python, format!("{}\n", nested("f(vars(), "))),
+            (Grammar::TypeScript, format!("a{};\n", ".b()".repeat(LINKS))),
+            (Grammar::TypeScript, format!("a{};\n", ".b".repeat(LINKS))),
+            (Grammar::TypeScript, format!("{};\n", nested("f(require, "))),
+        ];
+        for (grammar, source) in cases {
+            let tree = grammar.parser().parse(&source, None).unwrap();
+            READ.with(|read| read.set(0));
+            modules(tree.root_node(), grammar.language(), source.as_bytes());
+            let read = READ.with(Cell::get);
+            assert!(
+                read <= 4 * source.len(),
+                "{read} bytes read of a file of {}: {}",
+                source.len(),
+                &source[..40]
+            );
+        }
     }
 }
