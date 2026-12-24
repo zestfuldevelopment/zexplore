@@ -5,6 +5,7 @@
 //! not.
 
 use std::collections::BTreeSet;
+use std::ops::Range;
 
 use tree_sitter::Node;
 
@@ -134,47 +135,36 @@ fn is_python_loader(name: &[u8]) -> bool {
     matches!(name, b"import_module" | b"importlib.import_module") || is_builtin_import(name)
 }
 
-/// Nothing here decodes an escape. So in a TypeScript file that writes a name or a module's path
-/// with one, all that it imports and loads is passed on, and so are its own names.
+/// Nothing here decodes an escape, wherever it stands. So in a TypeScript file whose text has one
+/// that could spell a name or a path, all that it imports and loads is passed on, and so are its
+/// own names.
 fn count_an_escaped_file(root: Node, source: &[u8], found: &mut ModuleUses) {
-    let has_escape = |node: Node| source[node.byte_range()].contains(&b'\\');
-    let (mut escape, mut paths) = (None, Vec::new());
+    // Where a backslash says nothing of a name, and the strings, where some do not.
+    let (mut skipped, mut strings, mut paths) = (Vec::new(), Vec::new(), Vec::new());
     each_node(root, |here| {
         let node = here.node;
-        let parent = here.parent().map(|p| p.node);
-        let is_string = node.kind() == "string";
-        // Where an import or a re-export takes from, and what `require` or `import()` loads.
-        let path = match node.kind() {
-            "call_expression" => loaded_by(node, source),
-            _ => parent
-                .filter(|parent| {
-                    let takes = matches!(
-                        parent.kind(),
-                        "import_statement" | "export_statement" | "import_require_clause"
-                    );
-                    takes && is_string
-                })
-                .map(|_| node),
-        };
-        paths.extend(path);
-        // A string is a name only where it names a member.
-        let is_name = node.kind().contains("identifier")
-            || is_string
-                && parent.is_some_and(|parent| {
-                    matches!(parent.kind(), "import_specifier" | "export_specifier")
-                        || parent.kind() == "pair_pattern"
-                            && parent.child_by_field_name("key") == Some(node)
-                });
-        if is_name && has_escape(node)
-            || path.is_some_and(|p| p.kind() == "string" && has_escape(p))
-        {
-            escape.get_or_insert(position(node));
+        match node.kind() {
+            "comment" | "html_comment" | "regex" => skipped.push(node.byte_range()),
+            // In a string that is only a value, as a colour code is.
+            "escape_sequence" if here.parent().is_some_and(|s| !may_name(s, source)) => {
+                skipped.push(node.byte_range());
+            }
+            "string" | "template_string" => {
+                strings.push(node.byte_range());
+                // Where an import or a re-export takes from.
+                let parent = here.parent().map(|p| p.node);
+                if parent.and_then(|p| p.child_by_field_name("source")) == Some(node) {
+                    paths.push(node);
+                }
+            }
+            "call_expression" => paths.extend(loaded_by(node, source)),
+            _ => {}
         }
         true
     });
-    let Some(escape) = escape else {
+    if !may_spell_by_escape(source, &skipped, &strings) {
         return;
-    };
+    }
     for path in paths {
         match written(path, source) {
             Some(text) => found.required.push(Token {
@@ -185,26 +175,105 @@ fn count_an_escaped_file(root: Node, source: &[u8], found: &mut ModuleUses) {
             None => found.computed_loads.push(position(path)),
         }
     }
-    // The empty path is the file itself. It stands one column into the escaped name, where no
-    // token starts: an edge at a site's own place would close that site.
+    // The empty path is the file itself. It stands in column 0, where no name or string starts:
+    // an edge at the place of one would account for it.
     found.required.push(Token {
         text: String::new(),
-        at: Position {
-            column: escape.column + 1,
-            ..escape
-        },
+        at: Position { line: 1, column: 0 },
     });
     let places = found.required.iter().map(|path| path.at);
     found.whole.extend(places);
 }
 
-/// The first argument of `require(..)` or `import(..)`.
-fn loaded_by<'t>(call: Node<'t>, source: &[u8]) -> Option<Node<'t>> {
+/// Whether the file has an escape that could spell a part of a name or of a path. The everyday
+/// ones of strings cannot. Both lists of ranges are in the order of their starts.
+fn may_spell_by_escape(source: &[u8], skipped: &[Range<usize>], strings: &[Range<usize>]) -> bool {
+    // How far the ranges that have started by here reach.
+    let reach = |ranges: &[Range<usize>], next: &mut usize, to: &mut usize, at: usize| {
+        while let Some(range) = ranges.get(*next).filter(|r| r.start <= at) {
+            *to = (*to).max(range.end);
+            *next += 1;
+        }
+        at < *to
+    };
+    let (mut skip, mut skip_to, mut string, mut string_to) = (0, 0, 0, 0);
+    let mut at = 0;
+    while at < source.len() {
+        if source[at] != b'\\' || reach(skipped, &mut skip, &mut skip_to, at) {
+            at += 1;
+            continue;
+        }
+        let everyday = match source.get(at + 1) {
+            Some(b'n' | b'r' | b't' | b'\\' | b'"' | b'\'' | b'`' | b'$') => true,
+            // `\154` is a letter.
+            Some(b'0') => !source.get(at + 2).is_some_and(u8::is_ascii_digit),
+            _ => false,
+        };
+        if !(everyday && reach(strings, &mut string, &mut string_to, at)) {
+            return true;
+        }
+        at += 2;
+    }
+    false
+}
+
+/// Whether the string can be what something is called or where it is taken from: the name in an
+/// import or an export, a key of any kind, or the argument of a loader.
+fn may_name(string: At, source: &[u8]) -> bool {
+    let Some(parent) = string.parent() else {
+        return true;
+    };
+    let (node, outer) = (string.node, parent.node);
+    let is_part_of_a_name = matches!(
+        outer.kind(),
+        "import_specifier"
+            | "export_specifier"
+            | "namespace_export"
+            | "computed_property_name"
+            | "enum_body"
+    );
+    let is_field = |field: &str| outer.child_by_field_name(field) == Some(node);
+    if is_part_of_a_name || ["key", "name", "index", "source"].into_iter().any(is_field) {
+        return true;
+    }
+    // Also in a list of them.
+    let arguments = match outer.kind() {
+        "array" => parent.parent(),
+        _ => Some(parent),
+    };
+    let call = arguments.filter(|a| a.node.kind() == "arguments");
+    call.and_then(|a| a.parent())
+        .is_some_and(|call| loader(call.node, source).is_some())
+}
+
+/// What a call loads by, if it is a load: `require`, `import()`, or a test tool's way to a module.
+fn loader<'t>(call: Node<'t>, source: &[u8]) -> Option<Node<'t>> {
     let function = call.child_by_field_name("function")?;
-    let loads = function.kind() == "import" || &source[function.byte_range()] == b"require";
-    call.child_by_field_name("arguments")?
-        .named_child(0)
-        .filter(|_| loads)
+    let member = function.child_by_field_name("property");
+    let name = &source[member.unwrap_or(function).byte_range()];
+    let loads = function.kind() == "import"
+        || name == b"require"
+        || &source[function.byte_range()] == b"require.resolve"
+        || member.is_some()
+            && matches!(
+                name,
+                b"importActual"
+                    | b"importMock"
+                    | b"requireActual"
+                    | b"requireMock"
+                    | b"mock"
+                    | b"doMock"
+                    | b"unmock"
+                    | b"unstable_mockModule"
+                    | b"glob"
+            );
+    loads.then_some(function)
+}
+
+/// The first argument of a load.
+fn loaded_by<'t>(call: Node<'t>, source: &[u8]) -> Option<Node<'t>> {
+    loader(call, source)?;
+    call.child_by_field_name("arguments")?.named_child(0)
 }
 
 /// The first name and the whole of `b.c` in `import a = b.c`.
