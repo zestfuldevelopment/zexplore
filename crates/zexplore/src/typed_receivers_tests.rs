@@ -409,9 +409,61 @@ fn exp_cov_002_a_primitive_is_outside_and_an_error_unless_a_class_is_one() {
     let cases: Vec<(Option<Found>, &str)> = written.iter().map(|body| (KEPT, &**body)).collect();
     assert_eq!(wrong_of("ts", module, head, &cases), Vec::<String>::new());
 
+    // The source does not say what a class of a library derives from.
+    let module =
+        "import { HttpError } from \"lib\";\nexport class A extends HttpError { load() {} }\n";
+    let written = [typed("Error")];
+    let cases: Vec<(Option<Found>, &str)> = written.iter().map(|body| (KEPT, &**body)).collect();
+    assert_eq!(wrong_of("ts", module, head, &cases), Vec::<String>::new());
+
     // A script can give every `string` a member.
     let module = "export class A {}\ndeclare global { interface String { load(): void } }\n";
     let written = [typed("string")];
     let cases: Vec<(Option<Found>, &str)> = written.iter().map(|body| (KEPT, &**body)).collect();
     assert_eq!(wrong_of("ts", module, head, &cases), Vec::<String>::new());
+}
+
+#[test]
+fn exp_cov_002_a_class_on_a_base_that_is_not_read_may_be_below_any_type() {
+    let kept = [
+        "D = dict\nclass A(D):\n    def load(self):\n        pass\n",
+        "from lib import Settings\nclass A(Settings):\n    def load(self):\n        pass\n",
+        "def make():\n    pass\nclass A(make()):\n    def load(self):\n        pass\n",
+    ];
+    let other = [
+        "class A(Exception):\n    def load(self):\n        pass\n",
+        "from abc import ABC\nclass A(ABC):\n    def load(self):\n        pass\n",
+        "class A(object):\n    def load(self):\n        pass\n",
+        "from typing import Generic, TypeVar\nT = TypeVar('T')\nclass A(Generic[T]):\n    def load(self):\n        pass\n",
+    ];
+    for (expected, modules) in [(KEPT, &kept[..]), (Some(Found::Else), &other[..])] {
+        for module in modules {
+            let cases = [(expected, "def f(d: dict):\n    d.load()\n")];
+            assert_eq!(
+                wrong_of("py", module, "from a import A\n", &cases),
+                Vec::<String>::new(),
+                "{module}"
+            );
+        }
+    }
+}
+
+#[test]
+fn exp_cov_002_a_typescript_base_that_is_not_read_may_be_below_any_type() {
+    let head = "import { A } from \"./a\";\n";
+    let cases = |expected| [(expected, "export function f(w: Date) { w.load(); }\n")];
+    let kept = [
+        "declare function mix(): any;\nexport class A extends mix() { load() {} }\n",
+        "import { Base } from \"lib\";\nexport class A extends Base<number> { load() {} }\n",
+    ];
+    for module in kept {
+        assert_eq!(
+            wrong_of("ts", module, head, &cases(KEPT)),
+            Vec::<String>::new()
+        );
+    }
+    // The type arguments of a base that is read add no base.
+    let module = "export class M extends Set<number> {}\nexport class A extends M { load() {} }\n";
+    let other = cases(Some(Found::Else));
+    assert_eq!(wrong_of("ts", module, head, &other), Vec::<String>::new());
 }

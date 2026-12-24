@@ -10,6 +10,9 @@ use crate::facts::{Language, Position, ScopeId, SymbolKind};
 
 const MAX_DEPTH: u32 = 8;
 
+/// What is below a class whose base is not read: any type of the language, for all we know.
+const ANY_KIND: &str = "*";
+
 /// The types that Python gives itself, and what `typing` calls them.
 const PYTHON_CONCRETE: &str = "str bytes bytearray int float complex bool list dict set frozenset \
     tuple memoryview range slice List Dict Set FrozenSet Tuple DefaultDict Deque";
@@ -180,7 +183,10 @@ impl<'a> World<'a> {
             .below_builtins
             .get(&(language == Language::Python, member));
         let base = builtin_below(language, name);
-        match kinds.is_some_and(|kinds| base.is_some_and(|base| kinds.contains(base))) {
+        let is_below = |kinds: &HashSet<&str>| {
+            kinds.contains(ANY_KIND) || base.is_some_and(|base| kinds.contains(base))
+        };
+        match kinds.is_some_and(is_below) {
             true => Found::Missing,
             false => Found::External,
         }
@@ -315,20 +321,29 @@ impl<'a> World<'a> {
                 if definition.kind != SymbolKind::Class {
                     continue;
                 }
-                // The class and the classes above it, and the builtins above those.
+                // The class and what is above it, and the types of the language above those.
                 let mut chain = vec![Item::Def(f, d)];
                 let mut kinds = HashSet::new();
                 let mut next = 0;
                 while let Some(&Item::Def(f, d)) = chain.get(next) {
                     next += 1;
                     for body in self.bodies(f, d) {
-                        for site in self.bases.get(&(f, body)).into_iter().flatten() {
-                            let written = self.files[f].facts.sites[*site].name.text.as_str();
-                            let base = self.base(f, *site, &mut Trail::new());
-                            match base.one().filter(|b| self.is_class(*b)) {
+                        // TypeScript has one base, and its extractor also records the type
+                        // arguments of a base that it names as one that it cannot read.
+                        let scope = &self.files[f].facts.scopes[body];
+                        let is_read = language == Language::TypeScript && !scope.bases.is_empty();
+                        if !scope.unknown_bases.is_empty() && !is_read {
+                            kinds.insert(ANY_KIND);
+                        }
+                        for &site in self.bases.get(&(f, body)).into_iter().flatten() {
+                            let declared = |b: &Item| {
+                                self.is_class(*b) || self.kind_of(*b) == Some(SymbolKind::Interface)
+                            };
+                            let base = self.base(f, site, &mut Trail::new());
+                            match base.one().filter(declared) {
                                 Some(base) if !chain.contains(&base) => chain.push(base),
                                 Some(_) => {}
-                                None => kinds.extend(builtin_below(language, written)),
+                                None => kinds.extend(self.kind_of_base(f, site)),
                             }
                         }
                     }
@@ -349,6 +364,22 @@ impl<'a> World<'a> {
             }
         }
         all
+    }
+
+    /// The type of the language that a base which the snapshot does not declare is, or
+    /// [`ANY_KIND`] where the source does not show what it derives from.
+    fn kind_of_base(&self, file: usize, site: usize) -> Option<&'a str> {
+        let facts = self.files[file].facts;
+        let site = &facts.sites[site];
+        let written = site.name.text.as_str();
+        if let Some(kind) = builtin_below(facts.language, written) {
+            return Some(kind);
+        }
+        // Seen from outside the class. `Exception` or `HTMLElement` is none of the others.
+        let outside = facts.scopes[site.scope].parent.unwrap_or(site.scope);
+        let is_other = matches!(written, "ABC" | "Generic" | "Protocol" | "Enum")
+            || self.builtin(file, outside, written);
+        (!is_other).then_some(ANY_KIND)
     }
 
     /// The names of the methods that traits declare.
