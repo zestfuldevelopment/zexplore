@@ -402,7 +402,12 @@ fn exp_fresh_004_a_read_in_a_changed_file_is_not_cited() {
 #[test]
 fn exp_cov_003_a_member_whose_name_is_a_number_may_be_read_by_another_spelling() {
     let mut wrong = vec![];
-    let spellings = [&["10", "0xa", "1_0", "\"10\""][..], &["0.5", ".5", "5e-1"]];
+    let spellings = [
+        &["10", "0xa", "1_0", "\"10\""][..],
+        &["0.5", ".5", "5e-1"],
+        // A number that is too large.
+        &["1e400", "Infinity"],
+    ];
     for same in spellings {
         for member in same {
             for key in same {
@@ -414,7 +419,12 @@ fn exp_cov_003_a_member_whose_name_is_a_number_may_be_read_by_another_spelling()
                     "obj[KEY].call(null);\n",
                     "Reflect.get(obj, KEY)();\n",
                     "run(obj[KEY]);\n",
+                    "obj.KEY();\n",
                 ] {
+                    // A name after a dot is no number.
+                    if code.contains("obj.KEY") && *key != "Infinity" {
+                        continue;
+                    }
                     let module = format!("export const C = {{ {member}() {{}}, 8() {{}} }};\n");
                     let code = code.replace("KEY", key);
                     let files = [
