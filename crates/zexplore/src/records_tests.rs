@@ -2879,3 +2879,31 @@ fn exp_cov_003_a_package_without_a_file_may_be_another_one_through_a_file_betwee
     assert_eq!(status, Status::Complete);
     assert_eq!(wrong, [""; 0]);
 }
+
+/// The places that hand the module on are kept as well. They are asked for only if nothing else is
+/// in the way of a complete answer, and a changed file is. Whoever shows them earlier has to find
+/// them again after a change.
+#[test]
+fn exp_fresh_004_no_place_is_shown_in_a_file_that_changes_during_the_query() {
+    let own = ("app/a.py", "def go():\n    pass\n");
+    let user = ("app/use.py", "import app.a\nKEPT = app.a\n");
+    let project = resolved("race-of-a-place", &[own, user]);
+    let question = in_file("go", own.0);
+    let shown = |gap: &Gap| format!("{gap:?}").contains(user.0);
+    let request = project.accepted(question);
+    let ask = |edit: &dyn Fn()| {
+        let answered = project.engine.run(&request, Instant::now(), edit);
+        let (_, _, gaps) = answered.ok().expect("an answer, and no internal error");
+        gaps
+    };
+    let before = ask(&|| ());
+    assert!(before.iter().any(shown), "{before:?}");
+    let gaps = ask(&|| project.write(user.0, "KEPT = 1\n"));
+    let stale = Gap::StaleFiles {
+        paths: vec![user.0.into()],
+        list_complete: true,
+    };
+    assert!(gaps.contains(&stale), "{gaps:?}");
+    let others: Vec<_> = gaps.iter().filter(|gap| **gap != stale).collect();
+    assert!(!others.iter().any(|gap| shown(gap)), "{others:?}");
+}

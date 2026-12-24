@@ -186,9 +186,12 @@ impl View<'_> {
     ) -> Result<Vec<(String, Option<String>)>, OpenError> {
         tables::offered_by(&self.tx, target, imports)
     }
-    /// The files that import this definition, or may, under a name that can be had without
+    /// The places that import this definition, or may, under a name that can be had without
     /// being written.
-    pub fn held_by_an_import(&self, target: DefinitionKey) -> Result<Vec<String>, OpenError> {
+    pub fn held_by_an_import(
+        &self,
+        target: DefinitionKey,
+    ) -> Result<Vec<(String, Position)>, OpenError> {
         tables::held_by_an_import(&self.tx, target)
     }
     /// Whether what the file declares at its top is a member of the global object.

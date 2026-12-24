@@ -984,3 +984,455 @@ fn exp_cov_003_the_name_of_a_global_object_in_a_string_reaches_it() {
     }
     assert!(wrong.is_empty(), "{} are missed: {wrong:#?}", wrong.len());
 }
+
+/// Ways to hand on all of a module, or a member that nobody can tell. Nothing is called.
+const HANDS_ON_TYPESCRIPT: &[&str] = &[
+    "export function f(k: string) { return ns[k]; }",
+    "export function f(k: string) { const { [k]: g } = ns; return g; }",
+    "export function f() { const { ...g } = ns; return g; }",
+    "export function f() { return Object.values(ns); }",
+    "export function f() { return { ...ns }; }",
+    "export function f() { return [ns]; }",
+    "export function f() { return ns; }",
+    "export const f = ns;",
+    "export { ns };",
+    "export default ns;",
+];
+const HANDS_ON_PYTHON: &[&str] = &[
+    "def f(k):\n    return getattr(ns, k)",
+    "def f(k):\n    return ns.__dict__[k]",
+    "def f(k):\n    return vars(ns)[k]",
+    "def f():\n    return vars(ns)",
+    "def f():\n    return [ns]",
+    "def f():\n    return ns",
+    "KEPT = ns",
+    "def f(x=ns):\n    return x",
+];
+
+/// `references` also asks for uses as a value. A place in the asked files that hands on the module
+/// can be one, and the answer lists none there. So the place is open, with a call or without.
+#[test]
+fn exp_cov_003_a_place_that_hands_on_the_module_is_open_without_any_call() {
+    let (ts, py) = (
+        "export function run() {}\nexport function runs() {}\n",
+        "def run():\n    pass\n\ndef runs():\n    pass\n",
+    );
+    // Each way to get the module as `ns`, with the files that it needs.
+    let ts_ways = [
+        ("import * as ns from './a';", vec![]),
+        ("import ns = require('./a');", vec![]),
+        (
+            "import { inner as ns } from './mid';",
+            vec![("app/mid.ts", "export * as inner from './a';\n")],
+        ),
+        (
+            "import * as ns from './mid';",
+            vec![("app/mid.ts", "export * from './a';\n")],
+        ),
+        (
+            "import * as ns from './mid';",
+            vec![("app/mid.ts", "export { run as go } from './a';\n")],
+        ),
+    ];
+    let py_ways = [
+        ("import app.a as ns", vec![]),
+        ("from app import a as ns", vec![]),
+        ("from . import a as ns", vec![]),
+        (
+            "import app.mid as ns",
+            vec![("app/mid.py", "from app.a import run\n")],
+        ),
+        (
+            "import app.mid as ns",
+            vec![("app/mid.py", "from app.a import *\n")],
+        ),
+    ];
+    let mut wrong = vec![];
+    let mut count = 0;
+    for (own, extension, ways, uses, reads) in [
+        (
+            ts,
+            "ts",
+            ts_ways,
+            HANDS_ON_TYPESCRIPT,
+            &[
+                "export function f() { return ns.other; }",
+                "const { other } = ns;\nexport { other };",
+                "const { \"other\": taken } = ns;\nexport { taken };",
+            ][..],
+        ),
+        (
+            py,
+            "py",
+            py_ways,
+            HANDS_ON_PYTHON,
+            &["def f():\n    return ns.other"],
+        ),
+    ] {
+        let (first, twin, user, far) = (
+            format!("app/a.{extension}"),
+            format!("app/twin.{extension}"),
+            format!("app/user.{extension}"),
+            format!("lib/user.{extension}"),
+        );
+        for (way, others) in &ways {
+            for (used, inside) in uses
+                .iter()
+                .chain(reads)
+                .map(|u| (*u, true))
+                .chain([(uses[0], false)])
+            {
+                let is_open = inside && !reads.contains(&used);
+                let user = if inside { &user } else { &far };
+                if !inside && way.contains("from . ") {
+                    continue;
+                }
+                let way = if inside {
+                    (*way).to_owned()
+                } else {
+                    way.replace("'./", "'../app/")
+                };
+                let text = format!("{way}\n{used}\n");
+                let mut files = vec![
+                    (first.as_str(), own),
+                    (twin.as_str(), own),
+                    (user, text.as_str()),
+                ];
+                files.extend(others.iter().copied());
+                if extension == "py" {
+                    files.push(("app/__init__.py", ""));
+                }
+                let project = resolved("hands-on", &files);
+                // `runs` in the twin has the similar name, and nobody hands on its module. In the
+                // whole project the user from outside the folder counts too.
+                let everywhere = !reads.contains(&used);
+                for (name, path, scope, is_open) in [
+                    ("run", &first, Some("app"), is_open),
+                    ("run", &first, None, everywhere),
+                    ("runs", &twin, Some("app"), false),
+                    ("runs", &twin, None, false),
+                ] {
+                    let mut question = in_file(name, path);
+                    if let Some(scope) = scope {
+                        question = with(question, "scope", json!([scope]));
+                    }
+                    let result = project.ask(question);
+                    count += 1;
+                    let places = unresolved(&result).0;
+                    let is_named = places.iter().any(|at| at.starts_with(&format!("{user}:")));
+                    if (result.status != Status::Complete) != is_open || is_named != is_open {
+                        wrong.push(format!(
+                            "{name} in {scope:?}, open = {is_open}: {:?} {places:?} {text}",
+                            result.status
+                        ));
+                    }
+                }
+            }
+        }
+    }
+    assert!(
+        wrong.is_empty(),
+        "{} of {count} wrong: {wrong:#?}",
+        wrong.len()
+    );
+}
+
+/// A load by a computed name may give the module as well. A loader that is only handed on counts
+/// too, because the load can be written where nothing shows it: in `map(import_module, names)`,
+/// or in another file that imports the loader under another name.
+#[test]
+fn exp_cov_003_a_load_by_a_computed_name_is_open_without_any_call() {
+    let typescript = [
+        ("export const f = (k: string) => require(k);", true),
+        ("export const f = (k: string) => import(k);", true),
+        ("export const f = (k: string) => module.require(k);", true),
+        ("export const f = (k: string) => vi.importActual(k);", true),
+        ("export const f = (k: string) => vi.importMock(k);", true),
+        (
+            "export const f = (k: string) => jest.requireActual(k);",
+            true,
+        ),
+        ("export const all = import.meta.glob('./*.ts');", true),
+        ("export const all = import.meta.webpackContext('./');", true),
+        ("export const load = require;", true),
+        ("export const load = module.require;", true),
+        ("export const load = import.meta.glob;", true),
+        ("export const f = (x: any) => typeof x.require;", false),
+        (
+            "import { createRequire } from 'module';\nexport const load = createRequire(import.meta.url);",
+            true,
+        ),
+    ];
+    let python = [
+        (
+            "from importlib import import_module\ndef f(k):\n    return import_module(k)",
+            true,
+        ),
+        (
+            "from importlib import import_module as im\ndef f(k):\n    return im(k)",
+            true,
+        ),
+        ("def f(k):\n    return __import__(k)", true),
+        ("import sys\ndef f(k):\n    return sys.modules[k]", true),
+        ("import sys\ndef f(k):\n    return sys.modules.get(k)", true),
+        ("import sys\nTABLE = sys.modules", true),
+        (
+            "import runpy\ndef f(k):\n    return runpy.run_module(k)",
+            true,
+        ),
+        (
+            "import inspect\ndef f(x):\n    return inspect.getmodule(x)",
+            true,
+        ),
+        ("def f(x):\n    return x.__globals__", true),
+        ("import importlib\nLOAD = importlib.import_module", true),
+        ("from importlib import import_module as im", true),
+        (
+            "from importlib import import_module\nKEPT = list(map(import_module, names))",
+            true,
+        ),
+        ("import sys\nS = sys\nKEPT = S.modules[name]", true),
+        ("LOAD = __import__", true),
+        ("import importlib\nLIB = importlib", true),
+        ("import sys\nKEPT = sys", true),
+        ("import inspect\nLOAD = inspect.getmodule", true),
+        ("import sys\nKEPT = sys.path", false),
+        ("import inspect\nKEPT = inspect.getfile", false),
+    ];
+    let typescript = typescript.map(|case| ("ts", "export function run() {}\n", case));
+    let python = python.map(|case| ("py", "def run():\n    pass\n", case));
+    let mut wrong = vec![];
+    for (extension, own, (code, is_open)) in typescript.into_iter().chain(python) {
+        // At the top of the project and in a folder that the question is about.
+        for (folder, scope) in [("", None), ("app/", Some("app"))] {
+            let (first, user) = (
+                format!("{folder}a.{extension}"),
+                format!("{folder}user.{extension}"),
+            );
+            let text = format!("{code}\n");
+            let project = resolved("loads", &[(&first, own), (&user, &text)]);
+            let mut question = in_file("run", &first);
+            if let Some(scope) = scope {
+                question = with(question, "scope", json!([scope]));
+            }
+            let result = project.ask(question);
+            let places = unresolved(&result).0;
+            let is_named = places.iter().any(|at| at.starts_with(&format!("{user}:")));
+            if (result.status != Status::Complete) != is_open || is_named != is_open {
+                wrong.push(format!(
+                    "{folder} open = {is_open}: {:?} {places:?} {code}",
+                    result.status
+                ));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{} wrong: {wrong:#?}", wrong.len());
+}
+
+/// `import ns = require(..)` hands the module on only if the file uses `ns` as a value, and a
+/// quoted key in a pattern is a written name. Neither may hide a use.
+#[test]
+fn exp_cov_003_a_required_module_and_a_quoted_key_hide_no_use() {
+    let own = "export function run() {}\n";
+    let inner = Some(("app/mid.ts", "export * as inner from './a';\n"));
+    let renamed = Some(("app/mid.ts", "export { run as go } from './a';\n"));
+    let nested = "export namespace N {\n  export function run() {}\n}\n";
+    let default = "export default function run() {}\n";
+    let whole = "function run() {}\nexport = run;\n";
+    let cases = [
+        // What the module is, a file between, what it is imported from, and what the user does.
+        (own, None, "./a", "ns.run();"),
+        (own, None, "./a", "export const f = ns.run;"),
+        (own, None, "./a", "ns['run']();"),
+        (own, None, "./a", "ns?.run();"),
+        (own, None, "./a", "const { run } = ns;\nrun();"),
+        (own, None, "./a", "const { run: go } = ns;\ngo();"),
+        (own, None, "./a", "const { 'run': go } = ns;\ngo();"),
+        (
+            own,
+            None,
+            "./a",
+            "const { 'run': go } = ns;\nexport { go };",
+        ),
+        (own, None, "./a", "let go;\n({ 'run': go } = ns);\ngo();"),
+        (own, None, "./a", "const { 'r\\u0075n': go } = ns;\ngo();"),
+        (own, None, "./a", "const { ['run']: go } = ns;\ngo();"),
+        (
+            own,
+            None,
+            "./a",
+            "const { 'other': x, ...go } = ns;\nexport { go };",
+        ),
+        (own, None, "./a", "export = ns;"),
+        (own, None, "./a", "export { ns as other };"),
+        (own, None, "./a", "export const f = (ns as any)[key];"),
+        (own, None, "./a", "export const f = ns![key];"),
+        (own, None, "./a", "export const f = ns?.[key];"),
+        (own, None, "./a", "export const f = (ns)[key];"),
+        (own, None, "./a", "for (const k in ns) keep(ns[k]);"),
+        (own, None, "./a", "export const f = { ns };"),
+        (own, None, "./a", "keep(ns);"),
+        (
+            own,
+            None,
+            "./a",
+            "export const f = () => { const m = ns; return m; };",
+        ),
+        (own, inner, "./mid", "export const f = ns.inner;"),
+        (own, inner, "./mid", "export const f = ns.inner[key];"),
+        (own, inner, "./mid", "ns.inner[key]();"),
+        (own, inner, "./mid", "ns.inner.run();"),
+        (
+            own,
+            inner,
+            "./mid",
+            "const { inner } = ns;\nexport { inner };",
+        ),
+        (own, inner, "./mid", "const { inner: m } = ns;\nm[key]();"),
+        (own, inner, "./mid", "const { 'inner': m } = ns;\nm[key]();"),
+        (
+            own,
+            inner,
+            "./mid",
+            "const { 'inner': m } = ns;\nexport { m };",
+        ),
+        (
+            own,
+            inner,
+            "./mid",
+            "const { 'inner': { ...m } } = ns;\nexport { m };",
+        ),
+        (
+            own,
+            inner,
+            "./mid",
+            "const { 'inner': { [key]: m } } = ns;\nexport { m };",
+        ),
+        (own, inner, "./mid", "import m = ns.inner;\nexport { m };"),
+        (own, renamed, "./mid", "ns.go();"),
+        (own, renamed, "./mid", "const { 'go': m } = ns;\nm();"),
+        (own, renamed, "./mid", "export const f = ns.go;"),
+        (nested, None, "./a", "ns.N.run();"),
+        (nested, None, "./a", "export const f = ns.N;"),
+        (nested, None, "./a", "const { 'N': m } = ns;\nexport { m };"),
+        (nested, None, "./a", "import m = ns.N;\nexport { m };"),
+        (nested, None, "./a", "import m = ns.N;\nm[key]();"),
+        (default, None, "./a", "ns.default();"),
+        (default, None, "./a", "const { 'default': m } = ns;\nm();"),
+        (
+            default,
+            None,
+            "./a",
+            "const { 'default': m } = ns;\nexport { m };",
+        ),
+        (whole, None, "./a", "ns();"),
+        (whole, None, "./a", "new ns();"),
+        (whole, None, "./a", "export const f = ns;"),
+        (whole, None, "./a", "export const f = ns.bind(null);"),
+        (whole, None, "./a", "ns.call(null);"),
+    ];
+    let mut wrong = vec![];
+    for (own, between, from, uses) in cases {
+        for way in [
+            format!("import ns = require('{from}');"),
+            format!("import * as ns from '{from}';"),
+        ] {
+            // Only the first way can name what a file is as a whole.
+            if own == whole && way.contains(" * ") {
+                continue;
+            }
+            let user = format!("{way}\n{uses}\n");
+            let mut files = vec![("app/a.ts", own), ("app/user.ts", user.as_str())];
+            files.extend(between);
+            let project = resolved("hidden-use", &files);
+            for scope in [None, Some("app")] {
+                let mut question = in_file("run", "app/a.ts");
+                if let Some(scope) = scope {
+                    question = with(question, "scope", json!([scope]));
+                }
+                let result = project.ask(question);
+                let is_shown = sites(&result).iter().any(|s| s.contains("app/user.ts"));
+                if result.status == Status::Complete && !is_shown {
+                    wrong.push(format!("{scope:?} {:?} {user}", sites(&result)));
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{} hide a use: {wrong:#?}", wrong.len());
+}
+
+/// Other ways to take a module whole, in which no name for it is used as a value.
+#[test]
+fn exp_cov_003_a_module_that_is_held_without_a_name_is_open_without_any_call() {
+    let python = [
+        ("class Box:\n    from app import a", true),
+        ("class Box:\n    import app.a as held", true),
+        ("def f():\n    from app import a\n    return locals()", true),
+        ("def f():\n    from app import a\n    return vars()", true),
+        ("from app import a\nKEPT = globals()", true),
+        ("SETTINGS = ['app.a']", true),
+        ("import sys\nKEPT = sys.modules['app.a']", true),
+        ("KEPT = __import__('app.a')", true),
+        ("import sys\nKEPT = sys.modules['app.other']", false),
+        ("def f():\n    from app import a\n    return a.other", false),
+        ("class Box:\n    from app import twin", false),
+        ("def f():\n    from app import a", false),
+    ];
+    let typescript = [
+        ("export const kept = require('./a');", true),
+        ("export const kept = import('./a');", true),
+        ("export * as inner from './a';", false),
+        ("export * from './a';", false),
+        (
+            "import * as ns from './a';\nnamespace N {\n  export import other = ns;\n}",
+            true,
+        ),
+        (
+            "import * as ns from './a';\nexport const kept: typeof ns = null;",
+            false,
+        ),
+        (
+            "import ns = require('./a');\nexport const kept: typeof ns = null;",
+            false,
+        ),
+        (
+            "import ns = require('./a');\nexport let kept: ns.Other;",
+            false,
+        ),
+        ("export const kept = keep('./a');", true),
+        ("import './a';", false),
+    ];
+    let mut wrong = vec![];
+    let python = python.map(|case| ("py", "def run():\n    pass\n", case));
+    let typescript = typescript.map(|case| ("ts", "export function run() {}\n", case));
+    for (extension, own, (code, is_open)) in python.into_iter().chain(typescript) {
+        let (first, twin, user) = (
+            format!("app/a.{extension}"),
+            format!("app/twin.{extension}"),
+            format!("app/user.{extension}"),
+        );
+        let text = format!("{code}\n");
+        let mut files = vec![(first.as_str(), own), (twin.as_str(), own), (&user, &text)];
+        if extension == "py" {
+            files.push(("app/__init__.py", ""));
+        }
+        let project = resolved("held", &files);
+        for scope in [None, Some("app")] {
+            let mut question = in_file("run", &first);
+            if let Some(scope) = scope {
+                question = with(question, "scope", json!([scope]));
+            }
+            let result = project.ask(question);
+            let places = unresolved(&result).0;
+            let is_named = places.iter().any(|at| at.starts_with(&format!("{user}:")));
+            if (result.status != Status::Complete) != is_open || is_named != is_open {
+                wrong.push(format!(
+                    "{scope:?} open = {is_open}: {:?} {places:?} {:?} {code}",
+                    result.status,
+                    codes(&result)
+                ));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{} wrong: {wrong:#?}", wrong.len());
+}

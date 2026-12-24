@@ -365,6 +365,8 @@ struct Offering {
     files: BTreeSet<String>,
     /// What these modules are called where another file imports or exports them.
     names: BTreeSet<String>,
+    /// The places in the requested files that pass one of these modules on.
+    passed_on: BTreeSet<(String, Position)>,
 }
 
 struct Work<'a> {
@@ -945,6 +947,15 @@ impl Work<'_> {
                 missing.extend(inside.map(|import| (import.path, import.at)));
             }
         }
+        // Each of these takes the subject without its name, and the answer lists none of them.
+        if !self.cannot_be_called(subject)? {
+            missing.extend(offering.passed_on.iter().cloned());
+            if !self.modules_around(subject)?.is_empty() {
+                let language = grammar(&subject.path)?.language();
+                let loads = self.computed_loads(&[language])?.into_iter();
+                missing.extend(loads.filter(|(path, _)| self.is_current(path)));
+            }
+        }
         if !sees_definition && !skipped.contains(&subject.path) {
             missing.push((subject.path.clone(), subject.name.at));
         }
@@ -1098,6 +1109,7 @@ impl Work<'_> {
                 let found = self.modules_that_offer(subject, Some(&path))?.0;
                 offering.files.extend(found.files);
                 offering.names.extend(found.names);
+                offering.passed_on.extend(found.passed_on);
                 offering.files.insert(path);
             }
         }
@@ -1208,16 +1220,17 @@ impl Work<'_> {
             grant.contains(&s.path) && !matches!(s.kind, Calls | Imports | ReExports)
         };
         Ok(uses.iter().any(as_value)
-            || self.is_held_by_an_import(subject.key)?
+            || !self.held_by_an_import(subject.key)?.is_empty()
             || self.is_decorated(subject)?)
     }
 
-    /// Whether an import binds the symbol where the binding can be had without its name being
+    /// The imports that bind the symbol where the binding can be had without its name being
     /// written, as in a class body.
-    fn is_held_by_an_import(&self, key: DefinitionKey) -> Result<bool, Stop> {
+    fn held_by_an_import(&self, key: DefinitionKey) -> Result<Vec<(String, Position)>, Stop> {
         let grant = &self.engine.worktree.grant;
-        let paths = self.view.held_by_an_import(key)?;
-        Ok(paths.iter().any(|path| grant.contains(path)))
+        let mut places = self.view.held_by_an_import(key)?;
+        places.retain(|(path, _)| grant.contains(path));
+        Ok(places)
     }
 
     /// Whether the symbol of a script can be taken from the global object by a computed name.
@@ -1268,7 +1281,15 @@ impl Work<'_> {
         if modules.is_empty() {
             let files = BTreeSet::from([subject.path.clone()]);
             let names = BTreeSet::new();
-            return Ok((Offering { files, names }, false));
+            let passed_on = BTreeSet::new();
+            return Ok((
+                Offering {
+                    files,
+                    names,
+                    passed_on,
+                },
+                false,
+            ));
         }
         modules.extend(also.map(|path| (path.to_owned(), String::new())));
         let grant = &self.engine.worktree.grant;
@@ -1283,6 +1304,7 @@ impl Work<'_> {
         let mut names = BTreeSet::new();
         let mut seen = BTreeSet::new();
         let mut is_passed_on = false;
+        let mut places = BTreeSet::new();
         // One that is passed on answers the second question only. The callers need all the files.
         while let Some((path, name)) = modules.pop() {
             if !seen.insert((path.clone(), name.clone())) {
@@ -1315,11 +1337,12 @@ impl Work<'_> {
             let Some(module) = self.view.definition(&path, &name)? else {
                 continue;
             };
-            if !is_passed_on {
-                let sites = self.view.passed_on(module.key)?;
-                is_passed_on = sites.iter().any(|s| grant.contains(&s.path))
-                    || self.is_held_by_an_import(module.key)?;
-            }
+            let sites = self.view.passed_on(module.key)?.into_iter();
+            let mut found: Vec<_> = sites.map(|site| (site.path, site.name.at)).collect();
+            found.retain(|(path, _)| grant.contains(path));
+            found.extend(self.held_by_an_import(module.key)?);
+            is_passed_on |= !found.is_empty();
+            places.extend(found.into_iter().filter(|(path, _)| self.is_current(path)));
             // A namespace of a TypeScript script is a name in every other file, and no edge
             // leads there from where it is written without a link.
             if !python && !name.is_empty() {
@@ -1351,7 +1374,13 @@ impl Work<'_> {
             }
         }
         let files = seen.into_iter().map(|(path, _)| path).collect();
-        let found = (Offering { files, names }, is_passed_on);
+        let passed_on = places;
+        let offering = Offering {
+            files,
+            names,
+            passed_on,
+        };
+        let found = (offering, is_passed_on);
         self.offering.insert(asked, found.clone());
         Ok(found)
     }

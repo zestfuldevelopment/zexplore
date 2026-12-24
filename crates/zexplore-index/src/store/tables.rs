@@ -1058,24 +1058,27 @@ pub(super) fn offered_by(
     Ok(paths.collect::<Result<_, _>>()?)
 }
 
-/// The files that import this definition, or may, under a name that can be had without being
+/// The places that import this definition, or may, under a name that can be had without being
 /// written.
 pub(super) fn held_by_an_import(
     db: &Connection,
     target: DefinitionKey,
-) -> Result<Vec<String>, OpenError> {
+) -> Result<Vec<(String, Position)>, OpenError> {
     let mut find = db.prepare_cached(
-        "SELECT f.path FROM edge e JOIN file f ON f.id = e.file
+        "SELECT f.path, e.line, e.column FROM edge e JOIN file f ON f.id = e.file
          JOIN import_place p ON p.file = e.file AND p.line = e.line AND p.column = e.column
          WHERE e.target = ?1 AND p.held
          UNION
-         SELECT f.path FROM candidate c
+         SELECT f.path, e.line, e.column FROM candidate c
          JOIN edge e USING (file, line, column, kind, n) JOIN file f ON f.id = e.file
          JOIN import_place p ON p.file = e.file AND p.line = e.line AND p.column = e.column
          WHERE c.target = ?1 AND p.held",
     )?;
-    let paths = find.query_map([target.0], |r| r.get(0))?;
-    Ok(paths.collect::<Result<_, _>>()?)
+    let places = find.query_map([target.0], |r| {
+        let (line, column) = (r.get(1)?, r.get(2)?);
+        Ok((r.get(0)?, Position { line, column }))
+    })?;
+    Ok(places.collect::<Result<_, _>>()?)
 }
 
 /// The places that stand for this package without a file. An import that no other file can take the
