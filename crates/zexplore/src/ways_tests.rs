@@ -2437,3 +2437,326 @@ fn exp_cov_003_no_way_out_and_in_differs_without_the_file_of_a_package() {
     );
     assert!(differ.is_empty(), "{differ:#?}");
 }
+
+/// A form in which a review found that the answer lost a use, or a case beside it that may be
+/// `complete`. The table above cannot make these: two of them ask about a member.
+struct Reviewed {
+    name: &'static str,
+    /// The first file defines what is asked about. The question is about the folder `app`.
+    files: &'static [(&'static str, &'static str)],
+    asked: &'static str,
+    /// The line that uses it when the program runs, or `None` if nothing does.
+    used: Option<(&'static str, u32)>,
+    expected: Expected,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Expected {
+    /// The source shows every use. The answer is `complete`, and it lists the use if there is one.
+    Complete,
+    /// The answer lists the use or is not `complete`, as in the table above.
+    NotWithout,
+    /// The answer lists the use or names it as a place that it could not decide. For a hole that
+    /// left the answer partial, but no longer said where to look.
+    Named,
+}
+
+/// A call that no parser can follow. The TypeScript forms need one: without it, a module that is
+/// handed on leaves nothing open, and the answer is `complete` whatever the engine counts. The
+/// Python forms must not have one: it would keep their answers open whatever the engine says of the
+/// use.
+const OPEN_TS: (&str, &str) = ("app/open.ts", "export function run9(o: any) { o.go(); }\n");
+
+const PACKAGE: (&str, &str) = ("app/__init__.py", "");
+const SCRIPT: (&str, &str) = ("app/s.ts", "function load() { return \"RAN\"; }\n");
+const EXPORTED: (&str, &str) = ("app/a.ts", "export function load() { return \"RAN\"; }\n");
+const MID: (&str, &str) = ("app/mid.ts", "export * as 'in-ner' from './a.ts';\n");
+const MID_PLAIN: (&str, &str) = ("app/mid.ts", "export * as 'inner' from './a.ts';\n");
+const GETTER: (&str, &str) = (
+    "app/a.ts",
+    "export class CustomError {\n    name = \"CustomError\";\n    get message() { return \"RAN\"; }\n}\n",
+);
+const FUNCTION: (&str, &str) = ("app/a.py", "def load():\n    return \"RAN\"\n");
+const METHODS: (&str, &str) = (
+    "app/a.py",
+    "class A:\n    def load(self):\n        return \"RAN\"\n\nclass B:\n    def loads(self):\n        return \"B\"\n",
+);
+const CALLS_IT: (&str, &str) = ("app/main.py", "def run(f):\n    return f()\n");
+
+fn reviewed() -> Vec<Reviewed> {
+    vec![
+        Reviewed {
+            name: "a pattern takes the global object out of itself",
+            files: &[
+                SCRIPT,
+                (
+                    "app/main.ts",
+                    "export function go(k: string) {\n    const { parent: w } = window;\n    return w[k];\n}\n",
+                ),
+                OPEN_TS,
+            ],
+            asked: "load",
+            used: Some(("app/main.ts", 3)),
+            expected: Expected::NotWithout,
+        },
+        Reviewed {
+            name: "a pattern takes what runs a text out of the global object",
+            files: &[
+                SCRIPT,
+                (
+                    "app/main.ts",
+                    "export function go(k: string) {\n    const { Function: F } = window;\n    return new F('return this')()[k];\n}\n",
+                ),
+                OPEN_TS,
+            ],
+            asked: "load",
+            used: Some(("app/main.ts", 3)),
+            expected: Expected::NotWithout,
+        },
+        Reviewed {
+            name: "a pattern takes any name out of the global object",
+            files: &[
+                SCRIPT,
+                (
+                    "app/main.ts",
+                    "export function go(k: string) {\n    const { Array: x } = window;\n    return x.constructor('return this')()[k];\n}\n",
+                ),
+                OPEN_TS,
+            ],
+            asked: "load",
+            used: Some(("app/main.ts", 3)),
+            expected: Expected::NotWithout,
+        },
+        Reviewed {
+            name: "beside them, a pattern on an object of the file",
+            files: &[
+                SCRIPT,
+                (
+                    "app/main.ts",
+                    "export function go(k: string) {\n    const { parent: w } = { parent: { other: 1 } };\n    return w.other + k;\n}\n",
+                ),
+                OPEN_TS,
+            ],
+            asked: "load",
+            used: None,
+            expected: Expected::Complete,
+        },
+        Reviewed {
+            name: "a quoted key takes a module in a pattern",
+            files: &[
+                EXPORTED,
+                MID,
+                (
+                    "app/main.ts",
+                    "import * as ns from './mid.ts';\nexport function go(k: string) {\n    const { 'in-ner': m } = ns;\n    return m[k];\n}\n",
+                ),
+                OPEN_TS,
+            ],
+            asked: "load",
+            used: Some(("app/main.ts", 4)),
+            expected: Expected::NotWithout,
+        },
+        Reviewed {
+            name: "beside it, a quoted key on an object of the file",
+            files: &[
+                EXPORTED,
+                (
+                    "app/main.ts",
+                    "export function go(k: string) {\n    const { 'in-ner': m } = { 'in-ner': { other: 1 } };\n    return m.other + k;\n}\n",
+                ),
+                OPEN_TS,
+            ],
+            asked: "load",
+            used: None,
+            expected: Expected::Complete,
+        },
+        Reviewed {
+            name: "import = require of a file, and a member of what it takes",
+            files: &[
+                EXPORTED,
+                MID_PLAIN,
+                (
+                    "app/main.ts",
+                    "import ns = require('./mid.ts');\nexport function go(k: string) {\n    return ns.inner[k];\n}\n",
+                ),
+                OPEN_TS,
+            ],
+            asked: "load",
+            used: Some(("app/main.ts", 3)),
+            expected: Expected::NotWithout,
+        },
+        Reviewed {
+            name: "beside it, `import * as` of a file, used by a written member",
+            files: &[
+                EXPORTED,
+                (
+                    "app/main.ts",
+                    "import * as ns from './a.ts';\nexport function go(k: string) {\n    return ns.load() + k;\n}\n",
+                ),
+                OPEN_TS,
+            ],
+            asked: "load",
+            used: Some(("app/main.ts", 3)),
+            expected: Expected::Complete,
+        },
+        Reviewed {
+            name: "a destructured parameter with a type of the language",
+            files: &[
+                GETTER,
+                (
+                    "app/main.ts",
+                    "import { CustomError } from \"./a.ts\";\nexport function read({ message }: Error) {\n    return message;\n}\nread(new CustomError());\n",
+                ),
+                OPEN_TS,
+            ],
+            asked: "message",
+            used: Some(("app/main.ts", 2)),
+            expected: Expected::NotWithout,
+        },
+        Reviewed {
+            name: "beside it, a destructured value of what the language makes",
+            files: &[
+                GETTER,
+                (
+                    "app/main.ts",
+                    "export function read() {\n    const { message } = new Error(\"x\");\n    return message;\n}\n",
+                ),
+                OPEN_TS,
+            ],
+            asked: "message",
+            used: None,
+            expected: Expected::Complete,
+        },
+        Reviewed {
+            name: "a module type under the name of a built-in type",
+            files: &[
+                FUNCTION,
+                PACKAGE,
+                (
+                    "app/main.py",
+                    "from types import ModuleType as List\nfrom app import a\ndef f(m: List):\n    return m.load()\nf(a)\n",
+                ),
+            ],
+            asked: "load",
+            used: Some(("app/main.py", 4)),
+            expected: Expected::NotWithout,
+        },
+        Reviewed {
+            name: "beside it, the built-in type itself",
+            files: &[
+                FUNCTION,
+                PACKAGE,
+                ("app/main.py", "def f(m: list):\n    return m.load()\n"),
+            ],
+            asked: "load",
+            used: None,
+            expected: Expected::Complete,
+        },
+        Reviewed {
+            name: "a loader under the name of a built-in, taken with a star",
+            files: &[
+                FUNCTION,
+                PACKAGE,
+                (
+                    "app/own.py",
+                    "from importlib import import_module as open\n",
+                ),
+                (
+                    "app/main.py",
+                    "from app.own import *\nopen(\"app.a\").load()\n",
+                ),
+            ],
+            asked: "load",
+            used: Some(("app/main.py", 2)),
+            expected: Expected::NotWithout,
+        },
+        Reviewed {
+            name: "beside them, the built-in itself after a star",
+            files: &[
+                FUNCTION,
+                PACKAGE,
+                ("app/own.py", "def helper():\n    pass\n"),
+                (
+                    "app/main.py",
+                    "from app.own import *\ndef g():\n    return open(\"x\").load()\n",
+                ),
+            ],
+            asked: "load",
+            used: None,
+            expected: Expected::Complete,
+        },
+        Reviewed {
+            name: "a method handed around outside through a written union",
+            files: &[
+                METHODS,
+                PACKAGE,
+                CALLS_IT,
+                (
+                    "give.py",
+                    "from app.a import A, B\nfrom app.main import run\ndef give(x: A | str):\n    return run(x.load)\ngive(A())\n",
+                ),
+            ],
+            asked: "load",
+            used: Some(("app/main.py", 2)),
+            expected: Expected::Named,
+        },
+        Reviewed {
+            name: "beside it, only a member of the other type of the union",
+            files: &[
+                METHODS,
+                PACKAGE,
+                CALLS_IT,
+                (
+                    "give.py",
+                    "from app.a import A, B\nfrom app.main import run\ndef give(x: A | str):\n    return run(x.upper)\ngive(\"s\")\n",
+                ),
+            ],
+            asked: "load",
+            used: None,
+            expected: Expected::Complete,
+        },
+    ]
+}
+
+/// EXP-COV-002, EXP-COV-003: each form that lost a use in a review, and a case beside each.
+#[test]
+fn exp_cov_003_no_form_that_a_review_found_hides_a_use() {
+    let [top, src, no_package_file] = Layout::ALONE;
+    let mut wrong = vec![];
+    for layout in [Layout::Folders, top, src, no_package_file] {
+        for (n, case) in reviewed().iter().enumerate() {
+            let files: Vec<_> = (case.files.iter())
+                .filter_map(|(path, text)| Some((layout.path(n, path), layout.text(path, text)?)))
+                .collect();
+            let files: Vec<_> = (files.iter())
+                .map(|(path, text)| (path.as_str(), text.as_str()))
+                .collect();
+            let project = super::records::resolved("reviewed", &files);
+            let question = in_file(case.asked, &layout.path(n, case.files[0].0));
+            let scope = json!([layout.path(n, "app")]);
+            let result = project.ask(with(question, "scope", scope));
+            assert_eq!(subjects(&result).len(), 1, "{}", case.name);
+            let is_complete = result.status == Status::Complete;
+            let used = case
+                .used
+                .map(|(path, line)| format!("{}:{line}:", layout.path(n, path)));
+            let has = |places: &[String]| {
+                let used = used.as_deref().expect("a use");
+                places
+                    .iter()
+                    .any(|place| place.rsplit(' ').next().unwrap().starts_with(used))
+            };
+            let is_listed = used.is_some() && has(&sites(&result));
+            let is_right = match case.expected {
+                Expected::Complete => is_complete && (used.is_none() || is_listed),
+                Expected::NotWithout => !is_complete || is_listed,
+                Expected::Named => is_listed || has(&unresolved(&result).0),
+            };
+            if !is_right {
+                let why = serde_json::to_value(&result).unwrap()["completeness"].to_string();
+                wrong.push(format!("{layout:?}: {}: {why}", case.name));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
