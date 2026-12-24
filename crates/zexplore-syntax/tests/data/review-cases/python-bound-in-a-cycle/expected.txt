@@ -1,0 +1,6 @@
+# a imports use, which can so read a.pick before a has run to its end. b is on no such chain.
+use.py:1 pick imports Unresolved unresolved Ambiguous [a.py#pick, other.py#pick]
+use.py:1 picks imports Syntactic -> other.py#picks
+use.py:3 pick calls Unresolved unresolved Ambiguous [a.py#pick, other.py#pick]
+use.py:4 picks calls Syntactic -> other.py#picks
+use.py:5 pick calls Syntactic -> b.py#pick

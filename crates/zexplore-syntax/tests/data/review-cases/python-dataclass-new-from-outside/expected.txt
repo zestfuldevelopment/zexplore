@@ -1,0 +1,3 @@
+# wrap in b.py gives a class another __new__, and nothing shows which classes it gets.
+a.py:8 depth references Inferred -> a.py#Options.depth
+a.py:9 depth references Inferred -> a.py#OptionsLine.depth

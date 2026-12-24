@@ -58,6 +58,18 @@ pub(crate) fn modules(
                 at: position(root),
             });
         }
+        // A name with an escape in an import stands for one that nothing here decodes, so all
+        // of the module counts.
+        if language == Language::TypeScript
+            && matches!(node.kind(), "import_statement" | "export_statement")
+            && let Some(from) = node.child_by_field_name("source")
+            && imports_an_escaped_name(node, source)
+            && let Some(text) = written(from, source)
+        {
+            let at = position(from);
+            found.whole.insert(at);
+            found.required.push(Token { text, at });
+        }
         match loaded(here, language, source, &python.tables, at_top) {
             Some(Load::Written(text, path)) => {
                 let at = position(path);
@@ -166,8 +178,30 @@ fn written_paths(root: Node, places: &BTreeSet<Position>, source: &[u8]) -> BTre
 fn returns_another(call: Node, path: &str, source: &[u8]) -> bool {
     let function = call.child_by_field_name("function");
     let arguments = call.child_by_field_name("arguments");
-    function.is_some_and(|f| &source[f.byte_range()] == b"__import__")
+    function.is_some_and(|f| is_builtin_import(&source[f.byte_range()]))
         && (path.contains('.') || arguments.is_some_and(|a| a.named_child_count() > 1))
+}
+
+/// `__import__`, also as a member: of `builtins`, `__builtins__` or what else holds them.
+fn is_builtin_import(name: &[u8]) -> bool {
+    name == b"__import__" || name.ends_with(b".__import__")
+}
+
+fn is_python_loader(name: &[u8]) -> bool {
+    matches!(name, b"import_module" | b"importlib.import_module") || is_builtin_import(name)
+}
+
+fn imports_an_escaped_name(statement: Node, source: &[u8]) -> bool {
+    let mut found = false;
+    each_node(statement, |here| {
+        let node = here.node;
+        if matches!(node.kind(), "import_specifier" | "export_specifier") {
+            let name = node.child_by_field_name("name");
+            found |= name.is_some_and(|n| source[n.byte_range()].contains(&b'\\'));
+        }
+        !found
+    });
+    found
 }
 
 /// The first name and the whole of `b.c` in `import a = b.c`.
@@ -504,10 +538,12 @@ fn loaded<'t>(
             if source[function.byte_range()].ends_with(b"module_from_spec") {
                 return Some(Load::Computed);
             }
-            let loads = matches!(
-                text(function),
-                "importlib.import_module" | "import_module" | "__import__"
-            );
+            // `getattr(__builtins__, "__import__")` is the loader itself.
+            let names_import = |n: Node| written(n, source).is_some_and(|n| n == "__import__");
+            if text(function) == "getattr" && argument(1).is_some_and(names_import) {
+                return Some(Load::Loader);
+            }
+            let loads = is_python_loader(&source[function.byte_range()]);
             let load = argument(0).filter(|_| loads).map(load)?;
             let Load::Written(path, at) = load else {
                 return Some(load);
@@ -515,7 +551,9 @@ fn loaded<'t>(
             // `import_module(".plugins", "pkg")` is `pkg.plugins`. Without the second argument,
             // or with the file's own package, the path is relative to the file.
             let package = argument(1)
-                .filter(|_| path.starts_with('.') && text(function) != "__import__")
+                .filter(|_| {
+                    path.starts_with('.') && !is_builtin_import(&source[function.byte_range()])
+                })
                 .and_then(|p| match p.kind() {
                     "keyword_argument" => p.child_by_field_name("value"),
                     _ => Some(p),
@@ -538,6 +576,10 @@ fn loaded<'t>(
                     || p.node.kind() == "assignment"
                         && p.node.child_by_field_name("left") == Some(node)
             });
+            // `__builtins__["__import__"]`, where the builtins are a dictionary.
+            if !is_target && written(key, source).is_some_and(|key| key == "__import__") {
+                return Some(Load::Loader);
+            }
             if !is_table(node.child_by_field_name("value")?) || is_target {
                 return None;
             }
@@ -548,10 +590,7 @@ fn loaded<'t>(
             Some(load(key))
         }
         (Language::Python, "attribute" | "identifier")
-            if matches!(
-                text(node),
-                "import_module" | "importlib.import_module" | "__import__"
-            ) =>
+            if is_python_loader(&source[node.byte_range()]) =>
         {
             is_taken_as_value(here, source).then_some(Load::Loader)
         }
