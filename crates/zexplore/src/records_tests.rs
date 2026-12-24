@@ -1252,6 +1252,11 @@ fn exp_cov_002_a_module_can_be_a_member_of_a_package_that_may_be_a_file_here() {
                 for (kept, is_complete) in [
                     (format!("run({module})\n"), false),
                     (format!("k = {module}\nrun(k)\n"), false),
+                    // All of the file between or of its package. The module lies below it.
+                    ("import app.mid as whole\nrun(whole)\n".into(), false),
+                    ("import app.mid\nrun(app.mid)\n".into(), false),
+                    ("from app import mid\nrun(mid)\n".into(), false),
+                    ("import app\nimport app.mid\nrun(app)\n".into(), false),
                     // A new name from a relative import counts, whatever is done with it.
                     (
                         format!("{module}.goes()\n"),

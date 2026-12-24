@@ -15,9 +15,11 @@
 //!
 //! There are far too many cases to run all. The test that always runs takes every pair of entries
 //! from two columns, each in one of the six places that the file between can have. The other one
-//! takes every pair and every three in all places. It is for a change to the rules of a complete
-//! answer:
+//! takes every pair in all six places and every three in one of them. It is for a change to the
+//! rules of a complete answer:
 //! `cargo test --release -p zexplore --lib -- --ignored --nocapture every_way`
+//! `ZEXPLORE_START` is a number from 0 to 5, 0 if it is not set. It moves each three to the next
+//! place, so the six runs together have every three in all places.
 //! Only the other one crosses columns 2 and 4: two files that each load a module meet only through
 //! what the first of them offers.
 //!
@@ -1178,7 +1180,17 @@ struct Table {
     out: Vec<(Text, Given)>,
     /// The entries that were built, by what the module gives and where it lies.
     entries: BTreeMap<(Given, &'static str), Rc<Vec<Entry>>>,
+    /// The ways to hand on, by what the module gives and the entry that got it, if any.
+    hands: BTreeMap<(Given, Option<usize>), Hands>,
+    /// The uses, by what is given, the module and the entry that got it. An argument has no entry.
+    uses: BTreeMap<(Given, Option<Way>), Uses>,
 }
+
+type Hands = Rc<Vec<(String, Hand)>>;
+type Use = (String, Result<String, Rule>);
+type Uses = Rc<Vec<Use>>;
+/// The module and the entry that got something from it.
+type Way = (&'static str, usize);
 
 /// A way through that has no file between, and those that have their own way in.
 const NO_FILE: usize = 0;
@@ -1194,6 +1206,8 @@ impl Table {
             between,
             out,
             entries: BTreeMap::new(),
+            hands: BTreeMap::new(),
+            uses: BTreeMap::new(),
         }
     }
 
@@ -1250,7 +1264,10 @@ impl Table {
                 .chain(hands.into_iter().map(|(name, _)| name))
                 .collect(),
             entries,
-            self.uses(&got).into_iter().map(|(name, _)| name).collect(),
+            self.all_uses(&got)
+                .into_iter()
+                .map(|(name, _)| name)
+                .collect(),
         ];
         let mut column = 0;
         names.map(|names: Vec<String>| {
@@ -1336,23 +1353,16 @@ impl Table {
             let entries = self.load(&defined);
             let (load, got) = &entries[row[LOAD]];
             let hand = row[HAND] - 1;
-            let (name, given) = match self.is_python {
-                true => python::hands(
-                    got.as_ref().map_err(|rule| *rule)?,
-                    self.package("third", false),
-                )
-                .swap_remove(hand),
-                false => {
-                    let from = self.path("first", true);
-                    let mut direct = typescript::hands(&defined, &from, None);
-                    // These have their own way in.
-                    if hand < direct.len() {
-                        counts[LOAD] = false;
-                        direct.swap_remove(hand)
-                    } else {
-                        let got = got.as_ref().map_err(|rule| *rule)?;
-                        typescript::hands(&defined, &from, Some(got)).swap_remove(hand)
-                    }
+            let direct = (!self.is_python).then(|| self.hands(&defined, None));
+            let (name, given) = match direct.filter(|direct| hand < direct.len()) {
+                // These have their own way in.
+                Some(direct) => {
+                    counts[LOAD] = false;
+                    direct[hand].clone()
+                }
+                None => {
+                    let got = got.as_ref().map_err(|rule| *rule)?;
+                    self.hands(&defined, Some((row[LOAD], got)))[hand].clone()
                 }
             };
             let (text, given) = given?;
@@ -1374,7 +1384,8 @@ impl Table {
                 let (enter, got) = &entries[row[ENTER]];
                 let got = got.clone()?;
                 names.push(enter.clone());
-                let (name, call) = self.uses(&got).swap_remove(row[USE]);
+                let from = Some((module, row[ENTER]));
+                let (name, call) = self.uses(&given, from, &got)[row[USE]].clone();
                 names.push(name);
                 (format!("{}{}{}\n", got.text, call?, got.end), given)
             }
@@ -1388,7 +1399,7 @@ impl Table {
                     end: "",
                     is_module: false,
                 };
-                let (name, call) = self.uses(&got).swap_remove(row[USE]);
+                let (name, call) = self.uses(&given, None, &got)[row[USE]].clone();
                 names.push(name);
                 let text = match self.is_python {
                     true => {
@@ -1420,7 +1431,34 @@ impl Table {
         Ok((Case { name, files, user }, counts))
     }
 
-    fn uses(&self, got: &Got) -> Vec<(String, Result<String, Rule>)> {
+    /// How the file between can hand on what it got, or the module itself without a way in.
+    fn hands(&mut self, defined: &Given, got: Option<(usize, &Got)>) -> Hands {
+        let key = (defined.clone(), got.map(|(entry, _)| entry));
+        if let Some(found) = self.hands.get(&key) {
+            return found.clone();
+        }
+        let got = got.map(|(_, got)| got);
+        let hands = match got.filter(|_| self.is_python) {
+            Some(got) => python::hands(got, self.package("third", false)),
+            None => typescript::hands(defined, &self.path("first", true), got),
+        };
+        let hands = Rc::new(hands);
+        self.hands.insert(key, hands.clone());
+        hands
+    }
+
+    /// How the calling file can use what it got.
+    fn uses(&mut self, given: &Given, from: Option<Way>, got: &Got) -> Uses {
+        let key = (given.clone(), from);
+        if let Some(found) = self.uses.get(&key) {
+            return found.clone();
+        }
+        let uses = Rc::new(self.all_uses(got));
+        self.uses.insert(key, uses.clone());
+        uses
+    }
+
+    fn all_uses(&self, got: &Got) -> Vec<Use> {
         match self.is_python {
             true => python::uses(got),
             false => typescript::uses(got),
@@ -1484,12 +1522,10 @@ fn is_plain(column: usize, name: &str) -> bool {
 #[derive(Clone, Copy, PartialEq)]
 enum Fill {
     /// One with plain entries in the other columns, which take turns, and only in one of the six
-    /// places, which take turns too.
-    InOnePlace,
+    /// places, which take turns too. The number moves all to the next place.
+    InOnePlace(usize),
     /// One with plain entries in the other columns.
     One,
-    /// One with each of them.
-    Each,
 }
 
 /// The cases of one language and place in which each combination of entries from these columns is
@@ -1513,13 +1549,15 @@ fn cover(mut table: Table, columns: &[(&[usize], Fill)]) -> (Vec<Case>, BTreeMap
             }
             let place = table.between as usize;
             let turn = place + own.iter().map(|column| row[*column]).sum::<usize>();
-            if *fill == Fill::InOnePlace && !turn.is_multiple_of(6) {
+            if let Fill::InOnePlace(start) = fill
+                && !(turn + start).is_multiple_of(6)
+            {
                 continue;
             }
             let (mut rule, mut is_there) = (None, false);
             // If no plain ones fit, any do. Only then is the combination left out.
             for step in 0..few + all {
-                if is_there && (*fill != Fill::Each || step >= few) {
+                if is_there {
                     break;
                 }
                 let mut rest = if step < few {
@@ -1701,13 +1739,16 @@ const PAIRS: [&[usize]; 9] = [
 
 #[test]
 fn exp_cov_003_no_way_out_and_in_hides_a_call() {
-    check(&PAIRS.map(|pair| (pair, Fill::InOnePlace)));
+    check(&PAIRS.map(|pair| (pair, Fill::InOnePlace(0))));
 }
 
 #[test]
-#[ignore = "takes minutes in a release build"]
+#[ignore = "has hundreds of thousands of cases"]
 fn exp_cov_003_no_combination_of_every_way_hides_a_call() {
-    let mut columns = PAIRS.map(|pair| (pair, Fill::Each)).to_vec();
+    let start = std::env::var("ZEXPLORE_START").map_or(0, |start| start.parse().unwrap());
+    assert!(start < 6, "a start is a number from 0 to 5");
+    eprintln!("start {start}");
+    let mut columns = PAIRS.map(|pair| (pair, Fill::One)).to_vec();
     let threes: [&[usize]; 7] = [
         &[HAND, ENTER, USE],
         &[LOAD, HAND, USE],
@@ -1717,7 +1758,7 @@ fn exp_cov_003_no_combination_of_every_way_hides_a_call() {
         &[OUT, LOAD, HAND],
         &[OUT, HAND, USE],
     ];
-    columns.extend(threes.map(|three| (three, Fill::One)));
+    columns.extend(threes.map(|three| (three, Fill::InOnePlace(start))));
     columns.push((&[LOAD, ENTER], Fill::One));
     check(&columns);
 }
