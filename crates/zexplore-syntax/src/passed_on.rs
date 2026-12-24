@@ -1062,7 +1062,7 @@ fn short_text<'s>(node: Node, source: &'s [u8]) -> &'s str {
 }
 
 /// The modules of the standard library that can load code (ZEXP-132).
-const LOADING: [&str; 9] = [
+const LOADING: [&str; 10] = [
     "importlib",
     "runpy",
     "pkgutil",
@@ -1073,6 +1073,8 @@ const LOADING: [&str; 9] = [
     "pickle",
     "_pickle",
     "shelve",
+    // What a connection receives may come from another program, and is unpickled.
+    "multiprocessing",
 ];
 
 fn is_loading(name: &str) -> bool {
@@ -1154,12 +1156,20 @@ fn only_looks(name: &str) -> bool {
     for (module, members) in [
         ("pickle", &unpickles[..]),
         ("_pickle", &unpickles[..]),
-        ("shelve", &["open"]),
+        (
+            "shelve",
+            &["open", "Shelf", "BsdDbShelf", "DbfilenameShelf"],
+        ),
+        ("multiprocessing.connection", &["Client", "Listener"]),
     ] {
         if is_in(module) {
             let gives = |member: &&str| is_in(&format!("{module}.{member}"));
             return name != module && !members.iter().any(gives);
         }
+    }
+    // What a queue, a pipe or a pool gives was put in by this program.
+    if is_in("multiprocessing") {
+        return name != "multiprocessing";
     }
     // An entry point loads what it names.
     let gives_entry_points = name.contains(".entry_points") || name.contains(".EntryPoint");
@@ -1210,9 +1220,12 @@ fn is_handed_on(here: At, source: &[u8], python: &PythonNames, full: &str) -> bo
         }
         "argument_list" => {
             let call = parent.parent().map(|call| call.node);
-            // A subclass of `Unpickler` unpickles.
+            // A subclass of a class that unpickles does so too.
             if call.is_some_and(|c| c.kind() == "class_definition") {
-                return full.ends_with(".Unpickler");
+                return matches!(
+                    full.rsplit('.').next(),
+                    Some("Unpickler" | "Shelf" | "BsdDbShelf" | "DbfilenameShelf" | "Listener")
+                );
             }
             let asks = call
                 .and_then(|c| c.child_by_field_name("function"))
@@ -1545,10 +1558,11 @@ fn imports_a_loader(node: Node, source: &[u8]) -> bool {
     }
     let mut cursor = node.walk();
     let starred = (node.children(&mut cursor)).any(|c| c.kind() == "wildcard_import");
+    // `from multiprocessing import *` gives neither `Client` nor `Listener`.
     if starred
         && from
             .and_then(|f| std::str::from_utf8(f).ok())
-            .is_some_and(is_loading)
+            .is_some_and(|from| is_loading(from) && from != "multiprocessing")
     {
         return true;
     }

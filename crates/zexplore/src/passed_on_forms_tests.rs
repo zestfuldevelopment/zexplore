@@ -2018,3 +2018,64 @@ fn exp_cov_002_what_unpickles_loads_by_a_computed_name() {
     }
     assert_eq!(wrong, Vec::<String>::new());
 }
+
+#[test]
+fn exp_cov_002_what_a_shelf_or_a_connection_receives_is_unpickled() {
+    let run = "def run(o):\n    o.go()\n";
+    let open = [
+        "import shelve\nshelve.Shelf(d)\n",
+        "import shelve\nshelve.BsdDbShelf(d)\n",
+        "from shelve import DbfilenameShelf\nDbfilenameShelf(p)\n",
+        "import shelve\nclass S(shelve.Shelf):\n    pass\n",
+        "from multiprocessing.connection import Client\nClient(address)\n",
+        "from multiprocessing.connection import Listener as L\nL(address)\n",
+        "import multiprocessing.connection\nmultiprocessing.connection.Client(address)\n",
+        "from multiprocessing import connection\nconnection.Listener(address)\n",
+        "from multiprocessing import connection\nregister(connection)\n",
+        "from multiprocessing.connection import *\n",
+        "import multiprocessing.connection as c\nclass S(c.Listener):\n    pass\n",
+    ];
+    // What the same program puts in and takes out.
+    let closed = [
+        "import multiprocessing\nmultiprocessing.Queue().get()\n",
+        "from multiprocessing import Queue, Pipe, Pool, Manager\nq = Queue()\na, b = Pipe()\nm = Manager()\n",
+        "from multiprocessing.connection import wait, Connection\nwait(readers)\n",
+        "import multiprocessing.connection\nif isinstance(x, multiprocessing.connection.Connection):\n    pass\n",
+        "from multiprocessing import *\n",
+        "import multiprocessing\nif multiprocessing.cpu_count() > 1:\n    pass\n",
+        "import multiprocessing as mp\nctx = mp.get_context('spawn')\n",
+    ];
+    let cases =
+        (open.iter().map(|main| (*main, true))).chain(closed.iter().map(|main| (*main, false)));
+    let mut wrong = vec![];
+    for (body, expected) in cases {
+        let main = format!("{body}{run}");
+        for (first, last) in [("a.py", "main.py"), ("app/a.py", "app/main.py")] {
+            if is_open(&[(first, PYTHON), (last, &main)]) != expected {
+                wrong.push(format!("{first} {body}: expected open = {expected}"));
+            }
+        }
+    }
+    assert_eq!(wrong, Vec::<String>::new());
+}
+
+#[test]
+fn exp_cov_002_a_function_that_is_put_into_multiprocessing_is_a_use_that_is_listed() {
+    // With a call elsewhere that may reach it, the answer is not complete. Without one it lists
+    // the line that hands the function on.
+    for hands_on in [
+        "multiprocessing.Pool().map(load, items)",
+        "multiprocessing.Queue().put(load)",
+    ] {
+        let main = format!("from a import load\nimport multiprocessing\n{hands_on}\n");
+        let open = format!("{main}def run(o):\n    o.go()\n");
+        assert!(
+            is_open(&[("a.py", PYTHON), ("main.py", &open)]),
+            "{hands_on}"
+        );
+        let result =
+            resolved("forms", &[("a.py", PYTHON), ("main.py", &main)]).ask(in_file("load", "a.py"));
+        let answer = format!("{:?}", result.answer);
+        assert!(answer.contains("line: 3"), "{hands_on}: {answer}");
+    }
+}
