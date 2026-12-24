@@ -663,8 +663,11 @@ fn missing(claimed: &Claimed, place: &Place) -> Grade {
                 }
             }
             // These say nothing about a site.
-            // Its places are loads, and the sites that they make count are listed as unresolved.
-            "subject_not_found" | "several_symbols" | "computed_load" => Grade::Silent,
+            // The places of the last two are loads and reads by a computed name, and the sites
+            // that they make count are listed as unresolved.
+            "subject_not_found" | "several_symbols" | "computed_load" | "computed_member" => {
+                Grade::Silent
+            }
             _ => Grade::NotKnown,
         };
         worst = worst.min(grade);

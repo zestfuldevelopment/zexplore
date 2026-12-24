@@ -122,6 +122,9 @@ pub enum Binding {
         /// Where the name is written that binds it.
         name_at: Position,
         written_type: Option<String>,
+        /// The same with its generic arguments, where a Rust type has them, for the rules of
+        /// ZEXP-138 alone. `written_type` stays the name that every other rule reads.
+        full_type: Option<String>,
         /// Where it starts to be seen, for a Rust `let`: after its initializer. A site before
         /// this, in this scope or one inside it, does not see the binding. None: the whole
         /// scope sees it.
@@ -322,10 +325,10 @@ pub struct ModuleUses {
     /// of the global object.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub script: bool,
-    /// Whether the TypeScript file takes from the global object by a computed name, or takes the
-    /// object itself.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub reads_globals: bool,
+    /// The places where the TypeScript file takes from the global object by a computed name, or
+    /// takes the object itself.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub globals_reads: Vec<Position>,
     /// The names of the Python imports inside a function. They are no names of the module, unless
     /// declared `global`.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
@@ -341,6 +344,38 @@ pub struct ModuleUses {
 }
 
 impl ModuleUses {
+    fn is_empty(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
+/// Where a member is read or written by a name that is a value, as in `obj[key]`. Any member of any
+/// object may be meant there.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ComputedMember {
+    pub at: Position,
+    /// A name that the key consists of. The place does not count if this is one of the
+    /// [constants](ComputedMembers::constants) of a file.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key: Option<Position>,
+    /// Whether the value can get anywhere else, as in `run(obj[key])` and not in `obj[key]()`.
+    pub is_kept: bool,
+    /// The key is a number, so only a member whose name is one can be meant.
+    #[serde(default)]
+    pub is_number: bool,
+}
+
+/// What a file says about members that are used by a computed name.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ComputedMembers {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub places: Vec<ComputedMember>,
+    /// The names of the TypeScript constants whose value is written out.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub constants: Vec<Position>,
+}
+
+impl ComputedMembers {
     fn is_empty(&self) -> bool {
         *self == Self::default()
     }
@@ -374,11 +409,17 @@ pub struct FileFacts {
     /// In a box, so that these lists add little to the size of `FileFacts`.
     #[serde(default, skip_serializing_if = "ModuleUses::is_empty")]
     pub modules: Box<ModuleUses>,
+    #[serde(default, skip_serializing_if = "ComputedMembers::is_empty")]
+    pub computed: Box<ComputedMembers>,
     /// The names of members that this file sets in a way that replaces a property of that name
     /// too, as `Object.defineProperty(A.prototype, "size", ..)` or, on a Python class, `A.size = f`
     /// does. An assignment on an object only runs the property's setter.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub replaced_properties: BTreeSet<String>,
+    /// For the keys of a TypeScript object literal of a written generic type: where each key is
+    /// written, and the names among the type's arguments, joined by `,`. In the order of the
+    /// places. The type's own name is that of the key's [`Qualifier::Field`].
+    pub key_arguments: Vec<(Position, String)>,
     /// The Python names that more than one statement binds, a definition or an import among them,
     /// by the scope of the file or class body. Sorted by scope.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]

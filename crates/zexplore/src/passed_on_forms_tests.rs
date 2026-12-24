@@ -20,7 +20,13 @@ const EITHER: &str = "try:\n    import a as m\nexcept ImportError:\n    import b
 /// the list of open places.
 fn is_open(files: &[(&str, &str)]) -> bool {
     let result = resolved("forms", files).ask(in_file("load", files[0].0));
-    let (places, _) = unresolved(&result);
+    let (mut places, _) = unresolved(&result);
+    // A member that is read by a computed name has a reason of its own (ZEXP-113).
+    for gap in gaps(&result) {
+        if let Gap::ComputedMember { sites, .. } = gap {
+            places.extend(sites.iter().map(|s| format!("{:?}", s.at)));
+        }
+    }
     assert_eq!(
         result.status == Status::Complete,
         places.is_empty(),
@@ -1748,7 +1754,7 @@ fn exp_cov_002_a_value_typed_as_the_global_object_keeps_the_answer_open() {
     let closed = [
         "function f(w: Window) { w.save(); }",
         "function f(w: Window) { w.setTimeout(save); }",
-        "function f(d: Document) { d.load(); }",
+        "function f() { const d = new Map(); d.load(); }",
         "export function load2(w: Window) { w.close(); }",
     ];
     let mut wrong = wrong_of_script(&open, &closed, true);

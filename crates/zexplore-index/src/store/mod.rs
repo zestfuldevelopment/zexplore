@@ -8,15 +8,15 @@ mod place;
 mod tables;
 
 use crate::snapshot::{Sha256, Snapshot};
-pub use outside::OutsideImport;
+pub use outside::{OutsideImport, is_looked_up};
 pub use place::{ACCESS_DIGITS, FORMAT, WAIT};
 use place::{InUse, Place, Purpose};
 use rusqlite::{Connection, ErrorCode, FileControl, OpenFlags, Transaction, TransactionBehavior};
 use std::path::Path;
 use std::time::Duration;
 pub use tables::{
-    Content, DefinitionKey, First, Open, Problem, StoredDefinition, StoredEdge, StoredFile,
-    StoredSite, Update,
+    ComputedUse, Content, DefinitionKey, First, Open, Problem, StoredDefinition, StoredEdge,
+    StoredFile, StoredFolderUse, StoredSite, Update,
 };
 use zexplore_syntax::facts::{FileFacts, Position};
 
@@ -186,27 +186,39 @@ impl View<'_> {
     ) -> Result<Vec<(String, Option<String>)>, OpenError> {
         tables::offered_by(&self.tx, target, imports)
     }
-    /// The files that import this definition, or may, under a name that can be had without
+    /// The places that import this definition, or may, under a name that can be had without
     /// being written.
-    pub fn held_by_an_import(&self, target: DefinitionKey) -> Result<Vec<String>, OpenError> {
+    pub fn held_by_an_import(
+        &self,
+        target: DefinitionKey,
+    ) -> Result<Vec<(String, Position)>, OpenError> {
         tables::held_by_an_import(&self.tx, target)
     }
     /// Whether what the file declares at its top is a member of the global object.
     pub fn is_script(&self, path: &str) -> Result<bool, OpenError> {
         tables::is_script(&self.tx, path)
     }
-    /// The files that take from the global object by a computed name.
-    pub fn globals_readers(&self) -> Result<Vec<String>, OpenError> {
-        tables::globals_readers(&self.tx)
+    /// The places that take from the global object by a computed name, or take the object itself.
+    pub fn globals_reads(&self) -> Result<Vec<(String, Position)>, OpenError> {
+        tables::globals_reads(&self.tx)
     }
     /// The sites where this module is passed on whole: it is the target there, or a candidate.
     pub fn passed_on(&self, module: DefinitionKey) -> Result<Vec<StoredSite>, OpenError> {
         tables::passed_on(&self.tx, module)
     }
+    /// The places that stand for this Python package, which has no file.
+    pub fn folder_uses(&self, folder: &str) -> Result<Vec<StoredFolderUse>, OpenError> {
+        tables::folder_uses(&self.tx, folder)
+    }
     /// The places that load a module by a path that is put together at run time, and keep it
     /// whole, in the order of the paths.
     pub fn computed_loads(&self) -> Result<Vec<(String, Position)>, OpenError> {
         tables::computed_loads(&self.tx)
+    }
+
+    /// The places that use a member by a computed name.
+    pub fn computed_members(&self) -> Result<Vec<ComputedUse>, OpenError> {
+        tables::computed_members(&self.tx)
     }
     /// The imports and loads that the resolver found no file for.
     pub fn outside_imports(&self) -> Result<Vec<OutsideImport>, OpenError> {

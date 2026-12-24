@@ -10,7 +10,7 @@
 //! | Not a use | `parse_config_line`, the comment, the text, the local in `hidden` | The same |
 //!
 //! The parser can place each of them. What it cannot place is in the tests below.
-use super::ways::on_threads;
+use super::ways::{Layout, is_whole, on_threads};
 use super::*;
 use crate::records::{Modules, Places, Subject, Wanted, without_record};
 use zexplore_index::store::{StoredDefinition, StoredEdge};
@@ -648,6 +648,481 @@ pub(super) fn resolved(name: &str, files: &[(&str, &str)]) -> Project {
     project
 }
 
+/// EXP-COV-003: the resolver finds the file of an import, and not what the name in it is. The name
+/// can still be the module that the file has from an uncertain import.
+#[test]
+fn exp_cov_003_a_name_that_a_found_file_has_from_elsewhere_may_be_a_file_here() {
+    let own = ("tools/pkg/sub.py", "def go(): return 1\n");
+    let files = [
+        ("tools/pkg/__init__.py", "from . import sub\n"),
+        own,
+        ("app/__init__.py", ""),
+        ("app/mid.py", "from pkg import sub\n"),
+    ];
+    let each = "def run(m):\n    for f in filter(callable, vars(m).values()): f()\n";
+    for (import, uses) in [
+        ("from app.mid import sub as n\n", "run(n)\n"),
+        ("from app.mid import sub as n\n", "k = n\nrun(k)\n"),
+        ("from .mid import sub as n\n", "run(n)\n"),
+    ] {
+        let text = format!("{import}{each}{uses}");
+        let files = [&files[..], &[("app/caller.py", &text)]].concat();
+        let result = resolved("found", &files).ask(in_file("go", own.0));
+        assert_ne!(result.status, Status::Complete, "{text}");
+    }
+    // Here nothing hands it on, and the only use has a name of its own.
+    let text = "from app.mid import sub as n\nn.goes()\n";
+    let files = [&files[..], &[("app/caller.py", text)]].concat();
+    let result = resolved("found", &files).ask(in_file("go", own.0));
+    assert_eq!(result.status, Status::Complete, "{result:?}");
+}
+
+/// EXP-COV-003: Node's own paths begin with `#`, as `package.json` gives them under `imports`. The
+/// resolver does not read those. The file between is one that a parser reads, or one that none does.
+#[test]
+fn exp_cov_003_a_path_that_begins_with_a_hash_may_be_a_file_here() {
+    let own = ("app/first.ts", "export function go() { return 1; }\n");
+    let user = "const run = (o: any) => o.other;\nimport * as m from \"../lib/second\";\nrun(m);\n";
+    let mut wrong = vec![];
+    for between in ["lib/second.js", "lib/second.ts"] {
+        for (path, is_complete) in [
+            ("#own/app/first", false),
+            ("#own/app/first?x", false),
+            ("#first", false),
+            ("./../app/first.js?v=2#x", false),
+            // A sign alone names no file, and other files are none of its business.
+            ("#", true),
+            ("#?first", true),
+            ("#own/app/other", true),
+            ("#other", true),
+            ("./other.js?v=2#first", true),
+        ] {
+            let text = format!("import * as b from \"{path}\";\nexport {{ b }};\n");
+            let project = resolved("hash", &[own, (between, &text), ("app/third.ts", user)]);
+            let result = project.ask(with(in_file("go", own.0), "scope", json!(["app"])));
+            if (result.status == Status::Complete) != is_complete {
+                wrong.push(format!("{between} {path}: {:?}", result.status));
+            }
+        }
+    }
+    assert_eq!(wrong, [""; 0]);
+}
+
+/// EXP-COV-003: `import app.first` also gives the name `app`. A package without an `__init__.py` has
+/// no file, and what is done with it counts all the same. Each answer is the same with the file.
+#[test]
+fn exp_cov_003_a_package_without_a_file_is_handed_on_too() {
+    const FIRST: &str = "app/first.py";
+    const INNER: &str = "app/inner/first.py";
+    let mut wrong = vec![];
+    for (own, between, user, is_complete) in [
+        (FIRST, "", "import app.first\nrun(app)\n", false),
+        (FIRST, "", "import app.first as f\nrun(f)\n", false),
+        (
+            FIRST,
+            "",
+            "import app.first\nimport app.second\nrun(app)\n",
+            false,
+        ),
+        (
+            "app/second.py",
+            "",
+            "import app.first\nimport app.second\nrun(app)\n",
+            false,
+        ),
+        // Another file can have loaded `first`.
+        (FIRST, "", "import app.other\nrun(app)\n", false),
+        (
+            FIRST,
+            "",
+            "import app.first\nc = getattr(app, \"first\")\nrun(c)\n",
+            false,
+        ),
+        (
+            FIRST,
+            "import app.first\n",
+            "from lib.mid import app as b\nrun(b)\n",
+            false,
+        ),
+        (
+            FIRST,
+            "import app.first\n",
+            "from lib.mid import app as b\nrun(b.first)\n",
+            false,
+        ),
+        (
+            FIRST,
+            "import app.first\n",
+            "from lib import mid\nrun(getattr(mid.app, \"first\"))\n",
+            false,
+        ),
+        (INNER, "", "import app.inner.first\nrun(app)\n", false),
+        (INNER, "", "import app.inner.first\nrun(app.inner)\n", false),
+        (INNER, "", "from app import inner\nrun(inner)\n", false),
+        (INNER, "", "import app.inner as i\nrun(i)\n", false),
+        (
+            INNER,
+            "import app.inner.first\n",
+            "from lib.mid import app as b\nrun(b.inner)\n",
+            false,
+        ),
+        // Only what is written is taken from the package.
+        (FIRST, "", "import app.first\napp.first.other()\n", true),
+        (
+            FIRST,
+            "import app.first\n",
+            "import app.first\napp.first.go()\n",
+            true,
+        ),
+        (
+            INNER,
+            "",
+            "import app.inner.first\napp.inner.first.other()\n",
+            true,
+        ),
+        (
+            FIRST,
+            "",
+            "import app.first\nimport os.path\nrun(os)\n",
+            true,
+        ),
+        // A function that is used as a value gets no other name through a package.
+        (
+            FIRST,
+            "import app.other\n",
+            "from app.first import go\nkept = go\n",
+            true,
+        ),
+    ] {
+        // The resolver looks for packages at the top, in `src` and above the package of the file.
+        for (root, has_files) in ["", "src/", "tests/"]
+            .iter()
+            .flat_map(|r| [(*r, true), (*r, false)])
+        {
+            let go = "def go():\n    return 1\n";
+            let mut files = vec![
+                (own, go),
+                ("app/other.py", "x = 1\n"),
+                ("lib/mid.py", between),
+            ];
+            // A call of any function is open for one that is kept.
+            let run = match user.contains("kept") {
+                true => "",
+                false => "def run(o):\n    for f in vars(o).values(): f()\n",
+            };
+            let user = format!("{run}{user}");
+            files.push(("use/third.py", &user));
+            // With these the folder above is a root.
+            files.extend([("use/__init__.py", ""), ("lib/__init__.py", "")]);
+            if has_files {
+                let packages = ["app/__init__.py", "app/inner/__init__.py"];
+                files.extend(packages.map(|path| (path, "")));
+            }
+            let files: Vec<_> = (files.iter())
+                .map(|(path, text)| (format!("{root}{path}"), *text))
+                .collect();
+            let files: Vec<_> = files
+                .iter()
+                .map(|(path, text)| (path.as_str(), *text))
+                .collect();
+            let project = resolved("package", &files);
+            let result = project.ask(with(
+                in_file("go", &format!("{root}{own}")),
+                "scope",
+                json!([format!("{root}app"), format!("{root}use")]),
+            ));
+            if (result.status == Status::Complete) != is_complete {
+                let status = result.status;
+                wrong.push(format!(
+                    "{root}{own}, files {has_files}, {between}{user}: {status:?}"
+                ));
+            }
+        }
+    }
+    assert_eq!(wrong, [""; 0], "{wrong:#?}");
+}
+
+/// EXP-COV-003: a package is found below the same roots, whether or not it has a file, and what is
+/// done with another thing of that name is none of its business.
+#[test]
+fn exp_cov_003_a_package_is_known_below_each_root() {
+    // A call of anything, and the same without one.
+    let open = "def go(): pass\ndef other(o): o()\n";
+    let closed = "def go(): pass\ndef other(o): pass\n";
+    let handed_on = "import forms.models\nkeep(forms)\n";
+    let used = "import forms.models\nforms.models.other(1)\n";
+    let mut wrong = vec![];
+    for (own_folder, packages) in [
+        ("forms", &["forms"][..]),
+        ("src/forms", &["src/forms"]),
+        ("tests/forms", &["tests/forms"]),
+        ("tests/forms", &["tests/forms", "src/forms"]),
+        ("forms", &[]),
+        ("src/forms", &[]),
+        ("tests/forms", &[]),
+        // The name is at the top too, and there the package has no file.
+        ("forms", &["src/forms"]),
+        // Not below a root of the file that imports it.
+        ("other/forms", &["other/forms"]),
+    ] {
+        for (own, user, is_complete) in [
+            (open, handed_on, false),
+            // Another thing that is called `forms`.
+            (open, used, own_folder != "other/forms"),
+            // Nothing is called in the requested folder, so nothing there can call it. But the module
+            // itself is not found from there, and then its import may be any.
+            (closed, handed_on, own_folder != "other/forms"),
+        ] {
+            let mut files = vec![
+                ("tests/shell/__init__.py".to_owned(), ""),
+                ("tests/shell/user.py".to_owned(), user),
+                (
+                    "tests/shell/view.py".to_owned(),
+                    "def show(forms): keep(forms)\n",
+                ),
+                (format!("{own_folder}/models.py"), own),
+            ];
+            files.extend(
+                packages
+                    .iter()
+                    .map(|folder| (format!("{folder}/__init__.py"), "")),
+            );
+            let files: Vec<_> = files
+                .iter()
+                .map(|(path, text)| (path.as_str(), *text))
+                .collect();
+            let question = in_file("go", &format!("{own_folder}/models.py"));
+            let question = with(question, "scope", json!([own_folder]));
+            let status = resolved("roots", &files).ask(question).status;
+            if (status == Status::Complete) != is_complete {
+                wrong.push(format!(
+                    "{own_folder} {packages:?}, {own}{user}: {status:?}"
+                ));
+            }
+        }
+    }
+    assert_eq!(wrong, [""; 0], "{wrong:#?}");
+}
+
+/// EXP-COV-003: a folder without a file is a package only if no other place has one with a file. The
+/// resolver takes the first that it finds, and Python the one with the file.
+#[test]
+fn exp_cov_003_a_folder_without_a_file_may_not_be_the_package_that_is_meant() {
+    let own = "def go(): pass\ndef other(o): o()\n";
+    for (user, is_complete) in [
+        ("import forms\nkeep(forms)\n", false),
+        ("import forms as f\nkeep(f)\n", false),
+        ("from forms import models\nkeep(models)\n", false),
+        ("import form\nkeep(form)\n", true),
+    ] {
+        let files = [
+            ("src/forms/__init__.py", ""),
+            ("src/forms/models.py", own),
+            ("forms/notes.py", "x = 1\n"),
+            ("form/notes.py", "x = 1\n"),
+            ("use.py", user),
+        ];
+        let question = in_file("go", "src/forms/models.py");
+        let question = with(question, "scope", json!(["src/forms"]));
+        let status = resolved("another", &files).ask(question).status;
+        assert_eq!(
+            status == Status::Complete,
+            is_complete,
+            "{user}: {status:?}"
+        );
+    }
+}
+
+/// EXP-COV-003: a package without a file can have parts in several folders. The resolver may find one
+/// that does not have the module.
+#[test]
+fn exp_cov_003_another_part_of_a_package_may_have_the_module() {
+    let own = "def go(): pass\ndef other(o): o()\n";
+    for user in [
+        "import forms.models as m\nkeep(m)\n",
+        "import forms.models\nkeep(forms)\n",
+        "from forms import models\nkeep(models)\n",
+        "import forms\nkeep(forms)\n",
+        "import forms.sub.models as m\nkeep(m)\n",
+        "from forms.sub import models\nkeep(models)\n",
+        "import forms.sub as s\nkeep(s)\n",
+    ] {
+        let is_sub = user.contains("sub");
+        let first = if is_sub {
+            "deep/forms/sub/models.py"
+        } else {
+            "deep/forms/models.py"
+        };
+        let files = [
+            (first, own),
+            ("forms/notes.py", "x = 1\n"),
+            ("forms/sub/notes.py", "x = 1\n"),
+            ("use.py", user),
+        ];
+        let question = with(in_file("go", first), "scope", json!(["deep"]));
+        let status = resolved("parts", &files).ask(question).status;
+        assert_ne!(status, Status::Complete, "{user}");
+    }
+}
+
+/// EXP-COV-003: a class has what its body imports, and hands it on with itself. That holds as well if
+/// the resolver does not find the file. `first` is the module, and `firsts` the similar name.
+#[test]
+fn exp_cov_003_a_class_hands_on_what_its_body_imports() {
+    let own = "def go(): return 1\ndef other(): return 2\n";
+    for (user, is_complete) in [
+        ("class Box:\n    IMPORT\nkeep(Box)\n", false),
+        ("class Box:\n    IMPORT\nkeep(Box())\n", false),
+        (
+            "class Box:\n    IMPORT\n    def run(self):\n        keep(self)\n",
+            false,
+        ),
+        (
+            "class Box:\n    IMPORT\nclass Two(Box): pass\nkeep(Two)\n",
+            false,
+        ),
+        ("class Box:\n    IMPORT\n", false),
+        ("def run():\n    IMPORT\n    keep(locals())\n", false),
+        ("def run():\n    IMPORT\n    m.other()\n", true),
+        ("IMPORT\nm.other()\n", true),
+        ("import app.firsts as m\nclass Box: pass\nkeep(Box)\n", true),
+    ] {
+        for import in ["import app.first as m", "from app import first as m"] {
+            let user = user.replace("IMPORT", import);
+            let files = [
+                ("deep/app/__init__.py", ""),
+                ("deep/app/first.py", own),
+                ("use/third.py", user.as_str()),
+                ("use/last.py", "from use.third import Box\nkeep(Box)\n"),
+            ];
+            // The other file hands the class on where the first one only has it.
+            let files = match user.ends_with("m\n") {
+                true => &files[..],
+                false => &files[..3],
+            };
+            let question = in_file("go", "deep/app/first.py");
+            let question = with(question, "scope", json!(["use", "deep/app"]));
+            let status = resolved("class", files).ask(question).status;
+            assert_eq!(
+                status == Status::Complete,
+                is_complete,
+                "{user}: {status:?}"
+            );
+        }
+    }
+}
+
+/// EXP-COV-003: the ways in which a file can come to a package and hand it on, with and without a file
+/// in each of the packages.
+#[test]
+fn exp_cov_003_a_package_is_handed_on_with_and_without_its_file() {
+    let own = "def run(): pass\ndef go(x):\n    x()\n";
+    let (app, deep, lib) = ("app/user.py", "app/x/user.py", "lib/user.py");
+    let mut wrong = vec![];
+    for (user, text, between, is_complete) in [
+        (app, "from . import sub\nKEPT = sub\n", "", false),
+        (app, "from . import sub as s\nKEPT = s\n", "", false),
+        (app, "from . import sub\noutside.call(sub)\n", "", false),
+        (
+            app,
+            "from .sub import a\nfrom . import sub\nKEPT = sub\n",
+            "",
+            false,
+        ),
+        (
+            app,
+            "from .more import s\nKEPT = s\n",
+            "from . import sub as s\n",
+            false,
+        ),
+        (deep, "from .. import sub\nKEPT = sub\n", "", false),
+        (lib, "from app import sub\nKEPT = sub\n", "", false),
+        (lib, "from app import sub as s\nKEPT = s\n", "", false),
+        (lib, "import app.sub\nKEPT = app.sub\n", "", false),
+        (lib, "import app.sub as s\nKEPT = s\n", "", false),
+        (
+            lib,
+            "import app\nimport app.sub.a\nKEPT = app.sub\n",
+            "",
+            false,
+        ),
+        (
+            lib,
+            "import app\nfrom app.sub import a\nKEPT = app.sub\n",
+            "",
+            false,
+        ),
+        (
+            lib,
+            "import app\nKEPT = app.sub\n",
+            "from app.sub import a\n",
+            false,
+        ),
+        (
+            lib,
+            "import app as p\nKEPT = p.sub\n",
+            "from app.sub import a\n",
+            false,
+        ),
+        (
+            lib,
+            "from lib.more import sub\nKEPT = sub\n",
+            "from app import sub\n",
+            false,
+        ),
+        (
+            lib,
+            "from lib import more\nKEPT = more.sub\n",
+            "from app import sub\n",
+            false,
+        ),
+        (
+            lib,
+            "from lib import more\nKEPT = more.s\n",
+            "from app import sub as s\n",
+            false,
+        ),
+        (
+            lib,
+            "from lib.more import s\nKEPT = s\n",
+            "from app import sub as s\n",
+            false,
+        ),
+        (lib, "from app.sub import a\nKEPT = a\n", "", false),
+        (lib, "from app import sub\nsub.a.other()\n", "", true),
+        (lib, "from app.sub import a\na.other()\n", "", true),
+    ] {
+        for packages in [
+            &["app", "app/sub", "app/x", "lib"][..],
+            &["app", "app/x", "lib"],
+            &["lib"],
+            &[],
+        ] {
+            let more = match user {
+                "lib/user.py" => "lib/more.py",
+                _ => "app/more.py",
+            };
+            let files = [("app/sub/a.py", own), (user, text), (more, between)];
+            let mut files = files.map(|(path, text)| (path.to_owned(), text)).to_vec();
+            files.extend(
+                packages
+                    .iter()
+                    .map(|folder| (format!("{folder}/__init__.py"), "")),
+            );
+            let files: Vec<_> = files
+                .iter()
+                .map(|(path, text)| (path.as_str(), *text))
+                .collect();
+            let question = with(in_file("run", "app/sub/a.py"), "scope", json!(["app"]));
+            let status = resolved("ways-to-a-package", &files).ask(question).status;
+            if (status == Status::Complete) != is_complete {
+                wrong.push(format!("{packages:?} {user}: {text}{between}: {status:?}"));
+            }
+        }
+    }
+    assert_eq!(wrong, [""; 0], "{wrong:#?}");
+}
+
 /// Any file can make a symbol its default export. An import whose file is not found may mean it.
 #[test]
 fn exp_cov_003_another_file_can_export_it_as_the_default() {
@@ -825,6 +1300,18 @@ fn exp_cov_003_a_default_export_in_a_statement_of_its_own_counts() {
                 let mut uses = sites(&result).into_iter();
                 let is_use = uses.any(|site| site.contains(" app/use.ts:2:"));
                 let is_seen = is_named || is_first || is_use;
+                // Either way of writing the key: no use where another symbol is the default
+                // export, and one where the file itself exports this one by its name.
+                let is_its_own = own.contains("default go;") || own.contains("go as ");
+                let finds_it = is_its_own && !own.contains("(go as ");
+                assert_eq!(is_use, finds_it, "{own}{other}{app}");
+                if take.contains('"') {
+                    // Careful, though complete would be right where the place is no use, or is
+                    // listed as one: a quoted key isn't read as a written name (ZEXP-134), see
+                    // ZEXP-150.
+                    assert_eq!(result.status, Status::Partial, "{own}{other}{app}");
+                    continue;
+                }
                 assert_eq!(is_seen, is_open, "{own}{other}{app}{places:?}");
                 assert_eq!(
                     result.status == Status::Partial,
@@ -1118,7 +1605,7 @@ const SUB: &str = "def go(): return 1\ndef goes(): return 2\n";
 /// `go`, the folder to ask in and whether the answer is complete.
 type Asked = (Vec<(String, String)>, &'static str, &'static str, bool);
 
-/// The cases with another answer. Each has a folder and names of its own.
+/// The cases with another answer, in each layout. Each has names of its own.
 fn other_answers(cases: &[Asked]) -> Vec<String> {
     let own = |n: usize, text: &str| {
         let words = ["go", "goes", "pkg", "sub", "inner", "outer", "mid"];
@@ -1140,11 +1627,13 @@ fn other_answers(cases: &[Asked]) -> Vec<String> {
         }
         out + rest
     };
-    let ask = |part: Vec<(usize, &Asked)>| {
+    let ask = |(layout, part): (Layout, Vec<(usize, &Asked)>)| {
         let mut project = Project::empty("as-a-module");
         for (n, (files, ..)) in &part {
             for (path, text) in files {
-                project.write(&own(*n, &format!("case{n}/{path}")), own(*n, text));
+                if let Some(text) = layout.text(path, text) {
+                    project.write(&own(*n, &layout.path(*n, path)), own(*n, &text));
+                }
             }
         }
         let updater = Updater {
@@ -1159,10 +1648,15 @@ fn other_answers(cases: &[Asked]) -> Vec<String> {
         project.engine.configuration = updater.configuration();
         let mut wrong = vec![];
         for (n, (files, path, scope, is_complete)) in part {
-            project.engine.worktree.grant = Scope::paths(&[format!("case{n}")]).unwrap();
-            let question = in_file(&own(n, "go"), &own(n, &format!("case{n}/{path}")));
-            let folder = format!("case{n}/{scope}");
-            let question = with(question, "scope", json!([folder.trim_end_matches('/')]));
+            if layout == Layout::Folders {
+                let grant = Scope::paths(&[format!("case{n}")]).unwrap();
+                project.force_a_grant_on_a_wider_index(grant);
+            }
+            let mut question = in_file(&own(n, "go"), &own(n, &layout.path(n, path)));
+            let folder = layout.path(n, scope);
+            if !folder.is_empty() {
+                question = with(question, "scope", json!([folder.trim_end_matches('/')]));
+            }
             let result = project.ask(question);
             assert_eq!(subjects(&result).len(), 1, "{files:?}");
             if (result.status == Status::Complete) != *is_complete {
@@ -1170,14 +1664,20 @@ fn other_answers(cases: &[Asked]) -> Vec<String> {
                 let files = files.collect::<Vec<_>>().join("| ");
                 let (places, _) = unresolved(&result);
                 wrong.push(format!(
-                    "complete should be {is_complete}: {places:?} {files}"
+                    "{layout:?}, complete should be {is_complete}: {places:?} {files}"
                 ));
             }
         }
         wrong
     };
     let numbered: Vec<_> = cases.iter().enumerate().collect();
-    let parts = numbered.chunks(30).map(<[_]>::to_vec).collect();
+    let folders = Layout::Folders.some_of(&numbered, is_whole());
+    let folders = folders.chunks(30);
+    let mut parts: Vec<_> = folders.map(|c| (Layout::Folders, c.to_vec())).collect();
+    for layout in Layout::ALONE {
+        let some = layout.some_of(&numbered, is_whole()).into_iter();
+        parts.extend(some.map(|case| (layout, vec![case])));
+    }
     on_threads(parts, ask).into_iter().flatten().collect()
 }
 
@@ -2125,4 +2625,297 @@ fn exp_cov_003_a_number_as_a_key_may_name_any_member() {
         }
     }
     assert_eq!(silent, [""; 0], "{silent:#?}");
+}
+
+/// Cases that each fail without one rule about the names under which a module can be reached.
+/// `go` is asked for, and nothing but the rule keeps its answer partial, or complete.
+#[test]
+fn exp_cov_002_each_name_of_a_module_counts_and_no_more() {
+    let ts = "export function go() { return 1; }\nexport function goes() { return 2; }\n";
+    let bag =
+        "import { bag } from \"../lib/helper.js\";\nObject.values(bag).forEach((f) => f());\n";
+    let py = "def go():\n    return 1\n\ndef goes():\n    return 2\n";
+    let run = "def run(m):\n    for f in filter(callable, vars(m).values()): f()\n";
+    let mut cases: Vec<Asked> = vec![];
+    // A submodule is a member of its package by its own name, whatever else the package calls it.
+    for (init, member, is_complete) in [
+        ("from . import sub as s\n", "sub", false),
+        ("from .sub import goes\n", "sub", false),
+        ("", "sub", false),
+        ("from . import sub as s\n", "subs", true),
+    ] {
+        let user = format!("{run}import pkg as p\nrun(p.{member})\n");
+        let files = [
+            ("tools/pkg/__init__.py", init),
+            ("tools/pkg/sub.py", py),
+            ("app/user.py", &user),
+        ];
+        cases.push((owned(&files), "tools/pkg/sub.py", "", is_complete));
+    }
+    // A file between gives the module a second name, after a path that no resolver here knows.
+    let files = [
+        ("app/a.ts", ts),
+        ("app/caller.ts", bag),
+        ("app/outer.ts", "export * from \"@/a\";\n"),
+        ("app/mid.ts", "export * as second from \"./outer\";\n"),
+        (
+            "lib/helper.js",
+            "export { second as bag } from \"../app/mid.js\";\n",
+        ),
+    ];
+    cases.push((owned(&files), "app/a.ts", "app", false));
+    // A file that no parser reads writes the module only as a member of what it is given.
+    for (member, is_complete) in [("a", false), ("aa", true)] {
+        let given = format!("def f(p):\n    run(p.{member})\n");
+        let files = [
+            ("app/a.py", py),
+            ("app/b.py", run),
+            ("lib/x.pyx", given.as_str()),
+        ];
+        cases.push((owned(&files), "app/a.py", "app", is_complete));
+    }
+    // `export *` gives a module no name, and neither does the path in it.
+    let call = "export const f = (h: any) => h();\n";
+    for (mid, is_complete) in [
+        ("", true),
+        ("export * from \"./a\";\n", true),
+        ("export * as inner from \"./a\";\n", false),
+    ] {
+        let from = if mid.is_empty() { "@/a" } else { "@/mid" };
+        let outer = format!("export * from \"{from}\";\n");
+        let files = [
+            ("app/a.ts", ts),
+            ("app/mid.ts", mid),
+            ("app/outer.ts", outer.as_str()),
+            ("app/call.ts", call),
+        ];
+        cases.push((owned(&files), "app/a.ts", "app", is_complete));
+    }
+    assert_eq!(other_answers(&cases), [""; 0]);
+}
+
+/// The second module that an import may mean has the names that others give the import. These
+/// files have an index of their own: in a shared one another case can write the name too.
+#[test]
+fn exp_cov_002_a_module_that_an_import_may_mean_has_its_names() {
+    let first =
+        "try:\n    from app import a as m\nexcept ImportError:\n    from app import b as m\n";
+    for (member, status) in [("kept", Status::Partial), ("kepts", Status::Complete)] {
+        let given = format!("def f(p):\n    run(p.{member})\n");
+        let files = [
+            ("app/__init__.py", ""),
+            ("app/a.py", "x = 1\n"),
+            ("app/b.py", "def go():\n    return 1\n"),
+            ("app/c.py", "from lib.x import thing\nthing()\n"),
+            ("app/first.py", first),
+            ("app/mid.py", "from app.first import m as kept\n"),
+            ("lib/x.pyx", given.as_str()),
+        ];
+        let project = resolved(&format!("may-mean-{member}"), &files);
+        let result = project.ask(with(in_file("go", "app/b.py"), "scope", json!(["app"])));
+        assert_eq!(result.status, status, "{member}: {:?}", gaps(&result));
+    }
+}
+
+/// EXP-FRESH-004: a file that loads a module by a computed path changes during the question. The
+/// answer says so and does not cite the load, which is no longer there.
+#[test]
+fn exp_fresh_004_a_computed_load_that_changes_during_the_query_is_not_cited() {
+    let files = [
+        ("app/a.ts", "export function go() { return 1; }\n"),
+        ("app/call.ts", "export const f = (h: any) => h();\n"),
+        (
+            "app/load.ts",
+            "export const f = (k: string) => { const m = require(k); return m; };\n",
+        ),
+    ];
+    let project = resolved("race-of-a-load", &files);
+    let question = with(in_file("go", "app/a.ts"), "scope", json!(["app"]));
+    let before = project.ask(question.clone());
+    let before = gaps(&before);
+    assert!(format!("{before:?}").contains("app/load.ts"), "{before:?}");
+    let request = project.accepted(question);
+    let edit = || project.write("app/load.ts", "");
+    let answered = project.engine.run(&request, Instant::now(), edit);
+    let (_, _, gaps) = answered.ok().expect("an answer, and no internal error");
+    let stale = Gap::StaleFiles {
+        paths: vec!["app/load.ts".into()],
+        list_complete: true,
+    };
+    assert_eq!(gaps, [stale]);
+}
+
+/// The engine keeps what it found about the modules and the unsure imports when a file changes
+/// during the question. It may, because an answer that notices the change is never complete.
+#[test]
+fn exp_fresh_004_a_module_or_an_import_that_changes_during_the_query_leaves_no_complete_answer() {
+    let own = ("app/a.py", "def go():\n    pass\n");
+    let mid = ("app/mid.py", "from app.a import go\n");
+    let user = ("app/use.py", "from app.mid import go\ngo()\n");
+    // `a` may be the file `app/a.py`, if `use.py` is a script.
+    let unsure = ("app/use.py", "import a\nfrom app.mid import go\ngo()\n");
+    let cases = [
+        ("the module itself", user, own.0, "def other():\n    pass\n"),
+        (
+            "the module between",
+            user,
+            mid.0,
+            "import app.a\nrun(app.a)\n",
+        ),
+        (
+            "an import that becomes unsure",
+            user,
+            user.0,
+            "import a\nrun(a)\n",
+        ),
+        ("an unsure import", unsure, unsure.0, "import a\nrun(a)\n"),
+    ];
+    for (name, user, changed, text) in cases {
+        let project = resolved("race-of-a-module", &[own, mid, user]);
+        let question = in_file("go", own.0);
+        let before = project.ask(question.clone());
+        assert_eq!(before.status, Status::Complete, "{name}: {before:?}");
+        let request = project.accepted(question);
+        let edit = || project.write(changed, text);
+        let answered = project.engine.run(&request, Instant::now(), edit);
+        let (_, _, gaps) = answered.ok().expect("an answer, and no internal error");
+        let stale = Gap::StaleFiles {
+            paths: vec![changed.into()],
+            list_complete: true,
+        };
+        assert!(gaps.contains(&stale), "{name}: {gaps:?}");
+    }
+}
+
+/// `pkg/sub` has no file of its own, and `tools/pkg/sub.py` is part of a package with one. With
+/// `tools` on the path of the program Python takes the second, also where a file between has it from
+/// another import. That import and not the one of the calling file says which names lead to it.
+#[test]
+fn exp_cov_003_a_package_without_a_file_may_be_another_one_through_a_file_between() {
+    let ask = |between: &[(&str, &str)], caller: &str| {
+        let caller = format!(
+            "{caller}\ndef run(m):\n    for f in vars(m).values():\n        if callable(f):\n            \
+             f()\nrun(n)\n"
+        );
+        let mut files = vec![
+            ("pkg/sub/other.py", "x = 1\n"),
+            ("tools/pkg/__init__.py", "from . import sub\n"),
+            ("tools/pkg/sub.py", "def go():\n    return 1\n"),
+            ("app/__init__.py", ""),
+            ("app/caller.py", caller.as_str()),
+        ];
+        files.extend(between);
+        let project = resolved("between", &files);
+        project.ask(in_file("go", "tools/pkg/sub.py")).status
+    };
+    let mut wrong = vec![];
+    for (mid, caller) in [
+        ("from pkg import sub\n", "from app.mid import sub as n"),
+        ("from pkg import sub\n", "from app.mid import sub\nn = sub"),
+        ("from pkg import sub\n", "from .mid import sub as n"),
+        ("from pkg import sub\n", "from app import mid\nn = mid.sub"),
+        ("from pkg import sub\n", "import app.mid\nn = app.mid.sub"),
+        ("from pkg import sub\n", "from app.mid import *\nn = sub"),
+        ("from pkg import sub\n", "from app import mid as n"),
+        ("from pkg import sub as s\n", "from app.mid import s as n"),
+        ("import pkg.sub as s\n", "from app.mid import s as n"),
+        ("import pkg.sub\n", "from app.mid import pkg as n"),
+        ("import pkg.sub\n", "from app.mid import pkg\nn = pkg.sub"),
+        ("from pkg import *\n", "from app.mid import sub as n"),
+    ] {
+        if ask(&[("app/mid.py", mid)], caller) == Status::Complete {
+            wrong.push(format!("{mid:?} {caller:?}"));
+        }
+        // And through one more.
+        let low = ("app/low.py", mid);
+        let last = if caller.contains("import s as n") {
+            "s"
+        } else {
+            "sub"
+        };
+        let more = format!("from app.low import {last}\n");
+        // Under a new name in each of them.
+        if last == "sub" && caller.contains("import sub as n") {
+            let more = format!("from app.low import {last} as other\n");
+            let caller = caller.replace("import sub", "import other");
+            if ask(&[low, ("app/mid.py", &more)], &caller) == Status::Complete {
+                wrong.push(format!("{mid:?} {more:?} {caller:?}"));
+            }
+        }
+        let takes_it = caller.contains(&format!("import {last}")) && !mid.ends_with("*\n");
+        if takes_it && ask(&[low, ("app/mid.py", &more)], caller) == Status::Complete {
+            wrong.push(format!("{mid:?} {more:?} {caller:?}"));
+        }
+    }
+    // The other one can be a package without a file too, or `sub` a folder with one.
+    for (package, sub, own) in [
+        (
+            "tools/pkg/more.py",
+            "tools/pkg/sub.py",
+            "from . import sub as own\n",
+        ),
+        ("tools/pkg/__init__.py", "tools/pkg/sub/__init__.py", ""),
+        ("tools/pkg/more.py", "tools/pkg/sub/__init__.py", ""),
+    ] {
+        for mid in ["from pkg import sub\n", "import pkg.sub as sub\n"] {
+            let files = [
+                ("pkg/sub/other.py", "x = 1\n"),
+                (package, own),
+                (sub, "def go():\n    return 1\n"),
+                ("app/__init__.py", ""),
+                ("app/mid.py", mid),
+                (
+                    "app/caller.py",
+                    "from app.mid import sub as n\nregister(n)\n",
+                ),
+            ];
+            let project = resolved("another-package", &files);
+            if project.ask(in_file("go", sub)).status == Status::Complete {
+                wrong.push(format!("{package} {sub} {mid:?}"));
+            }
+        }
+    }
+    // A folder with another name is no other one of this package.
+    let files = [
+        ("pkg/part/other.py", "x = 1\n"),
+        ("app/__init__.py", ""),
+        ("app/mid.py", "from pkg import part\n"),
+        (
+            "app/caller.py",
+            "from app.mid import part as n\nregister(n)\n",
+        ),
+        ("tools/sub.py", "def go():\n    return 1\n"),
+    ];
+    let project = resolved("another-folder", &files);
+    let status = project.ask(in_file("go", "tools/sub.py")).status;
+    assert_eq!(status, Status::Complete);
+    assert_eq!(wrong, [""; 0]);
+}
+
+/// The places that hand the module on are kept as well. They are asked for only if nothing else is
+/// in the way of a complete answer, and a changed file is. Whoever shows them earlier has to find
+/// them again after a change.
+#[test]
+fn exp_fresh_004_no_place_is_shown_in_a_file_that_changes_during_the_query() {
+    let own = ("app/a.py", "def go():\n    pass\n");
+    let user = ("app/use.py", "import app.a\nKEPT = app.a\n");
+    let project = resolved("race-of-a-place", &[own, user]);
+    let question = in_file("go", own.0);
+    let shown = |gap: &Gap| format!("{gap:?}").contains(user.0);
+    let request = project.accepted(question);
+    let ask = |edit: &dyn Fn()| {
+        let answered = project.engine.run(&request, Instant::now(), edit);
+        let (_, _, gaps) = answered.ok().expect("an answer, and no internal error");
+        gaps
+    };
+    let before = ask(&|| ());
+    assert!(before.iter().any(shown), "{before:?}");
+    let gaps = ask(&|| project.write(user.0, "KEPT = 1\n"));
+    let stale = Gap::StaleFiles {
+        paths: vec![user.0.into()],
+        list_complete: true,
+    };
+    assert!(gaps.contains(&stale), "{gaps:?}");
+    let others: Vec<_> = gaps.iter().filter(|gap| **gap != stale).collect();
+    assert!(!others.iter().any(|gap| shown(gap)), "{others:?}");
 }

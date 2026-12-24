@@ -17,6 +17,7 @@ mod config;
 mod edges;
 mod lookup;
 mod modules;
+mod outside;
 mod rebound;
 
 use std::cell::{OnceCell, RefCell};
@@ -75,8 +76,23 @@ pub struct Resolved {
     pub producer: Producer,
     /// Sorted by position, kind and target. No two have the same three.
     pub edges: Vec<Edge>,
+    /// Where the file means a package that has no file, in the order of the places.
+    pub folders: Vec<FolderUse>,
     /// What was looked up, and the positions that looked it up, also where there is no edge.
     pub lookups: BTreeMap<Key, BTreeSet<Position>>,
+}
+
+/// A place that stands for a Python package without an `__init__.py`. No edge can lead to it, because
+/// it has no file. What is done with it is done with the modules in it (EXP-COV-002).
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct FolderUse {
+    pub at: Position,
+    /// The path of the folder.
+    pub folder: String,
+    /// What an import calls it in the file. A place that uses it has none.
+    pub name: Option<String>,
+    /// Whether the place hands it on, as [`Edge::whole`] says it of a module.
+    pub whole: bool,
 }
 
 /// The tool that the edges of a file come from: the resolver and the grammar that it rests on.
@@ -108,10 +124,12 @@ pub fn resolve(project: &dyn Project) -> BTreeMap<String, Resolved> {
         let mut edges = Vec::new();
         world.file_edges(file, &mut edges);
         let lookups = world.lookups.take();
+        let folders = world.folders.take().into_iter().collect();
         let File { path, facts } = &world.files[file];
         let resolved = Resolved {
             producer: producer(facts.language, path),
             edges: distinct(edges),
+            folders,
             lookups,
         };
         all.insert(path.clone(), resolved);
@@ -217,11 +235,19 @@ struct World<'a> {
     /// The classes with a base that the source does not show, by the names of the members that
     /// their objects can have. Such a class may stand below any other.
     adrift: HashMap<&'a str, Vec<Adrift>>,
+    /// Of [`Self::classes_below_builtins`].
+    below_builtins: HashMap<(bool, &'a str), HashSet<&'a str>>,
+    /// The names of the methods that traits declare.
+    trait_methods: HashSet<&'a str>,
+    /// The Python files that may bind names by means that the source does not show.
+    binding_unseen: HashSet<usize>,
     /// The TypeScript classes that are written as a value, by the names of their members.
     unnamed: HashMap<&'a str, Vec<Rc<Unnamed>>>,
     /// The keys of the lookup in hand.
     keys: RefCell<Vec<Key>>,
     lookups: RefCell<BTreeMap<Key, BTreeSet<Position>>>,
+    /// Those of the file whose edges are made.
+    folders: RefCell<BTreeSet<FolderUse>>,
     memo: RefCell<Memo>,
     /// The methods of one name below a type, which many calls ask for.
     below: RefCell<Below>,
@@ -269,9 +295,13 @@ impl<'a> World<'a> {
             trait_impls: HashMap::new(),
             subtypes: HashMap::new(),
             adrift: HashMap::new(),
+            below_builtins: HashMap::new(),
+            trait_methods: HashSet::new(),
+            binding_unseen: HashSet::new(),
             unnamed: HashMap::new(),
             keys: RefCell::default(),
             lookups: RefCell::default(),
+            folders: RefCell::default(),
             memo: RefCell::default(),
             below: RefCell::default(),
             held: RefCell::default(),
@@ -309,6 +339,9 @@ impl<'a> World<'a> {
                 }
             }
             let language = facts.language;
+            if language == Language::Python && outside::binds_unseen(facts) {
+                self.binding_unseen.insert(f);
+            }
             let elsewhere = facts.assigned_members.iter();
             self.assigned_outside
                 .extend(elsewhere.map(|member| (language, member.as_str())));
@@ -565,6 +598,8 @@ impl<'a> World<'a> {
             self.subtypes.entry(base).or_default().push(ty);
         }
         self.adrift = self.classes_adrift();
+        self.below_builtins = self.classes_below_builtins();
+        self.trait_methods = self.methods_of_traits();
         self.unnamed = self.unnamed_classes();
     }
 

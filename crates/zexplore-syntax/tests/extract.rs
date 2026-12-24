@@ -835,3 +835,48 @@ fn exp_acc_001_typescript_declarations_that_merge_are_one_symbol() {
     let holder = f.scopes[inner.unwrap().scope].definition.unwrap();
     assert_eq!(f.definitions[holder].qualified_name, "f");
 }
+
+/// The name of a local's written type is what it was before ZEXP-138, which the checks from
+/// before read: the arguments that its rules need stand beside it, and are never cut out of it
+/// again (EXP-COV-002).
+#[test]
+fn a_local_keeps_the_name_of_its_type_apart_from_the_arguments() {
+    let cases = [
+        ("A", "A", None),
+        ("&mut A", "A", None),
+        ("A<u8>", "A", Some("A<u8>")),
+        ("&'static A\n<u8>", "A", Some("A<u8>")),
+        ("A/*c*/<u8>", "A", Some("A<u8>")),
+        ("Vec<u8>::Item", "Vec<u8>::Item", None),
+        (
+            "Vec<u8>::Item<u8>",
+            "Vec<u8>::Item",
+            Some("Vec<u8>::Item<u8>"),
+        ),
+        (
+            "<A<u8> as T>::Item<u8>",
+            "<A<u8> as T>::Item",
+            Some("<A<u8> as T>::Item<u8>"),
+        ),
+        ("dyn T<u8>", "dyn T<u8>", None),
+    ];
+    for (written, name, full) in cases {
+        let source = format!("fn f(x: {written}) {{}}\n");
+        let facts = extract(Grammar::Rust, source.as_bytes());
+        let found = facts.scopes.iter().find_map(|scope| {
+            scope
+                .names
+                .get("x")?
+                .iter()
+                .find_map(|binding| match binding {
+                    Binding::Local {
+                        written_type,
+                        full_type,
+                        ..
+                    } => Some((written_type.as_deref(), full_type.as_deref())),
+                    _ => None,
+                })
+        });
+        assert_eq!(found, Some((Some(name), full)), "{written:?}");
+    }
+}

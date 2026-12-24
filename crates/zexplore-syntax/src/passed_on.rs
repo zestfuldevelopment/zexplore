@@ -187,7 +187,7 @@ pub(crate) fn modules(
             && is_the_globals
             && takes_from_the_globals(here, source)
         {
-            found.reads_globals = true;
+            found.globals_reads.push(position(node));
         }
         // An import says what a name stands for and passes nothing on. `import a = b.c` does
         // count, as the resolver does not follow `a`.
@@ -679,8 +679,9 @@ fn count_an_escaped_file(root: Node, source: &[u8], found: &mut ModuleUses) {
             None => found.computed_loads.push(position(path)),
         }
     }
-    // A script's function may be called by such a name with no import.
-    found.reads_globals = true;
+    // A script's function may be called by such a name with no import. Where is not told, so it is
+    // the start of the file.
+    found.globals_reads.push(Position { line: 1, column: 1 });
     // The empty path is the file itself. It stands in column 0, where no name or string starts:
     // an edge at the place of one would account for it.
     found.required.push(Token {
@@ -1027,13 +1028,13 @@ fn written(string: Node, source: &[u8]) -> Option<String> {
 /// A node and those around it, the nearest last. `Node::parent` walks down from the root, which
 /// takes too long at each name of a deeply nested file.
 #[derive(Clone, Copy)]
-struct At<'a, 't> {
-    node: Node<'t>,
+pub(crate) struct At<'a, 't> {
+    pub(crate) node: Node<'t>,
     above: &'a [Node<'t>],
 }
 
 impl At<'_, '_> {
-    fn parent(self) -> Option<Self> {
+    pub(crate) fn parent(self) -> Option<Self> {
         let (&node, above) = self.above.split_last()?;
         Some(At { node, above })
     }
@@ -1041,7 +1042,7 @@ impl At<'_, '_> {
 
 /// Calls `visit` for `root` and each node below it, in the order of the source. What is below a
 /// node for which it says `false` is left out.
-fn each_node<'t>(root: Node<'t>, mut visit: impl FnMut(At<'_, 't>) -> bool) {
+pub(crate) fn each_node<'t>(root: Node<'t>, mut visit: impl FnMut(At<'_, 't>) -> bool) {
     let mut cursor = root.walk();
     let mut above = Vec::new();
     loop {
@@ -1063,7 +1064,7 @@ fn each_node<'t>(root: Node<'t>, mut visit: impl FnMut(At<'_, 't>) -> bool) {
     }
 }
 
-fn position(node: Node) -> Position {
+pub(crate) fn position(node: Node) -> Position {
     let at = node.start_position();
     Position {
         line: at.row as u32 + 1,
@@ -1543,6 +1544,14 @@ fn gives_a_loading_module(here: At, source: &[u8], name: &str) -> bool {
     is_loading(name) && !only_looks(&full)
 }
 
+/// What the test tools give to load a module, as in `vi.importActual(..)`.
+fn is_a_tools_loader(name: &str) -> bool {
+    matches!(
+        name,
+        "importActual" | "importMock" | "requireActual" | "requireMock"
+    )
+}
+
 /// The module that `node` loads: `require(..)`, `import(..)`, `import x = require(..)`,
 /// `importlib.import_module(..)`, `__import__(..)`, `sys.modules`, a loader by itself, or the
 /// module's own names.
@@ -1573,7 +1582,12 @@ fn loaded<'t>(
         None => Load::Computed,
     };
     match (language, node.kind()) {
-        (Language::TypeScript, "import_statement") => {
+        // `export { createRequire } from "module"` brings it like an import. Without a path the
+        // name is one of the file, and counts where it stands.
+        (Language::TypeScript, "import_statement" | "export_statement")
+            if node.kind() == "import_statement"
+                || node.child_by_field_name("source").is_some() =>
+        {
             let mut makes_require = false;
             each_node(node, |name| {
                 makes_require |= text(name.node) == "createRequire";
@@ -1607,17 +1621,29 @@ fn loaded<'t>(
         (Language::TypeScript, "call_expression") => {
             let function = node.child_by_field_name("function")?;
             let loads = function.kind() == "import" || text(function) == "require";
-            // What the test tools call to load a module. A written path counts in any call.
-            let by_a_tool = function.child_by_field_name("property").is_some_and(|p| {
-                matches!(
-                    text(p),
-                    "importActual" | "importMock" | "requireActual" | "requireMock"
-                )
-            });
+            // A written path counts in any call.
+            let by_a_tool = function
+                .child_by_field_name("property")
+                .is_some_and(|p| is_a_tools_loader(text(p)));
             if by_a_tool && argument(0).is_some_and(|a| written(a, source).is_none()) {
                 return Some(Load::Loader);
             }
             argument(0).filter(|_| loads).map(load)
+        }
+        // `const { importActual } = vi`, also with another name for it.
+        (Language::TypeScript, "shorthand_property_identifier_pattern" | "property_identifier")
+            if is_a_tools_loader(text(node)) =>
+        {
+            let is_taken = node.kind() != "property_identifier"
+                || here
+                    .parent()
+                    .is_some_and(|p| p.node.kind() == "pair_pattern");
+            is_taken.then_some(Load::Loader)
+        }
+        (Language::TypeScript, "member_expression")
+            if is_a_tools_loader(text(node.child_by_field_name("property")?)) =>
+        {
+            is_taken_as_value(here, source).then_some(Load::Loader)
         }
         // `module.require`, and what bundlers give to load each file that a pattern matches.
         (Language::TypeScript, "member_expression") => {
