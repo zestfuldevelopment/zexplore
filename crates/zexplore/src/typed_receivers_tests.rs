@@ -650,8 +650,9 @@ fn exp_cov_002_what_looks_like_a_wrapper_gives_no_link_and_no_complete_answer() 
     let project = resolved("typed-open", &files);
     let result = project.ask(in_file("load", "globals.ts"));
     let answer = serde_json::to_value(&result).unwrap();
-    let none = answer["answer"]["sites"] == serde_json::json!([]);
-    assert!(!(none && result.status == Status::Complete), "{answer}");
+    let is_empty = answer["answer"]["sites"] == serde_json::json!([]);
+    // Its one call must not be given to `A` with nothing left open.
+    let lost = is_empty && result.status == Status::Complete;
 
     // A generic type of a dependency may take its keys from its argument.
     for head in [
@@ -676,5 +677,6 @@ fn exp_cov_002_what_looks_like_a_wrapper_gives_no_link_and_no_complete_answer() 
     }
     let main = "pub mod a;\nuse a::A;\npub fn f() { let w = Box::new(A); w.load(); }\n";
     check(&[("src/a.rs", module), ("src/lib.rs", main)], "load");
+    wrong.extend(lost.then(|| "complete and empty: the global `Partial.load`".to_owned()));
     assert_eq!(wrong, Vec::<String>::new());
 }
