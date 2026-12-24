@@ -186,6 +186,11 @@ impl View<'_> {
     ) -> Result<Vec<(String, Option<String>)>, OpenError> {
         tables::offered_by(&self.tx, target, imports)
     }
+    /// Whether the TypeScript file certainly exports a value of its own by this name, which hides
+    /// what an `export *` in it would bring.
+    pub fn hides(&self, path: &str, name: &str) -> Result<bool, OpenError> {
+        tables::hides(&self.tx, path, name)
+    }
     /// The places that import this definition, or may, under a name that can be had without
     /// being written.
     pub fn held_by_an_import(

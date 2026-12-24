@@ -1283,8 +1283,8 @@ impl Work<'_> {
         if let Some(found) = self.offering.get(&asked) {
             return Ok(found.clone());
         }
-        let mut modules = self.modules_around(subject)?;
-        if modules.is_empty() {
+        let around = self.modules_around(subject)?;
+        if around.is_empty() {
             let files = BTreeSet::from([subject.path.clone()]);
             let names = BTreeSet::new();
             let passed_on = BTreeSet::new();
@@ -1297,25 +1297,42 @@ impl Work<'_> {
                 false,
             ));
         }
-        modules.extend(also.map(|path| (path.to_owned(), String::new())));
         let grant = &self.engine.worktree.grant;
         // In Python an imported name is one of the module's own.
         let python = grammar(&subject.path)?.language() == Language::Python;
+        // Each module with the names under which it has the subject, or what leads to it. None: any.
+        let mut given = None;
+        if !python && around.len() == 1 {
+            let names = self.view.names(subject.key, |path| path == subject.path)?;
+            given = Some(BTreeSet::from_iter(names));
+        }
+        let around = around.into_iter();
+        let mut modules: Vec<_> = around
+            .map(|(path, name)| (path, name, given.clone()))
+            .collect();
+        modules.extend(also.map(|path| (path.to_owned(), String::new(), None)));
         let offering = |key| -> Result<_, Stop> {
             let paths = self.view.offered_by(key, python)?.into_iter();
             Ok(paths.filter(|(path, _)| grant.contains(path)))
         };
-        let file = |(path, _)| (path, String::new());
-        modules.extend(offering(subject.key)?.map(file));
+        let named = |name: Option<String>| name.map(|name| BTreeSet::from([name]));
+        let direct = offering(subject.key)?;
+        modules.extend(direct.map(|(path, name)| (path, String::new(), named(name))));
         let mut names = BTreeSet::new();
-        let mut seen = BTreeSet::new();
+        let mut seen: BTreeMap<(String, String), Option<BTreeSet<String>>> = BTreeMap::new();
         let mut is_passed_on = false;
         let mut places = BTreeSet::new();
         // One that is passed on answers the second question only. The callers need all the files.
-        while let Some((path, name)) = modules.pop() {
-            if !seen.insert((path.clone(), name.clone())) {
-                continue;
+        while let Some((path, name, mut given)) = modules.pop() {
+            let key = (path.clone(), name.clone());
+            if let Some(before) = seen.get(&key) {
+                given = match (before, given) {
+                    (None, _) => continue,
+                    (Some(before), Some(now)) if now.is_subset(before) => continue,
+                    (Some(before), now) => now.map(|now| now.union(before).cloned().collect()),
+                };
             }
+            seen.insert(key, given.clone());
             // A Python package has its modules as attributes.
             if python && name.is_empty() {
                 let folders = path.match_indices('/').map(|(end, _)| &path[..end]);
@@ -1325,10 +1342,13 @@ impl Work<'_> {
                         folder => format!("{folder}/__init__.py"),
                     };
                     if package != path && grant.contains(&package) {
-                        modules.push((package, String::new()));
+                        modules.push((package, String::new(), None));
                     }
                     // Without that file no edge leads to the package.
-                    if seen.insert((folder.to_owned(), String::new())) {
+                    if seen
+                        .insert((folder.to_owned(), String::new()), None)
+                        .is_none()
+                    {
                         let uses = self.view.folder_uses(folder)?.into_iter();
                         for used in uses.filter(|used| grant.contains(&used.path)) {
                             is_passed_on |= used.is_passed_on;
@@ -1337,7 +1357,7 @@ impl Work<'_> {
                             }
                             if let Some(name) = used.name {
                                 names.insert(name);
-                                modules.push((used.path, String::new()));
+                                modules.push((used.path, String::new(), None));
                             }
                         }
                     }
@@ -1361,14 +1381,33 @@ impl Work<'_> {
                 let same =
                     same.filter(|d| d.kind == SymbolKind::Module && d.qualified_name == name);
                 let same = same.filter(|d| grant.contains(&d.path));
-                modules.extend(same.map(|d| (d.path, d.qualified_name)));
+                modules.extend(same.map(|d| (d.path, d.qualified_name, None)));
                 let elsewhere = |other: &str| other != path && grant.contains(other);
                 let open = self.view.open_sites(Open::Named(last), 1, elsewhere)?;
                 is_passed_on |= !open.rows.is_empty();
             }
             let by: Vec<_> = offering(module.key)?.collect();
-            names.extend(by.iter().filter_map(|(_, name)| name.clone()));
-            modules.extend(by.into_iter().map(file));
+            for (path, name) in by {
+                names.extend(name.clone());
+                let given = match (name, &given) {
+                    (Some(name), _) => named(Some(name)),
+                    // `export *` brings what the file doesn't export itself by the same name.
+                    (None, Some(given)) => {
+                        let mut left = given.clone();
+                        for name in given {
+                            if self.view.hides(&path, name)? {
+                                left.remove(name);
+                            }
+                        }
+                        if left.is_empty() {
+                            continue;
+                        }
+                        Some(left)
+                    }
+                    (None, None) => None,
+                };
+                modules.push((path, String::new(), given));
+            }
         }
         // `const { inner: kept } = require("./outer")` keeps the module `inner`. What a load gives is
         // not followed, so the place is open and has only the name. Python's rule for a load counts
@@ -1382,7 +1421,7 @@ impl Work<'_> {
                 is_passed_on = kept.iter().any(|path| grant.contains(path));
             }
         }
-        let files = seen.into_iter().map(|(path, _)| path).collect();
+        let files = seen.into_keys().map(|(path, _)| path).collect();
         let passed_on = places;
         let offering = Offering {
             files,

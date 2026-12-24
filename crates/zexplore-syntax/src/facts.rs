@@ -337,6 +337,11 @@ pub struct ModuleUses {
     /// class body, or in a function that takes its `locals()`.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub held_imports: BTreeSet<Position>,
+    /// The names in TypeScript that stand for nothing when the code runs: what `export type`,
+    /// `import type` and `{ type a }` name, or the path after `export type *`, and what `declare`
+    /// declares.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub erased: BTreeSet<Position>,
     /// The names at the places of `whole` with all that is written before them: `pkg.first` in
     /// `register(pkg.first)`. One that starts with a dot begins with something else than a name.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]

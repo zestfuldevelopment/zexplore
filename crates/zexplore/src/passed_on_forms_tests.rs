@@ -1686,3 +1686,317 @@ fn exp_cov_002_a_name_taken_out_of_a_computed_load_and_passed_on_counts_the_load
     let wrong = wrong_of(&cases, TYPESCRIPT, TYPESCRIPT_RUN, "ts");
     assert_eq!(wrong, Vec::<String>::new());
 }
+
+/// `mid.ts` takes everything from `a.ts` with `export *`, and is handed on. What it exports itself
+/// under the same name hides the one from `a.ts`, if that is certainly a value.
+#[test]
+fn exp_cov_002_an_own_export_hides_what_a_star_export_would_bring() {
+    const MAIN: &str = "import * as m from './mid';\nregister(m);\n";
+    fn cases<'a>(all: &[(&'a str, &'a [(&'a str, &'a str)])], is_open: bool) -> Vec<Case<'a>> {
+        let cases = all
+            .iter()
+            .map(|(name, files)| (*name, *files, MAIN, is_open));
+        cases.collect()
+    }
+    let b = ("b.ts", "export function load() {}\n");
+    let c = ("c.ts", "export function load() {}\n");
+    let hidden: &[(&str, &[(&str, &str)])] = &[
+        (
+            "a function",
+            &[(
+                "mid.ts",
+                "export * from './a';\nexport function load() {}\n",
+            )],
+        ),
+        (
+            "a constant, before the star",
+            &[("mid.ts", "export const load = 1;\nexport * from './a';\n")],
+        ),
+        (
+            "a class",
+            &[("mid.ts", "export * from './a';\nexport class load {}\n")],
+        ),
+        (
+            "a list of names",
+            &[(
+                "mid.ts",
+                "export * from './a';\nfunction load() {}\nexport { load };\n",
+            )],
+        ),
+        (
+            "another function under this name",
+            &[(
+                "mid.ts",
+                "export * from './a';\nfunction other() {}\nexport { other as load };\n",
+            )],
+        ),
+        (
+            "from another file",
+            &[
+                b,
+                (
+                    "mid.ts",
+                    "export * from './a';\nexport { load } from './b';\n",
+                ),
+            ],
+        ),
+        (
+            "imported from another file",
+            &[
+                b,
+                (
+                    "mid.ts",
+                    "import { load } from './b';\nexport * from './a';\nexport { load };\n",
+                ),
+            ],
+        ),
+        (
+            "through one more star",
+            &[
+                (
+                    "low.ts",
+                    "export * from './a';\nexport function load() {}\n",
+                ),
+                ("mid.ts", "export * from './low';\n"),
+            ],
+        ),
+        (
+            "at the end of two stars",
+            &[
+                ("low.ts", "export * from './a';\n"),
+                (
+                    "mid.ts",
+                    "export * from './low';\nexport function load() {}\n",
+                ),
+            ],
+        ),
+    ];
+    let open: &[(&str, &[(&str, &str)])] = &[
+        (
+            "nothing of its own",
+            &[("mid.ts", "export * from './a';\n")],
+        ),
+        (
+            "another name",
+            &[(
+                "mid.ts",
+                "export * from './a';\nexport function read() {}\n",
+            )],
+        ),
+        (
+            "not exported",
+            &[("mid.ts", "export * from './a';\nfunction load() {}\n")],
+        ),
+        (
+            "its own under another name",
+            &[(
+                "mid.ts",
+                "export * from './a';\nfunction load() {}\nexport { load as read };\n",
+            )],
+        ),
+        (
+            "both, and the other one under another name",
+            &[(
+                "mid.ts",
+                "export * from './a';\nexport { load as read } from './a';\nexport function load() {}\n",
+            )],
+        ),
+        (
+            "both, and the module as a member",
+            &[(
+                "mid.ts",
+                "export * from './a';\nexport * as all from './a';\nexport function load() {}\n",
+            )],
+        ),
+        (
+            "only on one of two ways",
+            &[
+                (
+                    "low.ts",
+                    "export * from './a';\nexport function load() {}\n",
+                ),
+                ("mid.ts", "export * from './low';\nexport * from './a';\n"),
+            ],
+        ),
+        (
+            "two stars",
+            &[
+                c,
+                ("mid.ts", "export * from './a';\nexport * from './c';\n"),
+            ],
+        ),
+        (
+            "an interface",
+            &[("mid.ts", "export * from './a';\nexport interface load {}\n")],
+        ),
+        (
+            "a type alias",
+            &[("mid.ts", "export * from './a';\nexport type load = 1;\n")],
+        ),
+        (
+            "a type in a list of names",
+            &[(
+                "mid.ts",
+                "export * from './a';\ninterface load {}\nexport { load };\n",
+            )],
+        ),
+        (
+            "export type of a class",
+            &[(
+                "mid.ts",
+                "export * from './a';\nclass load {}\nexport type { load };\n",
+            )],
+        ),
+        (
+            "export { type a }",
+            &[
+                b,
+                (
+                    "mid.ts",
+                    "export * from './a';\nexport { type load } from './b';\n",
+                ),
+            ],
+        ),
+        (
+            "export type from another file",
+            &[
+                b,
+                (
+                    "mid.ts",
+                    "export * from './a';\nexport type { load } from './b';\n",
+                ),
+            ],
+        ),
+        (
+            "import type, then a list of names",
+            &[
+                b,
+                (
+                    "mid.ts",
+                    "import type { load } from './b';\nexport * from './a';\nexport { load };\n",
+                ),
+            ],
+        ),
+        (
+            "import { type a }, then a list of names",
+            &[
+                b,
+                (
+                    "mid.ts",
+                    "import { type load } from './b';\nexport * from './a';\nexport { load };\n",
+                ),
+            ],
+        ),
+        (
+            "from a file that has it from an export type",
+            &[
+                c,
+                ("b.ts", "export type { load } from './c';\n"),
+                (
+                    "mid.ts",
+                    "export * from './a';\nexport { load } from './b';\n",
+                ),
+            ],
+        ),
+        (
+            "from a namespace that is a type",
+            &[
+                c,
+                (
+                    "b.ts",
+                    "import type * as all from './c';\nexport import load = all.load;\n",
+                ),
+                (
+                    "mid.ts",
+                    "export * from './a';\nexport { load } from './b';\n",
+                ),
+            ],
+        ),
+        (
+            "declared",
+            &[(
+                "mid.ts",
+                "export * from './a';\nexport declare function load(): void;\n",
+            )],
+        ),
+        (
+            "declared, then a list of names",
+            &[(
+                "mid.ts",
+                "export * from './a';\ndeclare const load: any;\nexport { load };\n",
+            )],
+        ),
+        (
+            "declared in another file",
+            &[
+                ("b.ts", "export declare const load: any;\n"),
+                (
+                    "mid.ts",
+                    "export * from './a';\nexport { load } from './b';\n",
+                ),
+            ],
+        ),
+        (
+            "a const enum",
+            &[(
+                "mid.ts",
+                "export * from './a';\nexport const enum load { A }\n",
+            )],
+        ),
+        (
+            "a namespace with types only",
+            &[(
+                "mid.ts",
+                "export * from './a';\nexport namespace load { export type A = 1; }\n",
+            )],
+        ),
+        (
+            "from a package",
+            &[(
+                "mid.ts",
+                "export * from './a';\nexport { load } from 'pkg';\n",
+            )],
+        ),
+    ];
+    let mut wrong = wrong_of(&cases(hidden, false), TYPESCRIPT, TYPESCRIPT_RUN, "ts");
+    wrong.extend(wrong_of(
+        &cases(open, true),
+        TYPESCRIPT,
+        TYPESCRIPT_RUN,
+        "ts",
+    ));
+    // A description only says what another file has.
+    let described: &[Case] = &[(
+        "a description",
+        &[(
+            "mid.d.ts",
+            "export * from './a';\nexport function load(): void;\n",
+        )],
+        MAIN,
+        true,
+    )];
+    wrong.extend(wrong_of(described, TYPESCRIPT, TYPESCRIPT_RUN, "ts"));
+    // The parser does not know this form yet, and an error in the text has a reason of its own.
+    let files = [
+        ("a.ts", TYPESCRIPT),
+        c,
+        ("b.ts", "export type * from './c';\n"),
+        (
+            "mid.ts",
+            "export * from './a';\nexport { load } from './b';\n",
+        ),
+        ("main.ts", MAIN),
+    ];
+    let of_types = resolved("types", &files).ask(in_file("load", "a.ts"));
+    assert_eq!(of_types.status, Status::Partial);
+    // `default` never passes through a star, but no rule says so.
+    let default: &[Case] = &[(
+        "cautious: the default export",
+        &[("mid.ts", "export * from './a';\n")],
+        MAIN,
+        true,
+    )];
+    let module = "export default function load() {}\nexport function save() {}\n";
+    wrong.extend(wrong_of(default, module, TYPESCRIPT_RUN, "ts"));
+    assert_eq!(wrong, [""; 0]);
+}
