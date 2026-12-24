@@ -2379,6 +2379,12 @@ fn exp_cov_002_a_loader_that_one_name_or_one_form_hid_is_counted() {
         ]
         .map(after),
     );
+    // A capture that takes the name of an imported `dumps` for itself.
+    open.extend(["[dumps]", "dumps", "object() as dumps"].map(|pattern| {
+        format!(
+            "from pickle import loads, dumps\ndef r(o, y):\n    match o:\n        case {pattern}:\n            return loads(dumps(y))()\n"
+        )
+    }));
     let open: Vec<&str> = open.iter().map(String::as_str).collect();
     let mut wrong = wrong_of_python("", &open, &[]);
     // Another file takes the name that only a round trip uses.
