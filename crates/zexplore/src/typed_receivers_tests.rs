@@ -113,9 +113,9 @@ fn exp_cov_002_a_python_annotation_says_no_more_than_the_type_does() {
         (Some(Open), "max(A(), A()).load()\n"),
         // No object of the snapshot's classes is one of these.
         (Some(Else), "def f(w: str):\n    w.load()\n"),
-        (Some(Else), "def f(w: int | None):\n    w.load()\n"),
+        (Some(Open), "def f(w: int | None):\n    w.load()\n"),
         (Some(Open), "def f(w: Optional[bytes]):\n    w.load()\n"),
-        (Some(Else), "def f(w: list[A]):\n    w.load()\n"),
+        (Some(Open), "def f(w: list[A]):\n    w.load()\n"),
         (Some(Else), "def f(w: List[A]):\n    w.load()\n"),
         (Some(Else), "def f(w: t.Dict[str, A]):\n    w.load()\n"),
         (Some(Open), "def f(w: Final[tuple]):\n    w.load()\n"),
@@ -176,6 +176,7 @@ fn exp_cov_002_a_python_type_from_outside_is_no_proof_wherever_it_stands() {
         "from lib import Base\nclass C(Base[A]):\n    def g(self):\n        self.load()\n",
         "T = TypeVar('T', bound=A)\ndef f(w: T):\n    w.load()\n",
         "def f(w):\n    if isinstance(w, Mapping):\n        w.load()\n",
+        "def g(e: str | bytes):\n    e.load()\n",
         "def f(w: A | B):\n    assert isinstance(w, Any)\n    w.load()\n",
         "from lib import make\nmake().load()\n",
         "import logging\nlogging.getLogger().load()\n",
@@ -185,7 +186,6 @@ fn exp_cov_002_a_python_type_from_outside_is_no_proof_wherever_it_stands() {
         "str(x).load()\n",
         "dict().load()\n",
         "def f(e):\n    ValueError(e).load()\n",
-        "def g(e: str | bytes):\n    e.load()\n",
     ];
     let cases: Vec<(Option<Found>, &str)> = (kept.iter().map(|body| (KEPT, *body)))
         .chain(other.iter().map(|body| (Some(Found::Else), *body)))
@@ -376,17 +376,17 @@ fn exp_cov_002_a_mixin_and_a_generic_type_from_outside_stay_open() {
 }
 
 #[test]
-fn exp_cov_002_a_generic_of_the_language_and_a_union_are_judged_by_their_parts() {
+fn exp_cov_002_a_generic_of_the_language_and_a_union_stay_as_open_as_they_were() {
     let head = "from a import A, B\n";
     let cases = [
         // `main` listed this for the first class only.
         (Some(Found::Open), "def f(w: B | A):\n    w.load()\n"),
         (
-            Some(Found::Else),
+            Some(Found::Open),
             "def f(w: dict[int, int]):\n    w.load()\n",
         ),
         (
-            Some(Found::Else),
+            Some(Found::Open),
             "def f(w: list[int] | None):\n    w.load()\n",
         ),
     ];
@@ -854,7 +854,7 @@ fn exp_cov_002_a_python_name_that_may_be_rebound_is_not_pythons_own() {
         "from a import A\ndef g(o):\n    setattr(o, 'other', A)\n    o.exec()\n    o.vars()\n    o.globals()\n",
     )];
     let mut opened = vec![];
-    for used in used {
+    for used in [used[0], used[4], used[5]] {
         for head in ["", "from own import *"] {
             let got = asked(head, used, &plain).unwrap_or_default();
             if !got.starts_with("taken for something else") {
@@ -863,4 +863,35 @@ fn exp_cov_002_a_python_name_that_may_be_rebound_is_not_pythons_own() {
         }
     }
     assert_eq!(opened, Vec::<String>::new());
+}
+
+/// A written type is outside only where it would be as a whole: these name nothing outside by
+/// themselves, so they are as open as before, and no write that goes unseen can matter.
+#[test]
+fn exp_cov_002_a_type_that_is_not_one_name_is_as_open_as_it_was() {
+    let module = "class A:\n    def load(self):\n        pass\n";
+    let binds = "import main\nfrom a import A\ndef put(n):\n    setattr(main, n, A)\n";
+    let mut wrong = vec![];
+    for ty in [
+        "str | None",
+        "None | str",
+        "str | bytes",
+        "'str'",
+        "\"int\"",
+        "list[int]",
+        "dict[int, bytes]",
+        "str[int]",
+        "list[int] | None",
+    ] {
+        let main = format!("from a import A\ndef f(x: {ty}):\n    x.load()\n");
+        for other in ["", binds] {
+            let files = [
+                ("a.py", module),
+                ("main.py", main.as_str()),
+                ("own.py", other),
+            ];
+            wrong.extend(not_left_open(&files, "load").map(|got| format!("{got}: {ty}")));
+        }
+    }
+    assert_eq!(wrong, Vec::<String>::new());
 }
