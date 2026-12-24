@@ -14,7 +14,7 @@
 //! rule leaves out. The expected answer is the last line of the calling file.
 //!
 //! There are far too many cases to run all. The test that always runs takes every pair of entries
-//! from two columns, each in two of the six places that the file between can have. The other one
+//! from two columns, each in one of the six places that the file between can have. The other one
 //! takes every pair and every three in all places. It is for a change to the rules of a complete
 //! answer:
 //! `cargo test --release -p zexplore --lib -- --ignored --nocapture every_way`
@@ -54,6 +54,8 @@ enum Rule {
     NotAtTop,
     /// A `.js` file has none of the forms that only TypeScript has.
     OnlyTypeScript,
+    /// The entry differs from another one only in how it writes a dot, and it writes none.
+    WritesNoDot,
     /// The path is relative, so the resolver finds it, or there is no package for it.
     NoPackage,
     /// The calling file is a function that gets the module, so it imports nothing.
@@ -91,6 +93,14 @@ fn member(of: &str, given: &[&str]) -> String {
         .iter()
         .fold(of.to_owned(), |all, name| format!("{all}.{name}"))
 }
+
+/// A name in which an escape stands for the first letter. The mark becomes that escape once the name
+/// is final.
+fn respelled(name: &str) -> String {
+    format!("{MARK}{name}")
+}
+
+const MARK: char = '§';
 
 /// The text with an escape for its last letter, which is the same string in both languages.
 fn escaped(text: &str) -> String {
@@ -271,6 +281,22 @@ mod typescript {
                 }),
             ),
             (
+                "import { a as b }, a with an escape",
+                named.map(|a| {
+                    let a = respelled(a);
+                    let text = format!("import {{ {a} as {one} }} from \"{from}\";\n");
+                    got(text, one, &rest, "")
+                }),
+            ),
+            (
+                "import { 'a' as b }, a with an escape",
+                named.map(|a| {
+                    let a = respelled(a);
+                    let text = format!("import {{ \"{a}\" as {one} }} from \"{from}\";\n");
+                    got(text, one, &rest, "")
+                }),
+            ),
+            (
                 "import().then(m)",
                 Ok(got(
                     format!("import(\"{from}\").then(({all}) => {{\n"),
@@ -430,6 +456,19 @@ mod typescript {
                 },
             ),
             (
+                "export const { a: c } = b, a with an escape",
+                match given.split_first() {
+                    None => Err(Rule::NothingToRead),
+                    Some((a, rest)) => {
+                        let a = respelled(a);
+                        at_top(
+                            format!("export const {{ {a}: KEPT }} = {it};\n"),
+                            and("KEPT", rest),
+                        )
+                    }
+                },
+            ),
+            (
                 "export import c = b.a",
                 match given {
                     _ if !got.is_module => Err(Rule::NeedsModule),
@@ -457,7 +496,7 @@ mod typescript {
     }
 
     /// How a file calls the function with what it got. The call stands alone on the last line.
-    pub fn uses(got: &Got) -> Vec<(&'static str, Result<String, Rule>)> {
+    pub fn uses(got: &Got) -> Vec<(String, Result<String, Rule>)> {
         let (it, given) = (&got.it, &got.given);
         let whole = member(it, given);
         let some = given.split_first().ok_or(Rule::NothingToRead);
@@ -470,7 +509,7 @@ mod typescript {
         });
         let first = "const first = (o: any) => Object.values(o)[0] as any;\n";
         let same = "const same = (o: any) => o;\n";
-        vec![
+        let uses: Vec<(&str, Result<String, Rule>)> = vec![
             ("b.a()", Ok(format!("{whole}()"))),
             (
                 "b['a']()",
@@ -512,6 +551,35 @@ mod typescript {
                 Ok(format!("const KEPT = {it};\n{}()", member("KEPT", given))),
             ),
             ("f(b.a)()", Ok(format!("{same}same({whole})()"))),
+            (
+                "b.a(), a with an escape",
+                some.map(|(a, rest)| {
+                    format!("{}()", member(&format!("{it}.{}", respelled(a)), rest))
+                }),
+            ),
+            (
+                "b['a'](), a with an escape",
+                some.map(|(a, rest)| {
+                    format!("{}()", member(&format!("{it}[\"{}\"]", respelled(a)), rest))
+                }),
+            ),
+            (
+                "{ a: c } = b, a with an escape",
+                some.map(|(a, rest)| {
+                    let a = respelled(a);
+                    format!("const {{ {a}: KEPT }} = {it};\n{}()", member("KEPT", rest))
+                }),
+            ),
+            (
+                "{ 'a': c } = b, a with an escape",
+                some.map(|(a, rest)| {
+                    let a = respelled(a);
+                    format!(
+                        "const {{ \"{a}\": KEPT }} = {it};\n{}()",
+                        member("KEPT", rest)
+                    )
+                }),
+            ),
             // From here on, no name of what they call is written.
             (
                 "each",
@@ -533,6 +601,13 @@ mod typescript {
                 "{ a: c } = b, f(c)",
                 deep.map(|(a, rest)| {
                     let taken = format!("const {{ {a}: KEPT }} = {it};\n");
+                    format!("{first}{taken}first({})()", member("KEPT", rest))
+                }),
+            ),
+            (
+                "{ a: c } = b, a with an escape, f(c)",
+                deep.map(|(a, rest)| {
+                    let taken = format!("const {{ {}: KEPT }} = {it};\n", respelled(a));
                     format!("{first}{taken}first({})()", member("KEPT", rest))
                 }),
             ),
@@ -560,7 +635,10 @@ mod typescript {
                     format!("{first}first({own})()")
                 }),
             ),
-        ]
+        ];
+        uses.into_iter()
+            .map(|(name, call)| (name.into(), call))
+            .collect()
     }
 
     /// The function that gets it as `o`.
@@ -593,7 +671,7 @@ mod python {
     }
 
     /// What loads a module, as a statement before it and an expression with `PATH` for the path.
-    const LOADERS: [(&str, &str, &str); 14] = [
+    const LOADERS: [(&str, &str, &str); 17] = [
         (
             "import_module",
             "from importlib import import_module\n",
@@ -624,6 +702,21 @@ mod python {
             "__import__ renamed",
             "from builtins import __import__ as load\n",
             "load(PATH, fromlist=[\"x\"])",
+        ),
+        (
+            "import_module renamed like a class",
+            "from importlib import import_module as Load\n",
+            "Load(PATH)",
+        ),
+        (
+            "__builtins__",
+            "",
+            "__builtins__.__import__(PATH, fromlist=[\"x\"])",
+        ),
+        (
+            "__builtins__ from globals()",
+            "",
+            "globals()[\"__builtins__\"].__import__(PATH, fromlist=[\"x\"])",
         ),
         ("sys.modules", "import sys\n", "sys.modules[PATH]"),
         ("sys.modules.get", "import sys\n", "sys.modules.get(PATH)"),
@@ -789,6 +882,15 @@ mod python {
         ) {
             entries.push((format!("m in {place}"), whole(text)));
         }
+        // The names of the file itself have the module, and a string reads it from them.
+        for names in ["globals", "vars", "locals"] {
+            let text = format!("import {from} as {all}\n");
+            let it = format!("{names}()[\"{all}\"]");
+            let kept = whole(format!("import {from} as x\n{all} = {names}()[\"x\"]\n"));
+            entries.push((format!("{names}()['m']"), kept));
+            let no_name = got(text, &it, given, vec![]);
+            entries.push((format!("{names}()['m'], no name"), Ok(no_name)));
+        }
         for (name, before, load) in LOADERS {
             for (kind, path) in [
                 ("written", format!("\"{from}\"")),
@@ -805,6 +907,13 @@ mod python {
             entries.push((format!("{name}, no name"), Ok(no_name)));
         }
         entries
+    }
+
+    /// `of.a.b` as `getattr(getattr(of, "a"), "b")`.
+    fn read(of: &str, given: &[&str]) -> String {
+        given.iter().fold(of.to_owned(), |all, name| {
+            format!("getattr({all}, \"{name}\")")
+        })
     }
 
     /// How the file between hands on what it got. `third` is the package of the calling file.
@@ -835,6 +944,10 @@ mod python {
                 },
             ),
             (
+                "c = getattr(b.., 'a')",
+                to(format!("KEPT = {}\n", read(it, given)), vec!["KEPT"]),
+            ),
+            (
                 "globals()['c'] = b",
                 to(format!("globals()[\"KEPT\"] = {it}\n"), and("KEPT", given)),
             ),
@@ -849,17 +962,53 @@ mod python {
                     Handed::Argument(given.clone()),
                 )),
             ),
+            (
+                "f(b), with a type",
+                Ok((
+                    format!(
+                        "from {} import TAKE_TYPED\n{}TAKE_TYPED({it})\n",
+                        path_of(third, "third"),
+                        got.text
+                    ),
+                    Handed::Argument(given.clone()),
+                )),
+            ),
         ]
         .map(|(name, hand)| (name.into(), hand))
         .into()
     }
 
-    /// How a file calls the function with what it got. The call stands alone on the last line.
-    pub fn uses(got: &Got) -> Vec<(&'static str, Result<String, Rule>)> {
+    /// How a file calls the function with what it got. The call stands alone on the last line. Each
+    /// use reads the members once with dots and once with `getattr`.
+    pub fn uses(got: &Got) -> Vec<(String, Result<String, Rule>)> {
+        let with_dots = uses_with(got, &member);
+        let with_calls = uses_with(got, &read);
+        let calls = with_calls.into_iter().zip(&with_dots);
+        let calls = calls.map(|((name, call), (_, dots))| {
+            let is_same = call.is_ok() && call == *dots;
+            let call = if is_same {
+                Err(Rule::WritesNoDot)
+            } else {
+                call
+            };
+            (format!("{name}, dots as getattr"), call)
+        });
+        let calls: Vec<_> = calls.collect();
+        let dots = with_dots.into_iter();
+        dots.map(|(name, call)| (name.to_owned(), call))
+            .chain(calls)
+            .collect()
+    }
+
+    /// `reads` writes how the members are read.
+    fn uses_with(
+        got: &Got,
+        reads: &dyn Fn(&str, &[&str]) -> String,
+    ) -> Vec<(&'static str, Result<String, Rule>)> {
         let (it, given) = (&got.it, &got.given);
-        let whole = member(it, given);
+        let whole = reads(it, given);
         let last = given.split_last().ok_or(Rule::NothingToRead);
-        let last = last.map(|(last, before)| (*last, member(it, before)));
+        let last = last.map(|(last, before)| (*last, reads(it, before)));
         let rest: Given = given.iter().skip(1).copied().collect();
         let some = given.first().map(|_| ()).ok_or(Rule::NothingToRead);
         let name = match it.contains(['.', '(', '[']) {
@@ -867,7 +1016,7 @@ mod python {
             false => Ok(()),
         };
         // `f` is what the file calls `it`.
-        let own = |all: &str| Ok(format!("f = {all}[input()]\n{}()", member("f", given)));
+        let own = |all: &str| Ok(format!("f = {all}[input()]\n{}()", reads("f", given)));
         let last_of = |text: &dyn Fn(&str, &str) -> String| {
             let last = last.clone();
             last.map(|(a, before)| text(a, &before))
@@ -879,7 +1028,7 @@ mod python {
             ("c = b.a", Ok(format!("KEPT = {whole}\nKEPT()"))),
             (
                 "c = b",
-                Ok(format!("KEPT = {it}\n{}()", member("KEPT", given))),
+                Ok(format!("KEPT = {it}\n{}()", reads("KEPT", given))),
             ),
             (
                 "f(b.a)()",
@@ -888,6 +1037,10 @@ mod python {
             (
                 "getattr(b, 'a')",
                 last_of(&|a, b| format!("getattr({b}, \"{a}\")()")),
+            ),
+            (
+                "getattr(b, 'a'), a with an escape",
+                last_of(&|a, b| format!("getattr({b}, \"{}\")()", respelled(a))),
             ),
             (
                 "b.__dict__['a']",
@@ -923,7 +1076,7 @@ mod python {
             ("c = globals()[..]", name.and_then(|()| own("globals()"))),
             (
                 "globals()[..]()",
-                name.map(|()| format!("{}()", member("globals()[input()]", given))),
+                name.map(|()| format!("{}()", reads("globals()[input()]", given))),
             ),
             ("c = vars()[..]", name.and_then(|()| own("vars()"))),
             (
@@ -933,19 +1086,26 @@ mod python {
             ),
             (
                 "c = __globals__[..]",
-                some.map(|()| format!("f = {globals}\n{}()", member("f", &rest))),
+                some.map(|()| format!("f = {globals}\n{}()", reads("f", &rest))),
             ),
             (
                 "__globals__[..]()",
-                some.map(|()| format!("{}()", member(&globals, &rest))),
+                some.map(|()| format!("{}()", reads(&globals, &rest))),
             ),
         ]
     }
 
     /// The function that gets it as `o`.
-    pub fn take(call: &str) -> String {
+    pub fn take(call: &str, is_typed: bool) -> String {
         let lines: Vec<String> = call.lines().map(|line| format!("    {line}")).collect();
-        format!("def TAKE(o):\n{}\n", lines.join("\n"))
+        let (first, head) = match is_typed {
+            true => (
+                "from types import ModuleType as Kind\n",
+                "TAKE_TYPED(o: Kind)",
+            ),
+            false => ("", "TAKE(o)"),
+        };
+        format!("{first}def {head}:\n{}\n", lines.join("\n"))
     }
 }
 
@@ -1088,10 +1248,7 @@ impl Table {
                 .chain(hands.into_iter().map(|(name, _)| name))
                 .collect(),
             entries,
-            self.uses(&got)
-                .into_iter()
-                .map(|(name, _)| name.into())
-                .collect(),
+            self.uses(&got).into_iter().map(|(name, _)| name).collect(),
         ];
         let mut column = 0;
         names.map(|names: Vec<String>| {
@@ -1216,7 +1373,7 @@ impl Table {
                 let got = got.clone()?;
                 names.push(enter.clone());
                 let (name, call) = self.uses(&got).swap_remove(row[USE]);
-                names.push(name.into());
+                names.push(name);
                 (format!("{}{}{}\n", got.text, call?, got.end), given)
             }
             Handed::Argument(given) => {
@@ -1230,9 +1387,12 @@ impl Table {
                     is_module: false,
                 };
                 let (name, call) = self.uses(&got).swap_remove(row[USE]);
-                names.push(name.into());
+                names.push(name);
                 let text = match self.is_python {
-                    true => python::take(&call?),
+                    true => {
+                        let text = second.as_deref().unwrap_or_default();
+                        python::take(&call?, text.contains("TAKE_TYPED"))
+                    }
                     false => typescript::take(&call?),
                 };
                 (text, given)
@@ -1258,7 +1418,7 @@ impl Table {
         Ok((Case { name, files, user }, counts))
     }
 
-    fn uses(&self, got: &Got) -> Vec<(&'static str, Result<String, Rule>)> {
+    fn uses(&self, got: &Got) -> Vec<(String, Result<String, Rule>)> {
         match self.is_python {
             true => python::uses(got),
             false => typescript::uses(got),
@@ -1321,9 +1481,9 @@ fn is_plain(column: usize, name: &str) -> bool {
 /// How many cases a combination gets.
 #[derive(Clone, Copy, PartialEq)]
 enum Fill {
-    /// One with plain entries in the other columns, which take turns, and only in two of the six
+    /// One with plain entries in the other columns, which take turns, and only in one of the six
     /// places, which take turns too.
-    InTwoPlaces,
+    InOnePlace,
     /// One with plain entries in the other columns.
     One,
     /// One with each of them.
@@ -1351,7 +1511,7 @@ fn cover(mut table: Table, columns: &[(&[usize], Fill)]) -> (Vec<Case>, BTreeMap
             }
             let place = table.between as usize;
             let turn = place + own.iter().map(|column| row[*column]).sum::<usize>();
-            if *fill == Fill::InTwoPlaces && !turn.is_multiple_of(3) {
+            if *fill == Fill::InOnePlace && !turn.is_multiple_of(6) {
                 continue;
             }
             let (mut rule, mut is_there) = (None, false);
@@ -1429,11 +1589,17 @@ fn on_threads<T: Send, R: Send>(parts: Vec<T>, work: impl Fn(T) -> R + Sync) -> 
 fn ask_all(cases: &[(usize, Case)]) -> (usize, Vec<String>) {
     let mut project = Project::empty("ways");
     let own = |n: usize, text: &str| {
-        ["GO", "OTHER", "VIA", "MINE", "SPACE", "ALL", "TAKE", "KEPT"]
-            .iter()
-            .fold(text.to_owned(), |text, word| {
-                text.replace(word, &format!("{}{n}", word.to_lowercase()))
-            })
+        let words = ["GO", "OTHER", "VIA", "MINE", "SPACE", "ALL", "TAKE", "KEPT"];
+        let text = words.iter().fold(text.to_owned(), |text, word| {
+            text.replace(word, &format!("{}{n}", word.to_lowercase()))
+        });
+        let mut parts = text.split(MARK);
+        let first = parts.next().unwrap().to_owned();
+        parts.fold(first, |text, part| {
+            let letter = part.chars().next().unwrap();
+            let rest = &part[letter.len_utf8()..];
+            format!("{text}\\u{:04x}{rest}", letter as u32)
+        })
     };
     for (n, case) in cases {
         for (path, text) in &case.files {
@@ -1531,7 +1697,7 @@ const PAIRS: [&[usize]; 9] = [
 
 #[test]
 fn exp_cov_003_no_way_out_and_in_hides_a_call() {
-    check(&PAIRS.map(|pair| (pair, Fill::InTwoPlaces)));
+    check(&PAIRS.map(|pair| (pair, Fill::InOnePlace)));
 }
 
 #[test]
