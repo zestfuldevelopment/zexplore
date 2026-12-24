@@ -473,23 +473,28 @@ impl World<'_> {
 
     /// The field that a Python keyword names, where a call of the class takes its fields: it
     /// does so through a generated `__init__`, as of a dataclass. Where the source does not show
-    /// that one is generated, this is a guess, and no `__init__` may be written.
+    /// that one is generated and runs, this is a guess, and no `__init__` may be written.
     fn dataclass_field(&self, class: Item, mut items: Vec<Item>, trail: &mut Trail) -> Answer {
         items.retain(|i| self.kind_of(*i) == Some(SymbolKind::Field));
+        // The decorator writes a new one, whatever the classes above have.
+        let generated = self.dataclass(class, trail).is_some_and(|of| of.init);
         if let [field] = items[..]
+            && generated
             && self.takes_field(class, field, trail)
         {
             return Answer::To(items, Syntactic);
         }
-        let written = self.type_member(class, "__init__", Want::Call, trail) != Found::Missing;
+        let written =
+            !generated && self.type_member(class, "__init__", Want::Call, trail) != Found::Missing;
         match items.is_empty() || written {
             true => Answer::Nothing,
             false => Answer::To(items, Inferred),
         }
     }
 
-    /// Whether the source shows that a call of `class` takes `field` as a keyword: the class is a
-    /// dataclass with a generated `__init__`, and has the field itself or from another dataclass.
+    /// Whether the source shows that a call of `class`, a dataclass with a generated `__init__`,
+    /// takes `field` as a keyword. The class has it itself or from another dataclass, and
+    /// nothing comes between the call and that `__init__`.
     fn takes_field(&self, class: Item, field: Item, trail: &mut Trail) -> bool {
         let Item::Def(file, d) = field else {
             return false;
@@ -499,23 +504,58 @@ impl World<'_> {
         let Some(owner) = facts.scopes[definition.scope].definition else {
             return false;
         };
-        let owner = Item::Def(file, owner);
-        let takes = |of: &Dataclass| of.fields.contains(&definition.name.text);
-        // Code elsewhere may put another `__init__` in its place.
-        self.note(Key::Replaced("__init__".into()));
-        if self
-            .assigned_outside
-            .contains(&(Language::Python, "__init__"))
-            || !self.dataclass(class, trail).is_some_and(|of| of.init)
-            || !self.dataclass(owner, trail).is_some_and(takes)
-        {
+        // Code elsewhere may put something else in the place of any of these.
+        let set = |name: &str| {
+            self.note(Key::Replaced(name.to_string()));
+            self.assigned_outside.contains(&(Language::Python, name))
+        };
+        let made = self
+            .dataclass(Item::Def(file, owner), trail)
+            .and_then(|of| of.fields.get(&definition.name.text));
+        let is_plain = match made {
+            None => false,
+            Some(None) => true,
+            Some(Some((by, at))) => {
+                !set("field")
+                    && self.of_dataclasses(file, definition.scope, by, *at, "field", trail)
+            }
+        };
+        let methods = ["__init__", "__new__"];
+        is_plain
+            && !set("dataclass")
+            && !methods.iter().any(|m| set(m) || self.replaced(class, m))
+            && self.order(class, trail).is_some_and(|order| {
+                order.iter().all(|above| match above {
+                    Ancestor::Class(above) => self.makes_plainly(*above),
+                    // Its head is that of a class here, which is looked at in its turn.
+                    Ancestor::Unknown(..) => true,
+                })
+            })
+    }
+
+    /// Whether the head and the body of a Python class leave a call to `__init__` alone: no
+    /// `__new__`, no metaclass, and no base that is not here, which might have either.
+    fn makes_plainly(&self, class: Item) -> bool {
+        let Item::Def(f, d) = class else { return false };
+        let facts = self.files[f].facts;
+        let Some(body) = facts.definitions[d].body else {
             return false;
-        }
-        // An unknown class in between may have the name too, or decide what a call does.
-        owner == class
-            || self.order(class, trail).is_some_and(|order| {
-                let known = |a: &Ancestor| matches!(a, Ancestor::Class(_));
-                order.iter().all(known)
+        };
+        let here = &facts.scopes[body];
+        let sites = self.bases.get(&(f, body)).map_or(&[][..], Vec::as_slice);
+        // A keyword, `*bases` and `make()` are written there and are no site.
+        here.bases.len() == sites.len()
+            && !here.names.contains_key("__new__")
+            && !here
+                .bases
+                .iter()
+                .any(|base| base.contains('=') || base.starts_with("**"))
+            && sites.iter().all(|site| {
+                let base = &facts.sites[*site];
+                self.base(f, *site, &mut Trail::new()).one().is_some()
+                    || base.name.text == "object"
+                        && base.qualifier == Qualifier::None
+                        && self.builtin(f, facts.definitions[d].scope, "object")
             })
     }
 
@@ -528,23 +568,39 @@ impl World<'_> {
         let definition = &facts.definitions[d];
         let mut all = facts.dataclasses.iter();
         let of = all.find(|of| of.name_at == definition.name.at)?;
-        let (module, name) = match of.decorator.rsplit_once('.') {
+        let scope = definition.scope;
+        self.of_dataclasses(file, scope, &of.decorator, of.at, "dataclass", trail)
+            .then_some(of)
+    }
+
+    /// Whether `written` can only mean `member` of the standard library's `dataclasses`.
+    fn of_dataclasses(
+        &self,
+        file: usize,
+        scope: ScopeId,
+        written: &str,
+        at: Position,
+        member: &str,
+        trail: &mut Trail,
+    ) -> bool {
+        let facts = self.files[file].facts;
+        let (module, name) = match written.rsplit_once('.') {
             Some((module, name)) => (Some(module), name),
-            None => (None, of.decorator.as_str()),
+            None => (None, written),
         };
         let head = module.unwrap_or(name);
         // Whatever else could have the name, this has to be the only thing that it means.
-        let found = self.lexical(file, definition.scope, head, of.at, Want::Value, trail);
-        if found != Found::External || module.is_some() && name != "dataclass" {
-            return None;
+        let found = self.lexical(file, scope, head, at, Want::Value, trail);
+        if found != Found::External || module.is_some() && name != member {
+            return false;
         }
-        let bound = std::iter::successors(Some(definition.scope), |s| facts.scopes[*s].parent)
-            .find_map(|s| facts.scopes[s].names.get(head))?;
+        let bound = std::iter::successors(Some(scope), |s| facts.scopes[*s].parent)
+            .find_map(|s| facts.scopes[s].names.get(head));
         let is_real = |binding: &Binding| match binding {
             Binding::Import(i) => {
                 let import = &facts.imports[*i];
-                let member = import.member.as_ref().map(|m| m.text.as_str());
-                import.module == "dataclasses" && member == module.is_none().then_some("dataclass")
+                let taken = import.member.as_ref().map(|m| m.text.as_str());
+                import.module == "dataclasses" && taken == module.is_none().then_some(member)
             }
             _ => false,
         };
@@ -553,8 +609,9 @@ impl World<'_> {
             _ => false,
         };
         // Of several bindings, `lexical` has ruled out those inside the repository.
-        let mut outside = bound.iter().filter(|b| outside(b)).peekable();
-        (outside.peek().is_some() && outside.all(is_real)).then_some(of)
+        let bound = bound.into_iter().flatten();
+        let mut outside = bound.filter(|b| outside(b)).peekable();
+        outside.peek().is_some() && outside.all(is_real)
     }
 
     /// What the definitions and imports among the bindings of a local name stand for.

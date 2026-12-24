@@ -1,4 +1,4 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use tree_sitter::Node;
 
@@ -201,18 +201,12 @@ fn visit(b: &mut Builder, node: Node, scope: ScopeId, depth: u32, start: Option<
             if let Some(body) = node.child_by_field_name("body") {
                 walk(b, body, inner, d);
                 if let Some((decorator, at, init)) = decorator {
-                    let names = &b.facts.scopes[inner].names;
-                    let written = ["__init__", "__new__"]
-                        .iter()
-                        .any(|m| names.contains_key(*m));
-                    let bases = &b.facts.scopes[inner].bases;
-                    // A metaclass can take the call for itself.
-                    let plain = !written && !bases.iter().any(|base| base.contains('='));
+                    let written = b.facts.scopes[inner].names.contains_key("__init__");
                     let dataclass = Dataclass {
                         name_at: Builder::position(name),
                         decorator,
                         at,
-                        init: init && plain,
+                        init: init && !written,
                         fields: taken_fields(b, body),
                     };
                     b.facts.dataclasses.push(dataclass);
@@ -896,8 +890,9 @@ fn says_init(b: &Builder, arguments: Node) -> bool {
 
 /// The names of a class body that the `__init__` of a dataclass takes: those with a type, unless
 /// something about them is not plain to see.
-fn taken_fields(b: &Builder, body: Node) -> BTreeSet<String> {
-    let mut fields = BTreeSet::new();
+fn taken_fields(b: &Builder, body: Node) -> BTreeMap<String, Option<(String, Position)>> {
+    let special = special_types(b, body);
+    let mut fields = BTreeMap::new();
     let mut unclear = BTreeSet::new();
     for statement in children(body) {
         if matches!(
@@ -916,7 +911,7 @@ fn taken_fields(b: &Builder, body: Node) -> BTreeSet<String> {
             match statement.kind() {
                 "pass_statement" => continue,
                 // It may bind any of them again.
-                _ => return BTreeSet::new(),
+                _ => return BTreeMap::new(),
             }
         };
         if assignment.kind() == "string" || assignment.kind() == "ellipsis" {
@@ -924,29 +919,71 @@ fn taken_fields(b: &Builder, body: Node) -> BTreeSet<String> {
         }
         let part = |field| assignment.child_by_field_name(field);
         let Some(name) = part("left").filter(|l| l.kind() == "identifier") else {
-            return BTreeSet::new();
+            return BTreeMap::new();
         };
         let ty = part("type").map(|t| b.text(t)).unwrap_or_default();
-        let special = |ty: &str| ty.is_empty() || ty.contains("ClassVar") || ty.contains("KW_ONLY");
-        let takes = match part("right") {
-            Some(value) if value.kind() == "call" => {
-                let function = value.child_by_field_name("function").map(|f| b.text(f));
-                let of = function.as_deref().and_then(|f| f.rsplit('.').next());
-                // Another function may return a field that `__init__` leaves out.
-                of == Some("field")
-                    && value
-                        .child_by_field_name("arguments")
-                        .is_some_and(|a| says_init(b, a))
-            }
-            _ => true,
-        };
+        let mut words = ty.split(|c: char| !c.is_alphanumeric() && c != '_');
+        let mut takes = !ty.is_empty() && !words.any(|word| special.contains(word));
+        let mut made = None;
+        if let Some(call) = part("right").filter(|value| value.kind() == "call") {
+            let function = call.child_by_field_name("function");
+            made = function.and_then(|f| {
+                let name = b.chain(f, "attribute", "object", "attribute")?;
+                Some((name, Builder::position(f)))
+            });
+            // Another function may return a field that `__init__` leaves out.
+            takes &= made.is_some()
+                && call
+                    .child_by_field_name("arguments")
+                    .is_some_and(|a| says_init(b, a));
+        }
         let name = b.text(name);
-        if special(&ty) || !takes || !fields.insert(name.clone()) {
+        if !takes || fields.insert(name.clone(), made).is_some() {
             unclear.insert(name);
         }
     }
-    fields.retain(|name| !unclear.contains(name));
+    fields.retain(|name, _| !unclear.contains(name));
     fields
+}
+
+/// The names in this file of the types that make something else than a field of a dataclass.
+/// `InitVar` makes a parameter that sets none.
+fn special_types(b: &Builder, node: Node) -> BTreeSet<String> {
+    let mut special = BTreeSet::from(["ClassVar", "InitVar", "KW_ONLY"].map(String::from));
+    let root = std::iter::successors(Some(node), |n| n.parent()).last();
+    for statement in root.map(children).unwrap_or_default() {
+        let pairs = match statement.kind() {
+            "import_from_statement" => children(statement)
+                .into_iter()
+                .map(|n| {
+                    (
+                        n.child_by_field_name("alias"),
+                        n.child_by_field_name("name"),
+                    )
+                })
+                .collect(),
+            "expression_statement" => children(statement)
+                .into_iter()
+                .map(|n| {
+                    (
+                        n.child_by_field_name("left"),
+                        n.child_by_field_name("right"),
+                    )
+                })
+                .collect(),
+            _ => Vec::new(),
+        };
+        for pair in pairs {
+            if let (Some(name), Some(of)) = pair {
+                let of = b.text(of);
+                let mut words = of.split(|c: char| !c.is_alphanumeric() && c != '_');
+                if words.any(|word| special.contains(word)) {
+                    special.insert(b.text(name));
+                }
+            }
+        }
+    }
+    special
 }
 
 fn keywords(b: &mut Builder, call: Node, arguments: Node, scope: ScopeId) {

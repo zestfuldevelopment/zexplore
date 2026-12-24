@@ -323,8 +323,9 @@ pub struct Dataclass {
     pub at: Position,
     /// Whether the decorator would write an `__init__` for it.
     pub init: bool,
-    /// The names in its body that `__init__` would take, as far as that is plain to see.
-    pub fields: BTreeSet<String>,
+    /// The names in its body that `__init__` would take, as far as that is plain to see, and
+    /// what makes the default where that has to be `field` of `dataclasses`.
+    pub fields: BTreeMap<String, Option<(String, Position)>>,
 }
 
 /// The names of one Python file or class body that are bound more than once.

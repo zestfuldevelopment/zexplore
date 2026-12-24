@@ -15,12 +15,12 @@ a.py:67 width references Syntactic -> a.py#Parts.width
 a.py:67 count references Inferred -> a.py#Parts.count
 a.py:67 size references Inferred -> a.py#Parts.size
 a.py:67 opts references Inferred -> a.py#Parts.opts
-# Inherited: certain where every class above is in the source.
+# Certain only where every class above is in the source.
 a.py:68 depth references Syntactic -> a.py#Options.depth
 a.py:68 more references Syntactic -> a.py#Child.more
-a.py:69 near references Syntactic -> a.py#Far.near
+a.py:69 near references Inferred -> a.py#Far.near
 a.py:70 near references Inferred -> a.py#Far.near
-a.py:70 last references Syntactic -> a.py#Farther.last
+a.py:70 last references Inferred -> a.py#Farther.last
 # The decorator writes a new __init__, whatever the class above has.
 a.py:71 depth references Syntactic -> a.py#Written.depth
 a.py:71 top references Syntactic -> a.py#Under.top
