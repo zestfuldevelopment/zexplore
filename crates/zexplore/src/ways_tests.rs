@@ -1351,7 +1351,7 @@ fn cover(mut table: Table, columns: &[(&[usize], Fill)]) -> (Vec<Case>, BTreeMap
             }
             let place = table.between as usize;
             let turn = place + own.iter().map(|column| row[*column]).sum::<usize>();
-            if *fill == Fill::InTwoPlaces && turn % 3 != 0 {
+            if *fill == Fill::InTwoPlaces && !turn.is_multiple_of(3) {
                 continue;
             }
             let (mut rule, mut is_there) = (None, false);
