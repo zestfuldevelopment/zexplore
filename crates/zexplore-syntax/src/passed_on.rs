@@ -58,19 +58,7 @@ pub(crate) fn modules(
                 at: position(root),
             });
         }
-        // A name with an escape in an import stands for one that nothing here decodes, so all
-        // of the module counts.
-        if language == Language::TypeScript
-            && matches!(node.kind(), "import_statement" | "export_statement")
-            && let Some(from) = node.child_by_field_name("source")
-            && imports_an_escaped_name(node, source)
-            && let Some(text) = written(from, source)
-        {
-            let at = position(from);
-            found.whole.insert(at);
-            found.required.push(Token { text, at });
-        }
-        match loaded(here, language, source, &python.tables, at_top) {
+        match loaded(here, language, source, &python, at_top) {
             Some(Load::Written(text, path)) => {
                 let at = position(path);
                 if is_kept_whole(here, language, source, has_builtins) {
@@ -89,7 +77,7 @@ pub(crate) fn modules(
             // `globals()` gives the module's own names, as `sys.modules[__name__]` does.
             Some(Load::Own(at)) => {
                 let at = position(at);
-                if gives_own_names(here, source) {
+                if gives_own_names(here, source, has_builtins) {
                     found.whole.insert(at);
                 }
                 found.required.push(Token {
@@ -122,6 +110,9 @@ pub(crate) fn modules(
         }
         !is_import
     });
+    if language == Language::TypeScript {
+        count_an_escaped_file(root, source, &mut found);
+    }
     (found, imported)
 }
 
@@ -143,17 +134,77 @@ fn is_python_loader(name: &[u8]) -> bool {
     matches!(name, b"import_module" | b"importlib.import_module") || is_builtin_import(name)
 }
 
-fn imports_an_escaped_name(statement: Node, source: &[u8]) -> bool {
-    let mut found = false;
-    each_node(statement, |here| {
+/// Nothing here decodes an escape. So in a TypeScript file that writes a name or a module's path
+/// with one, all that it imports and loads is passed on, and so are its own names.
+fn count_an_escaped_file(root: Node, source: &[u8], found: &mut ModuleUses) {
+    let has_escape = |node: Node| source[node.byte_range()].contains(&b'\\');
+    let (mut escape, mut paths) = (None, Vec::new());
+    each_node(root, |here| {
         let node = here.node;
-        if matches!(node.kind(), "import_specifier" | "export_specifier") {
-            let name = node.child_by_field_name("name");
-            found |= name.is_some_and(|n| source[n.byte_range()].contains(&b'\\'));
+        let parent = here.parent().map(|p| p.node);
+        let is_string = node.kind() == "string";
+        // Where an import or a re-export takes from, and what `require` or `import()` loads.
+        let path = match node.kind() {
+            "call_expression" => loaded_by(node, source),
+            _ => parent
+                .filter(|parent| {
+                    let takes = matches!(
+                        parent.kind(),
+                        "import_statement" | "export_statement" | "import_require_clause"
+                    );
+                    takes && is_string
+                })
+                .map(|_| node),
+        };
+        paths.extend(path);
+        // A string is a name only where it names a member.
+        let is_name = node.kind().contains("identifier")
+            || is_string
+                && parent.is_some_and(|parent| {
+                    matches!(parent.kind(), "import_specifier" | "export_specifier")
+                        || parent.kind() == "pair_pattern"
+                            && parent.child_by_field_name("key") == Some(node)
+                });
+        if is_name && has_escape(node)
+            || path.is_some_and(|p| p.kind() == "string" && has_escape(p))
+        {
+            escape.get_or_insert(position(node));
         }
-        !found
+        true
     });
-    found
+    let Some(escape) = escape else {
+        return;
+    };
+    for path in paths {
+        match written(path, source) {
+            Some(text) => found.required.push(Token {
+                text,
+                at: position(path),
+            }),
+            // Which module it is cannot be told.
+            None => found.computed_loads.push(position(path)),
+        }
+    }
+    // The empty path is the file itself. It stands one column into the escaped name, where no
+    // token starts: an edge at a site's own place would close that site.
+    found.required.push(Token {
+        text: String::new(),
+        at: Position {
+            column: escape.column + 1,
+            ..escape
+        },
+    });
+    let places = found.required.iter().map(|path| path.at);
+    found.whole.extend(places);
+}
+
+/// The first argument of `require(..)` or `import(..)`.
+fn loaded_by<'t>(call: Node<'t>, source: &[u8]) -> Option<Node<'t>> {
+    let function = call.child_by_field_name("function")?;
+    let loads = function.kind() == "import" || &source[function.byte_range()] == b"require";
+    call.child_by_field_name("arguments")?
+        .named_child(0)
+        .filter(|_| loads)
 }
 
 /// The first name and the whole of `b.c` in `import a = b.c`.
@@ -308,7 +359,7 @@ fn is_reflected(name: At, source: &[u8]) -> bool {
                     && (is_dunder
                         || is_called
                         || is_only_read_from(outer, Language::Python, source)
-                            && is_done_with(outer, false, source))
+                            && is_done_with(outer, false, source, true))
             })
         }
         _ => false,
@@ -414,12 +465,12 @@ fn loaded<'t>(
     here: At<'_, 't>,
     language: Language,
     source: &[u8],
-    tables: &[String],
+    python: &PythonNames,
     at_top: bool,
 ) -> Option<Load<'t>> {
     let node = here.node;
     let text = |n: Node| short_text(n, source);
-    let is_table = |n: Node| tables.iter().any(|table| table == text(n));
+    let is_table = |n: Node| python.tables.iter().any(|table| table == text(n));
     let argument = |at: u32| node.child_by_field_name("arguments")?.named_child(at);
     // A path by what is written for it.
     let load = |path: Node<'t>| match written(path, source) {
@@ -552,7 +603,7 @@ fn loaded<'t>(
                 .child_by_field_name("attribute")
                 .is_some_and(|a| matches!(text(a), "__globals__" | "f_globals")) =>
         {
-            gives_names_of_any(here, source).then_some(Load::Loader)
+            gives_names_of_any(here, source, python.has_builtins).then_some(Load::Loader)
         }
         (Language::Python, "attribute" | "identifier") if is_table(node) => {
             keeps_the_table(here, source).then_some(Load::Loader)
@@ -627,7 +678,7 @@ fn is_taken_as_value(here: At, source: &[u8]) -> bool {
 /// Whether the mapping of a module's own names is used in another way than these, which pass
 /// nothing on: as a statement, to set or delete a key, to read one key that is written out, which
 /// is recorded as a use of that name, to ask whether a key is in it, and to update it.
-fn gives_own_names(here: At, source: &[u8]) -> bool {
+fn gives_own_names(here: At, source: &[u8], has_builtins: bool) -> bool {
     let Some(parent) = here.parent() else {
         return true;
     };
@@ -650,7 +701,7 @@ fn gives_own_names(here: At, source: &[u8]) -> bool {
                     node: parent,
                     above: &here.above[..here.above.len() - 1],
                 };
-                is_done_with(read, is_dunder, source)
+                is_done_with(read, is_dunder, source, has_builtins)
             });
             !is_target && !is_done
         }
@@ -671,7 +722,7 @@ fn gives_own_names(here: At, source: &[u8]) -> bool {
 
 /// Whether the names of a module that is not known are used in another way than `gives_own_names`
 /// lists. Reading a written key counts too: nothing records it as a use of that name there.
-fn gives_names_of_any(here: At, source: &[u8]) -> bool {
+fn gives_names_of_any(here: At, source: &[u8], has_builtins: bool) -> bool {
     let node = here.node;
     let reads_a_key = here.parent().is_some_and(|p| {
         let is_target = p.parent().is_some_and(|above| {
@@ -683,7 +734,7 @@ fn gives_names_of_any(here: At, source: &[u8]) -> bool {
             && p.node.child_by_field_name("value") == Some(node)
             && !is_target
     });
-    reads_a_key || gives_own_names(here, source)
+    reads_a_key || gives_own_names(here, source, has_builtins)
 }
 
 /// Past the brackets and `await`s around a value.
@@ -701,16 +752,20 @@ fn without_brackets<'a, 't>(mut value: At<'a, 't>) -> At<'a, 't> {
 
 /// Whether all that is read from `read`, itself read by a written name, is used up where it is
 /// read. A member may be a module again. `is_dunder` says so of the name of `read`.
-fn is_done_with(mut read: At, mut is_dunder: bool, source: &[u8]) -> bool {
-    while let Some(next) = member_read(without_brackets(read), source) {
+fn is_done_with(mut read: At, mut is_dunder: bool, source: &[u8], has_builtins: bool) -> bool {
+    while let Some(next) = member_read(without_brackets(read), source, has_builtins) {
         (read, is_dunder) = next;
     }
-    is_dunder || is_used_up(without_brackets(read), source)
+    is_dunder || is_used_up(without_brackets(read))
 }
 
 /// What reads a written member of `value`: `value.name`, or in Python `getattr(value, "name")`.
 /// Also whether the name has two underscores at each end.
-fn member_read<'a, 't>(value: At<'a, 't>, source: &[u8]) -> Option<(At<'a, 't>, bool)> {
+fn member_read<'a, 't>(
+    value: At<'a, 't>,
+    source: &[u8],
+    has_builtins: bool,
+) -> Option<(At<'a, 't>, bool)> {
     let is_dunder = |name: &[u8]| name.starts_with(b"__") && name.ends_with(b"__");
     let is_whole = |name: &[u8]| matches!(name, b"__dict__" | b"__getattr__" | b"__getattribute__");
     let parent = value.parent()?;
@@ -724,7 +779,8 @@ fn member_read<'a, 't>(value: At<'a, 't>, source: &[u8]) -> Option<(At<'a, 't>, 
         let name = &source[member.byte_range()];
         return (!is_whole(name)).then_some((parent, is_dunder(name)));
     }
-    let call = parent.parent().filter(|_| node.kind() == "argument_list")?;
+    let is_argument = has_builtins && node.kind() == "argument_list";
+    let call = parent.parent().filter(|_| is_argument)?;
     let function = call.node.child_by_field_name("function")?;
     if &source[function.byte_range()] != b"getattr" || node.named_child(0) != Some(value.node) {
         return None;
@@ -736,7 +792,7 @@ fn member_read<'a, 't>(value: At<'a, 't>, source: &[u8]) -> Option<(At<'a, 't>, 
 
 /// Whether nothing keeps what is read here: it is called, stands as a statement, or a pattern
 /// takes written names out of it.
-fn is_used_up(read: At, source: &[u8]) -> bool {
+fn is_used_up(read: At) -> bool {
     let Some(parent) = read.parent() else {
         return false;
     };
@@ -747,7 +803,7 @@ fn is_used_up(read: At, source: &[u8]) -> bool {
         "expression_statement" => true,
         "variable_declarator" => {
             let pattern = parent.node.child_by_field_name("name");
-            is("value") && pattern.is_some_and(|p| names_its_members(p, source, 0))
+            is("value") && pattern.is_some_and(|p| names_its_members(p, 0))
         }
         _ => false,
     }
@@ -787,8 +843,8 @@ fn is_kept_whole(here: At, language: Language, source: &[u8], has_builtins: bool
     if is_promise || !is_read {
         return true;
     }
-    member_read(value, source)
-        .is_some_and(|(read, is_dunder)| !is_done_with(read, is_dunder, source))
+    member_read(value, source, has_builtins)
+        .is_some_and(|(read, is_dunder)| !is_done_with(read, is_dunder, source, has_builtins))
 }
 
 /// How deep patterns are followed into each other.
@@ -796,29 +852,25 @@ const MAX_PATTERN: u32 = 32;
 
 /// Whether the object pattern takes only members that it names, each into a name or into such a
 /// pattern again. A rest or a computed key takes members that no one can tell.
-fn names_its_members(pattern: Node, source: &[u8], depth: u32) -> bool {
+fn names_its_members(pattern: Node, depth: u32) -> bool {
     if depth > MAX_PATTERN {
         return false;
     }
-    // A name with an escape stands for another one, and nothing here decodes it.
-    let is_plain = |name: Node| !source[name.byte_range()].contains(&b'\\');
     let mut cursor = pattern.walk();
     pattern.kind() == "object_pattern"
         && (pattern.named_children(&mut cursor)).all(|part| match part.kind() {
-            "comment" => true,
-            "shorthand_property_identifier_pattern" => is_plain(part),
-            "object_assignment_pattern" => part.child_by_field_name("left").is_some_and(is_plain),
+            "shorthand_property_identifier_pattern" | "object_assignment_pattern" | "comment" => {
+                true
+            }
             "pair_pattern" => {
                 let key = part.child_by_field_name("key");
-                let is_named =
-                    key.is_some_and(|k| k.kind() == "property_identifier" && is_plain(k));
+                let is_named = key.is_some_and(|k| k.kind() == "property_identifier");
                 let mut into = part.child_by_field_name("value");
                 if into.is_some_and(|v| v.kind() == "assignment_pattern") {
                     into = into.and_then(|v| v.child_by_field_name("left"));
                 }
-                let is_followed = into.is_some_and(|v| {
-                    v.kind() == "identifier" || names_its_members(v, source, depth + 1)
-                });
+                let is_followed = into
+                    .is_some_and(|v| v.kind() == "identifier" || names_its_members(v, depth + 1));
                 is_named && is_followed
             }
             _ => false,
@@ -860,7 +912,7 @@ fn is_only_read_from(name: At, language: Language, source: &[u8]) -> bool {
         // `const { load } = ns` reads members.
         "variable_declarator" if is(parent, "value", whole) => {
             let pattern = parent.child_by_field_name("name");
-            pattern.is_some_and(|p| names_its_members(p, source, 0))
+            pattern.is_some_and(|p| names_its_members(p, 0))
         }
         _ => false,
     }

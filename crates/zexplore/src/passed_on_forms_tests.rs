@@ -848,6 +848,72 @@ fn exp_cov_002_what_is_not_listed_as_harmless_passes_a_module_on() {
             true,
         ),
         (
+            "an escape in an import's own name",
+            &outer,
+            "import { load as \\u0066 } from './a';\nf();\n",
+            true,
+        ),
+        (
+            "an escape in a namespace import",
+            &outer,
+            "import * as \\u006es from './a';\nregister(ns);\n",
+            true,
+        ),
+        (
+            "an escape in a default import",
+            &outer,
+            "import \\u0064ef from './outer';\ndef();\n",
+            true,
+        ),
+        (
+            "an escape in an exported name",
+            &outer,
+            "export { load as \\u0066 } from './a';\n",
+            true,
+        ),
+        (
+            "an escape in an exported namespace",
+            &outer,
+            "export * as \\u0069nner from './a';\n",
+            true,
+        ),
+        (
+            "an escape in the path of an import",
+            &outer,
+            "import * as ns from './\\x61';\nregister(ns);\n",
+            true,
+        ),
+        (
+            "an escape in the path of a star",
+            &outer,
+            "export * from './\\x61';\n",
+            true,
+        ),
+        (
+            "an escape in the name a pattern binds",
+            &outer,
+            "import * as ns from './outer';\nconst { inner: \\u0069 } = ns;\nregister(i);\n",
+            true,
+        ),
+        (
+            "an escape in a name with a default",
+            &outer,
+            "import * as ns from './outer';\nconst { inner: \\u0069 = x } = ns;\nregister(i);\n",
+            true,
+        ),
+        (
+            "an escape beside a required module",
+            &outer,
+            "const ns = require('./a');\nconst \\u0066 = 1;\nns.save();\n",
+            true,
+        ),
+        (
+            "control: an escape in an ordinary string",
+            &outer,
+            "import * as ns from './outer';\nconsole.log('a\\nb');\nns.run();\n",
+            false,
+        ),
+        (
             "an escape in a shorthand",
             &outer,
             "import * as ns from './outer';\nconst { \\u0069nner } = ns;\nregister(inner);\n",
@@ -855,5 +921,42 @@ fn exp_cov_002_what_is_not_listed_as_harmless_passes_a_module_on() {
         ),
     ];
     wrong.extend(wrong_of(escaped, TYPESCRIPT, TYPESCRIPT_RUN, "ts"));
+    let own = "export function load() {}\nexport const \\u006b = 1;\n";
+    wrong.extend(wrong_of(
+        &[("an escape beside the symbol itself", &[], "", true)],
+        own,
+        TYPESCRIPT_RUN,
+        "ts",
+    ));
+    // What the file's own names count must not close the site where the escape stands.
+    let computed = "const ALL = require(process.argv[2]!);\n";
+    for (name, read) in [
+        ("a pattern", "export const { \\u0064efault: KEPT } = ALL;\n"),
+        ("a member", "export const KEPT = ALL.\\u0064efault;\n"),
+    ] {
+        let second = format!("{computed}{read}");
+        let others = [("second.ts", second.as_str())];
+        wrong.extend(wrong_of(
+            &[(
+                name,
+                &others,
+                "import { KEPT } from '@/second';\nKEPT();\n",
+                true,
+            )],
+            "export default function load() {}\n",
+            // No other open site, which would keep the answer open by itself.
+            "",
+            "ts",
+        ));
+    }
+    // `getattr` of the file's own is not Python's.
+    let rebound = "from importlib import import_module\ndef getattr(a, b):\n    return a\n";
+    let main = format!("{rebound}getattr(import_module(name).sub, '__name__')\n");
+    wrong.extend(wrong_of(
+        &[("a getattr of the file's own", &[], &main, true)],
+        PYTHON,
+        PYTHON_RUN,
+        "py",
+    ));
     assert_eq!(wrong, [""; 0]);
 }
