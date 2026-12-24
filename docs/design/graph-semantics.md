@@ -45,7 +45,7 @@ Objects that outside code could assemble are not considered. For example, a call
 - **Line.** One plus the number of `0x0A` bytes before the position. A carriage return belongs to the line it ends.
 - **Column.** One plus the number of bytes since the start of the line. Columns count UTF-8 bytes, not characters or UTF-16 units. Convert SCIP and language-server positions before comparing.
 - **Lines.** A line break at the end of a file does not begin another line. An empty file has one line. Only the file's own module is there, so nothing else can be cited in it.
-- **Extent.** The inclusive first and last line of a definition. It includes decorators, attributes and overload signatures and excludes comments above them.
+- **Extent.** The inclusive first and last line of a definition. It includes decorators, attributes and overload signatures and excludes comments above them. For a symbol with several declarations it is the block at the symbol's own place, with every declaration that directly precedes or follows it. "Directly" means that only blank lines, comments or decorators stand between them. A declaration that stands apart has its own lines in `declarations` and does not lengthen the extent.
 - **Tree digest.** SHA-256 over one line per file, `<file sha256>  <path>\n`, sorted by the UTF-8 bytes of the path. [What it covers](#what-the-tree-digest-covers) is below.
 
 ### What the tree digest covers
@@ -73,7 +73,7 @@ Two definitions with the same qualified name in one file get `~2`, `~3` and so o
 | Same name in two modules | Two symbols. |
 | Overloads that share one body (TypeScript, Python `typing.overload`) | One symbol at the implementation. The signatures are listed in `declarations`, and a match on any of them counts. |
 | Overloads with separate bodies (Swift, Kotlin) | One symbol each. |
-| Getter and setter of one property: `get value()` and `set value(n)` in TypeScript, `@property` with `@value.setter` or `@value.deleter` in Python | One symbol, a `method`, at the first of them. The others are listed in `declarations`, and a match on any of them counts. Reading and assigning the property both refer to it. In TypeScript a static property and one of the instance are two symbols. |
+| Getter and setter of one property: `get value()` and `set value(n)` in TypeScript, `@property` with `@value.setter` or `@value.deleter` in Python | One symbol, a `method`, at the first of them. The others are listed in `declarations`, and a match on any of them counts. Reading and assigning the property are both `references` to it, not `calls`. In TypeScript a static property and one of the instance are two symbols. |
 | TypeScript declarations of one name that [merge](#typescript-types-and-values) | One symbol. The others are listed in `declarations`, and a match on any of them counts. |
 | TypeScript type and value of one name that do not merge, such as `interface Config` and `function Config` | [Two symbols](#typescript-types-and-values). |
 | Re-export or import alias | Not a symbol. It is another name for the same symbol. |
@@ -81,6 +81,7 @@ Two definitions with the same qualified name in one file get `~2`, `~3` and so o
 | Definition produced by a macro | A symbol at the token that supplies its name, with `requires: expansion`. |
 | Checked-in generated file | Ordinary symbols. The manifest gives the file the role `generated`. |
 | Generated file that is absent | Not in the snapshot. Uses of it are `external`. |
+| TypeScript `const` in a module whose value is directly an arrow function or a function expression, `const f = (x) => …` | One symbol, a `function`. The code inside belongs to it. The written type of the variable belongs to the module. A `let` or `var` stays a variable, because it can get another value. With `const f = memo((x) => …)`, `f` is a constant, because it is what `memo` returns. The code inside such a wrapped function belongs to the function around it, or to the module. |
 | Named function, class or type inside a function | A symbol, as in `app/registry.py#traced.wrapper`. So is a Rust `const` or `static` there. |
 | Constant in a Rust `impl` or trait, or in a TypeScript namespace | A symbol of kind `constant`. |
 | Named module: a TypeScript namespace, or a Rust `mod` with its body in the same file | A symbol of kind `module`, at its name. Its members have it in their names, as in `geometry.area`. A `definitions` query returns it like any other symbol. |
@@ -90,23 +91,24 @@ Two definitions with the same qualified name in one file get `~2`, `~3` and so o
 | Target of `for`, `with` or `except` in a Python module | Not a symbol. |
 | Module variable that is assigned again | One symbol, at the first assignment. |
 | Attribute in a Python class body, with or without a value | A `field`. This includes the members of an `Enum` class. |
-| TypeScript property in a class or interface, or a constructor parameter with `public`, `private`, `protected` or `readonly` | A `field`. |
+| TypeScript property in a class or interface, or a constructor parameter with `public`, `private`, `protected` or `readonly` | A `field`. With a constant or an enum member as the key, as in `[SLOT]?: number`, no token names a field, so it defines none. The key refers to its own symbol. |
 | Rust enum variant, TypeScript enum member | An `enum_member`. A named field of a Rust variant is a `field` of that variant, as in `Shape.Circle.radius`. |
 | `self.x = …` in a Python method, with or without a type | Not a symbol. Several methods can assign it, so no single place defines it. |
 | Method with a body in an object literal, `{ m() { … } }` | A `method`, named `o.m` if the object is the value of `o`. |
 | Key with a value in an object literal, `{ m: f }` or `{ m: () => … }` | Not a symbol. |
+| Member with a computed key, as in `[KEY]?: number` or `[Flag.Raw] = true` | Not a symbol, because no token is its name. The names in the key are ordinary uses, so `KEY`, `Flag` and `Raw` get edges, and an answer about one of them needs a record of that place to be `complete`. |
 | Locals and parameters | Not labelled. This includes a variable in a function that holds a closure, and the own name of a function expression. A local that hides a labelled name is a text match with the reason `local_binding`. |
 
 ## Edges
 
-Each edge has a source symbol (`from`), a site and a target (`to`). The source is the innermost named function or method that contains the site. Closures belong to the function around them. Top-level code belongs to the module.
+Each edge has a source symbol (`from`), a site and a target (`to`). The source is the innermost named function or method that contains the site. In `const twice: Transform = (value) => value * 2`, the function begins after the `=`, so the source of the use of `Transform` is the module, as in `const limit: Kind = 3`. Closures belong to the function around them. Top-level code belongs to the module. An annotation or a default value in a function's head belongs to that function, and a decorator to the code that runs the definition.
 
 | Kind | Meaning |
 | --- | --- |
 | `calls` | The site invokes the target. Constructing a class is a call to the class. If a tool reports the constructor instead, map it to the class. Applying a decorator is a call by the code that runs the definition. Invoking a macro is a call to the macro. |
 | `references` | The site names the target without calling it. Passing a function as a value is a reference. |
 | `imports` | The site brings the target into a file. |
-| `re_exports` | The site makes the target available under this module. In Python this applies to `__init__.py`. |
+| `re_exports` | The site makes the target available under this module. In Python this applies to `__init__.py`. `export * from "./config"` and `from config import *` name no symbol, so they are no edge themselves. |
 | `implements` | A type declares that it implements or extends another. |
 | `overrides` | A method fulfils or replaces a method of a supertype. |
 
@@ -134,7 +136,7 @@ The site is the token that names the target. For a call whose callee has no name
 
 The last row is in the fixture `typescript-similar-names`, as edges `e19` and `e18`. In the row before it, the call stays `unresolvable` even if only one function is ever stored in the field, and `candidates` then lists that one.
 
-A name in a comment, a string or a hidden local is a **text match**, never an edge (EXP-ACC-002).
+A name in a comment, a string or a hidden local is a **text match**, never an edge (EXP-ACC-002). One exception: in TypeScript `config["parseConfig"]` means the same as `config.parseConfig`, so the name in the quotes is the site of an ordinary edge. It needs the same evidence as with a dot, so `types` wherever that does. With a variable as the key it stays a computed name. A key in a Python `[...]` stays a string.
 
 ### Resolution
 
@@ -221,7 +223,7 @@ A tool without type information should leave a `types` edge unresolved or mark i
 
 ## Evidence classes for tools
 
-Every edge a tool returns carries one class and names its producer and version.
+Every edge a tool returns carries one class and names its producer and version. A definition names the parser that found it. A reference names the resolver, which decided what the use refers to, and the resolver's version includes the parser's. Both versions end with `rules` and the first 12 digits of a digest of zexplore's own extractor, resolver and index code, because two builds with the same version number can have different rules.
 
 | Class | Use when |
 | --- | --- |
@@ -230,7 +232,9 @@ Every edge a tool returns carries one class and names its producer and version.
 | `inferred` | A heuristic, a name match or a model suggested the target. |
 | `unresolved` | The tool found the site and does not know the target. |
 
-**`syntactic` means that the written code leaves one target.** It says nothing about replacement at run time. Where code in the snapshot assigns a method's name on an object, as in `obj.read = f`, `setattr(A, "read", f)` or `A.prototype.read = f`, uses of that method are at most `inferred`. The name alone is matched. The same holds for a Python function or class whose name is assigned as a module's attribute or through `global`. A replacement that the written code does not name is not seen: a computed name, a mocking library's `patch`, or code outside the snapshot.
+**`syntactic` means that the written code leaves one target.** It says nothing about replacement at run time. Where code in the snapshot assigns a method's name on an object, as in `obj.read = f`, `setattr(A, "read", f)` or `A.prototype.read = f`, uses of that method are at most `inferred`. The name alone is matched. **A getter or setter is not replaced by an assignment on an object,** which runs the setter, or without one fails or does nothing. What replaces it is `Object.defineProperty` in TypeScript, and in Python an assignment on the class, such as `A.value = f` or `setattr(A, "value", f)`. In Python an object counts as an instance only if its type is written or constructed in place, or if it is the `self` of a method that gets the object, not of a `classmethod`, and every base of its class is known and none is `type`. Anything else may hold a class. Uses of a Python function or class whose name is assigned as a module's attribute or through `global` are at most `inferred` too. A replacement that the written code does not name is not seen: a computed name, a mocking library's `patch`, or code outside the snapshot.
+
+An assignment that calls a declared setter, as in `this.value = 1` where the class has `set value`, replaces nothing. So does one that calls Python's `@value.setter`. If the source does not show that the object has this setter, the assignment counts as a replacement.
 
 **Compiler data from another snapshot cannot confirm an edge.** Types cross files, so every input the producer read must match, including configuration and dependency locks. If any differs, or the producer did not record its inputs, the edge is at most `inferred`.
 
@@ -278,6 +282,7 @@ A tool may claim `complete` only when every rule for the operation holds:
 | 3. Freshness | The index matches the bytes of the snapshot | The same | The same |
 | 4. Limits | No limit, timeout or cancellation cut the work short | The same | The same |
 | 5. Unresolved sites | None in scope may reach the subject or any symbol the search expanded | Does not apply | Does not apply |
+| 6. Written places | Every [place that writes the name](#written-places) in scope is accounted for | Does not apply | Does not apply |
 
 ### Data files
 
@@ -313,11 +318,48 @@ Rule 5 needs care, because comparing names is not enough. A function can reach a
 
 Otherwise the answer is `partial`. Type or data-flow analysis may rule out a site that fails this test, if it proves that the site cannot reach the symbol. The labels are decided that way, by reading.
 
-An unresolvable site stays a blocker even when all its candidates are known, because the source does not say which one runs. A `dispatch` site with complete candidates is not a blocker, and `callers` returns it as `possible` for each implementation. Any site with incomplete candidates blocks every caller and reference query, and every `callees` query that expands the function holding it.
+An unresolvable site stays a blocker even when all its candidates are known, because the source does not say which one runs. In a label, a `dispatch` site with complete candidates is not a blocker, and `callers` returns it as `possible` for each implementation. A tool's answer about an implementation can still be partial because of it, see [written places](#written-places). Any site with incomplete candidates blocks every caller and reference query, and every `callees` query that expands the function holding it.
 
 A partial answer lists its reasons. Every answer says that it covers the authorized scope, in the same words whether or not anything was left out. It never reveals that something was withheld, or any name, count or edge from outside the scope (EXP-ISO-001).
 
 In a label, `completeness` is the strongest claim the source supports and `blockers` names the edges that prevent more. The same blockers apply to references, which is cautious: the site may not name the subject even if it reaches it.
+
+**Some reasons are no edge.** A label lists them once for the whole fixture, in `other_blockers`:
+
+| `why` | What it blocks |
+| --- | --- |
+| `parse_errors`: a source file is not valid in its language | Every answer |
+| `unsupported_file`: a file is neither in a supported language nor a listed data file | Every answer |
+| `name_in_data_file`: a data file has the name as a whole word | Answers about who uses a symbol of that name |
+| `name_in_string`: a string is the name, or a path that contains it, or stands in a Python annotation with the name in it. Not the names in `__all__`, the path of an import that is resolved, or a string that is the site of an edge. | The same |
+
+What stands whole above the error in a broken file is labelled like any other code.
+
+### Written places
+
+A tool cannot list a form of code that it does not know. It can still see that the name is written there. So before an answer about uses is `complete`, look for the subject's name, its aliases and its exported names in every source file in scope, as whole words and with escapes decoded. Each place must be one of these:
+
+- **A use in the answer.**
+- **A use of something else,** with evidence. A guess (`inferred`) is not enough. Nor is a call that names a method which the subject overrides, because it can run the subject.
+- **A definition, or a local** that the scopes of the file show, at exactly this place. A TypeScript variable does not explain a type of its name, nor a type parameter a value. Where the new name of a Rust `let` is not there yet, it explains nothing.
+- **A key or a keyword argument,** as in `{ parse: 1 }` or `f(parse=1)`, if the subject lies in no other symbol and is no member. A method or field may be what it names.
+- **The path of an import,** as in `from "./parse"`, if the resolver knows what every name in that import stands for. `export * from "./parse"` names nothing, so it does not count as known.
+- **A comment, or a string that says more than a name,** as in `"could not parse"`.
+
+Any other place makes the answer partial, and the reason names it. That the resolver recorded nothing there proves nothing.
+
+**These need a record of their own,** whatever else the file says:
+
+- **A member in a pattern,** as in `const { parse } = config`. It reads a member and declares a variable.
+- **Both uses in `{ parse }`,** the variable and the field.
+- **`import x from "./a"`,** if any file makes the subject its default export. It takes what `./a` calls `default` and can give it any name.
+- **`export = parse`** always makes the answer partial, because the resolver does not follow `import x = require("./a")`.
+
+**A string that is only the name, or a path with it, also makes the answer partial:** `ForeignKey("Article")`, `patch("app.Article")`, `load("./parse")`. Something may turn it into a use, as with a name in a [data file](#data-files). So does any string with the name in a Python annotation, such as `"list[Article]"`. The names in Python's `__all__` do not, because the resolver follows them. None of this makes the string an edge or changes a label.
+
+**A question limited to a folder** also needs the other files that the caller may read. One of them can give the subject a new name, as in `export import Other = t.Turn`, and the folder then uses only that name. So look for the subject's names there too. Each place must be one of those listed above, or a direct call, which gives no name. Any other place makes the answer partial. The answer then points at the definition and never names the file outside the folder. A file that the caller may not read changes nothing.
+
+**What this cannot see:** a name that is put together when the program runs, such as `"Art" + "icle"` or `f"{kind}cle"`.
 
 ## Grading
 
@@ -336,7 +378,7 @@ In a label, `completeness` is the strongest claim the source supports and `block
 
 For whole answers, claiming `complete` when the label is `partial`, or while results are missing, is **false completeness**. Count it on its own, because it is the error that makes an agent act on a wrong "no callers". Claiming `partial` when the label is `complete` is a coverage limit.
 
-Grade `references` against the exact set of sites. A site that only has the subject as a candidate is never a result: reporting it is a false positive and leaving it out is correct. Grade completeness separately. A blocker makes the answer `partial`, while a `dispatch` site with complete candidates allows a `complete` answer that omits the site. Grade `callers` and `callees` by certainty: a `possible` label returned as `certain` is wrong, and one left out of a `partial` answer is missed but disclosed.
+Grade `references` against the exact set of sites. A site that only has the subject as a candidate is never a result: reporting it is a false positive and leaving it out is correct. Grade completeness separately. A blocker makes the answer `partial`, while a `dispatch` site with complete candidates allows a `complete` answer that omits the site. A `partial` answer there is a coverage limit. Grade `callers` and `callees` by certainty: a `possible` label returned as `certain` is wrong, and one left out of a `partial` answer is missed but disclosed.
 
 **Alias tokens.** An import or re-export can introduce a new name, which the label records in `alias`. Some tools report a reference at that name as well as at the site. The alias token is the first match of the alias after the site's text on the same line.
 
@@ -377,7 +419,22 @@ All source is synthetic. The labels come from reading it, and no indexer or lang
 | `python-renamed-value` | None. `parse_config` and `parse_yaml` are stored in an object under other names. | Possibly `call`. A check that compares names reports a false verified empty. |
 | `python-unknown-empty` | None. It pairs with the verified-empty queries above. | `unused` has no known caller and the answer is unknown |
 
-Each of the first three also holds a comment, a string and a hidden local that contain the name, an alias, a function passed as a value, a diamond, a cycle, an unused function whose empty answer is verified, and an absent name.
+**Added on 2026-12-23,** each for forms that the first five do not have:
+
+| Fixture | Similar names | What it adds |
+| --- | --- | --- |
+| `typescript-members` | Two methods and two namespace functions named `area` | A class, an enum, a namespace, `this` and `super` before the dot |
+| `typescript-star-exports` | `config.ts#parseConfig`, `legacy.ts#parseConfig` | `export *` through two files, where an explicit export decides |
+| `typescript-typed-values` | `Transform` and `TransformAll`, `SLOT` and `SLOT_NAME` | A function in a `const`, in a `let` and wrapped by a call, the written type of each, and constants and enum members as computed keys |
+| `typescript-access-forms` | `config.ts#parseConfig`, `legacy.ts#parseConfig` | A getter and setter, a replaced base method, `import()` with a fixed path, `x["name"]` |
+| `python-members` | A function and two methods named `area` | A class, an enum, `self` and `super()` before the dot |
+| `python-bindings-and-mentions` | `app.py#parse_config`, `fast.py#parse_config` | A name bound in `try` and `except`, a dataclass field as a keyword, a name in a string and in a data file |
+| `rust-paths-and-patterns` | `State` and `StateLog`, a function and a method named `level` | Types and modules at the front of a path, variants and structs in patterns, type arguments, trait bounds |
+| `python-broken-file` | Two functions named `parse_config` | A file that ends inside an open bracket |
+| `python-unsupported-file` | The same | A shell script |
+| `python-lines-lf`, `python-lines-crlf` | `parse_config` and `parse_config_line` | The same text with both line endings, and multibyte text before the uses |
+
+Each of the first three of the first table also holds a comment, a string and a hidden local that contain the name, an alias, a function passed as a value, a diamond, a cycle, an unused function whose empty answer is verified, and an absent name.
 
 ### What a parser cannot resolve
 
@@ -397,6 +454,11 @@ Each of the first three also holds a comment, a string and a hidden local that c
 | Python | `MemorySource().read()` in `read_memory` | The method depends on the receiver's type. | `types` |
 | Python | `plugin.run(text)` in `call` | The receiver has no type, and neither function it may reach is named `run`. | `runtime` |
 | Python | `eval(expression)` in `evaluate` | The string can call anything. | `runtime` |
+| TypeScript | `thing.area()` in `measure`, `plugin.parseConfigLine(text)` in `runPlugin` | The receiver is `any`. | `runtime` |
+| TypeScript | `all[name](text)` in `runNamed` | The key is an argument. | `runtime` |
+| TypeScript, Python, Rust | `change(value)` in `apply`, `parser(text)` in `run`, `reader(state)` in `run` | The target is an argument. | `runtime` |
+| Python | `thing.area()` in `measure` | The receiver has no type. | `runtime` |
+| Python | `parse_config(text)` in `load` of `python-bindings-and-mentions` | The import or the definition after it binds the name. | `runtime` |
 
 ### Checking them
 
@@ -418,9 +480,9 @@ The fixtures need no case-sensitive filesystem, no Unicode paths and no symlinks
 
 ## Not covered yet
 
-- **Open question: can compiler data settle Rust macros?** A compiler has expanded them, so SCIP data that the user supplies could show the names that they define and use. Until that is shown, [no answer about Rust symbols is complete](../architecture.md#why-an-answer-is-partial). No work on it is planned before the importer exists.
+- **Open question: can compiler data settle Rust macros?** A compiler has expanded them, so SCIP data that the user supplies could show the names that they define and use. Until that is shown, [no tool's answer about Rust symbols is complete](../architecture.md#why-an-answer-is-partial). A label can still be `complete`, because a person has read what the fixture's macros define and use. No work on it is planned before the importer exists.
 - Imports of modules, and modules named in a path such as `config::parse_config`, are not labelled. They are references all the same, so a score that leaves them out must say so.
-- No fixture has an enum, a field, a TypeScript namespace, a method in an object literal, or a module variable that is assigned again or bound together with others. The rules for them are untested.
-- No fixture has a broken or unsupported file (EXP-COV-002), an excluded scope (EXP-ISO-001) or paired LF and CRLF copies (EXP-PLAT-003).
-- No fixture exercises conditional compilation, checked-in generated files, Rust procedural macros, inherited methods without an override, or TypeScript decorators. The rules above are untested for those.
+- No fixture has a method in an object literal, or a module variable that is assigned again or bound together with others. The rules for them are untested.
+- No fixture has an excluded scope (EXP-ISO-001).
+- No fixture exercises conditional compilation, checked-in generated files, Rust procedural macros, or TypeScript decorators. The rules above are untested for those.
 - Swift, Kotlin and Dart arrive in ZE-M4. The overload rule is a proposal until then.

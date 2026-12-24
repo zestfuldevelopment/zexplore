@@ -1,0 +1,4 @@
+# The property is read, and what it returns is called.
+a.py:6 handler references Syntactic -> a.py#Box.handler
+a.py:6 handler calls Unresolved unresolved FunctionValue
+a.py:7 handlers calls Syntactic -> a.py#Box.handlers

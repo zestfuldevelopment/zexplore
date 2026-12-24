@@ -25,6 +25,34 @@
         "notes": { "type": "string" }
       }
     },
+    "other_blockers": {
+      "type": "array",
+      "minItems": 1,
+      "uniqueItems": true,
+      "description": "What makes answers partial and is no edge. A file that was not read or parsed blocks every answer. A name that stands in a string or a data file blocks the answers about who uses a symbol of that name.",
+      "items": {
+        "oneOf": [
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["why", "file"],
+            "properties": {
+              "why": { "enum": ["parse_errors", "unsupported_file"] },
+              "file": { "type": "string" }
+            }
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["why", "site"],
+            "properties": {
+              "why": { "enum": ["name_in_data_file", "name_in_string"] },
+              "site": { "$ref": "#/$defs/site" }
+            }
+          }
+        ]
+      }
+    },
     "symbols": {
       "type": "array",
       "items": {
@@ -65,7 +93,7 @@
           "candidates_complete": { "type": "boolean", "description": "True when the source shows that no other labelled symbol can be reached. When false the edge blocks every caller and reference query." },
           "external": { "type": "string", "minLength": 1 },
           "alias": { "type": "string", "minLength": 1, "description": "The new name an import or re-export introduces." },
-          "reason": { "enum": ["function_value", "computed_name", "untyped_receiver", "runtime_import", "evaluated_code"] },
+          "reason": { "enum": ["function_value", "computed_name", "untyped_receiver", "runtime_import", "evaluated_code", "several_definitions"] },
           "note": { "type": "string" }
         },
         "allOf": [

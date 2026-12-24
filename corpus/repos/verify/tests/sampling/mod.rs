@@ -63,10 +63,12 @@ impl Fixture {
         let source = base.join("source");
         fs::create_dir_all(&source).unwrap();
         for (path, bytes) in files {
-            fs::write(source.join(path), bytes).unwrap();
+            let path = source.join(path);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, bytes).unwrap();
         }
         git(&source, &["init", "-q"]);
-        git(&source, &["add", "-A"]);
+        git(&source, &["add", "-A", "-f"]);
         if let Some((path, to)) = link {
             // Without a real link, which not every system can make.
             let target = base.join("target");
@@ -89,6 +91,7 @@ impl Fixture {
             "language": "python", "trial": trial,
             "batches": [{"pairs": 385, "names": 10, "lines": 3}]});
         fixture.put("draw.json", &draw.to_string());
+        fixture.put("folders.jsonl", "");
         fixture
     }
 
@@ -104,24 +107,68 @@ impl Fixture {
         self.put("draw.json", &draw.to_string());
     }
 
-    /// Seals after both labellers agreed on everything that is settled.
-    pub fn finish(&self) {
+    /// The entries of the units on a sheet.
+    fn own(&self, sheet: &str, text: &str) -> String {
+        let units: Vec<String> = self.numbers(sheet).into_values().collect();
+        // A name follows the number of some units.
+        let first = |text: &str| text.split(' ').next().map(str::to_string);
+        let unit = |line: &&str| units.iter().any(|u| first(line) == first(u));
+        let lines = text.lines().filter(unit);
+        lines.map(|line| format!("{line}\n")).collect()
+    }
+
+    /// Both labellers agree on everything that is settled, in a sample with one batch.
+    pub fn agree(&self) {
         let settled = self.get("settled.txt");
         self.put("first.txt", &settled);
-        let own = |sheet: &str, text: &str| -> String {
-            let units: Vec<String> = self.numbers(sheet).into_values().collect();
-            let unit = |line: &&str| units.iter().any(|u| line.split(' ').next() == Some(u));
-            let lines = text.lines().filter(unit);
-            lines.map(|line| format!("{line}\n")).collect()
-        };
-        self.put("second.txt", &own("second-1", &settled));
+        self.put("second.txt", &self.own("second-1", &settled));
+    }
+
+    /// Seals after both labellers agreed on everything that is settled.
+    pub fn finish(&self) {
+        self.agree();
         let whole = self.folder().join("whole-first.txt");
         let whole = fs::read_to_string(whole).unwrap_or_default();
         self.ok(&["next"]);
         self.put("whole-first.txt", &whole);
         self.put("whole-settled.txt", &whole);
-        self.put("whole-second.txt", &own("whole-second", &whole));
+        self.put("whole-second.txt", &self.own("whole-second", &whole));
         self.ok(&["seal"]);
+    }
+
+    /// What the engine says about its output, and the two files that only the scorer reads.
+    pub fn engine(&self, complete: &str, definitions: &str) {
+        self.put("complete.jsonl", complete);
+        self.put("definitions.jsonl", definitions);
+        let mut digests = json!({});
+        for name in ["reported", "complete", "folders", "definitions"] {
+            let name = format!("{name}.jsonl");
+            digests[&name] = json!(zexplore_corpus::hex(self.get(&name).as_bytes()));
+        }
+        let run = json!({"engine_commit": "0123abcd", "build": "debug", "sha256": digests});
+        self.put("run.json", &run.to_string());
+    }
+
+    /// A second sealed folder, the same except for the address of its repository.
+    pub fn twin(&self) -> PathBuf {
+        let folder = self.base.join("twin");
+        fs::create_dir_all(&folder).unwrap();
+        for entry in fs::read_dir(self.folder()).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_file() {
+                fs::copy(&path, folder.join(path.file_name().unwrap())).unwrap();
+            }
+        }
+        let url = "https://example.invalid/twin";
+        for name in ["draw.json", "sealed.json"] {
+            let mut value = self.json(name);
+            value["url"] = json!(url);
+            fs::write(folder.join(name), value.to_string()).unwrap();
+        }
+        let id = &zexplore_corpus::hex(url.as_bytes())[..16];
+        let cached = format!("cache/sample-{id}.git");
+        git(&self.base, &["clone", "-q", "--bare", "source", &cached]);
+        folder
     }
 
     pub fn folder(&self) -> PathBuf {
@@ -150,7 +197,8 @@ impl Fixture {
         self.run(command).unwrap()
     }
 
-    /// The number of each place on a sheet.
+    /// The number of each place on a sheet. If the sheet gives the name there, it follows the
+    /// number, as at the start of an entry.
     pub fn numbers(&self, sheet: &str) -> BTreeMap<String, String> {
         let text = self.get(&format!("sheets/{sheet}.txt"));
         let heads = text.lines().filter(|line| !line.starts_with(' '));
@@ -158,7 +206,14 @@ impl Fixture {
             .map(|line| line.split_once(' ').unwrap())
             .map(|(number, place)| {
                 let place = place.trim_end_matches(" (whole line)");
-                (place.to_string(), number.to_string())
+                let end = place.rfind(':').unwrap();
+                match place[end..].split_once(' ') {
+                    None => (place.to_string(), number.to_string()),
+                    Some((last, name)) => {
+                        let place = format!("{}{last}", &place[..end]);
+                        (place, format!("{number} {name}"))
+                    }
+                }
             })
             .collect()
     }

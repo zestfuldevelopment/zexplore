@@ -1,12 +1,17 @@
 //! Extraction from one file's bytes: ZEXP-61. Input for EXP-ACC-001, EXP-ACC-002 and
 //! EXP-COV-002.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use serde_json::Value;
-use zexplore_syntax::facts::{Binding, FileFacts, SiteKind};
+use zexplore_syntax::facts::{Binding, Definition, FileFacts, Holds, Lines, SiteKind};
 use zexplore_syntax::lang::{Grammar, extract, extract_all};
+
+/// Definitions that the parser gets wrong so far, and the ticket that changes that. The parser
+/// changes and not the label, so this list only gets shorter. It is empty before the engine is
+/// frozen for the accuracy sample.
+const KNOWN_FAILURES: [(&str, &str, &str); 0] = [];
 
 fn fixtures() -> Vec<PathBuf> {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../corpus/fixtures");
@@ -15,7 +20,7 @@ fn fixtures() -> Vec<PathBuf> {
         .map(|e| e.unwrap().path())
         .filter(|p| p.join("labels.json").is_file())
         .collect();
-    assert_eq!(found.len(), 5, "{found:?}");
+    assert_eq!(found.len(), 16, "{found:?}");
     found
 }
 
@@ -53,6 +58,7 @@ fn names(f: &FileFacts) -> Vec<&str> {
 fn exp_acc_001_every_labelled_definition_is_found_where_it_is_labelled() {
     let mut checked = 0;
     let mut beyond_syntax = Vec::new();
+    let mut failures = BTreeSet::new();
     for fixture in fixtures() {
         let labels: Value =
             serde_json::from_slice(&std::fs::read(fixture.join("labels.json")).unwrap()).unwrap();
@@ -100,8 +106,12 @@ fn exp_acc_001_every_labelled_definition_is_found_where_it_is_labelled() {
             };
             assert_eq!(d.name.text, label["name"].as_str().unwrap(), "{id}");
             assert_eq!(d.qualified_name, id.split_once('#').unwrap().1, "{id}");
-            assert_eq!((d.extent.first, d.extent.last), extent, "{id}");
-            assert_eq!(serde_json::to_value(d.kind).unwrap(), label["kind"], "{id}");
+            if (d.extent.first, d.extent.last) != extent {
+                failures.insert((id.to_string(), "other lines"));
+            }
+            if serde_json::to_value(d.kind).unwrap() != label["kind"] {
+                failures.insert((id.to_string(), "another kind"));
+            }
         }
     }
     assert!(checked > 90, "{checked}");
@@ -122,11 +132,16 @@ fn exp_acc_001_every_labelled_definition_is_found_where_it_is_labelled() {
             let file = file.to_str().unwrap().replace('\\', "/");
             for d in extract(grammar, &bytes).definitions {
                 let id = format!("{file}#{}", d.qualified_name);
-                assert!(labelled.contains(&id.as_str()), "not labelled: {id}");
+                if !labelled.contains(&id.as_str()) {
+                    failures.insert((id, "not labelled"));
+                }
             }
         }
     }
     assert_eq!(beyond_syntax, ["src/generated.rs#parse_config_fast"]);
+    // Exactly these, so that a repaired one has to leave the list.
+    let known = KNOWN_FAILURES.map(|(id, what, _)| (id.to_string(), what));
+    assert_eq!(failures, BTreeSet::from(known));
 }
 
 #[test]
@@ -427,7 +442,8 @@ fn exp_acc_001_each_kind_of_declaration_is_a_symbol_or_not() {
              namespace geo.shapes { export function area() {} }\n\
              interface K { \"read\": string; \"go\"(): void; [k]: number }\n\
              class M { [x]() {} [y] = 1; #z = 1; #w() {} } interface L { [x](): void }\n\
-             const ob = { [x]() {} };\n",
+             const ob = { [x]() {} };\n\
+             let la = () => 1; var va = function () {}; let [de] = y; var n2 = 1;\n",
             &[
                 "I interface",
                 "I.a field",
@@ -463,6 +479,10 @@ fn exp_acc_001_each_kind_of_declaration_is_a_symbol_or_not() {
                 "M.#w method",
                 "L interface",
                 "ob constant",
+                "la variable",
+                "va variable",
+                "de variable",
+                "n2 variable",
             ],
         ),
         (
@@ -529,13 +549,32 @@ fn exp_acc_001_a_symbol_is_where_its_name_is_first_written() {
 }
 
 #[test]
+fn exp_cov_002_a_parameter_property_is_one_declaration() {
+    let f = facts(
+        Grammar::TypeScript,
+        "class Box { constructor(private port: number, host: string) {} }\n",
+    );
+    let held: Vec<_> = f
+        .scopes
+        .iter()
+        .flat_map(|s| &s.names)
+        .filter_map(|(name, bound)| match bound[..] {
+            [Binding::Local { ref holds, .. }] => Some((name.as_str(), holds.clone())),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(held, [("host", Holds::Unknown), ("port", Holds::Property)]);
+}
+
+#[test]
 fn exp_acc_002_a_default_in_a_pattern_is_a_use_and_binds_nothing() {
     let f = facts(
         Grammar::TypeScript,
         "const { a = first(), [key]: b } = x;\nfunction f([c = second]) {}\n",
     );
     let sites: Vec<_> = f.sites.iter().map(|s| s.name.text.as_str()).collect();
-    assert_eq!(sites, ["first", "key", "x", "second"]);
+    // `a` is read from `x`. What a computed key reads has no name.
+    assert_eq!(sites, ["a", "first", "key", "x", "second"]);
     let bound: Vec<_> = f.scopes.iter().flat_map(|s| s.names.keys()).collect();
     assert_eq!(bound, ["a", "b", "f", "c"]);
 }
@@ -644,4 +683,95 @@ fn exp_cov_002_a_name_that_error_recovery_invents_is_left_out() {
             }
         }
     }
+}
+
+/// Name, whether it is a property, its lines, and the line and lines of each other declaration.
+fn declared(f: &FileFacts) -> Vec<String> {
+    let lines = |l: Lines| format!("{}-{}", l.first, l.last);
+    let one = |d: &Definition| {
+        let more = d.declarations.iter();
+        let more: Vec<_> = more
+            .map(|m| format!("{}:{} {}", m.at.line, m.at.column, lines(m.extent)))
+            .collect();
+        let property = if d.property { "property " } else { "" };
+        format!(
+            "{property}{} {} {more:?}",
+            d.qualified_name,
+            lines(d.extent)
+        )
+    };
+    f.definitions.iter().map(one).collect()
+}
+
+#[test]
+fn exp_acc_001_the_accessors_of_a_property_are_one_symbol_at_the_first() {
+    let py = "class Box:\n    @property\n    def value(self):\n        return 1\n    @value.setter\n    \
+              def value(self, given):\n        def inner(): pass\n    def values(self): pass\n    \
+              @value.deleter\n    def value(self): pass\n";
+    assert_eq!(
+        declared(&facts(Grammar::Python, py)),
+        [
+            "Box 1-10 []",
+            // The setter follows it. The deleter stands apart, so it has only its own lines.
+            r#"property Box.value 2-7 ["6:9 5-7", "10:9 9-10"]"#,
+            "Box.value.inner 7-7 []",
+            "Box.values 8-8 []",
+        ]
+    );
+    let ts = "class Box {\n  get value() { return 1; }\n  set value(x) {}\n  static get value() { return 2; }\n  \
+              get #own() { return 1; }\n  set #own(x) {}\n}\ninterface I {\n  get size(): A;\n  \
+              set size(x: B);\n}\nconst o = {\n  get at() { return 1; },\n  set at(x) {},\n};\n\
+              const p = { get at() { return 1; } };\nconst q = {\n  get at() { return 1; },\n  // Same.\n\n  \
+              set at(x) {},\n};\nconst r = {\n  get at() { return 1; },\n  key: 1,\n  set at(x) {},\n};\n";
+    assert_eq!(
+        declared(&facts(Grammar::TypeScript, ts)),
+        [
+            "Box 1-7 []",
+            r#"property Box.value 2-3 ["3:7 3-3"]"#,
+            "property Box.value~2 4-4 []",
+            r#"property Box.#own 5-6 ["6:7 6-6"]"#,
+            "I 8-11 []",
+            r#"property I.size 9-10 ["10:7 10-10"]"#,
+            "o 12-15 []",
+            r#"property o.at 13-14 ["14:7 14-14"]"#,
+            "p 16-16 []",
+            "property p.at 16-16 []",
+            "q 17-22 []",
+            // A comment and a blank line do not part them. A key does.
+            r#"property q.at 18-21 ["21:7 21-21"]"#,
+            "r 23-27 []",
+            r#"property r.at 24-24 ["26:7 26-26"]"#,
+        ]
+    );
+}
+
+#[test]
+fn exp_acc_001_only_accessors_of_one_property_are_joined() {
+    // Another property's setter, a decorator that is not `property`, a function that took the
+    // name in between, and one outside a class.
+    let py = "class A:\n    @property\n    def x(self): pass\n    @x.setter\n    def y(self, v): pass\n    \
+              @cached_property\n    def z(self): pass\n    @z.setter\n    def z(self, v): pass\n    \
+              @property\n    def w(self): pass\n    w = 1\n    @w.setter\n    def w(self, v): pass\n\
+              @property\ndef f(self): pass\n@f.setter\ndef f(self, v): pass\n";
+    let f = facts(Grammar::Python, py);
+    assert!(f.definitions.iter().all(|d| d.declarations.is_empty()));
+    let properties: Vec<_> = f.definitions.iter().filter(|d| d.property).collect();
+    let properties: Vec<_> = properties.iter().map(|d| &d.qualified_name).collect();
+    assert_eq!(properties, ["A.x", "A.w"]);
+    // Methods that are only called `get` and `set`, and names that are computed.
+    let ts = "class A {\n  get() {}\n  set() {}\n  get [k]() { return 1; }\n  set [k](x) {}\n}\n";
+    let f = facts(Grammar::TypeScript, ts);
+    assert!(f.definitions.iter().all(|d| d.declarations.is_empty()));
+    assert!(f.definitions.iter().all(|d| !d.property));
+}
+
+#[test]
+fn exp_acc_001_overload_signatures_are_declarations() {
+    let ts = "export function f(a: string): A;\nexport function f(a: number): B;\n\
+              export function f(a: any) {}\nexport function g() {}\n";
+    let expected = [r#"f 1-3 ["1:17 1-1", "2:17 2-2"]"#, "g 4-4 []"];
+    assert_eq!(declared(&facts(Grammar::TypeScript, ts)), expected);
+    let py = "@overload\ndef f(a: int) -> int: ...\ndef f(a):\n    return a\ndef g(): pass\n";
+    let expected = [r#"f 1-4 ["2:5 1-2"]"#, "g 5-5 []"];
+    assert_eq!(declared(&facts(Grammar::Python, py)), expected);
 }

@@ -1,0 +1,4 @@
+# defineProperty and defineProperties replace an accessor. values keeps its own.
+a.ts:6 value references Inferred -> a.ts#Box.value
+a.ts:6 values references Syntactic -> a.ts#Box.values
+a.ts:6 size references Inferred -> a.ts#Box.size

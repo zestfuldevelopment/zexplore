@@ -1,0 +1,4 @@
+# A keyword can name a field also where the callee is no plain name. Which class is called
+# is then not known. A name that no class has for a field is no use of a symbol.
+a.py:6 size references Unresolved unresolved UntypedReceiver
+a.py:7 colour none

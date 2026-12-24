@@ -251,7 +251,107 @@ fn exp_plat_001_every_project_fixture_passes() {
             checked += 1;
         }
     }
-    assert!(checked >= 5, "only {checked} fixtures were found");
+    assert!(checked >= 16, "only {checked} fixtures were found");
+}
+
+/// EXP-COV-002: a file that was not read or parsed makes every answer partial, also one that no
+/// edge blocks. A name in a string or a data file does that only for who uses the symbol.
+#[test]
+fn exp_cov_002_answers_can_be_partial_without_an_edge() {
+    let blocked = |blocker: Value| {
+        let dir = fixture();
+        let labels = root(&dir).join("labels.json");
+        let mut value: Value = serde_json::from_slice(&std::fs::read(&labels).unwrap()).unwrap();
+        value["other_blockers"] = json!([blocker]);
+        std::fs::write(labels, value.to_string()).unwrap();
+        dir
+    };
+    for (why, file, needle) in [
+        ("parse_errors", "src/lib.rs", "the edges give"),
+        ("unsupported_file", "src/sp ace.txt", "the edges give"),
+        ("parse_errors", "src/sp ace.txt", "does not fit"),
+        ("unsupported_file", "src/lib.rs", "does not fit"),
+        ("parse_errors", "src/other.rs", "does not fit"),
+    ] {
+        failed(&blocked(json!({"why": why, "file": file})), needle);
+    }
+    let site = json!({"file": "src/lib.rs", "line": 3, "column": 18, "text": "parse"});
+    failed(
+        &blocked(json!({"why": "name_in_string", "site": site})),
+        "is no string at",
+    );
+
+    let completeness = |name: &str, query: &str| {
+        let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../corpus/fixtures");
+        let labels = std::fs::read(fixtures.join(name).join("labels.json")).unwrap();
+        let labels: Value = serde_json::from_slice(&labels).unwrap();
+        let queries = labels["queries"].as_array().unwrap();
+        let found = queries.iter().find(|q| q["id"] == query);
+        found.unwrap()["expected"]["completeness"].clone()
+    };
+    for (name, query, expected) in [
+        ("python-broken-file", "define-absent", "partial"),
+        ("python-unsupported-file", "define-absent", "partial"),
+        ("python-bindings-and-mentions", "define-start", "complete"),
+        (
+            "python-bindings-and-mentions",
+            "references-start",
+            "partial",
+        ),
+        (
+            "python-bindings-and-mentions",
+            "references-line-parser",
+            "partial",
+        ),
+        (
+            "python-bindings-and-mentions",
+            "references-depth",
+            "complete",
+        ),
+    ] {
+        assert_eq!(completeness(name, query), expected, "{name} {query}");
+    }
+}
+
+/// EXP-PLAT-003: the pair holds the same text and the same facts. Only the line endings differ,
+/// and with them every digest.
+#[test]
+fn exp_plat_003_the_line_ending_pair_differs_in_nothing_else() {
+    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../corpus/fixtures");
+    let read = |name: &str, file: &str| std::fs::read(fixtures.join(name).join(file)).unwrap();
+    let json = |name, file| serde_json::from_slice::<Value>(&read(name, file)).unwrap();
+    let (lf, crlf) = ("python-lines-lf", "python-lines-crlf");
+
+    let text = String::from_utf8(read(lf, "files/app.py")).unwrap();
+    assert!(!text.contains('\r'));
+    let converted = text.replace('\n', "\r\n").into_bytes();
+    assert_eq!(converted, read(crlf, "files/app.py"));
+    let (a, b) = (json(lf, "manifest.json"), json(crlf, "manifest.json"));
+    assert_ne!(a["tree_sha256"], b["tree_sha256"]);
+    assert_ne!(a["files"][0]["sha256"], b["files"][0]["sha256"]);
+
+    let facts = |name| {
+        let mut labels = json(name, "labels.json");
+        for own in ["corpus", "tree_sha256"] {
+            labels.as_object_mut().unwrap().remove(own).unwrap();
+        }
+        labels
+    };
+    assert_eq!(facts(lf), facts(crlf));
+    // At least one labelled site has text of more than one byte for each character before it.
+    let after_multibyte = |edge: &Value| {
+        let line = edge["site"]["line"].as_u64().unwrap() as usize - 1;
+        let column = edge["site"]["column"].as_u64().unwrap() as usize - 1;
+        !text.lines().nth(line).unwrap()[..column].is_ascii()
+    };
+    let labels = facts(lf);
+    assert!(
+        labels["edges"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(after_multibyte)
+    );
 }
 
 /// Removing the only call would turn "one caller" into a false "no callers".

@@ -1,0 +1,6 @@
+[project]
+name = "bindings"
+version = "0.0.0"
+
+[project.scripts]
+bindings = "app:start"

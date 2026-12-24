@@ -1,0 +1,27 @@
+{
+  "schema_version": 1,
+  "id": "python-lines-lf",
+  "description": "Python functions named parse_config and parse_config_line, with multibyte text before their uses, stored with LF. The same text as python-lines-crlf, which differs only in its line endings.",
+  "requirements": ["EXP-COV-001", "EXP-PLAT-003", "EXP-EVD-001"],
+  "languages": ["python"],
+  "source": {"type": "embedded", "root": "files"},
+  "file_count": 1,
+  "tree_sha256": "c8e001788f167754fccf623ba9f1c79946825a9cba94c11906090f9669310e6c",
+  "files": [
+    {
+      "path": "app.py",
+      "bytes": 351,
+      "sha256": "c3785b3bcf9c84eccd519ab259a487a793ea99f5f220f8a323d13af4bd1d95ad",
+      "line_endings": "lf",
+      "language": "python",
+      "role": "source"
+    }
+  ],
+  "excluded": [],
+  "filesystem": {
+    "requires_case_sensitive": false,
+    "requires_unicode_preserving": false,
+    "requires_symlinks": false,
+    "longest_path_bytes": 6
+  }
+}

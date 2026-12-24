@@ -1,0 +1,458 @@
+{
+  "schema_version": 1,
+  "corpus": "typescript-access-forms",
+  "tree_sha256": "ff926d7f0da2a6b8763089205ab3dd8c68377786e464a8a2a339cb471fd16b60",
+  "labelling": "exhaustive",
+  "derivation": {
+    "method": "source_reading",
+    "author": "explore-eval",
+    "date": "2026-12-23",
+    "notes": "Facts were decided by reading the source. A script turned each chosen token into its line and column, and worked out the expected answers from the edges. No parser, indexer or language server output was used."
+  },
+  "symbols": [
+    {
+      "id": "src/box.ts#",
+      "name": "box",
+      "kind": "module",
+      "language": "typescript",
+      "file": "src/box.ts",
+      "line": 1,
+      "column": 1,
+      "extent": [1, 21],
+      "container": null,
+      "requires": "syntax"
+    },
+    {
+      "id": "src/box.ts#Box",
+      "name": "Box",
+      "kind": "class",
+      "language": "typescript",
+      "file": "src/box.ts",
+      "line": 1,
+      "column": 14,
+      "extent": [1, 15],
+      "container": "src/box.ts#",
+      "requires": "syntax"
+    },
+    {
+      "id": "src/box.ts#Box.held",
+      "name": "held",
+      "kind": "field",
+      "language": "typescript",
+      "file": "src/box.ts",
+      "line": 2,
+      "column": 11,
+      "extent": [2, 2],
+      "container": "src/box.ts#Box",
+      "requires": "syntax"
+    },
+    {
+      "id": "src/box.ts#Box.value",
+      "name": "value",
+      "kind": "method",
+      "language": "typescript",
+      "file": "src/box.ts",
+      "line": 4,
+      "column": 7,
+      "extent": [4, 10],
+      "container": "src/box.ts#Box",
+      "requires": "syntax",
+      "declarations": [
+        {"file": "src/box.ts", "line": 8, "column": 7, "text": "value"}
+      ]
+    },
+    {
+      "id": "src/box.ts#Box.grow",
+      "name": "grow",
+      "kind": "method",
+      "language": "typescript",
+      "file": "src/box.ts",
+      "line": 12,
+      "column": 3,
+      "extent": [12, 14],
+      "container": "src/box.ts#Box",
+      "requires": "syntax"
+    },
+    {
+      "id": "src/box.ts#growAll",
+      "name": "growAll",
+      "kind": "function",
+      "language": "typescript",
+      "file": "src/box.ts",
+      "line": 17,
+      "column": 17,
+      "extent": [17, 21],
+      "container": "src/box.ts#",
+      "requires": "syntax"
+    },
+    {
+      "id": "src/config.ts#",
+      "name": "config",
+      "kind": "module",
+      "language": "typescript",
+      "file": "src/config.ts",
+      "line": 1,
+      "column": 1,
+      "extent": [1, 10],
+      "container": null,
+      "requires": "syntax"
+    },
+    {
+      "id": "src/config.ts#parseConfig",
+      "name": "parseConfig",
+      "kind": "function",
+      "language": "typescript",
+      "file": "src/config.ts",
+      "line": 3,
+      "column": 17,
+      "extent": [1, 5],
+      "container": "src/config.ts#",
+      "requires": "syntax",
+      "declarations": [
+        {"file": "src/config.ts", "line": 1, "column": 17, "text": "parseConfig"},
+        {"file": "src/config.ts", "line": 2, "column": 17, "text": "parseConfig"}
+      ]
+    },
+    {
+      "id": "src/config.ts#parseConfigLine",
+      "name": "parseConfigLine",
+      "kind": "function",
+      "language": "typescript",
+      "file": "src/config.ts",
+      "line": 7,
+      "column": 17,
+      "extent": [7, 10],
+      "container": "src/config.ts#",
+      "requires": "syntax"
+    },
+    {
+      "id": "src/legacy.ts#",
+      "name": "legacy",
+      "kind": "module",
+      "language": "typescript",
+      "file": "src/legacy.ts",
+      "line": 1,
+      "column": 1,
+      "extent": [1, 3],
+      "container": null,
+      "requires": "syntax"
+    },
+    {
+      "id": "src/legacy.ts#parseConfig",
+      "name": "parseConfig",
+      "kind": "function",
+      "language": "typescript",
+      "file": "src/legacy.ts",
+      "line": 1,
+      "column": 17,
+      "extent": [1, 3],
+      "container": "src/legacy.ts#",
+      "requires": "syntax"
+    },
+    {
+      "id": "src/loud.ts#",
+      "name": "loud",
+      "kind": "module",
+      "language": "typescript",
+      "file": "src/loud.ts",
+      "line": 1,
+      "column": 1,
+      "extent": [1, 7],
+      "container": null,
+      "requires": "syntax"
+    },
+    {
+      "id": "src/loud.ts#LoudBox",
+      "name": "LoudBox",
+      "kind": "class",
+      "language": "typescript",
+      "file": "src/loud.ts",
+      "line": 3,
+      "column": 14,
+      "extent": [3, 7],
+      "container": "src/loud.ts#",
+      "requires": "syntax"
+    },
+    {
+      "id": "src/loud.ts#LoudBox.grow",
+      "name": "grow",
+      "kind": "method",
+      "language": "typescript",
+      "file": "src/loud.ts",
+      "line": 4,
+      "column": 3,
+      "extent": [4, 6],
+      "container": "src/loud.ts#LoudBox",
+      "requires": "syntax"
+    },
+    {
+      "id": "src/uses.ts#",
+      "name": "uses",
+      "kind": "module",
+      "language": "typescript",
+      "file": "src/uses.ts",
+      "line": 1,
+      "column": 1,
+      "extent": [1, 14],
+      "container": null,
+      "requires": "syntax"
+    },
+    {
+      "id": "src/uses.ts#load",
+      "name": "load",
+      "kind": "function",
+      "language": "typescript",
+      "file": "src/uses.ts",
+      "line": 3,
+      "column": 23,
+      "extent": [3, 6],
+      "container": "src/uses.ts#",
+      "requires": "syntax"
+    },
+    {
+      "id": "src/uses.ts#read",
+      "name": "read",
+      "kind": "function",
+      "language": "typescript",
+      "file": "src/uses.ts",
+      "line": 8,
+      "column": 17,
+      "extent": [8, 10],
+      "container": "src/uses.ts#",
+      "requires": "syntax"
+    },
+    {
+      "id": "src/uses.ts#runPlugin",
+      "name": "runPlugin",
+      "kind": "function",
+      "language": "typescript",
+      "file": "src/uses.ts",
+      "line": 12,
+      "column": 17,
+      "extent": [12, 14],
+      "container": "src/uses.ts#",
+      "requires": "syntax"
+    }
+  ],
+  "edges": [
+    {
+      "id": "e1",
+      "kind": "references",
+      "from": "src/box.ts#Box.value",
+      "site": {"file": "src/box.ts", "line": 5, "column": 17, "text": "held"},
+      "resolution": "exact",
+      "to": "src/box.ts#Box.held",
+      "requires": "syntax"
+    },
+    {
+      "id": "e2",
+      "kind": "references",
+      "from": "src/box.ts#Box.value",
+      "site": {"file": "src/box.ts", "line": 9, "column": 10, "text": "held"},
+      "resolution": "exact",
+      "to": "src/box.ts#Box.held",
+      "requires": "syntax"
+    },
+    {
+      "id": "e3",
+      "kind": "references",
+      "from": "src/box.ts#Box.grow",
+      "site": {"file": "src/box.ts", "line": 13, "column": 10, "text": "value"},
+      "resolution": "exact",
+      "to": "src/box.ts#Box.value",
+      "requires": "syntax",
+      "note": "Runs the setter, which is the same symbol as the getter."
+    },
+    {
+      "id": "e4",
+      "kind": "references",
+      "from": "src/box.ts#Box.grow",
+      "site": {"file": "src/box.ts", "line": 13, "column": 23, "text": "value"},
+      "resolution": "exact",
+      "to": "src/box.ts#Box.value",
+      "requires": "syntax"
+    },
+    {
+      "id": "e5",
+      "kind": "references",
+      "from": "src/box.ts#growAll",
+      "site": {"file": "src/box.ts", "line": 17, "column": 32, "text": "Box"},
+      "resolution": "exact",
+      "to": "src/box.ts#Box",
+      "requires": "syntax"
+    },
+    {
+      "id": "e6",
+      "kind": "calls",
+      "from": "src/box.ts#growAll",
+      "site": {"file": "src/box.ts", "line": 19, "column": 10, "text": "grow"},
+      "resolution": "dispatch",
+      "to": "src/box.ts#Box.grow",
+      "requires": "types",
+      "candidates": ["src/box.ts#Box.grow", "src/loud.ts#LoudBox.grow"],
+      "candidates_complete": true
+    },
+    {
+      "id": "e7",
+      "kind": "imports",
+      "from": "src/loud.ts#",
+      "site": {"file": "src/loud.ts", "line": 1, "column": 10, "text": "Box"},
+      "resolution": "exact",
+      "to": "src/box.ts#Box",
+      "requires": "syntax"
+    },
+    {
+      "id": "e8",
+      "kind": "implements",
+      "from": "src/loud.ts#LoudBox",
+      "site": {"file": "src/loud.ts", "line": 3, "column": 30, "text": "Box"},
+      "resolution": "exact",
+      "to": "src/box.ts#Box",
+      "requires": "syntax"
+    },
+    {
+      "id": "e9",
+      "kind": "overrides",
+      "from": "src/loud.ts#LoudBox.grow",
+      "site": {"file": "src/loud.ts", "line": 4, "column": 3, "text": "grow"},
+      "resolution": "exact",
+      "to": "src/box.ts#Box.grow",
+      "requires": "syntax"
+    },
+    {
+      "id": "e10",
+      "kind": "calls",
+      "from": "src/loud.ts#LoudBox.grow",
+      "site": {"file": "src/loud.ts", "line": 5, "column": 11, "text": "grow"},
+      "resolution": "exact",
+      "to": "src/box.ts#Box.grow",
+      "requires": "syntax"
+    },
+    {
+      "id": "e11",
+      "kind": "calls",
+      "from": "src/uses.ts#load",
+      "site": {"file": "src/uses.ts", "line": 5, "column": 17, "text": "parseConfig"},
+      "resolution": "exact",
+      "to": "src/legacy.ts#parseConfig",
+      "requires": "types",
+      "note": "loaded is the module legacy.ts, by import() with a fixed path."
+    },
+    {
+      "id": "e12",
+      "kind": "calls",
+      "from": "src/uses.ts#read",
+      "site": {"file": "src/uses.ts", "line": 9, "column": 18, "text": "parseConfig"},
+      "resolution": "exact",
+      "to": "src/config.ts#parseConfig",
+      "requires": "syntax",
+      "note": "A fixed string names the member."
+    },
+    {
+      "id": "e13",
+      "kind": "calls",
+      "from": "src/uses.ts#read",
+      "site": {"file": "src/uses.ts", "line": 9, "column": 47, "text": "parseConfig"},
+      "resolution": "exact",
+      "to": "src/config.ts#parseConfig",
+      "requires": "syntax"
+    },
+    {
+      "id": "e14",
+      "kind": "calls",
+      "from": "src/uses.ts#runPlugin",
+      "site": {"file": "src/uses.ts", "line": 13, "column": 17, "text": "parseConfigLine"},
+      "resolution": "unresolvable",
+      "to": null,
+      "requires": "runtime",
+      "reason": "untyped_receiver",
+      "candidates": ["src/config.ts#parseConfigLine"],
+      "candidates_complete": true,
+      "note": "plugin is any, and nothing in the snapshot calls runPlugin. By the closed-world rule it is the module object of config, the only object here with this member."
+    }
+  ],
+  "text_matches": [
+    {
+      "site": {"file": "src/config.ts", "line": 8, "column": 9, "text": "parseConfig"},
+      "reason": "local_binding"
+    },
+    {
+      "site": {"file": "src/config.ts", "line": 9, "column": 10, "text": "parseConfig"},
+      "reason": "local_binding"
+    }
+  ],
+  "queries": [
+    {
+      "id": "define-parse-config",
+      "operation": "definitions",
+      "name": "parseConfig",
+      "expected": {
+        "completeness": "complete",
+        "results": [{"symbol": "src/config.ts#parseConfig"}, {"symbol": "src/legacy.ts#parseConfig"}],
+        "blockers": []
+      }
+    },
+    {
+      "id": "define-value",
+      "operation": "definitions",
+      "name": "value",
+      "expected": {"completeness": "complete", "results": [{"symbol": "src/box.ts#Box.value"}], "blockers": []},
+      "note": "One symbol, at the getter."
+    },
+    {
+      "id": "references-current",
+      "operation": "references",
+      "subject": "src/config.ts#parseConfig",
+      "expected": {"completeness": "complete", "results": [{"edge": "e12"}, {"edge": "e13"}], "blockers": []}
+    },
+    {
+      "id": "references-legacy",
+      "operation": "references",
+      "subject": "src/legacy.ts#parseConfig",
+      "expected": {"completeness": "complete", "results": [{"edge": "e11"}], "blockers": []}
+    },
+    {
+      "id": "references-line-parser",
+      "operation": "references",
+      "subject": "src/config.ts#parseConfigLine",
+      "expected": {"completeness": "partial", "results": [], "blockers": ["e14"]},
+      "note": "No certain use, and one that may be."
+    },
+    {
+      "id": "references-accessor",
+      "operation": "references",
+      "subject": "src/box.ts#Box.value",
+      "expected": {"completeness": "complete", "results": [{"edge": "e3"}, {"edge": "e4"}], "blockers": []}
+    },
+    {
+      "id": "references-field",
+      "operation": "references",
+      "subject": "src/box.ts#Box.held",
+      "expected": {"completeness": "complete", "results": [{"edge": "e1"}, {"edge": "e2"}], "blockers": []}
+    },
+    {
+      "id": "references-base-method",
+      "operation": "references",
+      "subject": "src/box.ts#Box.grow",
+      "expected": {"completeness": "complete", "results": [{"edge": "e6"}, {"edge": "e10"}], "blockers": []}
+    },
+    {
+      "id": "references-subclass-method",
+      "operation": "references",
+      "subject": "src/loud.ts#LoudBox.grow",
+      "expected": {"completeness": "complete", "results": [], "blockers": []},
+      "note": "No site names it. The call in growAll names the method of Box and may run this one."
+    },
+    {
+      "id": "callers-subclass-method",
+      "operation": "callers",
+      "subject": "src/loud.ts#LoudBox.grow",
+      "depth": 1,
+      "expected": {
+        "completeness": "complete",
+        "results": [{"symbol": "src/box.ts#growAll", "depth": 1, "certainty": "possible"}],
+        "blockers": []
+      }
+    }
+  ]
+}

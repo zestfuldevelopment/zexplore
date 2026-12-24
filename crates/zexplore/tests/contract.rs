@@ -346,6 +346,7 @@ fn exp_acc_001_two_symbols_with_one_name_stay_apart() {
                     last: number(&s["extent"][1]),
                 },
             },
+            declarations: vec![],
             evidence: Evidence {
                 class: EvidenceClass::Syntactic,
                 producer: Producer {
@@ -385,6 +386,7 @@ fn exp_cov_003_references_are_complete_only_for_one_subject() {
                 last: line,
             },
         },
+        declarations: vec![],
         evidence: Evidence {
             class: EvidenceClass::Syntactic,
             producer: Producer {

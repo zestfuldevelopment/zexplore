@@ -1,0 +1,48 @@
+# A property stays certain only if nothing may put something else in its place. An assignment
+# through an object runs the setter, and one through a class replaces the property. Each letter
+# is a property that one piece of code sets, and the doubled letter is one that nothing sets.
+# A qualified base with the name of a builtin.
+a.py:67 a references Inferred -> a.py#Box.a
+a.py:67 aa references Syntactic -> a.py#Box.aa
+# An import that has the name of a builtin.
+a.py:68 b references Inferred -> a.py#Box.b
+a.py:68 bb references Syntactic -> a.py#Box.bb
+# A computed base.
+a.py:69 c references Inferred -> a.py#Box.c
+a.py:69 cc references Syntactic -> a.py#Box.cc
+# Unpacked bases.
+a.py:70 d references Inferred -> a.py#Box.d
+a.py:70 dd references Syntactic -> a.py#Box.dd
+# A base in parentheses.
+a.py:71 e references Inferred -> a.py#Box.e
+a.py:71 ee references Syntactic -> a.py#Box.ee
+# A base that is a variable.
+a.py:72 f references Inferred -> a.py#Box.f
+a.py:72 ff references Syntactic -> a.py#Box.ff
+# A class method.
+a.py:73 g references Inferred -> a.py#Box.g
+a.py:73 gg references Syntactic -> a.py#Box.gg
+# A method that gets the class without saying so.
+a.py:74 h references Inferred -> a.py#Box.h
+a.py:74 hh references Syntactic -> a.py#Box.hh
+# The same.
+a.py:75 i references Inferred -> a.py#Box.i
+a.py:75 ii references Syntactic -> a.py#Box.ii
+# A method that becomes a class method afterwards.
+a.py:76 j references Inferred -> a.py#Box.j
+a.py:76 jj references Syntactic -> a.py#Box.jj
+# Self is bound again.
+a.py:77 k references Inferred -> a.py#Box.k
+a.py:77 kk references Syntactic -> a.py#Box.kk
+# Global passes over the parameter around the function.
+a.py:78 l references Inferred -> a.py#Box.l
+a.py:78 ll references Syntactic -> a.py#Box.ll
+# A builtin that makes objects.
+a.py:79 m references Syntactic -> a.py#Box.m
+a.py:79 mm references Syntactic -> a.py#Box.mm
+# No base.
+a.py:80 n references Syntactic -> a.py#Box.n
+a.py:80 nn references Syntactic -> a.py#Box.nn
+# The parameter around the function.
+a.py:81 o references Syntactic -> a.py#Box.o
+a.py:81 oo references Syntactic -> a.py#Box.oo

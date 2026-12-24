@@ -10,16 +10,18 @@
 //!
 //! A text search reads the files on disk. The index keeps no text, and it says which bytes to
 //! expect.
+use crate::records::{Subject, Wanted, without_record};
 use crate::request::{Accepted, Limits, Query};
 use crate::result::{
-    Answer, Citation, FailureCode, Gap, QueryResult, Reference, Symbol, TextMatch, UnsupportedFile,
-    Usage,
+    Answer, Citation, Declaration, FailureCode, Gap, QueryResult, Reference, Symbol, TextMatch,
+    UnsupportedFile, Usage,
 };
 use crate::text::{Encoding, Looked, Names, look_at, places};
 use memchr::memmem::Finder;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::time::Instant;
+use zexplore_index::RULES;
 use zexplore_index::data::identifiers;
 use zexplore_index::snapshot::{ContentState, Sha256, Snapshot, WORKTREE_RULE};
 use zexplore_index::store::{
@@ -29,9 +31,10 @@ use zexplore_index::worktree::{
     Entry, Known, ListError, Listing, Scope, Worktree, changes, digest,
 };
 use zexplore_syntax::edges::{EdgeKind, Reason};
-use zexplore_syntax::evidence::{Evidence, EvidenceClass};
-use zexplore_syntax::facts::{Gaps, Language, Lines, Position};
-use zexplore_syntax::lang::Grammar;
+use zexplore_syntax::evidence::{Evidence, EvidenceClass, Producer};
+use zexplore_syntax::facts::{Gaps, Language, Lines, Position, SiteKind};
+use zexplore_syntax::lang::{Grammar, extract};
+use zexplore_syntax::resolve;
 
 /// How many files or sites a reason lists. Its total counts all of them.
 pub const LISTED: usize = 20;
@@ -130,18 +133,25 @@ impl Engine {
         let defined_in = path.map(|path| Scope::paths(&[path]));
         let defined_in = defined_in.transpose().map_err(bad_scope)?;
 
+        // Nothing can be compared with the files, so no list of changed ones is complete.
+        let without_index = || {
+            let gap = Gap::StaleFiles {
+                paths: vec![],
+                list_complete: false,
+            };
+            Ok((None, empty(need), vec![gap]))
+        };
         let mut reader = match Reader::open(&self.index, &self.configuration) {
-            // Nothing can be compared with the files, so no list of changed ones is complete.
             Err(OpenError::NoIndex | OpenError::Unusable { .. } | OpenError::Locked) => {
-                let gap = Gap::StaleFiles {
-                    paths: vec![],
-                    list_complete: false,
-                };
-                return Ok((None, empty(need), vec![gap]));
+                return without_index();
             }
             reader => reader?,
         };
-        let view = reader.view()?;
+        let view = match reader.view() {
+            // The first build has begun and published nothing yet.
+            Err(OpenError::NoIndex) => return without_index(),
+            view => view?,
+        };
         let files = view.files()?;
         let context = view.check_context()?.unwrap_or_default();
         // What was indexed in a scope, and what is there now.
@@ -187,6 +197,7 @@ impl Engine {
             let unread = |path: &String| listing.entries.get(path) == Some(&Entry::Unread);
             elsewhere.changed = listing.git_error.is_some()
                 || changed.keys().any(|path| outside(path) && !unread(path));
+            elsewhere.indexed = indexed.into_iter().filter(|e| current(&e.0)).collect();
         }
         let (indexed, listing) = compare(&scope, narrowed)?;
 
@@ -270,6 +281,8 @@ fn empty(need: Need) -> Answer {
 #[derive(Default)]
 struct Elsewhere {
     changed: bool,
+    /// What was indexed there and is still the same.
+    indexed: BTreeMap<String, Entry>,
     /// Those that are not in the index.
     skipped: BTreeSet<String>,
 }
@@ -358,7 +371,15 @@ impl Work<'_> {
                 gaps.push(Gap::SeveralSymbols);
             }
             if !definitions.is_empty() {
-                gaps.extend(self.uses_that_are_not_known(&definitions, &names)?);
+                let is_default = self.is_default_export(&definitions, &names)?;
+                gaps.extend(self.uses_that_are_not_known(&definitions, &names, is_default)?);
+                if is_default {
+                    names.insert("default".into());
+                }
+            }
+            // The files with the name are read as code only if nothing else is in the way.
+            if let ([subject], true) = (&definitions[..], gaps.is_empty()) {
+                gaps = self.places_without_record(subject, &names)?;
             }
         } else {
             let evaluated = self.open_sites(Open::ForAnySubject, u32::MAX)?.rows;
@@ -386,7 +407,9 @@ impl Work<'_> {
             Gap::UnresolvedSites { sites, .. } => sites.as_slice(),
             _ => &[],
         });
+        let declared = symbols.iter().flat_map(|s| &s.declarations);
         let cited: Vec<Citation> = (symbols.iter().map(|s| &s.citation))
+            .chain(declared.map(|d| &d.citation))
             .chain(sites.iter().map(|s| &s.citation))
             .chain(open.map(|s| &s.citation))
             .cloned()
@@ -644,6 +667,7 @@ impl Work<'_> {
         &mut self,
         subjects: &[StoredDefinition],
         names: &BTreeSet<String>,
+        is_default: bool,
     ) -> Result<Vec<Gap>, Stop> {
         let mut escapes = false;
         for subject in subjects {
@@ -662,6 +686,9 @@ impl Work<'_> {
             }
             in_data.extend(files.unwrap_or_default());
             open.extend(self.open_sites(Open::Named(name), u32::MAX)?.rows);
+        }
+        if is_default {
+            open.extend(self.open_sites(Open::Named("default"), u32::MAX)?.rows);
         }
         open.sort_by(|a, b| (&a.path, a.name.at).cmp(&(&b.path, b.name.at)));
         open.extend(self.open_sites(Open::ForAnySubject, u32::MAX)?.rows);
@@ -685,6 +712,154 @@ impl Work<'_> {
         Ok(gaps)
     }
 
+    /// Whether one of the subjects is what `import x from` brings from some file. Then an import
+    /// can give it any name without writing one that it has.
+    fn is_default_export(
+        &mut self,
+        subjects: &[StoredDefinition],
+        names: &BTreeSet<String>,
+    ) -> Result<bool, Stop> {
+        if names.contains("default") {
+            return Ok(true);
+        }
+        for subject in subjects {
+            // Any file can export it, also one outside the requested scope.
+            let exports = self.view.references(subject.key)?.into_iter();
+            let exports = exports.filter(|site| site.kind == EdgeKind::ReExports);
+            let own = (subject.path.clone(), subject.name.at);
+            for (path, at) in std::iter::once(own).chain(exports.map(|s| (s.path, s.name.at))) {
+                if !self.engine.worktree.grant.contains(&path) {
+                    continue;
+                }
+                let grammar = grammar(&path)?;
+                if grammar.language() != Language::TypeScript {
+                    continue;
+                }
+                let outside;
+                let bytes = match self.elsewhere.indexed.get(&path) {
+                    Some(Entry::File { sha256 }) => {
+                        outside = self.engine.worktree.bytes(&path, sha256);
+                        // One that changed meanwhile may export it now.
+                        let Some(bytes) = &outside else {
+                            return Ok(true);
+                        };
+                        bytes
+                    }
+                    // A changed file outside keeps the answer from being complete anyway.
+                    _ if !self.scope.contains(&path) => return Ok(true),
+                    _ => self.bytes(&path)?,
+                };
+                if memchr::memmem::find(bytes, b"default").is_none() {
+                    continue;
+                }
+                let exports = extract(grammar, bytes).exports;
+                if (exports.iter()).any(|e| e.exported.text == "default" && e.local.at == at) {
+                    return Ok(true);
+                }
+            }
+        }
+        Ok(false)
+    }
+
+    /// The places that write the subject's name and are neither in the answer nor known to be
+    /// something else. The index can say nothing about a form that its resolver does not know, so
+    /// this starts from the text.
+    fn places_without_record(
+        &mut self,
+        subject: &StoredDefinition,
+        names: &BTreeSet<String>,
+    ) -> Result<Vec<Gap>, Stop> {
+        let about = Subject::new(self.view, subject)?;
+        let wanted = Wanted::new(names);
+        let code = self
+            .indexed
+            .keys()
+            .filter(|p| Grammar::from_path(p).is_some());
+        let look = |path: &str, bytes: &[u8]| wanted.places(Grammar::from_path(path)?, bytes);
+        let (mut missing, mut skipped) = (vec![], vec![]);
+        // If the search does not see the definition, it does not see the other places either.
+        let mut sees_definition = false;
+        for (path, looked) in self.look_at(code.cloned().collect(), look) {
+            let places = match looked {
+                Looked::At(Some(places)) => places,
+                Looked::At(None) => continue,
+                // The caller names the limit.
+                Looked::Late => return Ok(vec![]),
+                Looked::TooLarge => {
+                    skipped.push(path);
+                    continue;
+                }
+                Looked::Changed => return Err(Stop::Changed(path)),
+            };
+            sees_definition |=
+                path == subject.path && places.written.iter().any(|w| w.at == subject.name.at);
+            let without = without_record(&places, &self.view.edges(&path)?, &about);
+            missing.extend(without.into_iter().map(|at| (path.clone(), at)));
+        }
+        if !sees_definition && !skipped.contains(&subject.path) {
+            missing.push((subject.path.clone(), subject.name.at));
+        }
+        missing.sort();
+        let mut gaps = vec![];
+        if !skipped.is_empty() {
+            let (paths, total) = first(skipped);
+            gaps.push(Gap::SkippedFiles { paths, total });
+        }
+        if missing.is_empty() && gaps.is_empty() && self.may_be_renamed_outside(&about, &wanted)? {
+            missing.push((subject.path.clone(), subject.name.at));
+        }
+        if !missing.is_empty() {
+            let sites = missing.into_iter().map(|(path, at)| TextMatch {
+                citation: line(path, at),
+                at,
+            });
+            let (sites, total) = first(sites.collect());
+            gaps.push(Gap::UnresolvedSites { sites, total });
+        }
+        Ok(gaps)
+    }
+
+    /// Whether a file in the grant that the request leaves out may give the subject another name,
+    /// in a form that its resolver does not know. The requested files can then use that name, and
+    /// nothing in them says so. The answer does not name such a place.
+    fn may_be_renamed_outside(&mut self, about: &Subject, wanted: &Wanted) -> Result<bool, Stop> {
+        let files = self.elsewhere.indexed.iter();
+        let files: Vec<_> = files
+            .filter(|(path, _)| Grammar::from_path(path).is_some())
+            .filter_map(|(path, entry)| match entry {
+                Entry::File { sha256 } => Some((path.clone(), sha256)),
+                _ => None,
+            })
+            .collect();
+        let (wall_ms, started) = (self.limits.wall_ms, self.started);
+        let looked = look_at(
+            &self.engine.worktree,
+            &files,
+            || is_late(wall_ms, started),
+            |path, bytes| wanted.places(Grammar::from_path(path)?, bytes),
+        );
+        for ((path, _), looked) in files.iter().zip(looked) {
+            let places = match looked {
+                Looked::At(Some(places)) => places,
+                Looked::At(None) => continue,
+                // The caller names the limit.
+                Looked::Late => return Ok(false),
+                Looked::TooLarge | Looked::Changed => return Ok(true),
+            };
+            let calls = places.facts.sites.iter();
+            let calls: BTreeSet<_> = calls
+                .filter(|site| site.kind == SiteKind::Call)
+                .map(|site| site.name.at)
+                .collect();
+            // A direct call gives it no name.
+            let without = without_record(&places, &self.view.edges(path)?, about);
+            if without.iter().any(|at| !calls.contains(at)) {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
     /// Open sites in the files that the caller may ask about, and their number there.
     fn open_sites(&self, which: Open, limit: u32) -> Result<First<StoredSite>, Stop> {
         let current = |path: &str| self.is_current(path);
@@ -705,14 +880,21 @@ impl Work<'_> {
     }
 
     /// Whether a decorator or an attribute may have received the symbol. The index does not record
-    /// it, so this looks for its sign between the start of the definition and the name. It also
-    /// takes a sign in a comment there for one, which is cautious.
+    /// it, so this looks for its sign between the start of each declaration and the name in it. It
+    /// also takes a sign in a comment there for one, which is cautious.
     fn is_decorated(&mut self, subject: &StoredDefinition) -> Result<bool, Stop> {
-        let (first, last) = (subject.extent.first as usize, subject.name.at.line as usize);
-        let mut lines = self.bytes(&subject.path)?.split(|&b| b == b'\n');
-        let before = lines.by_ref().skip(first.saturating_sub(1));
-        let mut before = before.take((last + 1).saturating_sub(first));
-        Ok(before.any(|line| line.contains(&b'@') || line.windows(2).any(|two| two == b"#[")))
+        let others = subject.declarations.iter();
+        let others = others.map(|d| (d.extent.first, d.at.line));
+        let mut places = vec![(subject.extent.first, subject.name.at.line)];
+        places.extend(others);
+        let lines = self.bytes(&subject.path)?.split(|&b| b == b'\n');
+        let is_sign = |line: &[u8]| line.contains(&b'@') || line.windows(2).any(|two| two == b"#[");
+        let mut signs = (1..).zip(lines).filter(|(_, line)| is_sign(line));
+        Ok(signs.any(|(n, _)| {
+            places
+                .iter()
+                .any(|(first, last)| (*first..=*last).contains(&n))
+        }))
     }
 
     /// The bytes that were indexed, for the files in scope only (EXP-ISO-001).
@@ -785,9 +967,26 @@ fn grammar(path: &str) -> Result<Grammar, Failed> {
     Grammar::from_path(path).ok_or_else(|| Failed(FailureCode::InternalError, text()))
 }
 
+/// Our own code decides too what counts as a definition and what a use refers to. So the version
+/// names the rules, which can differ between two builds with the same numbers (EXP-ACC-006). The
+/// start of the digest is enough to tell them apart, and the caller pays for every digit.
+fn with_rules(mut producer: Producer) -> Producer {
+    producer.version += &format!(" rules {}", &RULES[..12]);
+    producer
+}
+
 fn symbol(definition: StoredDefinition) -> Result<Symbol, Failed> {
     let grammar = grammar(&definition.path)?;
+    let declaration = |d: zexplore_syntax::facts::Declaration| Declaration {
+        name_at: d.at,
+        citation: Citation {
+            path: definition.path.clone(),
+            lines: d.extent,
+        },
+    };
+    let declarations = definition.declarations.into_iter().map(declaration);
     Ok(Symbol {
+        declarations: declarations.collect(),
         qualified_name: definition.qualified_name,
         kind: definition.kind,
         language: grammar.language(),
@@ -798,12 +997,13 @@ fn symbol(definition: StoredDefinition) -> Result<Symbol, Failed> {
         },
         evidence: Evidence {
             class: EvidenceClass::Syntactic,
-            producer: grammar.producer(),
+            producer: with_rules(grammar.producer()),
         },
     })
 }
 
 fn reference(to: usize, site: StoredSite) -> Result<Reference, Failed> {
+    let resolver = resolve::producer(grammar(&site.path)?.language(), &site.path);
     Ok(Reference {
         kind: site.kind,
         from: site.from.clone().unwrap_or_default(),
@@ -811,7 +1011,7 @@ fn reference(to: usize, site: StoredSite) -> Result<Reference, Failed> {
         at: site.name.at,
         evidence: Evidence {
             class: site.class,
-            producer: grammar(&site.path)?.producer(),
+            producer: with_rules(resolver),
         },
         citation: line_of(site),
     })

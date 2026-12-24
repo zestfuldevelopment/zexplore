@@ -5,6 +5,10 @@ use std::fs;
 use std::path::Path;
 use std::sync::atomic::{AtomicU32, Ordering};
 
+#[path = "../../build.rs"]
+#[allow(dead_code)]
+mod build_script;
+
 /// Without a limit.
 const ANY: Allowed = Allowed {
     files: None,
@@ -93,7 +97,7 @@ fn rows(index: &Path) -> Vec<String> {
     let queries = [
         "SELECT 'snapshot', snapshot FROM generation".to_owned(),
         "SELECT 'file', path, entry, content, state, parse_errors, depth_cutoffs,
-             possible_macro_calls, problem, open_sites, hex(facts) FROM file"
+             possible_macro_calls, problem, open_sites, edges_digest, hex(facts) FROM file"
             .into(),
         format!(
             "SELECT 'definition', {own}, name, kind, line, column, first, last FROM definition"
@@ -403,6 +407,29 @@ fn exp_perf_002_no_edit_parses_nothing_and_one_edit_parses_one_file() {
     );
 }
 
+/// The edges of the file say the same before and after: "the first function here calls that one".
+#[test]
+fn exp_fresh_001_a_renamed_caller_is_named_although_its_edges_are_the_same() {
+    let dir = Dir::new(SIMILAR);
+    let updater = dir.whole();
+    updater.update(ANY).unwrap();
+    let caller = || {
+        let mut reader = Reader::open(&updater.index, &updater.configuration()).unwrap();
+        let view = reader.view().unwrap();
+        let of = view.definition("app/legacy.py", "parse_config").unwrap();
+        let sites = view.references(of.unwrap().key).unwrap();
+        sites.into_iter().find_map(|site| site.from).unwrap()
+    };
+    assert_eq!(caller(), "migrate");
+    dir.write(
+        "app/migrate.py",
+        &SIMILAR[4].1.replace("migrate", "convert"),
+    );
+    updater.update(ANY).unwrap();
+    assert_eq!(caller(), "convert");
+    assert_same(&rows(&updater.index), &dir.clean(Scope::whole()), "renamed");
+}
+
 #[test]
 fn exp_perf_002_an_index_that_is_up_to_date_is_not_written() {
     let dir = Dir::new(SIMILAR);
@@ -617,4 +644,28 @@ fn exp_fresh_001_a_file_that_changes_during_the_update_is_compared_again() {
     });
     assert!(matches!(moving, Err(UpdateError::Moving)), "{moving:?}");
     assert_eq!(rows(&updater.index), before);
+}
+
+/// The digest is in the index's name and in the version of every claim.
+#[test]
+fn exp_acc_006_the_digest_of_the_rules_changes_with_any_source() {
+    let of_this_build = build_script::digest(&build_script::SOURCES);
+    assert_eq!(crate::RULES, of_this_build);
+
+    let dir = Dir::new(&[
+        ("a/one.rs", "fn one() {}\n"),
+        ("a/b/two.rs", "fn two() {}\n"),
+    ]);
+    let digest = || build_script::digest(&[dir.0.join("files")]);
+    let before = digest();
+    assert_eq!(before.len(), 64);
+    assert_eq!(digest(), before);
+    dir.write("a/b/two.rs", "fn two() { }\n");
+    assert_ne!(digest(), before);
+    dir.write("a/b/two.rs", "fn two() {}\n");
+    assert_eq!(digest(), before);
+    // The same bytes, cut into files at another place.
+    dir.write("a/b/two.rs", "fn two() {}\nfn");
+    dir.write("a/one.rs", " one() {}\n");
+    assert_ne!(digest(), before);
 }

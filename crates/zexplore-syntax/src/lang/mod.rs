@@ -14,8 +14,8 @@ use tree_sitter::{Node, Parser, Tree};
 
 use crate::evidence::Producer;
 use crate::facts::{
-    Binding, Definition, DefinitionId, FileFacts, Gaps, Holds, Import, Language, Lines, Position,
-    Qualifier, Scope, ScopeId, ScopeKind, Site, SiteKind, SymbolKind, Token,
+    Binding, Declaration, Definition, DefinitionId, FileFacts, Gaps, Holds, Import, Language,
+    Lines, Position, Qualifier, Scope, ScopeId, ScopeKind, Site, SiteKind, SymbolKind, Token,
 };
 
 /// How deep the walkers follow the parse tree. Parts below this are counted and left out.
@@ -67,7 +67,7 @@ impl Grammar {
         }
     }
 
-    fn parser(self) -> Parser {
+    pub(crate) fn parser(self) -> Parser {
         let grammar = match self {
             Grammar::Rust => tree_sitter_rust::LANGUAGE,
             Grammar::TypeScript => tree_sitter_typescript::LANGUAGE_TYPESCRIPT,
@@ -125,8 +125,16 @@ fn on_this_thread(grammar: Grammar, source: &[u8]) -> FileFacts {
         bare: Vec::new(),
         is_static: false,
         own_this: HashSet::new(),
+        is_class_method: false,
+        class_methods: HashSet::new(),
+        made_class_methods: HashSet::new(),
+        globals: HashSet::new(),
         annotated: HashSet::new(),
         assigned: Vec::new(),
+        assigned_on: Vec::new(),
+        accessors: HashMap::new(),
+        signatures: Vec::new(),
+        accessor: None,
         facts: FileFacts {
             language: grammar.language(),
             lines: (newlines + unfinished).max(1) as u32,
@@ -136,6 +144,7 @@ fn on_this_thread(grammar: Grammar, source: &[u8]) -> FileFacts {
             imports: Vec::new(),
             exports: Vec::new(),
             assigned_members: BTreeSet::new(),
+            replaced_properties: BTreeSet::new(),
             gaps: Gaps {
                 parse_errors: count_errors(&tree),
                 ..Gaps::default()
@@ -152,6 +161,7 @@ fn on_this_thread(grammar: Grammar, source: &[u8]) -> FileFacts {
         Grammar::Python => python::walk(&mut b, root, 0, 0),
     }
     b.settle_assignments();
+    b.settle_properties();
     drop_nameless(&mut b.facts);
     b.facts
 }
@@ -260,6 +270,8 @@ struct Builder<'a> {
     walrus: Option<ScopeId>,
     /// Names that a Python `global` or `nonlocal` keeps out of a function's scope.
     elsewhere: HashSet<(ScopeId, String)>,
+    /// Those of them that are declared `global`.
+    globals: HashSet<(ScopeId, String)>,
     /// Bare names in Rust patterns that cannot fail, to judge when the whole file is read.
     /// The last number is the place of the binding among those of its name.
     bare: Vec<(ScopeId, Token, usize)>,
@@ -268,11 +280,26 @@ struct Builder<'a> {
     /// Function scopes of TypeScript that have a `this` of their own, as all but arrows do
     /// outside a class body.
     own_this: HashSet<ScopeId>,
+    /// Set while a Python function that is a `classmethod` is about to be read.
+    is_class_method: bool,
+    /// Python functions that get the class, whatever they call it.
+    class_methods: HashSet<ScopeId>,
+    /// Python names that `classmethod(name)` was called with, and where.
+    made_class_methods: HashSet<(ScopeId, String)>,
     /// Locals whose type is written beside their name, so that no assignment changes it.
     annotated: HashSet<(ScopeId, String)>,
     /// Assignments to a name that may be a local: where, and what the new value holds. They
     /// are applied when every declaration has been read.
     assigned: Vec<(ScopeId, String, Holds)>,
+    /// Members that Python code assigns: the scope, the name of the object and the member.
+    assigned_on: Vec<(ScopeId, String, String)>,
+    /// The properties of TypeScript types that have an accessor so far: the scope of the
+    /// members, whether it is static, and the name.
+    accessors: HashMap<(ScopeId, bool, String), DefinitionId>,
+    /// The overload signatures of the definition that is about to be read.
+    signatures: Vec<Declaration>,
+    /// Set while a Python function that is an accessor of a property is about to be read.
+    accessor: Option<python::Accessor>,
     facts: FileFacts,
 }
 
@@ -347,23 +374,54 @@ impl Builder<'_> {
         whole: Node,
         scope: ScopeId,
     ) -> DefinitionId {
+        let extent = Self::declaration(name, first, whole).extent;
         let name = self.token(name);
         let qualified_name = self.qualify(scope, &name.text);
-        let end = whole.end_position();
-        // A node that ends at the start of a line does not reach into it.
-        let last = end.row as u32 + u32::from(end.column > 0);
+        let declarations = std::mem::take(&mut self.signatures);
         self.facts.definitions.push(Definition {
             kind,
-            extent: Lines {
-                first,
-                last: last.max(name.at.line),
-            },
+            property: false,
+            extent,
             name,
             qualified_name,
             scope,
             body: None,
+            declarations,
         });
         self.facts.definitions.len() - 1
+    }
+
+    /// The place of `name` in `whole`, which runs from line `first`.
+    fn declaration(name: Node, first: u32, whole: Node) -> Declaration {
+        let at = Self::position(name);
+        let end = whole.end_position();
+        // A node that ends at the start of a line does not reach into it.
+        let last = (end.row as u32 + u32::from(end.column > 0)).max(at.line);
+        let extent = Lines { first, last };
+        Declaration { at, extent }
+    }
+
+    /// Adds another accessor to the property `def`, and gives it its own function scope. The
+    /// property's lines reach to its end if it follows directly: only blank lines, comments and
+    /// decorators stand between them.
+    fn accessor(&mut self, def: DefinitionId, name: Node, first: u32, whole: Node) -> ScopeId {
+        let more = Self::declaration(name, first, whole);
+        let scope = self.facts.definitions[def].scope;
+        let decorated = whole
+            .parent()
+            .filter(|p| p.kind() == "decorated_definition");
+        let mut before = decorated.unwrap_or(whole).prev_named_sibling();
+        while let Some(node) = before.filter(|n| matches!(n.kind(), "comment" | "decorator")) {
+            before = node.prev_named_sibling();
+        }
+        let property = &mut self.facts.definitions[def];
+        if before.is_some_and(|n| n.end_position().row as u32 + 1 == property.extent.last) {
+            property.extent.last = more.extent.last;
+        }
+        property.declarations.push(more);
+        let inner = self.scope(scope, ScopeKind::Function);
+        self.facts.scopes[inner].definition = Some(def);
+        inner
     }
 
     /// [`Self::declare`], and the name means this definition in `scope`.
@@ -417,9 +475,16 @@ impl Builder<'_> {
             // `nonlocal x` and then `x = ..` changes what an outer function's `x` is, and
             // `global x` can put something else in a function's or a class's place.
             self.facts.assigned_members.insert(text.clone());
-            self.assigned.push((scope, text, Holds::Unknown));
+            self.assigned.push((scope, text.clone(), Holds::Unknown));
+            // The write is a use of that name.
+            let q = match self.globals.contains(&(scope, text)) {
+                true => Qualifier::Global { write: true },
+                false => Qualifier::Write,
+            };
+            self.site(SiteKind::Reference, name, q, scope);
         } else {
             let binding = Binding::Local {
+                name_at: self.token(name).at,
                 written_type,
                 from,
                 or_constant,
@@ -452,7 +517,9 @@ impl Builder<'_> {
                         if !rust && !written {
                             *written_type = None;
                         }
-                        if !(*of == Holds::Function && holds == Holds::Function) {
+                        // What these two hold says what they are, not what was given to them.
+                        let kept = matches!(*of, Holds::Type | Holds::Property);
+                        if !(kept || *of == Holds::Function && holds == Holds::Function) {
                             *of = Holds::Unknown;
                         }
                     }
@@ -460,6 +527,63 @@ impl Builder<'_> {
                 break;
             }
         }
+    }
+
+    /// Decides which Python assignments on a named object replace a property, when every
+    /// binding is known: those on a class or on what may be one. On an instance they run the
+    /// setter, or fail if there is none.
+    fn settle_properties(&mut self) {
+        for (scope, object, member) in std::mem::take(&mut self.assigned_on) {
+            let scopes = &self.facts.scopes;
+            let mut around = std::iter::successors(Some(scope), |s| scopes[*s].parent);
+            // `global` passes over what the functions around it bind.
+            let known = around
+                .find(|s| {
+                    scopes[*s].names.contains_key(&object)
+                        || self.globals.contains(&(*s, object.clone()))
+                })
+                .filter(|s| !self.globals.contains(&(*s, object.clone())));
+            let bound = known.map(|s| scopes[s].names[&object].as_slice());
+            // The parameter that a method gets its object in has no type, and nothing else may
+            // bind the name.
+            let own = object == "self" && known.is_some_and(|s| self.gets_object(s));
+            let is_instance = |b: &Binding| match b {
+                Binding::Local { written_type, .. } => match written_type {
+                    Some(ty) => python::is_class_name(ty),
+                    None => own && bound.is_some_and(|bound| bound.len() == 1),
+                },
+                _ => false,
+            };
+            if !bound.is_some_and(|bound| bound.iter().all(is_instance)) {
+                self.facts.replaced_properties.insert(member);
+            }
+        }
+    }
+
+    /// Whether `scope` is that of a Python method that is called with an object, and not with
+    /// the class or with neither.
+    fn gets_object(&self, scope: ScopeId) -> bool {
+        let here = &self.facts.scopes[scope];
+        let method = here.definition.map(|d| &self.facts.definitions[d]);
+        method.is_some_and(|method| {
+            let name = method.name.text.as_str();
+            let made = (method.scope, name.to_string());
+            here.kind == ScopeKind::Function
+                && method.kind == SymbolKind::Method
+                && !self.own_this.contains(&scope)
+                && !self.class_methods.contains(&scope)
+                && !self.made_class_methods.contains(&made)
+                && !matches!(name, "__new__" | "__init_subclass__" | "__class_getitem__")
+        })
+    }
+
+    /// The innermost type body around `scope`.
+    fn type_around(&self, scope: ScopeId) -> Option<ScopeId> {
+        let mut at = Some(scope);
+        while let Some(s) = at.filter(|s| self.facts.scopes[*s].kind != ScopeKind::Type) {
+            at = self.facts.scopes[s].parent;
+        }
+        at
     }
 
     /// Something in `scope` assigns `member`: with `own`, on the object of the method that
@@ -476,15 +600,10 @@ impl Builder<'_> {
     /// A method assigns `member` on its own object, somewhere in `scope`. Where no type is
     /// around it, the object may be anything.
     fn replaces(&mut self, scope: ScopeId, member: String) {
-        let mut at = Some(scope);
-        while let Some(s) = at {
-            if self.facts.scopes[s].kind == ScopeKind::Type {
-                self.facts.scopes[s].reassigned.insert(member);
-                return;
-            }
-            at = self.facts.scopes[s].parent;
+        match self.type_around(scope) {
+            Some(ty) => _ = self.facts.scopes[ty].reassigned.insert(member),
+            None => _ = self.facts.assigned_members.insert(member),
         }
-        self.facts.assigned_members.insert(member);
     }
 
     /// Records what the local that was just bound as `name` is given.
@@ -501,10 +620,13 @@ impl Builder<'_> {
         }
     }
 
-    fn site(&mut self, kind: SiteKind, name: Node, qualifier: Qualifier, scope: ScopeId) {
+    fn site(&mut self, kind: SiteKind, name: Node, mut qualifier: Qualifier, scope: ScopeId) {
         let name = self.token(name);
         if name.text.is_empty() {
             return;
+        }
+        if qualifier == Qualifier::None && self.globals.contains(&(scope, name.text.clone())) {
+            qualifier = Qualifier::Global { write: false };
         }
         self.facts.sites.push(Site {
             kind,
@@ -540,7 +662,34 @@ impl Builder<'_> {
             local_name,
             scope,
             re_export,
+            reads: false,
         });
+    }
+
+    /// `const { member: local } = ns`, where `ns` is the module `module`.
+    fn destructured(
+        &mut self,
+        at: Node,
+        module: String,
+        member: Node,
+        local: Node,
+        scope: ScopeId,
+    ) {
+        let (member, local) = (self.token(member), self.token(local));
+        let id = self.facts.imports.len();
+        self.import(at, module, Some(member), Some(local), scope, false);
+        if let Some(import) = self.facts.imports.get_mut(id) {
+            import.reads = true;
+        }
+    }
+
+    /// Says what the local that `name` has just bound in `scope` holds.
+    fn local_holds(&mut self, scope: ScopeId, name: Node, holds: Holds) {
+        let name = self.text(name);
+        let bound = self.facts.scopes[scope].names.get_mut(&name);
+        if let Some(Binding::Local { holds: of, .. }) = bound.and_then(|b| b.last_mut()) {
+            *of = holds;
+        }
     }
 
     /// A call whose callee is not a name. It is marked at the callee's first token.
