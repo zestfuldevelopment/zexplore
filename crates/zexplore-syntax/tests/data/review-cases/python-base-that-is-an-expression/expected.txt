@@ -1,0 +1,29 @@
+# A base that is an expression is a class that the source does not show, at its place in the order. In
+# an object of Called, Starred or Part it comes before Up or Star and may have the name too, so the
+# uses in those are a guess. In First it comes after Plain and takes nothing. Generic[T] is a
+# subscript of a known name, and metaclass=type is no base. `make_base().Plain` is not the class Plain
+# of this file, so Attr has nothing that is known, and neither has Either. Plains has a similar name
+# and no use.
+a.py:17 make calls Inferred -> a.py#Up.make
+a.py:18 val references Inferred -> a.py#Up.val
+a.py:21 make_base calls Syntactic -> a.py#make_base
+a.py:21 Up implements Syntactic -> a.py#Up
+a.py:30 make calls Inferred -> a.py#Star.make
+a.py:33 Star implements Syntactic -> a.py#Star
+a.py:42 make calls Syntactic -> a.py#Plain.make
+a.py:45 Plain implements Syntactic -> a.py#Plain
+a.py:45 make_base calls Syntactic -> a.py#make_base
+a.py:49 Plain implements Syntactic -> a.py#Plain
+a.py:51 make calls Syntactic -> a.py#Plain.make
+a.py:54 Plain implements Syntactic -> a.py#Plain
+a.py:56 make calls Syntactic -> a.py#Plain.make
+a.py:59 make_base calls Syntactic -> a.py#make_base
+a.py:59 Plain implements Unresolved unresolved UntypedReceiver
+a.py:61 make calls Unresolved unresolved NotFound
+a.py:62 make calls Unresolved unresolved NotFound
+a.py:65 Plain references Syntactic -> a.py#Plain
+a.py:65 Star references Syntactic -> a.py#Star
+a.py:67 make calls Unresolved unresolved NotFound
+a.py:70 make_base calls Syntactic -> a.py#make_base
+a.py:70 Star implements Syntactic -> a.py#Star
+a.py:72 make calls Inferred -> a.py#Star.make
