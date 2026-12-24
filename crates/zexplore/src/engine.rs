@@ -730,6 +730,7 @@ impl Work<'_> {
             let around = self.modules_around(subject)?;
             if !around.is_empty() {
                 held.push(grammar(&subject.path)?.language());
+                escapes |= self.is_read_from_the_globals(subject)?;
             }
             escapes |= self.escapes(subject)? || self.modules_that_offer(subject, None)?.1;
         }
@@ -1134,7 +1135,27 @@ impl Work<'_> {
         let as_value = |s: &StoredSite| {
             grant.contains(&s.path) && !matches!(s.kind, Calls | Imports | ReExports)
         };
-        Ok(uses.iter().any(as_value) || self.is_decorated(subject)?)
+        Ok(uses.iter().any(as_value)
+            || self.is_held_by_an_import(subject.key)?
+            || self.is_decorated(subject)?)
+    }
+
+    /// Whether an import binds the symbol where the binding can be had without its name being
+    /// written, as in a class body.
+    fn is_held_by_an_import(&self, key: DefinitionKey) -> Result<bool, Stop> {
+        let grant = &self.engine.worktree.grant;
+        let paths = self.view.held_by_an_import(key)?;
+        Ok(paths.iter().any(|path| grant.contains(path)))
+    }
+
+    /// Whether the symbol of a script can be taken from the global object by a computed name.
+    fn is_read_from_the_globals(&self, subject: &StoredDefinition) -> Result<bool, Stop> {
+        if !self.view.is_script(&subject.path)? {
+            return Ok(false);
+        }
+        let grant = &self.engine.worktree.grant;
+        let readers = self.view.globals_readers()?;
+        Ok(readers.iter().any(|path| grant.contains(path)))
     }
 
     /// The module of the symbol's file and the namespaces around it, as path and name. It is
@@ -1213,12 +1234,19 @@ impl Work<'_> {
             };
             if !is_passed_on {
                 let sites = self.view.passed_on(module.key)?;
-                is_passed_on = sites.iter().any(|s| grant.contains(&s.path));
+                is_passed_on = sites.iter().any(|s| grant.contains(&s.path))
+                    || self.is_held_by_an_import(module.key)?;
             }
             // A namespace of a TypeScript script is a name in every other file, and no edge
             // leads there from where it is written without a link.
             if !python && !name.is_empty() {
                 let last = name.rsplit('.').next().unwrap_or_default();
+                // Other scripts may add to it, and what passes theirs on passes this one.
+                let same = self.view.definitions(last)?.into_iter();
+                let same =
+                    same.filter(|d| d.kind == SymbolKind::Module && d.qualified_name == name);
+                let same = same.filter(|d| grant.contains(&d.path));
+                modules.extend(same.map(|d| (d.path, d.qualified_name)));
                 let elsewhere = |other: &str| other != path && grant.contains(other);
                 let open = self.view.open_sites(Open::Named(last), 1, elsewhere)?;
                 is_passed_on |= !open.rows.is_empty();

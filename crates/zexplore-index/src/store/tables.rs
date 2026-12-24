@@ -101,6 +101,20 @@ CREATE TABLE IF NOT EXISTS computed_load(
     column INTEGER NOT NULL,
     PRIMARY KEY (file, line, column)
 ) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS script(
+    file INTEGER PRIMARY KEY REFERENCES file DEFERRABLE INITIALLY DEFERRED
+);
+CREATE TABLE IF NOT EXISTS globals_read(
+    file INTEGER PRIMARY KEY REFERENCES file DEFERRABLE INITIALLY DEFERRED
+);
+CREATE TABLE IF NOT EXISTS import_place(
+    file INTEGER NOT NULL REFERENCES file DEFERRABLE INITIALLY DEFERRED,
+    line INTEGER NOT NULL,
+    column INTEGER NOT NULL,
+    -- 1 if the name can be had without being written, 0 if it is local to a function.
+    held INTEGER NOT NULL,
+    PRIMARY KEY (file, line, column)
+) WITHOUT ROWID;
 -- The imports and loads that the resolver found no file for.
 CREATE TABLE IF NOT EXISTS outside_import(
     file INTEGER NOT NULL REFERENCES file DEFERRABLE INITIALLY DEFERRED,
@@ -376,7 +390,35 @@ impl Update<'_> {
                 facts.map(pack)
             ])?;
         let id = self.file_id(&file.path)?;
-        self.clear(id, &["data_name", "computed_load"])?;
+        let by_file = [
+            "data_name",
+            "computed_load",
+            "script",
+            "globals_read",
+            "import_place",
+        ];
+        self.clear(id, &by_file)?;
+        let modules = facts.map(|facts| &*facts.modules);
+        if modules.is_some_and(|m| m.script) {
+            self.0
+                .prepare_cached("INSERT INTO script VALUES (?)")?
+                .execute([id])?;
+        }
+        for (places, held) in modules
+            .iter()
+            .flat_map(|m| [(&m.local_imports, false), (&m.held_imports, true)])
+        {
+            for at in places {
+                self.0
+                    .prepare_cached("INSERT OR REPLACE INTO import_place VALUES (?, ?, ?, ?)")?
+                    .execute(params![id, at.line, at.column, held])?;
+            }
+        }
+        if modules.is_some_and(|m| m.reads_globals) {
+            self.0
+                .prepare_cached("INSERT INTO globals_read VALUES (?)")?
+                .execute([id])?;
+        }
         for at in facts.iter().flat_map(|facts| &facts.modules.computed_loads) {
             self.0
                 .prepare_cached("INSERT OR IGNORE INTO computed_load VALUES (?, ?, ?)")?
@@ -525,6 +567,9 @@ impl Update<'_> {
             "edge",
             "data_name",
             "computed_load",
+            "script",
+            "globals_read",
+            "import_place",
             "outside_import",
             "whole_name",
             "definition",
@@ -871,17 +916,58 @@ pub(super) fn offered_by(
         true => number(&KINDS, EdgeKind::Imports),
         false => again,
     };
+    // An import that is local to a function is no name of the module.
     let mut find = db.prepare_cached(
         "SELECT f.path, COALESCE(e.alias, iif(e.name GLOB '.*', NULL, e.name)) FROM edge e JOIN file f ON f.id = e.file
          WHERE e.target = ?1 AND e.kind IN (?2, ?3)
+         AND NOT EXISTS(SELECT 1 FROM import_place p WHERE p.file = e.file
+                        AND p.line = e.line AND p.column = e.column AND NOT p.held)
          UNION
          SELECT f.path, COALESCE(e.alias, iif(e.name GLOB '.*', NULL, e.name)) FROM candidate c
          JOIN edge e USING (file, line, column, kind, n) JOIN file f ON f.id = e.file
-         WHERE c.target = ?1 AND e.kind IN (?2, ?3)",
+         WHERE c.target = ?1 AND e.kind IN (?2, ?3)
+         AND NOT EXISTS(SELECT 1 FROM import_place p WHERE p.file = e.file
+                        AND p.line = e.line AND p.column = e.column AND NOT p.held)",
     )?;
     let paths = find.query_map(params![target.0, again, taken], |r| {
         Ok((r.get(0)?, r.get(1)?))
     })?;
+    Ok(paths.collect::<Result<_, _>>()?)
+}
+
+/// The files that import this definition, or may, under a name that can be had without being
+/// written.
+pub(super) fn held_by_an_import(
+    db: &Connection,
+    target: DefinitionKey,
+) -> Result<Vec<String>, OpenError> {
+    let mut find = db.prepare_cached(
+        "SELECT f.path FROM edge e JOIN file f ON f.id = e.file
+         JOIN import_place p ON p.file = e.file AND p.line = e.line AND p.column = e.column
+         WHERE e.target = ?1 AND p.held
+         UNION
+         SELECT f.path FROM candidate c
+         JOIN edge e USING (file, line, column, kind, n) JOIN file f ON f.id = e.file
+         JOIN import_place p ON p.file = e.file AND p.line = e.line AND p.column = e.column
+         WHERE c.target = ?1 AND p.held",
+    )?;
+    let paths = find.query_map([target.0], |r| r.get(0))?;
+    Ok(paths.collect::<Result<_, _>>()?)
+}
+
+/// Whether what the file declares at its top is a member of the global object.
+pub(super) fn is_script(db: &Connection, path: &str) -> Result<bool, OpenError> {
+    let mut find = db.prepare_cached(
+        "SELECT EXISTS(SELECT 1 FROM script s JOIN file f ON f.id = s.file WHERE f.path = ?)",
+    )?;
+    Ok(find.query_row([path], |r| r.get(0))?)
+}
+
+/// The files that take from the global object by a computed name.
+pub(super) fn globals_readers(db: &Connection) -> Result<Vec<String>, OpenError> {
+    let mut find =
+        db.prepare_cached("SELECT f.path FROM globals_read g JOIN file f ON f.id = g.file")?;
+    let paths = find.query_map([], |r| r.get(0))?;
     Ok(paths.collect::<Result<_, _>>()?)
 }
 

@@ -303,6 +303,22 @@ pub struct ModuleUses {
     /// whole. Any module of the language may be reached through them.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub computed_loads: Vec<Position>,
+    /// A TypeScript file without `import` and `export`. What it declares at its top are members
+    /// of the global object.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub script: bool,
+    /// Whether the TypeScript file takes from the global object by a computed name, or takes the
+    /// object itself.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub reads_globals: bool,
+    /// The names of the Python imports inside a function. They are no names of the module, unless
+    /// declared `global`.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub local_imports: BTreeSet<Position>,
+    /// The names of the Python imports whose bindings can be had without being written: in a
+    /// class body, or in a function that takes its `locals()`.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub held_imports: BTreeSet<Position>,
     /// The names at the places of `whole` with all that is written before them: `pkg.first` in
     /// `register(pkg.first)`. One that starts with a dot begins with something else than a name.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
