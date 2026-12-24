@@ -752,3 +752,39 @@ fn exp_cov_003_a_member_can_be_had_through_each_way_to_the_builtins() {
     }
     assert!(wrong.is_empty(), "{} are wrong: {wrong:#?}", wrong.len());
 }
+
+/// The name of a member in quotes is kept as it is written, so an escape in it can stand for a digit
+/// or a letter of `NaN`.
+#[test]
+fn exp_cov_003_a_member_whose_name_has_an_escape_may_be_a_number() {
+    let mut open = vec![];
+    for (member, key) in [
+        (r#""\x37""#, "0x7"),
+        (r#""\u{37}""#, "8 - 1"),
+        (r#""\u004eaN""#, "0 / 0"),
+        (r#""-\x49nfinity""#, "-1 / 0"),
+        // Without an escape no number is its name.
+        (r#""save""#, "0x7"),
+    ] {
+        let module = format!("export const C = {{ {member}() {{}}, load() {{}} }};\n");
+        let main = format!("run(obj[{key}]);\n");
+        let files = [
+            ("app/plugins.ts", module.as_str()),
+            ("app/run.ts", TYPESCRIPT.1),
+            ("app/main.ts", &main),
+        ];
+        let project = resolved("escaped-number", &files);
+        let name = if member.contains('\\') {
+            member
+        } else {
+            "save"
+        };
+        let result = project.ask(in_file(name, "app/plugins.ts"));
+        assert_eq!(subjects(&result).len(), 1, "{member}");
+        if codes(&result).iter().any(|code| code == "computed_member") {
+            open.push(member);
+        }
+    }
+    assert_eq!(open.len(), 4, "{open:?}");
+    assert!(!open.contains(&r#""save""#));
+}

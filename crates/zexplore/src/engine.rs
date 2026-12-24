@@ -738,7 +738,9 @@ impl Work<'_> {
                 let name = &subject.name.text;
                 let unsigned = name.trim_matches(['"', '\'', '-']);
                 let is_number = unsigned.starts_with(|c: char| c.is_ascii_digit() || c == '.')
-                    || matches!(unsigned, "NaN" | "Infinity");
+                    || matches!(unsigned, "NaN" | "Infinity")
+                    // An escape can stand for a digit or a letter of these.
+                    || unsigned.contains('\\');
                 members.push(Member {
                     language: grammar(&subject.path)?.language(),
                     is_number,
