@@ -1400,10 +1400,10 @@ fn specifier(b: &mut Builder, spec: Node, module: &str, scope: ScopeId, re_expor
     let Some(name) = spec.child_by_field_name("name") else {
         return;
     };
-    let member = b.token(name);
+    let member = b.token(written(name));
     let local = spec
         .child_by_field_name("alias")
-        .map(|a| b.token(a))
+        .map(|a| b.token(written(a)))
         .unwrap_or_else(|| member.clone());
     b.import(
         name,
