@@ -379,52 +379,84 @@ impl<'a> World<'a> {
                         all.entry((false, name.as_str())).or_default().insert(kind);
                     }
                 }
-                if definition.kind != SymbolKind::Class {
+                if definition.kind == SymbolKind::Class {
+                    let bodies = self.bodies(f, d).map(|body| (body, None)).collect();
+                    self.note_below(f, Some(Item::Def(f, d)), bodies, &mut all);
+                }
+            }
+            // `class extends Map { .. }` written as a value is below `Map` too.
+            for (body, scope) in file.facts.scopes.iter().enumerate() {
+                let is_named = scope
+                    .definition
+                    .is_some_and(|d| self.is_class(Item::Def(f, d)));
+                let extends = scope.base_at.is_some() || !scope.unknown_bases.is_empty();
+                if is_named || !extends || language != Language::TypeScript {
                     continue;
                 }
-                // The class and what is above it, and the types of the language above those.
-                let mut chain = vec![Item::Def(f, d)];
-                let mut kinds = HashSet::new();
-                let mut next = 0;
-                while let Some(&Item::Def(f, d)) = chain.get(next) {
-                    next += 1;
-                    for body in self.bodies(f, d) {
-                        // TypeScript has one base, and its extractor also records the type
-                        // arguments of a base that it names as one that it cannot read.
-                        let scope = &self.files[f].facts.scopes[body];
-                        let is_read = language == Language::TypeScript && !scope.bases.is_empty();
-                        if !scope.unknown_bases.is_empty() && !is_read {
-                            kinds.insert(ANY_KIND);
-                        }
-                        for &site in self.bases.get(&(f, body)).into_iter().flatten() {
-                            let declared = |b: &Item| {
-                                self.is_class(*b) || self.kind_of(*b) == Some(SymbolKind::Interface)
-                            };
-                            let base = self.base(f, site, &mut Trail::new());
-                            match base.one().filter(declared) {
-                                Some(base) if !chain.contains(&base) => chain.push(base),
-                                Some(_) => {}
-                                None => kinds.extend(self.kind_of_base(f, site)),
-                            }
-                        }
-                    }
-                }
-                if kinds.is_empty() {
-                    continue;
-                }
-                for &item in &chain {
-                    let Item::Def(f, d) = item else { continue };
-                    for body in self.bodies(f, d) {
-                        let names = self.files[f].facts.scopes[body].names.keys();
-                        for name in names {
-                            let key = (language == Language::Python, name.as_str());
-                            all.entry(key).or_default().extend(kinds.iter().copied());
-                        }
-                    }
-                }
+                // Its base is an ordinary use, and no site of a base.
+                let site = scope.base_at.and_then(|at| {
+                    let mut sites = file.facts.sites.iter();
+                    sites.position(|site| site.scope == body && site.name.at == at)
+                });
+                self.note_below(f, None, vec![(body, site)], &mut all);
             }
         }
         all
+    }
+
+    /// Adds to `all` the members of a class and of what is above it, under the types of the
+    /// language above those. The class is `class`, if it has a name, and its bodies are in `file`,
+    /// each with the site of a base that the resolver does not list.
+    fn note_below(
+        &self,
+        file: usize,
+        class: Option<Item>,
+        bodies: Vec<(ScopeId, Option<usize>)>,
+        all: &mut HashMap<(bool, &'a str), HashSet<&'a str>>,
+    ) {
+        let language = self.files[file].facts.language;
+        let mut chain: Vec<Item> = class.into_iter().collect();
+        let mut kinds = HashSet::new();
+        let mut queue: Vec<(usize, ScopeId, Option<usize>)> = bodies
+            .into_iter()
+            .map(|(body, site)| (file, body, site))
+            .collect();
+        let mut next = 0;
+        while let Some(&(f, body, site)) = queue.get(next) {
+            next += 1;
+            // TypeScript has one base, and its extractor also records the type arguments of a
+            // base that it names as one that it cannot read.
+            let scope = &self.files[f].facts.scopes[body];
+            let is_read = language == Language::TypeScript && !scope.bases.is_empty();
+            if !scope.unknown_bases.is_empty() && !is_read {
+                kinds.insert(ANY_KIND);
+            }
+            let listed = self.bases.get(&(f, body)).into_iter().flatten().copied();
+            for site in listed.chain(site) {
+                let declared =
+                    |b: &Item| self.is_class(*b) || self.kind_of(*b) == Some(SymbolKind::Interface);
+                let base = self.base(f, site, &mut Trail::new());
+                match base.one().filter(declared) {
+                    Some(base) if !chain.contains(&base) => {
+                        chain.push(base);
+                        if let Item::Def(f, d) = base {
+                            queue.extend(self.bodies(f, d).map(|body| (f, body, None)));
+                        }
+                    }
+                    Some(_) => {}
+                    None => kinds.extend(self.kind_of_base(f, site)),
+                }
+            }
+        }
+        if kinds.is_empty() {
+            return;
+        }
+        for (f, body, _) in queue {
+            for name in self.files[f].facts.scopes[body].names.keys() {
+                let key = (language == Language::Python, name.as_str());
+                all.entry(key).or_default().extend(kinds.iter().copied());
+            }
+        }
     }
 
     /// The type of the language that a base which the snapshot does not declare is, or

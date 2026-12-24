@@ -2075,3 +2075,40 @@ fn exp_cov_002_a_member_written_by_another_name_is_counted() {
     }
     assert_eq!(wrong, Vec::<String>::new());
 }
+
+/// A class written as a value is below the type of the language that it extends, so a value of
+/// that type may be one (EXP-COV-002, ZEXP-137).
+#[test]
+fn exp_cov_002_a_nameless_class_is_below_the_type_it_extends() {
+    let use_it = "export function go(m: Map<string, number>) {\n  m.load();\n}\n";
+    let mut wrong = vec![];
+    for (low, complete) in [
+        ("export class Low extends Map { load() {} }\n", false),
+        ("export default class extends Map { load() {} }\n", false),
+        ("f(class extends Map { load() {} });\n", false),
+        (
+            "export const low = () => class extends Map { load() {} };\n",
+            false,
+        ),
+        (
+            "class Mid extends Map {}\nf(class extends Mid { load() {} });\n",
+            false,
+        ),
+        ("f(class extends make() { load() {} });\n", false),
+        ("f(class extends Map { loads() {} });\n", true),
+        ("f(class extends Set { load() {} });\n", true),
+        ("f(class { load() {} });\n", true),
+    ] {
+        let files = [
+            ("a.ts", "export class K {\n  load() {}\n}\n"),
+            ("low.ts", low),
+            ("use.ts", use_it),
+        ];
+        let project = super::records::resolved("nameless-below", &files);
+        let answer = serde_json::to_value(project.ask(in_file("load", "a.ts"))).unwrap();
+        if answer["completeness"]["complete"] != complete {
+            wrong.push(format!("{low:?}: {}", answer["completeness"]));
+        }
+    }
+    assert_eq!(wrong, Vec::<String>::new());
+}
