@@ -1625,6 +1625,21 @@ pub(super) fn in_parts(cases: Vec<Case>) -> Vec<Vec<(usize, Case)>> {
     }
 }
 
+/// Indexes the folder as the program does, and gives the configuration of that.
+pub(super) fn index_all(project: &mut Project) -> Sha256 {
+    let updater = Updater {
+        worktree: Worktree {
+            root: project.engine.worktree.root.clone(),
+            grant: Scope::whole(),
+            outer_ignore_rules: String::new(),
+        },
+        index: project.engine.index.clone(),
+    };
+    updater.update(Allowed::default()).unwrap();
+    project.engine.configuration = updater.configuration();
+    updater.configuration()
+}
+
 /// What the cases of one index say: how many answers are complete, and which of them lack the call.
 pub(super) fn ask_all(cases: &[(usize, Case)]) -> (usize, Vec<String>) {
     let mut project = Project::empty("ways");
@@ -1633,17 +1648,7 @@ pub(super) fn ask_all(cases: &[(usize, Case)]) -> (usize, Vec<String>) {
             project.write(&format!("case{n}/{path}"), own_names(*n, text));
         }
     }
-    let worktree = |grant| Worktree {
-        root: project.engine.worktree.root.clone(),
-        grant,
-        outer_ignore_rules: String::new(),
-    };
-    let updater = Updater {
-        worktree: worktree(Scope::whole()),
-        index: project.engine.index.clone(),
-    };
-    updater.update(Allowed::default()).unwrap();
-    let configuration = updater.configuration();
+    let configuration = index_all(&mut project);
     let (mut complete, mut wrong) = (0, vec![]);
     for (n, case) in cases {
         project.engine.worktree.grant = Scope::paths(&[format!("case{n}")]).unwrap();

@@ -16,7 +16,7 @@
 //! The test that always runs takes each pair of the first column with the last one, and with the two
 //! between. The other one takes everything:
 //! `cargo test --release -p zexplore --lib -- --ignored --nocapture way_into_an_object`
-use super::ways::{Case, ask_all, in_parts, on_threads};
+use super::ways::{Case, ask_all, in_parts, index_all, on_threads};
 use super::*;
 
 /// How the object can be read.
@@ -547,6 +547,20 @@ mod python {
             way("globals() with an import", "from PATH import GO\nBOX = globals()")
                 .at("GO")
                 .needs(Module),
+            // An import inside a function is a name of the module only with `global`.
+            way(
+                "globals() with an import under global",
+                "def make():\n    global GO\n    from PATH import GO\nmake()\nBOX = globals()",
+            )
+            .at("GO")
+            .needs(Module),
+            way(
+                "globals() with a module under global",
+                "def make():\n    global inner\n    import PATH as inner\nmake()\n\
+                 BOX = vars(globals()[\"inner\"])",
+            )
+            .at("GO")
+            .needs(Module),
             way("globals() with import *", "from PATH import *\nBOX = globals()")
                 .at("GO")
                 .needs(Module),
@@ -859,4 +873,79 @@ fn exp_cov_003_an_object_with_the_function_hides_no_call() {
 #[ignore = "takes minutes in a debug build"]
 fn exp_cov_003_no_combination_of_every_way_into_an_object_hides_a_call() {
     check(true);
+}
+
+/// A command in `lib` picks a function by a computed key of `globals()`. That can be `load_all`,
+/// which its file imports at the top, or `load_one`, which it imports under `global`. It is never
+/// `load`, which only a function has under a name of its own. `run` calls what it is given.
+const COMMAND: [(&str, &str); 2] = [
+    (
+        "app/first.py",
+        r#"def load():
+    return 1
+
+
+def load_all():
+    return 2
+
+
+def load_one():
+    return 3
+
+
+def run(f):
+    f()
+
+
+load()
+"#,
+    ),
+    (
+        "lib/command.py",
+        r#"from app.first import load_all, run
+
+
+def local():
+    from app.first import load
+    load()
+
+
+def shared():
+    global load_one
+    from app.first import load_one
+
+
+shared()
+run(globals()[input()])
+"#,
+    ),
+];
+
+fn ask_beside_the_command(name: &str) -> QueryResult {
+    let mut project = Project::empty("command");
+    for (path, text) in COMMAND {
+        project.write(path, text);
+    }
+    for folder in ["app", "lib"] {
+        project.write(&format!("{folder}/__init__.py"), String::new());
+    }
+    index_all(&mut project);
+    let question = in_file(name, "app/first.py");
+    project.ask(with(question, "scope", json!(["app"])))
+}
+
+#[test]
+fn exp_cov_003_an_imported_name_can_be_read_from_globals() {
+    for name in ["load_all", "load_one"] {
+        let found = ask_beside_the_command(name);
+        assert_eq!(found.status, Status::Partial, "{found:?}");
+    }
+}
+
+#[test]
+#[ignore = "too cautious until ZEXP-115"]
+fn exp_cov_003_an_import_inside_a_function_is_no_name_of_the_module() {
+    let found = ask_beside_the_command("load");
+    assert_eq!(found.status, Status::Complete, "{found:?}");
+    assert_eq!(sites(&found).len(), 1, "{found:?}");
 }
