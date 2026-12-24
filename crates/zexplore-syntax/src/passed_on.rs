@@ -1158,7 +1158,12 @@ fn loaded<'t>(
         None => Load::Computed,
     };
     match (language, node.kind()) {
-        (Language::TypeScript, "import_statement") => {
+        // `export { createRequire } from "module"` brings it like an import. Without a path the
+        // name is one of the file, and counts where it stands.
+        (Language::TypeScript, "import_statement" | "export_statement")
+            if node.kind() == "import_statement"
+                || node.child_by_field_name("source").is_some() =>
+        {
             let mut makes_require = false;
             each_node(node, |name| {
                 makes_require |= text(name.node) == "createRequire";
