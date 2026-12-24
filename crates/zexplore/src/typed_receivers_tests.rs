@@ -733,3 +733,53 @@ fn exp_cov_002_the_keys_of_a_literal_typed_as_a_wrapper_stay_open() {
     }
     assert_eq!(wrong, Vec::<String>::new());
 }
+
+/// A path that cannot be followed may lead to `A`, whatever it ends in: a macro or `include!` may
+/// put it there.
+#[test]
+fn exp_cov_002_a_rust_path_that_cannot_be_followed_is_judged_as_a_whole() {
+    let module = "pub struct A;\nimpl A { pub fn load(&self) {} }\n";
+    let manifest = "[package]\nname = \"p\"\n[dependencies]\n";
+    let asked = |body: &str| {
+        let main = format!("pub mod a;\n{body}\n");
+        let files = [
+            ("src/a.rs", module),
+            ("src/lib.rs", main.as_str()),
+            ("Cargo.toml", manifest),
+        ];
+        not_left_open(&files, "load")
+    };
+    let mut wrong = vec![];
+    for made in [
+        "macro_rules! mk { () => { pub mod own { pub use crate::a::A as NAME; } } }\nmk!();",
+        "mod own { include!(\"gen.in\"); }",
+        "",
+    ] {
+        for name in ["String", "Vec", "Option", "u8"] {
+            for used in [
+                "pub fn f(w: own::NAME) { w.load(); }",
+                "pub fn f(w: &crate::own::NAME) { w.load(); }",
+                "pub fn f(w: own::NAME<u8>) { w.load(); }",
+                "pub fn f() { let w = own::NAME::new(); w.load(); }",
+                "pub fn f(w: ext::NAME) { w.load(); }",
+            ] {
+                let body = format!("{made}\n{used}").replace("NAME", name);
+                wrong.extend(asked(&body).map(|got| format!("{got}: {body:?}")));
+            }
+        }
+    }
+    assert_eq!(wrong, Vec::<String>::new());
+
+    // The standard library by its own path, and a name of the prelude, are still outside.
+    for ty in [
+        "String",
+        "Vec<u8>",
+        "std::string::String",
+        "::std::vec::Vec<u8>",
+        "core::option::Option<u8>",
+        "std::collections::HashMap<u8, u8>",
+    ] {
+        let got = asked(&format!("pub fn f(w: {ty}) {{ w.load(); }}"));
+        assert_eq!(got.as_deref(), Some("taken for something else"), "{ty}");
+    }
+}

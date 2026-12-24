@@ -270,7 +270,9 @@ impl<'a> World<'a> {
         }) {
             return Found::Missing;
         }
-        let is_outside = found == Found::External || self.builtin(file, scope, last);
+        // A path that cannot be followed may lead to a type of the snapshot, whatever it ends in.
+        let is_prelude = !path.contains("::") && self.builtin(file, scope, last);
+        let is_outside = found == Found::External || is_prelude;
         self.note(Key::Declared(member.to_owned()));
         match is_outside && !self.trait_methods.contains(member) {
             true => Found::External,
