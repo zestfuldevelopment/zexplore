@@ -252,14 +252,15 @@ fn exp_res_006_removal_never_disturbs_a_process_that_opens_the_index() {
         .for_each(|o| assert_eq!(o.hear(), "ready"));
     let index = dir.index("");
     let lock = File::open(lock_path(&index)).unwrap();
-    let end = Instant::now() + Duration::from_secs(30);
-    let mut removed = 0;
     let mut next = 2;
-    while removed < 40 {
-        assert!(Instant::now() < end, "only {removed} removals");
-        if lock.try_lock().is_err() {
+    for removed in 0..40 {
+        // Only a standstill ends the test, so each wait has a limit of its own. The longest one
+        // measured on hosted Windows was 0.35 s. All 40 rounds took from 11 to over 30 s there,
+        // nearly all of it for the new indexes, so a limit for all would test the disk.
+        let end = Instant::now() + Duration::from_secs(30);
+        while lock.try_lock().is_err() {
+            assert!(Instant::now() < end, "no lock after {removed} removals");
             std::thread::yield_now();
-            continue;
         }
         // The order of docs/architecture.md, "Cleaning up old indexes".
         let part = |suffix: &str| PathBuf::from(format!("{}{suffix}", index.display()));
@@ -268,7 +269,6 @@ fn exp_res_006_removal_never_disturbs_a_process_that_opens_the_index() {
             fs::remove_file(part(suffix)).unwrap();
         }
         lock.unlock().unwrap();
-        removed += 1;
         let mut w = Writer::open(&dir.0, &configuration()).unwrap();
         for _ in 0..2 {
             publish_stamped(&mut w, next, || ());
