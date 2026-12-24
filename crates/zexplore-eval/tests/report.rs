@@ -4,12 +4,15 @@
 
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
+use std::fs::File;
+use std::path::Path;
 use std::process::{Command, Output};
+use std::time::{Duration, Instant};
 
 use zexplore_eval::arms::{self, Arm};
 use zexplore_eval::digest;
 use zexplore_eval::host::TempDir;
-use zexplore_eval::ledger::{Charge, Entry, Halt, Kind, Ledger};
+use zexplore_eval::ledger::{self, Charge, Entry, Halt, Kind, Ledger};
 use zexplore_eval::limits::{self, Limits};
 use zexplore_eval::usage::Cli;
 
@@ -36,6 +39,23 @@ fn binary(cli: Cli) -> String {
 /// Input tokens of the made-up runs, in thousands.
 fn thousands(question: &str) -> u64 {
     BTreeMap::from([("b1", 100), ("b2", 200), ("b3", 600), ("n1", 50)])[question]
+}
+
+/// Waits until nobody holds the lock of the ledger in `dir`. Until it runs, a program that another
+/// test is just starting has a copy of every open file, and with it the lock of a ledger that is
+/// closed here meanwhile.
+fn unlocked(dir: &Path, limit: Duration) -> Result<(), String> {
+    let path = dir.join(ledger::FILE);
+    let file = File::options().read(true).write(true).open(path).unwrap();
+    let start = Instant::now();
+    while let Err(why) = file.try_lock() {
+        if start.elapsed() >= limit {
+            return Err(format!("the ledger stays locked: {why}"));
+        }
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    // Closing it would leave the lock to such a copy. This takes it from every one.
+    file.unlock().map_err(|e| e.to_string())
 }
 
 struct Made {
@@ -265,6 +285,7 @@ impl Made {
         } = self;
         // The ledger is locked while it is open.
         drop(ledger);
+        unlocked(dir.path(), Duration::from_secs(10)).unwrap();
         let ledger = Ledger::open(TempDir::new().unwrap().path(), false).unwrap();
         let made = Self {
             dir,
@@ -1039,6 +1060,19 @@ fn exp_cost_001_each_start_names_the_limit_reading_it_relied_on() {
     );
     let kept = std::fs::read_to_string(made.metrics()).unwrap();
     assert!(!kept.contains("opaque-name"));
+}
+
+/// The tests wait only for a lock that is held for a moment. The command does not wait at all.
+#[test]
+fn exp_cov_001_a_ledger_that_stays_locked_is_refused() {
+    let made = Made::new();
+    let why = unlocked(made.dir.path(), Duration::from_millis(100)).unwrap_err();
+    assert!(why.contains("stays locked"), "{why}");
+    let from = made.dir.path().display().to_string();
+    let out = made.report(&["collect", &from, &made.metrics()]);
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert!(!out.status.success(), "{said}");
+    assert!(said.contains("is in use by another runner"), "{said}");
 }
 
 /// Whatever stops the runner makes the last Claude reading an old one, however
