@@ -20,7 +20,8 @@ jobs:
   check:
     name: check (${{ matrix.name }})
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 30
+    # Windows takes about 27 minutes, most of it for tests that make many small files.
+    timeout-minutes: ${{ matrix.name == 'windows-x86_64' && 40 || 30 }}
     strategy:
       fail-fast: false
       matrix:
@@ -181,6 +182,9 @@ jobs:
           echo "Reader output without a network equals the run with one ($how)." >> "$GITHUB_STEP_SUMMARY"
           jq -c . out/timing.json | tee -a "$GITHUB_STEP_SUMMARY"
           grep -q 'exp_priv_001_a_query_runs_and_writes_nothing ... ok' "$log"
+          for group in members passed_on records; do
+            grep -q "^test engine::tests::$group.* ... ok" "$log"
+          done
           echo "Engine tests without a network: $(grep '^test result:' "$log" | tr -d '\r')" | tee -a "$GITHUB_STEP_SUMMARY"
           echo "Left out of this run: the table of ways (no_way_out_and_in). The workspace tests run a sample of it." |
             tee -a "$GITHUB_STEP_SUMMARY"
@@ -221,7 +225,14 @@ jobs:
       - name: Workspace tests, without the sandbox session tests
         run: |
           echo "Session tests are not part of this check; see the session-tests jobs." >> "$GITHUB_STEP_SUMMARY"
-          cargo test --workspace --locked --no-default-features
+          only_offline=()
+          if [ "$RUNNER_OS" = Windows ]; then
+            # Slow here, because they make many small files. They ran above, without a network. A
+            # test compares the two lists, so that none is left out of both (ZEXP-110).
+            only_offline=(-- --skip engine::tests::members:: --skip engine::tests::passed_on --skip engine::tests::records::)
+            echo "Left out here, run without a network above: members, passed_on and records." >> "$GITHUB_STEP_SUMMARY"
+          fi
+          cargo test --workspace --locked --no-default-features "${only_offline[@]}"
 
       # The other hosts run a sample of these tables, as part of the workspace tests.
       # The whole does not depend on the system (EXP-COV-003, ZEXP-110). A sample of the fourth layout,

@@ -1942,6 +1942,47 @@ fn exp_cov_003_a_hosted_job_runs_the_whole_table() {
     assert!(text.contains(&format!("{{ name: {host}, ")), "{host}");
 }
 
+/// EXP-PLAT-001, EXP-PRIV-001: on Windows some tests run only without a network. None may be left out
+/// of both steps.
+#[test]
+fn exp_plat_001_each_test_runs_in_one_of_the_two_steps_on_windows() {
+    let path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../.github/workflows/checks.yml"
+    );
+    let text = std::fs::read_to_string(path).unwrap();
+    let skipped = |start: &str| {
+        let mut lines = text.lines().map(str::trim).filter(|l| l.starts_with(start));
+        let line = lines.next().unwrap_or_else(|| panic!("no list {start}"));
+        assert!(lines.next().is_none(), "one list {start}");
+        let words = line.trim_end_matches(')').split_whitespace();
+        let words: Vec<_> = words.collect();
+        let after = words.windows(2).filter(|two| two[0] == "--skip");
+        after.map(|two| two[1].to_owned()).collect::<Vec<_>>()
+    };
+    let (offline, workspace) = (skipped("tests=("), skipped("only_offline=(--"));
+    assert!(!offline.is_empty() && !workspace.is_empty());
+    let own = std::env::current_exe().unwrap();
+    let list = std::process::Command::new(own).arg("--list").output();
+    let list = String::from_utf8(list.unwrap().stdout).unwrap();
+    let names: Vec<_> = list
+        .lines()
+        .filter_map(|l| l.strip_suffix(": test"))
+        .collect();
+    let is_in = |name: &str, all: &[String]| all.iter().any(|one| name.contains(one.as_str()));
+    // Each entry leaves something out, so a group that is renamed does not run twice unseen.
+    for one in offline.iter().chain(&workspace) {
+        assert!(
+            names.iter().any(|name| name.contains(one.as_str())),
+            "{one}"
+        );
+    }
+    let nowhere = names
+        .iter()
+        .filter(|n| is_in(n, &offline) && is_in(n, &workspace));
+    assert_eq!(nowhere.collect::<Vec<_>>(), Vec::<&&str>::new());
+}
+
 /// A way in which a file comes to a package. `app/sub/first.py` defines the function.
 struct Bound {
     name: &'static str,
