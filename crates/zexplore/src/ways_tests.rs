@@ -34,8 +34,57 @@ fn member(of: &str, given: &[&str]) -> String {
         .fold(of.to_owned(), |all, name| format!("{all}.{name}"))
 }
 
+/// The text with an escape for its last letter, which is the same string in both languages.
+fn escaped(text: &str) -> String {
+    let (last, _) = text.char_indices().last().unwrap();
+    format!("{}\\x{:02x}", &text[..last], text.as_bytes()[last])
+}
+
 mod typescript {
     use super::*;
+
+    /// What loads a module, as a statement before it and a call that lacks its path.
+    const LOADERS: [(&str, &str, &str); 6] = [
+        ("require", "", "require("),
+        ("require renamed", "const load = require;\n", "load("),
+        (
+            "createRequire",
+            "import { createRequire } from \"node:module\";\nconst load = createRequire(import.meta.url);\n",
+            "load(",
+        ),
+        (
+            "createRequire renamed",
+            "import { createRequire as make } from \"node:module\";\n",
+            "make(import.meta.url)(",
+        ),
+        (
+            "createRequire of a module",
+            "import * as all from \"node:module\";\n",
+            "all.createRequire(import.meta.url)(",
+        ),
+        ("import()", "", "await import("),
+    ];
+
+    /// The function is called in a module that one of them loads, by its name and as one of all.
+    fn loaded(given: &Given, from: &str) -> Vec<Text> {
+        let before = member("m", &given[..given.len().max(1) - 1]);
+        let whole = member("m", given);
+        let mut ways = vec![];
+        for (name, first, load) in LOADERS {
+            let paths = [
+                ("written", format!("\"{from}\"")),
+                ("escaped", format!("\"{}\"", escaped(from))),
+                ("computed", "process.argv[2]!".into()),
+            ];
+            for (kind, path) in paths {
+                let m = format!("{first}const m = {load}{path});\n");
+                ways.push((format!("{name}, {kind}, m.a"), format!("{m}{whole}()\n")));
+                let each = format!("{m}for (const f of Object.values({before})) (f as any)()\n");
+                ways.push((format!("{name}, {kind}, each"), each));
+            }
+        }
+        ways
+    }
 
     pub fn out() -> Vec<(Text, Given)> {
         let go = "function GO() { return 1; }\n";
@@ -288,6 +337,10 @@ mod typescript {
             );
             return ways;
         };
+        for (name, text) in loaded(given, from) {
+            ways.push((name, text));
+        }
+        let mut add = |name: &str, text: String| ways.push((name.into(), text + "\n"));
         let (whole, tail) = (member("m", given), member("MINE", rest));
         if *first == "default" {
             add(
@@ -418,6 +471,88 @@ mod python {
         ]
     }
 
+    /// What loads a module, as a statement before it and an expression with `PATH` for the path.
+    const LOADERS: [(&str, &str, &str); 14] = [
+        (
+            "import_module",
+            "from importlib import import_module\n",
+            "import_module(PATH)",
+        ),
+        (
+            "import_module renamed",
+            "from importlib import import_module as load\n",
+            "load(PATH)",
+        ),
+        (
+            "importlib renamed",
+            "import importlib as lib\n",
+            "lib.import_module(PATH)",
+        ),
+        (
+            "import_module in a name",
+            "import importlib\nload = importlib.import_module\n",
+            "load(PATH)",
+        ),
+        ("__import__", "", "__import__(PATH, fromlist=[\"x\"])"),
+        (
+            "__import__ in a name",
+            "load = __import__\n",
+            "load(PATH, fromlist=[\"x\"])",
+        ),
+        (
+            "__import__ renamed",
+            "from builtins import __import__ as load\n",
+            "load(PATH, fromlist=[\"x\"])",
+        ),
+        ("sys.modules", "import sys\n", "sys.modules[PATH]"),
+        ("sys.modules.get", "import sys\n", "sys.modules.get(PATH)"),
+        (
+            "sys renamed",
+            "import sys as system\n",
+            "system.modules[PATH]",
+        ),
+        ("modules", "from sys import modules\n", "modules[PATH]"),
+        (
+            "modules renamed",
+            "from sys import modules as table\n",
+            "table[PATH]",
+        ),
+        (
+            "modules renamed, get",
+            "from sys import modules as table\n",
+            "table.get(PATH)",
+        ),
+        (
+            "modules in a name",
+            "import sys\ntable = sys.modules\n",
+            "table[PATH]",
+        ),
+    ];
+
+    /// The function is called in a module that one of them loads, by its name and as one of all.
+    fn loaded(given: &Given, from: &str) -> Vec<Text> {
+        let before = &given[..given.len() - 1];
+        let mut ways = vec![];
+        for (name, first, load) in LOADERS {
+            let paths = [
+                ("written", format!("\"{from}\"")),
+                ("escaped", format!("\"{}\"", escaped(from))),
+                ("computed", "input()".into()),
+            ];
+            for (kind, path) in paths {
+                let load = load.replace("PATH", &path);
+                let called = member(&load, given);
+                ways.push((format!("{name}, {kind}, m.a"), format!("{first}{called}()")));
+                let named = format!("{first}m = {load}\n{}()", member("m", given));
+                ways.push((format!("{name}, {kind}, b = m, b.a"), named));
+                let all = member(&load, before);
+                let each = format!("{first}for f in vars({all}).values():\n    f()");
+                ways.push((format!("{name}, {kind}, each"), each));
+            }
+        }
+        ways
+    }
+
     /// The second module that such an import can mean. It has functions with the same names.
     pub const TWIN: &str = "twin";
 
@@ -428,7 +563,7 @@ mod python {
     pub fn out() -> Vec<(Text, Given)> {
         let go = "def GO():\n    return 1\n";
         let class = "class SPACE:\n    @staticmethod\n    def GO():\n        return 1\n";
-        let ways: [(&str, String, Given); 6] = [
+        let ways: [(&str, String, Given); 7] = [
             ("def", go.into(), vec!["GO"]),
             ("__all__", format!("__all__ = [\"GO\"]\n{go}"), vec!["GO"]),
             ("another name", format!("{go}OTHER = GO\n"), vec!["OTHER"]),
@@ -440,6 +575,11 @@ mod python {
             (
                 "globals()",
                 format!("{go}globals()[\"OTHER\"] = GO\n"),
+                vec!["OTHER"],
+            ),
+            (
+                "read from globals()",
+                format!("{go}OTHER = globals()[input()]\n"),
                 vec!["OTHER"],
             ),
             ("in a class", class.into(), vec!["SPACE", "GO"]),
@@ -625,6 +765,27 @@ mod python {
                 format!("m = __import__(\"{from}\", fromlist=[\"x\"])\n{whole}()"),
             ),
             (
+                "globals()[..]",
+                format!(
+                    "from {from} import {first}\nf = globals()[input()]\n{}()",
+                    member("f", rest)
+                ),
+            ),
+            (
+                "globals()[..] at once",
+                format!(
+                    "from {from} import {first}\n{}()",
+                    member("globals()[input()]", rest)
+                ),
+            ),
+            (
+                "vars()[..]",
+                format!(
+                    "from {from} import {first}\nf = vars()[input()]\n{}()",
+                    member("f", rest)
+                ),
+            ),
+            (
                 "import in a function",
                 format!(
                     "def run():\n    from {from} import {first} as MINE\n    return {tail}\nrun()()"
@@ -640,6 +801,7 @@ mod python {
         })
         .map(|(name, text)| (name.into(), text))
         .chain(either)
+        .chain(loaded(given, &from))
         .map(|(name, text)| (name, text + "\n"))
         .collect()
     }
