@@ -1683,10 +1683,36 @@ fn exp_cov_002_a_name_taken_out_of_a_computed_load_and_passed_on_counts_the_load
     assert_eq!(wrong, Vec::<String>::new());
 }
 
+/// The cases of a script with `load` and `save`, at the top of a project and in a folder, with
+/// another answer about `load` than the expected one. With `save_stays`, the answer about the
+/// other function must stay complete where that about `load` is open.
+fn wrong_of_script(open: &[&str], closed: &[&str], save_stays: bool) -> Vec<String> {
+    let script = "function load() { return 1; }\nfunction save() { return 2; }\n";
+    // A call of an unknown function, which leaves the file a script.
+    let run = "function run(o: any) { o.go(); }\n";
+    let cases =
+        (open.iter().map(|body| (*body, true))).chain(closed.iter().map(|body| (*body, false)));
+    let mut wrong = vec![];
+    for (body, expected) in cases {
+        let main = format!("{body}\n{run}");
+        for (first, last) in [("a.ts", "main.ts"), ("app/a.ts", "app/main.ts")] {
+            let files = [(first, script), (last, main.as_str())];
+            if is_open(&files) != expected {
+                wrong.push(format!("{first} {body}: expected open = {expected}"));
+            }
+            if expected && save_stays {
+                let save = resolved("forms", &files).ask(in_file("save", first));
+                if !unresolved(&save).0.is_empty() {
+                    wrong.push(format!("{first} {body}: save is open"));
+                }
+            }
+        }
+    }
+    wrong
+}
+
 #[test]
 fn exp_cov_002_a_value_typed_as_the_global_object_keeps_the_answer_open() {
-    let script = "function load() { return 1; }\nfunction save() { return 2; }\n";
-    let run = "function run(o: any) { o.go(); }\n";
     let open = [
         "export function f(w: Window) { return w.load(); }",
         "function f(w: Window) { w.load(); }",
@@ -1695,7 +1721,6 @@ fn exp_cov_002_a_value_typed_as_the_global_object_keeps_the_answer_open() {
         "const f = (w: Window) => w.load();",
         "function f(w: Window) { new w.load(); w.load.call(null); }",
         "class A { m(w: Window) { register(w.load); } }",
-        "class A { private readonly win: Window = window; m() { this.win.load(); } }",
         "function f(w: Window<number>) { w.load(); }",
         "declare const w: Window; w.load();",
         "let w: Window; w.load();",
@@ -1726,25 +1751,39 @@ fn exp_cov_002_a_value_typed_as_the_global_object_keeps_the_answer_open() {
         "function f(d: Document) { d.load(); }",
         "export function load2(w: Window) { w.close(); }",
     ];
-    let cases =
-        (open.iter().map(|main| (*main, true))).chain(closed.iter().map(|main| (*main, false)));
-    let mut wrong = vec![];
-    for (body, expected) in cases {
-        let main = format!("{body}\n{run}");
-        for (first, last) in [("a.ts", "main.ts"), ("app/a.ts", "app/main.ts")] {
-            let files = [(first, script), (last, main.as_str())];
-            if is_open(&files) != expected {
-                wrong.push(format!("{first} {body}: expected open = {expected}"));
-            }
-            // The other function of the script has another name, and stays complete. Unless the
-            // global object is kept, from which each of them can be had.
-            if expected && !body.contains("= window;") {
-                let save = resolved("forms", &files).ask(in_file("save", first));
-                if !unresolved(&save).0.is_empty() {
-                    wrong.push(format!("{first} {body}: save is open"));
-                }
-            }
-        }
-    }
+    let mut wrong = wrong_of_script(&open, &closed, true);
+    // The global object is kept here, from which each function can be had.
+    let kept = ["class A { private readonly win: Window = window; m() { this.win.load(); } }"];
+    wrong.extend(wrong_of_script(&kept, &[], false));
     assert_eq!(wrong, Vec::<String>::new());
+}
+
+#[test]
+fn exp_cov_002_this_in_the_head_of_a_class_is_that_of_the_script() {
+    let open = [
+        "class C extends base(this) {}",
+        "const C = class extends base(this) {};",
+        "@seal(this)\nclass C {}",
+        "class C { @seal(this) m() {} }",
+        "class C { [key(this)]() {} }",
+        "class C { [key(this)] = 1; }",
+        "class C { [key(this)]: number; }",
+        "class C { static [key(this)]() {} }",
+        "const o = { [key(this)]() {} };",
+        "const o = { [key(this)]: 1 };",
+    ];
+    let closed = [
+        "class C extends this.save {}",
+        "class C { [this.save]() {} }",
+        "class C { m() { register(this); } }",
+        "class C extends Base { m() { register(this); } }",
+        "class C { m(x = this) { register(x); } }",
+        "class C { x = register(this); }",
+        "class C { static x = register(this); }",
+        "class C { static { register(this); } }",
+        "class C { get x() { return register(this); } }",
+        "class C { x = () => register(this); }",
+        "const o = { m() { register(this); } };",
+    ];
+    assert_eq!(wrong_of_script(&open, &closed, false), Vec::<String>::new());
 }

@@ -168,7 +168,7 @@ pub(crate) fn modules(
             found.required.push(Token { text, at });
         }
         let at_top_of_this = node.start_byte() >= this_bound_to;
-        if at_top_of_this && binds_this(node) {
+        if at_top_of_this && binds_this(here) {
             this_bound_to = node.end_byte();
         }
         // At the top of a script `this` is the global object too.
@@ -406,19 +406,25 @@ fn is_dotted_name(text: &str) -> bool {
     text.contains('.') && text.split('.').all(is_name)
 }
 
-/// Whether `this` inside the node is another object than the one outside it.
-fn binds_this(node: Node) -> bool {
-    matches!(
-        node.kind(),
+/// Whether `this` inside the node is another object than the one outside it. A class is not as a
+/// whole: what it extends, its decorators and its computed keys have the `this` around it. So have
+/// those of a method.
+fn binds_this(here: At) -> bool {
+    match here.node.kind() {
         "function_declaration"
-            | "function_expression"
-            | "generator_function"
-            | "generator_function_declaration"
-            | "method_definition"
-            | "class"
-            | "class_declaration"
-            | "abstract_class_declaration"
-    )
+        | "function_expression"
+        | "generator_function"
+        | "generator_function_declaration"
+        | "class_static_block" => true,
+        _ => here.parent().is_some_and(|parent| {
+            let is = |field: &str| parent.node.child_by_field_name(field) == Some(here.node);
+            match parent.node.kind() {
+                "method_definition" => is("parameters") || is("body"),
+                "public_field_definition" => is("value"),
+                _ => false,
+            }
+        }),
+    }
 }
 
 /// The names that a pattern takes out of what the load gives, if it stands before one.
