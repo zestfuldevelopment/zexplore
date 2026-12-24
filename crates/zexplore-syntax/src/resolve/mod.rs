@@ -198,8 +198,9 @@ type TraitImpls = HashMap<Item, Vec<(usize, ScopeId)>>;
 /// What a module offers under a name, the keys that gave it, and whether a guess did.
 type Memo = HashMap<(Item, String), (Found, Vec<Key>, bool)>;
 
-/// The methods of one name below a type, and the keys of the types that were looked through.
-type Below = HashMap<(Item, String, bool), (Rc<[Item]>, bool, Rc<[Key]>)>;
+/// The methods of one name below a type, whether a field hides one, whether a limit cut some
+/// off, and the keys of the types that were looked through.
+type Below = HashMap<(Item, String, bool), (Rc<[Item]>, bool, bool, Rc<[Key]>)>;
 
 /// The method resolution order of a class, the keys that gave it, and whether a guess did.
 type Orders = HashMap<Item, (Option<Rc<[Ancestor]>>, Vec<Key>, bool)>;
@@ -614,6 +615,19 @@ impl<'a> World<'a> {
 
     fn note(&self, key: Key) {
         self.keys.borrow_mut().push(key);
+    }
+
+    /// The keys looked up after the first `noted`, each once: an answer made of two others that
+    /// share their keys would otherwise have them twice, and one made of two such four times.
+    /// The others are forgotten.
+    fn noted_since(&self, noted: usize, keep: impl Fn(&Key) -> bool) -> Vec<Key> {
+        let mut keys = self.keys.borrow_mut();
+        let mut since = keys.split_off(noted);
+        since.retain(keep);
+        since.sort();
+        since.dedup();
+        keys.extend(since.iter().cloned());
+        since
     }
 
     fn record(&self, at: Position, keys: &[Key]) {

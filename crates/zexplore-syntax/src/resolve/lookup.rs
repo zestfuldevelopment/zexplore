@@ -92,8 +92,9 @@ pub(super) struct Trail {
     /// that brought it in may bring in another from outside.
     pub guessed: bool,
     /// What modules in a cycle offered when this lookup first went through them. Going through
-    /// them again on every other way round could take for ever.
-    seen: HashMap<(Item, String), Found>,
+    /// them again on every other way round could take for ever. Where a limit cut something off,
+    /// also how many steps in that was: with fewer steps behind it, a lookup gets further.
+    seen: HashMap<(Item, String), (Found, Option<usize>)>,
 }
 
 impl Trail {
@@ -797,7 +798,10 @@ impl World<'_> {
             trail.guessed |= guessed;
             return found.clone();
         }
-        if let Some(found) = trail.seen.get(&key) {
+        let steps = trail.stack.len();
+        if let Some((found, cut_at)) = trail.seen.get(&key)
+            && cut_at.is_none_or(|cut_at| steps >= cut_at)
+        {
             let found = found.clone();
             trail.cut = true;
             return found;
@@ -807,16 +811,19 @@ impl World<'_> {
         }
         let (cut, noted) = (trail.cut, self.keys.borrow().len());
         let guessed = std::mem::take(&mut trail.guessed);
+        let limited = std::mem::take(&mut trail.limited);
         trail.cut = false;
         let found = self.offered(module, name, trail);
         trail.leave();
         if trail.cut {
-            trail.seen.insert(key, found.clone());
+            let cut_at = trail.limited.then_some(steps);
+            trail.seen.insert(key, (found.clone(), cut_at));
         } else {
-            let keys = self.keys.borrow()[noted..].to_vec();
+            let keys = self.noted_since(noted, |_| true);
             let entry = (found.clone(), keys, trail.guessed);
             self.memo.borrow_mut().insert(key, entry);
         }
+        trail.limited |= limited;
         trail.guessed |= guessed;
         trail.cut |= cut;
         found
@@ -1059,7 +1066,7 @@ impl World<'_> {
         let order = self.linearize(class, trail).map(Rc::<[Ancestor]>::from);
         trail.leave();
         if !trail.cut {
-            let keys = self.keys.borrow()[noted..].to_vec();
+            let keys = self.noted_since(noted, |_| true);
             let entry = (order.clone(), keys, trail.guessed);
             self.orders.borrow_mut().insert(class, entry);
         }
@@ -1102,6 +1109,8 @@ impl World<'_> {
             }
             order.push(next);
             if order.len() > BUDGET as usize {
+                trail.cut = true;
+                trail.limited = true;
                 return None;
             }
         }

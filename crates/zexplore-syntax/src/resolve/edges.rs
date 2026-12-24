@@ -33,27 +33,55 @@ enum Answer {
 }
 
 /// Takes back what a guess about modules, or a limit of the lookup, leaves uncertain.
-fn doubt(trail: &Trail, edges: &mut [Edge]) {
+fn doubt(trail: &Trail, edges: &mut Vec<Edge>) {
+    if trail.limited {
+        return leave_open(edges);
+    }
     for edge in edges {
-        match &mut edge.outcome {
-            // What was cut off could have declared the name.
-            Outcome::External if trail.limited => {
-                edge.outcome = Outcome::Unresolved {
-                    reason: Reason::NotFound,
-                    candidates: Vec::new(),
-                    complete: false,
-                };
-                edge.class = EvidenceClass::Unresolved;
-                continue;
-            }
-            Outcome::External | Outcome::Unresolved { .. } => continue,
-            Outcome::Dispatch { complete, .. } if trail.limited => *complete = false,
-            Outcome::Exact { .. } | Outcome::Dispatch { .. } => {}
-        }
-        if edge.class == Syntactic && (trail.guessed || trail.limited) {
+        if edge.class == Syntactic && trail.guessed && edge.outcome != Outcome::External {
             edge.class = Inferred;
         }
     }
+}
+
+/// What a limit cut off may be what the name means, so all that was found is a candidate. The
+/// index takes one such edge of each kind at one place.
+fn leave_open(edges: &mut Vec<Edge>) {
+    let mut open: Vec<Edge> = Vec::new();
+    for mut edge in edges.drain(..) {
+        let (reason, found) = match edge.outcome {
+            Outcome::Exact { to } => (Reason::Ambiguous, vec![to]),
+            Outcome::Dispatch { to, candidates, .. } => {
+                let found = std::iter::once(to).chain(candidates).collect();
+                (Reason::Ambiguous, found)
+            }
+            Outcome::External => (Reason::NotFound, Vec::new()),
+            Outcome::Unresolved {
+                reason, candidates, ..
+            } => (reason, candidates),
+        };
+        let same = |e: &&mut Edge| e.kind == edge.kind && e.name.at == edge.name.at;
+        if let Some(Edge {
+            outcome: Outcome::Unresolved { candidates, .. },
+            ..
+        }) = open.iter_mut().find(same)
+        {
+            for target in found {
+                if !candidates.contains(&target) {
+                    candidates.push(target);
+                }
+            }
+            continue;
+        }
+        edge.outcome = Outcome::Unresolved {
+            reason,
+            candidates: found,
+            complete: false,
+        };
+        edge.class = EvidenceClass::Unresolved;
+        open.push(edge);
+    }
+    *edges = open;
 }
 
 impl World<'_> {
@@ -389,7 +417,7 @@ impl World<'_> {
                 let through_trait = self.kind_of(item) == Some(SymbolKind::Interface);
                 match found {
                     Found::Items(items) if call && through_trait && items.len() == 1 => {
-                        let others = self.reached_below(item, name, false).0.to_vec();
+                        let others = self.reached_below(item, name, false, trail).0.to_vec();
                         Answer::Dispatch(items[0], others, Syntactic)
                     }
                     Found::Items(items) => Answer::To(items, Syntactic),
@@ -411,7 +439,7 @@ impl World<'_> {
                             true => Syntactic,
                             false => Inferred,
                         };
-                        self.on_instance(class, items, name, call, class_of)
+                        self.on_instance(class, items, name, call, class_of, trail)
                     }
                     // Python's `self.x = 1` makes an attribute that is no symbol.
                     Found::Missing if !call && language == Language::Python => Answer::Nothing,
@@ -618,7 +646,7 @@ impl World<'_> {
             false => Want::Value,
         };
         match self.type_member(class, name, want, trail) {
-            Found::Items(items) => self.on_instance(class, items, name, call, Inferred),
+            Found::Items(items) => self.on_instance(class, items, name, call, Inferred, trail),
             _ => Answer::Unresolved(Reason::NotFound),
         }
     }
@@ -631,6 +659,7 @@ impl World<'_> {
         name: &str,
         call: bool,
         evidence: EvidenceClass,
+        trail: &mut Trail,
     ) -> Answer {
         let [item] = items[..] else {
             return Answer::To(items, evidence);
@@ -642,7 +671,7 @@ impl World<'_> {
                 return Answer::Among(Reason::FunctionValue, items);
             }
             // So may a subtype that declares the name as a field.
-            let (below, hidden) = self.reached_below(class, name, false);
+            let (below, hidden) = self.reached_below(class, name, false, trail);
             let evidence = match hidden {
                 true => Inferred,
                 false => evidence,
@@ -767,18 +796,25 @@ impl World<'_> {
 
     /// The methods called `name` that the types below `class` run: from the object, or
     /// with `after`, from `super()` in a method of a Python class.
-    fn reached_below(&self, class: Item, name: &str, after: bool) -> (Rc<[Item]>, bool) {
+    fn reached_below(
+        &self,
+        class: Item,
+        name: &str,
+        after: bool,
+        trail: &mut Trail,
+    ) -> (Rc<[Item]>, bool) {
         if let Item::Def(f, d) = class {
             let written = &self.files[f].facts.definitions[d].name.text;
             self.note(Key::Members(written.clone()));
         }
         let key = (class, name.to_string(), after);
-        if let Some((found, hidden, types)) = self.below.borrow().get(&key) {
+        if let Some((found, hidden, limited, types)) = self.below.borrow().get(&key) {
+            trail.limited |= limited;
             self.keys.borrow_mut().extend(types.iter().cloned());
             return (found.clone(), *hidden);
         }
         let mut found = Vec::new();
-        let mut hidden = false;
+        let (mut hidden, mut limited) = (false, false);
         // For a trait, what each `impl` of it has, whatever type that is for.
         let impls = self.trait_impls.get(&class).filter(|_| !after);
         for &(file, scope) in impls.into_iter().flatten() {
@@ -806,7 +842,7 @@ impl World<'_> {
                         .iter()
                         .any(|i| self.kind_of(*i) != Some(SymbolKind::Method));
                     let members = match self.is_python(below) {
-                        true => self.python_reaches(below, class, name, after),
+                        true => self.python_reaches(below, class, name, after, &mut limited),
                         false => own,
                     };
                     found.extend(
@@ -822,23 +858,30 @@ impl World<'_> {
         let found: Rc<[Item]> = found.into();
         // Of what the walk looked up, the members of types: that covers who is a subtype of
         // whom, and many calls ask again.
-        let mut types = self.keys.borrow_mut().split_off(noted);
-        types.retain(|k| matches!(k, Key::Members(_)));
-        types.sort();
-        types.dedup();
-        self.keys.borrow_mut().extend(types.iter().cloned());
-        let entry = (found.clone(), hidden, types.into());
+        let types = self.noted_since(noted, |k| matches!(k, Key::Members(_)));
+        trail.limited |= limited;
+        let entry = (found.clone(), hidden, limited, types.into());
         self.below.borrow_mut().insert(key, entry);
         (found, hidden)
     }
 
     /// The member that an object of the Python class `object` runs: from itself, or with
-    /// `after`, from `super()` in a method of `class`.
-    fn python_reaches(&self, object: Item, class: Item, name: &str, after: bool) -> Vec<Item> {
+    /// `after`, from `super()` in a method of `class`. Sets `limited` if a limit cut that off.
+    fn python_reaches(
+        &self,
+        object: Item,
+        class: Item,
+        name: &str,
+        after: bool,
+        limited: &mut bool,
+    ) -> Vec<Item> {
+        // Each object has limits of its own, so many subtypes do not use up those of the call.
+        let trail = &mut Trail::new();
         let skip = match after {
             false => 0,
             true => {
-                let order = self.order(object, &mut Trail::new());
+                let order = self.order(object, trail);
+                *limited |= trail.limited;
                 let place = order.and_then(|o| o.iter().position(|a| *a == Ancestor::Class(class)));
                 match place {
                     Some(place) => place + 1,
@@ -846,7 +889,9 @@ impl World<'_> {
                 }
             }
         };
-        match self.python_member(object, skip, name, Want::Call, &mut Trail::new()) {
+        let found = self.python_member(object, skip, name, Want::Call, trail);
+        *limited |= trail.limited;
+        match found {
             Found::Items(items) => items,
             _ => Vec::new(),
         }
@@ -955,7 +1000,7 @@ impl World<'_> {
                         };
                         match found[..] {
                             [one] if !module => {
-                                self.on_instance(item, vec![one], name, call, evidence)
+                                self.on_instance(item, vec![one], name, call, evidence, trail)
                             }
                             _ => Answer::To(found, evidence),
                         }
@@ -997,7 +1042,7 @@ impl World<'_> {
             return Answer::To(items, Syntactic);
         };
         // In an object of a subtype, another class can come in between.
-        let (reached, _) = self.reached_below(class, name, true);
+        let (reached, _) = self.reached_below(class, name, true, trail);
         let others: Vec<Item> = reached.iter().copied().filter(|o| *o != item).collect();
         match others.is_empty() {
             true => Answer::To(items, Syntactic),
@@ -1140,7 +1185,6 @@ impl World<'_> {
             true => self.enclosing(file, import.scope),
             false => None,
         };
-        let before = out.len();
         match found {
             Found::Items(items) => {
                 // Rust imports every namespace that has the name.
@@ -1165,7 +1209,7 @@ impl World<'_> {
                 self.emit(kind, token, from, answer, out);
             }
         }
-        doubt(trail, &mut out[before..]);
+        doubt(trail, out);
         let Some(local) = &import.local_name else {
             return;
         };
@@ -1174,7 +1218,7 @@ impl World<'_> {
             && facts.language == Language::Python
             && import.module.split('.').next() == Some(local.text.as_str());
         if !head && !called.is_empty() && !called.contains(&local.text) {
-            for edge in &mut out[before..] {
+            for edge in out {
                 edge.alias = Some(local.clone());
             }
         }
@@ -1265,8 +1309,13 @@ impl World<'_> {
                 }
             });
             let mut edges = Vec::new();
-            if let Some(overridden) = overridden {
-                let answer = Answer::To(vec![overridden], Syntactic);
+            // A method that a limit hides may be replaced here.
+            let answer = match overridden {
+                Some(overridden) => Some(Answer::To(vec![overridden], Syntactic)),
+                None if trail.limited => Some(Answer::Unresolved(Reason::NotFound)),
+                None => None,
+            };
+            if let Some(answer) = answer {
                 self.emit(
                     EdgeKind::Overrides,
                     &method.name,
