@@ -1504,6 +1504,28 @@ fn exp_cov_003_a_place_that_hands_on_the_global_object_is_open_without_any_call(
             "const { 'window': w } = WINDOW;\nexport const f = w[key];",
             true,
         ),
+        // Other names that lead to a window again, and not `parents`, which is similarly named.
+        (
+            "const { parent: w } = WINDOW;\nexport const f = w[key];",
+            true,
+        ),
+        (
+            "const { 'top': w = other } = WINDOW;\nexport const f = w[key];",
+            true,
+        ),
+        ("const { frames } = WINDOW;\nexport { frames };", true),
+        ("const { opener: w } = WINDOW;\nexport { w };", true),
+        (
+            "const { document: d } = WINDOW;\nexport const f = d.defaultView[key];",
+            true,
+        ),
+        (
+            "const { document: { defaultView: w } } = WINDOW;\nexport { w };",
+            true,
+        ),
+        ("const { event: e } = WINDOW;\nexport { e };", true),
+        ("const { frameElement: e } = WINDOW;\nexport { e };", true),
+        ("const { parents: w } = WINDOW;\nexport { w };", false),
         ("const { other = WINDOW } = given;\nexport { other };", true),
         ("let w;\n({ ...w } = WINDOW);\nexport { w };", true),
         ("export const f = (k: string) => { WINDOW[k] = 1; };", false),

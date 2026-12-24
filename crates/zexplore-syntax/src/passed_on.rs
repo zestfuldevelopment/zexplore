@@ -596,12 +596,24 @@ pub(crate) fn is_global_object(name: &[u8]) -> bool {
     matches!(name, b"globalThis" | b"window" | b"self" | b"global")
 }
 
-/// Whether one of the names in the pattern is a name of the global object.
+/// Whether one of the names in the pattern can give the global object again: a name of it, or a
+/// member of a page's window that is a window too or leads to one.
 fn names_the_globals(pattern: Node, source: &[u8]) -> bool {
+    const LEAD_BACK: [&[u8]; 8] = [
+        b"defaultView",
+        b"document",
+        b"event",
+        b"frameElement",
+        b"frames",
+        b"opener",
+        b"parent",
+        b"top",
+    ];
     let mut has_one = false;
     each_node(pattern, |part| {
         let is_leaf = part.node.child_count() == 0;
-        has_one |= is_leaf && is_global_object(&source[part.node.byte_range()]);
+        let name = &source[part.node.byte_range()];
+        has_one |= is_leaf && (is_global_object(name) || LEAD_BACK.contains(&name));
         !has_one
     });
     has_one
