@@ -359,7 +359,7 @@ Any other place makes the answer partial, and the reason names it. That the reso
 
 **A string that is only the name, or a path with it, also makes the answer partial:** `ForeignKey("Article")`, `patch("app.Article")`, `load("./parse")`. Something may turn it into a use, as with a name in a [data file](#data-files). So does any string with the name in a Python annotation, such as `"list[Article]"`. The names in Python's `__all__` do not, because the resolver follows them. None of this makes the string an edge or changes a label.
 
-**A question limited to a folder** also needs the other files that the caller may read. One of them can give the subject a new name, as in `export import Other = t.Turn`, and the folder then uses only that name. So look for the subject's names there too. Each place must be one of those listed above, or a direct call, which gives no name. Any other place makes the answer partial. So does a file there in a language that the tool does not read, such as JavaScript, if its text has one of the names, or if it imports a module that offers the subject and may take more from it than members by their names. `register(require("./plugins"))` does that, and `import { load } from "./plugins"` does not. The answer then points at the definition and never names the file outside the folder. A file that the caller may not read changes nothing.
+**A question limited to a folder** also needs the other files that the caller may read. One of them can give the subject a new name, as in `export import Other = t.Turn`, and the folder then uses only that name. So look for the subject's names there too. Each place must be one of those listed above, or a direct call, which gives no name. Any other place makes the answer partial. So does a file there in a language that the tool does not read, such as JavaScript, if its text has one of the names, or if it imports a module that offers the subject and may take more from it than members by their names. `register(require("./plugins"))` does that, and `import { load } from "./plugins"` does not. A load whose path is not one written string, such as `` require(`./${name}`) ``, may be of any module and counts too. The answer then points at the definition and never names the file outside the folder. A file that the caller may not read changes nothing.
 
 **An import counts as external** only if it cannot mean a file that the caller may read. The resolver calls a module external when it finds no file for it at a usual root, a path in `tsconfig.json` or a package name of the workspace. That is no proof: Python takes a file beside the script before its own module, and a bundler can map `@/first` without a sign in the project. So compare the import with the files here by whole parts of the path:
 
@@ -375,7 +375,7 @@ A load counts like an import: `require("@/first")`, `import_module("first")` or 
 
 **What this cannot see:**
 
-- a name or a path that is put together when the program runs, such as `"Art" + "icle"`, `f"{kind}cle"` or `` require(`./${name}`) ``, if the file with it lies outside the folder or in a language that the tool does not read
+- a name that is put together when the program runs, such as `"Art" + "icle"` or `f"{kind}cle"`, if the file with it lies outside the folder or in a language that the tool does not read
 - a name in a compressed file outside the folder, or the import of a whole module in a compiled one
 - an import that gets its file from a tool under a name that no file or folder here has, such as a bundler's alias `#kit` for `src/tools.ts`
 

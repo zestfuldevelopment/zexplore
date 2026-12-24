@@ -1,8 +1,9 @@
 //! Files that no parser here reads, such as `.js`, `.vue` or `.pyx` (EXP-COV-002).
 //!
 //! Such a file can hand a whole module to a function and write none of its names:
-//! `register(require("./plugins"))`. Only the path of the module says so. A path that is computed
-//! cannot be seen, nor one in a compiled or compressed file.
+//! `register(require("./plugins"))`. Only the path of the module says so. If the path is computed,
+//! or the loader has another name, the file may load any module. Nothing can be seen in a compiled
+//! or compressed file.
 use crate::records::{decoded, last_part, module_name};
 use std::collections::BTreeSet;
 use zexplore_syntax::facts::Language;
@@ -36,8 +37,8 @@ impl Paths {
         let letters: Vec<u8> = bytes.iter().copied().filter(is_letter).collect();
         let text = String::from_utf8_lossy(&letters);
         let may_be = |text: &str| match self.language {
-            Language::Python => self.in_python(text),
-            _ => self.in_javascript(text),
+            Language::Python => may_load_any(text, &PYTHON) || self.in_python(text),
+            _ => may_load_any(text, &JAVASCRIPT) || self.in_javascript(text),
         };
         may_be(&text) || text.contains('\\') && may_be(&decoded(&letters))
     }
@@ -122,6 +123,89 @@ impl Paths {
                 })
             })
     }
+}
+
+/// What loads a module whose path is written as a string. The last character opens the argument.
+struct Loaders {
+    /// They load what they get.
+    by_path: &'static [(&'static str, char)],
+    /// They give something that loads any module, whatever stands beside them.
+    any: &'static [&'static str],
+}
+
+const JAVASCRIPT: Loaders = Loaders {
+    by_path: &[("import", '('), ("require", '(')],
+    any: &["createRequire", "importScripts"],
+};
+const PYTHON: Loaders = Loaders {
+    by_path: &[
+        ("import_module", '('),
+        ("__import__", '('),
+        ("sys.modules", '['),
+        ("sys.modules.get", '('),
+    ],
+    any: &["runpy", "module_from_spec", "from sys import modules"],
+};
+
+/// Whether the text has a load of a path that is not one written string, or keeps a loader under
+/// another name.
+fn may_load_any(text: &str, loaders: &Loaders) -> bool {
+    let is_name = |c: char| c.is_alphanumeric() || matches!(c, '_' | '$' | '.');
+    let by_path = loaders.by_path.iter().any(|(word, open)| {
+        text.match_indices(word).any(|(at, _)| {
+            let (before, after) = (&text[..at], &text[at + word.len()..]);
+            let is_part = before.ends_with(|c| is_name(c) && (c != '.' || !word.contains('.')))
+                && !before.ends_with("importlib.")
+                || after.starts_with(is_name);
+            if is_part {
+                return false;
+            }
+            match skip(after).strip_prefix(*open) {
+                Some(argument) => !starts_with_string(skip(argument)),
+                // `import` alone is a statement, and any other loader alone is a value there.
+                None => {
+                    let before = before.strip_suffix("importlib.").unwrap_or(before);
+                    *word != "import" && is_value(before, after)
+                }
+            }
+        })
+    });
+    by_path || loaders.any.iter().any(|word| text.contains(word))
+}
+
+/// The text without the white space and the comments before it.
+fn skip(text: &str) -> &str {
+    let mut text = text.trim_start();
+    loop {
+        let rest = match text {
+            _ if text.starts_with("/*") => text.split_once("*/"),
+            _ if text.starts_with("//") || text.starts_with('#') => text.split_once('\n'),
+            _ => return text,
+        };
+        let Some((_, rest)) = rest else { return "" };
+        text = rest.trim_start();
+    }
+}
+
+/// Whether the argument is one string without parts that are put in when it runs.
+fn starts_with_string(text: &str) -> bool {
+    let Some(quote) = text.chars().next().filter(|c| "\"'`".contains(*c)) else {
+        return false;
+    };
+    let Some((path, rest)) = text[1..].split_once(quote) else {
+        return false;
+    };
+    !(quote == '`' && path.contains("${")) && skip(rest).starts_with([')', ']', ','])
+}
+
+/// Whether a name stands where a value is kept or given on, and not in a sentence.
+fn is_value(before: &str, after: &str) -> bool {
+    let after = after.trim_start_matches([' ', '\t']);
+    before
+        .trim_end()
+        .ends_with(['=', '(', ',', ':', '[', '{', '?'])
+        && (after.is_empty() || after.starts_with([';', '\n', ')', ',', ']', '}', ':', '|']))
+        || before.trim_end().ends_with(" import") && after.starts_with("as ")
 }
 
 /// Whether `import *` comes next.
@@ -240,6 +324,23 @@ mod tests {
                 false,
             ),
             ("import * as p from \"..\";", false),
+            ("register(require(process.argv[2]));", true),
+            ("register(require(`./${name}`));", true),
+            ("register(require(\"./plug\" + name));", true),
+            ("export const p = await import(\n  name\n);", true),
+            ("export const p = await import(/* any */ name);", true),
+            ("const load = require;\nregister(load(name));", true),
+            ("run({ require, name });", true),
+            (
+                "import { createRequire as make } from \"node:module\";\nregister(make(url)(name));",
+                true,
+            ),
+            ("register(require(\"./other\"));", false),
+            ("register(require(/* all */ \"./other\"));", false),
+            ("const p = await import(\"./other\", options);", false),
+            ("// We require that, and import (rarely) more.", true),
+            ("// We require that, and import more.", false),
+            ("require.resolve(name);\nmy.require(name);", false),
         ] {
             assert_eq!(
                 plugins.may_be_passed_on(text.as_bytes()),
@@ -299,6 +400,21 @@ mod tests {
             ("from app.plugins import (load, save)\n", false),
             ("import app.plugins_old\n", false),
             ("@import url(\"plugins.css\");\n", false),
+            ("register(import_module(name))\n", true),
+            ("register(importlib.import_module(f\"app.{name}\"))\n", true),
+            ("register(__import__(name))\n", true),
+            ("register(sys.modules[name])\n", true),
+            ("register(sys.modules.get(name))\n", true),
+            (
+                "load = importlib.import_module\nregister(load(name))\n",
+                true,
+            ),
+            (
+                "from importlib import import_module as load\nregister(load(name))\n",
+                true,
+            ),
+            ("register(import_module(\"app.other\"))\n", false),
+            ("register(sys.modules[__name__])\n", true),
             // A licence.
             (
                 "offer to sell, import, and otherwise transfer\nthe plugins\n",
