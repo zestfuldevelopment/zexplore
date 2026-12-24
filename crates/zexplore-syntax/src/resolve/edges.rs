@@ -929,10 +929,16 @@ impl World<'_> {
                         (written.as_str(), ty)
                     }
                 };
+                // `m: ModuleType` or `m = IM(x)`: a module, and not which, whatever the file
+                // calls the type or the loader.
+                let is_module = |name: &str| name.ends_with("ModuleType") || gives_a_module(name);
                 match ty {
-                    // The type says that the value is a module, and not which.
                     Found::External
-                        if language == Language::Python && written.ends_with("ModuleType") =>
+                        if language == Language::Python
+                            && (is_module(written)
+                                || self
+                                    .imported_name(file, scope, written, 0)
+                                    .is_some_and(|name| is_module(&name))) =>
                     {
                         Answer::Unresolved(Reason::UntypedReceiver)
                     }
@@ -1409,6 +1415,7 @@ fn gives_a_module(callee: &str) -> bool {
     let (of, last) = callee.rsplit_once('.').unwrap_or(("", callee));
     matches!(
         last,
-        "import_module" | "__import__" | "module_from_spec" | "run_module" | "run_path"
+        // `getattr` gives whatever the name holds, also a module.
+        "import_module" | "__import__" | "module_from_spec" | "run_module" | "run_path" | "getattr"
     ) || matches!(last, "get" | "pop" | "setdefault") && of.ends_with("modules")
 }

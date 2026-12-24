@@ -93,7 +93,7 @@ pub(crate) fn modules(
         );
         if is_name
             && !is_only_read_from(here, language, source)
-            && !(has_builtins && is_reflected(here, language, source))
+            && !(has_builtins && is_reflected(here, source))
         {
             found.whole.insert(position(node));
         }
@@ -226,7 +226,7 @@ fn keeps_the_table(here: At, source: &[u8]) -> bool {
 /// boolean, or in `getattr(name, "member")` that reads one member as `name.member` does. The
 /// member may be a module itself, so only a double-underscore name or a result that is read
 /// from or called counts.
-fn is_reflected(name: At, language: Language, source: &[u8]) -> bool {
+fn is_reflected(name: At, source: &[u8]) -> bool {
     let mut whole = name;
     if let Some(parent) = whole.parent()
         && parent.node.kind() == "attribute"
@@ -258,8 +258,12 @@ fn is_reflected(name: At, language: Language, source: &[u8]) -> bool {
                 let is_called = outer.parent().is_some_and(|p| {
                     p.node.kind() == "call" && p.node.child_by_field_name("function") == Some(call)
                 });
+                // What is read from the member has to be used up too.
                 !is_of_the_whole
-                    && (is_dunder || is_called || is_only_read_from(outer, language, source))
+                    && (is_dunder
+                        || is_called
+                        || is_only_read_from(outer, Language::Python, source)
+                            && is_done_with(outer, false, source))
             })
         }
         _ => false,
@@ -578,7 +582,17 @@ fn gives_own_names(here: At, source: &[u8]) -> bool {
                     || p.node.kind() == "assignment" && is(p.node, "left", parent)
             });
             let key = parent.child_by_field_name("subscript");
-            !is_target && key.and_then(|k| written(k, source)).is_none()
+            let key = key.and_then(|k| written(k, source));
+            // The key may be a module that the file imports, so what it gives is followed.
+            let is_done = key.is_some_and(|k| {
+                let is_dunder = k.starts_with("__") && k.ends_with("__");
+                let read = At {
+                    node: parent,
+                    above: &here.above[..here.above.len() - 1],
+                };
+                is_done_with(read, is_dunder, source)
+            });
+            !is_target && !is_done
         }
         // `"x" in globals()`
         "comparison_operator" => {
@@ -625,6 +639,15 @@ fn without_brackets<'a, 't>(mut value: At<'a, 't>) -> At<'a, 't> {
     value
 }
 
+/// Whether all that is read from `read`, itself read by a written name, is used up where it is
+/// read. A member may be a module again. `is_dunder` says so of the name of `read`.
+fn is_done_with(mut read: At, mut is_dunder: bool, source: &[u8]) -> bool {
+    while let Some(next) = member_read(without_brackets(read), source) {
+        (read, is_dunder) = next;
+    }
+    is_dunder || is_used_up(without_brackets(read), source)
+}
+
 /// What reads a written member of `value`: `value.name`, or in Python `getattr(value, "name")`.
 /// Also whether the name has two underscores at each end.
 fn member_read<'a, 't>(value: At<'a, 't>, source: &[u8]) -> Option<(At<'a, 't>, bool)> {
@@ -653,7 +676,7 @@ fn member_read<'a, 't>(value: At<'a, 't>, source: &[u8]) -> Option<(At<'a, 't>, 
 
 /// Whether nothing keeps what is read here: it is called, stands as a statement, or a pattern
 /// takes written names out of it.
-fn is_used_up(read: At) -> bool {
+fn is_used_up(read: At, source: &[u8]) -> bool {
     let Some(parent) = read.parent() else {
         return false;
     };
@@ -664,7 +687,7 @@ fn is_used_up(read: At) -> bool {
         "expression_statement" => true,
         "variable_declarator" => {
             let pattern = parent.node.child_by_field_name("name");
-            is("value") && pattern.is_some_and(|p| names_its_members(p, 0))
+            is("value") && pattern.is_some_and(|p| names_its_members(p, source, 0))
         }
         _ => false,
     }
@@ -699,18 +722,13 @@ fn is_kept_whole(here: At, language: Language, source: &[u8], has_builtins: bool
         && node
             .child_by_field_name("function")
             .is_some_and(|f| f.kind() == "import");
-    let is_read = is_only_read_from(value, language, source)
-        || has_builtins && is_reflected(value, language, source);
+    let is_read =
+        is_only_read_from(value, language, source) || has_builtins && is_reflected(value, source);
     if is_promise || !is_read {
         return true;
     }
-    let Some((mut read, mut is_dunder)) = member_read(value, source) else {
-        return false;
-    };
-    while let Some(next) = member_read(without_brackets(read), source) {
-        (read, is_dunder) = next;
-    }
-    !is_dunder && !is_used_up(without_brackets(read))
+    member_read(value, source)
+        .is_some_and(|(read, is_dunder)| !is_done_with(read, is_dunder, source))
 }
 
 /// How deep patterns are followed into each other.
@@ -718,25 +736,29 @@ const MAX_PATTERN: u32 = 32;
 
 /// Whether the object pattern takes only members that it names, each into a name or into such a
 /// pattern again. A rest or a computed key takes members that no one can tell.
-fn names_its_members(pattern: Node, depth: u32) -> bool {
+fn names_its_members(pattern: Node, source: &[u8], depth: u32) -> bool {
     if depth > MAX_PATTERN {
         return false;
     }
+    // A name with an escape stands for another one, and nothing here decodes it.
+    let is_plain = |name: Node| !source[name.byte_range()].contains(&b'\\');
     let mut cursor = pattern.walk();
     pattern.kind() == "object_pattern"
         && (pattern.named_children(&mut cursor)).all(|part| match part.kind() {
-            "shorthand_property_identifier_pattern" | "object_assignment_pattern" | "comment" => {
-                true
-            }
+            "comment" => true,
+            "shorthand_property_identifier_pattern" => is_plain(part),
+            "object_assignment_pattern" => part.child_by_field_name("left").is_some_and(is_plain),
             "pair_pattern" => {
                 let key = part.child_by_field_name("key");
-                let is_named = key.is_some_and(|k| k.kind() == "property_identifier");
+                let is_named =
+                    key.is_some_and(|k| k.kind() == "property_identifier" && is_plain(k));
                 let mut into = part.child_by_field_name("value");
                 if into.is_some_and(|v| v.kind() == "assignment_pattern") {
                     into = into.and_then(|v| v.child_by_field_name("left"));
                 }
-                let is_followed = into
-                    .is_some_and(|v| v.kind() == "identifier" || names_its_members(v, depth + 1));
+                let is_followed = into.is_some_and(|v| {
+                    v.kind() == "identifier" || names_its_members(v, source, depth + 1)
+                });
                 is_named && is_followed
             }
             _ => false,
@@ -778,7 +800,7 @@ fn is_only_read_from(name: At, language: Language, source: &[u8]) -> bool {
         // `const { load } = ns` reads members.
         "variable_declarator" if is(parent, "value", whole) => {
             let pattern = parent.child_by_field_name("name");
-            pattern.is_some_and(|p| names_its_members(p, 0))
+            pattern.is_some_and(|p| names_its_members(p, source, 0))
         }
         _ => false,
     }
