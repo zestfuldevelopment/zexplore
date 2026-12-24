@@ -1104,10 +1104,6 @@ impl World<'_> {
                         self.note(Key::Members(written.clone()));
                     }
                     // What an instance of a Python subtype runs can be a sibling's method.
-                    let own = self.own_members(below, name).0;
-                    hidden |= own
-                        .iter()
-                        .any(|i| self.kind_of(*i) != Some(SymbolKind::Method));
                     let members = match self.is_python(below) {
                         true => {
                             let (members, guessed) =
@@ -1115,15 +1111,12 @@ impl World<'_> {
                             unread |= guessed;
                             members
                         }
-                        false => own,
+                        false => self.own_members(below, name).0,
                     };
-                    // Its class body puts something else in the method's place.
-                    hidden |= members.contains(&Item::Open);
-                    found.extend(
-                        members
-                            .into_iter()
-                            .filter(|i| self.kind_of(*i) == Some(SymbolKind::Method)),
-                    );
+                    // A field, or something that is not known, stands in the method's place.
+                    let is_method = |i: &Item| self.kind_of(*i) == Some(SymbolKind::Method);
+                    hidden |= !members.iter().all(is_method);
+                    found.extend(members.into_iter().filter(is_method));
                 }
             }
         }
@@ -1350,21 +1343,17 @@ impl World<'_> {
             return Answer::To(items, Syntactic);
         }
         // In an object of a subtype, another class can come in between.
-        let (held, in_doubt) = self.held_below(class, name, true);
-        if call && self.is_run(item) && held.iter().any(|i| !self.is_run(*i)) {
-            let others = self.reached_below(class, name, true).0;
-            let others = others.iter().copied().filter(|o| *o != item).collect();
-            return Answer::Dispatch(item, others, Inferred);
-        }
-        let (reached, in_doubt) = match call {
-            true => {
-                let (reached, _, unread) = self.reached_below(class, name, true);
-                (reached, unread)
+        let (reached, hidden, in_doubt) = match call {
+            true => self.reached_below(class, name, true),
+            false => {
+                let (held, in_doubt) = self.held_below(class, name, true);
+                (held, false, in_doubt)
             }
-            false => (held, in_doubt),
         };
         let others: Vec<Item> = reached.iter().copied().filter(|o| *o != item).collect();
         match others.is_empty() {
+            // A field there can hold any function.
+            true if hidden && self.is_run(item) => Answer::Dispatch(item, others, Inferred),
             true if in_doubt => Answer::To(items, Inferred),
             true => Answer::To(items, Syntactic),
             false if call => Answer::Dispatch(item, others, Inferred),

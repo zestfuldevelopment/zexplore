@@ -811,7 +811,10 @@ fn exp_cov_003_a_field_below_may_take_the_call_of_a_method() {
     let py = "def target(self):\n    pass\ndef targets():\n    pass\nclass Up:\n    def make(self):\n        pass\n    def run(self):\n        self.make()\nclass Low(Up):\n    make = target\nLow().run()\ntargets()\n";
     // An object of Both goes through Left, Right and Base.
     let py_super = "def target(self):\n    pass\ndef targets():\n    pass\nclass Base:\n    def make(self):\n        pass\nclass Left(Base):\n    def run(self):\n        super().make()\nclass Right(Base):\n    make = target\nclass Both(Left, Right):\n    pass\nBoth().run()\ntargets()\n";
+    // An object of Both goes through Side before Up.
+    let py_side = "def target(self):\n    pass\ndef targets():\n    pass\nclass Up:\n    def make(self):\n        pass\n    def run(self):\n        self.make()\nclass Side:\n    make = target\nclass Both(Side, Up):\n    pass\nBoth().run()\ntargets()\n";
     for (case, path, source, call) in [
+        ("py-side", "a.py", py_side, "a.py:9:"),
         ("ts", "a.ts", ts, "a.ts:5:"),
         ("ts-static", "a.ts", ts_static, "a.ts:5:"),
         ("py", "a.py", py, "a.py:9:"),

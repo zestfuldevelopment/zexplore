@@ -3,7 +3,8 @@
 # functions can run. stay has a method in Low. Other is not related: its make is a method, and its
 # stay hides nothing of Up. An object of Both goes through Left, Right and Base, so super() in Left
 # reaches what Right has, a field over shut and its own val. Below stands before Plain, so its shut
-# is not what super() in Plain reaches.
+# is not what super() in Plain reaches. An object of Mixed goes through Side before Top, so the field
+# of Side takes the call in Top. In After it stands behind Last and takes nothing.
 a.py:1 brought imports Syntactic -> b.py#brought
 a.py:30 make calls Inferred ~> a.py#Up.make
 a.py:31 draw calls Inferred ~> a.py#Up.draw
@@ -22,3 +23,7 @@ a.py:70 val references Inferred -> a.py#Base.val
 a.py:75 target references Syntactic -> a.py#target
 a.py:84 shut calls Syntactic -> a.py#Base.shut
 a.py:88 target references Syntactic -> a.py#target
+a.py:99 make calls Inferred ~> a.py#Top.make
+a.py:100 stay calls Syntactic -> a.py#Top.stay
+a.py:104 target references Syntactic -> a.py#target
+a.py:116 make calls Syntactic -> a.py#Last.make

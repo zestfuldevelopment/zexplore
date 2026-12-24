@@ -86,3 +86,35 @@ class Plain(Base):
 
 class Below(Plain):
     shut = target
+
+
+class Top:
+    def make(self):
+        pass
+
+    def stay(self):
+        pass
+
+    def run(self):
+        self.make()
+        self.stay()
+
+
+class Side:
+    make = target
+
+
+class Mixed(Side, Top):
+    pass
+
+
+class Last:
+    def make(self):
+        pass
+
+    def run(self):
+        self.make()
+
+
+class After(Last, Side):
+    pass
