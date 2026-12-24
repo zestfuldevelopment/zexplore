@@ -625,6 +625,11 @@ fn exp_cov_002_a_name_that_is_worked_out_opens_what_it_is_written_onto() {
         (of_json, "patch(f\"json.{k}\", A())", true),
         (of_json, "patch(\"json.\" + k, A())", true),
         (of_json, "patch(\"json.%s\" % k, A())", true),
+        // The last name stands in the string that the values are put into.
+        (of_json, "patch(\"%s.app\" % module, A())", true),
+        (of_json, "patch(\"%s.apps\" % module, A())", false),
+        (of_json, "patch(\"{}.app\".format(module), A())", true),
+        (of_json, "patch(\"json.{}\".format(k), A())", true),
         // Nothing of the path is written, so it is not seen.
         (of_json, "patch(target=TARGET, new=A())", false),
         // As in a test of s7commplus and in one of django: the last name is written out.
@@ -649,6 +654,67 @@ fn exp_cov_002_a_name_that_is_worked_out_opens_what_it_is_written_onto() {
         (
             of_json,
             "monkeypatch.setattr(f\"{module}.apps\", A())",
+            false,
+        ),
+        // The last value of those put in, and a variable that its function assigns once, as in
+        // three tests of django.
+        (of_json, "patch(\"%s.%s\" % (module, \"app\"), A())", true),
+        (
+            of_json,
+            "patch(\"{}.{}\".format(module, \"app\"), A())",
+            true,
+        ),
+        (of_json, "patch(\"%s.%s\" % (module, \"apps\"), A())", false),
+        (of_json, "patch(module + \".\" + \"app\", A())", true),
+        (
+            of_json,
+            "def t():\n    to = (\"os.app\")\n    with mock.patch(to):\n        pass",
+            true,
+        ),
+        (
+            of_json,
+            "def t():\n    to = \"%s.app\" % module\n    patch(to, A())",
+            true,
+        ),
+        (
+            of_json,
+            "def t(monkeypatch):\n    to = \"os.app\"\n    monkeypatch.setattr(to, A())",
+            true,
+        ),
+        (
+            of_json,
+            "def t():\n    to = \"json.%s\" % k\n    patch(to, A())",
+            true,
+        ),
+        (
+            of_json,
+            "def t():\n    to = \"os.apps\"\n    patch(to, A())\n    print(to, f(to=to))",
+            false,
+        ),
+        // Bound in another way too, or only later: the text is not what it says.
+        (
+            of_json,
+            "def t(to):\n    to = \"os.app\"\n    patch(to, A())",
+            false,
+        ),
+        (
+            of_json,
+            "def t():\n    to = \"os.app\"\n    to = other\n    patch(to, A())",
+            false,
+        ),
+        (
+            of_json,
+            "def t():\n    to = \"os.app\"\n    for to in all:\n        patch(to, A())",
+            false,
+        ),
+        (
+            of_json,
+            "def t():\n    to = \"os.app\"\n    to += k\n    patch(to, A())",
+            false,
+        ),
+        (
+            of_json,
+            "def t():\n    patch(to, A())\n    to = \"os.app\"",
             false,
         ),
         (of_box, "setattr(extlib.Box, k, A().load)", true),
