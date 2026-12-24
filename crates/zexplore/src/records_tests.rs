@@ -965,6 +965,53 @@ fn exp_cov_003_another_part_of_a_package_may_have_the_module() {
     }
 }
 
+/// EXP-COV-003: a class has what its body imports, and hands it on with itself. That holds as well if
+/// the resolver does not find the file. `first` is the module, and `firsts` the similar name.
+#[test]
+fn exp_cov_003_a_class_hands_on_what_its_body_imports() {
+    let own = "def go(): return 1\ndef other(): return 2\n";
+    for (user, is_complete) in [
+        ("class Box:\n    IMPORT\nkeep(Box)\n", false),
+        ("class Box:\n    IMPORT\nkeep(Box())\n", false),
+        (
+            "class Box:\n    IMPORT\n    def run(self):\n        keep(self)\n",
+            false,
+        ),
+        (
+            "class Box:\n    IMPORT\nclass Two(Box): pass\nkeep(Two)\n",
+            false,
+        ),
+        ("class Box:\n    IMPORT\n", false),
+        ("def run():\n    IMPORT\n    keep(locals())\n", false),
+        ("def run():\n    IMPORT\n    m.other()\n", true),
+        ("IMPORT\nm.other()\n", true),
+        ("import app.firsts as m\nclass Box: pass\nkeep(Box)\n", true),
+    ] {
+        for import in ["import app.first as m", "from app import first as m"] {
+            let user = user.replace("IMPORT", import);
+            let files = [
+                ("deep/app/__init__.py", ""),
+                ("deep/app/first.py", own),
+                ("use/third.py", user.as_str()),
+                ("use/last.py", "from use.third import Box\nkeep(Box)\n"),
+            ];
+            // The other file hands the class on where the first one only has it.
+            let files = match user.ends_with("m\n") {
+                true => &files[..],
+                false => &files[..3],
+            };
+            let question = in_file("go", "deep/app/first.py");
+            let question = with(question, "scope", json!(["use", "deep/app"]));
+            let status = resolved("class", files).ask(question).status;
+            assert_eq!(
+                status == Status::Complete,
+                is_complete,
+                "{user}: {status:?}"
+            );
+        }
+    }
+}
+
 /// EXP-COV-003: the ways in which a file can come to a package and hand it on, with and without a file
 /// in each of the packages.
 #[test]

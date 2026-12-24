@@ -62,7 +62,9 @@ pub(super) fn imports(facts: &FileFacts, found: impl Fn(Position) -> bool) -> Ve
             Some(name) => last(used) == name.text,
             None => false,
         };
-        let is_whole = whole.iter().any(is_used);
+        // A class keeps what its body imports, and hands it on with itself.
+        let is_held = name.is_some_and(|name| facts.modules.held_imports.contains(&name.at));
+        let is_whole = is_held || whole.iter().any(is_used);
         OutsideImport {
             path: String::new(),
             at: import.at,
