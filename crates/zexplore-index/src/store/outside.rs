@@ -167,7 +167,7 @@ mod tests {
             ),
             (
                 "from importlib import import_module\nuse(import_module('first'))\n",
-                "importlib|first whole",
+                "importlib whole|first whole",
             ),
             ("use(__import__(\"first\"))\n", "first whole"),
             (

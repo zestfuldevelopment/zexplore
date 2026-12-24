@@ -1,32 +1,89 @@
 //! EXP-COV-003: a function leaves its file under some name, may go through a file between, and is
 //! called once in a third file. The answer has to contain that call, or not be `complete`.
 //!
-//! The cases are the product of four tables: the ways out, through and in, and where the file
-//! between lies. A way says for which names it is possible, so these are left out:
+//! A case has one entry from each of five columns:
 //!
-//! - what the language does not allow, such as `import { default } from` without a new name,
-//! - in a `.js` file, the forms that only TypeScript has (`export =`, `import x = require`),
-//! - a question in a folder without the definition, because it finds no subject,
-//! - in TypeScript, an import that can mean two files, because the resolver takes one path for one
-//!   file. In Python, `try` and `except ImportError` can give two, and the tables have that.
+//! 1. how the defining file offers the function,
+//! 2. how the file between gets its module or one of its names,
+//! 3. how the file between hands that on,
+//! 4. how the calling file gets it,
+//! 5. how the calling file calls the function with what it got.
 //!
-//! The whole product is about 76,000 cases and needs a minute and a half on a large machine. So the test that
-//! always runs leaves most of it out. For each place of the file between it takes every pair of
-//! ways, out and through, through and in, out and in, at least once. The other test is for a change to
-//! the rules of a complete answer and takes all:
+//! No entry knows the others. It says only what it gets and what it gives, so each is crossed with
+//! each. What a language does not allow has a [`Rule`], and the tests print how many pairs each
+//! rule leaves out. The expected answer is the last line of the calling file.
+//!
+//! There are far too many cases to run all. The test that always runs takes, for each place of the
+//! file between, every pair of entries from two columns at least once. The other one takes every
+//! three and is for a change to the rules of a complete answer:
 //! `cargo test --release -p zexplore --lib -- --ignored --nocapture every_way`
+//! Both leave out the pair of columns 2 and 4, where only the other test takes every pair. Two files
+//! that each load a module meet only through what the first of them offers.
 //!
 //! Every case has a folder and names of its own, and the caller may read only that folder.
 use super::*;
+use std::collections::BTreeMap;
+use std::rc::Rc;
 use std::sync::Mutex;
 use zexplore_index::update::{Allowed, Updater};
 
 /// How a module gives the function: the names after the module, as `["ns", "GO"]` for `m.ns.GO`.
-/// None if the module itself is the function.
+/// Empty if the module itself is the function.
 type Given = Vec<&'static str>;
 
 /// The name of the way and the text.
 type Text = (String, String);
+
+/// Why two entries make no case.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Rule {
+    /// The question's folder has no file between, or a case without one is the same elsewhere.
+    NoFileBetween,
+    /// The entry reads a member or a member of a member, and what it has is the function.
+    NothingToRead,
+    /// `default` is no name that a file can have.
+    DefaultIsNoName,
+    /// Only a default export or the module itself has it.
+    NoDefault,
+    /// The form takes a name, and the file has an expression.
+    NeedsName,
+    /// The form takes an imported module.
+    NeedsModule,
+    /// An export stands at the top of the file, and not in a function.
+    NotAtTop,
+    /// A `.js` file has none of the forms that only TypeScript has.
+    OnlyTypeScript,
+    /// The path is relative, so the resolver finds it, or there is no package for it.
+    NoPackage,
+    /// The calling file is a function that gets the module, so it imports nothing.
+    GetsArgument,
+}
+
+/// What a file gets from another one.
+#[derive(Clone)]
+struct Got {
+    /// The statements before it.
+    text: String,
+    /// The expression for it.
+    it: String,
+    /// The names after it.
+    given: Given,
+    /// The names under which a Python module offers it, if it has one.
+    own: Given,
+    /// What ends the statement that the file is in.
+    end: &'static str,
+    is_module: bool,
+}
+
+type Entry = (String, Result<Got, Rule>);
+
+/// What the file between gives to the calling file.
+#[derive(Clone)]
+enum Handed {
+    Module(Given),
+    /// It calls a function of that file with it.
+    Argument(Given),
+}
 
 fn member(of: &str, given: &[&str]) -> String {
     given
@@ -64,27 +121,6 @@ mod typescript {
         ),
         ("import()", "", "await import("),
     ];
-
-    /// The function is called in a module that one of them loads, by its name and as one of all.
-    fn loaded(given: &Given, from: &str) -> Vec<Text> {
-        let before = member("m", &given[..given.len().max(1) - 1]);
-        let whole = member("m", given);
-        let mut ways = vec![];
-        for (name, first, load) in LOADERS {
-            let paths = [
-                ("written", format!("\"{from}\"")),
-                ("escaped", format!("\"{}\"", escaped(from))),
-                ("computed", "process.argv[2]!".into()),
-            ];
-            for (kind, path) in paths {
-                let m = format!("{first}const m = {load}{path});\n");
-                ways.push((format!("{name}, {kind}, m.a"), format!("{m}{whole}()\n")));
-                let each = format!("{m}for (const f of Object.values({before})) (f as any)()\n");
-                ways.push((format!("{name}, {kind}, each"), each));
-            }
-        }
-        ways
-    }
 
     pub fn out() -> Vec<(Text, Given)> {
         let go = "function GO() { return 1; }\n";
@@ -156,300 +192,384 @@ mod typescript {
             .into()
     }
 
-    /// The file between. `from` is the path of the defining file.
-    pub fn through(given: &Given, from: &str) -> Vec<(Text, Given)> {
-        let mut ways: Vec<(&str, String, Given)> = vec![];
-        let Some((first, rest)) = given.split_first() else {
-            return [
-                (
-                    "import = export =",
-                    format!("import d = require(\"{from}\");\nexport = d;\n"),
-                    vec![],
-                ),
-                (
-                    "import = export const",
-                    format!("import d = require(\"{from}\");\nexport const VIA = d;\n"),
-                    vec!["VIA"],
-                ),
-                (
-                    "export import =",
-                    format!("export import VIA = require(\"{from}\");\n"),
-                    vec!["VIA"],
-                ),
-                (
-                    "export { default as b }",
-                    format!("export {{ default as VIA }} from \"{from}\";\n"),
-                    vec!["VIA"],
-                ),
-                (
-                    "import default, export",
-                    format!("import d from \"{from}\";\nexport {{ d as VIA }};\n"),
-                    vec!["VIA"],
-                ),
-            ]
-            .map(|(name, text, given)| ((name.into(), text), given))
-            .into();
+    /// What a file gets from the module at `from`. The names are for the module and for a member.
+    pub fn entries(given: &Given, from: &str, [all, one]: [&'static str; 2]) -> Vec<Entry> {
+        let first = given.first().copied();
+        let rest: Given = given.iter().skip(1).copied().collect();
+        let got = |text: String, it: &str, given: &Given, end| Got {
+            text,
+            it: it.into(),
+            given: given.clone(),
+            own: vec![],
+            end,
+            is_module: false,
         };
-        let and = |first: &'static str| [&[first], rest].concat();
-        let in_star = member("all", given);
-        let star = format!("import * as all from \"{from}\";\n");
-        let own = format!("import {{ {first} as d }} from \"{from}\";\n");
-        if *first != "default" {
-            ways.push((
-                "export *",
-                format!("export * from \"{from}\";\n"),
-                given.clone(),
-            ));
-            ways.push((
-                "export { a }",
-                format!("export {{ {first} }} from \"{from}\";\n"),
-                given.clone(),
-            ));
-        } else {
-            ways.push((
-                "export { default }",
-                format!("export {{ default }} from \"{from}\";\n"),
-                given.clone(),
-            ));
-            ways.push((
-                "import a, export default a",
-                format!("import d from \"{from}\";\nexport default d;\n"),
-                given.clone(),
-            ));
-        }
-        ways.extend([
+        let whole = |text: String| Ok(got(text, all, given, ""));
+        let default = match first {
+            None | Some("default") => Ok(()),
+            _ => Err(Rule::NoDefault),
+        };
+        let named = first.ok_or(Rule::NothingToRead);
+        let plain = named.and_then(|name| match name {
+            "default" => Err(Rule::DefaultIsNoName),
+            name => Ok(name),
+        });
+        let star = |text: String| {
+            let got = got(text, all, given, "");
+            Ok(Got {
+                is_module: true,
+                ..got
+            })
+        };
+        let mut entries: Vec<(&str, Result<Got, Rule>)> = vec![
             (
-                "export { a as b }",
-                format!("export {{ {first} as VIA }} from \"{from}\";\n"),
-                and("VIA"),
+                "import * as m",
+                star(format!("import * as {all} from \"{from}\";\n")),
             ),
             (
-                "export { a as default }",
-                format!("export {{ {first} as default }} from \"{from}\";\n"),
-                and("default"),
+                "import * as m from // comment",
+                star(format!("import * as {all} from // mapped\n  \"{from}\";\n")),
             ),
             (
-                "export { 'a' as b }",
-                format!("export {{ \"{first}\" as VIA }} from \"{from}\";\n"),
-                and("VIA"),
+                "import * as m from /* comment */",
+                star(format!(
+                    "import * as {all} from /* mapped */ \"{from}\";\r\n"
+                )),
             ),
             (
-                "export * as ns",
-                format!("export * as ALL from \"{from}\";\n"),
-                [&["ALL"], &given[..]].concat(),
+                "import m = require",
+                star(format!("import {all} = require(\"{from}\");\n")),
             ),
             (
-                "import, export { b }",
-                format!("{own}export {{ d as VIA }};\n"),
-                and("VIA"),
+                "import m",
+                default.map(|()| got(format!("import {one} from \"{from}\";\n"), one, &rest, "")),
             ),
             (
-                "import, export default",
-                format!("{own}export default d;\n"),
-                and("default"),
+                "import().default",
+                default.map(|()| {
+                    let text = format!("const {one} = (await import(\"{from}\")).default;\n");
+                    got(text, one, &rest, "")
+                }),
             ),
             (
-                "import, export const",
-                format!("{own}export const VIA = d;\n"),
-                and("VIA"),
+                "import { a }",
+                plain.map(|a| got(format!("import {{ {a} }} from \"{from}\";\n"), a, &rest, "")),
             ),
             (
-                "import, export const, a member",
-                format!("{star}export const VIA = {in_star};\n"),
-                vec!["VIA"],
+                "import { a as b }",
+                named.map(|a| {
+                    let text = format!("import {{ {a} as {one} }} from \"{from}\";\n");
+                    got(text, one, &rest, "")
+                }),
             ),
             (
-                "import * export default a.b",
-                format!("{star}export default {in_star};\n"),
-                vec!["default"],
+                "import { 'a' as b }",
+                named.map(|a| {
+                    let text = format!("import {{ \"{a}\" as {one} }} from \"{from}\";\n");
+                    got(text, one, &rest, "")
+                }),
             ),
             (
-                "import * export { all }",
-                format!("{star}export {{ all as ALL }};\n"),
-                [&["ALL"], &given[..]].concat(),
+                "import().then(m)",
+                Ok(got(
+                    format!("import(\"{from}\").then(({all}) => {{\n"),
+                    all,
+                    given,
+                    " });",
+                )),
             ),
             (
-                "import * export default all",
-                format!("{star}export default all;\n"),
-                [&["default"], &given[..]].concat(),
+                "import().then({ a })",
+                plain.map(|a| {
+                    let text = format!("import(\"{from}\").then(({{ {a} }}) => {{\n");
+                    got(text, a, &rest, " });")
+                }),
             ),
             (
-                "export default { b: a }",
-                format!("{own}export default {{ VIA: d }};\n"),
-                [&["default", "VIA"], rest].concat(),
-            ),
-            (
-                "destructuring",
-                format!("{star}export const {{ {first}: VIA }} = all;\n"),
-                and("VIA"),
-            ),
-        ]);
-        // It gives the whole module to a function of the calling file.
-        let take = "import { TAKE } from \"../app/third\";\n";
-        ways.extend([
-            ("f(m)", format!("{take}{star}TAKE(all);\n"), vec!["TAKEN"]),
-            (
-                "f(require())",
-                format!("{take}TAKE(require(\"{from}\"));\n"),
-                vec!["TAKEN"],
-            ),
-        ]);
-        if !given.contains(&"default") {
-            ways.push((
-                "export import",
-                format!("{star}export import VIA = {in_star};\n"),
-                vec!["VIA"],
-            ));
-        }
-        ways.into_iter()
-            .map(|(name, text, given)| ((name.into(), text), given))
-            .collect()
-    }
-
-    /// The file that calls it. The call stands alone on the last line.
-    pub fn enter(given: &Given, from: &str) -> Vec<Text> {
-        if given == &["TAKEN"] {
-            let take = "export const TAKE = (o: any) =>\n(Object.values(o)[0] as any)()\n";
-            return vec![("f(m) from there".into(), take.into())];
-        }
-        let mut ways: Vec<(String, String)> = vec![];
-        let mut add = |name: &str, text: String| ways.push((name.into(), text + "\n"));
-        let modules = [
-            ("import *", format!("import * as m from \"{from}\";\n")),
-            (
-                "import = require",
-                format!("import m = require(\"{from}\");\n"),
-            ),
-            ("require()", format!("const m = require(\"{from}\");\n")),
-            (
-                "await import()",
-                format!("const m = await import(\"{from}\");\n"),
+                "import().then({ a: b })",
+                named.map(|a| {
+                    let text = format!("import(\"{from}\").then(({{ {a}: {one} }}) => {{\n");
+                    got(text, one, &rest, " });")
+                }),
             ),
         ];
-        let Some((first, rest)) = given.split_first() else {
-            for (name, m) in &modules {
-                add(name, format!("{m}m()"));
+        let mut ways: Vec<Entry> = entries.drain(..).map(|(n, e)| (n.into(), e)).collect();
+        for (name, before, load) in LOADERS {
+            for (kind, path) in [
+                ("written", format!("\"{from}\"")),
+                ("after // comment", format!("// chunk\n  \"{from}\"\n")),
+                ("escaped", format!("\"{}\"", escaped(from))),
+                ("computed", "process.argv[2]!".into()),
+            ] {
+                let text = format!("{before}const {all} = {load}{path});\n");
+                ways.push((format!("{name}, {kind}"), whole(text)));
             }
-            add("import default", format!("import d from \"{from}\";\nd()"));
-            add(
-                "await import().default",
-                format!("const m = await import(\"{from}\");\nm.default()"),
-            );
-            return ways;
-        };
-        for (name, text) in loaded(given, from) {
-            ways.push((name, text));
-        }
-        let mut add = |name: &str, text: String| ways.push((name.into(), text + "\n"));
-        let (whole, tail) = (member("m", given), member("MINE", rest));
-        if *first == "default" {
-            add(
-                "import default",
-                format!("import MINE from \"{from}\";\n{tail}()"),
-            );
-        } else {
-            let direct = member(first, rest);
-            add(
-                "import { a }",
-                format!("import {{ {first} }} from \"{from}\";\n{direct}()"),
-            );
-            for (name, m) in &modules {
-                add(
-                    &format!("{name}, {{ a }}"),
-                    format!("{m}const {{ {first} }} = m;\n{direct}()"),
-                );
-            }
-            add(
-                "import().then({ a })",
-                format!("import(\"{from}\").then(({{ {first} }}) =>\n{direct}())"),
-            );
-        }
-        add(
-            "import { a as b }",
-            format!("import {{ {first} as MINE }} from \"{from}\";\n{tail}()"),
-        );
-        add(
-            "import { 'a' as b }",
-            format!("import {{ \"{first}\" as MINE }} from \"{from}\";\n{tail}()"),
-        );
-        add(
-            "import().then(m)",
-            format!("import(\"{from}\").then((m) =>\n{whole}())"),
-        );
-        add(
-            "import().then({ a: b })",
-            format!("import(\"{from}\").then(({{ {first}: MINE }}) =>\n{tail}())"),
-        );
-        for (name, m) in &modules {
-            let last = given.last().unwrap();
-            let before = member("m", &given[..given.len() - 1]);
-            add(&format!("{name}, m.a"), format!("{m}{whole}()"));
-            add(
-                &format!("{name}, m['a']"),
-                format!("{m}{before}[\"{last}\"]()"),
-            );
-            add(
-                &format!("{name}, {{ a: b }}"),
-                format!("{m}const {{ {first}: MINE }} = m;\n{tail}()"),
-            );
-            add(
-                &format!("{name}, {{ 'a': b }}"),
-                format!("{m}const {{ \"{first}\": MINE }} = m;\n{tail}()"),
-            );
-            add(
-                &format!("{name}, b = m.a"),
-                format!("{m}const MINE = {whole};\nMINE()"),
-            );
-            // These write no name of what they call.
-            let values = format!("Object.values({before})");
-            add(
-                &format!("{name}, each"),
-                format!("{m}for (const f of {values})\nf()"),
-            );
-            let first = "const first = (o: any) => Object.values(o)[0] as any;\n";
-            add(
-                &format!("{name}, f(m)"),
-                format!("{m}{first}first({before})()"),
-            );
-            if !rest.is_empty() {
-                let inner = member("MINE", &rest[..rest.len() - 1]);
-                let taken = format!("const {{ {} }} = m;\n", format_args!("{}: MINE", given[0]));
-                let text = format!("{m}{first}{taken}first({inner})()");
-                add(&format!("{name}, {{ a: b }}, f(b)"), text);
-                let inner = member("MINE", &rest[..rest.len() - 1]);
-                let taken = format!("let MINE: any;\n({{ {}: MINE }} = m);\n", given[0]);
-                add(
-                    &format!("{name}, ({{ a: b }} = m), f(b)"),
-                    format!("{m}{first}{taken}first({inner})()"),
-                );
-                let nested = rest[..rest.len() - 1].iter().rev();
-                let nested = nested.fold("{ ...MINE }".to_owned(), |inner, name| {
-                    format!("{{ {name}: {inner} }}")
-                });
-                add(
-                    &format!("{name}, {{ a: {{ ...b }} }}"),
-                    format!(
-                        "{m}{first}const {{ {}: {nested} }} = m;\nfirst(MINE)()",
-                        given[0]
-                    ),
-                );
-                let own = format!("m[\"{}\"]", given[0]);
-                let inner = member(&own, &rest[..rest.len() - 1]);
-                add(
-                    &format!("{name}, f(m['a'])"),
-                    format!("{m}{first}first({inner})()"),
-                );
-            }
-            let copy = format!("{m}{first}const all = {{ ...{before} }};\nfirst(all)()");
-            add(&format!("{name}, {{ ...m }}"), copy);
-            add(
-                &format!("{name}, b = m"),
-                format!("{m}const all = m;\n{}()", member("all", given)),
-            );
+            let it = format!("({load}\"{from}\"))");
+            ways.push((
+                format!("{name}, no name"),
+                Ok(got(before.into(), &it, given, "")),
+            ));
         }
         ways
     }
+
+    /// How the file between hands on what it got. The first ones are one statement with the way in.
+    pub fn hands(defined: &Given, from: &str, got: Option<&Got>) -> Vec<(String, Hand)> {
+        let first = defined.first().copied();
+        let named = first.ok_or(Rule::NothingToRead);
+        let and = |name: &'static str, rest: &[&'static str]| [&[name], rest].concat();
+        let rest: Given = defined.iter().skip(1).copied().collect();
+        let direct = |text: String, given: Given| Ok((text, Handed::Module(given)));
+        let plain = match first {
+            None => Err(Rule::NothingToRead),
+            Some("default") => Err(Rule::DefaultIsNoName),
+            Some(_) => Ok(()),
+        };
+        let one = named.and_then(|a| {
+            direct(
+                format!("export {{ {a} }} from \"{from}\";\n"),
+                defined.clone(),
+            )
+        });
+        // The module itself is its default export for one that writes `export =`.
+        let a = first.unwrap_or("default");
+        let mut ways: Vec<(&str, Hand)> = vec![
+            (
+                "export *",
+                plain
+                    .and_then(|()| direct(format!("export * from \"{from}\";\n"), defined.clone())),
+            ),
+            ("export { a } from", one),
+            (
+                "export { a as b } from",
+                direct(
+                    format!("export {{ {a} as KEPT }} from \"{from}\";\n"),
+                    and("KEPT", &rest),
+                ),
+            ),
+            (
+                "export { a as default } from",
+                direct(
+                    format!("export {{ {a} as default }} from \"{from}\";\n"),
+                    and("default", &rest),
+                ),
+            ),
+            (
+                "export { 'a' as b } from",
+                direct(
+                    format!("export {{ \"{a}\" as KEPT }} from \"{from}\";\n"),
+                    and("KEPT", &rest),
+                ),
+            ),
+            (
+                "export * as ns from",
+                direct(
+                    format!("export * as KEPT from \"{from}\";\n"),
+                    and("KEPT", defined),
+                ),
+            ),
+            (
+                "export import = require",
+                direct(
+                    format!("export import KEPT = require(\"{from}\");\n"),
+                    and("KEPT", defined),
+                ),
+            ),
+        ];
+        let Some(got) = got else {
+            return ways.into_iter().map(|(n, w)| (n.into(), w)).collect();
+        };
+        let (it, given) = (&got.it, &got.given);
+        let whole = member(it, given);
+        let at_top = |statement: String, given: Given| match got.end {
+            "" => direct(got.text.clone() + &statement, given),
+            _ => Err(Rule::NotAtTop),
+        };
+        let is_name = !it.contains(['.', '(']);
+        let name = |statement: String, given| match is_name {
+            true => at_top(statement, given),
+            false => Err(Rule::NeedsName),
+        };
+        ways.extend([
+            (
+                "export { b }",
+                name(format!("export {{ {it} as KEPT }};\n"), and("KEPT", given)),
+            ),
+            (
+                "export default b",
+                at_top(format!("export default {it};\n"), and("default", given)),
+            ),
+            (
+                "export default b.a",
+                at_top(format!("export default {whole};\n"), vec!["default"]),
+            ),
+            (
+                "export const c = b",
+                at_top(format!("export const KEPT = {it};\n"), and("KEPT", given)),
+            ),
+            (
+                "export const c = b.a",
+                at_top(format!("export const KEPT = {whole};\n"), vec!["KEPT"]),
+            ),
+            (
+                "export default { c: b }",
+                at_top(
+                    format!("export default {{ KEPT: {it} }};\n"),
+                    [&["default", "KEPT"], &given[..]].concat(),
+                ),
+            ),
+            (
+                "export const { a: c } = b",
+                match given.split_first() {
+                    None => Err(Rule::NothingToRead),
+                    Some((a, rest)) => at_top(
+                        format!("export const {{ {a}: KEPT }} = {it};\n"),
+                        and("KEPT", rest),
+                    ),
+                },
+            ),
+            (
+                "export import c = b.a",
+                match given {
+                    _ if !got.is_module => Err(Rule::NeedsModule),
+                    given if given.is_empty() => Err(Rule::NothingToRead),
+                    given if given.contains(&"default") => Err(Rule::DefaultIsNoName),
+                    _ => at_top(format!("export import KEPT = {whole};\n"), vec!["KEPT"]),
+                },
+            ),
+            (
+                "export = b",
+                at_top(format!("export = {it};\n"), given.clone()),
+            ),
+            (
+                "f(b)",
+                Ok((
+                    format!(
+                        "import {{ TAKE }} from \"../app/third\";\n{}TAKE({it});{}\n",
+                        got.text, got.end
+                    ),
+                    Handed::Argument(given.clone()),
+                )),
+            ),
+        ]);
+        ways.into_iter().map(|(n, w)| (n.into(), w)).collect()
+    }
+
+    /// How a file calls the function with what it got. The call stands alone on the last line.
+    pub fn uses(got: &Got) -> Vec<(&'static str, Result<String, Rule>)> {
+        let (it, given) = (&got.it, &got.given);
+        let whole = member(it, given);
+        let some = given.split_first().ok_or(Rule::NothingToRead);
+        let last = given.split_last().ok_or(Rule::NothingToRead);
+        let last = last.map(|(last, before)| (*last, member(it, before)));
+        // A member of a member, with what stands before the function in the first of them.
+        let deep = some.and_then(|(a, rest)| match rest.split_last() {
+            None => Err(Rule::NothingToRead),
+            Some((_, between)) => Ok((*a, between)),
+        });
+        let first = "const first = (o: any) => Object.values(o)[0] as any;\n";
+        let same = "const same = (o: any) => o;\n";
+        vec![
+            ("b.a()", Ok(format!("{whole}()"))),
+            (
+                "b['a']()",
+                last.clone()
+                    .map(|(a, before)| format!("{before}[\"{a}\"]()")),
+            ),
+            (
+                "{ a } = b",
+                some.and_then(|(a, rest)| match *a {
+                    "default" => Err(Rule::DefaultIsNoName),
+                    a => Ok(format!("const {{ {a} }} = {it};\n{}()", member(a, rest))),
+                }),
+            ),
+            (
+                "{ a: c } = b",
+                some.map(|(a, rest)| {
+                    format!("const {{ {a}: KEPT }} = {it};\n{}()", member("KEPT", rest))
+                }),
+            ),
+            (
+                "{ 'a': c } = b",
+                some.map(|(a, rest)| {
+                    format!(
+                        "const {{ \"{a}\": KEPT }} = {it};\n{}()",
+                        member("KEPT", rest)
+                    )
+                }),
+            ),
+            (
+                "({ a: c } = b)",
+                some.map(|(a, rest)| {
+                    let text = format!("let KEPT: any;\n({{ {a}: KEPT }} = {it});\n");
+                    format!("{text}{}()", member("KEPT", rest))
+                }),
+            ),
+            ("c = b.a", Ok(format!("const KEPT = {whole};\nKEPT()"))),
+            (
+                "c = b",
+                Ok(format!("const KEPT = {it};\n{}()", member("KEPT", given))),
+            ),
+            ("f(b.a)()", Ok(format!("{same}same({whole})()"))),
+            // From here on, no name of what they call is written.
+            (
+                "each",
+                last.clone()
+                    .map(|(_, b)| format!("for (const f of Object.values({b}) as any[])\nf()")),
+            ),
+            (
+                "f(b)",
+                last.clone()
+                    .map(|(_, before)| format!("{first}first({before})()")),
+            ),
+            (
+                "{ ...b }",
+                last.map(|(_, before)| {
+                    format!("{first}const KEPT = {{ ...{before} }};\nfirst(KEPT)()")
+                }),
+            ),
+            (
+                "{ a: c } = b, f(c)",
+                deep.map(|(a, rest)| {
+                    let taken = format!("const {{ {a}: KEPT }} = {it};\n");
+                    format!("{first}{taken}first({})()", member("KEPT", rest))
+                }),
+            ),
+            (
+                "({ a: c } = b), f(c)",
+                deep.map(|(a, rest)| {
+                    let taken = format!("let KEPT: any;\n({{ {a}: KEPT }} = {it});\n");
+                    format!("{first}{taken}first({})()", member("KEPT", rest))
+                }),
+            ),
+            (
+                "{ a: { ...c } } = b",
+                deep.map(|(a, rest)| {
+                    let nested = rest.iter().rev();
+                    let nested = nested.fold("{ ...KEPT }".to_owned(), |inner, name| {
+                        format!("{{ {name}: {inner} }}")
+                    });
+                    format!("{first}const {{ {a}: {nested} }} = {it};\nfirst(KEPT)()")
+                }),
+            ),
+            (
+                "f(b['a'])",
+                deep.map(|(a, rest)| {
+                    let own = member(&format!("{it}[\"{a}\"]"), rest);
+                    format!("{first}first({own})()")
+                }),
+            ),
+        ]
+    }
+
+    /// The function that gets it as `o`.
+    pub fn take(call: &str) -> String {
+        format!("export const TAKE = (o: any) => {{\n{call} }};\n")
+    }
 }
+
+/// What the file between says in all, and what it gives.
+type Hand = Result<(String, Handed), Rule>;
 
 mod python {
     use super::*;
@@ -529,30 +649,6 @@ mod python {
         ),
     ];
 
-    /// The function is called in a module that one of them loads, by its name and as one of all.
-    fn loaded(given: &Given, from: &str) -> Vec<Text> {
-        let before = &given[..given.len() - 1];
-        let mut ways = vec![];
-        for (name, first, load) in LOADERS {
-            let paths = [
-                ("written", format!("\"{from}\"")),
-                ("escaped", format!("\"{}\"", escaped(from))),
-                ("computed", "input()".into()),
-            ];
-            for (kind, path) in paths {
-                let load = load.replace("PATH", &path);
-                let called = member(&load, given);
-                ways.push((format!("{name}, {kind}, m.a"), format!("{first}{called}()")));
-                let named = format!("{first}m = {load}\n{}()", member("m", given));
-                ways.push((format!("{name}, {kind}, b = m, b.a"), named));
-                let all = member(&load, before);
-                let each = format!("{first}for f in vars({all}).values():\n    f()");
-                ways.push((format!("{name}, {kind}, each"), each));
-            }
-        }
-        ways
-    }
-
     /// The second module that such an import can mean. It has functions with the same names.
     pub const TWIN: &str = "twin";
 
@@ -588,249 +684,272 @@ mod python {
             .into()
     }
 
-    /// `from` is the package and the module.
-    pub fn through(given: &Given, (package, module): (&str, &str)) -> Vec<(Text, Given)> {
+    /// What a file in the folder `own` gets from the module in the package.
+    pub fn entries(
+        given: &Given,
+        (package, module): (&'static str, &'static str),
+        own: &str,
+        [all, one]: [&'static str; 2],
+    ) -> Vec<Entry> {
         let (first, rest) = given.split_first().unwrap();
-        let and = |first: &'static str| [&[first], rest].concat();
+        let rest = rest.to_vec();
         let from = path_of(package, module);
-        let whole = member("d", given);
-        let in_all = [&["ALL"], &given[..]].concat();
-        let mut ways: Vec<(&str, String, Given)> = vec![
-            (
-                "from m import a",
-                format!("from {from} import {first}\n"),
-                given.clone(),
-            ),
-            (
-                "from m import a as b",
-                format!("from {from} import {first} as VIA\n"),
-                and("VIA"),
-            ),
-            (
-                "from m import *",
-                format!("from {from} import *\n"),
-                given.clone(),
-            ),
-            (
-                "import m as ns",
-                format!("import {from} as ALL\n"),
-                in_all.clone(),
-            ),
-            (
-                "from p import m as ns",
-                format!("from {package} import {module} as ALL\n"),
-                in_all,
-            ),
-            (
-                "b = m.a",
-                format!("import {from} as d\nVIA = {whole}\n"),
-                vec!["VIA"],
-            ),
-            (
-                "import, b = a",
-                format!("from {from} import {first} as d\nVIA = d\n"),
-                and("VIA"),
-            ),
-            (
-                "b = getattr(m, 'a')",
-                format!("import {from} as d\nVIA = getattr(d, \"{first}\")\n"),
-                and("VIA"),
-            ),
-        ];
-        // It gives the whole module to a function of the calling file.
-        let third = path_of(package, "third");
-        let take = format!("from {third} import TAKE\nimport {from} as d\nTAKE(d)\n");
-        ways.push(("f(m)", take, vec!["TAKEN"]));
-        let ways = ways
-            .into_iter()
-            .filter(|(name, ..)| !(package.is_empty() && *name == "from p import m as ns"))
-            .map(|(name, text, given)| ((name.into(), text), given));
-        let mut ways: Vec<(Text, Given)> = ways.collect();
         let twin = path_of(package, TWIN);
-        let symbols = either(
-            &format!("from {from} import {first} as VIA"),
-            &format!("from {twin} import {first} as VIA"),
-        );
-        let modules = either(
-            &format!("import {from} as ALL"),
-            &format!("import {twin} as ALL"),
-        );
-        let in_all = [&["ALL"], &given[..]].concat();
-        for ((place, symbol), (_, module)) in symbols.into_iter().zip(modules) {
-            ways.push(((format!("a in {place}"), symbol), and("VIA")));
-            ways.push(((format!("m in {place}"), module.clone()), in_all.clone()));
-            let take = format!("from {third} import TAKE\n{module}TAKE(ALL)\n");
-            ways.push(((format!("m in {place}, f(m)"), take), vec!["TAKEN"]));
-        }
-        ways
-    }
-
-    pub fn enter(given: &Given, (package, module): (&str, &str)) -> Vec<Text> {
-        if given == &["TAKEN"] {
-            let take = "def TAKE(o):\n    for f in vars(o).values():\n        f()\n";
-            return vec![("f(m) from there".into(), take.into())];
-        }
-        let (first, rest) = given.split_first().unwrap();
-        let (direct, tail) = (member(first, rest), member("MINE", rest));
-        let whole = member("m", given);
-        let from = path_of(package, module);
-        let long = member(&from, given);
-        let before = member("m", &given[..given.len() - 1]);
-        let last = given.last().unwrap();
-        let m = format!("import {from} as m\n");
-        let twin = path_of(package, TWIN);
-        let plain = either(
-            &format!("from {from} import {first}"),
-            &format!("from {twin} import {first}"),
-        );
-        let renamed = either(
-            &format!("from {from} import {first} as MINE"),
-            &format!("from {twin} import {first} as MINE"),
-        );
-        let modules = either(
-            &format!("import {from} as m"),
-            &format!("import {twin} as m"),
-        );
-        let same = "same = lambda o: o\n";
-        let mut either: Vec<Text> = vec![];
-        for ((place, text), (renamed, module)) in
-            plain.into_iter().zip(renamed.into_iter().zip(modules))
-        {
-            let (renamed, module) = (renamed.1, module.1);
-            let each = format!("for f in vars({before}).values():\n    f()");
-            either.extend([
-                (format!("a in {place}"), format!("{text}{direct}()")),
-                (
-                    format!("a in {place}, f(a)"),
-                    format!("{text}{same}same({direct})()"),
-                ),
-                (format!("a as b in {place}"), format!("{renamed}{tail}()")),
-                (
-                    format!("a as b in {place}, f(b)"),
-                    format!("{renamed}{same}same({tail})()"),
-                ),
-                (format!("m in {place}"), format!("{module}{whole}()")),
-                (format!("m in {place}, each"), format!("{module}{each}")),
-            ]);
-        }
-        [
-            ("import p.m", format!("import {from}\n{long}()")),
-            ("import p.m as m", format!("{m}{whole}()")),
+        let got = |text: String, it: &str, given: &Given, own: Given| Got {
+            text,
+            it: it.into(),
+            given: given.clone(),
+            own,
+            end: "",
+            is_module: false,
+        };
+        let whole = |text: String| Ok(got(text, all, given, vec![all]));
+        let member = |text: String| Ok(got(text, one, &rest, vec![one]));
+        let same = |text: String| Ok(got(text, first, &rest, vec![*first]));
+        let relative = match !package.is_empty() && package == own {
+            true => Ok(()),
+            false => Err(Rule::NoPackage),
+        };
+        let packaged = match package {
+            "" => Err(Rule::NoPackage),
+            _ => Ok(()),
+        };
+        let path = match package {
+            "" => vec![module],
+            _ => vec![package, module],
+        };
+        let mut entries: Vec<(String, Result<Got, Rule>)> = [
             (
-                "from .m import a",
-                format!("from .{module} import {first}\n{direct}()"),
+                "import p.m",
+                Ok(got(format!("import {from}\n"), &from, given, path)),
+            ),
+            (
+                "import p.m as m",
+                whole(format!("import {from} as {all}\n")),
             ),
             (
                 "from p import m",
-                format!("from {package} import {module} as m\n{whole}()"),
+                packaged.and_then(|()| whole(format!("from {package} import {module} as {all}\n"))),
+            ),
+            (
+                "from p import \\ m, line ends of Windows",
+                packaged.and_then(|()| {
+                    whole(format!(
+                        "from {package} import \\\r\n    {module} as {all}\r\n"
+                    ))
+                }),
+            ),
+            (
+                "from . import m",
+                relative.and_then(|()| whole(format!("from . import {module} as {all}\n"))),
+            ),
+            (
+                "from .m import a",
+                relative.and_then(|()| same(format!("from .{module} import {first}\n"))),
             ),
             (
                 "from m import a",
-                format!("from {from} import {first}\n{direct}()"),
+                same(format!("from {from} import {first}\n")),
             ),
             (
                 "from m import a as b",
-                format!("from {from} import {first} as MINE\n{tail}()"),
+                member(format!("from {from} import {first} as {one}\n")),
             ),
-            (
-                "from m import *",
-                format!("from {from} import *\n{direct}()"),
-            ),
-            ("b = m.a", format!("{m}MINE = {whole}\nMINE()")),
-            ("b = m", format!("{m}all = m\n{}()", member("all", given))),
-            (
-                "getattr(m, 'a')",
-                format!("{m}getattr({before}, \"{last}\")()"),
-            ),
-            (
-                "m.__dict__['a']",
-                format!("{m}{before}.__dict__[\"{last}\"]()"),
-            ),
-            // These write no name of what they call.
-            (
-                "each",
-                format!("{m}for f in vars({before}).values():\n    f()"),
-            ),
-            (
-                "f(m)",
-                format!("{m}first = lambda o: list(vars(o).values())[0]\nfirst({before})()"),
-            ),
-            ("vars(m)['a']", format!("{m}vars({before})[\"{last}\"]()")),
-            (
-                "import_module()",
-                format!("import importlib\nm = importlib.import_module(\"{from}\")\n{whole}()"),
-            ),
-            (
-                "__import__()",
-                format!("m = __import__(\"{from}\", fromlist=[\"x\"])\n{whole}()"),
-            ),
-            (
-                "globals()[..]",
-                format!(
-                    "from {from} import {first}\nf = globals()[input()]\n{}()",
-                    member("f", rest)
-                ),
-            ),
-            (
-                "m.__dict__[..]",
-                format!("{m}f = {before}.__dict__[input()]\nf()"),
-            ),
-            ("vars(m)[..]", format!("{m}f = vars({before})[input()]\nf()")),
-            (
-                "getattr(m, ..)",
-                format!("{m}f = getattr({before}, input())\nf()"),
-            ),
-            (
-                "f_globals[..]",
-                format!("import sys\nfrom {from} import {first}\nf = sys._getframe().f_globals[input()]\n{}()", member("f", rest)),
-            ),
-            // It finds the names of the module that defines the function `m.main`.
-            (
-                "__globals__[..]",
-                format!("{m}f = m.main.__globals__[input()]\n{}()", member("f", rest)),
-            ),
-            (
-                "__globals__[..] at once",
-                format!("{m}{}()", member("m.main.__globals__[input()]", rest)),
-            ),
-            (
-                "globals()[..] at once",
-                format!(
-                    "from {from} import {first}\n{}()",
-                    member("globals()[input()]", rest)
-                ),
-            ),
-            (
-                "vars()[..]",
-                format!(
-                    "from {from} import {first}\nf = vars()[input()]\n{}()",
-                    member("f", rest)
-                ),
-            ),
+            ("from m import *", same(format!("from {from} import *\n"))),
             (
                 "import in a function",
-                format!(
-                    "def run():\n    from {from} import {first} as MINE\n    return {tail}\nrun()()"
-                ),
+                Ok(got(
+                    format!(
+                        "def run():\n    from {from} import {first} as {one}\n    return {one}\n"
+                    ),
+                    "run()",
+                    &rest,
+                    vec![],
+                )),
             ),
         ]
-        .into_iter()
-        // Only a file in the same package has a relative path here.
-        .filter(|(name, _)| match *name {
-            "from p import m" => !package.is_empty(),
-            "from .m import a" => package == "app",
-            _ => true,
-        })
-        .map(|(name, text)| (name.into(), text))
-        .chain(either)
-        .chain(loaded(given, &from))
-        .map(|(name, text)| (name, text + "\n"))
-        .collect()
+        .map(|(name, got)| (name.into(), got))
+        .into();
+        for (place, text) in either(
+            &format!("from {from} import {first}"),
+            &format!("from {twin} import {first}"),
+        ) {
+            entries.push((format!("a in {place}"), same(text)));
+        }
+        for (place, text) in either(
+            &format!("from {from} import {first} as {one}"),
+            &format!("from {twin} import {first} as {one}"),
+        ) {
+            entries.push((format!("a as b in {place}"), member(text)));
+        }
+        for (place, text) in either(
+            &format!("import {from} as {all}"),
+            &format!("import {twin} as {all}"),
+        ) {
+            entries.push((format!("m in {place}"), whole(text)));
+        }
+        for (name, before, load) in LOADERS {
+            for (kind, path) in [
+                ("written", format!("\"{from}\"")),
+                ("on its own line", format!("\n    \"{from}\"\n")),
+                ("escaped", format!("\"{}\"", escaped(&from))),
+                ("computed", "input()".into()),
+            ] {
+                let load = load.replace("PATH", &path);
+                let text = format!("{before}{all} = {load}\n");
+                entries.push((format!("{name}, {kind}"), whole(text)));
+            }
+            let load = load.replace("PATH", &format!("\"{from}\""));
+            let no_name = got(before.into(), &load, given, vec![]);
+            entries.push((format!("{name}, no name"), Ok(no_name)));
+        }
+        entries
+    }
+
+    /// How the file between hands on what it got. `third` is the package of the calling file.
+    pub fn hands(got: &Got, third: &str) -> Vec<(String, Hand)> {
+        let (it, given) = (&got.it, &got.given);
+        let whole = member(it, given);
+        let text = |statement: String| got.text.clone() + &statement;
+        let and = |name: &'static str, rest: &[&'static str]| [&[name], rest].concat();
+        let to = |statement: String, given: Given| Ok((text(statement), Handed::Module(given)));
+        [
+            (
+                "its own name",
+                match got.own.is_empty() {
+                    true => Err(Rule::NeedsName),
+                    false => to(String::new(), [&got.own[..], given].concat()),
+                },
+            ),
+            ("c = b", to(format!("KEPT = {it}\n"), and("KEPT", given))),
+            ("c = b.a", to(format!("KEPT = {whole}\n"), vec!["KEPT"])),
+            (
+                "c = getattr(b, 'a')",
+                match given.split_first() {
+                    None => Err(Rule::NothingToRead),
+                    Some((a, rest)) => to(
+                        format!("KEPT = getattr({it}, \"{a}\")\n"),
+                        and("KEPT", rest),
+                    ),
+                },
+            ),
+            (
+                "globals()['c'] = b",
+                to(format!("globals()[\"KEPT\"] = {it}\n"), and("KEPT", given)),
+            ),
+            (
+                "f(b)",
+                Ok((
+                    format!(
+                        "from {} import TAKE\n{}TAKE({it})\n",
+                        path_of(third, "third"),
+                        got.text
+                    ),
+                    Handed::Argument(given.clone()),
+                )),
+            ),
+        ]
+        .map(|(name, hand)| (name.into(), hand))
+        .into()
+    }
+
+    /// How a file calls the function with what it got. The call stands alone on the last line.
+    pub fn uses(got: &Got) -> Vec<(&'static str, Result<String, Rule>)> {
+        let (it, given) = (&got.it, &got.given);
+        let whole = member(it, given);
+        let last = given.split_last().ok_or(Rule::NothingToRead);
+        let last = last.map(|(last, before)| (*last, member(it, before)));
+        let rest: Given = given.iter().skip(1).copied().collect();
+        let some = given.first().map(|_| ()).ok_or(Rule::NothingToRead);
+        let name = match it.contains(['.', '(', '[']) {
+            true => Err(Rule::NeedsName),
+            false => Ok(()),
+        };
+        // `f` is what the file calls `it`.
+        let own = |all: &str| Ok(format!("f = {all}[input()]\n{}()", member("f", given)));
+        let last_of = |text: &dyn Fn(&str, &str) -> String| {
+            let last = last.clone();
+            last.map(|(a, before)| text(a, &before))
+        };
+        // The names of the file that defines the function `main`.
+        let globals = format!("{it}.main.__globals__[input()]");
+        vec![
+            ("b.a()", Ok(format!("{whole}()"))),
+            ("c = b.a", Ok(format!("KEPT = {whole}\nKEPT()"))),
+            (
+                "c = b",
+                Ok(format!("KEPT = {it}\n{}()", member("KEPT", given))),
+            ),
+            (
+                "f(b.a)()",
+                Ok(format!("same = lambda o: o\nsame({whole})()")),
+            ),
+            (
+                "getattr(b, 'a')",
+                last_of(&|a, b| format!("getattr({b}, \"{a}\")()")),
+            ),
+            (
+                "b.__dict__['a']",
+                last_of(&|a, b| format!("{b}.__dict__[\"{a}\"]()")),
+            ),
+            (
+                "vars(b)['a']",
+                last_of(&|a, b| format!("vars({b})[\"{a}\"]()")),
+            ),
+            // From here on, no name of what they call is written.
+            (
+                "each",
+                last_of(&|_, b| format!("for f in vars({b}).values():\n    f()")),
+            ),
+            (
+                "f(b)",
+                last_of(&|_, b| {
+                    format!("first = lambda o: list(vars(o).values())[0]\nfirst({b})()")
+                }),
+            ),
+            (
+                "c = b.__dict__[..]",
+                last_of(&|_, b| format!("f = {b}.__dict__[input()]\nf()")),
+            ),
+            (
+                "c = vars(b)[..]",
+                last_of(&|_, b| format!("f = vars({b})[input()]\nf()")),
+            ),
+            (
+                "c = getattr(b, ..)",
+                last_of(&|_, b| format!("f = getattr({b}, input())\nf()")),
+            ),
+            ("c = globals()[..]", name.and_then(|()| own("globals()"))),
+            (
+                "globals()[..]()",
+                name.map(|()| format!("{}()", member("globals()[input()]", given))),
+            ),
+            ("c = vars()[..]", name.and_then(|()| own("vars()"))),
+            (
+                "c = f_globals[..]",
+                name.and_then(|()| own("sys._getframe().f_globals"))
+                    .map(|text| format!("import sys\n{text}")),
+            ),
+            (
+                "c = __globals__[..]",
+                some.map(|()| format!("f = {globals}\n{}()", member("f", &rest))),
+            ),
+            (
+                "__globals__[..]()",
+                some.map(|()| format!("{}()", member(&globals, &rest))),
+            ),
+        ]
+    }
+
+    /// The function that gets it as `o`.
+    pub fn take(call: &str) -> String {
+        let lines: Vec<String> = call.lines().map(|line| format!("    {line}")).collect();
+        format!("def TAKE(o):\n{}\n", lines.join("\n"))
     }
 }
 
 /// Where the file between lies.
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum Between {
     /// In the folder that the question is about, like the other two.
     Inside,
@@ -847,6 +966,31 @@ enum Between {
     OutsideUnknown,
 }
 
+use Between::{Inside, Mapped, Outside, OutsideUnknown, Unknown, Unread};
+
+impl Between {
+    const ALL: [Between; 6] = [Inside, Outside, Unread, Mapped, Unknown, OutsideUnknown];
+
+    fn name(self) -> &'static str {
+        match self {
+            Inside => "the file between inside",
+            Outside => "the file between outside",
+            Unread => "the file between unread",
+            Mapped => "a path that is mapped",
+            Unknown => "a path that nobody maps",
+            OutsideUnknown => "outside, by a path that nobody maps",
+        }
+    }
+
+    fn is_inside(self) -> bool {
+        matches!(self, Inside | Mapped | Unknown)
+    }
+
+    fn folder(self) -> &'static str {
+        if self.is_inside() { "app" } else { "lib" }
+    }
+}
+
 struct Case {
     name: String,
     files: Vec<(String, String)>,
@@ -854,156 +998,429 @@ struct Case {
     user: String,
 }
 
-fn cases() -> Vec<Case> {
-    use Between::{Inside, Mapped, Outside, OutsideUnknown, Unknown, Unread};
-    let mut cases = vec![];
-    for between in [Inside, Outside, Unread, Mapped, Unknown, OutsideUnknown] {
-        let place = match between {
-            Inside => "the file between inside",
-            Outside => "the file between outside",
-            Unread => "the file between unread",
-            Mapped => "a path that is mapped",
-            Unknown => "a path that nobody maps",
-            OutsideUnknown => "outside, by a path that nobody maps",
+/// The columns of the table.
+const OUT: usize = 0;
+const LOAD: usize = 1;
+const HAND: usize = 2;
+const ENTER: usize = 3;
+const USE: usize = 4;
+
+/// The number of an entry in each column.
+type Row = [usize; 5];
+
+/// Builds the cases of one language and one place.
+struct Table {
+    is_python: bool,
+    between: Between,
+    out: Vec<(Text, Given)>,
+    /// The entries that were built, by what the module gives and where it lies.
+    entries: BTreeMap<(Given, &'static str), Rc<Vec<Entry>>>,
+}
+
+/// A way through that has no file between, and those that have their own way in.
+const NO_FILE: usize = 0;
+
+impl Table {
+    fn new(is_python: bool, between: Between) -> Table {
+        let out = match is_python {
+            true => python::out(),
+            false => typescript::out(),
         };
-        let folder = if matches!(between, Inside | Mapped | Unknown) {
-            "app"
-        } else {
-            "lib"
-        };
-        let from = |file: &str| match between {
-            Mapped | Unknown => format!("@/{file}"),
-            _ => format!("../{folder}/{file}"),
-        };
-        let first = match between {
-            Unknown | OutsideUnknown => "@/first",
-            _ => "../app/first",
-        };
-        for ((out, own), given) in typescript::out() {
-            let mut ways = vec![];
-            if matches!(between, Inside | Mapped | Unknown) {
-                let own_file = match between {
-                    Mapped | Unknown => "@/first".to_owned(),
-                    _ => "./first".into(),
-                };
-                ways.push((None, given.clone(), own_file));
-            }
-            let through = typescript::through(&given, first);
-            ways.extend(
-                through
-                    .into_iter()
-                    .map(|(text, given)| (Some(text), given, from("second"))),
-            );
-            for (through, given, from) in ways {
-                let extension = if between == Unread { "js" } else { "ts" };
-                if let (Unread, Some((_, text))) = (between, &through)
-                    && ["= require", "export =", "export import"]
-                        .iter()
-                        .any(|form| text.contains(form))
-                {
-                    continue;
-                }
-                for (enter, user) in typescript::enter(&given, &from) {
-                    let mut files = vec![
-                        ("app/first.ts".into(), own.clone()),
-                        ("app/third.ts".into(), user),
-                    ];
-                    if between == Mapped {
-                        let paths =
-                            "{\"compilerOptions\": {\"paths\": {\"@/*\": [\"./app/*\"]}}}\n";
-                        files.push(("tsconfig.json".into(), paths.into()));
-                    }
-                    let mut name = format!("{place}: {out} | ");
-                    if let Some((way, text)) = &through {
-                        name += way;
-                        files.push((format!("{folder}/second.{extension}"), text.clone()));
-                    }
-                    let name = name + " | " + &enter;
-                    cases.push(Case {
-                        name,
-                        files,
-                        user: "app/third.ts".into(),
-                    });
-                }
-            }
+        Table {
+            is_python,
+            between,
+            out,
+            entries: BTreeMap::new(),
         }
-        for ((out, own), given) in python::out() {
-            let defined = given.clone();
-            // The names of the packages are the case's own, so that no other case has them.
-            let mut ways = vec![];
-            let own_package = if matches!(between, Mapped | Unknown) {
-                ""
-            } else {
-                "app"
-            };
-            let module = |module| {
-                (
-                    if matches!(between, Mapped | Unknown) {
-                        ""
-                    } else {
-                        folder
-                    },
-                    module,
-                )
-            };
-            if matches!(between, Inside | Mapped | Unknown) {
-                ways.push((None, given.clone(), (own_package, "first")));
+    }
+
+    /// How many entries each column has.
+    fn sizes(&mut self) -> Row {
+        let (hands, entries) = match self.is_python {
+            true => {
+                let entries = self.enter(&vec!["GO", "GO"], "first");
+                let got = entries[1].1.clone().unwrap();
+                (python::hands(&got, "app").len(), entries.len())
             }
+            false => {
+                let entries = self.enter(&vec!["GO", "GO"], "first");
+                let got = entries[0].1.clone().unwrap();
+                (
+                    typescript::hands(&vec!["GO"], "", Some(&got)).len(),
+                    entries.len(),
+                )
+            }
+        };
+        let got = Got {
+            text: String::new(),
+            it: "o".into(),
+            given: vec!["GO", "GO"],
+            own: vec![],
+            end: "",
+            is_module: false,
+        };
+        let uses = match self.is_python {
+            true => python::uses(&got).len(),
+            false => typescript::uses(&got).len(),
+        };
+        [self.out.len(), entries, hands + 1, entries, uses]
+    }
+
+    /// The numbers of the plain entries in each column.
+    fn plain(&mut self) -> [Vec<usize>; 5] {
+        let given = vec!["GO", "GO"];
+        let entries = self.enter(&given, "first");
+        let got = entries
+            .iter()
+            .find_map(|(_, got)| got.clone().ok())
+            .unwrap();
+        let hands = match self.is_python {
+            true => python::hands(&got, "app"),
+            false => typescript::hands(&given, "", Some(&got)),
+        };
+        let entries: Vec<String> = entries.iter().map(|(name, _)| name.clone()).collect();
+        let no_file = [String::new()].into_iter();
+        let names = [
+            self.out.iter().map(|((name, _), _)| name.clone()).collect(),
+            entries.clone(),
+            no_file
+                .chain(hands.into_iter().map(|(name, _)| name))
+                .collect(),
+            entries,
+            self.uses(&got)
+                .into_iter()
+                .map(|(name, _)| name.into())
+                .collect(),
+        ];
+        let mut column = 0;
+        names.map(|names: Vec<String>| {
+            let all = names.iter().enumerate();
+            let plain = all
+                .filter(|(_, name)| is_plain(column, name))
+                .map(|(n, _)| n)
+                .collect();
+            column += 1;
+            plain
+        })
+    }
+
+    /// Where the calling file (`second` or `first`), or the file between, finds a module.
+    fn path(&self, module: &'static str, is_between: bool) -> String {
+        let folder = self.between.folder();
+        match (self.between, module, is_between) {
+            (Unknown | OutsideUnknown, "first", true) => "@/first".into(),
+            (_, "first", true) => "../app/first".into(),
+            (Mapped | Unknown, ..) => format!("@/{module}"),
+            (_, "first", _) => "./first".into(),
+            _ => format!("../{folder}/{module}"),
+        }
+    }
+
+    fn package(&self, module: &'static str, is_between: bool) -> &'static str {
+        match (self.between, module, is_between) {
+            (Mapped | Unknown, ..) => "",
             // `first` is not above the outermost package of `lib`, nor at a usual root.
-            let first = if between == OutsideUnknown {
-                ""
-            } else {
-                own_package
-            };
-            let through = python::through(&given, (first, "first"));
-            ways.extend(
-                through
-                    .into_iter()
-                    .map(|(text, given)| (Some(text), given, module("second"))),
-            );
-            for (through, given, from) in ways {
-                let extension = if between == Unread { "pyx" } else { "py" };
-                for (enter, user) in python::enter(&given, from) {
-                    let mut files = vec![
-                        ("app/first.py".into(), own.clone()),
-                        ("app/third.py".into(), user),
-                        ("app/__init__.py".into(), String::new()),
-                        ("lib/__init__.py".into(), String::new()),
-                    ];
-                    // A folder with scripts is no package.
-                    files.retain(|(path, _)| between != Mapped || path != "app/__init__.py");
-                    // The twin of the module that the file imports lies beside it.
-                    if files[1].1.contains(python::TWIN) {
-                        let beside = if through.is_some() { folder } else { "app" };
-                        files.push((format!("{beside}/twin.py"), python::twin(&given)));
+            (OutsideUnknown, "first", true) => "",
+            (_, "first", _) => "app",
+            _ => self.between.folder(),
+        }
+    }
+
+    /// What the calling file can get.
+    fn enter(&mut self, given: &Given, module: &'static str) -> Rc<Vec<Entry>> {
+        let key = (given.clone(), module);
+        if let Some(found) = self.entries.get(&key) {
+            return found.clone();
+        }
+        let names = ["m", "MINE"];
+        let entries = match self.is_python {
+            true => python::entries(given, (self.package(module, false), module), "app", names),
+            false => typescript::entries(given, &self.path(module, false), names),
+        };
+        let entries = Rc::new(entries);
+        self.entries.insert(key, entries.clone());
+        entries
+    }
+
+    /// What the file between can get.
+    fn load(&mut self, given: &Given) -> Rc<Vec<Entry>> {
+        let key = (given.clone(), "between");
+        if let Some(found) = self.entries.get(&key) {
+            return found.clone();
+        }
+        let names = ["ALL", "VIA"];
+        let folder = self.between.folder();
+        let entries = match self.is_python {
+            true => python::entries(given, (self.package("first", true), "first"), folder, names),
+            false => typescript::entries(given, &self.path("first", true), names),
+        };
+        let entries = Rc::new(entries);
+        self.entries.insert(key, entries.clone());
+        entries
+    }
+
+    /// The case, and which of its columns count for it.
+    fn case(&mut self, row: Row) -> Result<(Case, [bool; 5]), Rule> {
+        let mut counts = [true; 5];
+        let ((out, own), defined) = self.out[row[OUT]].clone();
+        let mut names = vec![out];
+        let mut second = None;
+        let mut handed = Handed::Module(defined.clone());
+        if row[HAND] == NO_FILE {
+            if !self.between.is_inside() {
+                return Err(Rule::NoFileBetween);
+            }
+            counts[LOAD] = false;
+            names.push(String::new());
+        } else {
+            let entries = self.load(&defined);
+            let (load, got) = &entries[row[LOAD]];
+            let hand = row[HAND] - 1;
+            let (name, given) = match self.is_python {
+                true => python::hands(
+                    got.as_ref().map_err(|rule| *rule)?,
+                    self.package("third", false),
+                )
+                .swap_remove(hand),
+                false => {
+                    let from = self.path("first", true);
+                    let mut direct = typescript::hands(&defined, &from, None);
+                    // These have their own way in.
+                    if hand < direct.len() {
+                        counts[LOAD] = false;
+                        direct.swap_remove(hand)
+                    } else {
+                        let got = got.as_ref().map_err(|rule| *rule)?;
+                        typescript::hands(&defined, &from, Some(got)).swap_remove(hand)
                     }
-                    let mut name = format!("{place}: python {out} | ");
-                    if let Some((way, text)) = &through {
-                        name += way;
-                        files.push((format!("{folder}/second.{extension}"), text.clone()));
-                        let own = ("app/twin.py".to_owned(), python::twin(&defined));
-                        if text.contains(python::TWIN) && !files.iter().any(|f| f.0 == own.0) {
-                            files.push(own);
+                }
+            };
+            let (text, given) = given?;
+            names.push(match counts[LOAD] {
+                true => format!("{load} | {name}"),
+                false => name,
+            });
+            let only = ["= require", "export =", "export import"];
+            if self.between == Unread && !self.is_python && only.iter().any(|w| text.contains(w)) {
+                return Err(Rule::OnlyTypeScript);
+            }
+            second = Some(text);
+            handed = given;
+        }
+        let module = if second.is_some() { "second" } else { "first" };
+        let (user, given) = match handed {
+            Handed::Module(given) => {
+                let entries = self.enter(&given, module);
+                let (enter, got) = &entries[row[ENTER]];
+                let got = got.clone()?;
+                names.push(enter.clone());
+                let (name, call) = self.uses(&got).swap_remove(row[USE]);
+                names.push(name.into());
+                (format!("{}{}{}\n", got.text, call?, got.end), given)
+            }
+            Handed::Argument(given) => {
+                counts[ENTER] = false;
+                let got = Got {
+                    text: String::new(),
+                    it: "o".into(),
+                    given: given.clone(),
+                    own: vec![],
+                    end: "",
+                    is_module: false,
+                };
+                let (name, call) = self.uses(&got).swap_remove(row[USE]);
+                names.push(name.into());
+                let text = match self.is_python {
+                    true => python::take(&call?),
+                    false => typescript::take(&call?),
+                };
+                (text, given)
+            }
+        };
+        let folder = self.between.folder();
+        let files = match self.is_python {
+            true => self.python_files(own, user, second, folder, (&defined, &given)),
+            false => {
+                let mut files = vec![("app/first.ts".into(), own), ("app/third.ts".into(), user)];
+                if self.between == Mapped {
+                    let paths = "{\"compilerOptions\": {\"paths\": {\"@/*\": [\"./app/*\"]}}}\n";
+                    files.push(("tsconfig.json".into(), paths.into()));
+                }
+                let extension = if self.between == Unread { "js" } else { "ts" };
+                files.extend(second.map(|text| (format!("{folder}/second.{extension}"), text)));
+                files
+            }
+        };
+        let language = if self.is_python { "python " } else { "" };
+        let name = format!("{}: {language}{}", self.between.name(), names.join(" | "));
+        let user = files[1].0.clone();
+        Ok((Case { name, files, user }, counts))
+    }
+
+    fn uses(&self, got: &Got) -> Vec<(&'static str, Result<String, Rule>)> {
+        match self.is_python {
+            true => python::uses(got),
+            false => typescript::uses(got),
+        }
+    }
+
+    fn python_files(
+        &self,
+        own: String,
+        user: String,
+        second: Option<String>,
+        folder: &str,
+        (defined, given): (&Given, &Given),
+    ) -> Vec<(String, String)> {
+        let mut files = vec![
+            ("app/first.py".to_owned(), own),
+            ("app/third.py".into(), user),
+            ("app/__init__.py".into(), String::new()),
+            ("lib/__init__.py".into(), String::new()),
+        ];
+        // A folder with scripts is no package.
+        files.retain(|(path, _)| self.between != Mapped || path != "app/__init__.py");
+        // The twin of the module that a file imports lies beside it.
+        let mut twins: BTreeMap<String, String> = BTreeMap::new();
+        if files[1].1.contains(python::TWIN) {
+            let beside = if second.is_some() { folder } else { "app" };
+            *twins.entry(format!("{beside}/twin.py")).or_default() += &python::twin(given);
+        }
+        if second
+            .as_ref()
+            .is_some_and(|text| text.contains(python::TWIN))
+        {
+            *twins.entry("app/twin.py".into()).or_default() += &python::twin(defined);
+        }
+        let extension = if self.between == Unread { "pyx" } else { "py" };
+        files.extend(second.map(|text| (format!("{folder}/second.{extension}"), text)));
+        files.extend(twins);
+        files
+    }
+}
+
+/// The entries that the engine is known to see through, for the columns that a combination does not
+/// name. With another one the answer could be incomplete because of that, and hide a wrong one.
+fn is_plain(column: usize, name: &str) -> bool {
+    let plain: &[&str] = match column {
+        OUT => &["export function", "export default function", "def"],
+        LOAD | ENTER => &[
+            "import { a }",
+            "import m",
+            "import * as m",
+            "from m import a",
+            "import p.m as m",
+        ],
+        HAND => &["", "export *", "export { a } from", "its own name"],
+        _ => &["b.a()", "f(b)"],
+    };
+    plain.contains(&name)
+}
+
+/// How many cases a combination gets.
+#[derive(Clone, Copy, PartialEq)]
+enum Fill {
+    /// One with plain entries in the other columns, which take turns.
+    One,
+    /// One with each of them.
+    Each,
+}
+
+/// The cases of one language and place in which each combination of entries from these columns is
+/// there, and how many combinations each rule leaves out.
+fn cover(mut table: Table, columns: &[(&[usize], Fill)]) -> (Vec<Case>, BTreeMap<Rule, usize>) {
+    let (mut cases, mut left_out) = (vec![], BTreeMap::new());
+    let sizes = table.sizes();
+    let plain = table.plain();
+    let mut seen = std::collections::HashSet::new();
+    for (own, fill) in columns {
+        let others: Vec<usize> = (0..5).filter(|column| !own.contains(column)).collect();
+        let all: usize = others.iter().map(|column| sizes[*column]).product();
+        let few: usize = others.iter().map(|column| plain[*column].len()).product();
+        let count: usize = own.iter().map(|column| sizes[*column]).product();
+        for number in 0..count {
+            let mut row = [0; 5];
+            let mut rest = number;
+            for column in *own {
+                row[*column] = rest % sizes[*column];
+                rest /= sizes[*column];
+            }
+            let (mut rule, mut is_there) = (None, false);
+            // If no plain ones fit, any do. Only then is the combination left out.
+            for step in 0..few + all {
+                if is_there && (*fill == Fill::One || step >= few) {
+                    break;
+                }
+                let mut rest = if step < few {
+                    (number + step) % few
+                } else {
+                    step - few
+                };
+                for column in &others {
+                    let (size, from) = match step < few {
+                        true => (plain[*column].len(), Some(&plain[*column])),
+                        false => (sizes[*column], None),
+                    };
+                    row[*column] = from.map_or(rest % size, |plain| plain[rest % size]);
+                    rest /= size;
+                }
+                match table.case(row) {
+                    Ok((case, counts)) if own.iter().all(|column| counts[*column]) => {
+                        is_there = true;
+                        for column in 0..5 {
+                            row[column] = if counts[column] {
+                                row[column]
+                            } else {
+                                usize::MAX
+                            };
+                        }
+                        if seen.insert(row) {
+                            cases.push(case);
                         }
                     }
-                    let name = name + " | " + &enter;
-                    cases.push(Case {
-                        name,
-                        files,
-                        user: "app/third.py".into(),
-                    });
+                    Ok((_, counts)) => {
+                        let no_enter = !counts[ENTER] && own.contains(&ENTER);
+                        let why = if no_enter {
+                            Rule::GetsArgument
+                        } else {
+                            Rule::NoFileBetween
+                        };
+                        rule = rule.or(Some(why));
+                    }
+                    Err(why) => rule = Some(why),
                 }
+            }
+            if !is_there {
+                *left_out.entry(rule.unwrap()).or_default() += 1;
             }
         }
     }
-    cases
+    (cases, left_out)
+}
+
+/// Runs the work on four threads and returns what each part gave.
+fn on_threads<T: Send, R: Send>(parts: Vec<T>, work: impl Fn(T) -> R + Sync) -> Vec<R> {
+    let (parts, found) = (Mutex::new(parts.into_iter()), Mutex::new(vec![]));
+    std::thread::scope(|scope| {
+        for _ in 0..4 {
+            scope.spawn(|| {
+                loop {
+                    let part = parts.lock().unwrap().next();
+                    let Some(part) = part else { break };
+                    let result = work(part);
+                    found.lock().unwrap().push(result);
+                }
+            });
+        }
+    });
+    found.into_inner().unwrap()
 }
 
 /// What the cases of one index say: how many answers are complete, and which of them lack the call.
 fn ask_all(cases: &[(usize, Case)]) -> (usize, Vec<String>) {
     let mut project = Project::empty("ways");
     let own = |n: usize, text: &str| {
-        ["GO", "OTHER", "VIA", "MINE", "SPACE", "ALL", "TAKE"]
+        ["GO", "OTHER", "VIA", "MINE", "SPACE", "ALL", "TAKE", "KEPT"]
             .iter()
             .fold(text.to_owned(), |text, word| {
                 text.replace(word, &format!("{}{n}", word.to_lowercase()))
@@ -1052,50 +1469,37 @@ fn ask_all(cases: &[(usize, Case)]) -> (usize, Vec<String>) {
     (complete, wrong)
 }
 
-/// Those that have a pair of ways that none before them has.
-fn pairs(cases: Vec<Case>) -> Vec<Case> {
-    let mut seen = BTreeSet::new();
-    let mut has_new_pair = |case: &Case| {
-        // The place and the way out, the way through and the way in.
-        let ways: Vec<&str> = case.name.split(" | ").collect();
-        let place = ways[0].split(": ").next().unwrap();
-        let mut is_new = false;
-        for (a, b) in [(0, 1), (1, 2), (0, 2)] {
-            let is_python = case.user.ends_with(".py");
-            let pair = (place, is_python, a, b, ways[a], ways[b]);
-            is_new |= seen.insert(format!("{pair:?}"));
-        }
-        is_new
-    };
-    cases
-        .into_iter()
-        .filter(|case| has_new_pair(case))
-        .collect()
-}
-
-fn check(cases: Vec<Case>) {
-    let all = cases.len();
-    let cases: Vec<_> = cases.into_iter().enumerate().collect();
-    let found = Mutex::new((0, vec![]));
-    let parts = Mutex::new(cases.into_iter());
-    std::thread::scope(|scope| {
-        for _ in 0..4 {
-            scope.spawn(|| {
-                loop {
-                    let part: Vec<_> = parts.lock().unwrap().by_ref().take(60).collect();
-                    if part.is_empty() {
-                        break;
-                    }
-                    let (complete, wrong) = ask_all(&part);
-                    let mut found = found.lock().unwrap();
-                    found.0 += complete;
-                    found.1.extend(wrong);
-                }
-            });
-        }
+fn check(columns: &[(&[usize], Fill)]) {
+    let places = [false, true].into_iter();
+    let places = places.flat_map(|is_python| Between::ALL.map(|between| (is_python, between)));
+    let built = on_threads(places.collect(), |(is_python, between)| {
+        cover(Table::new(is_python, between), columns)
     });
-    let (complete, mut wrong) = found.into_inner().unwrap();
+    let (mut cases, mut left_out) = (vec![], BTreeMap::<Rule, usize>::new());
+    for (some, rules) in built {
+        cases.extend(some);
+        for (rule, count) in rules {
+            *left_out.entry(rule).or_default() += count;
+        }
+    }
+    let all = cases.len();
+    let mut parts = vec![];
+    let mut cases = cases.into_iter().enumerate();
+    loop {
+        let part: Vec<_> = cases.by_ref().take(60).collect();
+        if part.is_empty() {
+            break;
+        }
+        parts.push(part);
+    }
+    let (mut complete, mut wrong) = (0, vec![]);
+    for (some, names) in on_threads(parts, |part| ask_all(&part)) {
+        complete += some;
+        wrong.extend(names);
+    }
     wrong.sort();
+    let sum: usize = left_out.values().sum();
+    eprintln!("{sum} combinations make no sense and are left out: {left_out:?}");
     eprintln!(
         "{all} cases, {complete} complete, {} of them wrong",
         wrong.len()
@@ -1103,13 +1507,38 @@ fn check(cases: Vec<Case>) {
     assert!(wrong.is_empty(), "{:#?}", wrong);
 }
 
+/// Every pair of columns but the two loads.
+const PAIRS: [&[usize]; 9] = [
+    &[ENTER, USE],
+    &[LOAD, USE],
+    &[LOAD, HAND],
+    &[HAND, ENTER],
+    &[HAND, USE],
+    &[OUT, ENTER],
+    &[OUT, LOAD],
+    &[OUT, USE],
+    &[OUT, HAND],
+];
+
 #[test]
 fn exp_cov_003_no_way_out_and_in_hides_a_call() {
-    check(pairs(cases()));
+    check(&PAIRS.map(|pair| (pair, Fill::One)));
 }
 
 #[test]
-#[ignore = "takes minutes in a debug build"]
+#[ignore = "takes minutes in a release build"]
 fn exp_cov_003_no_combination_of_every_way_hides_a_call() {
-    check(cases());
+    let mut columns = PAIRS.map(|pair| (pair, Fill::Each)).to_vec();
+    let threes: [&[usize]; 7] = [
+        &[HAND, ENTER, USE],
+        &[LOAD, HAND, USE],
+        &[OUT, ENTER, USE],
+        &[OUT, LOAD, USE],
+        &[OUT, HAND, ENTER],
+        &[OUT, LOAD, HAND],
+        &[OUT, HAND, USE],
+    ];
+    columns.extend(threes.map(|three| (three, Fill::One)));
+    columns.push((&[LOAD, ENTER], Fill::One));
+    check(&columns);
 }

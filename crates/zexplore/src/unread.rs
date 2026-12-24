@@ -60,6 +60,11 @@ impl Paths {
             let is_import = |before: &str| {
                 let before = before.trim_end();
                 let call = before.strip_suffix('(').map_or(before, str::trim_end);
+                // A comment can stand before the path.
+                let line = call.rsplit('\n').next().unwrap_or(call);
+                if call.ends_with("*/") || line.contains("//") {
+                    return true;
+                }
                 ["from", "import", "require"]
                     .iter()
                     .any(|word| call.ends_with(word))
@@ -250,6 +255,13 @@ mod tests {
             assert!(index.may_be_passed_on(text.as_bytes()), "{path}");
         }
         assert!(!index.may_be_passed_on(b"join(here, \"..\");"));
+        for text in [
+            "import * as p from // all\n  \"..\";",
+            "register(require(/* all */ \"..\"));",
+            "register(require( // all\r\n  \"..\"));",
+        ] {
+            assert!(index.may_be_passed_on(text.as_bytes()), "{text}");
+        }
     }
 
     #[test]
@@ -260,6 +272,23 @@ mod tests {
             ("import app.plugins as p\nregister(p)\n", true),
             ("from app import (\n    other,\n    plugins,\n)\n", true),
             ("from app import other, \\\n    plugins\n", true),
+            (
+                "from app import other, \\\r\n    plugins\r\nregister(plugins)\r\n",
+                true,
+            ),
+            (
+                "from app import ( # ) all\n    other,\n    plugins)\n",
+                true,
+            ),
+            (
+                "import sys\nm = sys.modules[\"app.plugins\"]\nregister(m)\n",
+                true,
+            ),
+            (
+                "import sys\nregister(sys.modules[\n    \"app.plugins\"\n])\n",
+                true,
+            ),
+            ("register(__import__(\n  'app.plugins'))\n", true),
             ("from .plugins import *\n", true),
             ("register(importlib.import_module(\"app.plugins\"))\n", true),
             (

@@ -369,6 +369,8 @@ Any other place makes the answer partial, and the reason names it. That the reso
 
 If the import may be a file here, a record that says "external" explains no place. A subject that is used as a value may then have any name in the importing file, so the answer is partial. If it is not used as a value, the import counts as one of each module that it may mean, and matters where that module is passed on. In a question limited to a folder, such an import outside the folder has the same effect and is not named.
 
+A load counts like an import: `require("@/first")`, `import_module("first")` or `sys.modules["first"]`. The index records each import and load without a file, and whether the module is passed on, so no text search decides which files matter. For `import pkg.first` that is `pkg.first` or `pkg`, and not only the name `pkg`. A file that no parser here reads has no such record. There the text decides, and what is not clear in it counts.
+
 **The names of a namespace around the subject count too.** `const { tools: t } = m` gives the namespace `tools` another name. So each place that writes one of its names has to be explained in the same way.
 
 **What this cannot see:**

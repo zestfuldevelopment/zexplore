@@ -257,6 +257,7 @@ fn from_label(label: &Value, facts: &FileFacts) -> Edge {
             candidates: candidates(),
             complete,
         },
+        "external" => Outcome::External,
         other => panic!("{other}"),
     };
     let at = Position {
@@ -584,6 +585,53 @@ fn exp_fresh_004_a_file_that_changes_during_the_query_is_not_cited() {
         list_complete: true,
     };
     assert_eq!(gaps, [stale]);
+}
+
+/// EXP-FRESH-004, EXP-COV-002: a file passes the subject's module on, by a path that the resolver
+/// does not know, and changes after the comparison. Its new text says nothing about the module. The
+/// answer names the file or stays incomplete. `load` is the subject, and `loads` has a similar name.
+#[test]
+fn exp_fresh_004_a_file_that_passes_a_module_on_and_changes_during_the_query_counts() {
+    let first = (
+        "app/first.ts",
+        "export function load() {}\nexport const all = [load];\n",
+    );
+    let elsewhere = "import { load } from \"other\";\nload();\nfunction loads() {}\n";
+    let passes =
+        "import * as m from \"@/first\";\nfor (const f of Object.values(m)) (f as any)();\n";
+    let outside = || json!({"resolution": "external"});
+    for (n, bridge) in ["app/bridge.ts", "lib/bridge.ts"].into_iter().enumerate() {
+        let files = [first, ("app/a.ts", elsewhere), (bridge, passes)];
+        let edges = [
+            edge(
+                "imports",
+                "app/a.ts#",
+                ("app/a.ts", 1, 10, "load"),
+                outside(),
+            ),
+            edge("calls", "app/a.ts#", ("app/a.ts", 2, 1, "load"), outside()),
+        ];
+        let project = Project::new(&format!("race-of-a-module-{n}"), &files, &edges);
+        let question = with(in_file("load", "app/first.ts"), "scope", json!(["app"]));
+        let before = project.ask(question.clone());
+        assert_eq!(before.status, Status::Partial, "{bridge}");
+        let request = project.accepted(question);
+        let edit = || project.write(bridge, "export {};\n");
+        let answered = project.engine.run(&request, Instant::now(), edit);
+        let (_, _, gaps) = answered.ok().expect("an answer, and no internal error");
+        if bridge.starts_with("app") {
+            let stale = Gap::StaleFiles {
+                paths: vec![bridge.into()],
+                list_complete: true,
+            };
+            assert!(gaps.contains(&stale), "{gaps:?}");
+        } else {
+            assert!(
+                !gaps.is_empty() && !format!("{gaps:?}").contains("lib"),
+                "{gaps:?}"
+            );
+        }
+    }
 }
 
 /// EXP-ISO-001: whatever a hidden file holds, the whole answer is the same as without that file.
