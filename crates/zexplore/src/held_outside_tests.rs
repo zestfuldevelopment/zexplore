@@ -643,6 +643,7 @@ fn exp_cov_002_a_name_that_is_worked_out_opens_what_it_is_written_onto() {
     };
     let head = "import json\nimport extlib\nfrom unittest import mock\nfrom unittest.mock import patch\nfrom a import A\n";
     let of_json = "import json\njson.app.load()\n";
+    let of_dict = "dict().load()\n";
     let of_box = "from extlib import Box\nBox().load()\n";
     for (user, write, is_open) in [
         (of_json, "mock.patch.object(json, k, A())", true),
@@ -758,7 +759,16 @@ fn exp_cov_002_a_name_that_is_worked_out_opens_what_it_is_written_onto() {
         (of_json, "patch(\"os.\" \"app\", A())", true),
         (of_json, "patch(\"os.ap\" \"ps\", A())", false),
         (of_box, "setattr(extlib.Box, k, A().load)", true),
-        (of_box, "setattr(extlib.Boxes, k, A().load)", false),
+        // What a library's class makes is open since ZEXP-138, whatever is written.
+        (of_box, "setattr(extlib.Boxes, k, A().load)", true),
+        // So a value of the language shows that this write opens nothing, and a write onto the
+        // builtins shows that the row can be opened.
+        (
+            of_dict,
+            "import builtins\nsetattr(builtins, k, A().load)",
+            true,
+        ),
+        (of_dict, "setattr(extlib.Boxes, k, A().load)", false),
     ] {
         ask("py", user, &format!("{head}{write}\n"), is_open);
     }
