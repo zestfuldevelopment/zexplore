@@ -235,6 +235,8 @@ pub enum Qualifier {
     /// A member of the module of a fixed path, as `run` in `(await import("x")).run`. The text
     /// is the path.
     Imported(String),
+    /// The same in a type, as `Foo` in `x: import("x").Foo`.
+    ImportedType(String),
     /// A name before a dot in a type, `ns` in `x: ns.Part`. It is a namespace, so a value of
     /// the same name does not hide it.
     Namespace,

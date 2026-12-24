@@ -54,6 +54,8 @@ impl Found {
 /// What the use of a name can stand for, where several things have the name.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Want {
+    /// Everything with the name, as an import or export passes on.
+    Any,
     Value,
     Call,
     Macro,
@@ -147,18 +149,24 @@ impl World<'_> {
         let rust = language == Language::Rust;
         match want {
             Want::Macro => kind == Some(Macro),
-            Want::Value => !(rust && matches!(kind, Some(Macro | Module) | None)),
+            Want::Any | Want::Value if rust => !matches!(kind, Some(Macro | Module) | None),
+            Want::Any => true,
+            Want::Value => self.is_value(item),
             Want::Offered => !(rust && kind == Some(Macro)),
             Want::Call => match kind {
                 // A TypeScript interface or type alias is no value, though a function of the
                 // same name is.
                 Some(Macro | Field | Interface) => false,
                 Some(TypeAlias) => language != Language::TypeScript,
-                Some(Module | Enum) => !rust,
+                Some(Module) => !rust && self.is_value(item),
+                Some(Enum) => !rust,
                 _ => true,
             },
             Want::Container => !matches!(kind, Some(Function | Method | Macro)),
-            Want::Type => !matches!(kind, Some(Function | Method | Constant | Variable | Field)),
+            Want::Type => !matches!(
+                kind,
+                Some(Function | Method | Constant | Variable | Field | Module)
+            ),
             // A function can be merged with a namespace of its name.
             Want::Namespace => !matches!(
                 kind,
@@ -182,7 +190,10 @@ impl World<'_> {
                 let of_types = |q: &Qualifier| {
                     matches!(
                         q,
-                        Qualifier::Type | Qualifier::Namespace | Qualifier::TypeMember(_)
+                        Qualifier::Type
+                            | Qualifier::Namespace
+                            | Qualifier::TypeMember(_)
+                            | Qualifier::ImportedType(_)
                     )
                 };
                 bound.any(|binding| match binding {
@@ -195,6 +206,33 @@ impl World<'_> {
             }),
             _ => true,
         }
+    }
+
+    /// Whether these are the different meanings of one TypeScript name: a type, a value and a
+    /// namespace, all declared in one place.
+    pub(super) fn are_meanings(&self, items: &[Item]) -> bool {
+        let mut place = None;
+        let mut seen = [0; 3];
+        for item in items {
+            let Item::Def(f, d) = *item else { return false };
+            let facts = self.files[f].facts;
+            let definition = &facts.definitions[d];
+            let here = (f, definition.scope);
+            if facts.language != Language::TypeScript || *place.get_or_insert(here) != here {
+                return false;
+            }
+            // A class or an enum is a type and a value.
+            let means = match definition.kind {
+                SymbolKind::Interface | SymbolKind::TypeAlias => [1, 0, 0],
+                SymbolKind::Class | SymbolKind::Enum => [1, 1, 0],
+                SymbolKind::Module => [0, u8::from(self.is_value(*item)), 1],
+                _ => [0, 1, 0],
+            };
+            for (all, one) in seen.iter_mut().zip(means) {
+                *all += one;
+            }
+        }
+        seen.iter().all(|n| *n <= 1)
     }
 
     /// The part of `found` that fits, or `None` to look further.
@@ -399,15 +437,7 @@ impl World<'_> {
         self.note(Key::Members(definition.name.text.clone()));
         // A type that the namespace exports is not there when the code runs, so it leaves the
         // name to a static member.
-        let of_a_value = matches!(want, Want::Value | Want::Call);
-        let fits = |found| {
-            let found = self.filter(found, want, Language::TypeScript)?;
-            let Found::Items(mut items) = found else {
-                return Some(found);
-            };
-            items.retain(|i| !of_a_value || self.is_value(*i));
-            (!items.is_empty()).then_some(Found::Items(items))
-        };
+        let fits = |found| self.filter(found, want, Language::TypeScript);
         if let Some(found) = self.of_namespaces(f, d, name, trail).and_then(fits) {
             return Some(found);
         }
@@ -833,7 +863,7 @@ impl World<'_> {
                 trail.guessed |= guessed;
                 match member {
                     None => Found::Items(vec![item]),
-                    Some(member) => self.member(item, member, Want::Value, trail),
+                    Some(member) => self.member(item, member, Want::Any, trail),
                 }
             }
         }
@@ -1418,6 +1448,8 @@ impl World<'_> {
         };
         let mut found = Vec::new();
         for body in self.bodies(f, d) {
+            // What a function makes is not known.
+            let made = |item| self.kind_of(item) == Some(SymbolKind::Function);
             let unknown = &self.files[f].facts.scopes[body].unknown_bases;
             let named = self.bases.get(&(f, body)).map_or(&[][..], Vec::as_slice);
             let mut named = named.iter();
@@ -1426,7 +1458,11 @@ impl World<'_> {
                     true => None,
                     false => named.next(),
                 };
-                found.push(site.map_or(Found::Missing, |s| self.base(f, *s, trail)));
+                let base = site.map_or(Found::Missing, |s| self.base(f, *s, trail));
+                found.push(match base.one().is_some_and(made) {
+                    true => Found::Missing,
+                    false => base,
+                });
             }
         }
         for block in self.impls.get(&ty).into_iter().flatten() {
@@ -1473,6 +1509,17 @@ impl World<'_> {
             }
             _ => site.name.text.clone(),
         };
+        // A class extends a value.
+        if facts.language == Language::TypeScript {
+            let mut parts = written.split('.');
+            let head = parts.next().unwrap_or_default();
+            let mut found = self.lexical(file, outside, head, site.name.at, Want::Value, trail);
+            for part in parts {
+                let Some(item) = found.one() else { break };
+                found = self.member(item, part, Want::Value, trail);
+            }
+            return found;
+        }
         self.named_type(file, outside, &written, site.name.at, trail)
     }
 

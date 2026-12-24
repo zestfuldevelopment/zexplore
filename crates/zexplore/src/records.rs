@@ -132,6 +132,9 @@ pub struct Subject {
     pub default_is_a_word: bool,
     /// The methods that it overrides, up to the first.
     pub overrides: BTreeSet<DefinitionKey>,
+    /// In TypeScript, what else its file declares under its name: a type beside a value. An
+    /// import of the name brings each of them.
+    pub twins: BTreeSet<DefinitionKey>,
 }
 
 impl Subject {
@@ -142,6 +145,18 @@ impl Subject {
             for key in view.overridden(by)? {
                 if overrides.insert(key) {
                     next.push(key);
+                }
+            }
+        }
+        let mut twins = BTreeSet::new();
+        if Grammar::from_path(&of.path).is_some_and(|g| g.language() == Language::TypeScript) {
+            let name = |d: &StoredDefinition| {
+                let name = d.qualified_name.split('~').next();
+                name.unwrap_or_default().to_owned()
+            };
+            for other in view.definitions(&of.name.text)? {
+                if other.path == of.path && other.key != of.key && name(&other) == name(of) {
+                    twins.insert(other.key);
                 }
             }
         }
@@ -158,6 +173,7 @@ impl Subject {
             // No declaration can have this name in TypeScript, but a member can.
             default_is_a_word: is_top_level && language == Some(Language::TypeScript),
             overrides,
+            twins,
         })
     }
 }
@@ -358,6 +374,14 @@ impl File<'_> {
         }
         if (uses.iter()).any(|edge| edge.to == Some(self.subject.key)) {
             return true;
+        }
+        // An import brings each meaning of the name, and here the subject's is not recorded.
+        let brings_twin = |edge: &&StoredEdge| {
+            matches!(edge.kind, EdgeKind::Imports | EdgeKind::ReExports)
+                && edge.to.is_some_and(|to| self.subject.twins.contains(&to))
+        };
+        if uses.iter().any(brings_twin) {
+            return false;
         }
         let sites = facts.sites.iter().filter(|site| site.name.at == at);
         let sites: Vec<&Site> = sites.collect();

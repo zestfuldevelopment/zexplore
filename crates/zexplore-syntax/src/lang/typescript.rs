@@ -992,7 +992,15 @@ fn member(b: &mut Builder, node: Node, kind: SiteKind, scope: ScopeId, depth: u3
 /// What a member of `object` is looked up on.
 fn receiver(b: &Builder, object: Node, scope: ScopeId) -> Qualifier {
     if let Some(module) = imported_module(b, object) {
-        return Qualifier::Imported(module);
+        // What follows `typeof` in a type is a value, and so is all that is awaited.
+        let mut around = std::iter::successors(object.parent(), |p| p.parent());
+        let after_typeof = around
+            .find(|p| p.kind() != "member_expression")
+            .is_some_and(|p| p.kind() == "type_query");
+        return match without_parentheses(object).kind() == "call_expression" && !after_typeof {
+            true => Qualifier::ImportedType(module),
+            false => Qualifier::Imported(module),
+        };
     }
     match object.kind() {
         "this" if is_class_this(b, scope) => Qualifier::SelfReceiver,
