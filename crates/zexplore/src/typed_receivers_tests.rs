@@ -713,3 +713,23 @@ fn exp_cov_002_what_looks_like_a_wrapper_gives_no_link_and_no_complete_answer() 
     wrong.extend(lost.then(|| "complete and empty: the global `Partial.load`".to_owned()));
     assert_eq!(wrong, Vec::<String>::new());
 }
+
+/// The keys of an object literal show only where it is the one use in the project.
+#[test]
+fn exp_cov_002_the_keys_of_a_literal_typed_as_a_wrapper_stay_open() {
+    let mut wrong = vec![];
+    for head in [
+        "export const w: Partial<A>",
+        "import type { X } from \"ext\";\nexport const w: Partial<X<A>>",
+        "import type * as ext from \"ext\";\nexport const w: Partial<ext.X<A>>",
+        "declare global { class Partial<T> { v?: T } }\nexport const w: Partial<A>",
+        "export const w: Readonly<A>",
+        "export const w: NonNullable<Readonly<A>>",
+    ] {
+        let main = format!("import {{ A }} from \"./a\";\n{head} = {{ load: () => 1 }};\n");
+        if let Some(got) = not_left_open(&[("a.ts", TYPESCRIPT), ("main.ts", &main)], "load") {
+            wrong.push(format!("{got}: {head}"));
+        }
+    }
+    assert_eq!(wrong, Vec::<String>::new());
+}
