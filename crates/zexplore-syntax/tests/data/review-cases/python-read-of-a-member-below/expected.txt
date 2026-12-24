@@ -1,0 +1,34 @@
+# to do
+low.py:1 Up imports Syntactic -> up.py#Up
+low.py:4 Up implements Syntactic -> up.py#Up
+low.py:8 property calls Syntactic external
+low.py:9 size overrides Syntactic -> up.py#Up.size
+low.py:12 make overrides Syntactic -> up.py#Up.make
+low.py:16 held references Syntactic -> up.py#Up.held
+low.py:17 val references Syntactic ~> low.py#Low.val [low.py#Lower.val]
+low.py:17 far references Syntactic ~> up.py#Up.far [low.py#Lower.far]
+low.py:17 held references Syntactic -> up.py#Up.held
+low.py:20 Low implements Syntactic -> low.py#Low
+up.py:7 property calls Syntactic external
+up.py:15 val references Syntactic ~> up.py#Up.val [low.py#Low.val, low.py#Lower.val]
+up.py:15 vals references Syntactic -> up.py#Up.vals
+up.py:15 size references Syntactic ~> up.py#Up.size [low.py#Low.size]
+up.py:15 make references Syntactic ~> up.py#Up.make [low.py#Low.make]
+up.py:15 far references Syntactic ~> up.py#Up.far [low.py#Lower.far]
+up.py:15 held references Inferred -> up.py#Up.held
+up.py:18 val references Syntactic ~> up.py#Up.val [low.py#Low.val, low.py#Lower.val]
+up.py:19 vals references Syntactic -> up.py#Up.vals
+up.py:22 val calls Unresolved unresolved FunctionValue
+up.py:22 val references Inferred -> up.py#Up.val
+up.py:23 size calls Unresolved unresolved FunctionValue
+up.py:23 size references Inferred -> up.py#Up.size
+up.py:24 make calls Syntactic ~> up.py#Up.make [low.py#Low.make]
+up.py:26 classmethod calls Syntactic external
+up.py:28 val references Syntactic ~> up.py#Up.val [low.py#Low.val, low.py#Lower.val]
+up.py:28 vals references Syntactic -> up.py#Up.vals
+up.py:36 val references Syntactic -> up.py#Other.val
+up.py:36 size references Syntactic -> up.py#Other.size
+up.py:39 Up references Syntactic -> up.py#Up
+up.py:39 val references Syntactic -> up.py#Up.val
+up.py:40 Up calls Syntactic -> up.py#Up
+up.py:40 val references Inferred -> up.py#Up.val

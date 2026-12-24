@@ -1,0 +1,35 @@
+# to do
+low.ts:1 Up imports Syntactic -> up.ts#Up
+low.ts:2 Up implements Syntactic -> up.ts#Up
+low.ts:5 size overrides Syntactic -> up.ts#Up.size
+low.ts:6 make overrides Syntactic -> up.ts#Up.make
+low.ts:7 held references Syntactic -> up.ts#Up.held
+low.ts:7 val references Syntactic ~> low.ts#Low.val [low.ts#Lower.val]
+low.ts:7 far references Syntactic ~> up.ts#Up.far [low.ts#Lower.far]
+low.ts:7 make references Syntactic -> up.ts#Up.make
+low.ts:9 Low implements Syntactic -> low.ts#Low
+up.ts:9 val references Syntactic ~> up.ts#Up.val [low.ts#Low.val, low.ts#Lower.val]
+up.ts:9 vals references Syntactic -> up.ts#Up.vals
+up.ts:9 size references Syntactic ~> up.ts#Up.size [low.ts#Low.size]
+up.ts:9 make references Syntactic ~> up.ts#Up.make [low.ts#Low.make]
+up.ts:9 far references Syntactic ~> up.ts#Up.far [low.ts#Lower.far]
+up.ts:10 val references Syntactic ~> up.ts#Up.val [low.ts#Low.val, low.ts#Lower.val]
+up.ts:10 vals references Syntactic -> up.ts#Up.vals
+up.ts:10 held references Syntactic -> up.ts#Up.held
+up.ts:11 val calls Unresolved unresolved FunctionValue
+up.ts:11 val references Inferred -> up.ts#Up.val
+up.ts:11 size calls Unresolved unresolved FunctionValue
+up.ts:11 size references Inferred -> up.ts#Up.size
+up.ts:11 make calls Syntactic ~> up.ts#Up.make [low.ts#Low.make]
+up.ts:11 vals calls Unresolved unresolved FunctionValue
+up.ts:11 vals references Syntactic -> up.ts#Up.vals
+up.ts:12 kind references Syntactic ~> up.ts#Up.kind [low.ts#Low.kind]
+up.ts:14 val references Syntactic -> up.ts#Other.val
+up.ts:14 size references Syntactic -> up.ts#Other.size
+up.ts:14 make references Syntactic -> up.ts#Other.make
+up.ts:15 Up implements Syntactic -> up.ts#Up
+up.ts:15 read overrides Syntactic -> up.ts#Up.read
+up.ts:15 vals references Syntactic -> up.ts#Shape.vals
+up.ts:16 Up calls Syntactic -> up.ts#Up
+up.ts:17 up references Syntactic -> up.ts#up
+up.ts:17 val references Unresolved unresolved UntypedReceiver

@@ -401,7 +401,11 @@ impl World<'_> {
                             true => Syntactic,
                             false => Inferred,
                         };
-                        self.on_instance(class, items, name, call, class_of)
+                        let runs = call && items.iter().all(|i| self.is_run(*i));
+                        match runs || language == Language::Rust {
+                            true => self.on_instance(class, items, name, call, class_of),
+                            false => self.read_on_self(class, items, name, call),
+                        }
                     }
                     // Python's `self.x = 1` makes an attribute that is no symbol.
                     Found::Missing if !call && language == Language::Python => Answer::Nothing,
@@ -784,6 +788,98 @@ impl World<'_> {
         }
     }
 
+    /// Whether a call of the item runs it. What a getter returns is called, and not the getter.
+    fn is_run(&self, item: Item) -> bool {
+        let kind = self.kind_of(item);
+        matches!(kind, Some(SymbolKind::Method | SymbolKind::Function)) && !self.is_property(item)
+    }
+
+    /// The members read on `this` or `self` in a method, also if what they hold is then called.
+    /// The object can be of a class below, and a read gives whatever that one has.
+    fn read_on_self(&self, class: Item, items: Vec<Item>, name: &str, call: bool) -> Answer {
+        let [item] = items[..] else {
+            return Answer::To(items, Syntactic);
+        };
+        if item == Item::Open {
+            return Answer::To(items, Syntactic);
+        }
+        let (below, in_doubt) = self.held_below(class, name);
+        let others: Vec<Item> = below.iter().copied().filter(|o| *o != item).collect();
+        // In Python, `self.name = 1` in a method below hides what a class has. In TypeScript it
+        // writes the same field.
+        let assigned = self.kind_of(item) == Some(SymbolKind::Field) && self.is_python(item) && {
+            self.note(Key::Replaced(name.to_string()));
+            let assigners = self.assigns.get(name).into_iter().flatten();
+            { assigners }.any(|a| *a != class && self.above(*a).contains(&class))
+        };
+        let evidence = match in_doubt || assigned {
+            true => Inferred,
+            false => Syntactic,
+        };
+        match others.is_empty() {
+            true => Answer::To(items, evidence),
+            false if call => Answer::To(items, Inferred),
+            false => Answer::Dispatch(item, others, evidence),
+        }
+    }
+
+    /// What objects of the classes below `class` have as `name`, and whether one of them may have
+    /// something that is no symbol.
+    fn held_below(&self, class: Item, name: &str) -> (Rc<[Item]>, bool) {
+        let note = |ty: Item| {
+            if let Item::Def(f, d) = ty {
+                let written = &self.files[f].facts.definitions[d].name.text;
+                self.note(Key::Members(written.clone()));
+            }
+        };
+        note(class);
+        let key = (class, name.to_string());
+        if let Some((found, in_doubt, types)) = self.held.borrow().get(&key) {
+            self.keys.borrow_mut().extend(types.iter().cloned());
+            return (found.clone(), *in_doubt);
+        }
+        let noted = self.keys.borrow().len();
+        let mut found = Vec::new();
+        let (mut seen, mut queue) = (BTreeSet::from([class]), vec![class]);
+        while let Some(ty) = queue.pop() {
+            for &below in self.subtypes.get(&ty).into_iter().flatten() {
+                // A TypeScript class that only implements another does not run its methods.
+                let inherits = !self.has_statics(below)
+                    || self
+                        .extended(below, &mut Trail::new())
+                        .and_then(|base| base.one())
+                        == Some(ty);
+                if !inherits || !seen.insert(below) {
+                    continue;
+                }
+                queue.push(below);
+                note(below);
+                found.extend(match self.is_python(below) {
+                    // It can be a sibling's.
+                    true => {
+                        match self.python_member(below, 0, name, Want::Value, &mut Trail::new()) {
+                            Found::Items(items) => items,
+                            _ => Vec::new(),
+                        }
+                    }
+                    false => self.own_members(below, name).0,
+                });
+            }
+        }
+        found.sort();
+        found.dedup();
+        let in_doubt = found.contains(&Item::Open);
+        found.retain(|i| *i != Item::Open);
+        let found: Rc<[Item]> = found.into();
+        let mut types = self.keys.borrow_mut().split_off(noted);
+        types.sort();
+        types.dedup();
+        self.keys.borrow_mut().extend(types.iter().cloned());
+        let entry = (found.clone(), in_doubt, types.into());
+        self.held.borrow_mut().insert(key, entry);
+        (found, in_doubt)
+    }
+
     /// The members found on `this` where it is a TypeScript class itself. It can be a class
     /// below, which may have its own.
     fn on_this_class(
@@ -797,11 +893,7 @@ impl World<'_> {
         let [item] = items[..] else {
             return Answer::To(items, Syntactic);
         };
-        // What a getter returns is called, and not the getter.
-        let is_run = |i: &Item| {
-            let kind = self.kind_of(*i);
-            matches!(kind, Some(SymbolKind::Method | SymbolKind::Function)) && !self.is_property(*i)
-        };
+        let is_run = |i: &Item| self.is_run(*i);
         let call = want == Want::Call && is_run(&item);
         if call && self.replaced(class, name) {
             return Answer::Among(Reason::FunctionValue, items);
