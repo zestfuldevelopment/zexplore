@@ -1062,7 +1062,18 @@ fn short_text<'s>(node: Node, source: &'s [u8]) -> &'s str {
 }
 
 /// The modules of the standard library that can load code (ZEXP-132).
-const LOADING: [&str; 6] = ["importlib", "runpy", "pkgutil", "zipimport", "imp", "pydoc"];
+const LOADING: [&str; 9] = [
+    "importlib",
+    "runpy",
+    "pkgutil",
+    "zipimport",
+    "imp",
+    "pydoc",
+    // Saved data names what it holds by its path, and unpickling imports that.
+    "pickle",
+    "_pickle",
+    "shelve",
+];
 
 fn is_loading(name: &str) -> bool {
     LOADING.contains(&name.split('.').next().unwrap_or_default())
@@ -1138,6 +1149,18 @@ fn only_looks(name: &str) -> bool {
         name.strip_prefix(module)
             .is_some_and(|rest| rest.is_empty() || rest.starts_with('.'))
     };
+    // Of these only what unpickles loads.
+    let unpickles = ["load", "loads", "Unpickler"];
+    for (module, members) in [
+        ("pickle", &unpickles[..]),
+        ("_pickle", &unpickles[..]),
+        ("shelve", &["open"]),
+    ] {
+        if is_in(module) {
+            let gives = |member: &&str| is_in(&format!("{module}.{member}"));
+            return name != module && !members.iter().any(gives);
+        }
+    }
     // An entry point loads what it names.
     let gives_entry_points = name.contains(".entry_points") || name.contains(".EntryPoint");
     is_in("importlib.metadata") && !gives_entry_points
@@ -1174,7 +1197,7 @@ fn is_only_tested(here: At) -> bool {
 
 /// Whether what such a module gives is handed on: used other than to call it, to read a member
 /// of it, to name a class or a type, or to ask about a value.
-fn is_handed_on(here: At, source: &[u8], python: &PythonNames) -> bool {
+fn is_handed_on(here: At, source: &[u8], python: &PythonNames, full: &str) -> bool {
     let Some(parent) = here.parent() else {
         return false;
     };
@@ -1182,10 +1205,14 @@ fn is_handed_on(here: At, source: &[u8], python: &PythonNames) -> bool {
     match above.kind() {
         "call" if above.child_by_field_name("function") == Some(here.node) => return false,
         "except_clause" | "type" => return false,
+        "function_definition" if above.child_by_field_name("name") == Some(here.node) => {
+            return false;
+        }
         "argument_list" => {
             let call = parent.parent().map(|call| call.node);
+            // A subclass of `Unpickler` unpickles.
             if call.is_some_and(|c| c.kind() == "class_definition") {
-                return false;
+                return full.ends_with(".Unpickler");
             }
             let asks = call
                 .and_then(|c| c.child_by_field_name("function"))
@@ -1325,7 +1352,9 @@ fn loaded<'t>(
                         | "importlib.util.module_from_spec"
                 )
             };
+            // A module is not called: `self.pickle(x)` is a method.
             if let Some(full) = in_a_loading_module(text(function), &python.bound)
+                && full.contains('.')
                 && !by_path(&full)
             {
                 let looks =
@@ -1428,7 +1457,8 @@ fn loaded<'t>(
             if in_a_loading_module(text(node), &python.bound).is_some() =>
         {
             let full = in_a_loading_module(text(node), &python.bound)?;
-            (!only_looks(&full) && is_handed_on(here, source, python)).then_some(Load::Loader)
+            let loads = !only_looks(&full) && is_handed_on(here, source, python, &full);
+            loads.then_some(Load::Loader)
         }
         // `register(sys)`
         (Language::Python, "identifier") if python.loaders.contains(&source[node.byte_range()]) => {

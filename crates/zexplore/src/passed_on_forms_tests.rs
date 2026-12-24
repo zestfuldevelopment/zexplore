@@ -1961,3 +1961,60 @@ fn exp_cov_002_what_reload_gives_back_is_handed_on() {
     }
     assert_eq!(wrong, Vec::<String>::new());
 }
+
+#[test]
+fn exp_cov_002_what_unpickles_loads_by_a_computed_name() {
+    let run = "def run(o):\n    o.go()\n";
+    let open = [
+        "import pickle\npickle.load(f)\n",
+        "import pickle\nx = pickle.loads(data)\n",
+        "import pickle\npickle.loads(data).go()\n",
+        "import pickle\nu = pickle.Unpickler(f)\n",
+        "import pickle\nclass R(pickle.Unpickler):\n    pass\n",
+        "from pickle import Unpickler\nclass R(Unpickler):\n    pass\n",
+        "import pickle as p\np.loads(data)\n",
+        "from pickle import loads\nloads(data)\n",
+        "from pickle import load as read\nread(f)\n",
+        "import pickle\nregister(pickle.loads)\n",
+        "import pickle\nf = pickle.load\n",
+        "import pickle\nregister(pickle)\n",
+        "import pickle\nx = getattr(pickle, 'loads')\n",
+        "from pickle import *\n",
+        "import _pickle\n_pickle.loads(data)\n",
+        "from _pickle import Unpickler as U\nU(f)\n",
+        "__import__('pickle').loads(data)\n",
+        "import mid\nmid.pickle.loads(data)\n",
+        "import shelve\nshelve.open(p)\n",
+        "from shelve import open as o\no(p)\n",
+        "import shelve as s\nregister(s.open)\n",
+    ];
+    // What only writes, and what is named like the loaders.
+    let closed = [
+        "import pickle\npickle.dump(x, f)\n",
+        "import pickle\ndata = pickle.dumps(x, pickle.HIGHEST_PROTOCOL)\n",
+        "import pickle\np = pickle.Pickler(f)\n",
+        "import pickle\ntry:\n    pass\nexcept (pickle.PicklingError, pickle.UnpicklingError):\n    pass\n",
+        "import pickle\nregister(pickle.dumps)\n",
+        "from pickle import dumps, PickleError\nregister(dumps)\n",
+        "import _pickle\n_pickle.dumps(x)\n",
+        "import pickle\nif isinstance(x, pickle.Unpickler):\n    pass\n",
+        "import pickle\ndef f(u: pickle.Unpickler):\n    pass\n",
+        "import pickle\nclass C:\n    def pickle(self):\n        pass\n",
+        "def f(self):\n    self.pickle(x)\n",
+        "import json\njson.load(f)\njson.loads(data)\n",
+        "from json import load as read\nread(f)\n",
+        "import marshal\nmarshal.loads(data)\n",
+    ];
+    let cases =
+        (open.iter().map(|main| (*main, true))).chain(closed.iter().map(|main| (*main, false)));
+    let mut wrong = vec![];
+    for (body, expected) in cases {
+        let main = format!("{body}{run}");
+        for (first, last) in [("a.py", "main.py"), ("app/a.py", "app/main.py")] {
+            if is_open(&[(first, PYTHON), (last, &main)]) != expected {
+                wrong.push(format!("{first} {body}: expected open = {expected}"));
+            }
+        }
+    }
+    assert_eq!(wrong, Vec::<String>::new());
+}
