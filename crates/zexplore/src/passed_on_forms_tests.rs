@@ -2482,6 +2482,12 @@ fn exp_cov_002_eval_and_exec_are_had_through_builtins() {
             false,
         ),
         ("from .mid import run\ndef go(c):\n    run(c)\n", false),
+        ("from . import mid\ndef go(c):\n    mid.run(c)\n", false),
+        (
+            "from . import mid as m\ndef go():\n    return m.run\n",
+            false,
+        ),
+        ("from . import mid\ndef go(c):\n    mid.walk(c)\n", true),
         ("def go(model, c):\n    model.eval()\n    c.exec()\n", true),
         ("from torch import nn\ndef go(c):\n    nn.eval(c)\n", true),
         (

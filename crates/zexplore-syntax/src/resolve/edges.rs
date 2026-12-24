@@ -369,12 +369,16 @@ impl World<'_> {
                     is_one && matches!(found, Found::Missing | Found::External)
                 }
             },
-            // `builtins.exec`, also as `b.exec` after `import builtins as b`, and as
-            // `mid.builtins.exec` where another file imports it.
-            Qualifier::Name(chain) if is_one => {
+            // `builtins.exec`, also as `b.exec` after `import builtins as b`, as
+            // `mid.builtins.exec` where another file imports it, and as `mid.run` where that
+            // file has it under another name.
+            Qualifier::Name(chain) => {
                 let last = chain.rsplit('.').next().unwrap_or(chain);
-                matches!(last, "builtins" | "__builtins__")
-                    || imported(chain).as_deref() == Some("builtins")
+                let of_builtins = is_one
+                    && (matches!(last, "builtins" | "__builtins__")
+                        || imported(chain).as_deref() == Some("builtins"));
+                let full = || imported(&format!("{chain}.{name}"));
+                of_builtins || matches!(full().as_deref(), Some("builtins.eval" | "builtins.exec"))
             }
             _ => false,
         }

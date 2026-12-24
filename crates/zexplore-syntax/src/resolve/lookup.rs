@@ -811,16 +811,28 @@ impl<'a> World<'a> {
                 None if local == Some(first) => first,
                 _ => &import.module,
             };
-            match self.python_module(file, module) {
+            let mut module = module.to_string();
+            let inside = joined([member, rest, None]);
+            let mut inside = inside.as_str();
+            // `run` after `from . import mid` or `import pkg.mid` is looked up in that file.
+            while let Some((next, after)) = inside.split_once('.') {
+                let dot = if module.ends_with('.') { "" } else { "." };
+                let deeper = format!("{module}{dot}{next}");
+                if !matches!(self.python_module(file, &deeper), Module::Found { .. }) {
+                    break;
+                }
+                (module, inside) = (deeper, after);
+            }
+            match self.python_module(file, &module) {
                 Module::Found {
                     item: Item::File(of),
                     ..
-                } => {
-                    let inside = joined([member, rest, None]);
-                    self.imported_name(of, 0, &inside, depth + 1)
-                }
+                } => self.imported_name(of, 0, inside, depth + 1),
                 Module::Found { .. } => None,
-                _ => Some(joined([Some(module), member, rest])),
+                _ => {
+                    let inside = Some(inside).filter(|i| !i.is_empty());
+                    Some(joined([Some(module.as_str()), inside, None]))
+                }
             }
         })
     }
