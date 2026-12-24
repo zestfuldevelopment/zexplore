@@ -1598,13 +1598,14 @@ fn exp_cov_002_a_script_function_had_from_the_global_object_keeps_the_answer_ope
         "register(this);",
         "const all = this;",
         "const f = () => register(this);",
+        // Nothing shows what the global object holds as `other` (ZEXP-148).
+        "window.other.load();",
     ];
     let closed = [
         "window.save();",
         "window.setTimeout(save);",
         "Math.load();",
         "document.load();",
-        "window.other.load();",
         "this.save();",
         "class C { m() { register(this); } }",
         "const f = function () { register(this); };",
