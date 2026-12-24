@@ -867,7 +867,9 @@ impl World<'_> {
         let in_doubt = found.contains(&Item::Open);
         found.retain(|i| *i != Item::Open);
         let found: Rc<[Item]> = found.into();
+        // As in `reached_below`: the members of types cover who is a subtype of whom.
         let mut types = self.keys.borrow_mut().split_off(noted);
+        types.retain(|k| matches!(k, Key::Members(_)));
         types.sort();
         types.dedup();
         self.keys.borrow_mut().extend(types.iter().cloned());
