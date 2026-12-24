@@ -80,6 +80,7 @@ A partial answer lists every reason that applies. A reason with a list of files 
 | `parse_errors` | Files that were not parsed without errors |
 | `unresolved_sites` | Sites that may reach the subject or define the name. That includes a `dispatch` site with an incomplete candidate list, evaluated code and an import by a computed name. For a question about uses, also a place that writes the name and is not [accounted for](design/graph-semantics.md#written-places), such as a form of code that zexplore does not know, or a string that is only the name. If a question is limited to a folder and a file outside it may give the symbol another name, the definition is listed and not that file. |
 | `unexpanded_macros` | Files whose macros were not expanded. A macro can define a name or use the symbol without the index knowing it. Every Rust file in scope counts, see below. |
+| `computed_load` | A module of the subject's language is loaded by a computed name, such as `import_module(x)`, and is not only read by written names. It may be any module, so it may pass on one that holds the subject. A load outside the requested scope counts too: the reason lists those in scope and counts all of them. The sites that it makes count are under `unresolved_sites`. |
 | `name_in_data_file` | A [data file](design/graph-semantics.md#data-files), such as `pyproject.toml`, contains the subject's name and may use it. The reason names the file. |
 | `limit_reached` | A limit ended the work. The reason names it. |
 
@@ -91,6 +92,7 @@ A partial answer lists every reason that applies. A reason with a list of files 
 | `subject_not_found` | The question, often a misspelled name | Look for the name with `definitions` or `search` |
 | `unresolved_sites` | The code | Read the places that it lists |
 | `unexpanded_macros` | The code. Every answer about Rust symbols has it. | `search` finds a name that is written in a macro |
+| `computed_load` | The code | Read the places that it lists |
 | `name_in_data_file` | The code | Read the files that it names |
 | `unsupported_files` | The repository has files that zexplore cannot read as code | Read those that contain the name |
 | `parse_errors` | A file is broken, or uses syntax that the parser does not know | **Look at the file** |

@@ -10,9 +10,11 @@
 //! | Not a use | `parse_config_line`, the comment, the text, the local in `hidden` | The same |
 //!
 //! The parser can place each of them. What it cannot place is in the tests below.
+use super::ways::on_threads;
 use super::*;
-use crate::records::{Places, Subject, Wanted, without_record};
+use crate::records::{Modules, Places, Subject, Wanted, without_record};
 use zexplore_index::store::{StoredDefinition, StoredEdge};
+use zexplore_index::update::{Allowed, Updater};
 
 const PYTHON: [(&str, &str); 2] = [
     (
@@ -286,7 +288,13 @@ fn exp_cov_003_a_call_of_an_overridden_method_may_run_this_one() {
         ("own.py", 3, 9, "read"),
         exact("base.py#Base.read"),
     );
-    let only_base = [call("base.py#Base.read"), overrides];
+    let import = edge(
+        "imports",
+        "own.py#",
+        ("own.py", 1, 18, "Base"),
+        exact("base.py#Base"),
+    );
+    let only_base = [call("base.py#Base.read"), overrides, import];
     assert_eq!(
         missing("base", &files, &only_base, "read"),
         ["base.py:4:14"]
@@ -444,6 +452,15 @@ fn exp_cov_003_a_default_export_has_another_name_for_others() {
             "{path}: {left_out:?}"
         );
     }
+    // Nor does the name in quotes hide what takes it.
+    let quoted = (
+        "app.ts",
+        "import { \"default\" as custom } from \"./missing/other\";\n",
+    );
+    assert_eq!(
+        missing("quoted", &[own, quoted], &[], "parse"),
+        ["app.ts:1:11"]
+    );
     // A glob has no record that says whether its file was found.
     let own = ("parse.ts", "export function parse() {}\n");
     let all = ("all.ts", "export * from \"./missing/parse\";\n");
@@ -501,7 +518,7 @@ fn exp_cov_003_a_local_explains_only_its_own_place() {
     let project = Project::new("own-place", &[("m.ts", text)], &[]);
     let (mut places, subject) = of_file(&project, "m.ts", "parse");
     let lines = |places: &_| -> Vec<u32> {
-        let missing = without_record(places, &[], &subject);
+        let missing = without_record(places, &[], &subject, &|| true);
         missing.iter().map(|at| at.line).collect()
     };
     assert_eq!(lines(&places), [0; 0]);
@@ -565,7 +582,7 @@ fn exp_cov_003_a_rust_local_explains_only_what_can_see_it() {
         let text = format!("{own}\n{line}\n");
         let project = Project::new("rust", &[("m.rs", &text)], &[]);
         let (places, subject) = of_file(&project, "m.rs", name);
-        let missing = without_record(&places, &[], &subject);
+        let missing = without_record(&places, &[], &subject, &|| true);
         let is_there = missing.iter().any(|at| (at.line, at.column) == (2, column));
         assert_eq!(is_there, is_named, "{line}");
     }
@@ -599,7 +616,7 @@ fn exp_cov_003_one_word_for_a_variable_and_a_field_needs_both() {
     let about = both.each_ref().map(|of| Subject::new(&view, of).unwrap());
     // Whether the place is named for a question about the field, and about the variable.
     let is_named = |places: &Places, edges: &[StoredEdge]| {
-        (about.each_ref()).map(|about| without_record(places, edges, about) == [at])
+        (about.each_ref()).map(|about| without_record(places, edges, about, &|| true) == [at])
     };
     let one_of_two = |places: &Places| {
         assert_eq!(is_named(places, &edges), [false, false]);
@@ -613,7 +630,7 @@ fn exp_cov_003_one_word_for_a_variable_and_a_field_needs_both() {
 }
 
 /// A project as the updater and the resolver see it.
-fn resolved(name: &str, files: &[(&str, &str)]) -> Project {
+pub(super) fn resolved(name: &str, files: &[(&str, &str)]) -> Project {
     let mut project = Project::empty(name);
     for (path, text) in files {
         project.write(path, text);
@@ -758,6 +775,320 @@ fn exp_iso_001_a_new_name_outside_the_grant_leaves_no_trace() {
     assert!(!seen.to_string().contains("lib/b"), "{seen}");
 }
 
+/// The file that defines it can make it the default export on a line of its own, and another file
+/// through a namespace. What takes `default` from an unknown object can then be a use.
+#[test]
+fn exp_cov_003_a_default_export_in_a_statement_of_its_own_counts() {
+    let go = "function go() { return 1; }\n";
+    let named = "export function go() { return 1; }\n";
+    let from_b = |value: &str| {
+        let b = format!("import * as g from \"../app/go\";\nexport default {value};\n");
+        (named.to_owned(), b)
+    };
+    let own = |export: &str| (format!("{go}{export}\n"), "export {};\n".to_owned());
+    for ((own, other), is_open) in [
+        (own("export default go;"), true),
+        (own("export { go as default };"), true),
+        (own("export { go as \"default\" };"), true),
+        (own("export default (go as () => number);"), true),
+        (own("export default window ? go : null;"), true),
+        (from_b("g.go"), true),
+        (from_b("g.go!"), true),
+        (from_b("g[\"go\"]"), true),
+        // Another symbol is the default export.
+        (
+            own("function going() {}\nexport default going;\ngo();"),
+            false,
+        ),
+        (from_b("g.going"), false),
+        (own("export default 1;\ngo();"), false),
+        (own("export default go();"), false),
+    ] {
+        for take in ["{ default: fn }", "{ \"default\": fn }"] {
+            let app = format!("import * as mod from \"./go\";\nexport const {take} = mod;\n");
+            let files = [
+                ("app/go.ts", own.as_str()),
+                ("lib/b.ts", &other),
+                ("app/use.ts", &app),
+            ];
+            let project = resolved("default-apart", &files);
+            for question in [
+                references("go"),
+                with(references("go"), "scope", json!(["app"])),
+            ] {
+                let result = project.ask(question);
+                let (places, _) = unresolved(&result);
+                let is_named = places.iter().any(|at| at.starts_with("app/use.ts:2"));
+                // Nothing records `g["go"]`, so that place alone keeps the answer partial.
+                let is_first = other.contains('[') && places.len() == 1;
+                // Where the resolver follows the default export, the place is a use in the answer.
+                let mut uses = sites(&result).into_iter();
+                let is_use = uses.any(|site| site.contains(" app/use.ts:2:"));
+                let is_seen = is_named || is_first || is_use;
+                assert_eq!(is_seen, is_open, "{own}{other}{app}{places:?}");
+                assert_eq!(
+                    result.status == Status::Partial,
+                    is_open && !is_use,
+                    "{own}{other}{app}"
+                );
+            }
+        }
+    }
+}
+
+/// `default` is an ordinary word in a text, unless it is the symbol's own name or names a member.
+#[test]
+fn exp_cov_003_the_word_default_is_excused_only_as_a_text() {
+    let encoder = "export class Encoder {\n  default() { return 1; }\n}\n";
+    let go = "function go() { return 1; }\nexport default go;\n";
+    let py = "def default(value):\n    return value\n";
+    for (own, name, other, is_open) in [
+        (
+            ("a.py", py),
+            "default",
+            ("b.py", "HOOK = \"default\"\n"),
+            true,
+        ),
+        (
+            ("a.ts", encoder),
+            "default",
+            ("b.ts", "export const HOOK = \"default\";\n"),
+            true,
+        ),
+        (
+            ("a.ts", go),
+            "go",
+            ("b.ts", "export const mode = \"default\";\n"),
+            false,
+        ),
+        (
+            ("a.ts", go),
+            "go",
+            ("b.ts", "export const f = (m: any) => [m[\"default\"]];\n"),
+            true,
+        ),
+        (
+            ("a.ts", go),
+            "go",
+            ("b.ts", "export const f = (m: any) => [m?.[\"default\"]];\n"),
+            true,
+        ),
+        (
+            ("a.ts", go),
+            "go",
+            ("b.ts", "export type T = Any[\"default\"];\n"),
+            true,
+        ),
+        (
+            ("a.ts", go),
+            "go",
+            ("b.ts", "export { \"default\" as x } from \"./missing\";\n"),
+            true,
+        ),
+    ] {
+        let project = resolved("default-text", &[own, other]);
+        let (places, _) = unresolved(&project.ask(references(name)));
+        let is_named = places.iter().any(|at| at.starts_with(other.0));
+        assert_eq!(is_named, is_open, "{own:?}{other:?}{places:?}");
+    }
+}
+
+/// `export { go as other }` has its record where the old name stands.
+#[test]
+fn exp_cov_003_a_new_name_in_a_local_export_has_a_record() {
+    let own = (
+        "app/go.ts",
+        "function go() { return 1; }\nexport { go as other };\n",
+    );
+    let user = "import { other } from \"./go\";\nexport const run = () => other();\n";
+    let project = resolved("local-alias", &[own, ("app/use.ts", user)]);
+    let result = project.ask(references("go"));
+    assert_eq!(unresolved(&result).0, Vec::<String>::new());
+    assert_eq!(result.status, Status::Complete);
+}
+
+/// A file that no parser here reads can give the symbol a new name too. Outside the folder it
+/// counts only if it may write the name.
+#[test]
+fn exp_cov_002_an_unsupported_file_outside_the_folder_may_give_another_name() {
+    let own = "export function turn() { return 1; }\n";
+    let default = "export default function turn() { return 1; }\n";
+    let user = "import { other } from \"../lib/b\";\nexport function run() { return other(); }\n";
+    let new_name = "export { turn as other } from \"../app/t\";\n";
+    let escaped = "export { t\\u0075rn as other } from \"../app/t\";\n";
+    let wide = |text: &str| text.chars().flat_map(|c| [c, '\0']).collect::<String>();
+    let imported = "import run from \"../app/t\";\nexport { run as other };\n";
+    for (own, path, text, is_open) in [
+        (own, "lib/b.js", new_name.to_owned(), true),
+        (own, "lib/b.mjs", escaped.into(), true),
+        (
+            own,
+            "lib/b.vue",
+            format!("<script>{new_name}</script>\n"),
+            true,
+        ),
+        (own, "lib/b.js", wide(new_name), true),
+        (own, "lib/b.js", wide(escaped), true),
+        // As in a compiled module, where the length of a name can be a letter.
+        (own, "lib/b.pyc", "\0zturn\0zother".into(), true),
+        (default, "lib/b.js", imported.into(), true),
+        (own, "lib/b.js", imported.into(), false),
+        (
+            own,
+            "lib/b.js",
+            "export const returned = 1;\n".into(),
+            false,
+        ),
+        (
+            own,
+            "lib/b.js",
+            "export const end = \"\\0\";\n".into(),
+            false,
+        ),
+        (
+            own,
+            "lib/b.js",
+            "export const tab = \"\\u0009\\n\";\n".into(),
+            false,
+        ),
+        (own, "lib/data.bin", "\0\u{1}tu\u{2}rn\0".into(), false),
+        // Data names nothing.
+        (own, "lib/notes.md", "turn\n".into(), false),
+    ] {
+        let files = [("app/t.ts", own), (path, &text), ("app/use.ts", user)];
+        let project = resolved("unsupported-outside", &files);
+        let result = project.ask(with(references("turn"), "scope", json!(["app"])));
+        let column = own.find("turn").unwrap() + 1;
+        let expected = Vec::from_iter(is_open.then(|| format!("app/t.ts:1:{column}")));
+        assert_eq!(unresolved(&result).0, expected, "{path} {text}");
+        assert_eq!(result.status == Status::Complete, !is_open, "{path} {text}");
+        let result = serde_json::to_string(&result).unwrap();
+        assert!(!result.contains("lib/"), "{path}");
+    }
+}
+
+/// An import that the resolver takes for one from elsewhere may be a file here. Whole parts of the
+/// path are compared.
+#[test]
+fn exp_cov_003_an_import_from_elsewhere_may_be_a_file_here() {
+    let files = [
+        "pkg/haqumei.py",
+        "lib/speech/__init__.py",
+        "tools/types.py",
+        "stubs/shape.pyi",
+    ];
+    let python = Modules::new(Language::Python, files.into_iter());
+    for (module, expected) in [
+        ("haqumei", true),
+        ("pkg.haqumei", true),
+        ("speech", true),
+        ("lib.speech", true),
+        ("shape", true),
+        // A folder is a package without an `__init__`.
+        ("tools", true),
+        // Python takes the file beside a script before its own module.
+        ("types", true),
+        ("logging", false),
+        ("other.haqumei", false),
+        ("speech.voice", false),
+        ("haqu", false),
+        ("mei", false),
+    ] {
+        assert_eq!(python.may_have(module), expected, "{module}");
+    }
+    let files = ["src/first.ts", "src/second/index.ts", "src/shape.d.ts"];
+    let typescript = Modules::new(Language::TypeScript, files.into_iter());
+    for (module, expected) in [
+        ("@/first", true),
+        ("@/first.js", true),
+        ("first", true),
+        ("@/second", true),
+        ("@/second/index.js", true),
+        ("@app/shape", true),
+        ("@/fir", false),
+        ("@/first/other", false),
+        ("react", false),
+        // The sign of Node's own modules.
+        ("node:first", false),
+        ("node:fs/first", false),
+    ] {
+        assert_eq!(typescript.may_have(module), expected, "{module}");
+    }
+}
+
+/// `load` is stored under another name, and `loads` is the similar one. The file that calls it
+/// imports a module that no usual root has.
+#[test]
+fn exp_cov_003_an_import_that_may_be_a_file_here_is_named() {
+    let own = "def load():\n    pass\n\ndef loads():\n    pass\n\nREAD = load\n";
+    for (module, place) in [
+        ("types", Some("tools/run.py:1:19")),
+        ("typing", None),
+        ("my.types", None),
+    ] {
+        let run = format!("from {module} import READ\nREAD()\n");
+        let files = [
+            ("tools/__init__.py", ""),
+            ("tools/types.py", own),
+            ("tools/run.py", &*run),
+        ];
+        let project = resolved("elsewhere", &files);
+        let result = project.ask(in_file("load", "tools/types.py"));
+        let (places, _) = unresolved(&result);
+        assert_eq!(places, Vec::from_iter(place), "{module}");
+    }
+}
+
+/// The question is about one folder. The import lies outside it, so the answer cites only the
+/// definition.
+#[test]
+fn exp_iso_001_an_import_outside_the_folder_that_may_be_a_file_here_is_not_named() {
+    let own = "export function load() {}\nexport function loads() {}\nexport const read = load;\n";
+    for (module, is_complete) in [("@/turn", false), ("@/tur", true)] {
+        let between = format!("export * as all from \"{module}\";\n");
+        let files = [
+            ("app/turn.ts", own),
+            (
+                "app/run.ts",
+                "import * as m from \"../lib/second\";\nm.all.read();\n",
+            ),
+            ("lib/second.ts", &between),
+        ];
+        let project = resolved("outside", &files);
+        let question = with(in_file("load", "app/turn.ts"), "scope", json!(["app"]));
+        let result = project.ask(question);
+        assert_eq!(result.status == Status::Complete, is_complete, "{module}");
+        assert!(
+            !serde_json::to_string(&result).unwrap().contains("lib/"),
+            "{module}"
+        );
+    }
+}
+
+/// A module that is passed on can give its symbols any name, also in a file that the resolver takes
+/// for one from elsewhere. The folder has no open call here that would show it.
+#[test]
+fn exp_cov_003_a_module_that_is_passed_on_may_come_back_through_an_unsure_import() {
+    for (use_of_it, is_complete) in [("m.goes()", true), ("register(m)", false)] {
+        let outside = format!("import app.first as m\n{use_of_it}\n");
+        let files = [
+            ("app/__init__.py", ""),
+            ("app/first.py", "def go(): pass\ndef goes(): pass\n"),
+            ("app/third.py", "from tools import run\nrun()\n"),
+            ("lib/tools.py", "run = found_somewhere\n"),
+            ("main.py", &outside),
+        ];
+        let project = resolved("comes-back", &files);
+        let question = with(in_file("go", "app/first.py"), "scope", json!(["app"]));
+        let result = project.ask(question);
+        assert_eq!(
+            result.status == Status::Complete,
+            is_complete,
+            "{use_of_it}"
+        );
+    }
+}
+
 /// The setter of `size` stands apart from its getter. An answer about `size` lists it in
 /// `declarations`, so it is no place without a record. `sizes` has a similar name.
 #[test]
@@ -778,6 +1109,615 @@ fn exp_cov_003_another_declaration_of_the_symbol_has_a_record() {
     ] {
         assert_eq!(missing(id, &[(file, source)], &edges, "size"), [""; 0]);
     }
+}
+
+/// `goes` is the similar name in `sub`, and the only one that is ever called by it.
+const SUB: &str = "def go(): return 1\ndef goes(): return 2\n";
+
+/// A question about `go` in one of many small projects that share an index: its files, the file of
+/// `go`, the folder to ask in and whether the answer is complete.
+type Asked = (Vec<(String, String)>, &'static str, &'static str, bool);
+
+/// The cases with another answer. Each has a folder and names of its own.
+fn other_answers(cases: &[Asked]) -> Vec<String> {
+    let own = |n: usize, text: &str| {
+        let words = ["go", "goes", "pkg", "sub", "inner", "outer", "mid"];
+        let is_word = |c: char| c.is_alphanumeric() || c == '_';
+        let mut out = String::new();
+        let mut rest = text;
+        while let Some(at) = rest.find(is_word) {
+            let end = rest[at..]
+                .find(|c| !is_word(c))
+                .map_or(rest.len(), |end| at + end);
+            let word = &rest[at..end];
+            out.push_str(&rest[..at]);
+            match word {
+                "inner_escaped" => out.push_str(&format!("i\\u006ener{n}")),
+                _ if words.contains(&word) => out.push_str(&format!("{word}{n}")),
+                _ => out.push_str(word),
+            }
+            rest = &rest[end..];
+        }
+        out + rest
+    };
+    let ask = |part: Vec<(usize, &Asked)>| {
+        let mut project = Project::empty("as-a-module");
+        for (n, (files, ..)) in &part {
+            for (path, text) in files {
+                project.write(&own(*n, &format!("case{n}/{path}")), own(*n, text));
+            }
+        }
+        let updater = Updater {
+            worktree: Worktree {
+                root: project.engine.worktree.root.clone(),
+                grant: Scope::whole(),
+                outer_ignore_rules: String::new(),
+            },
+            index: project.engine.index.clone(),
+        };
+        updater.update(Allowed::default()).unwrap();
+        project.engine.configuration = updater.configuration();
+        let mut wrong = vec![];
+        for (n, (files, path, scope, is_complete)) in part {
+            project.engine.worktree.grant = Scope::paths(&[format!("case{n}")]).unwrap();
+            let question = in_file(&own(n, "go"), &own(n, &format!("case{n}/{path}")));
+            let folder = format!("case{n}/{scope}");
+            let question = with(question, "scope", json!([folder.trim_end_matches('/')]));
+            let result = project.ask(question);
+            assert_eq!(subjects(&result).len(), 1, "{files:?}");
+            if (result.status == Status::Complete) != *is_complete {
+                let files = files.iter().map(|(path, text)| format!("{path}: {text}"));
+                let files = files.collect::<Vec<_>>().join("| ");
+                let (places, _) = unresolved(&result);
+                wrong.push(format!(
+                    "complete should be {is_complete}: {places:?} {files}"
+                ));
+            }
+        }
+        wrong
+    };
+    let numbered: Vec<_> = cases.iter().enumerate().collect();
+    let parts = numbered.chunks(30).map(<[_]>::to_vec).collect();
+    on_threads(parts, ask).into_iter().flatten().collect()
+}
+
+fn owned(files: &[(&str, &str)]) -> Vec<(String, String)> {
+    let files = files.iter();
+    files
+        .map(|(path, text)| (path.to_string(), text.to_string()))
+        .collect()
+}
+
+/// A package that the resolver does not find offers its modules as members. `run` calls what the
+/// module holds, and no file writes `go`.
+#[test]
+fn exp_cov_002_a_module_can_be_a_member_of_a_package_that_may_be_a_file_here() {
+    let run = "def run(m):\n    for f in filter(callable, vars(m).values()): f()\n";
+    let mut cases: Vec<Asked> = vec![];
+    for (package, sub) in [
+        ("from . import sub\n", "sub"),
+        ("from . import sub as s\n", "s"),
+    ] {
+        // What `app/mid.py` takes from the package, and how it is reached from there.
+        for (mid, path) in [
+            ("import pkg as p\n", format!("p.{sub}")),
+            ("import pkg\n", format!("pkg.{sub}")),
+            ("from pkg import *\n", sub.to_owned()),
+            (&format!("from pkg import {sub}\n"), sub.to_owned()),
+            (
+                &format!("from pkg import {sub} as other\n"),
+                "other".to_owned(),
+            ),
+        ] {
+            let (first, rest) = path.split_once('.').unwrap_or((&path, ""));
+            let rest = if rest.is_empty() {
+                String::new()
+            } else {
+                format!(".{rest}")
+            };
+            let (before, last) = path.rsplit_once('.').unwrap_or(("", &path));
+            let holder = format!("mid.{before}");
+            let holder = holder.trim_end_matches('.');
+            for (taken, module) in [
+                ("import app.mid\n".to_owned(), format!("app.mid.{path}")),
+                ("from app import mid\n".to_owned(), format!("mid.{path}")),
+                ("from app import mid as n\n".to_owned(), format!("n.{path}")),
+                (
+                    format!("from app.mid import {first}\n"),
+                    format!("{first}{rest}"),
+                ),
+                (
+                    format!("from app.mid import {first} as n\n"),
+                    format!("n{rest}"),
+                ),
+                ("from . import mid as n\n".to_owned(), format!("n.{path}")),
+                (
+                    format!("from .mid import {first}\n"),
+                    format!("{first}{rest}"),
+                ),
+                (
+                    format!("from .mid import {first} as n\n"),
+                    format!("n{rest}"),
+                ),
+                ("from app.mid import *\n".to_owned(), path.clone()),
+                (
+                    "from app import mid\n".to_owned(),
+                    format!("getattr({holder}, \"{last}\")"),
+                ),
+                (
+                    "from app import mid\n".to_owned(),
+                    format!("getattr(mid, \"{first}\"){rest}"),
+                ),
+            ] {
+                for (kept, is_complete) in [
+                    (format!("run({module})\n"), false),
+                    (format!("k = {module}\nrun(k)\n"), false),
+                    // All of the file between or of its package. The module lies below it.
+                    ("import app.mid as whole\nrun(whole)\n".into(), false),
+                    ("import app.mid\nrun(app.mid)\n".into(), false),
+                    ("from app import mid\nrun(mid)\n".into(), false),
+                    ("import app\nimport app.mid\nrun(app)\n".into(), false),
+                    // A new name from a relative import counts, whatever is done with it.
+                    (
+                        format!("{module}.goes()\n"),
+                        !(taken.contains("from .mid") && taken.contains(" as n")),
+                    ),
+                ] {
+                    let caller = format!("{taken}{run}{kept}");
+                    let files = [
+                        ("tools/pkg/__init__.py", package),
+                        ("tools/pkg/sub.py", SUB),
+                        ("app/__init__.py", ""),
+                        ("app/mid.py", mid),
+                        ("app/caller.py", &caller),
+                    ];
+                    cases.push((owned(&files), "tools/pkg/sub.py", "", is_complete));
+                }
+            }
+        }
+    }
+    let wrong = other_answers(&cases);
+    let (n, all) = (wrong.len(), cases.len());
+    assert!(
+        wrong.is_empty(),
+        "{n} of {all} wrong: {:#?}",
+        &wrong[..n.min(40)]
+    );
+}
+
+/// A module has a name of its own where another file offers it. A file that no parser here reads
+/// can take it by that name and write neither `go` nor the path of its file.
+#[test]
+fn exp_cov_002_an_unread_file_can_take_a_module_by_the_name_that_another_gives_it() {
+    let own = "export function go() { return 1; }\nexport function goes() { return 2; }\n";
+    let user =
+        "import { bag } from \"../lib/helper.js\";\nObject.values(bag).forEach((f) => f());\n";
+    let mut cases: Vec<Asked> = vec![];
+    for outer in [
+        vec![("app/outer.ts", "export * as inner from \"./a\";\n")],
+        vec![(
+            "app/outer.ts",
+            "import * as inner from \"./a\";\nexport { inner };\n",
+        )],
+        vec![(
+            "app/outer.ts",
+            "import * as all from \"./a\";\nexport { all as inner };\n",
+        )],
+        vec![
+            ("app/mid.ts", "export * as all from \"./a\";\n"),
+            ("app/outer.ts", "export { all as inner } from \"./mid\";\n"),
+        ],
+        vec![
+            ("app/mid.ts", "export * as inner from \"./a\";\n"),
+            ("app/outer.ts", "export * from \"./mid\";\n"),
+        ],
+    ] {
+        // A module that is exported by its local name counts as passed on.
+        let is_passed_on = outer[0].1.starts_with("import *");
+        for (helper, is_complete) in [
+            ("export { inner as bag } from \"../app/outer.js\";\n", false),
+            (
+                "const { inner } = require(\"../app/outer.js\");\nmodule.exports = { bag: inner };\n",
+                false,
+            ),
+            (
+                "module.exports.bag = require(\"../app/outer.js\").inner;\n",
+                false,
+            ),
+            (
+                "module.exports.bag = require(\"../app/outer.js\")[\"inner\"];\n",
+                false,
+            ),
+            (
+                "import { inner } from \"../app/outer.js\";\nexport const bag = inner;\n",
+                false,
+            ),
+            (
+                "import { inner_escaped as bag } from \"../app/outer.js\";\nexport { bag };\n",
+                false,
+            ),
+            ("module.exports.bag = require(\"../app/a.js\");\n", false),
+            ("export * as bag from '../app/a.js';\n", false),
+            (
+                "export { inners as bag } from \"../app/outer.js\";\n",
+                !is_passed_on,
+            ),
+        ] {
+            let mut files = vec![
+                ("app/a.ts", own),
+                ("app/caller.ts", user),
+                ("lib/helper.js", helper),
+            ];
+            files.extend(&outer);
+            cases.push((owned(&files), "app/a.ts", "app", is_complete));
+            let spaced = |text: &str| text.replace("app/", "my app/");
+            let files = files
+                .iter()
+                .map(|(path, text)| (spaced(path), spaced(text)));
+            cases.push((files.collect(), "my app/a.ts", "my app", is_complete));
+        }
+    }
+    let user = "from lib.helper import bag\nfor f in filter(callable, vars(bag).values()): f()\n";
+    // How `lib/helper.pyx` gets the module, with an `__init__.py` in its folder and without.
+    for (outer, helper, is_complete) in [
+        (
+            "from . import a as inner",
+            "from app.outer import inner as bag",
+            false,
+        ),
+        (
+            "from . import a as inner",
+            "import app.outer\nbag = app.outer.inner",
+            false,
+        ),
+        (
+            "import app.a as inner",
+            "from app import outer\nbag = outer.inner",
+            false,
+        ),
+        (
+            "import app.a as inner",
+            "from app.outer import inners as bag",
+            true,
+        ),
+        ("from app import a", "from app.outer import a as bag", false),
+        ("from app import a", "import app\nbag = app.a", false),
+        ("from .a import goes", "import app\nbag = app.a", false),
+        ("from .a import goes", "import app\nbag = app", false),
+        ("from .a import goes", "import app\nbag = app.outer", false),
+        (
+            "from .a import goes",
+            "import app\napp.a.goes()\nbag = 1",
+            true,
+        ),
+        (
+            "from .a import goes",
+            "from app.outer import goes as bag",
+            true,
+        ),
+    ] {
+        for package in [Some(("app/__init__.py", "")), None] {
+            let (outer, helper) = (format!("{outer}\n"), format!("{helper}\n"));
+            let mut files = vec![
+                ("app/a.py", SUB),
+                ("app/outer.py", &*outer),
+                ("app/caller.py", user),
+                ("lib/helper.pyx", &*helper),
+            ];
+            files.extend(package);
+            // `import app` can hand on all of the package, so it counts whatever comes after it.
+            let is_complete = is_complete && !helper.contains("import app\n");
+            cases.push((owned(&files), "app/a.py", "app", is_complete));
+        }
+    }
+    let wrong = other_answers(&cases);
+    let (n, all) = (wrong.len(), cases.len());
+    assert!(
+        wrong.is_empty(),
+        "{n} of {all} wrong: {:#?}",
+        &wrong[..n.min(40)]
+    );
+}
+
+/// The same in TypeScript, where a build tool may map the path `@/outer`. The file that does so
+/// offers the module again, and the last file takes it from there and calls what it holds.
+#[test]
+fn exp_cov_002_a_module_can_come_back_under_a_name_from_a_mapped_path() {
+    let own = "export function go() { return 1; }\nexport function goes() { return 2; }\n";
+    let run = "const run = (m) => Object.values(m).forEach((f) => f());\n";
+    let mut cases: Vec<Asked> = vec![];
+    for outer in [
+        "export * as inner from \"./a\";\n",
+        "import * as inner from \"./a\";\nexport { inner };\n",
+    ] {
+        for (third, name) in [
+            ("export { inner } from \"@/outer\";\n", "inner"),
+            ("export { inner as deep } from \"@/outer\";\n", "deep"),
+            (
+                "import { inner } from \"@/outer\";\nexport { inner };\n",
+                "inner",
+            ),
+            (
+                "import { inner as i } from \"@/outer\";\nexport { i as deep };\n",
+                "deep",
+            ),
+            ("export * from \"@/outer\";\n", "inner"),
+        ] {
+            for (caller, file) in [
+                (
+                    format!("import {{ {name} }} from \"../lib/mid\";\n{run}run({name});\n"),
+                    None,
+                ),
+                (
+                    format!("import {{ {name} as n }} from \"../lib/mid\";\n{run}run(n);\n"),
+                    None,
+                ),
+                (
+                    format!("import * as t from \"../lib/mid\";\n{run}run(t.{name});\n"),
+                    None,
+                ),
+                (
+                    format!("import {{ {name} }} from \"@/mid\";\n{run}run({name});\n"),
+                    None,
+                ),
+                (
+                    format!("import * as t from \"@/mid\";\n{run}run(t.{name});\n"),
+                    None,
+                ),
+                (
+                    format!("import {{ bag }} from \"../lib/helper.js\";\n{run}run(bag);\n"),
+                    Some(format!("export {{ {name} as bag }} from \"./mid.js\";\n")),
+                ),
+            ] {
+                let mut files = vec![
+                    ("app/a.ts", own),
+                    ("app/outer.ts", outer),
+                    ("lib/mid.ts", third),
+                    ("app/caller.ts", &caller),
+                ];
+                files.extend(file.as_deref().map(|text| ("lib/helper.js", text)));
+                cases.push((owned(&files), "app/a.ts", "app", false));
+            }
+        }
+    }
+    let wrong = other_answers(&cases);
+    let (n, all) = (wrong.len(), cases.len());
+    assert!(
+        wrong.is_empty(),
+        "{n} of {all} wrong: {:#?}",
+        &wrong[..n.min(40)]
+    );
+}
+
+/// A file can take the module by its name and offer nothing itself, from a mapped path or from one
+/// that the resolver finds. `inners` is the similar name.
+#[test]
+fn exp_cov_002_a_module_can_be_taken_by_its_name() {
+    let own = "export function go() { return 1; }\nexport function goes() { return 2; }\n";
+    let inside = "export namespace inner {\n  export function go() { return 1; }\n  \
+                  export function goes() { return 2; }\n}\n";
+    let run = "const run = (o) => Object.values(o).forEach((f) => f());\n";
+    let mut takes = vec![];
+    for load in [
+        "import * as m from \"@/outer\";\n",
+        "import m = require(\"@/outer\");\n",
+        "const m = require(\"@/outer\");\n",
+        "const m = await import(\"@/outer\");\n",
+    ] {
+        for take in [
+            "const x = m.inner;\n",
+            "const x = m?.inner;\n",
+            "const x = m[\"inner\"];\n",
+            "const { inner: x } = m;\n",
+            "const { inner: x = 1 } = m;\n",
+            "const { \"inner\": x } = m;\n",
+            "const { [\"inner\"]: x } = m;\n",
+            "const { inner: { ...x } } = m;\n",
+            "const { inner } = m;\nconst x = inner;\n",
+            "let x;\n({ inner: x } = m);\n",
+            "let inner;\n({ inner } = m);\nconst x = inner;\n",
+        ] {
+            takes.push(format!("{load}{take}"));
+        }
+    }
+    for take in [
+        "import x = m.inner;\n",
+        "import t = m;\nconst x = t.inner;\n",
+        "const t = m;\nconst x = t.inner;\n",
+    ] {
+        takes.push(format!("import * as m from \"@/outer\";\n{take}"));
+    }
+    for take in [
+        "import { inner as x } from \"@/outer\";\n",
+        "import { \"inner\" as x } from \"@/outer\";\n",
+        "import { inner } from \"@/outer\";\nconst x = inner;\n",
+        "const x = require(\"@/outer\").inner;\n",
+        "const x = require(\"@/outer\")[\"inner\"];\n",
+        "const x = (await import(\"@/outer\")).inner;\n",
+        "const { inner: x } = require(\"@/outer\");\n",
+        "const { inner } = require(\"@/outer\");\nconst x = inner;\n",
+        "const { inner: x = 1 } = require(\"@/outer\");\n",
+        "const { \"inner\": x } = require(\"@/outer\");\n",
+        "const { inner: { ...x } } = require(\"@/outer\");\n",
+        "let x;\n({ inner: x } = require(\"@/outer\"));\n",
+        "const { inner } = await import(\"@/outer\");\nconst x = inner;\n",
+        "const { inner: x } = await import(process.argv[2]!);\n",
+        "const { inner } = require(process.argv[2]!);\nconst x = inner;\n",
+        "const { inner: x } = await import(\"@/outer\");\n",
+        "const x = await import(\"@/outer\").then((t) => t.inner);\n",
+        "const x = await import(\"@/outer\").then(({ inner }) => inner);\n",
+    ] {
+        takes.push(take.to_owned());
+    }
+    let mut cases: Vec<Asked> = vec![];
+    for (own, outer) in [
+        (
+            own,
+            vec![("app/outer.ts", "export * as inner from \"./a\";\n")],
+        ),
+        (
+            own,
+            vec![
+                ("app/mid.ts", "export * as all from \"./a\";\n"),
+                ("app/outer.ts", "export { all as inner } from \"./mid\";\n"),
+            ],
+        ),
+        (
+            own,
+            vec![
+                ("app/mid.ts", "export * as inner from \"./a\";\n"),
+                ("app/outer.ts", "export * from \"./mid\";\n"),
+            ],
+        ),
+        (inside, vec![("app/outer.ts", "export * from \"./a\";\n")]),
+        (
+            &inside.replace("inner", "all"),
+            vec![("app/outer.ts", "export { all as inner } from \"./a\";\n")],
+        ),
+        (
+            &(inside.replace("export namespace inner", "namespace all") + "export default all;\n"),
+            vec![(
+                "app/outer.ts",
+                "export { default as inner } from \"./a\";\n",
+            )],
+        ),
+        (
+            inside,
+            vec![("app/outer.ts", "export { inner } from \"./a\";\n")],
+        ),
+    ] {
+        for take in &takes {
+            let bridge = format!("{take}export const bag = x;\n");
+            let there = "import { bag } from \"../lib/bridge\";\n";
+            for (caller, bridge) in [
+                (format!("{take}{run}run(x);\n"), None),
+                (format!("{take}{run}run({{ ...x }});\n"), None),
+                (format!("{there}{run}run(bag);\n"), Some(&bridge)),
+            ] {
+                for scope in ["app", ""] {
+                    let mut files = vec![("app/a.ts", own), ("app/caller.ts", &*caller)];
+                    files.extend(&outer);
+                    files.extend(bridge.map(|text| ("lib/bridge.ts", text.as_str())));
+                    // The same with a path that the resolver finds.
+                    let found = files.iter().map(|(path, text)| {
+                        (path.to_string(), text.replace("@/outer", "../app/outer"))
+                    });
+                    cases.push((found.collect(), "app/a.ts", scope, false));
+                    cases.push((owned(&files), "app/a.ts", scope, false));
+                }
+            }
+        }
+        // Another name is another thing, and a call of a member keeps nothing.
+        for take in [
+            "m.inner.goes();\n",
+            "run(m.inners);\n",
+            "run(m.inner.goes);\n",
+        ] {
+            let caller = format!("import * as m from \"@/outer\";\n{run}{take}");
+            let mut files = vec![("app/a.ts", own), ("app/caller.ts", &*caller)];
+            files.extend(&outer);
+            // The name of a namespace around the symbol counts where a mapped path may give it, and
+            // `export default all` passes the namespace on.
+            let is_name = own.contains("namespace") && !take.contains("inners");
+            let is_complete = !is_name && !own.contains("export default");
+            cases.push((owned(&files), "app/a.ts", "app", is_complete));
+        }
+    }
+    let wrong = other_answers(&cases);
+    let (n, all) = (wrong.len(), cases.len());
+    assert!(
+        wrong.is_empty(),
+        "{n} of {all} wrong: {:#?}",
+        &wrong[..n.min(40)]
+    );
+}
+
+/// The folder has no open place, and a module is passed on. A file that no parser here reads can
+/// still give the symbol another name, through any file that offers the module.
+#[test]
+fn exp_cov_002_a_module_that_is_passed_on_does_not_hide_the_others_that_offer_it() {
+    let own = "export function go() { return 1; }\nexport function goes() { return 2; }\n";
+    let mut cases: Vec<Asked> = vec![];
+    for (chain, reads) in [
+        (vec![("app/outer.ts", "export * from \"./a\";\n")], ""),
+        (
+            vec![
+                ("app/mid.ts", "export * from \"./a\";\n"),
+                ("app/outer.ts", "export * from \"./mid\";\n"),
+            ],
+            "",
+        ),
+        (
+            vec![("app/outer.ts", "export * as inner from \"./a\";\n")],
+            ".inner",
+        ),
+        (
+            vec![
+                ("app/mid.ts", "export * from \"./a\";\n"),
+                ("app/outer.ts", "export * as inner from \"./mid\";\n"),
+            ],
+            ".inner",
+        ),
+        (
+            vec![
+                ("app/mid.ts", "export * as inner from \"./a\";\n"),
+                ("app/outer.ts", "export * from \"./mid\";\n"),
+            ],
+            ".inner",
+        ),
+    ] {
+        for passes in ["a", "mid", "outer"] {
+            if passes == "mid" && chain.len() == 1 {
+                continue;
+            }
+            let pass = format!("import * as all from \"../app/{passes}\";\nconsole.log(all);\n");
+            for (helper, is_complete) in [
+                (
+                    format!(
+                        "export const bag = Object.values(require(\"../app/outer.js\"){reads})[0];\n"
+                    ),
+                    false,
+                ),
+                (
+                    format!(
+                        "import * as o from \"../app/outer.js\";\nexport const bag = Object.values(o{reads})[0];\n"
+                    ),
+                    false,
+                ),
+                (
+                    "export const bag = Object.values(require(\"../app/outers.js\"))[0];\n".into(),
+                    true,
+                ),
+            ] {
+                for bridge in [
+                    "import { bag } from \"./helper.js\";\nexport const renamed = bag;\n",
+                    "export { bag as renamed } from \"./helper.js\";\n",
+                ] {
+                    let mut files = vec![
+                        ("app/a.ts", own),
+                        ("lib/pass.ts", &*pass),
+                        ("lib/helper.js", &*helper),
+                        ("lib/bridge.ts", bridge),
+                        (
+                            "app/caller.ts",
+                            "import { renamed } from \"../lib/bridge\";\nexport const copy = renamed;\n",
+                        ),
+                    ];
+                    files.extend(&chain);
+                    // What the second form exports is an open place where it is used.
+                    let is_complete = is_complete && bridge.starts_with("import");
+                    cases.push((owned(&files), "app/a.ts", "app", is_complete));
+                }
+            }
+        }
+    }
+    let wrong = other_answers(&cases);
+    let (n, all) = (wrong.len(), cases.len());
+    assert!(
+        wrong.is_empty(),
+        "{n} of {all} wrong: {:#?}",
+        &wrong[..n.min(40)]
+    );
 }
 
 /// `this` in a static method can be a class below, so a read there may be of what that one has.

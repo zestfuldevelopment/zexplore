@@ -2,10 +2,12 @@
 //! needs a new [`FORMAT`](super::FORMAT). The text of `facts` alone does not: only the updater reads
 //! it, and only from an index whose name has the digest of this very code.
 use super::OpenError;
+use super::outside::{self, OutsideImport};
 use crate::snapshot::Sha256;
 use crate::worktree::{Entry, sha256};
 use rusqlite::{Connection, OptionalExtension, Params, Row, Statement, Transaction, params};
 use std::collections::{BTreeMap, BTreeSet};
+use unicode_normalization::UnicodeNormalization;
 use zexplore_syntax::edges::{Edge, EdgeKind, Outcome, Reason, Target};
 use zexplore_syntax::evidence::EvidenceClass;
 use zexplore_syntax::facts::{
@@ -69,6 +71,7 @@ CREATE TABLE IF NOT EXISTS edge(
     open INTEGER NOT NULL,
     class INTEGER NOT NULL,
     target INTEGER REFERENCES definition DEFERRABLE INITIALLY DEFERRED,
+    whole INTEGER NOT NULL,
     PRIMARY KEY (file, line, column, kind, n)
 ) WITHOUT ROWID;
 CREATE INDEX IF NOT EXISTS edge_target ON edge(target) WHERE target IS NOT NULL;
@@ -92,6 +95,31 @@ CREATE TABLE IF NOT EXISTS data_name(
     PRIMARY KEY (name, file)
 ) WITHOUT ROWID;
 CREATE INDEX IF NOT EXISTS data_name_file ON data_name(file);
+CREATE TABLE IF NOT EXISTS computed_load(
+    file INTEGER NOT NULL REFERENCES file DEFERRABLE INITIALLY DEFERRED,
+    line INTEGER NOT NULL,
+    column INTEGER NOT NULL,
+    PRIMARY KEY (file, line, column)
+) WITHOUT ROWID;
+-- The imports and loads that the resolver found no file for.
+CREATE TABLE IF NOT EXISTS outside_import(
+    file INTEGER NOT NULL REFERENCES file DEFERRABLE INITIALLY DEFERRED,
+    n INTEGER NOT NULL,
+    line INTEGER NOT NULL,
+    column INTEGER NOT NULL,
+    module TEXT NOT NULL,
+    name TEXT,
+    passed_on INTEGER NOT NULL,
+    offered INTEGER NOT NULL,
+    PRIMARY KEY (file, n)
+) WITHOUT ROWID;
+-- The names that a file uses for all that they stand for. In Python also those it renames.
+CREATE TABLE IF NOT EXISTS whole_name(
+    file INTEGER NOT NULL REFERENCES file DEFERRABLE INITIALLY DEFERRED,
+    name TEXT NOT NULL,
+    PRIMARY KEY (file, name)
+) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS whole_name_name ON whole_name(name);
 ";
 
 // Stored as positions in these lists, so only ever append.
@@ -243,6 +271,8 @@ struct EdgeRow {
     complete: bool,
     class: u8,
     target: Option<i64>,
+    /// Whether a module that the edge may lead to is passed on there.
+    whole: bool,
     candidates: BTreeSet<i64>,
 }
 
@@ -346,14 +376,19 @@ impl Update<'_> {
                 facts.map(pack)
             ])?;
         let id = self.file_id(&file.path)?;
-        self.clear(id, &["data_name"])?;
+        self.clear(id, &["data_name", "computed_load"])?;
+        for at in facts.iter().flat_map(|facts| &facts.modules.computed_loads) {
+            self.0
+                .prepare_cached("INSERT OR IGNORE INTO computed_load VALUES (?, ?, ?)")?
+                .execute(params![id, at.line, at.column])?;
+        }
         for name in names {
             self.0
                 .prepare_cached("INSERT INTO data_name VALUES (?, ?)")?
                 .execute(params![name, id])?;
         }
         if facts.is_none() {
-            self.clear(id, &["candidate", "edge"])?;
+            self.clear(id, &["candidate", "edge", "outside_import", "whole_name"])?;
             self.count_open_sites(id, 0)?;
         }
         self.put_definitions(id, facts)
@@ -433,10 +468,68 @@ impl Update<'_> {
         Ok(())
     }
 
+    /// Replaces what the file says about modules from elsewhere. `found` tells whether the record
+    /// at a place has a target. Returns whether anything changed.
+    fn put_outside_imports(
+        &self,
+        file: i64,
+        facts: &FileFacts,
+        found: impl Fn(Position) -> bool,
+    ) -> Result<bool, OpenError> {
+        let imports = outside::imports(facts, &found);
+        let names = outside::whole_names(facts, &found);
+        let old_imports = self
+            .0
+            .prepare_cached(
+                "SELECT line, column, module, name, passed_on, offered FROM outside_import
+                 WHERE file = ? ORDER BY n",
+            )?
+            .query_map([file], |r| outside_import(String::new(), r, 0))?
+            .collect::<Result<Vec<_>, _>>()?;
+        let old_names = self
+            .0
+            .prepare_cached("SELECT name FROM whole_name WHERE file = ?")?
+            .query_map([file], |r| r.get(0))?
+            .collect::<Result<BTreeSet<String>, _>>()?;
+        if imports == old_imports && names == old_names {
+            return Ok(false);
+        }
+        self.clear(file, &["outside_import", "whole_name"])?;
+        for (n, import) in imports.iter().enumerate() {
+            self.0
+                .prepare_cached("INSERT INTO outside_import VALUES (?, ?, ?, ?, ?, ?, ?, ?)")?
+                .execute(params![
+                    file,
+                    n as i64,
+                    import.at.line,
+                    import.at.column,
+                    import.module,
+                    import.name,
+                    import.is_passed_on,
+                    import.is_offered
+                ])?;
+        }
+        for name in names {
+            self.0
+                .prepare_cached("INSERT INTO whole_name VALUES (?, ?)")?
+                .execute(params![file, name])?;
+        }
+        Ok(true)
+    }
+
     /// Removes a path with everything that was found in it.
     pub fn remove_file(&self, path: &str) -> Result<(), OpenError> {
         let id = self.file_id(path)?;
-        self.clear(id, &["candidate", "edge", "data_name", "definition"])?;
+        let tables = [
+            "candidate",
+            "edge",
+            "data_name",
+            "computed_load",
+            "outside_import",
+            "whole_name",
+            "definition",
+        ];
+        self.clear(id, &tables)?;
         self.0
             .prepare_cached("DELETE FROM file WHERE id = ?")?
             .execute([id])?;
@@ -478,8 +571,14 @@ impl Update<'_> {
             }
             new.insert((line, column, kind, n), row);
         }
+        let has_target: BTreeSet<_> = (new.iter())
+            .filter(|(_, row)| row.target.is_some())
+            .map(|((line, column, ..), _)| (*line, *column))
+            .collect();
+        let found = |at: Position| has_target.contains(&(at.line, at.column));
+        let has_new_imports = self.put_outside_imports(file, facts, found)?;
         if new == self.edge_rows(file)? {
-            return Ok(false);
+            return Ok(has_new_imports);
         }
         self.clear(file, &["candidate", "edge"])?;
         let open = new.iter().filter(|(_, row)| row.open() > 0);
@@ -487,7 +586,8 @@ impl Update<'_> {
         self.count_open_sites(file, open.len())?;
         let mut edge = self.0.prepare_cached(
             "INSERT INTO edge(file, line, column, kind, n, name, alias, from_definition, outcome,
-                 complete, open, class, target) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                 complete, open, class, target, whole)
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         )?;
         let mut candidate = self
             .0
@@ -506,7 +606,8 @@ impl Update<'_> {
                 row.complete,
                 row.open(),
                 row.class,
-                row.target
+                row.target,
+                row.whole
             ])?;
             for other in row.candidates {
                 candidate.execute(params![file, line, column, kind, n, other])?;
@@ -557,6 +658,7 @@ impl Update<'_> {
             complete,
             class: number(&CLASSES, edge.class),
             target,
+            whole: edge.whole,
             candidates,
         };
         Ok(((at.line, at.column, number(&KINDS, edge.kind)), row))
@@ -577,7 +679,7 @@ impl Update<'_> {
     fn edge_rows(&self, file: i64) -> Result<BTreeMap<At, EdgeRow>, OpenError> {
         let mut find = self.0.prepare_cached(
             "SELECT line, column, kind, n, name, alias, from_definition, outcome, complete, class,
-                 target FROM edge WHERE file = ?",
+                 target, whole FROM edge WHERE file = ?",
         )?;
         let row = |r: &Row| {
             let row = EdgeRow {
@@ -588,6 +690,7 @@ impl Update<'_> {
                 complete: r.get(8)?,
                 class: r.get(9)?,
                 target: r.get(10)?,
+                whole: r.get(11)?,
                 candidates: BTreeSet::new(),
             };
             Ok(((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?), row))
@@ -752,6 +855,116 @@ fn first_sites(
         });
     }
     Ok(found)
+}
+
+/// The files that export this target again, and with `imports` also those that import it, as the
+/// target or as a candidate. Each comes once for each name that it gives the target, and without one
+/// for `export * from "./a"`. Far fewer rows
+/// than all the sites of a module that much code uses.
+pub(super) fn offered_by(
+    db: &Connection,
+    target: DefinitionKey,
+    imports: bool,
+) -> Result<Vec<(String, Option<String>)>, OpenError> {
+    let again = number(&KINDS, EdgeKind::ReExports);
+    let taken = match imports {
+        true => number(&KINDS, EdgeKind::Imports),
+        false => again,
+    };
+    let mut find = db.prepare_cached(
+        "SELECT f.path, COALESCE(e.alias, iif(e.name GLOB '.*', NULL, e.name)) FROM edge e JOIN file f ON f.id = e.file
+         WHERE e.target = ?1 AND e.kind IN (?2, ?3)
+         UNION
+         SELECT f.path, COALESCE(e.alias, iif(e.name GLOB '.*', NULL, e.name)) FROM candidate c
+         JOIN edge e USING (file, line, column, kind, n) JOIN file f ON f.id = e.file
+         WHERE c.target = ?1 AND e.kind IN (?2, ?3)",
+    )?;
+    let paths = find.query_map(params![target.0, again, taken], |r| {
+        Ok((r.get(0)?, r.get(1)?))
+    })?;
+    Ok(paths.collect::<Result<_, _>>()?)
+}
+
+/// The sites where a module is passed on, with this one as the target or as a candidate. A
+/// dispatch can come twice, and the order is not fixed.
+pub(super) fn passed_on(
+    db: &Connection,
+    module: DefinitionKey,
+) -> Result<Vec<StoredSite>, OpenError> {
+    let mut find = db.prepare_cached(&format!(
+        "SELECT {SITE} FROM edge e JOIN file f ON f.id = e.file
+         WHERE e.target = ?1 AND e.whole
+         UNION ALL
+         SELECT {SITE} FROM candidate c
+         JOIN edge e USING (file, line, column, kind, n) JOIN file f ON f.id = e.file
+         WHERE c.target = ?1 AND e.whole"
+    ))?;
+    sites(&mut find, params![module.0])
+}
+
+fn outside_import(path: String, r: &Row, first: usize) -> rusqlite::Result<OutsideImport> {
+    Ok(OutsideImport {
+        path,
+        at: Position {
+            line: r.get(first)?,
+            column: r.get(first + 1)?,
+        },
+        module: r.get(first + 2)?,
+        name: r.get(first + 3)?,
+        is_passed_on: r.get(first + 4)?,
+        is_offered: r.get(first + 5)?,
+    })
+}
+
+/// The imports and loads that the resolver found no file for, in the order of the paths.
+pub(super) fn outside_imports(db: &Connection) -> Result<Vec<OutsideImport>, OpenError> {
+    let mut find = db.prepare_cached(
+        "SELECT f.path, i.line, i.column, i.module, i.name, i.passed_on, i.offered
+         FROM outside_import i JOIN file f ON f.id = i.file ORDER BY f.path, i.n",
+    )?;
+    let imports = find.query_map([], |r| outside_import(r.get(0)?, r, 1))?;
+    Ok(imports.collect::<Result<_, _>>()?)
+}
+
+/// The Python files that use this name for all that it stands for, or give it another name.
+pub(super) fn whole_name(db: &Connection, name: &str) -> Result<Vec<String>, OpenError> {
+    let mut find = db.prepare_cached(
+        "SELECT f.path FROM whole_name w JOIN file f ON f.id = w.file WHERE w.name = ?
+         ORDER BY f.path",
+    )?;
+    let name: String = name.nfkc().collect();
+    let paths = find.query_map([name], |r| r.get(0))?;
+    Ok(paths.collect::<Result<_, _>>()?)
+}
+
+/// An edge without a target does not say that its place keeps the value, so the names of the file do.
+pub(super) fn kept_by_name(db: &Connection, name: &str) -> Result<Vec<String>, OpenError> {
+    let mut find = db.prepare_cached(
+        "SELECT DISTINCT f.path FROM edge e INDEXED BY edge_open
+         JOIN whole_name w ON w.file = e.file AND w.name = ?2
+         JOIN file f ON f.id = e.file
+         WHERE e.open > 0 AND e.open = 1 AND e.name = ?1 ORDER BY f.path",
+    )?;
+    let composed: String = name.nfkc().collect();
+    let paths = find.query_map([name, &composed], |r| r.get(0))?;
+    Ok(paths.collect::<Result<_, _>>()?)
+}
+
+/// The places that load a module by a computed path, in the order of the paths.
+pub(super) fn computed_loads(db: &Connection) -> Result<Vec<(String, Position)>, OpenError> {
+    let mut find = db.prepare_cached(
+        "SELECT f.path, c.line, c.column FROM computed_load c JOIN file f ON f.id = c.file
+         ORDER BY f.path, c.line, c.column",
+    )?;
+    let row = |r: &Row| {
+        let at = Position {
+            line: r.get(1)?,
+            column: r.get(2)?,
+        };
+        Ok((r.get(0)?, at))
+    };
+    let loads = find.query_map([], row)?;
+    Ok(loads.collect::<Result<_, _>>()?)
 }
 
 /// The sites whose target is this definition. A site that has it only as a candidate names

@@ -83,6 +83,7 @@ impl World<'_> {
 
     pub(super) fn file_edges(&self, file: usize, out: &mut Vec<Edge>) {
         let facts = self.files[file].facts;
+        let first = out.len();
         for (index, site) in facts.sites.iter().enumerate() {
             self.keys.borrow_mut().clear();
             let mut edges = Vec::new();
@@ -105,7 +106,12 @@ impl World<'_> {
             out.append(&mut edges);
         }
         self.export_edges(file, out);
+        self.required_edges(file, out);
         self.override_edges(file, out);
+        for edge in &mut out[first..] {
+            let at = edge.name.at;
+            edge.whole &= facts.modules.whole.contains(&at) && !self.aliases_a_type(file, at);
+        }
     }
 
     fn site_edges(&self, file: usize, index: usize, trail: &mut Trail, out: &mut Vec<Edge>) {
@@ -417,6 +423,16 @@ impl World<'_> {
             }
             Qualifier::Name(chain) | Qualifier::TypeMember(chain) => {
                 self.on_name(file, site, chain, call, trail)
+            }
+            // What a loader gives may be a module of the snapshot, though the loader is not.
+            Qualifier::New(written)
+                if language == Language::Python
+                    && (gives_a_module(written)
+                        || self
+                            .imported_name(file, site.scope, written, 0)
+                            .is_some_and(|name| gives_a_module(&name))) =>
+            {
+                Answer::Unresolved(Reason::UntypedReceiver)
             }
             Qualifier::New(written) => {
                 match self.named_type(file, site.scope, written, at, trail) {
@@ -1229,6 +1245,16 @@ impl World<'_> {
         let mut found = self.lexical(file, site.scope, head, at, before, trail);
         // A Rust module is not a value, so `x.name` never starts at one.
         for part in parts {
+            if let Found::Items(items) = &found
+                && items.len() > 1
+                && self.may_be_a_module(items)
+            {
+                found = Found::items(self.in_each(items, part, before, trail));
+                if found == Found::Missing {
+                    return Answer::Unresolved(Reason::Ambiguous);
+                }
+                continue;
+            }
             found = match found.one() {
                 Some(item) => self.member(item, part, before, trail),
                 // The type of `x.part` is not known from that of `x`.
@@ -1251,7 +1277,19 @@ impl World<'_> {
                         (written.as_str(), ty)
                     }
                 };
+                // `m: ModuleType` or `m = IM(x)`: a module, and not which, whatever the file
+                // calls the type or the loader.
+                let is_module = |name: &str| name.ends_with("ModuleType") || gives_a_module(name);
                 match ty {
+                    Found::External
+                        if language == Language::Python
+                            && (is_module(written)
+                                || self
+                                    .imported_name(file, scope, written, 0)
+                                    .is_some_and(|name| is_module(&name))) =>
+                    {
+                        Answer::Unresolved(Reason::UntypedReceiver)
+                    }
                     Found::External => Answer::External,
                     ty => match ty.one().filter(|i| self.is_instance_of(*i)) {
                         Some(class) => self.typed(class, name, call, trail),
@@ -1268,7 +1306,12 @@ impl World<'_> {
             Found::Missing => Answer::Unresolved(Reason::UntypedReceiver),
             Found::Items(items) => {
                 let [item] = items[..] else {
-                    return Answer::Unresolved(Reason::Ambiguous);
+                    // A member of a name for two modules may be that of either.
+                    let among = match self.may_be_a_module(&items) {
+                        true => self.in_each(&items, name, want, trail),
+                        false => Vec::new(),
+                    };
+                    return Answer::Among(Reason::Ambiguous, among);
                 };
                 if item == Item::Open {
                     return Answer::Unresolved(Reason::UntypedReceiver);
@@ -1320,6 +1363,24 @@ impl World<'_> {
                 }
             }
         }
+    }
+
+    fn may_be_a_module(&self, items: &[Item]) -> bool {
+        let is_module = |i: &Item| matches!(self.kind_of(*i), None | Some(SymbolKind::Module));
+        items.iter().any(is_module)
+    }
+
+    /// What `name` is in any of these.
+    fn in_each(&self, items: &[Item], name: &str, want: Want, trail: &mut Trail) -> Vec<Item> {
+        let mut all = Vec::new();
+        for item in items {
+            if let Found::Items(found) = self.member(*item, name, want, trail) {
+                all.extend(found);
+            }
+        }
+        all.sort();
+        all.dedup();
+        all
     }
 
     /// `super().name` of a Python class: what comes after the class in the order of the
@@ -1393,6 +1454,33 @@ impl World<'_> {
         self.emit(EdgeKind::Calls, name, from, answer, out);
     }
 
+    /// `export * from` and `from x import *` name no symbol. The edge says which module they
+    /// pass on, so that what uses this one whole is known to reach that one (ZEXP-107).
+    fn star_edge(&self, file: usize, import: &Import, out: &mut Vec<Edge>) {
+        let language = self.files[file].facts.language;
+        let found = match language {
+            Language::Python => self.python_module(file, &import.module),
+            Language::TypeScript if import.re_export => {
+                self.typescript_module(file, &import.module)
+            }
+            // A Rust module is no value, so none is passed on.
+            _ => return,
+        };
+        let super::modules::Module::Found { item, .. } = found else {
+            return;
+        };
+        let package = self.files[file].path.ends_with("__init__.py");
+        let kind = match language == Language::TypeScript || package {
+            true => EdgeKind::ReExports,
+            false => EdgeKind::Imports,
+        };
+        let name = Token {
+            text: import.module.clone(),
+            at: import.at,
+        };
+        self.emit(kind, &name, None, Answer::To(vec![item], Syntactic), out);
+    }
+
     fn emit(
         &self,
         kind: EdgeKind,
@@ -1416,6 +1504,16 @@ impl World<'_> {
                 Answer::Dispatch(to, _, Syntactic) => self.may_be_replaced(*to),
                 _ => false,
             };
+        let is_module =
+            |i: &Item| matches!(i, Item::File(_)) || self.kind_of(*i) == Some(SymbolKind::Module);
+        // Whether the name here may stand for a module.
+        let whole = match &answer {
+            Answer::To(items, _) | Answer::Among(_, items) => items.iter().any(is_module),
+            Answer::Dispatch(to, candidates, _) => {
+                is_module(to) || candidates.iter().any(is_module)
+            }
+            _ => false,
+        };
         let (outcome, class) = match answer {
             Answer::Nothing => return,
             Answer::Among(reason, items) => among(reason, &items),
@@ -1456,15 +1554,18 @@ impl World<'_> {
             alias: None,
             from,
             outcome,
+            whole,
             class,
         });
     }
 
     fn import_edges(&self, file: usize, id: usize, import: &Import, out: &mut Vec<Edge>) {
-        // A glob names no symbol, and `mod x;` declares its module.
-        if (import.local_name.is_none() && import.member.is_none())
-            || self.mod_child(file, id).is_some()
-        {
+        // `mod x;` declares its module.
+        if self.mod_child(file, id).is_some() {
+            return;
+        }
+        if import.local_name.is_none() && import.member.is_none() {
+            self.star_edge(file, import, out);
             return;
         }
         let facts = self.files[file].facts;
@@ -1538,6 +1639,58 @@ impl World<'_> {
                 edge.alias = Some(local.clone());
             }
         }
+    }
+
+    /// `require("./m")` imports the module, whatever the file then does with it.
+    fn required_edges(&self, file: usize, out: &mut Vec<Edge>) {
+        let facts = self.files[file].facts;
+        for path in &facts.modules.required {
+            // How a path names the file itself.
+            let own = match facts.language {
+                Language::Python => "__name__",
+                _ => "",
+            };
+            let module = match facts.language {
+                _ if path.text == own => {
+                    let item = Item::File(file);
+                    let answer = Answer::To(vec![item], Syntactic);
+                    self.emit(EdgeKind::Imports, path, None, answer, out);
+                    continue;
+                }
+                Language::Python => self.python_module(file, &path.text),
+                _ => self.typescript_module(file, &path.text),
+            };
+            if let super::modules::Module::Found { item, .. } = module {
+                let answer = Answer::To(vec![item], Syntactic);
+                self.emit(EdgeKind::Imports, path, None, answer, out);
+            }
+        }
+    }
+
+    /// Whether `at` starts an `import a = b.c` whose `c` is a type, so that passing `a` on hands
+    /// on nothing of `b`. A value, or what cannot be followed, may hand on a module or a symbol.
+    fn aliases_a_type(&self, file: usize, at: Position) -> bool {
+        let facts = self.files[file].facts;
+        let Some(target) = facts.modules.aliased.iter().find(|t| t.at == at) else {
+            return false;
+        };
+        let mut parts = target.text.split('.');
+        let head = parts.next().unwrap_or_default();
+        let site = facts.sites.iter().find(|s| s.name.at == at);
+        let scope = site.map_or(0, |s| s.scope);
+        let trail = &mut Trail::new();
+        let mut reached = self.lexical(file, scope, head, at, Want::Namespace, trail);
+        for part in parts {
+            let Some(item) = reached.one() else {
+                return false;
+            };
+            reached = self.member(item, part, Want::Value, trail);
+        }
+        let is_type = |i: &Item| {
+            let kind = self.kind_of(*i);
+            matches!(kind, Some(SymbolKind::Interface | SymbolKind::TypeAlias))
+        };
+        matches!(&reached, Found::Items(items) if items.iter().all(is_type))
     }
 
     /// `export { a as b }` and `export default a`.
@@ -1655,4 +1808,14 @@ impl World<'_> {
             out.append(&mut edges);
         }
     }
+}
+
+/// Whether a Python call written as `callee` gives a module.
+fn gives_a_module(callee: &str) -> bool {
+    let (of, last) = callee.rsplit_once('.').unwrap_or(("", callee));
+    matches!(
+        last,
+        // `getattr` gives whatever the name holds, also a module.
+        "import_module" | "__import__" | "module_from_spec" | "run_module" | "run_path" | "getattr"
+    ) || matches!(last, "get" | "pop" | "setdefault") && of.ends_with("modules")
 }

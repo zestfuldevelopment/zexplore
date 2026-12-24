@@ -574,6 +574,22 @@ fn exp_acc_001_a_name_that_may_be_in_the_repository_is_not_external() {
     assert_eq!(external("to"), [true], "{edges:?}");
 }
 
+/// A name in an import can be a string. `loads` is similar to `load` and is not meant.
+#[test]
+fn exp_acc_001_an_imported_name_can_be_a_string() {
+    let first = "export function load() {}\nexport function loads() {}\n";
+    let between = "export { \"load\" as \"other name\" } from \"./a\";\n";
+    let user = "import { \"load\" as f } from \"./a\";\nimport { \"other name\" as g } from \"./b\";\nf();\ng();\n";
+    let files = [("a.ts", first), ("b.ts", between), ("c.ts", user)];
+    let edges = of(&files, "c.ts");
+    let calls: Vec<_> = edges.iter().filter(|e| e.contains(" calls ")).collect();
+    let want = [
+        "f calls Syntactic -> a.ts#load",
+        "g calls Syntactic -> a.ts#load",
+    ];
+    assert_eq!(calls, want, "{edges:?}");
+}
+
 #[test]
 fn exp_acc_001_super_is_looked_up_in_the_base_class() {
     let python = "class Base:\n    def save(self):\n        pass\nclass Child(Base):\n    def save(self):\n        super().save()\n";
