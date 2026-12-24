@@ -1,0 +1,3 @@
+# b.py puts something else in the place of dataclasses.dataclass, so what it makes is not known.
+a.py:10 a references Inferred -> a.py#One.a
+a.py:11 a references Inferred -> a.py#Two.a

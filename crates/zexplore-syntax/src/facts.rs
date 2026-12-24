@@ -310,5 +310,77 @@ pub struct FileFacts {
     /// does. An assignment on an object only runs the property's setter.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub replaced_properties: BTreeSet<String>,
+    /// The Python names that more than one statement binds, a definition or an import among them,
+    /// by the scope of the file or class body. Sorted by scope.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub rebound: Vec<Rebound>,
+    /// The Python classes that have one decorator, which may be `dataclass`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub dataclasses: Vec<Dataclass>,
     pub gaps: Gaps,
+}
+
+/// A Python class with one decorator, for the case that it is that of `dataclasses`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Dataclass {
+    /// The name of the class.
+    pub name_at: Position,
+    /// The decorator as written, without a call: `dataclass` or `dataclasses.dataclass`.
+    pub decorator: String,
+    pub at: Position,
+    /// Whether the decorator would write an `__init__` for it.
+    pub init: bool,
+    /// The names in its body that `__init__` would take, as far as that is plain to see, and
+    /// what makes the default where that has to be `field` of `dataclasses`.
+    pub fields: BTreeMap<String, Option<(String, Position)>>,
+}
+
+/// The names of one Python file or class body that are bound more than once.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Rebound {
+    pub scope: ScopeId,
+    /// Every binding of each name, in the order of [`Bound::from`].
+    pub names: BTreeMap<String, Vec<Bound>>,
+    /// The loops of this body, also without a binding in them.
+    pub loops: Vec<Span>,
+}
+
+/// One statement that binds a Python name.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Bound {
+    /// Where the name starts to have this meaning. For a binding through `global`: where the
+    /// outermost function or class around it starts, since it can run at any time after.
+    pub from: Position,
+    /// The same for code in a function. The code of a `def` runs only after its name is bound,
+    /// so there this is the name itself.
+    pub inside: Position,
+    pub means: Means,
+    /// The innermost block around it that may not run, or may stop before it. None: it runs
+    /// whenever the body does.
+    pub block: Option<Span>,
+    pub through_global: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Means {
+    Definition(DefinitionId),
+    Import(ImportId),
+    /// `from a import *`, which binds the name only if `a` has it.
+    Star(ImportId),
+    /// An assignment, a `del` or another statement that says nothing about a symbol.
+    Other,
+}
+
+/// From a position up to, but not including, another.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Span {
+    pub from: Position,
+    pub to: Position,
+}
+
+impl Span {
+    pub fn contains(&self, at: Position) -> bool {
+        self.from <= at && at < self.to
+    }
 }

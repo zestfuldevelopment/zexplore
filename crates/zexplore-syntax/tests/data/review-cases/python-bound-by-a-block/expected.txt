@@ -1,0 +1,22 @@
+# A default value and a decorator run before the name is bound, and the code of the function runs
+# after. A decorator may call it earlier. A name after `as` is bound from there on. A pattern
+# that does not match can bind its first names all the same.
+a.py:3 pick calls Syntactic -> other.py#pick
+a.py:4 pick calls Syntactic -> a.py#pick
+a.py:5 pick calls Syntactic -> a.py#pick
+a.py:7 picks calls Unresolved unresolved Ambiguous [a.py#picks, other.py#picks]
+a.py:9 shown calls Syntactic -> a.py#shown
+a.py:9 shown calls Unresolved unresolved Ambiguous
+a.py:10 shown calls Unresolved unresolved Ambiguous
+a.py:11 shown calls Unresolved unresolved Ambiguous [a.py#shown]
+a.py:14 kept calls Syntactic -> a.py#kept
+a.py:16 kept calls Unresolved unresolved Ambiguous
+a.py:17 kept calls Unresolved unresolved Ambiguous [a.py#kept]
+a.py:19 seen calls Syntactic -> a.py#seen
+a.py:20 seen calls Unresolved unresolved Ambiguous
+a.py:24 held calls Unresolved unresolved Ambiguous
+a.py:26 held calls Unresolved unresolved Ambiguous [a.py#held]
+a.py:28 held calls Unresolved unresolved Ambiguous [a.py#held]
+a.py:33 pick calls Unresolved unresolved Ambiguous [a.py#Outer.pick, a.py#Outer.pick~2]
+a.py:35 pick calls Syntactic -> a.py#Outer.pick~3
+a.py:37 pick calls Syntactic -> a.py#pick

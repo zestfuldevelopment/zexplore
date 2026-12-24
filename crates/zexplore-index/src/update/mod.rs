@@ -68,7 +68,7 @@ impl From<OpenError> for UpdateError {
 
 /// What reading a file gave.
 enum Read {
-    Code(FileFacts),
+    Code(Box<FileFacts>),
     Data(data::DataNames),
     Unsupported,
     /// A link, a submodule or a file that could not be read.
@@ -179,7 +179,9 @@ fn read(worktree: &Worktree, files: &[(&String, &Entry)]) -> Option<BTreeMap<Str
         }
     }
     let sources: Vec<_> = code.iter().map(|(_, g, bytes)| (*g, &bytes[..])).collect();
-    let facts = extract_all(&sources).into_iter().map(Read::Code);
+    let facts = extract_all(&sources)
+        .into_iter()
+        .map(|facts| Read::Code(Box::new(facts)));
     found.extend(code.iter().map(|(path, ..)| path.to_string()).zip(facts));
     Some(found)
 }
@@ -281,7 +283,7 @@ impl Updater {
             .filter(|(path, _)| !changed.contains_key(path));
         let mut facts: BTreeMap<_, _> = unchanged.map(|(path, f)| (path.clone(), f)).collect();
         facts.extend(new.iter().filter_map(|(path, read)| match read {
-            Read::Code(facts) => Some((path.clone(), facts)),
+            Read::Code(facts) => Some((path.clone(), &**facts)),
             _ => None,
         }));
         let settings = listing
