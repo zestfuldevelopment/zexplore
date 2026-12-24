@@ -1332,6 +1332,9 @@ impl Work<'_> {
                         let uses = self.view.folder_uses(folder)?.into_iter();
                         for used in uses.filter(|used| grant.contains(&used.path)) {
                             is_passed_on |= used.is_passed_on;
+                            if used.is_passed_on && self.is_current(&used.path) {
+                                places.insert((used.path.clone(), used.at));
+                            }
                             if let Some(name) = used.name {
                                 names.insert(name);
                                 modules.push((used.path, String::new()));

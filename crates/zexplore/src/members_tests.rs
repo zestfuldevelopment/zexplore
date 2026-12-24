@@ -1035,6 +1035,9 @@ fn exp_cov_003_a_place_that_hands_on_the_module_is_open_without_any_call() {
         ),
     ];
     let py_ways = [
+        // Here the module and the package are `app.a` and `app`.
+        ("import app.a", vec![]),
+        ("import app.a # the package", vec![]),
         ("import app.a as ns", vec![]),
         ("from app import a as ns", vec![]),
         ("from . import a as ns", vec![]),
@@ -1053,7 +1056,7 @@ fn exp_cov_003_a_place_that_hands_on_the_module_is_open_without_any_call() {
         (
             ts,
             "ts",
-            ts_ways,
+            &ts_ways[..],
             HANDS_ON_TYPESCRIPT,
             &[
                 "export function f() { return ns.other; }",
@@ -1064,7 +1067,7 @@ fn exp_cov_003_a_place_that_hands_on_the_module_is_open_without_any_call() {
         (
             py,
             "py",
-            py_ways,
+            &py_ways[..],
             HANDS_ON_PYTHON,
             &["def f():\n    return ns.other"],
         ),
@@ -1075,7 +1078,17 @@ fn exp_cov_003_a_place_that_hands_on_the_module_is_open_without_any_call() {
             format!("app/user.{extension}"),
             format!("lib/user.{extension}"),
         );
-        for (way, others) in &ways {
+        // A Python package can have a file of its own or none.
+        let packages: &[bool] = if extension == "py" {
+            &[true, false]
+        } else {
+            &[true]
+        };
+        let ways = ways
+            .iter()
+            .flat_map(|way| packages.iter().map(move |has| (way, *has)));
+        for ((way, others), has_package) in ways {
+            let hands_on_all = way.ends_with("the package");
             for (used, inside) in uses
                 .iter()
                 .chain(reads)
@@ -1092,25 +1105,30 @@ fn exp_cov_003_a_place_that_hands_on_the_module_is_open_without_any_call() {
                 } else {
                     way.replace("'./", "'../app/")
                 };
-                let text = format!("{way}\n{used}\n");
+                let text = match way.contains(" as ns") || way.contains("ns = ") {
+                    true => format!("{way}\n{used}\n"),
+                    _ if hands_on_all => format!("{way}\n{}\n", used.replace("ns", "app")),
+                    false => format!("{way}\n{}\n", used.replace("ns", "app.a")),
+                };
                 let mut files = vec![
                     (first.as_str(), own),
                     (twin.as_str(), own),
                     (user, text.as_str()),
                 ];
                 files.extend(others.iter().copied());
-                if extension == "py" {
+                if extension == "py" && has_package {
                     files.push(("app/__init__.py", ""));
                 }
                 let project = resolved("hands-on", &files);
                 // `runs` in the twin has the similar name, and nobody hands on its module. In the
-                // whole project the user from outside the folder counts too.
+                // whole project the user from outside the folder counts too. Only a package that is
+                // handed on has the twin in it as well.
                 let everywhere = !reads.contains(&used);
                 for (name, path, scope, is_open) in [
                     ("run", &first, Some("app"), is_open),
                     ("run", &first, None, everywhere),
-                    ("runs", &twin, Some("app"), false),
-                    ("runs", &twin, None, false),
+                    ("runs", &twin, Some("app"), hands_on_all && is_open),
+                    ("runs", &twin, None, hands_on_all && everywhere),
                 ] {
                     let mut question = in_file(name, path);
                     if let Some(scope) = scope {
@@ -1122,7 +1140,7 @@ fn exp_cov_003_a_place_that_hands_on_the_module_is_open_without_any_call() {
                     let is_named = places.iter().any(|at| at.starts_with(&format!("{user}:")));
                     if (result.status != Status::Complete) != is_open || is_named != is_open {
                         wrong.push(format!(
-                            "{name} in {scope:?}, open = {is_open}: {:?} {places:?} {text}",
+                            "{name} in {scope:?}, file {has_package}, open = {is_open}: {:?} {places:?} {text}",
                             result.status
                         ));
                     }
@@ -1426,8 +1444,15 @@ fn exp_cov_003_a_module_that_is_held_without_a_name_is_open_without_any_call() {
         if extension == "py" {
             files.push(("app/__init__.py", ""));
         }
-        let project = resolved("held", &files);
-        for scope in [None, Some("app")] {
+        // Its last file is the package's own, and Python can do without.
+        for scope in [None, Some("app"), Some("app without a file")] {
+            let without = scope == Some("app without a file");
+            if without && extension != "py" {
+                continue;
+            }
+            let files = &files[..files.len() - usize::from(without)];
+            let project = resolved("held", files);
+            let scope = scope.map(|_| "app");
             let mut question = in_file("run", &first);
             if let Some(scope) = scope {
                 question = with(question, "scope", json!([scope]));
@@ -1621,4 +1646,257 @@ fn exp_cov_003_a_written_name_out_of_the_global_object_hides_no_use() {
         }
     }
     assert!(wrong.is_empty(), "{} hide a use: {wrong:#?}", wrong.len());
+}
+
+/// A package without an `__init__.py` is no module of the index, and neither is a file behind a path
+/// that a build tool maps. The answer names each place for the first. For the second it is partial,
+/// and names one import or the definition.
+#[test]
+fn exp_cov_003_a_module_without_a_file_that_is_handed_on_is_open_without_any_call() {
+    /// A name, the file of `run`, the other files, and those that the answer has to name.
+    type Case<'a> = (&'a str, &'a str, &'a [(&'a str, &'a str)], &'a [&'a str]);
+    let own = "def run():\n    pass\n";
+    let cases: &[Case] = &[
+        (
+            "another module",
+            "app/a.py",
+            &[
+                ("app/b.py", ""),
+                ("app/user.py", "import app.b\ndef f():\n    return app\n"),
+            ],
+            &["app/user.py"],
+        ),
+        (
+            "two users",
+            "app/a.py",
+            &[
+                ("app/user.py", "import app.a\ndef f():\n    return app\n"),
+                ("app/second.py", "import app.a\nKEPT = app\n"),
+            ],
+            &["app/user.py", "app/second.py"],
+        ),
+        (
+            "one in, one out",
+            "app/a.py",
+            &[
+                ("lib/user.py", "import app.a\ndef f():\n    return app\n"),
+                ("app/second.py", "import app.a\nKEPT = app\n"),
+            ],
+            &["app/second.py"],
+        ),
+        (
+            "nested, outer",
+            "app/sub/a.py",
+            &[(
+                "app/user.py",
+                "import app.sub.a\ndef f():\n    return app\n",
+            )],
+            &["app/user.py"],
+        ),
+        (
+            "nested, inner",
+            "app/sub/a.py",
+            &[(
+                "app/user.py",
+                "import app.sub.a\ndef f():\n    return app.sub\n",
+            )],
+            &["app/user.py"],
+        ),
+        (
+            "nested, other module",
+            "app/sub/a.py",
+            &[
+                ("app/b.py", ""),
+                ("app/user.py", "import app.b\ndef f():\n    return app\n"),
+            ],
+            &["app/user.py"],
+        ),
+        (
+            "as p",
+            "app/sub/a.py",
+            &[(
+                "app/user.py",
+                "import app.sub as p\ndef f():\n    return p\n",
+            )],
+            &["app/user.py"],
+        ),
+        (
+            "from app import sub",
+            "app/sub/a.py",
+            &[(
+                "app/user.py",
+                "from app import sub\ndef f():\n    return sub\n",
+            )],
+            &["app/user.py"],
+        ),
+        (
+            "import app",
+            "app/a.py",
+            &[("app/user.py", "import app\ndef f():\n    return app\n")],
+            &["app/user.py"],
+        ),
+        (
+            "import app, computed",
+            "app/a.py",
+            &[(
+                "app/user.py",
+                "import app\ndef f(k):\n    return getattr(app, k)\n",
+            )],
+            &["app/user.py"],
+        ),
+        (
+            "through a file",
+            "app/a.py",
+            &[
+                ("app/mid.py", "import app.a\n"),
+                (
+                    "app/user.py",
+                    "from app.mid import app as p\ndef f():\n    return p\n",
+                ),
+            ],
+            &["app/user.py"],
+        ),
+        (
+            "through a file as whole",
+            "app/a.py",
+            &[
+                ("app/mid.py", "import app.a\n"),
+                (
+                    "app/user.py",
+                    "from app import mid\ndef f():\n    return mid\n",
+                ),
+            ],
+            &["app/user.py"],
+        ),
+        (
+            "through a file outside",
+            "app/a.py",
+            &[
+                ("lib/mid.py", "import app.a\n"),
+                (
+                    "app/user.py",
+                    "from lib import mid\ndef f():\n    return mid.app\n",
+                ),
+            ],
+            &["app/user.py"],
+        ),
+        (
+            "member of a file outside",
+            "app/a.py",
+            &[
+                ("lib/mid.py", "import app.a\n"),
+                (
+                    "app/user.py",
+                    "from lib.mid import app\ndef f():\n    return app\n",
+                ),
+            ],
+            &["app/user.py"],
+        ),
+        (
+            "control: other package",
+            "app/a.py",
+            &[
+                ("other/b.py", ""),
+                (
+                    "app/user.py",
+                    "import other.b\ndef f():\n    return other\n",
+                ),
+            ],
+            &[],
+        ),
+        (
+            "control: written",
+            "app/a.py",
+            &[(
+                "app/user.py",
+                "import app.a\ndef f():\n    return app.a.other\n",
+            )],
+            &[],
+        ),
+        (
+            "control: outside",
+            "app/a.py",
+            &[("lib/user.py", "import app.a\ndef f():\n    return app\n")],
+            &[],
+        ),
+        (
+            "from . import sub",
+            "app/sub/a.py",
+            &[(
+                "app/user.py",
+                "from . import sub\ndef f():\n    return sub\n",
+            )],
+            &["app/user.py"],
+        ),
+        (
+            "a module that the resolver does not find, through a file outside",
+            "app/deep/a.py",
+            &[
+                ("lib/mid.py", "import deep.a\n"),
+                (
+                    "app/user.py",
+                    "from lib import mid\ndef f():\n    return mid.deep\n",
+                ),
+            ],
+            &["app/deep/a.py"],
+        ),
+    ];
+    let mut wrong = Vec::new();
+    for (root, has_files) in [
+        ("", "all"),
+        ("", "none"),
+        ("", "outer"),
+        ("src/", "all"),
+        ("src/", "none"),
+        ("src/", "outer"),
+    ] {
+        for (name, a, others, open) in cases {
+            let mut files = vec![(format!("{root}{a}"), own)];
+            files.extend(others.iter().map(|(p, text)| (format!("{root}{p}"), *text)));
+            if has_files != "none" {
+                let folders = files.iter().filter_map(|(path, _)| path.rsplit_once('/'));
+                let folders: BTreeSet<_> = folders.map(|(folder, _)| folder.to_owned()).collect();
+                // With `outer`, a package inside another one has none.
+                let folders = folders.iter().filter(|f| {
+                    has_files == "all" || f.trim_start_matches(root).matches('/').count() == 0
+                });
+                files.extend(folders.map(|f| (format!("{f}/__init__.py"), "")));
+            }
+            let files: Vec<_> = files.iter().map(|(p, text)| (p.as_str(), *text)).collect();
+            let project = resolved("without-a-file", &files);
+            let question = in_file("run", &format!("{root}{a}"));
+            let result = project.ask(with(question, "scope", json!([format!("{root}app")])));
+            let places = unresolved(&result).0;
+            let is_named = |path: &str| {
+                let path = format!("{root}{path}:");
+                places.iter().any(|at| at.starts_with(&path))
+            };
+            if (result.status == Status::Complete) != open.is_empty()
+                || !open.iter().all(|path| is_named(path))
+            {
+                wrong.push(format!(
+                    "{root} {has_files} {name}: {:?} {places:?}",
+                    result.status
+                ));
+            }
+        }
+    }
+    let (first, second) = (
+        "import * as ns from '@/a';\nexport const kept = ns;\n",
+        "import * as ns from '@/a';\nexport const other = ns;\n",
+    );
+    for user in ["app/user.ts", "aaa/user.ts"] {
+        let files = [
+            ("app/a.ts", "export function run() {}\n"),
+            (user, first),
+            ("app/v.ts", second),
+        ];
+        let project = resolved("without-a-file", &files);
+        let result = project.ask(with(in_file("run", "app/a.ts"), "scope", json!(["app"])));
+        let places = unresolved(&result).0;
+        if result.status != Status::Partial || places.is_empty() {
+            wrong.push(format!("{user}: {:?} {places:?}", result.status));
+        }
+    }
+    assert!(wrong.is_empty(), "{} wrong: {wrong:#?}", wrong.len());
 }
