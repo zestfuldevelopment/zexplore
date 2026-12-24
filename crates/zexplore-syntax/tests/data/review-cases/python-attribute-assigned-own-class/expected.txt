@@ -1,5 +1,6 @@
 # The class that defines read assigns it on its own object. A call of read runs what was
 # assigned, and passing self.read on gives that too. close is not assigned.
+a.py:3 read references Inferred -> a.py#A.read
 a.py:7 read calls Unresolved unresolved FunctionValue [a.py#A.read]
 a.py:8 read references Inferred -> a.py#A.read
 a.py:9 read calls Unresolved unresolved FunctionValue [a.py#A.read]

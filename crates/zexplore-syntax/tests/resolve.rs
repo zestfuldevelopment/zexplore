@@ -643,6 +643,10 @@ fn line_of(path: &str, edge: &Edge) -> String {
     }
 }
 
+fn name_of(line: &str) -> Option<&str> {
+    line.split(' ').nth(1)
+}
+
 /// The place and name of a line: `a.py:4 m`.
 fn site_of(line: &str) -> String {
     line.split(' ').take(2).collect::<Vec<_>>().join(" ")
@@ -650,7 +654,8 @@ fn site_of(line: &str) -> String {
 
 /// Each case that the review of PR 71 found, and its relatives in the other languages: two
 /// similarly named symbols, and in `expected.txt` the answer at each site that matters. A
-/// line that ends in `none` says that there is no edge.
+/// line that ends in `none` says that there is no edge. An edge for one of the listed names
+/// at a place that is not listed fails the case too.
 #[test]
 fn exp_acc_001_each_case_of_the_review_gives_its_labelled_answer() {
     let mut cases: Vec<_> = std::fs::read_dir(data("review-cases"))
@@ -663,11 +668,15 @@ fn exp_acc_001_each_case_of_the_review_gives_its_labelled_answer() {
         let expected = std::fs::read_to_string(case.join("expected.txt")).unwrap();
         let expected: Vec<&str> = expected.lines().filter(|l| !l.starts_with('#')).collect();
         let sites: BTreeSet<String> = expected.iter().map(|l| site_of(l)).collect();
+        // Anything about one of these names must be listed, wherever it is.
+        let names: BTreeSet<&str> = expected.iter().filter_map(|l| name_of(l)).collect();
         let resolved = resolve(&Memory::read(&files_below(&case.join("files"))));
         let mut found: Vec<String> = resolved
             .iter()
             .flat_map(|(path, r)| r.edges.iter().map(move |e| line_of(path, e)))
-            .filter(|line| sites.contains(&site_of(line)))
+            .filter(|line| {
+                sites.contains(&site_of(line)) || name_of(line).is_some_and(|n| names.contains(n))
+            })
             .collect();
         let mut wanted: Vec<&str> = expected
             .into_iter()

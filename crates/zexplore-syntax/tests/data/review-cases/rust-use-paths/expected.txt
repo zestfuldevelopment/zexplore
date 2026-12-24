@@ -6,3 +6,4 @@ src/lib.rs:8 State references Syntactic -> src/lib.rs#kinds.State
 src/lib.rs:9 kinds references Syntactic -> src/lib.rs#kinds
 src/lib.rs:9 deep references Syntactic -> src/lib.rs#kinds.deep
 src/lib.rs:10 kinds references Syntactic -> src/lib.rs#kinds
+src/lib.rs:10 deep references Syntactic -> src/lib.rs#kinds.deep

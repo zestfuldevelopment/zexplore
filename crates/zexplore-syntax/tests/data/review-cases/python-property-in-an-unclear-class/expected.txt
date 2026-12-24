@@ -46,3 +46,5 @@ a.py:80 nn references Syntactic -> a.py#Box.nn
 # The parameter around the function.
 a.py:81 o references Syntactic -> a.py#Box.o
 a.py:81 oo references Syntactic -> a.py#Box.oo
+a.py:121 l references Inferred -> a.py#Box.l
+a.py:130 o references Inferred -> a.py#Box.o
