@@ -75,3 +75,38 @@ class Part(make_base()[T], Star):
 class Plains:
     def make(self):
         pass
+
+
+class Sub[T](Plain, item=T):
+    def go(self):
+        self.make()
+
+
+REGISTRY = {}
+
+
+class Held:
+    def make(self):
+        pass
+
+    def run(self):
+        self.make()
+
+
+class Taken(REGISTRY["k"], Held):
+    pass
+
+
+Made = make_base()
+
+
+class Kept:
+    def make(self):
+        pass
+
+    def run(self):
+        self.make()
+
+
+class Named(Made, Kept):
+    pass
