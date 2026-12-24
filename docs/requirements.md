@@ -2,7 +2,7 @@
 
 [Architecture](architecture.md) · [Milestones](milestones.md) · [Verification matrix](verification-matrix.md)
 
-**Proposed obligations · 62 requirements, 1 retired**
+**Proposed obligations · 63 requirements, 1 retired**
 
 Each ID names a testable outcome. The milestone identifies the first planned acceptance point. All results start pending. Keep an ID when refining its wording. If its meaning changes, allocate a new ID and retain the retired one with a successor link.
 
@@ -71,6 +71,23 @@ Expose skipped files, parse failures and unresolved references in affected queri
 Distinguish verified empty results from unknown or truncated results.
 
 [ZE-M2 · Result formatter](verification-matrix.md#ze-m2)
+
+### EXP-COV-004
+
+Beside the status of an answer about who uses a symbol, such as references or callers, say in a field of its own whether every written place is accounted for. A written place is a place in the covered files that writes the symbol's name, or another name that an import or export gives it. The statement covers the subject and every symbol that the search expanded. Without a single resolved subject, an answer does not say that the places are accounted for.
+
+- **Speak only of written places.** Neither the field's name nor any text about it says or suggests that nothing else uses the symbol. Code can use a symbol without writing its name.
+- **Prove every place.** A place is accounted for only if one of these holds:
+  - it defines or declares the symbol, or is a use that the answer lists;
+  - evidence shows that it [means something else](design/graph-semantics.md#written-places), or, in a question about calls, that it is an import, a re-export or a use as a type;
+  - it is in a comment, a string or a data file, and the answer lists it as such. A place in a string or a data file is listed as a possible use.
+
+  A guess, or no record at all, shows nothing. A call that names a method which the symbol overrides does not mean something else. A place that takes the symbol as a value, as `run(parse)` or `return parse` does, can lead to a call that never writes the name. A question about calls does not excuse it: the answer lists it as a possible use, or the statement is false.
+- **State the files.** Name the files that the statement covers and their state. It is false if a file that the caller may read is new or changed since it was indexed, or if a covered file could not be searched or can write the name in a form that zexplore does not decode. Count those covered files. It is also false if a place may give the symbol a name that zexplore cannot follow. That place can be outside the requested folder, and then its file is not named. The formats that the published list does not search, such as images, are not covered. The answer says so, with the number of such files in the requested scope.
+- **Show the gap.** It is false if a limit keeps a use or a listed place out of the answer. When it is false, count the places that are not accounted for, list the first ones, and say when the count may be too low. A missing field means unknown.
+- **Change nothing else.** `complete`, its meaning and version 1 of the result stay as they are. Nothing in the field comes from outside the caller's grant (EXP-ISO-001).
+
+[ZE-M2 · Coverage reporter](verification-matrix.md#ze-m2)
 
 ## Freshness
 

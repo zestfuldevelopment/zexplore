@@ -1,0 +1,4 @@
+# The local def and the import may run, so the call is open and not left out.
+a.py:8 helpers calls Syntactic -> a.py#one.helpers
+a.py:9 helper calls Unresolved unresolved FunctionValue [a.py#one.helper]
+a.py:14 pick calls Unresolved unresolved FunctionValue [other.py#pick]

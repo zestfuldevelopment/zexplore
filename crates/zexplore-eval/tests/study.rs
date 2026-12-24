@@ -1438,7 +1438,7 @@ fn exp_cost_001_the_total_of_an_interrupted_session_is_only_a_lower_bound() {
 
 /// No login exists here, and Codex has no control, so no real session starts.
 #[test]
-fn exp_cov_001_a_control_counts_only_for_its_binary_version_and_whole_session() {
+fn exp_cov_001_a_control_counts_only_if_it_passed_whole_with_this_binary_and_version() {
     let world = World::new();
     world.study(&real_corpus(), |_| {});
     let frozen = world.output(&["freeze", &world.study_file()]);
@@ -1452,8 +1452,8 @@ fn exp_cov_001_a_control_counts_only_for_its_binary_version_and_whole_session() 
     world.tell(&["init", &world.study_file(), &world.dir()]);
     world.tell(&["charge", &world.dir(), "session-1", "1", "a test"]);
     let same = digest::sha256(&std::fs::read(world.at("claude")).unwrap());
-    let refused = |class: &str, binary: &str, why: &str| {
-        let report = json!({"failures": [], "record": {"run_id": "c", "class": class,
+    let refused_with = |failures: Value, class: &str, binary: &str, why: &str| {
+        let report = json!({"failures": failures, "record": {"run_id": "c", "class": class,
             "cli_sha256": binary, "usage": {"basis": "final", "retries_seen": 0,
                 "tree": {"input_total": 10, "output": 5}}}});
         world.write("claude.json", &report.to_string());
@@ -1463,6 +1463,14 @@ fn exp_cov_001_a_control_counts_only_for_its_binary_version_and_whole_session() 
         let said = String::from_utf8_lossy(&out.stderr);
         assert!(!out.status.success() && said.contains(why), "{why}: {said}");
         assert!(world.events("start").is_empty());
+    };
+    // Nothing but the list of failures is wrong with these.
+    for bad in [json!(["a probe got through"]), Value::Null, json!("none")] {
+        let why = "the negative control did not pass";
+        refused_with(bad, "completed", &same, why);
+    }
+    let refused = |class: &str, binary: &str, why: &str| {
+        refused_with(json!([]), class, binary, why);
     };
     refused("contaminated", &same, "the negative control did not pass");
     refused("completed", "other", "made with another binary");
