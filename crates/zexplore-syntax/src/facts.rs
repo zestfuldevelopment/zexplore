@@ -368,6 +368,9 @@ pub struct ComputedMember {
     /// The key is a number, so only a member whose name is one can be meant.
     #[serde(default)]
     pub is_number: bool,
+    /// An item of a collection and no member: Python's `handlers[key]`, or `handlers.get(key)`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub is_item: bool,
 }
 
 /// What a file says about members that are used by a computed name.

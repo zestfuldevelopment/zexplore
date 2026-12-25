@@ -128,6 +128,8 @@ CREATE TABLE IF NOT EXISTS computed_member(
     key_column INTEGER,
     kept INTEGER NOT NULL,
     number INTEGER NOT NULL,
+    -- 1 for an item of a collection, which is no member.
+    item INTEGER NOT NULL,
     PRIMARY KEY (file, line, column)
 ) WITHOUT ROWID;
 -- Where a TypeScript file writes `export * from`. The edge there has the path for a name.
@@ -494,9 +496,10 @@ impl Update<'_> {
             // Two at one place count as the one that is kept.
             self.0
                 .prepare_cached(
-                    "INSERT INTO computed_member VALUES (?, ?, ?, ?, ?, ?, ?)
+                    "INSERT INTO computed_member VALUES (?, ?, ?, ?, ?, ?, ?, ?)
                      ON CONFLICT DO UPDATE SET kept = max(kept, excluded.kept),
                          number = min(number, excluded.number),
+                         item = min(item, excluded.item),
                          key_line = NULL, key_column = NULL",
                 )?
                 .execute(params![
@@ -506,7 +509,8 @@ impl Update<'_> {
                     key.map(|key| key.line),
                     key.map(|key| key.column),
                     place.is_kept,
-                    place.is_number
+                    place.is_number,
+                    place.is_item
                 ])?;
         }
         for at in modules.iter().flat_map(|m| &m.erased) {
@@ -1355,12 +1359,14 @@ pub struct ComputedUse {
     /// The file of the constant that is the key, if its value is written out there. Whoever may
     /// read that file sees the name, and nothing is computed.
     pub constant: Option<String>,
+    /// Whether it is an item of a collection and no member.
+    pub is_item: bool,
 }
 
 /// The places that use a member by a computed name, in the order of the paths.
 pub(super) fn computed_members(db: &Connection) -> Result<Vec<ComputedUse>, OpenError> {
     let mut find = db.prepare_cached(
-        "SELECT f.path, c.line, c.column, c.kept, c.number,
+        "SELECT f.path, c.line, c.column, c.kept, c.number, c.item,
              (SELECT g.path FROM edge e JOIN definition d ON d.id = e.target
               JOIN written_constant w ON (w.file, w.line, w.column) = (d.file, d.line, d.column)
               JOIN file g ON g.id = d.file
@@ -1377,7 +1383,8 @@ pub(super) fn computed_members(db: &Connection) -> Result<Vec<ComputedUse>, Open
             },
             is_kept: r.get(3)?,
             is_number: r.get(4)?,
-            constant: r.get(5)?,
+            is_item: r.get(5)?,
+            constant: r.get(6)?,
         })
     };
     let places = find.query_map([], row)?;
