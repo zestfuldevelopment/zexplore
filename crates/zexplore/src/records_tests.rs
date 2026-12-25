@@ -3179,3 +3179,24 @@ fn exp_cov_003_a_name_spelled_with_escapes_is_found_beside_any_other_escape() {
         );
     }
 }
+
+/// EXP-COV-002, ZEXP-153: what holds the symbol is searched too, and a place that both searches
+/// find counts once, also beside evaluated code, where the total is counted apart from the list.
+#[test]
+fn exp_cov_002_a_place_found_for_the_symbol_and_for_its_namespace_counts_once() {
+    let files = [
+        (
+            "a.ts",
+            "export namespace N {\n  export function load() {}\n  export function loadAll() {}\n}\n\
+             register(module.exports);\n",
+        ),
+        ("e.ts", "export function e(s: string) {\n  eval(s);\n}\n"),
+    ];
+    let project = resolved("once", &files);
+    let (places, total) = unresolved(&project.ask(in_file("load", "a.ts")));
+    assert!(
+        places.iter().any(|at| at.starts_with("a.ts:5:")),
+        "{places:?}"
+    );
+    assert_eq!(total, places.len() as u64, "{places:?}");
+}
