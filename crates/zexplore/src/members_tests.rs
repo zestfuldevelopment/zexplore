@@ -2332,6 +2332,21 @@ fn exp_cov_002_a_call_of_what_a_computed_call_returns_is_open() {
         ("ts", "d[k]();", false),
         ("ts", "d[k]()();", false),
         ("ts", "d[k]()()();", false),
+        // In parentheses, and in what TypeScript writes around a value.
+        ("py", "    (T[k])()\n", false),
+        ("py", "    (T[k])()()\n", false),
+        ("py", "    ((T[k]))()()\n", false),
+        ("py", "    (T[k]())()\n", false),
+        ("py", "    (T[k])().run()\n", false),
+        ("py", "    (getattr(o, k))()\n", false),
+        ("py", "    (getattr(o, k))()()\n", false),
+        ("ts", "(d[k])();", false),
+        ("ts", "(d[k])()();", false),
+        ("ts", "(d[k]())();", false),
+        ("ts", "(d[k] as any)();", false),
+        ("ts", "d[k]!();", false),
+        ("ts", "(<any>d[k])();", false),
+        ("ts", "(0, d[k])();", false),
         // Their neighbours, by a written name or key.
         ("py", "    T['x']()()\n", true),
         ("py", "    getattr(o, 'x')()()\n", true),
@@ -2340,6 +2355,9 @@ fn exp_cov_002_a_call_of_what_a_computed_call_returns_is_open() {
         ("py", "    T[-1]()()\n", true),
         ("ts", "d.x()();", true),
         ("ts", "d[0]()();", true),
+        ("ts", "(d['x'])();", true),
+        ("ts", "(d.x)()();", true),
+        ("py", "    (T.get)()\n", true),
     ] {
         let code = match ending {
             "py" => format!("T = {{}}\ndef go(o, k):\n{body}"),

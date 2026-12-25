@@ -997,15 +997,18 @@ fn callee(b: &mut Builder, f: Node, scope: ScopeId, depth: u32) {
             walk(b, object, scope, depth + 1);
         }
         _ => {
-            let kind = match f.kind() {
-                "subscript_expression" if has_well_known_key(b, f) => SiteKind::SymbolCall,
-                "subscript_expression" | "import" => SiteKind::ComputedCall,
+            // `(table[k])()` and `(table[k] as Run)()` call what `table[k]()` calls.
+            let called = bare(f);
+            let kind = match called.kind() {
+                "subscript_expression" if has_well_known_key(b, called) => SiteKind::SymbolCall,
+                // In parentheses, a key that is written stays the plain value that it was.
+                "subscript_expression" if key_name(b, called).is_none() => SiteKind::ComputedCall,
+                "import" => SiteKind::ComputedCall,
                 _ if returned_by_a_pick(b, f) => SiteKind::ComputedCall,
                 _ => SiteKind::ValueCall,
             };
             b.indirect(kind, f, scope);
             // `(Function as any)(text)`. As a value alone, `Function` is mostly a type to ask for.
-            let called = bare(f);
             if called.kind() == "identifier" && b.text(called) == "Function" {
                 b.site(SiteKind::Call, called, Qualifier::None, scope);
             }

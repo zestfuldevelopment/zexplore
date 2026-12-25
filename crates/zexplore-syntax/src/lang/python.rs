@@ -709,10 +709,12 @@ fn callee(b: &mut Builder, f: Node, scope: ScopeId, depth: u32) {
         "identifier" => b.site(SiteKind::Call, f, Qualifier::None, scope),
         "attribute" => member(b, f, SiteKind::Call, scope, depth + 1),
         _ => {
-            let computed = match f.kind() {
+            // `(table[k])()` calls what `table[k]()` calls.
+            let picked = without_parentheses(f);
+            let computed = match picked.kind() {
                 "subscript" => true,
                 // `getattr(x, name)(..)` picks its callee by name.
-                "call" => is_getattr(b, f) || returned_by_a_pick(b, f),
+                "call" => is_getattr(b, picked) || returned_by_a_pick(b, picked),
                 _ => false,
             };
             let kind = match computed {
@@ -723,6 +725,17 @@ fn callee(b: &mut Builder, f: Node, scope: ScopeId, depth: u32) {
             walk(b, f, scope, depth + 1);
         }
     }
+}
+
+fn without_parentheses(mut value: Node) -> Node {
+    while value.kind() == "parenthesized_expression" {
+        let mut parts = children(value).into_iter();
+        match parts.rfind(|c| c.kind() != "comment") {
+            Some(inner) => value = inner,
+            None => break,
+        }
+    }
+    value
 }
 
 fn is_getattr(b: &Builder, call: Node) -> bool {
@@ -737,6 +750,7 @@ fn returned_by_a_pick(b: &Builder, mut call: Node) -> bool {
         let Some(inner) = call.child_by_field_name("function") else {
             return false;
         };
+        let inner = without_parentheses(inner);
         let key = match inner.kind() {
             "subscript" => inner.child_by_field_name("subscript"),
             "call" if is_getattr(b, inner) => {
