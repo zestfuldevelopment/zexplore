@@ -1654,3 +1654,111 @@ fn exp_acc_001_a_property_is_one_subject_that_says_where_its_setter_is() {
     let other = serde_json::to_value(project.ask(definitions("values"))).unwrap();
     assert!(other["answer"]["symbols"][0].get("declarations").is_none());
 }
+
+/// EXP-ACC-002: a default export of a class or function without a name declares no symbol, so an
+/// import of it is linked to nothing. It was linked to the first thing declared inside. The named
+/// function beside it is called, so it has to keep its two uses.
+#[test]
+fn exp_acc_002_a_default_without_a_name_is_not_linked_to_what_it_holds() {
+    let forms = [
+        ("export default class { load() {} }", "load"),
+        ("export default abstract class { load() {} }", "load"),
+        ("export default class extends Object { load() {} }", "load"),
+        ("export default class { static load() {} }", "load"),
+        ("export default class { field = 1; load() {} }", "field"),
+        ("export default (class { load() {} });", "load"),
+        ("export default wrap(class { load() {} });", "load"),
+        ("export default new (class { load() {} })();", "load"),
+        ("export default function () { function load() {} }", "load"),
+        (
+            "export default async function () { function load() {} }",
+            "load",
+        ),
+        ("export default function* () { function load() {} }", "load"),
+        ("export default () => { function load() {} };", "load"),
+    ];
+    // Each form is asked for the first thing it declares, which the link went to.
+    // Then each way to take the default: the lines of a file that passes it on, and of one that uses it.
+    let ways = [
+        ("", "import C from 'A';\nnew C();\n"),
+        ("", "import { default as C } from 'A';\nnew C();\n"),
+        ("", "import * as ns from 'A';\nnew ns.default();\n"),
+        (
+            "export { default } from 'A';\n",
+            "import C from 'M';\nnew C();\n",
+        ),
+        (
+            "export { default as X } from 'A';\n",
+            "import { X } from 'M';\nnew X();\n",
+        ),
+    ];
+    let own = "export default function load() {}\n";
+    let calls = "import load from 'K';\nload();\n";
+    let layouts = [
+        (
+            ["a.ts", "m.ts", "b.ts", "k.ts", "c.ts"],
+            ["./a", "./m", "./k"],
+        ),
+        (
+            ["lib/a.ts", "pass/m.ts", "app/b.ts", "lib/k.ts", "app/c.ts"],
+            ["../lib/a", "../pass/m", "../lib/k"],
+        ),
+    ];
+    let mut wrong = vec![];
+    for (form, first) in forms {
+        for (passes, takes) in ways {
+            for ([a, m, b, k, c], [to_a, to_m, to_k]) in layouts {
+                let a_text = format!("{form}\n");
+                let path = |text: &str| text.replace("'A'", &format!("'{to_a}'"));
+                let m_text = path(passes);
+                let b_text = path(takes).replace("'M'", &format!("'{to_m}'"));
+                let c_text = calls.replace("'K'", &format!("'{to_k}'"));
+                let files = [
+                    (a, &*a_text),
+                    (m, &*m_text),
+                    (b, &*b_text),
+                    (k, own),
+                    (c, &*c_text),
+                ];
+                let project = records::resolved("nameless-default", &files);
+                let inside = project.ask(in_file(first, a));
+                let beside = project.ask(in_file("load", k));
+                if !sites(&inside).is_empty() || sites(&beside).len() != 2 {
+                    wrong.push(format!(
+                        "{form} {a} {takes}: {:?} {:?}",
+                        sites(&inside),
+                        sites(&beside)
+                    ));
+                }
+            }
+        }
+    }
+    assert_eq!(wrong, [""; 0]);
+}
+
+/// EXP-COV-002: the methods of a class without a name are still used through its objects. Without
+/// the link to one of them, each such use has to stay named as open.
+#[test]
+fn exp_cov_002_a_use_through_a_default_without_a_name_stays_open() {
+    let load = "export default class { load() {} }\n";
+    let cases = [
+        ("new C().load();", "b.ts:2:9"),
+        ("const c = new C();\nc.load();", "b.ts:3:3"),
+        ("C.prototype.load.call(null);", "b.ts:2:13"),
+        ("const { load } = new C();\nload();", "b.ts:3:1"),
+        ("class D extends C { go() { this.load(); } }", "b.ts:2:33"),
+        ("class D extends C { go() { super.load(); } }", "b.ts:2:34"),
+        ("class D extends C {}\nnew D().load();", "b.ts:3:9"),
+    ];
+    let mut wrong = vec![];
+    for (text, at) in cases {
+        let b = format!("import C from './a';\n{text}\n");
+        let project = records::resolved("nameless-default-use", &[("a.ts", load), ("b.ts", &b)]);
+        let result = project.ask(in_file("load", "a.ts"));
+        let open = unresolved(&result).0;
+        if result.status == Status::Complete || !open.iter().any(|place| place == at) {
+            wrong.push(format!("{text}: {:?} {open:?}", result.status));
+        }
+    }
+    assert_eq!(wrong, [""; 0]);
+}
