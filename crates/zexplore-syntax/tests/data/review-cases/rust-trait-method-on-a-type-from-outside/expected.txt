@@ -1,0 +1,3 @@
+# A trait of the project may give `load` to a type from outside. No trait declares `save`.
+src/lib.rs:15 load calls Unresolved unresolved UntypedReceiver
+src/lib.rs:16 save calls Syntactic external

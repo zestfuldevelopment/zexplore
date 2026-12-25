@@ -9,9 +9,9 @@ use crate::snapshot::{Sha256, Snapshot, WORKTREE_RULE};
 use crate::store::{ACCESS_DIGITS, Content, OpenError, StoredFile, Update, View, Writer};
 use crate::worktree::{Change, Entry, Known, ListError, Listing, Worktree, changes};
 use crate::worktree::{in_parallel, sha256};
-use std::cell::OnceCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
+use std::sync::OnceLock;
 use std::time::Instant;
 use zexplore_syntax::facts::FileFacts;
 use zexplore_syntax::lang::{Grammar, extract_all};
@@ -116,7 +116,7 @@ impl Before {
 /// `None` if its bytes are not the listed ones any more.
 struct Settings<'a> {
     sha256: &'a Sha256,
-    bytes: OnceCell<Option<Vec<u8>>>,
+    bytes: OnceLock<Option<Vec<u8>>>,
 }
 
 /// The files as the resolver asks for them.
@@ -301,7 +301,7 @@ impl Updater {
             .iter()
             .filter_map(|(path, entry)| match entry {
                 Entry::File { sha256 } if may_be_settings(path) => {
-                    let bytes = OnceCell::new();
+                    let bytes = OnceLock::new();
                     Some((path.as_str(), Settings { sha256, bytes }))
                 }
                 _ => None,

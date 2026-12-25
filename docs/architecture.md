@@ -276,6 +276,14 @@ A `status` request returns the identity of the index without running a query or 
 - **It can be slow.** It reads every file in scope. This is not measured yet.
 - **Grant.** Only files inside the grant and the requested scope are read, and the answer says nothing about others.
 
+#### What an update costs
+
+After an edit, only the changed files are parsed (EXP-PERF-002). The references of all files are then resolved again.
+
+- **Threads for resolving.** One fewer than the cores that the process may use, at most four. zexplore runs beside agents and builds, so on a machine with two cores it uses one thread and leaves the other core free. The number of threads changes the time and never the result (EXP-DET-001).
+- **Memory.** Each thread needs some of its own. In django, with 2,943 files, one edit had a peak of 827 MiB with four threads and 707 MiB with one. Observed on Linux ARM64 on 2026-12-23, one run each. The run with one thread was the version before threads.
+- **Limits of one lookup.** To find what a name means, the resolver follows imports and supertypes for at most 64 steps in a row, and 20,000 in all. A use whose lookup meets a limit is an unresolved site, and never counts as outside the snapshot (EXP-COV-002). What the lookup did find is only a candidate, because what was cut off may be what is meant (EXP-COV-003). The same holds if a limit hides what a subtype has under the name, what a class last binds to it, or what a method overrides. What the lookups of other files found makes no difference.
+
 ### Settings
 
 Values come from built-in defaults, the user's settings, the repository's settings, launch flags and the request. The first two rules below are the documented behaviour (EXP-CFG-004). A pull request that changes the behaviour changes them too.
@@ -335,7 +343,7 @@ Another version of zexplore may be using an index in the same directory, so a ve
 - **Without a lock.** An exported copy has no lock file. An index in a read-only location may lack one, and zexplore then opens it anyway and creates nothing. Nobody can see that such a file is in use.
 - **Last use.** The lock file's modification time says when the index was last used, updated at most once a day. It is only a hint. A read-only consumer cannot update it and clocks change, so an old time never proves that an index is unused.
 - **Cleanup command, from ZE-M2 (EXP-RES-007).** It lists this repository's leftover indexes with path, version, size, last use and companion files. It removes them only after the user confirms. It needs a grant for the whole repository, because the list hints at hidden content.
-- **What it removes.** Only an index that carries zexplore's marker and has a lock file, and only while the command holds the exclusive lock. With both, a missing or unknown version does not prevent it, because the user has confirmed. It does not wait for that lock: if it cannot have it, the index is in use and stays. It never creates a missing lock file, because a reader that opened the index without one would then look absent.
+- **What it removes.** Only an index that carries zexplore's marker and has a lock file, and only while the command holds the exclusive lock. With both, a missing or unknown version does not prevent it, because the user has confirmed. It does not wait for that lock: if it cannot have it, the index is in use and stays. Such an index can stay for as long as processes keep opening it: in a test on Windows with three that did so without end, one try got the lock in at most 3 of 40 cases. It never creates a missing lock file, because a reader that opened the index without one would then look absent.
 - **What it refuses.** Everything else stays, with the reason: no lock file, no marker or an exported copy. The user can delete such a file outside zexplore, and has to know that nobody uses it.
 - **Order.** With the exclusive lock held, rename the main file from `X` to `X.removing`. Sync the directory where the system allows it. Remove `X-wal`, `X-shm` and `X-journal`, then `X.removing`, and keep the empty lock file. The rename is one step, so a removal that is killed leaves a whole index or none. Removing `X-wal` first could leave a main file that opens and shows an older generation. **This order does not protect readers. Only the lock does.**
 - **After an interruption.** The next run lists the unfinished removal and continues only after the user confirms again. It takes the exclusive lock, checks zexplore's marker in `X.removing` and goes on from the directory sync. If `X` exists too, it changes neither and reports both. Companions without a `.removing` file stay and are listed.

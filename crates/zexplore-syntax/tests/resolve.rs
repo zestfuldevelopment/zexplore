@@ -7,6 +7,7 @@
 mod common;
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
 
 use common::{Memory, files_below};
@@ -14,7 +15,7 @@ use serde_json::Value;
 use zexplore_syntax::edges::{Edge, EdgeKind, Outcome, Reason, Target};
 use zexplore_syntax::evidence::EvidenceClass;
 use zexplore_syntax::facts::{FileFacts, Position, SymbolKind};
-use zexplore_syntax::resolve::{Key, Resolved, resolve};
+use zexplore_syntax::resolve::{Key, Resolved, resolve, resolve_on};
 
 const FIXTURES: [&str; 16] = [
     "python-bindings-and-mentions",
@@ -347,6 +348,621 @@ fn exp_det_001_the_order_of_the_files_changes_nothing() {
             assert_eq!(resolve(&project), first, "{fixture}");
         }
     }
+}
+
+#[test]
+fn exp_det_001_the_number_of_threads_changes_nothing() {
+    let same = |what: &str, project: &Memory| {
+        let one = resolve_on(project, NonZeroUsize::MIN);
+        assert_eq!(one.len(), project.order.len(), "{what}");
+        for threads in [2, 3, 8, 64] {
+            let many = resolve_on(project, NonZeroUsize::new(threads).unwrap());
+            assert_eq!(many, one, "{what} on {threads} threads");
+        }
+        one
+    };
+    let mut roots: Vec<PathBuf> = FIXTURES.iter().map(|f| corpus().join(f)).collect();
+    let cases = std::fs::read_dir(data("review-cases")).unwrap();
+    roots.extend(cases.map(|case| case.unwrap().path()));
+    for root in roots {
+        let files = files_below(&root.join("files"));
+        let one = same(&root.to_string_lossy(), &Memory::read(&files));
+        // Equal rows can be equally wrong: a part of the setup that all threads share can be
+        // missing. The labelled cases need each part.
+        if root.join("expected.txt").exists() {
+            assert_eq!(unlabelled(&root, &one), None);
+        }
+    }
+    assert!(same("nothing", &Memory::of(&[])).is_empty());
+
+    // Each file binds `f` twice and is on one chain of imports that leads back to it. Whoever
+    // asks first works that out for all, and it is noted for each.
+    let names: Vec<String> = (0..12).map(|i| format!("m{i:02}.py")).collect();
+    let source = |i: usize| {
+        let next = (i + 1) % names.len();
+        format!("def f():\n    pass\nimport m{next:02}\ndef f():\n    pass\nm{next:02}.f()\n")
+    };
+    let sources: Vec<String> = (0..names.len()).map(source).collect();
+    let ring: Vec<(&str, &str)> = { names.iter().zip(&sources) }
+        .map(|(name, source)| (name.as_str(), source.as_str()))
+        .collect();
+    let ring = same("a ring", &Memory::of(&ring));
+    for (path, resolved) in &ring {
+        let asked = |key: &Key| matches!(key, Key::Cycle(_));
+        assert!(resolved.lookups.keys().any(asked), "{path}");
+    }
+}
+
+/// Each module passes `f` and `g` on from the next, for longer than a lookup follows.
+#[test]
+fn exp_det_001_an_answer_at_a_limit_does_not_depend_on_other_files() {
+    const LINKS: usize = 80;
+    let chain = |name: &dyn Fn(usize) -> String| {
+        let mut files: Vec<(String, Vec<u8>)> = (0..LINKS)
+            .map(|i| {
+                let next = name(i + 1);
+                let source = format!("from {next} import f, g\nf()\n");
+                (format!("{}.py", name(i)), source.into_bytes())
+            })
+            .collect();
+        let last = "def f():\n    pass\n\n\ndef g():\n    pass\n";
+        files.push((format!("{}.py", name(LINKS)), last.into()));
+        Memory::read(&files)
+    };
+    let up = |i: usize| format!("m{i:02}");
+    let down = |i: usize| format!("m{:02}", LINKS - i);
+    // What each file calls, by its place in the chain.
+    let calls = |name: &dyn Fn(usize) -> String, threads| {
+        let resolved = resolve_on(&chain(name), NonZeroUsize::new(threads).unwrap());
+        let found = |i: usize| {
+            let edges = &resolved[&format!("{}.py", name(i))].edges;
+            let call = edges.iter().find(|e| e.kind == EdgeKind::Calls).unwrap();
+            matches!(call.outcome, Outcome::Exact { .. })
+        };
+        (0..LINKS).map(found).collect::<Vec<bool>>()
+    };
+    let first = calls(&up, 1);
+    assert!(!first[0], "the chain is too short to meet the limit");
+    assert!(first[LINKS - 1]);
+    for threads in [1, 2, 8] {
+        assert_eq!(calls(&up, threads), first, "{threads} threads");
+        assert_eq!(
+            calls(&down, threads),
+            first,
+            "{threads} threads, last file first"
+        );
+    }
+}
+
+/// The edges of each use of `name` in `path`, without imports.
+fn uses(files: &[(String, String)], path: &str, name: &str) -> Vec<(EdgeKind, Outcome)> {
+    let files: Vec<(String, Vec<u8>)> = files
+        .iter()
+        .map(|(path, source)| (path.clone(), source.clone().into_bytes()))
+        .collect();
+    let resolved = resolve(&Memory::read(&files));
+    let edges = resolved[path].edges.iter();
+    let found = edges.filter(|e| e.name.text == name && e.kind != EdgeKind::Imports);
+    found.map(|e| (e.kind, e.outcome.clone())).collect()
+}
+
+/// The one use is unresolved, and may mean these.
+fn is_open(found: &[(EdgeKind, Outcome)], among: &[&str]) -> bool {
+    let [
+        (
+            _,
+            Outcome::Unresolved {
+                candidates,
+                complete: false,
+                ..
+            },
+        ),
+    ] = found
+    else {
+        return false;
+    };
+    let named = candidates
+        .iter()
+        .map(|c| format!("{}#{}", c.path, c.qualified_name));
+    named.eq(among.iter().copied())
+}
+
+/// `count` files that each pass everything on to the next, and the last one to `end`.
+fn passing(
+    count: usize,
+    extension: &str,
+    link: &dyn Fn(&str) -> String,
+    end: &str,
+) -> Vec<(String, String)> {
+    let name = |i| format!("m{i:02}");
+    let next = |i| {
+        if i + 1 == count {
+            end.to_string()
+        } else {
+            name(i + 1)
+        }
+    };
+    let file = |i| (format!("{}.{extension}", name(i)), link(&next(i)));
+    (0..count).map(file).collect()
+}
+
+/// One way ends at a limit and another finds the name. What was cut off may be what is meant.
+#[test]
+fn exp_cov_003_a_name_found_beside_a_limit_is_only_a_candidate() {
+    let file = |path: &str, source: &str| (path.to_string(), source.to_string());
+    let python = |count| {
+        let mut files = passing(
+            count,
+            "py",
+            &|next| format!("from {next} import *\n"),
+            "last",
+        );
+        files.push(file("last.py", "def f():\n    pass\n"));
+        files.push(file("other.py", "def f():\n    pass\n"));
+        files.push(file(
+            "use.py",
+            "from other import *\nfrom m00 import *\nf()\n",
+        ));
+        uses(&files, "use.py", "f")
+    };
+    let found = python(80);
+    assert!(is_open(&found, &["other.py#f"]), "{found:?}");
+    // Both are seen where the chain is short.
+    let found = python(3);
+    assert!(is_open(&found, &["last.py#f", "other.py#f"]), "{found:?}");
+
+    let mut files = passing(
+        80,
+        "ts",
+        &|next| format!("export * from \"./{next}\";\n"),
+        "last",
+    );
+    files.push(file("last.ts", "export function f() {}\n"));
+    files.push(file("other.ts", "export function f() {}\n"));
+    files.push(file(
+        "index.ts",
+        "export * from \"./m00\";\nexport * from \"./other\";\n",
+    ));
+    files.push(file("use.ts", "import { f } from \"./index\";\nf();\n"));
+    let found = uses(&files, "use.ts", "f");
+    assert!(is_open(&found, &["other.ts#f"]), "{found:?}");
+}
+
+/// A module met at the end of a long way is looked through again on a short one.
+#[test]
+fn exp_cov_003_a_limit_on_a_long_way_does_not_cut_a_short_one() {
+    let file = |path: &str, source: &str| (path.to_string(), source.to_string());
+    let mut cut = 0;
+    for count in 40..80 {
+        let mut files = passing(
+            count,
+            "py",
+            &|next| format!("from {next} import *\n"),
+            "near",
+        );
+        files.push(file("near.py", "from next import f\n"));
+        files.push(file("next.py", "from last import f\n"));
+        files.push(file("last.py", "def f():\n    pass\n"));
+        files.push(file(
+            "use.py",
+            "from m00 import *\nfrom near import *\nf()\n",
+        ));
+        let found = uses(&files, "use.py", "f");
+        let exact = matches!(&found[..], [(_, Outcome::Exact { to })] if to.path == "last.py");
+        assert!(
+            exact || is_open(&found, &["last.py#f"]),
+            "{count}: {found:?}"
+        );
+        cut += usize::from(!exact);
+    }
+    assert!((1..40).contains(&cut), "{cut} of 40 met the limit");
+}
+
+/// What a class far below a method runs, and what a method far below replaces.
+#[test]
+fn exp_cov_003_a_limit_among_subtypes_leaves_a_call_open() {
+    let file = |path: &str, source: &str| (path.to_string(), source.to_string());
+    let below = |count: usize| {
+        let mut deep = "class D0:\n    def f(self):\n        pass\n".to_string();
+        for i in 1..=count {
+            deep += &format!("class D{i}(D{}):\n    pass\n", i - 1);
+        }
+        vec![
+            file("base.py", "class A:\n    def f(self):\n        pass\n"),
+            file("deep.py", &deep),
+            file(
+                "both.py",
+                &format!(
+                    "from deep import D{count}\nfrom base import A\nclass X(D{count}, A):\n    pass\n"
+                ),
+            ),
+            file(
+                "use.py",
+                "from base import A\ndef g(a: A):\n    a.f()\n    a.f()\n",
+            ),
+            file(
+                "last.py",
+                &format!(
+                    "from deep import D{count}\nclass L(D{count}):\n    def f(self):\n        pass\n"
+                ),
+            ),
+        ]
+    };
+    // What an `X` runs is `D0.f`, which comes before `A.f`.
+    let found = uses(&below(3), "use.py", "f");
+    let [(_, Outcome::Dispatch { candidates, .. }), _] = &found[..] else {
+        panic!("{found:?}");
+    };
+    assert_eq!(candidates[0].qualified_name, "D0.f");
+    // Also the second time, when the answer comes from the cache.
+    let found = uses(&below(80), "use.py", "f");
+    assert_eq!(found.len(), 2, "{found:?}");
+    let open = |use_: &(EdgeKind, Outcome)| is_open(std::slice::from_ref(use_), &["base.py#A.f"]);
+    assert!(found.iter().all(open), "{found:?}");
+
+    let found = uses(&below(3), "last.py", "f");
+    assert!(
+        matches!(&found[..], [(EdgeKind::Overrides, Outcome::Exact { .. })]),
+        "{found:?}"
+    );
+    let found = uses(&below(80), "last.py", "f");
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert!(
+        found[0].0 == EdgeKind::Overrides && is_open(&found, &[]),
+        "{found:?}"
+    );
+}
+
+/// The same where a method reads the name on its own object, which can be one of a class below.
+#[test]
+fn exp_cov_003_a_limit_among_subtypes_leaves_a_read_on_self_open() {
+    let file = |path: &str, source: &str| (path.to_string(), source.to_string());
+    let read = |count: usize| {
+        let mut deep = "class D0:\n    def f(self):\n        pass\n".to_string();
+        for i in 1..=count {
+            deep += &format!("class D{i}(D{}):\n    pass\n", i - 1);
+        }
+        let base = "class A:\n    def f(self):\n        pass\n    def g(self):\n        h = self.f\n        i = self.f\n";
+        let both = format!(
+            "from deep import D{count}\nfrom base import A\nclass X(D{count}, A):\n    pass\n"
+        );
+        let files = [
+            file("base.py", base),
+            file("deep.py", &deep),
+            file("both.py", &both),
+        ];
+        uses(&files, "base.py", "f")
+    };
+    let found = read(3);
+    let [(_, Outcome::Dispatch { candidates, .. }), _] = &found[..] else {
+        panic!("{found:?}");
+    };
+    assert_eq!(candidates[0].qualified_name, "D0.f");
+    // Also the second time, when the answer comes from the cache.
+    let found = read(80);
+    assert_eq!(found.len(), 2, "{found:?}");
+    let open = |use_: &(EdgeKind, Outcome)| is_open(std::slice::from_ref(use_), &["base.py#A.f"]);
+    assert!(found.iter().all(open), "{found:?}");
+}
+
+/// A class that binds a name twice has what the last one brings, unless a limit cut that short.
+#[test]
+fn exp_cov_003_a_member_bound_again_beside_a_limit_is_only_a_candidate() {
+    let file = |path: &str, source: &str| (path.to_string(), source.to_string());
+    let member = |count| {
+        let star = |next: &str| format!("from {next} import *\n");
+        let mut files = passing(count, "py", &star, "last");
+        files.push(file("last.py", "def f():\n    pass\n"));
+        files.push(file("other.py", "def f():\n    pass\n"));
+        files.push(file("both.py", "from other import *\nfrom m00 import *\n"));
+        let class = "class C:\n    def f(self):\n        pass\n    from both import f\n";
+        files.push(file("c.py", class));
+        files.push(file("use.py", "from c import C\nC.f\n"));
+        uses(&files, "use.py", "f")
+    };
+    for (count, among) in [(3, &["last.py#f", "other.py#f"][..]), (80, &["other.py#f"])] {
+        let found = member(count);
+        assert!(is_open(&found, among), "{count}: {found:?}");
+    }
+}
+
+/// `count` files that pass on what `a.ts` exports, that file, and `b.ts`, which finds the class `A`
+/// as `Far` through all of them and as `A` directly.
+fn far_and_near(count: usize, a: &str, b: &str) -> Vec<(String, String)> {
+    let star = |next: &str| format!("export * from \"./{next}\";\n");
+    let mut files = passing(count, "ts", &star, "a");
+    files.push(("a.ts".into(), a.into()));
+    let imports = "import { A as Far } from \"./m00\";\nimport { A } from \"./a\";\n";
+    files.push(("b.ts".into(), format!("{imports}{b}")));
+    files
+}
+
+/// A class can implement the class that it also extends. Only the second makes its members those
+/// of a `this`, and a limit can hide it.
+#[test]
+fn exp_cov_003_a_limit_on_what_a_class_extends_leaves_a_read_on_this_open() {
+    let a = "export class A {\n  f() {}\n  g() {\n    const h = this.f;\n  }\n}\n";
+    let b = "export class B extends Far implements A {\n  f() {}\n  g() {}\n}\n";
+    let found = uses(&far_and_near(3, a, b), "a.ts", "f");
+    let [(_, Outcome::Dispatch { candidates, .. })] = &found[..] else {
+        panic!("{found:?}");
+    };
+    assert_eq!(candidates[0].qualified_name, "B.f");
+    let found = uses(&far_and_near(80, a, b), "a.ts", "f");
+    assert!(is_open(&found, &["a.ts#A.f"]), "{found:?}");
+}
+
+/// A base can put another function in a method's place, and a limit can hide the base.
+#[test]
+fn exp_cov_003_a_limit_on_a_base_that_replaces_a_method_leaves_its_call_open() {
+    let a = "export class A {\n  constructor(other: any) {\n    (this as any).f = other;\n    this.f = other;\n  }\n  f() {}\n}\n";
+    let b = "export class B extends Far {\n  f() {}\n  g() {\n    this.f();\n  }\n}\n";
+    for count in [3, 80] {
+        let found = uses(&far_and_near(count, a, b), "b.ts", "f");
+        let calls: Vec<_> = { found.into_iter() }
+            .filter(|(kind, _)| *kind == EdgeKind::Calls)
+            .collect();
+        let [(_, Outcome::Unresolved { candidates, .. })] = &calls[..] else {
+            panic!("{count}: {calls:?}");
+        };
+        assert_eq!(candidates[0].qualified_name, "B.f", "{count}");
+    }
+}
+
+/// A member whose name is not written out may take a method's place in a class above or below. A
+/// limit on what is above must not read as "there is none".
+#[test]
+fn exp_cov_003_a_limit_above_a_class_leaves_its_call_open_where_a_name_is_unwritten() {
+    let a = "export class A {}\n";
+    let b = "export class B extends Far {\n  load() {}\n}\nexport function go(x: B) {\n  x.load();\n}\n";
+    let other = "declare const key: string;\nexport class Other {\n  [key]() {}\n}\n";
+    let load = |count: usize| {
+        let mut files = far_and_near(count, a, b);
+        files.push(("other.ts".into(), other.into()));
+        let found = uses(&files, "b.ts", "load").into_iter();
+        let calls = found.filter(|(kind, _)| *kind == EdgeKind::Calls);
+        calls.collect::<Vec<_>>()
+    };
+    let found = load(3);
+    assert!(
+        matches!(found[..], [(_, Outcome::Exact { .. })]),
+        "{found:?}"
+    );
+    let found = load(80);
+    assert!(is_open(&found, &["b.ts#B.load"]), "{found:?}");
+}
+
+/// What a name before `.exec` stands for says whether the built-in function is meant. Behind a
+/// limit the use stays open.
+#[test]
+fn exp_cov_003_a_limit_on_a_name_for_builtins_leaves_the_use_open() {
+    let user = "from m00 import builtins\n\ndef go(text):\n    builtins.exec(text)\n";
+    for count in [3, 80] {
+        let mut files = passing(count, "py", &|n| format!("from {n} import *\n"), "last");
+        files.push(("last.py".into(), "import builtins\n".into()));
+        files.push(("user.py".into(), user.into()));
+        let found = uses(&files, "user.py", "exec");
+        assert!(is_open(&found, &[]), "{count}: {found:?}");
+    }
+}
+
+/// A base that is spelled like one that adds nothing, `Enum`, may be a class of the project that
+/// is below `str`. Behind a limit, a class on it counts as below any type.
+#[test]
+fn exp_cov_003_a_limit_on_a_base_leaves_its_class_below_any_type() {
+    let user = "from m00 import Enum\n\nclass Name(Enum):\n    def load(self):\n        pass\n\ndef run(x: str):\n    x.load()\n";
+    for count in [3, 80] {
+        let mut files = passing(count, "py", &|n| format!("from {n} import *\n"), "last");
+        files.push(("last.py".into(), "class Enum(str):\n    pass\n".into()));
+        files.push(("user.py".into(), user.into()));
+        let found = uses(&files, "user.py", "load").into_iter();
+        let calls: Vec<_> = found.filter(|(kind, _)| *kind == EdgeKind::Calls).collect();
+        let [(_, outcome)] = &calls[..] else {
+            panic!("{count}: {calls:?}");
+        };
+        assert_ne!(*outcome, Outcome::External, "{count}");
+    }
+}
+
+/// The tables of subtypes and of `impl` blocks leave out what a limit hides. The name in the
+/// header says so.
+#[test]
+fn exp_cov_003_a_base_or_a_trait_behind_a_limit_is_an_open_place() {
+    let files = far_and_near(80, "export class A {}\n", "class B extends Far {}\n");
+    let found = uses(&files, "b.ts", "Far");
+    assert!(is_open(&found, &[]), "{found:?}");
+
+    let header = "use crate::m00::f as Far;\nstruct S;\nimpl Far for S {}\nimpl Far {}\n";
+    let mut files = passing(80, "rs", &|n| format!("pub use crate::{n}::f;\n"), "last");
+    files.push(("last.rs".into(), "pub trait f {}\n".into()));
+    files.push(("own.rs".into(), header.into()));
+    let modules = files.iter().map(|(path, _)| path.trim_end_matches(".rs"));
+    let lib = modules.map(|m| format!("mod {m};\n")).collect();
+    files.push(("lib.rs".into(), lib));
+    let mut files: Vec<_> = { files.into_iter() }
+        .map(|(path, source)| (format!("src/{path}"), source))
+        .collect();
+    let manifest = "[package]\nname = \"a\"\nversion = \"0.1.0\"\nedition = \"2024\"\n";
+    files.push(("Cargo.toml".into(), manifest.into()));
+    let found = uses(&files, "src/own.rs", "Far");
+    let open = |use_: &(EdgeKind, Outcome)| is_open(std::slice::from_ref(use_), &[]);
+    assert!(found.len() == 2 && found.iter().all(open), "{found:?}");
+}
+
+/// A crate in which each of `count` modules passes `f` on from the next, the last from `last`.
+/// Gives the uses of `f` in a module, imports included.
+fn passing_crate(count: usize, others: &[(&str, &str)]) -> impl Fn(&str) -> Vec<Outcome> + use<> {
+    let mut files = passing(
+        count,
+        "rs",
+        &|next| format!("pub use crate::{next}::f;\n"),
+        "last",
+    );
+    let others = others
+        .iter()
+        .map(|(path, source)| (path.to_string(), source.to_string()));
+    files.extend(others);
+    files.push(("last.rs".into(), "pub fn f() {}\n".into()));
+    let modules = files.iter().map(|(path, _)| path.trim_end_matches(".rs"));
+    let lib = modules.map(|m| format!("mod {m};\n")).collect();
+    files.push(("lib.rs".into(), lib));
+    let manifest = "[package]\nname = \"a\"\nversion = \"0.1.0\"\nedition = \"2024\"\n";
+    let mut sources = vec![("Cargo.toml".to_string(), manifest.as_bytes().to_vec())];
+    let source = |(path, source): (String, String)| (format!("src/{path}"), source.into_bytes());
+    sources.extend(files.into_iter().map(source));
+    let resolved = resolve(&Memory::read(&sources));
+    move |path| {
+        let edges = resolved[path].edges.iter().filter(|e| e.name.text == "f");
+        edges.map(|e| e.outcome.clone()).collect()
+    }
+}
+
+/// A class with a base that cannot be read may stand below any other, also if it is so far from
+/// that base that a limit cuts its order off. The farthest class is the first one asked about.
+#[test]
+fn exp_cov_003_a_class_too_far_from_an_unread_base_may_still_be_below_another() {
+    let call_of = |links: usize, last: &str| {
+        let a = "class A:\n    def load(self):\n        pass\n    def run(self):\n        self.load()\n";
+        let mut files = vec![("a.py".to_string(), a.as_bytes().to_vec())];
+        for i in 0..links {
+            let next = i + 1;
+            let text = format!("from d{next:02} import D{next:02}\nclass D{i:02}(D{next:02}):\n");
+            let body = match i {
+                0 => "    def load(self):\n        pass\n",
+                _ => "    pass\n",
+            };
+            files.push((format!("d{i:02}.py"), (text + body).into_bytes()));
+        }
+        let last = format!("class D{links:02}{last}:\n    pass\n");
+        files.push((format!("d{links:02}.py"), last.into_bytes()));
+        let resolved = resolve(&Memory::read(&files));
+        let mut calls = resolved["a.py"].edges.iter();
+        let call = calls.find(|e| e.kind == EdgeKind::Calls).unwrap();
+        call.class
+    };
+    assert_eq!(call_of(3, "(make())"), EvidenceClass::Inferred);
+    assert_eq!(call_of(90, "(make())"), EvidenceClass::Inferred);
+    assert_eq!(call_of(3, ""), EvidenceClass::Syntactic);
+}
+
+/// A Rust import can bring in a function and a macro of one name. The index takes only one edge
+/// of a kind without a target at one place.
+#[test]
+fn exp_cov_003_an_import_of_two_symbols_beside_a_limit_is_one_open_place() {
+    let other = "macro_rules! f {\n    () => {};\n}\npub(crate) use f;\npub fn f() {}\n";
+    let both = "#[cfg(a)]\npub use crate::m00::f;\n#[cfg(not(a))]\npub use crate::other::f;\n";
+    let uses = passing_crate(
+        80,
+        &[
+            ("other.rs", other),
+            ("both.rs", both),
+            ("user.rs", "use crate::both::f;\n"),
+            ("plain.rs", "use crate::other::f;\n"),
+        ],
+    );
+    let plain = uses("src/plain.rs");
+    let exact = |o: &Outcome| matches!(o, Outcome::Exact { .. });
+    assert!(plain.len() == 2 && plain.iter().all(exact), "{plain:?}");
+    let user = uses("src/user.rs");
+    let [Outcome::Unresolved { candidates, .. }] = &user[..] else {
+        panic!("{user:?}");
+    };
+    assert_eq!(candidates.len(), 2, "{user:?}");
+    assert!(candidates.iter().all(|c| c.path == "src/other.rs"));
+}
+
+/// Each module asks the next for a function and for a macro. What an answer depends on may not
+/// double with every module.
+#[test]
+fn exp_cov_002_a_long_chain_of_rust_imports_ends() {
+    let uses = passing_crate(
+        30,
+        &[("user.rs", "use crate::m00::f;\nfn g() {\n    f()\n}\n")],
+    );
+    let found = uses("src/user.rs");
+    let exact = |o: &Outcome| matches!(o, Outcome::Exact { to } if to.path == "src/last.rs");
+    assert!(found.len() == 2 && found.iter().all(exact), "{found:?}");
+}
+
+/// A use whose lookup met a limit has a record that says it is unresolved. It is never left out,
+/// and never said to be outside the snapshot.
+#[test]
+fn exp_cov_002_a_use_beyond_a_limit_is_unresolved_and_not_silent() {
+    const LINKS: usize = 80;
+    let chain = |first: &str, link: &dyn Fn(usize) -> String, last: &str, rest: &str| {
+        let mut files: Vec<(String, Vec<u8>)> = (0..LINKS)
+            .map(|i| (format!("m{i:02}.py"), link(i + 1).into_bytes()))
+            .collect();
+        files.push((format!("m{LINKS}.py"), last.into()));
+        files.push(("use.py".into(), first.into()));
+        files.push(("other.py".into(), rest.into()));
+        resolve(&Memory::read(&files))
+    };
+    let of = |resolved: &BTreeMap<String, Resolved>, path: &str, name: &str| {
+        let edges = resolved[path].edges.iter();
+        let found = edges.filter(|e| e.name.text == name && e.kind != EdgeKind::Imports);
+        found.map(|e| e.outcome.clone()).collect::<Vec<_>>()
+    };
+    let unresolved = |found: &[Outcome]| {
+        found.len() == 1
+            && matches!(
+                found[0],
+                Outcome::Unresolved {
+                    complete: false,
+                    ..
+                }
+            )
+    };
+
+    // By name.
+    let named = chain(
+        "from m00 import f\nf()\n",
+        &|next| format!("from m{next:02} import f\n"),
+        "def f():\n    pass\n",
+        "from m79 import f\nf()\n",
+    );
+    assert!(unresolved(&of(&named, "use.py", "f")));
+    assert!(matches!(
+        of(&named, "other.py", "f")[..],
+        [Outcome::Exact { .. }]
+    ));
+    let import = &named["use.py"].edges;
+    let import = import.iter().find(|e| e.kind == EdgeKind::Imports).unwrap();
+    assert!(unresolved(std::slice::from_ref(&import.outcome)));
+
+    // By `*`, with a name that Python has as well.
+    let starred = chain(
+        "from m00 import *\nopen()\n",
+        &|next| format!("from m{next:02} import *\n"),
+        "def open():\n    pass\n",
+        "open()\n",
+    );
+    assert!(unresolved(&of(&starred, "use.py", "open")));
+    assert_eq!(of(&starred, "other.py", "open"), [Outcome::External]);
+
+    // By inheritance.
+    let inherited = chain(
+        "from m00 import C\nclass D(C):\n    def run(self):\n        self.f()\n        return self.f\n",
+        &|next| format!("import m{next:02}\nclass C(m{next:02}.C):\n    pass\n"),
+        "class C:\n    def f(self):\n        pass\n",
+        "from m79 import C\nclass D(C):\n    def run(self):\n        self.f()\n",
+    );
+    let found = of(&inherited, "use.py", "f");
+    assert_eq!(found.len(), 2, "{found:?}");
+    assert!(
+        found.iter().all(|f| unresolved(std::slice::from_ref(f))),
+        "{found:?}"
+    );
+    assert_eq!(of(&inherited, "other.py", "f").len(), 1);
+
+    // A cycle is no limit: every way round it was tried.
+    let cycle = Memory::of(&[
+        ("a.py", "from b import *\nopen()\n"),
+        ("b.py", "from a import *\nopen()\n"),
+    ]);
+    let cycle = resolve(&cycle);
+    assert_eq!(of(&cycle, "a.py", "open"), [Outcome::External]);
+    assert_eq!(of(&cycle, "b.py", "open"), [Outcome::External]);
 }
 
 #[test]
@@ -826,6 +1442,30 @@ fn site_of(line: &str) -> String {
     line.split(' ').take(2).collect::<Vec<_>>().join(" ")
 }
 
+/// How the edges differ from what `expected.txt` of the case says, if they do.
+fn unlabelled(case: &Path, resolved: &BTreeMap<String, Resolved>) -> Option<String> {
+    let expected = std::fs::read_to_string(case.join("expected.txt")).unwrap();
+    let expected: Vec<&str> = expected.lines().filter(|l| !l.starts_with('#')).collect();
+    let sites: BTreeSet<String> = expected.iter().map(|l| site_of(l)).collect();
+    // Anything about one of these names must be listed, wherever it is.
+    let names: BTreeSet<&str> = expected.iter().filter_map(|l| name_of(l)).collect();
+    let mut found: Vec<String> = resolved
+        .iter()
+        .flat_map(|(path, r)| r.edges.iter().map(move |e| line_of(path, e)))
+        .filter(|line| {
+            sites.contains(&site_of(line)) || name_of(line).is_some_and(|n| names.contains(n))
+        })
+        .collect();
+    let mut wanted: Vec<&str> = expected
+        .into_iter()
+        .filter(|l| !l.ends_with(" none"))
+        .collect();
+    found.sort();
+    wanted.sort();
+    let name = case.file_name().unwrap().to_string_lossy();
+    (found != wanted).then(|| format!("{name}\n  got {found:#?}\n  want {wanted:#?}"))
+}
+
 /// Each case that the review of PR 71 found, and its relatives in the other languages: two
 /// similarly named symbols, and in `expected.txt` the answer at each site that matters. A
 /// line that ends in `none` says that there is no edge. An edge for one of the listed names
@@ -837,32 +1477,13 @@ fn exp_acc_001_each_case_of_the_review_gives_its_labelled_answer() {
         .map(|c| c.unwrap().path())
         .collect();
     cases.sort();
-    let mut wrong = Vec::new();
-    for case in &cases {
-        let expected = std::fs::read_to_string(case.join("expected.txt")).unwrap();
-        let expected: Vec<&str> = expected.lines().filter(|l| !l.starts_with('#')).collect();
-        let sites: BTreeSet<String> = expected.iter().map(|l| site_of(l)).collect();
-        // Anything about one of these names must be listed, wherever it is.
-        let names: BTreeSet<&str> = expected.iter().filter_map(|l| name_of(l)).collect();
-        let resolved = resolve(&Memory::read(&files_below(&case.join("files"))));
-        let mut found: Vec<String> = resolved
-            .iter()
-            .flat_map(|(path, r)| r.edges.iter().map(move |e| line_of(path, e)))
-            .filter(|line| {
-                sites.contains(&site_of(line)) || name_of(line).is_some_and(|n| names.contains(n))
-            })
-            .collect();
-        let mut wanted: Vec<&str> = expected
-            .into_iter()
-            .filter(|l| !l.ends_with(" none"))
-            .collect();
-        found.sort();
-        wanted.sort();
-        if found != wanted {
-            let name = case.file_name().unwrap().to_string_lossy();
-            wrong.push(format!("{name}\n  got {found:#?}\n  want {wanted:#?}"));
-        }
-    }
+    let wrong: Vec<String> = cases
+        .iter()
+        .filter_map(|case| {
+            let files = files_below(&case.join("files"));
+            unlabelled(case, &resolve(&Memory::read(&files)))
+        })
+        .collect();
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 

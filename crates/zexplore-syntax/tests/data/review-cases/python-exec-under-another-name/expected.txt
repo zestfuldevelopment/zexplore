@@ -1,0 +1,5 @@
+# The built-in `exec` under other names runs text. `Box` has its own `exec`, which does not.
+a.py:2 exec imports Syntactic external
+a.py:11 exec calls Unresolved unresolved EvaluatedCode
+a.py:12 run calls Unresolved unresolved EvaluatedCode
+a.py:13 exec calls Inferred -> a.py#Box.exec

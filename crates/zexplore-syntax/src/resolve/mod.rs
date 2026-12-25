@@ -2,7 +2,7 @@
 //!
 //! [`resolve`] takes the facts of every file through [`Project`] and gives each use of a name
 //! one target, or none with a reason. It reads no source and runs nothing (EXP-PRIV-001). The
-//! same files give the same edges in any order.
+//! same files give the same edges in any order, on any number of threads (EXP-DET-001).
 //!
 //! What it claims (EXP-ACC-006):
 //!
@@ -21,12 +21,16 @@ mod modules;
 mod outside;
 mod rebound;
 
-use std::cell::{OnceCell, RefCell};
+use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
+use std::num::NonZeroUsize;
+use std::ops::Deref;
 use std::rc::Rc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, OnceLock};
 
 use config::{Crate, Package, TsConfig, ancestors, join, parent};
-use lookup::{Adrift, Ancestor, Found, Trail, Unnamed};
+use lookup::{Adrift, Ancestor, Found, Kept, Trail, Unnamed};
 
 use crate::edges::{Edge, Outcome, Target};
 use crate::evidence::Producer;
@@ -36,7 +40,7 @@ use crate::facts::{
 use crate::lang::Grammar;
 
 /// The files of one snapshot, as the resolver asks for them.
-pub trait Project {
+pub trait Project: Sync {
     /// The path of every source file from the root of the snapshot, with `/`.
     fn paths(&self) -> Vec<String>;
     /// The facts of the file at `path`, one of [`Project::paths`].
@@ -119,25 +123,48 @@ pub fn producer(language: Language, path: &str) -> Producer {
     }
 }
 
+/// The most threads that resolve at once. More gain little on the largest pinned repository: one
+/// of its files alone takes a sixth of the work.
+const MAX_THREADS: usize = 4;
+
 /// The edges of every file of the project, by path.
+///
+/// Uses up to [`MAX_THREADS`] threads, and leaves one core to other work if there is a second.
 pub fn resolve(project: &dyn Project) -> BTreeMap<String, Resolved> {
-    let world = World::new(project);
-    let mut all = BTreeMap::new();
-    for file in 0..world.files.len() {
-        let mut edges = Vec::new();
-        world.file_edges(file, &mut edges);
-        let lookups = world.lookups.take();
-        let folders = world.folders.take().into_iter().collect();
-        let File { path, facts } = &world.files[file];
-        let resolved = Resolved {
-            producer: producer(facts.language, path),
-            edges: distinct(edges),
-            folders,
-            lookups,
-        };
-        all.insert(path.clone(), resolved);
-    }
-    all
+    let cores = std::thread::available_parallelism().map_or(1, NonZeroUsize::get);
+    let threads = NonZeroUsize::new(cores.saturating_sub(1).min(MAX_THREADS));
+    resolve_on(project, threads.unwrap_or(NonZeroUsize::MIN))
+}
+
+/// [`resolve`] on this many threads, the caller's included. The number changes only the time.
+pub fn resolve_on(project: &dyn Project, threads: NonZeroUsize) -> BTreeMap<String, Resolved> {
+    let tables = Tables::new(project);
+    let next = AtomicUsize::new(0);
+    let work = || {
+        let mut done = Vec::new();
+        loop {
+            let index = next.fetch_add(1, Ordering::Relaxed);
+            let Some(file) = tables.files.get(index) else {
+                break done;
+            };
+            done.push((file.path.clone(), World::over(&tables).file(index)));
+        }
+    };
+    std::thread::scope(|scope| {
+        let others = 1..threads.get().min(tables.files.len());
+        // With a thread that cannot be started, the others do its part.
+        let others: Vec<_> = others
+            .map_while(|_| std::thread::Builder::new().spawn_scoped(scope, work).ok())
+            .collect();
+        let mut all: BTreeMap<_, _> = work().into_iter().collect();
+        for thread in others {
+            match thread.join() {
+                Ok(done) => all.extend(done),
+                Err(panic) => std::panic::resume_unwind(panic),
+            }
+        }
+        all
+    })
 }
 
 /// The targets of an outcome, where `External` and `Unresolved` count as one.
@@ -200,20 +227,43 @@ struct File<'a> {
     facts: &'a FileFacts,
 }
 
+/// The file that each `mod x;` names.
+type RustChildren = HashMap<(usize, ImportId), usize>;
+
+/// The module that declares each Rust file.
+type RustParents = HashMap<usize, (usize, ScopeId)>;
+
+/// The `impl` blocks of each type.
+type Impls = HashMap<Item, Vec<Impl>>;
+
+/// The scopes of the `impl` blocks of each trait.
+type TraitImpls = HashMap<Item, Vec<(usize, ScopeId)>>;
+
 /// What a module offers under a name, the keys that gave it, and whether a guess did.
 type Memo = HashMap<(Item, String), (Found, Vec<Key>, bool)>;
 
-/// The methods of one name below a type, and the keys of the types that were looked through.
-type Below = HashMap<(Item, String, bool), (Rc<[Item]>, bool, bool, Rc<[Key]>)>;
+/// What the types below another have under a name.
+struct Below {
+    /// The methods that their objects run.
+    found: Rc<[Item]>,
+    /// Whether something other than a method stands in the place of one.
+    hidden: bool,
+    /// Whether a base that cannot be read comes before one.
+    unread: bool,
+}
 
-/// The same for all that objects of the types below have under the name.
-type Held = HashMap<(Item, String, bool), (Rc<[Item]>, bool, Rc<[Key]>)>;
+/// The methods of one name below a type, and the keys of the types that were looked through.
+type Belows = HashMap<(Item, String, bool), (Kept<Below>, Rc<[Key]>)>;
+
+/// The same for all that objects of the types below have under the name, and whether that is in
+/// doubt.
+type Held = HashMap<(Item, String, bool), (Kept<(Rc<[Item]>, bool)>, Rc<[Key]>)>;
 
 /// The method resolution order of a class, the keys that gave it, and whether a guess did.
 type Orders = HashMap<Item, (Option<Rc<[Ancestor]>>, Vec<Key>, bool)>;
 
-/// Every file, and what is worked out once for all lookups.
-struct World<'a> {
+/// Every file, and what is worked out once for all lookups. Threads share it.
+struct Tables<'a> {
     project: &'a dyn Project,
     files: Vec<File<'a>>,
     by_path: HashMap<String, usize>,
@@ -222,10 +272,8 @@ struct World<'a> {
     tsconfigs: BTreeMap<String, (TsConfig, Vec<String>)>,
     packages: Vec<Package>,
     crates: Vec<Crate>,
-    /// The file that each `mod x;` names.
-    rust_children: HashMap<(usize, ImportId), usize>,
-    /// The module that declares each Rust file.
-    rust_parents: HashMap<usize, (usize, ScopeId)>,
+    rust_children: RustChildren,
+    rust_parents: RustParents,
     globs: HashMap<(usize, ScopeId), Vec<ImportId>>,
     /// The supertype sites of each type body.
     bases: HashMap<(usize, ScopeId), Vec<usize>>,
@@ -249,8 +297,8 @@ struct World<'a> {
     declared: HashSet<&'a str>,
     /// What the top levels of the TypeScript scripts declare: members of the global object.
     globals: HashSet<&'a str>,
-    impls: HashMap<Item, Vec<Impl>>,
-    trait_impls: HashMap<Item, Vec<(usize, ScopeId)>>,
+    impls: Impls,
+    trait_impls: TraitImpls,
     subtypes: HashMap<Item, Vec<Item>>,
     /// The classes with a base that the source does not show, by the names of the members that
     /// their objects can have. Such a class may stand below any other.
@@ -264,9 +312,21 @@ struct World<'a> {
     /// The Python files that may bind names by means that the source does not show.
     binding_unseen: HashSet<usize>,
     /// The TypeScript classes that are written as a value, by the names of their members.
-    unnamed: HashMap<&'a str, Vec<Rc<Unnamed>>>,
+    unnamed: HashMap<&'a str, Vec<Arc<Unnamed>>>,
+    /// Whether each file is on a chain of Python imports that leads back to it. The first thread
+    /// that asks works it out for all.
+    cycles: OnceLock<Vec<bool>>,
     /// Whether a TypeScript class has a member whose name is not written out.
     any_unread: bool,
+}
+
+/// The tables, with what the lookups of one file keep.
+///
+/// Each file starts with empty caches. A cached answer spends none of a [`Trail`]'s limits, so
+/// near a limit it can be one that the lookup itself would not have reached. With the caches of
+/// other files, an answer would depend on which files came before (EXP-DET-001).
+struct World<'a> {
+    tables: &'a Tables<'a>,
     /// The keys of the lookup in hand.
     keys: RefCell<Vec<Key>>,
     lookups: RefCell<BTreeMap<Key, BTreeSet<Position>>>,
@@ -274,15 +334,13 @@ struct World<'a> {
     folders: RefCell<BTreeSet<FolderUse>>,
     memo: RefCell<Memo>,
     /// The methods of one name below a type, which many calls ask for.
-    below: RefCell<Below>,
+    below: RefCell<Belows>,
     held: RefCell<Held>,
     orders: RefCell<Orders>,
-    /// Whether each file is on a chain of Python imports that leads back to it.
-    cycles: OnceCell<Vec<bool>>,
 }
 
-impl<'a> World<'a> {
-    fn new(project: &'a dyn Project) -> World<'a> {
+impl<'a> Tables<'a> {
+    fn new(project: &'a dyn Project) -> Tables<'a> {
         let mut paths = project.paths();
         paths.sort();
         paths.dedup();
@@ -295,7 +353,7 @@ impl<'a> World<'a> {
             .enumerate()
             .map(|(i, f)| (f.path.clone(), i))
             .collect();
-        let mut world = World {
+        let mut tables = Tables {
             project,
             files,
             by_path,
@@ -327,25 +385,24 @@ impl<'a> World<'a> {
             evaluator_names: HashSet::new(),
             binding_unseen: HashSet::new(),
             unnamed: HashMap::new(),
+            cycles: OnceLock::new(),
             any_unread: false,
-            keys: RefCell::default(),
-            lookups: RefCell::default(),
-            folders: RefCell::default(),
-            memo: RefCell::default(),
-            below: RefCell::default(),
-            held: RefCell::default(),
-            orders: RefCell::default(),
-            cycles: OnceCell::new(),
         };
-        world.index();
-        world.configure(project);
-        world.rust_modules();
-        world.types();
-        // What the indexes looked up belongs to no site.
-        world.keys.take();
-        world.memo.take();
-        world.orders.take();
-        world
+        tables.index();
+        tables.configure(project);
+        // Each step looks things up in what the steps before it found.
+        (tables.rust_children, tables.rust_parents) = World::over(&tables).rust_modules();
+        (tables.impls, tables.trait_impls) = World::over(&tables).impls();
+        tables.subtypes = World::over(&tables).subtypes();
+        tables.rewritten = World::over(&tables).rewritten_outside();
+        tables.adrift = tables.classes_adrift();
+        tables.below_builtins = tables.classes_below_builtins();
+        tables.trait_methods = tables.methods_of_traits();
+        tables.evaluator_names = tables.names_of_evaluators();
+        tables.unnamed = tables.unnamed_classes();
+        let mut scopes = tables.files.iter().flat_map(|file| &file.facts.scopes);
+        tables.any_unread = scopes.any(|s| s.unread_members || s.unread_statics);
+        tables
     }
 
     fn index(&mut self) {
@@ -458,6 +515,42 @@ impl<'a> World<'a> {
             }
         }
     }
+}
+
+impl<'a> Deref for World<'a> {
+    type Target = Tables<'a>;
+
+    fn deref(&self) -> &Tables<'a> {
+        self.tables
+    }
+}
+
+impl<'a> World<'a> {
+    fn over(tables: &'a Tables<'a>) -> World<'a> {
+        World {
+            tables,
+            keys: RefCell::default(),
+            lookups: RefCell::default(),
+            folders: RefCell::default(),
+            memo: RefCell::default(),
+            below: RefCell::default(),
+            held: RefCell::default(),
+            orders: RefCell::default(),
+        }
+    }
+
+    /// What the uses of names in the file refer to.
+    fn file(self, index: usize) -> Resolved {
+        let mut edges = Vec::new();
+        self.file_edges(index, &mut edges);
+        let File { path, facts } = &self.tables.files[index];
+        Resolved {
+            producer: producer(facts.language, path),
+            edges: distinct(edges),
+            folders: self.folders.into_inner().into_iter().collect(),
+            lookups: self.lookups.into_inner(),
+        }
+    }
 
     /// Whether a Rust path that starts with `name`, which nothing declares here, leaves the
     /// repository: a name that the manifest does not list may be one that a macro declares.
@@ -496,7 +589,8 @@ impl<'a> World<'a> {
     }
 
     /// Follows `mod x;` from each root, so that every file has its place in a crate.
-    fn rust_modules(&mut self) {
+    fn rust_modules(&self) -> (RustChildren, RustParents) {
+        let (mut children, mut parents) = (HashMap::new(), HashMap::new());
         let rust: Vec<usize> = (0..self.files.len())
             .filter(|f| self.files[*f].facts.language == Language::Rust)
             .collect();
@@ -520,14 +614,15 @@ impl<'a> World<'a> {
                     continue;
                 }
                 for (id, scope, child) in self.declared_modules(f, roots.contains(&f)) {
-                    self.rust_children.insert((f, id), child);
+                    children.insert((f, id), child);
                     if !roots.contains(&child) && child != start {
-                        self.rust_parents.entry(child).or_insert((f, scope));
+                        parents.entry(child).or_insert((f, scope));
                     }
                     queue.push_back(child);
                 }
             }
         }
+        (children, parents)
     }
 
     /// The `mod x;` of a file, with the file that each names.
@@ -583,9 +678,9 @@ impl<'a> World<'a> {
         [format!("{name}.rs"), format!("{name}/mod.rs")].map(|file| join(&dir, &file))
     }
 
-    /// Which `impl` blocks each type has, and which types are below each.
-    fn types(&mut self) {
-        let mut impls = Vec::new();
+    /// Which `impl` blocks each type has, and which each trait.
+    fn impls(&self) -> (Impls, TraitImpls) {
+        let (mut impls, mut trait_impls) = (Impls::new(), TraitImpls::new());
         for (f, file) in self.files.iter().enumerate() {
             if file.facts.language != Language::Rust {
                 continue;
@@ -598,45 +693,45 @@ impl<'a> World<'a> {
                 };
                 let at = Position { line: 1, column: 1 };
                 let one = |name: &str| {
-                    let found = self.named_type(f, outside, name, at, &mut Trail::new());
+                    // The use of the name in the header is an open place itself.
+                    let trail = &mut Trail::unreported();
+                    let found = self.named_type(f, outside, name, at, trail);
                     found.one()
                 };
                 let of = scope.bases.first().and_then(|of| one(of));
-                impls.push((one(written), of, f, s));
+                if let Some(of) = of {
+                    trait_impls.entry(of).or_default().push((f, s));
+                }
+                if let Some(ty) = one(written) {
+                    let block = Impl {
+                        file: f,
+                        scope: s,
+                        of,
+                    };
+                    impls.entry(ty).or_default().push(block);
+                }
             }
         }
-        for (ty, of, file, scope) in impls {
-            if let Some(of) = of {
-                self.trait_impls.entry(of).or_default().push((file, scope));
-            }
-            if let Some(ty) = ty {
-                let block = Impl { file, scope, of };
-                self.impls.entry(ty).or_default().push(block);
-            }
-        }
-        self.memo.take();
-        let mut below = Vec::new();
+        (impls, trait_impls)
+    }
+
+    /// Which types are directly below each.
+    fn subtypes(&self) -> HashMap<Item, Vec<Item>> {
+        let mut below: HashMap<Item, Vec<Item>> = HashMap::new();
         for (f, file) in self.files.iter().enumerate() {
             for (d, definition) in file.facts.definitions.iter().enumerate() {
                 if Self::is_type(definition.kind) {
                     let ty = Item::Def(f, d);
-                    for base in self.supertypes(ty, &mut Trail::new()) {
-                        below.extend(base.one().map(|base| (base, ty)));
+                    // The name of the base is an open place itself.
+                    for base in self.supertypes(ty, &mut Trail::unreported()) {
+                        if let Some(base) = base.one() {
+                            below.entry(base).or_default().push(ty);
+                        }
                     }
                 }
             }
         }
-        for (base, ty) in below {
-            self.subtypes.entry(base).or_default().push(ty);
-        }
-        self.rewritten = self.rewritten_outside();
-        self.adrift = self.classes_adrift();
-        self.below_builtins = self.classes_below_builtins();
-        self.trait_methods = self.methods_of_traits();
-        self.evaluator_names = self.names_of_evaluators();
-        self.unnamed = self.unnamed_classes();
-        let mut scopes = self.files.iter().flat_map(|file| &file.facts.scopes);
-        self.any_unread = scopes.any(|s| s.unread_members || s.unread_statics);
+        below
     }
 
     fn note(&self, key: Key) {
@@ -645,10 +740,11 @@ impl<'a> World<'a> {
 
     /// The keys looked up after the first `noted`, each once here and in the list. An answer made
     /// of two others often has the same keys from both. Kept twice, they would double with every
-    /// link of a chain.
-    fn noted_since(&self, noted: usize) -> Vec<Key> {
+    /// link of a chain. Those that `keep` refuses are forgotten.
+    fn noted_since(&self, noted: usize, keep: impl Fn(&Key) -> bool) -> Vec<Key> {
         let mut keys = self.keys.borrow_mut();
         let mut since = keys.split_off(noted);
+        since.retain(keep);
         since.sort();
         since.dedup();
         keys.extend(since.iter().cloned());
@@ -827,9 +923,10 @@ mod tests {
 
     /// The keys kept for the lookup of `f` in the first module, and behind all answers it left.
     fn kept(project: &Files, extension: &str) -> usize {
-        let world = World::new(project);
+        let tables = Tables::new(project);
+        let world = World::over(&tables);
         let first = world.by_path[&format!("src/a0.{extension}")];
-        let trail = &mut Trail::new();
+        let trail = &mut Trail::of_an_edge();
         let found = world.member(Item::File(first), "f", lookup::Want::Value, trail);
         let last = world.by_path[&format!("src/last.{extension}")];
         // A Python import that may fail leaves open whether the name is bound, beside the symbol.
@@ -896,7 +993,8 @@ mod tests {
             (path, (source.into_bytes(), Some(facts)))
         });
         let project = Files(files.collect());
-        let world = World::new(&project);
+        let tables = Tables::new(&project);
+        let world = World::over(&tables);
         let ask = |path: &str, depth| world.imported_name(world.by_path[path], 0, "name", depth);
         let want = Some("importlib.import_module".to_string());
         assert_eq!(ask("m.py", 0), want);
@@ -919,8 +1017,9 @@ mod tests {
             let first = facts.definitions.iter().position(|d| d.name.text == "A0");
             let file = (source.into_bytes(), Some(facts));
             let project = Files(BTreeMap::from([("a.py".to_string(), file)]));
-            let world = World::new(&project);
-            let order = world.order(Item::Def(0, first.unwrap()), &mut Trail::new());
+            let tables = Tables::new(&project);
+            let world = World::over(&tables);
+            let order = world.order(Item::Def(0, first.unwrap()), &mut Trail::of_an_edge());
             // The class itself and both of each step.
             assert_eq!(order.unwrap().len(), 1 + 2 * steps);
             let orders = world.orders.borrow();
