@@ -1884,64 +1884,57 @@ fn exp_acc_002_of_two_files_the_one_that_is_loaded_is_linked() {
     assert_eq!(wrong, [""; 0]);
 }
 
-/// EXP-ACC-002, EXP-COV-002: a folder with a `package.json` of its own loads what that names. Where
-/// the compiler and Node do not load the same, the link is to what Node loads and is not certain.
-/// It stays a link, so that a module that is handed on still says what it offers.
+/// EXP-ACC-002, EXP-COV-002: a folder's own `package.json` is not read, so a folder that has one
+/// keeps the link that a file of its name, or else its index, gets. In the first cases the
+/// `package.json` names that file, and the link must not be taken from it.
 #[test]
-fn exp_acc_002_a_folder_loads_what_its_package_json_names() {
-    // The `package.json`, the file that is linked, and the evidence class of the link.
-    let cases = [
-        ("{\"main\": \"./two\"}", "app/m/two.ts", "syntactic"),
-        ("{\"main\": \"two.js\"}", "app/m/two.ts", "syntactic"),
-        ("{\"main\": \"../two.js\"}", "app/two.ts", "syntactic"),
+fn exp_acc_002_a_folder_with_its_own_package_json_keeps_its_link() {
+    let (slash, bare) = ("./m/", "./m");
+    // The `package.json`, what is written, the files beside it, and the one that is linked.
+    let cases: [(&str, &str, &[&str], &str); 7] = [
+        ("{\"main\": \".\"}", slash, &["m.ts", "m/index.ts"], "m.ts"),
+        ("{\"main\": \"../m\"}", slash, &["m.ts", "m/two.ts"], "m.ts"),
+        // The folder holds no TypeScript.
+        ("{\"main\": \"../m\"}", slash, &["m.ts"], "m.ts"),
         (
-            "{\"main\": \"./two\", \"types\": \"./two.ts\"}",
-            "app/m/two.ts",
-            "syntactic",
-        ),
-        ("{\"types\": \"./index.ts\"}", "app/m/index.ts", "syntactic"),
-        ("{\"types\": \"./two.ts\"}", "app/m/index.ts", "inferred"),
-        ("{\"typings\": \"./two.ts\"}", "app/m/index.ts", "inferred"),
-        (
-            "{\"main\": \"./index\", \"types\": \"./two.ts\"}",
-            "app/m/index.ts",
-            "inferred",
+            "{\"main\": \"./two\"}",
+            bare,
+            &["m/index.ts", "m/two.mts"],
+            "m/index.ts",
         ),
         (
-            "{\"main\": \"dist/index.js\"}",
-            "app/m/index.ts",
-            "inferred",
+            "{\"main\": \"two.js\", \"types\": \"gone.d.ts\"}",
+            bare,
+            &["m/index.ts", "m/two.ts"],
+            "m/index.ts",
         ),
-        ("{\"name\": \"m\"}", "app/m/index.ts", "syntactic"),
+        (
+            "{\"main\": \"../m.mts\"}",
+            bare,
+            &["m.mts", "m/index.ts"],
+            "m.mts",
+        ),
+        ("{}", bare, &["m.ts", "m/index.ts"], "m.ts"),
     ];
-    let passed = "import * as ns from './m';\ndeclare function register(x: any): void;\n\
-                  register(ns);\n";
     let mut wrong = vec![];
-    for (manifest, linked, class) in cases {
+    for (manifest, spec, targets, linked) in cases {
         for top in ["", "pkg/inner/"] {
             let at = |path: &str| format!("{top}{path}");
-            let call = "import { start } from './m';\nstart();\n";
-            let [main, other, json] = ["app/main.ts", "app/other.ts", "app/m/package.json"].map(at);
-            let targets = ["app/m/index.ts", "app/m/two.ts", "app/two.ts"].map(at);
-            let mut files = vec![(&*main, call), (&*other, passed), (&*json, manifest)];
+            let call = format!("import {{ start }} from '{spec}';\nstart();\n");
+            let (main, json) = (at("main.ts"), at("m/package.json"));
+            let targets: Vec<String> = targets.iter().map(|path| at(path)).collect();
+            let mut files = vec![(&*main, &*call), (&*json, manifest)];
             files.extend(targets.iter().map(|path| (&**path, START)));
             let project = records::resolved("folder-manifest", &files);
-            let linked = at(linked);
             for target in &targets {
                 let uses = uses_in(&project, target, &main);
-                let expected = if *target == linked {
-                    vec![class; 2]
-                } else {
-                    vec![]
+                let expected = match *target == at(linked) {
+                    true => vec!["syntactic"; 2],
+                    false => vec![],
                 };
                 if uses != expected {
-                    wrong.push(format!("{manifest} {target}: {uses:?}"));
+                    wrong.push(format!("{main} {manifest} {target}: {uses:?}"));
                 }
-            }
-            if project.ask(in_file("start", &linked)).status == Status::Complete {
-                wrong.push(format!(
-                    "{manifest}: complete where the module is handed on"
-                ));
             }
         }
     }
@@ -1970,18 +1963,13 @@ fn exp_fresh_001_an_import_of_a_folder_follows_its_files() {
     project.write("app/index.ts", START);
     update();
     assert_eq!((uses("app/index.ts"), uses("app.ts")), (2, 0));
-    // A `package.json` of the folder appears, changes and goes.
-    project.write("app/two.ts", START);
-    project.write("app/three.ts", START);
-    project.write("app/package.json", "{\"main\": \"./two\"}");
+    // A `package.json` of the folder appears and goes.
+    project.write("app/package.json", "{}");
     update();
-    assert_eq!((uses("app/two.ts"), uses("app/index.ts")), (2, 0));
-    project.write("app/package.json", "{\"main\": \"./three\"}");
-    update();
-    assert_eq!((uses("app/three.ts"), uses("app/two.ts")), (2, 0));
+    assert_eq!((uses("app.ts"), uses("app/index.ts")), (2, 0));
     fs::remove_file(root.join("app/package.json")).unwrap();
     update();
-    assert_eq!((uses("app/index.ts"), uses("app/three.ts")), (2, 0));
+    assert_eq!((uses("app/index.ts"), uses("app.ts")), (2, 0));
     fs::remove_file(root.join("app/index.ts")).unwrap();
     update();
     assert_eq!(uses("app.ts"), 0);

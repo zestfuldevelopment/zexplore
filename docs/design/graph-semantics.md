@@ -156,11 +156,15 @@ A `dispatch` label may also have an incomplete list, for example when an impleme
 
 A relative path, and a path that `paths` or `baseUrl` leads to, means what the compiler loads for it.
 
-- **A path that ends in `.`, `..` or `/` names a folder,** never the file of that name.
-- **A folder loads what its own `package.json` names,** and its index without one. Where `types` and `main` do not agree, or `main` names no file of the snapshot, the link is to what Node loads and is `inferred`. It stays a link, so that a module that is handed on still says what it offers.
+- **A path that ends in `.`, `..` or `/` names a folder,** never the file of that name, unless the folder has its own `package.json`.
 - **A name without an extension** means a `.ts`, `.tsx` or `.d.ts` file before the folder of that name. `.mjs`, `.cjs` and `.jsx` are read as built from `.mts`, `.cts` and `.tsx`.
 
-**Not read** (ZE-M2): `moduleSuffixes` in a `tsconfig.json`, so with it the link can be to the file without the suffix. And where a `.d.ts` file and a folder have one name, the link is to the declarations, which the compiler reads and Node does not.
+**Not read** (ZE-M2):
+
+- **A folder's own `package.json`.** The link goes to the folder's index even if `main` there names another file. Where a file of the folder's name lies beside it, the link goes to that file, even for `./m/`.
+- **`moduleSuffixes` in a `tsconfig.json`,** so with it the link can be to the file without the suffix.
+- **The difference between the compiler and Node** where a `.d.ts` file and a folder have one name. The link is to the declarations, which Node does not read.
+- **Several files for one package import.** A `package.json` can name a different source by platform or condition. One is followed and the others are not seen, so an answer about another can be `complete` without the use. `paths` and `baseUrl` come first; then the `exports` conditions `source`, `types`, `import`, `default` and the rest by name, not as written; then, for the package root, the fields `types`, `typings`, `module` and `main`. `browser` and `react-native` are not read.
 
 ### Several definitions with one name
 

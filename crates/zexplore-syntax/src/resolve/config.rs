@@ -253,28 +253,6 @@ impl Package {
     }
 }
 
-/// What the `package.json` of a folder says that importing the folder loads, as paths from the
-/// root.
-#[derive(Clone, Debug)]
-pub(super) struct Folder {
-    /// The file that `typings` or `types` names, which the compiler reads and Node does not.
-    pub types: Option<String>,
-    /// The file that `main` names.
-    pub main: Option<String>,
-}
-
-impl Folder {
-    pub fn read(dir: &str, bytes: &[u8]) -> Option<Folder> {
-        let json = jsonc(bytes)?;
-        let entry = |field: &str| join(dir, json[field].as_str().filter(|e| !e.is_empty())?);
-        let folder = Folder {
-            types: entry("typings").or_else(|| entry("types")),
-            main: entry("main"),
-        };
-        (folder.types.is_some() || folder.main.is_some()).then_some(folder)
-    }
-}
-
 /// Every file in an `exports` value, whatever conditions lead to it.
 fn conditions(value: &Value, star: &str, found: &mut Vec<String>, depth: u32) {
     match value {
