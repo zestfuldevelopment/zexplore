@@ -3470,3 +3470,46 @@ fn exp_cov_002_the_path_of_a_star_export_is_no_name_that_it_brings() {
     }
     assert_eq!(wrong, [""; 0]);
 }
+
+/// EXP-COV-003: a name in a file outside the folder may be another name of the function there, and
+/// the definition is listed to say so. A place in the folder that holds the module and is listed
+/// does not say it, so it takes nothing away. No case here has a call, which would be an open site
+/// and end the answer before the text is searched.
+#[test]
+fn exp_cov_003_a_listed_holder_does_not_hide_that_a_name_may_come_from_outside() {
+    let load = "export function load() {}\nexport function save() {}\n";
+    let far = ("far/o.ts", "export const key = 'load';\n");
+    let cases = [
+        ("h.ts", ""),
+        ("h.ts", "export const m = module;"),
+        ("h.ts", "export const m = require.main.exports;"),
+        ("h.ts", "export const m = module.children;"),
+        ("h.ts", "export const m = process.mainModule;"),
+        ("h.ts", "import * as ns from './a';\nexport const m = [ns];"),
+        ("a.ts", "export const m = module.exports;"),
+        ("a.ts", "export const m = exports;"),
+        ("a.ts", "export const m = this;"),
+    ];
+    let mut wrong = vec![];
+    for (file, text) in cases {
+        let in_a = file == "a.ts";
+        let own = format!("{load}{}\n", if in_a { text } else { "" });
+        let other = format!("{}\n", if in_a { "" } else { text });
+        for (name, at) in [("load", "app/a.ts:1:17"), ("save", "app/a.ts:2:17")] {
+            let files = [
+                ("app/a.ts", own.as_str()),
+                ("app/h.ts", other.as_str()),
+                far,
+            ];
+            let question = with(in_file(name, "app/a.ts"), "scope", json!(["app"]));
+            let result = resolved("outside-the-folder", &files).ask(question);
+            let places = unresolved(&result).0;
+            let is_listed = (places.iter()).any(|p| p.rsplit(' ').next() == Some(at));
+            // The text outside has the name of `load` only.
+            if is_listed != (name == "load") {
+                wrong.push(format!("{name} {text}: {:?} {places:?}", result.status));
+            }
+        }
+    }
+    assert_eq!(wrong, [""; 0]);
+}

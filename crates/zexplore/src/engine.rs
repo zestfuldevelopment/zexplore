@@ -29,7 +29,7 @@ use zexplore_index::data::{identifiers, is_listed};
 use zexplore_index::snapshot::{ContentState, Sha256, Snapshot, WORKTREE_RULE};
 use zexplore_index::store::{
     ComputedUse, DefinitionKey, First, Open, OpenError, OutsideImport, Problem, Reader,
-    StoredDefinition, StoredFile, StoredSite, View, is_looked_up,
+    StoredDefinition, StoredEdge, StoredFile, StoredSite, View, is_looked_up,
 };
 use zexplore_index::update::is_built_for;
 use zexplore_index::worktree::{
@@ -395,6 +395,15 @@ struct Work<'a> {
     started: Instant,
 }
 
+/// What a search of the text found.
+#[derive(Default)]
+struct Unrecorded {
+    /// The places, sorted, each once.
+    places: Vec<(String, Position)>,
+    /// The files that were too large to search.
+    skipped: BTreeSet<String>,
+}
+
 impl Work<'_> {
     fn answer(&mut self, name: &str, need: Need) -> Result<(Answer, Vec<Gap>), Stop> {
         let references = need == Need::References;
@@ -410,10 +419,22 @@ impl Work<'_> {
                 names.extend(self.view.names(definition.key, in_grant)?);
             }
         }
-        let mut gaps = self.file_gaps(need, &names, BTreeSet::new())?;
+        let mut is_default = false;
+        if references && !definitions.is_empty() {
+            is_default = self.is_default_export(&definitions, &names)?;
+        }
+        // The text is searched whatever else is open, as the answer names every reason.
+        let mut unrecorded = Unrecorded::default();
+        if references && let [subject] = &definitions[..] {
+            let mut all = names.clone();
+            if is_default {
+                all.insert("default".into());
+            }
+            unrecorded = self.unrecorded(subject, &all)?;
+        }
+        let mut gaps = self.file_gaps(need, &names, unrecorded.skipped)?;
         let mut sites = vec![];
         if references {
-            let mut read_as_values = None;
             for (subject, definition) in definitions.iter().enumerate() {
                 let found = self.view.references(definition.key)?.into_iter();
                 let current = found.filter(|site| self.is_current(&site.path));
@@ -427,32 +448,19 @@ impl Work<'_> {
                 gaps.push(Gap::SeveralSymbols);
             }
             if !definitions.is_empty() {
-                let is_default = self.is_default_export(&definitions, &names)?;
-                let (found, by_values) =
-                    self.uses_that_are_not_known(&definitions, &names, is_default)?;
-                gaps.extend(found);
-                read_as_values = by_values;
-                if is_default {
-                    names.insert("default".into());
-                }
+                let places = &unrecorded.places;
+                gaps.extend(self.uses_that_are_not_known(
+                    &definitions,
+                    &names,
+                    is_default,
+                    places,
+                )?);
             }
-            // The files with the name are read as code only if nothing else is in the way.
-            if let ([subject], true) = (&definitions[..], gaps.is_empty()) {
-                gaps = self.places_without_record(subject, &names)?;
-                // What holds the symbol gives it under each name that it has itself.
-                for (around, names) in self.namespaces(subject)? {
-                    if !gaps.is_empty() {
-                        break;
-                    }
-                    gaps = self.places_without_record(&around, &names)?;
-                }
-            }
-            gaps.extend(read_as_values);
         } else {
             let evaluated = self.open_sites(Open::ForAnySubject, u32::MAX)?.rows;
             let evaluated = evaluated.into_iter();
             let evaluated = evaluated.filter(|s| s.reason == Some(Reason::EvaluatedCode));
-            gaps.extend(unresolved(evaluated, None));
+            gaps.extend(unresolved(evaluated, vec![], None));
         }
 
         let most = self.most_results();
@@ -737,7 +745,8 @@ impl Work<'_> {
         subjects: &[StoredDefinition],
         names: &BTreeSet<String>,
         is_default: bool,
-    ) -> Result<(Vec<Gap>, Option<Gap>), Stop> {
+        places: &[(String, Position)],
+    ) -> Result<Vec<Gap>, Stop> {
         // The languages in which a module hands a subject on.
         let (mut escapes, mut held, mut members) = (false, Vec::new(), Vec::new());
         for subject in subjects {
@@ -774,7 +783,6 @@ impl Work<'_> {
         // And what is read from an object by a computed name may be any member. Inside the scope it
         // is a use. A value from outside can only get to an open site.
         let mut read = self.computed_members(&members)?;
-        let is_member_read_here = read.iter().any(|(path, _)| self.scope.contains(path));
         read.extend(used_as_values);
         read.sort();
         read.dedup();
@@ -819,20 +827,32 @@ impl Work<'_> {
         if total.is_some_and(|total| total > 0) {
             gaps.extend(self.computed_load(computed));
         }
-        let mut computed_member = None;
         if is_read_here || total.is_some_and(|total| total > 0) {
             let (sites, total) = self.shown(read);
-            computed_member = (total > 0).then_some(Gap::ComputedMember { sites, total });
+            gaps.extend((total > 0).then_some(Gap::ComputedMember { sites, total }));
         }
-        let unknown = unresolved(open, total);
-        // A reason that only the values give comes apart, so that the search of the text for more
-        // places, which runs where nothing else is in the way, still names what it did.
-        if gaps.is_empty() && unknown.is_none() && !is_member_read_here {
-            return Ok((gaps, computed_member));
+        // A place without a record is counted once, also where an open site stands there. Without
+        // a total the list is whole, and the same place is left out of it below.
+        let mut more = vec![];
+        let mut edges: Option<(&str, Vec<StoredEdge>)> = None;
+        for (path, at) in places {
+            if total.is_some() {
+                if edges.as_ref().is_none_or(|(of, _)| of != path) {
+                    edges = Some((path, self.view.edges(path)?));
+                }
+                let edges = edges.iter().flat_map(|(_, edges)| edges);
+                if edges.into_iter().any(|edge| edge.open && edge.at == *at) {
+                    continue;
+                }
+            }
+            more.push(TextMatch {
+                citation: line(path.clone(), *at),
+                at: *at,
+            });
         }
-        gaps.extend(computed_member);
-        gaps.extend(unknown);
-        Ok((gaps, None))
+        let total = total.map(|total| total + more.len() as u64);
+        gaps.extend(unresolved(open, more, total));
+        Ok(gaps)
     }
 
     /// Whether one of the subjects is what `import x from` brings from some file. Then an import
@@ -907,6 +927,26 @@ impl Work<'_> {
         Ok(found)
     }
 
+    /// The places that may use the subject or what holds it, and that have no record.
+    fn unrecorded(
+        &mut self,
+        subject: &StoredDefinition,
+        names: &BTreeSet<String>,
+    ) -> Result<Unrecorded, Stop> {
+        let mut found = self.places_without_record(subject, names)?;
+        // What holds the symbol gives it under each name that it has itself.
+        for (around, names) in self.namespaces(subject)? {
+            let more = self.places_without_record(&around, &names)?;
+            found.places.extend(more.places);
+            found.skipped.extend(more.skipped);
+        }
+        // Nothing is shown in a file that changed: it has its own reason.
+        found.places.retain(|(path, _)| self.is_current(path));
+        found.places.sort();
+        found.places.dedup();
+        Ok(found)
+    }
+
     /// The places that write the subject's name and are neither in the answer nor known to be
     /// something else. The index can say nothing about a form that its resolver does not know, so
     /// this starts from the text.
@@ -914,7 +954,7 @@ impl Work<'_> {
         &mut self,
         subject: &StoredDefinition,
         names: &BTreeSet<String>,
-    ) -> Result<Vec<Gap>, Stop> {
+    ) -> Result<Unrecorded, Stop> {
         let about = Subject::new(self.view, subject)?;
         let wanted = Wanted::new(names);
         let (mut offering, is_passed_on) = self.modules_that_offer(subject, None)?;
@@ -939,7 +979,7 @@ impl Work<'_> {
                 Looked::At(Some(places)) => places,
                 Looked::At(None) => continue,
                 // The caller names the limit.
-                Looked::Late => return Ok(vec![]),
+                Looked::Late => return Ok(Unrecorded::default()),
                 Looked::TooLarge => {
                     skipped.push(path);
                     continue;
@@ -953,19 +993,24 @@ impl Work<'_> {
         }
         // Used as a value, the subject can have any name in a file that the resolver takes for one
         // from elsewhere. If not, it is reached there only through a module that offers it.
+        // Whether one that is not requested may give it another name. The answer does not name it.
         let mut is_outside = false;
-        if has_failed.get() || missing.is_empty() && skipped.is_empty() {
-            is_outside = self.has_unsure_import(&subject.path)?;
-            if is_outside && escapes {
-                let inside = self.unsure_imports(&subject.path)?;
-                let inside = inside.filter(|import| self.scope.contains(&import.path));
-                missing.extend(inside.map(|import| (import.path.clone(), import.at)));
-            } else if is_outside {
-                let (files, passed_on) = self.follow_unsure(subject, offering)?;
-                offering = files;
-                is_outside = passed_on.is_some();
-                let inside = passed_on.filter(|import| self.scope.contains(&import.path));
-                missing.extend(inside.map(|import| (import.path, import.at)));
+        let is_unsure = self.has_unsure_import(&subject.path)?;
+        if is_unsure && escapes {
+            for import in self.unsure_imports(&subject.path)? {
+                match self.scope.contains(&import.path) {
+                    true => missing.push((import.path.clone(), import.at)),
+                    false => is_outside = true,
+                }
+            }
+        } else if is_unsure {
+            let (files, passed_on) = self.follow_unsure(subject, offering)?;
+            offering = files;
+            if let Some(import) = passed_on {
+                match self.scope.contains(&import.path) {
+                    true => missing.push((import.path, import.at)),
+                    false => is_outside = true,
+                }
             }
         }
         // Each of these takes the subject without its name, and the answer lists none of them.
@@ -981,29 +1026,18 @@ impl Work<'_> {
         if !sees_definition && !skipped.contains(&subject.path) {
             missing.push((subject.path.clone(), subject.name.at));
         }
-        missing.sort();
-        missing.dedup();
-        let mut gaps = vec![];
-        if !skipped.is_empty() {
-            let (paths, total) = first(skipped);
-            gaps.push(Gap::SkippedFiles { paths, total });
-        }
-        if missing.is_empty()
-            && gaps.is_empty()
+        // The definition stands for the file outside that the answer does not name.
+        let definition = (subject.path.clone(), subject.name.at);
+        if !missing.contains(&definition)
             && (is_outside
                 || self.may_be_renamed_outside(&about, names, &subject.path, &offering)?)
         {
-            missing.push((subject.path.clone(), subject.name.at));
+            missing.push(definition);
         }
-        if !missing.is_empty() {
-            let sites = missing.into_iter().map(|(path, at)| TextMatch {
-                citation: line(path, at),
-                at,
-            });
-            let (sites, total) = first(sites.collect());
-            gaps.push(Gap::UnresolvedSites { sites, total });
-        }
-        Ok(gaps)
+        Ok(Unrecorded {
+            places: missing,
+            skipped: skipped.into_iter().collect(),
+        })
     }
 
     /// Whether a file in the grant that the request leaves out may give the subject another name,
@@ -1607,13 +1641,20 @@ fn without_numbers(qualified_name: &str) -> String {
 }
 
 /// The sites in the order given, each place once. `total` is their number if not all are given.
-fn unresolved(sites: impl IntoIterator<Item = StoredSite>, total: Option<u64>) -> Option<Gap> {
+/// The open sites and, after them, the `places` that the index has no record of. `total` counts
+/// both where the list of sites is not whole.
+fn unresolved(
+    sites: impl IntoIterator<Item = StoredSite>,
+    places: Vec<TextMatch>,
+    total: Option<u64>,
+) -> Option<Gap> {
     let mut seen = BTreeSet::new();
-    let places = sites.into_iter().map(|site| TextMatch {
+    let sites = sites.into_iter().map(|site| TextMatch {
         at: site.name.at,
         citation: line_of(site),
     });
-    let (sites, given) = first(places.filter(|site| seen.insert(site.clone())).collect());
+    let all = sites.chain(places);
+    let (sites, given) = first(all.filter(|site| seen.insert(site.clone())).collect());
     let total = total.unwrap_or(given);
     (total > 0).then_some(Gap::UnresolvedSites { sites, total })
 }
