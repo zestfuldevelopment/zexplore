@@ -5,6 +5,7 @@
 //! text, and what it cannot place is [`What::Code`].
 use crate::facts::{Language, Position};
 use crate::lang::Grammar;
+use std::collections::HashMap;
 use std::ops::Range;
 use tree_sitter::Node;
 
@@ -67,6 +68,7 @@ pub fn written(grammar: Grammar, source: &[u8], is_name: &dyn Fn(&str) -> bool) 
             .collect(),
         language: grammar.language(),
         root: tree.root_node(),
+        nodes: Nodes::new(tree.root_node()),
         is_name,
     };
     let mut found = file.in_strings();
@@ -146,7 +148,60 @@ struct File<'a> {
     lines: Vec<usize>,
     language: Language,
     root: Node<'a>,
+    nodes: Nodes<'a>,
     is_name: &'a dyn Fn(&str) -> bool,
+}
+
+/// The tree, walked once. `Node::parent` and `Node::descendant_for_byte_range` both start at the
+/// root each time, which is too slow where every word of a file is asked for.
+struct Nodes<'a> {
+    /// By the node's id.
+    parents: HashMap<usize, Node<'a>>,
+    /// Every node, each before what is in it, so that where they start never goes back.
+    all: Vec<Node<'a>>,
+    root: Node<'a>,
+}
+
+impl<'a> Nodes<'a> {
+    fn new(root: Node<'a>) -> Nodes<'a> {
+        let (mut parents, mut all) = (HashMap::new(), vec![]);
+        let (mut cursor, mut above) = (root.walk(), vec![]);
+        loop {
+            let node = cursor.node();
+            if let Some(parent) = above.last() {
+                parents.insert(node.id(), *parent);
+            }
+            all.push(node);
+            if cursor.goto_first_child() {
+                above.push(node);
+                continue;
+            }
+            while !cursor.goto_next_sibling() {
+                if !cursor.goto_parent() {
+                    return Nodes { parents, all, root };
+                }
+                above.pop();
+            }
+        }
+    }
+
+    fn up(&self, node: Node<'a>) -> Option<Node<'a>> {
+        self.parents.get(&node.id()).copied()
+    }
+
+    /// The smallest node that has all of these bytes.
+    fn around(&self, start: usize, end: usize) -> Node<'a> {
+        // The last one that starts no later is that node, or lies in it.
+        let after = self.all.partition_point(|node| node.start_byte() <= start);
+        let mut node = after.checked_sub(1).map_or(self.root, |i| self.all[i]);
+        while node.start_byte() > start || node.end_byte() < end || node.end_byte() <= start {
+            match self.up(node) {
+                Some(parent) => node = parent,
+                None => break,
+            }
+        }
+        node
+    }
 }
 
 /// Text inside a string or a comment, where no word is code.
@@ -177,18 +232,18 @@ fn is_code_in_text(node: Node) -> bool {
 
 /// Whether the name in Python is declared by `def f[T]`, `class C[T]` or `type A[T] = ..`, also with
 /// a star or a bound. `list[T]` has the same kind of node and uses the name.
-fn is_type_parameter(name: Node) -> bool {
+fn is_type_parameter<'a>(tree: &Nodes<'a>, name: Node<'a>) -> bool {
     let mut node = name;
     // The name is the first thing in its parameter, and a bound comes after it.
-    while let Some(parent) = node.parent() {
+    while let Some(parent) = tree.up(node) {
         if parent.kind() == "type_parameter" {
-            let Some(of) = parent.parent() else {
+            let Some(of) = tree.up(parent) else {
                 return false;
             };
             return match of.kind() {
                 "function_definition" | "class_definition" => true,
-                "generic_type" => of.parent().is_some_and(|left| {
-                    let alias = left.parent();
+                "generic_type" => tree.up(of).is_some_and(|left| {
+                    let alias = tree.up(left);
                     alias.is_some_and(|alias| {
                         alias.kind() == "type_alias_statement" && is_field(alias, "left", left)
                     })
@@ -216,7 +271,7 @@ fn in_word(b: u8) -> bool {
     b.is_ascii_alphanumeric() || matches!(b, b'_' | b'$') || !b.is_ascii()
 }
 
-impl File<'_> {
+impl<'a> File<'a> {
     fn position(&self, at: usize) -> Position {
         let line = self.lines.partition_point(|start| *start <= at);
         Position {
@@ -302,9 +357,7 @@ impl File<'_> {
         let mut found = Vec::new();
         let escapes = self.source.windows(2).enumerate();
         for (at, _) in escapes.filter(|(_, two)| *two == b"\\u") {
-            let Some(leaf) = self.root.descendant_for_byte_range(at, at + 2) else {
-                continue;
-            };
+            let leaf = self.nodes.around(at, at + 2);
             if !leaf.kind().ends_with("identifier") {
                 continue;
             }
@@ -318,7 +371,7 @@ impl File<'_> {
 
     /// What a word is, unless it stands in text.
     fn code(&self, name: &str, start: usize, end: usize) -> Option<Found> {
-        let leaf = self.root.descendant_for_byte_range(start, end)?;
+        let leaf = self.nodes.around(start, end);
         let mut above = Some(leaf);
         while let Some(node) = above {
             if is_code_in_text(node) {
@@ -327,7 +380,7 @@ impl File<'_> {
             if is_text(node) {
                 return None;
             }
-            above = node.parent();
+            above = self.nodes.up(node);
         }
         // The parser did not see the word as one name.
         let whole = leaf.byte_range() == (start..end);
@@ -339,18 +392,18 @@ impl File<'_> {
         let what = match self.language {
             _ if !whole => What::Code,
             Language::Python => self.python(leaf),
-            Language::TypeScript => typescript(leaf),
+            Language::TypeScript => typescript(&self.nodes, leaf),
             Language::Rust => What::Code,
         };
         Some((start, name.into(), what))
     }
 
-    fn python(&self, leaf: Node) -> What {
-        if is_type_parameter(leaf) {
+    fn python(&self, leaf: Node<'a>) -> What {
+        if is_type_parameter(&self.nodes, leaf) {
             return What::Declares;
         }
         let mut node = leaf;
-        while let Some(parent) = node.parent() {
+        while let Some(parent) = self.nodes.up(node) {
             let is = |field| is_field(parent, field, node);
             match parent.kind() {
                 "pattern_list"
@@ -381,8 +434,8 @@ impl File<'_> {
     }
 
     /// `a.b` in an import or in a `case`.
-    fn dotted_name(&self, name: Node) -> What {
-        let Some(mut parent) = name.parent() else {
+    fn dotted_name(&self, name: Node<'a>) -> What {
+        let Some(mut parent) = self.nodes.up(name) else {
             return What::Code;
         };
         // `case name:` binds it, and `case a.name:` compares with it.
@@ -392,7 +445,7 @@ impl File<'_> {
         let mut node = name;
         while matches!(parent.kind(), "relative_import" | "aliased_import") {
             node = parent;
-            let Some(above) = parent.parent() else {
+            let Some(above) = self.nodes.up(parent) else {
                 return What::Code;
             };
             parent = above;
@@ -428,7 +481,7 @@ impl File<'_> {
     }
 
     /// Where the text of the string starts, if it may stand for one of the names.
-    fn string(&self, node: Node) -> Option<Found> {
+    fn string(&self, node: Node<'a>) -> Option<Found> {
         let quotes = match (self.language, node.kind()) {
             (Language::Python, "string") => {
                 let first = node.child(0).filter(|n| n.kind() == "string_start")?;
@@ -459,8 +512,9 @@ impl File<'_> {
         let is_path = text.chars().all(|c| is_separator(c) || is_in_word(c));
         let names = (self.is_name)(&text)
             || is_path && text.split(is_separator).any(self.is_name)
-            || is_annotation(node) && text.split(|c| !is_in_word(c) || c == '-').any(self.is_name);
-        let statement = node.parent().filter(|parent| {
+            || is_annotation(&self.nodes, node)
+                && text.split(|c| !is_in_word(c) || c == '-').any(self.is_name);
+        let statement = self.nodes.up(node).filter(|parent| {
             let kinds = [
                 "import_statement",
                 "export_statement",
@@ -470,7 +524,7 @@ impl File<'_> {
         });
         let what = match statement {
             Some(statement) => self.import_path(statement),
-            None if self.language == Language::TypeScript && names_member(node) => {
+            None if self.language == Language::TypeScript && names_member(&self.nodes, node) => {
                 What::NamingMember
             }
             None => What::Naming,
@@ -480,8 +534,8 @@ impl File<'_> {
 
     /// Whether it stands in the list `__all__` of a Python module. That only says what a glob
     /// import brings, which the resolver follows.
-    fn is_in_all(&self, node: Node) -> bool {
-        let mut above = node.parent();
+    fn is_in_all(&self, node: Node<'a>) -> bool {
+        let mut above = self.nodes.up(node);
         while let Some(node) = above {
             match node.kind() {
                 "list" | "tuple" | "binary_operator" | "parenthesized_expression" => {}
@@ -491,15 +545,15 @@ impl File<'_> {
                 }
                 _ => return false,
             }
-            above = node.parent();
+            above = self.nodes.up(node);
         }
         false
     }
 }
 
 /// Whether a string in TypeScript stands where a member or an export is named.
-fn names_member(node: Node) -> bool {
-    let Some(parent) = node.parent() else {
+fn names_member<'a>(tree: &Nodes<'a>, node: Node<'a>) -> bool {
+    let Some(parent) = tree.up(node) else {
         return false;
     };
     let is = |field| is_field(parent, field, node);
@@ -508,29 +562,29 @@ fn names_member(node: Node) -> bool {
         "pair_pattern" => is("key"),
         "import_specifier" | "export_specifier" | "namespace_export" => true,
         // `Any["parse"]`
-        "literal_type" => (parent.parent()).is_some_and(|above| above.kind() == "lookup_type"),
+        "literal_type" => (tree.up(parent)).is_some_and(|above| above.kind() == "lookup_type"),
         _ => false,
     }
 }
 
 /// Whether a string stands in a Python annotation, where it is read as code.
-fn is_annotation(node: Node) -> bool {
-    let mut above = node.parent();
+fn is_annotation<'a>(tree: &Nodes<'a>, node: Node<'a>) -> bool {
+    let mut above = tree.up(node);
     while let Some(node) = above {
         match node.kind() {
             "type" => return true,
             "block" | "module" | "interpolation" => return false,
-            _ => above = node.parent(),
+            _ => above = tree.up(node),
         }
     }
     false
 }
 
-fn typescript(leaf: Node) -> What {
+fn typescript<'a>(tree: &Nodes<'a>, leaf: Node<'a>) -> What {
     match leaf.kind() {
         "statement_identifier" => return What::Key,
         // `({ parse } = o)` writes a variable and reads a member.
-        "shorthand_property_identifier_pattern" if is_assigned(leaf) => {
+        "shorthand_property_identifier_pattern" if is_assigned(tree, leaf) => {
             return What::VariableAndKey;
         }
         "shorthand_property_identifier_pattern" => return What::Member,
@@ -542,7 +596,7 @@ fn typescript(leaf: Node) -> What {
         _ => What::Code,
     };
     let mut node = leaf;
-    while let Some(parent) = node.parent() {
+    while let Some(parent) = tree.up(node) {
         let is = |field| is_field(parent, field, node);
         match parent.kind() {
             "object_pattern" | "array_pattern" | "rest_pattern" => node = parent,
@@ -584,9 +638,9 @@ fn typescript(leaf: Node) -> What {
 }
 
 /// Whether the pattern around `name` gets a value by an assignment, not by a declaration.
-fn is_assigned(name: Node) -> bool {
+fn is_assigned<'a>(tree: &Nodes<'a>, name: Node<'a>) -> bool {
     let mut node = name;
-    while let Some(parent) = node.parent() {
+    while let Some(parent) = tree.up(node) {
         let is = |field| is_field(parent, field, node);
         match parent.kind() {
             "object_pattern" | "array_pattern" | "rest_pattern" => {}
