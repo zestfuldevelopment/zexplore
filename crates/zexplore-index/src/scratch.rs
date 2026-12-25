@@ -1,0 +1,14 @@
+//! Where the tests make their projects: the temp folder, but on a hosted Windows job whose temp
+//! folder of the user is on another drive, the job's own temp folder. There the many small files
+//! take about a third of the time, and the standalone check passed its time limit without this
+//! (ZEXP-140, ZEXP-172). Other crates include this file by its path.
+
+use std::path::PathBuf;
+
+pub fn dir() -> PathBuf {
+    let temp = std::env::temp_dir();
+    match std::env::var_os("RUNNER_TEMP").map(PathBuf::from) {
+        Some(job) if cfg!(windows) && job.components().next() != temp.components().next() => job,
+        _ => temp,
+    }
+}

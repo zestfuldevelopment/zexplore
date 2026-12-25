@@ -14,7 +14,7 @@ impl Dir {
         // Tests run at the same time, so the name alone does not keep them apart.
         static NEXT: AtomicU32 = AtomicU32::new(0);
         let (process, n) = (std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed));
-        let dir = std::env::temp_dir().join(format!("zx-store-{process}-{n}-{name}"));
+        let dir = crate::scratch::dir().join(format!("zx-store-{process}-{n}-{name}"));
         fs::create_dir(&dir).unwrap();
         Dir(dir)
     }
