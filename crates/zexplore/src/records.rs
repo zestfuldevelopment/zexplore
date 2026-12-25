@@ -14,7 +14,7 @@ use zexplore_syntax::facts::{
     Binding, FileFacts, Import, Language, Position, Qualifier, ScopeKind, Site, SymbolKind,
 };
 use zexplore_syntax::lang::{Grammar, extract};
-use zexplore_syntax::written::{NAMED, What, Written, without_escapes, written};
+use zexplore_syntax::written::{NAMED, What, Written, unescaped, without_escapes, written};
 
 /// What a file with code writes, for the files that may have one of the names.
 pub struct Places {
@@ -82,7 +82,10 @@ impl Wanted {
         let is_default = self.0.contains("default") && has(bytes, "import");
         let may_have = is_default
             || has_it(bytes)
+            // An escape of a number can stand for a letter. Most files that have one, as in a
+            // colour code, have no name even then, so it is worth decoding before reading.
             || memchr::memchr_iter(b'\\', bytes).any(|at| may_hide(bytes, at))
+                && has_it(unescaped(grammar, bytes).as_bytes())
             || memchr::memchr(b'\\', bytes).is_some() && {
                 // In a string of TypeScript `par\se` is `parse`.
                 let kept = bytes.iter().filter(|b| **b != b'\\');

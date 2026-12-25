@@ -2919,3 +2919,143 @@ fn exp_fresh_004_no_place_is_shown_in_a_file_that_changes_during_the_query() {
     let others: Vec<_> = gaps.iter().filter(|gap| **gap != stale).collect();
     assert!(!others.iter().any(|gap| shown(gap)), "{others:?}");
 }
+
+/// EXP-COV-003, ZEXP-153: a partial answer names every place, also if another one is open already.
+#[test]
+fn exp_cov_003_a_place_without_a_record_is_named_beside_an_open_use() {
+    let python = (
+        "app/a.py",
+        "def load():\n    pass\n\n\ndef load_all():\n    pass\n",
+    );
+    let typescript = (
+        "app/a.ts",
+        "export function load() {}\nexport function loadAll() {}\n",
+    );
+    let python_use = ("app/use.py", "def g(x):\n    x.load()\n");
+    let typescript_use = (
+        "app/use.ts",
+        "export function g(x: any) {\n  x.load();\n}\n",
+    );
+    let cases = [
+        (
+            "the module",
+            python,
+            python_use,
+            (
+                "app/main.py",
+                "from app import a\nfrom ext import register\nregister(a)\n",
+            ),
+            3,
+        ),
+        (
+            "its path as text",
+            python,
+            python_use,
+            (
+                "app/main.py",
+                "from ext import register\n\nregister('app.a')\n",
+            ),
+            3,
+        ),
+        (
+            "its names by a computed key",
+            python,
+            python_use,
+            (
+                "app/main.py",
+                "from app import a\ndef f(k):\n    return vars(a)[k]\n",
+            ),
+            3,
+        ),
+        (
+            "the namespace",
+            typescript,
+            typescript_use,
+            (
+                "app/main.ts",
+                "import * as ns from './a';\nimport { register } from 'ext';\nregister(ns);\n",
+            ),
+            3,
+        ),
+        (
+            "a member of the namespace by a computed key",
+            typescript,
+            typescript_use,
+            (
+                "app/main.ts",
+                "import * as ns from './a';\nexport function f(k: string) {\n  return ns[k];\n}\n",
+            ),
+            3,
+        ),
+    ];
+    let mut wrong = vec![];
+    for (what, module, open, main, line) in cases {
+        for (with_use, files) in [
+            (false, vec![module, main]),
+            (true, vec![module, main, open]),
+        ] {
+            let project = resolved("every-place", &files);
+            let result = project.ask(in_file("load", module.0));
+            let mut places = unresolved(&result).0;
+            for gap in gaps(&result) {
+                if let Gap::ComputedMember { sites, .. } = gap {
+                    places.extend(
+                        sites
+                            .iter()
+                            .map(|s| format!("{}:{}:", s.citation.path, s.at.line)),
+                    );
+                }
+            }
+            let has = |path: &str, line: usize| {
+                let start = format!("{path}:{line}:");
+                places.iter().any(|place| place.starts_with(&start))
+            };
+            let is_right = result.status == Status::Partial
+                && has(main.0, line)
+                && (!with_use || has(open.0, 2))
+                && places.iter().all(|place| !place.starts_with(module.0));
+            if !is_right {
+                wrong.push(format!("{what}, with an open use: {with_use}: {places:?}"));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// EXP-COV-003, ZEXP-153: a file is read only if the name is in it once its escapes are decoded, so
+/// no other escape in it may hide the one that spells the name.
+#[test]
+fn exp_cov_003_a_name_spelled_with_escapes_is_found_beside_any_other_escape() {
+    let wanted = Wanted::new(&BTreeSet::from(["parse".to_owned()]));
+    let (python, typescript) = (Grammar::Python, Grammar::TypeScript);
+    for (grammar, text) in [
+        (python, r"x = '\x70arse'"),
+        (python, r"x = '\160arse'"),
+        (python, r"x = '\u0070arse'"),
+        (python, r"x = '\U00000070arse'"),
+        (python, r"x = '\N{LATIN SMALL LETTER P}arse'"),
+        (python, "x = 'pa\\\nrse'"),
+        (python, "# \\N{\nx = '\\x70arse'\n# }\n"),
+        (typescript, r"const x = '\x70arse';"),
+        (typescript, r"const x = '\u{70}arse';"),
+        (typescript, r"const x = p\u0061rse;"),
+        (typescript, r"const x = p\u{61}rse;"),
+        (typescript, "// \\u{\nconst x = '\\x70arse';\n// }\n"),
+        (typescript, r"const x = 'p\a\x72se';"),
+    ] {
+        assert!(
+            wanted.places(grammar, text.as_bytes()).is_some(),
+            "{text:?}"
+        );
+    }
+    for (grammar, text) in [
+        (python, r"x = '\x70arsed'"),
+        (python, r"x = '\x1b[31mred\x1b[0m'"),
+        (typescript, r"const x = '\u001b[31mred';"),
+    ] {
+        assert!(
+            wanted.places(grammar, text.as_bytes()).is_none(),
+            "{text:?}"
+        );
+    }
+}
