@@ -2414,3 +2414,115 @@ fn exp_cov_002_a_call_of_what_a_computed_call_returns_is_open() {
     }
     assert_eq!(wrong, Vec::<String>::new());
 }
+
+/// What stands between a picked call, `R`, and the next one does not hide the pick: a call by a
+/// computed name stays open with each of these around it (EXP-COV-002, ZEXP-137). With a written
+/// key the same forms stay complete.
+#[test]
+fn exp_cov_002_nothing_between_hides_a_picked_call() {
+    let ts = [
+        "R",
+        "R.x",
+        "R.x.y",
+        "R.x().y",
+        "R[0]",
+        "R['x']",
+        "R[j]",
+        "R?.x",
+        "R?.[0]",
+        "R?.()",
+        "R!",
+        "R!.x",
+        "R`t`",
+        "(R)",
+        "(R).x",
+        "(R as any)",
+        "(R as any).x",
+        "(<any>R).x",
+        "(await R)",
+        "(await R).x",
+        "R.bind(null)",
+    ];
+    let py = [
+        "R",
+        "R.x",
+        "R.x.y",
+        "R.x().y",
+        "R[0]",
+        "R['x']",
+        "R[j]",
+        "(R)",
+        "(R).x",
+        "(await R)",
+        "(await R).x",
+        "R.bind(o)",
+    ];
+    let mut wrong = vec![];
+    let mut ask = |ending: &str, body: &str, complete: bool| {
+        let (load, code) = match ending {
+            "py" => (
+                "def load():\n    pass\ndef load_all():\n    pass\n",
+                format!("import operator\nasync def go(T, o, k, j):\n    {body}\n"),
+            ),
+            _ => (
+                "export function load() {}\nexport function load_all() {}\n",
+                format!(
+                    "export async function go(d: any, o: any, k: string, j: string) {{ {body} }}\n"
+                ),
+            ),
+        };
+        for (folder, scope) in LAYOUTS {
+            let paths = [
+                format!("{folder}a.{ending}"),
+                format!("{folder}use.{ending}"),
+            ];
+            let files = [
+                (paths[0].as_str(), load),
+                (paths[1].as_str(), code.as_str()),
+            ];
+            let project = super::records::resolved("between", &files);
+            for name in ["load", "load_all"] {
+                let question = asked_in(name, &paths[0], scope);
+                let answer = serde_json::to_value(project.ask(question)).unwrap();
+                if answer["completeness"]["complete"] != complete {
+                    wrong.push(format!(
+                        "{folder}{body} {name}: expected complete {complete}"
+                    ));
+                }
+            }
+        }
+    };
+    for (ending, between, picks, written) in [
+        ("ts", &ts[..], vec!["d[k]"], vec!["d['x']", "d[0]", "d.x"]),
+        (
+            "py",
+            &py[..],
+            vec!["T[k]", "getattr(o, k)"],
+            vec!["T['x']", "T[0]", "getattr(o, 'x')"],
+        ),
+    ] {
+        let handed = match ending {
+            "py" => "operator.call",
+            _ => "Reflect.apply",
+        };
+        for form in between {
+            // A computed key between is a pick of its own.
+            let own_pick = form.contains("[j]");
+            for pick in &picks {
+                let of = form.replace('R', &format!("{pick}()"));
+                ask(ending, &format!("{of}();"), false);
+                ask(ending, &format!("{of}()();"), false);
+                ask(ending, &format!("{handed}({of}, null);"), false);
+            }
+            // A chain that starts at the same place as its pick: with a written key, the last
+            // call is a call of a value.
+            for pick in &written {
+                if !form.starts_with('(') && !own_pick {
+                    let of = form.replace('R', &format!("{pick}()"));
+                    ask(ending, &format!("{of}()();"), true);
+                }
+            }
+        }
+    }
+    assert_eq!(wrong, Vec::<String>::new());
+}
