@@ -1626,7 +1626,16 @@ fn exp_cov_003_a_place_that_hands_on_the_global_object_is_open_without_any_call(
         ("export const f = typeof WINDOW === 'undefined';", false),
         ("export const f = (w: typeof WINDOW) => w.other;", false),
     ];
-    let mut cases: Vec<_> = ["window", "globalThis", "self", "global"]
+    let names = [
+        "window",
+        "globalThis",
+        "self",
+        "global",
+        "frames",
+        "parent",
+        "top",
+    ];
+    let mut cases: Vec<_> = names
         .iter()
         .flat_map(|object| of_the_object.map(|(code, open)| (code.replace("WINDOW", object), open)))
         .collect();
@@ -1684,6 +1693,102 @@ fn exp_cov_003_a_place_that_hands_on_the_global_object_is_open_without_any_call(
     let result = project.ask(with(in_file("run", "app/a.ts"), "scope", json!(["app"])));
     if result.status != Status::Complete {
         wrong.push(format!("outside: {:?}", codes(&result)));
+    }
+    assert!(wrong.is_empty(), "{} wrong: {wrong:#?}", wrong.len());
+}
+
+/// A window has itself as `frames`, and the window around it as `parent` and `top` (ZEXP-171).
+/// Each is an everyday name of a variable too, and as with `self` no binding is looked for. `load`
+/// is the script's function and `loads` the similarly named one. A place in `user.ts` that can use
+/// `load` is named; where nothing there can, the answer is `complete`.
+#[test]
+fn exp_cov_003_a_window_name_counts_as_the_global_object_whoever_binds_it() {
+    let counts = [
+        "export function get(): any { return NAME; }",
+        "export const f = () => keep(window.NAME);",
+        "export const f = () => keep(window['NAME']);",
+        "export const f = () => keep(self.NAME);",
+        "export const f = () => keep(global.NAME.window);",
+        "declare const NAME: any;\nexport const f = () => keep(NAME);",
+        "export class C { NAME() {} go() { keep(NAME); } }",
+        // Any member of the language's `Math` can be written through it.
+        "export const f = (k: string) => { NAME.Math[k] = make; };\nexport const g = () => Math.load();",
+        "export const f = (k: string) => { window.NAME.Math[k] = make; };\nexport const g = () => Math.load();",
+        // The file's own names. They are no window, and this is the price of not looking.
+        "export const f = (NAME: any) => keep(NAME);",
+        "export const f = () => { const { NAME } = make(); keep({ NAME }); };",
+        "import { NAME } from 'x';\nexport const f = () => keep(NAME);",
+        "export class C { go() { const self = this; keep(self.NAME); } }",
+        "export const f = () => NAME();",
+    ];
+    let takes_nothing = [
+        "export const f = (j: any) => keep(j.NAME);",
+        "export class C { NAME: any; go() { keep(this.NAME); } }",
+        "export const f = () => keep({ NAME: 1 });",
+        "export const f = () => keep(NAME.location);",
+        // A write is looked up as the resolver binds the name.
+        "export const f = (NAME: any, k: string) => { NAME.Math[k] = make; };\nexport const g = () => Math.load();",
+    ];
+    let mut wrong = vec![];
+    for name in ["frames", "parent", "top"] {
+        let open = counts.iter().map(|code| (code, true));
+        let closed = takes_nothing.iter().map(|code| (code, false));
+        for (code, is_open) in open.chain(closed) {
+            let code = format!("{}\n", code.replace("NAME", name));
+            let files = [
+                ("app/a.ts", "function load() {}\nfunction loads() {}\n"),
+                ("app/user.ts", &code),
+            ];
+            let result = resolved("window-names", &files).ask(in_file("load", "app/a.ts"));
+            let places = unresolved(&result).0;
+            let is_named = places.iter().any(|at| at.starts_with("app/user.ts:"));
+            if (result.status != Status::Complete) != is_open || is_named != is_open {
+                wrong.push(format!(
+                    "open = {is_open}: {:?} {places:?} {code}",
+                    result.status
+                ));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{} wrong: {wrong:#?}", wrong.len());
+}
+
+/// One more name for the global object must close no answer (ZEXP-171): what stands under
+/// `window.parent` can still be an object of the project, or a script's own `parent`.
+#[test]
+fn exp_cov_003_a_call_through_a_window_name_stays_open() {
+    let mut wrong = vec![];
+    for name in ["frames", "parent", "top"] {
+        for (own, asked, code) in [
+            (
+                "export class A { load() {} loads() {} }\n",
+                "load",
+                "window.NAME.load();",
+            ),
+            (
+                "export function load() {}\nexport function loads() {}\n",
+                "load",
+                "globalThis.NAME.load();",
+            ),
+            (
+                "export class A { load() {} loads() {} }\n",
+                "load",
+                "keep(window.NAME.load);",
+            ),
+            ("function NAME() {}\n", "NAME", "window.NAME();"),
+        ] {
+            let own = own.replace("NAME", name);
+            let code = format!(
+                "export const f = () => {{ {} }};\n",
+                code.replace("NAME", name)
+            );
+            let files = [("app/a.ts", own.as_str()), ("app/user.ts", &code)];
+            let asked = asked.replace("NAME", name);
+            let result = resolved("window-calls", &files).ask(in_file(&asked, "app/a.ts"));
+            if result.status == Status::Complete {
+                wrong.push(format!("{asked}: {code}"));
+            }
+        }
     }
     assert!(wrong.is_empty(), "{} wrong: {wrong:#?}", wrong.len());
 }

@@ -8,7 +8,7 @@ use super::builtins::is_builtin;
 use super::modules::Module;
 use super::{Item, Key, World};
 use crate::facts::{Binding, Import, Language, Qualifier, ScopeId, Site};
-use crate::passed_on::is_global_object;
+use crate::passed_on::{is_global_object, may_be_global_object};
 
 /// What a Python name that nothing binds is read from. The dot tells it from the module as a file
 /// imports it: another module in its place in `sys.modules` changes no such name.
@@ -148,12 +148,12 @@ impl<'a> World<'a> {
         if imports.is_empty() && language == Language::TypeScript {
             // `self` is no builtin name, since it is a common one of a local: `const self = this`.
             let is_global =
-                is_global_object(head.as_bytes()) && !self.is_bound_in_reach(file, scope, head);
+                may_be_global_object(head.as_bytes()) && !self.is_bound_in_reach(file, scope, head);
             if !is_global && !self.builtin(file, scope, head) {
                 return Vec::new();
             }
             let held = chain.split('.');
-            let held = held.skip_while(|part| is_global_object(part.as_bytes()));
+            let held = held.skip_while(|part| may_be_global_object(part.as_bytes()));
             return vec![held.fold("globalThis".into(), |path, part| below(&path, part))];
         }
         let paths = imports.into_iter().map(|import| match &import.member {
