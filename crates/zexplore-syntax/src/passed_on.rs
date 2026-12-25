@@ -182,7 +182,7 @@ pub(crate) fn modules(
         // At the top of a script `this` is the global object too.
         let is_the_globals = match node.kind() {
             "identifier" | "shorthand_property_identifier" => {
-                is_global_object(&source[node.byte_range()])
+                may_be_global_object(&source[node.byte_range()])
             }
             "this" => found.script && at_top_of_this,
             _ => false,
@@ -598,6 +598,14 @@ pub(crate) fn is_global_object(name: &[u8]) -> bool {
     matches!(name, b"globalThis" | b"window" | b"self" | b"global")
 }
 
+/// [`is_global_object`], or a name under which a window also has itself (`frames`) or the window
+/// around it (`parent`, `top`) (ZEXP-171). Like `self`, these are names of variables too, and no
+/// binding is looked for. So ask this only where one more global object opens an answer: a name
+/// that is taken for the object can otherwise class a call through it as outside the project.
+pub(crate) fn may_be_global_object(name: &[u8]) -> bool {
+    is_global_object(name) || matches!(name, b"frames" | b"parent" | b"top")
+}
+
 /// The places in the statement that name something which is gone when the code runs.
 fn erased(statement: Node) -> Vec<Position> {
     let mut places = Vec::new();
@@ -774,7 +782,7 @@ fn takes_from_the_globals(here: At, source: &[u8]) -> bool {
             "member_expression" if is("object") => {
                 // `window.window` is the object again.
                 let member = parent.node.child_by_field_name("property");
-                if !member.is_some_and(|m| is_global_object(&source[m.byte_range()])) {
+                if !member.is_some_and(|m| may_be_global_object(&source[m.byte_range()])) {
                     return false;
                 }
                 value = parent;
@@ -782,7 +790,7 @@ fn takes_from_the_globals(here: At, source: &[u8]) -> bool {
             "subscript_expression" if is("object") => {
                 let key = parent.node.child_by_field_name("index");
                 match key.and_then(|key| written(key, source)) {
-                    Some(key) if is_global_object(key.as_bytes()) => value = parent,
+                    Some(key) if may_be_global_object(key.as_bytes()) => value = parent,
                     Some(_) => return false,
                     // Setting a member takes nothing.
                     None => return !is_written_to(parent),
