@@ -49,7 +49,7 @@ fn has_word(member: Node, words: &[&str]) -> bool {
 fn accessor(method: Node) -> Option<bool> {
     let name = method.child_by_field_name("name")?;
     let accesses = has_word(method, &["get", "set"]);
-    (accesses && name.kind() != "computed_property_name").then(|| has_word(method, &["static"]))
+    (accesses && !is_computed(name)).then(|| has_word(method, &["static"]))
 }
 
 /// Whether `signature` is an overload of what follows it, so that the two are one symbol.
@@ -261,10 +261,13 @@ fn visit(b: &mut Builder, node: Node, scope: ScopeId, depth: u32, start: Option<
             } else {
                 SymbolKind::Function
             };
+            let is_static = kind == SymbolKind::Method && has_word(node, &["static"]);
+            if node.kind() == "method_definition" && may_be_any_name(b, name) {
+                has_unread(b, scope, is_static);
+            }
             let accessor =
                 accessor(node).map(|is_static| (scope, is_static, b.text(written(name))));
             let property = accessor.as_ref().and_then(|key| b.accessors.get(key));
-            let is_static = kind == SymbolKind::Method && has_word(node, &["static"]);
             let inner = match property {
                 // A member with a computed key is no symbol.
                 _ if is_computed(name) => b.scope(scope, ScopeKind::Function),
@@ -460,6 +463,9 @@ fn visit(b: &mut Builder, node: Node, scope: ScopeId, depth: u32, start: Option<
         "public_field_definition" => {
             if let Some(name) = name {
                 let is_static = has_word(node, &["static"]);
+                if may_be_any_name(b, name) {
+                    has_unread(b, scope, is_static);
+                }
                 if !is_computed(name) {
                     let def = b.define(SymbolKind::Field, written(name), first, node, scope);
                     b.facts.definitions[def].is_static = is_static;
@@ -943,7 +949,10 @@ fn export(b: &mut Builder, node: Node, scope: ScopeId, depth: u32, first: u32) {
                 clause: false,
             });
         }
-        let new = (b.facts.definitions.len() > before).then_some(before);
+        // The default is what this statement declares at this level, never something inside it: a
+        // class or function without a name declares nothing here.
+        let new = (before..b.facts.definitions.len())
+            .find(|&def| b.facts.definitions[def].scope == scope);
         if let (Some(_), Some(def)) = (default, merged.or(new)) {
             b.bind_name(scope, "default".into(), Binding::Definition(def));
         }
@@ -997,8 +1006,8 @@ fn callee(b: &mut Builder, f: Node, scope: ScopeId, depth: u32) {
         }
         _ => {
             b.indirect(value_call(b, f), f, scope);
-            // `(Function as any)(text)`. As a value alone, `Function` is mostly a type to ask for.
             let called = bare(f);
+            // `(Function as any)(text)`. As a value alone, `Function` is mostly a type to ask for.
             if called.kind() == "identifier" && b.text(called) == "Function" {
                 b.site(SiteKind::Call, called, Qualifier::None, scope);
             }
@@ -1007,11 +1016,49 @@ fn callee(b: &mut Builder, f: Node, scope: ScopeId, depth: u32) {
     }
 }
 
+/// Whether a call by a computed name stands where `value` starts, as in `table[k]().x()()`, where
+/// the key is not written out. The calls around it start there too, and only one edge is kept of
+/// those that start at one place.
+fn returned_by_a_pick(b: &Builder, value: Node) -> bool {
+    let mut value = bare(value);
+    loop {
+        let next = match value.kind() {
+            "call_expression" => {
+                let Some(inner) = value.child_by_field_name("function") else {
+                    return false;
+                };
+                let inner = bare(inner);
+                let key = inner.child_by_field_name("index");
+                let is_picked = inner.kind() == "subscript_expression"
+                    && !has_well_known_key(b, inner)
+                    && key.is_some_and(|key| fixed_text(key).is_none() && key.kind() != "number");
+                if is_picked {
+                    return true;
+                }
+                Some(inner)
+            }
+            "member_expression" | "subscript_expression" => value.child_by_field_name("object"),
+            _ => None,
+        };
+        let Some(next) = next else {
+            return false;
+        };
+        value = bare(next);
+    }
+}
+
 /// How something is called that no name stands for.
 fn value_call(b: &Builder, value: Node) -> SiteKind {
-    match value.kind() {
-        "subscript_expression" if has_well_known_key(b, value) => SiteKind::SymbolCall,
+    // `(table[k])()` and `(table[k] as Run)()` call what `table[k]()` calls.
+    let called = bare(value);
+    match called.kind() {
+        "subscript_expression" if has_well_known_key(b, called) => SiteKind::SymbolCall,
+        // In parentheses, a key that is written stays the plain value that it was.
+        "subscript_expression" if called != value && key_name(b, called).is_some() => {
+            SiteKind::ValueCall
+        }
         "subscript_expression" | "import" => SiteKind::ComputedCall,
+        _ if returned_by_a_pick(b, called) => SiteKind::ComputedCall,
         _ => SiteKind::ValueCall,
     }
 }
@@ -1755,7 +1802,62 @@ fn computed_name(b: &mut Builder, name: Node, scope: ScopeId, depth: u32) {
 }
 
 fn is_computed(name: Node) -> bool {
-    name.kind() == "computed_property_name"
+    name.kind() == "computed_property_name" && fixed_key(name).is_none()
+}
+
+/// The text of a member's name that is written in brackets, as in `['load']`. A method called
+/// `constructor` in this way is not the constructor to the language, yet it is a symbol of that
+/// name: beside the constructor, a use is open between the two.
+fn fixed_key(name: Node) -> Option<Node> {
+    if name.kind() != "computed_property_name" {
+        return None;
+    }
+    let [key] = parts(name)[..] else { return None };
+    if !matches!(key.kind(), "string" | "template_string") {
+        return None;
+    }
+    match parts(key)[..] {
+        [text] if text.kind() == "string_fragment" => Some(text),
+        _ => None,
+    }
+}
+
+/// The named children that are no comment.
+fn parts(node: Node) -> Vec<Node> {
+    children(node)
+        .into_iter()
+        .filter(|c| c.kind() != "comment")
+        .collect()
+}
+
+/// Whether the name of a class's member may be any name: it is computed from what is not
+/// written here. A number and a symbol of the language are no name that a member is called by.
+fn may_be_any_name(b: &Builder, name: Node) -> bool {
+    let has = |node: Node, kinds: &[&str]| parts(node).iter().any(|c| kinds.contains(&c.kind()));
+    if name.kind() == "string" {
+        return has(name, &["escape_sequence"]);
+    }
+    if name.kind() != "computed_property_name" {
+        return false;
+    }
+    let [key] = parts(name)[..] else { return true };
+    match key.kind() {
+        "number" => false,
+        "string" | "template_string" => has(key, &["escape_sequence", "template_substitution"]),
+        "member_expression" => key
+            .child_by_field_name("object")
+            .is_none_or(|object| b.text(object) != "Symbol"),
+        _ => true,
+    }
+}
+
+/// Notes that a class, whose body is `scope`, has a member whose name is not written out.
+fn has_unread(b: &mut Builder, scope: ScopeId, is_static: bool) {
+    let body = &mut b.facts.scopes[scope];
+    match is_static {
+        true => body.unread_statics = true,
+        false => body.unread_members = true,
+    }
 }
 
 /// Whether a member's name is written out, not computed.
@@ -1775,6 +1877,9 @@ fn spells_name(key: Node) -> bool {
 
 /// The node that spells a member's name: inside the quotes, for a string.
 fn written(name: Node) -> Node {
+    if let Some(text) = fixed_key(name) {
+        return text;
+    }
     match children(name).as_slice() {
         [text] if name.kind() == "string" && text.kind() == "string_fragment" => *text,
         _ => name,

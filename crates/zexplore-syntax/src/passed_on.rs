@@ -433,6 +433,14 @@ fn returns_another(call: Node, path: &str, source: &[u8]) -> bool {
         && (path.contains('.') || arguments.is_some_and(|a| a.named_child_count() > 1))
 }
 
+/// The methods that load whatever a string or a file names to them.
+fn loads_by_a_name(method: &str) -> bool {
+    matches!(
+        method,
+        "loadTestsFromName" | "loadTestsFromNames" | "fileConfig"
+    )
+}
+
 /// `__import__`, also as a member: of `builtins`, `__builtins__` or what else holds them.
 fn is_builtin_import(name: &[u8]) -> bool {
     name == b"__import__" || name.ends_with(b".__import__")
@@ -1499,7 +1507,9 @@ fn in_a_loading_module(chain: &str, bound: &Bound) -> Option<String> {
 }
 
 /// Whether an import takes from such a module a name that the file does not use itself. It is
-/// there for another file, and the reader of that one cannot tell what it is.
+/// there for another file, and the reader of that one cannot tell what it is. What unpickles is
+/// there for it also if the file reads it, where another file can take the name: `p.__name__` here
+/// says nothing about `p.loads` there.
 fn imports_for_another(node: Node, source: &[u8], python: &PythonNames) -> bool {
     let from = node.child_by_field_name("module_name");
     let mut cursor = node.walk();
@@ -1511,14 +1521,49 @@ fn imports_for_another(node: Node, source: &[u8], python: &PythonNames) -> bool 
         };
         let known_there = std::str::from_utf8(known_as)
             .is_ok_and(|name| LOADING.contains(&name) || name == BACKPORT);
+        let unpickles = matches!(
+            stands_for.split('.').next(),
+            Some("pickle" | "_pickle" | "shelve")
+        );
         another_name
             && !known_there
-            && !python.used.contains(known_as)
+            && (!python.used.contains(known_as)
+                || unpickles && !is_a_functions_own(node, known_as, source))
             && !only_looks(&stands_for)
             // Their own rules find these by the name alone, or by what is asked of the answer.
             && !is_by_path(&stands_for)
             && stands_for != "importlib.util.find_spec"
     })
+}
+
+/// Whether the name that `import` binds is that of a function only, so that no other file can
+/// take it. What a class body binds can be had as a member of the class.
+fn is_a_functions_own(import: Node, name: &[u8], source: &[u8]) -> bool {
+    let mut around = import.parent();
+    while let Some(node) = around {
+        match node.kind() {
+            "class_definition" => return false,
+            "function_definition" => return !declares_global(node, name, source),
+            _ => around = node.parent(),
+        }
+    }
+    false
+}
+
+fn declares_global(function: Node, name: &[u8], source: &[u8]) -> bool {
+    let mut left = vec![function];
+    while let Some(node) = left.pop() {
+        let mut cursor = node.walk();
+        if node.kind() == "global_statement" {
+            let mut names = node.named_children(&mut cursor);
+            if names.any(|n| &source[n.byte_range()] == name) {
+                return true;
+            }
+        } else {
+            left.extend(node.named_children(&mut cursor));
+        }
+    }
+    false
 }
 
 /// The loaders that go by the path they are given.
@@ -1853,6 +1898,19 @@ fn loaded<'t>(
             if matches!(asked, Some("load_module" | "exec_module")) {
                 return Some(Load::Loader);
             }
+            // `unittest` loads what a test is named by, and `logging` what its settings name.
+            let method = asked.unwrap_or_else(|| text(function));
+            if loads_by_a_name(method) {
+                return Some(Load::Loader);
+            }
+            // `mid.metadata.entry_points()`, where nothing here says what `mid.metadata` is.
+            if method == "entry_points" {
+                return Some(Load::Loader);
+            }
+            // A dictionary that is written here names what stands in it, as written names do.
+            if method == "dictConfig" && argument(0).is_none_or(|a| a.kind() != "dictionary") {
+                return Some(Load::Loader);
+            }
             // A call of anything from a module that can load code loads by a computed name, unless
             // it only looks. What goes by the path it is given has its own rules below.
             // A module is not called: `self.pickle(x)` is a method.
@@ -1963,7 +2021,11 @@ fn loaded<'t>(
         // `dist.entry_points`, and a loader's method that is kept: what has them can load.
         (Language::Python, "attribute")
             if node.child_by_field_name("attribute").is_some_and(|a| {
-                matches!(text(a), "entry_points" | "load_module" | "exec_module")
+                let name = text(a);
+                matches!(
+                    name,
+                    "entry_points" | "load_module" | "exec_module" | "dictConfig"
+                ) || loads_by_a_name(name)
             }) && !is_run_or_set(here) =>
         {
             Some(Load::Loader)
@@ -2083,6 +2145,7 @@ fn imports_a_loader(node: Node, source: &[u8]) -> bool {
             (Some(b"builtins" | b"importlib"), Some(b"__import__"))
             | (Some(b"importlib"), Some(b"import_module"))
             | (Some(b"importlib.util"), Some(b"module_from_spec"))
+            | (Some(b"logging.config"), Some(b"dictConfig" | b"fileConfig"))
             | (Some(b"inspect"), Some(b"getmodule"))
             | (Some(b"sys"), Some(b"modules")) => renamed,
             _ => false,

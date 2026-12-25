@@ -171,6 +171,12 @@ pub struct Scope {
     pub type_name: Option<String>,
     /// Supertypes as written. For a Rust `impl Trait for Type` block, the trait.
     pub bases: Vec<String>,
+    /// In a TypeScript class's body: the name of a member there is not written out, so that it
+    /// may take the place of any member of a base. The second is for a `static` one.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub unread_members: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub unread_statics: bool,
     /// The places of the Python base classes that no name stands for, counted among all bases
     /// without the keywords: 0 in `class A(make_base(), B)`. They are no uses and have no site.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]

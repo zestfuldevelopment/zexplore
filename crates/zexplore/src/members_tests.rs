@@ -2016,3 +2016,513 @@ fn exp_cov_003_a_module_without_a_file_that_is_handed_on_is_open_without_any_cal
     }
     assert!(wrong.is_empty(), "{} wrong: {wrong:#?}", wrong.len());
 }
+
+/// At the top of a project, and in a folder that the question is about.
+const LAYOUTS: [(&str, Option<&str>); 2] = [("", None), ("app/", Some("app"))];
+
+/// The question about `name` in `file`, about `scope` where one is given.
+fn asked_in(name: &str, file: &str, scope: Option<&str>) -> Value {
+    let question = in_file(name, file);
+    match scope {
+        Some(scope) => with(question, "scope", json!([scope])),
+        None => question,
+    }
+}
+
+/// A file of another language that comes or goes leaves the answer as it was, and an updated
+/// index says the same as a new one (EXP-ACC-002, EXP-FRESH-001, ZEXP-142).
+#[test]
+fn exp_fresh_001_a_class_of_another_language_changes_no_answer() {
+    for (folder, scope) in LAYOUTS {
+        let (first, other) = (format!("{folder}a.rs"), format!("{folder}b.ts"));
+        let rs = (
+            first.as_str(),
+            "struct A;\nimpl A {\n    fn load(&self) {}\n    fn run(&self) { self.load() }\n}\n",
+        );
+        let ts = (
+            other.as_str(),
+            "export class B extends make() { load() {} }\n",
+        );
+        let asked = |project: &Project| {
+            let result = project.ask(asked_in("load", rs.0, scope));
+            let answer = serde_json::to_value(result).unwrap();
+            (answer["answer"].clone(), answer["completeness"].clone())
+        };
+        let alone = asked(&super::records::resolved("language", &[rs]));
+        let both = super::records::resolved("language", &[rs, ts]);
+        assert_eq!(asked(&both), alone);
+        let update = |project: &Project| {
+            let updater = zexplore_index::update::Updater {
+                worktree: zexplore_index::worktree::Worktree {
+                    root: project.engine.worktree.root.clone(),
+                    grant: zexplore_index::worktree::Scope::whole(),
+                    outer_ignore_rules: String::new(),
+                },
+                index: project.engine.index.clone(),
+            };
+            updater.update(Default::default()).unwrap();
+        };
+        let mut changed = super::records::resolved("language", &[rs]);
+        changed.write(ts.0, ts.1);
+        update(&changed);
+        changed.engine.configuration = both.engine.configuration.clone();
+        assert_eq!(asked(&changed), alone);
+        std::fs::remove_file(changed.engine.worktree.root.join(ts.0)).unwrap();
+        update(&changed);
+        assert_eq!(asked(&changed), alone);
+    }
+}
+
+/// `patch` under another name and `mocker.spy` write a member as `patch` does, and `entry_points`
+/// loads whatever it is called on (EXP-COV-002, ZEXP-137).
+#[test]
+fn exp_cov_002_a_member_written_by_another_name_is_counted() {
+    // `load` is a member, which a write by a computed name may mean, and `parse` a function of the
+    // module, which a load by a computed name may reach.
+    let k = "class K:\n    def load(self):\n        pass\n\n    def loads(self):\n        pass\n\n\
+             def parse():\n    pass\n";
+    let mid = "from importlib import metadata\nV = metadata.version('x')\n";
+    let forms = [
+        (
+            "from unittest.mock import patch as p\ndef go(name):\n    p(name)\n",
+            false,
+        ),
+        (
+            "from unittest.mock import patch as p\ndef go(key):\n    p.object(K, key)\n",
+            false,
+        ),
+        (
+            "from mock import patch as p\ndef go(all):\n    p.multiple(K, **all)\n    p.object(K, *all)\n",
+            false,
+        ),
+        ("def go(mocker, key):\n    mocker.spy(K, key)\n", false),
+        (
+            "def go(module_mocker, key):\n    module_mocker.spy(K, key)\n",
+            false,
+        ),
+        (
+            "from .mid import metadata\ndef go():\n    metadata.entry_points()\n",
+            false,
+        ),
+        (
+            "from .mid import metadata as m\ndef go():\n    m.entry_points(group='x')\n",
+            false,
+        ),
+        (
+            "from . import mid\ndef go():\n    mid.metadata.entry_points()\n",
+            false,
+        ),
+        (
+            "from unittest.mock import patch as p\ndef go():\n    p('os.sep', '/')\n    p.object(K, 'loads')\n",
+            true,
+        ),
+        ("def go(mocker):\n    mocker.spy(K, 'loads')\n", true),
+        ("def go(spies, key):\n    spies.spy(K, key)\n", true),
+        (
+            "from .patches import patch as p\ndef go(name):\n    p(name)\n",
+            true,
+        ),
+        (
+            "from .mid import metadata\ndef go():\n    metadata.version('x')\n",
+            true,
+        ),
+        ("def go(metadata):\n    metadata.entry_point()\n", true),
+    ];
+    let mut wrong = vec![];
+    for (form, complete) in forms {
+        for top in ["", "pkg/"] {
+            let at = |path: &str| format!("{top}{path}");
+            let paths = [
+                at("app/__init__.py"),
+                at("app/a.py"),
+                at("app/mid.py"),
+                at("app/use.py"),
+            ];
+            let user = format!("from .a import K\n{form}");
+            let files: Vec<(&str, &str)> = paths
+                .iter()
+                .map(String::as_str)
+                .zip(["", k, mid, user.as_str()])
+                .collect();
+            let project = super::records::resolved("other-names", &files);
+            let target = match form.contains("entry_point") {
+                true => "parse",
+                false => "load",
+            };
+            let answer = serde_json::to_value(project.ask(in_file(target, &paths[1]))).unwrap();
+            if answer["completeness"]["complete"] != complete {
+                wrong.push(format!("{top}{form:?}: {}", answer["completeness"]));
+            }
+        }
+    }
+    assert_eq!(wrong, Vec::<String>::new());
+}
+
+/// A member written in brackets overrides as the same member written plainly does, and one whose
+/// name is not written out may be any member (EXP-ACC-002, ZEXP-137).
+#[test]
+fn exp_acc_002_a_member_in_brackets_is_answered_as_a_plain_one() {
+    let base = "export class Base {\n  load() {}\n  run() { this.load(); }\n}\n";
+    let low = |members: &str| {
+        format!(
+            "import {{ Base }} from './base';\ndeclare const key: string;\n\
+             export class Low extends Base {{\n  {members}\n}}\n"
+        )
+    };
+    let mut wrong = vec![];
+    for (folder, scope) in LAYOUTS {
+        let paths = [format!("{folder}base.ts"), format!("{folder}low.ts")];
+        let asked = |members: &str| {
+            let low = low(members);
+            let files = [(paths[0].as_str(), base), (paths[1].as_str(), low.as_str())];
+            let project = super::records::resolved("bracket-member", &files);
+            let question = asked_in("load", &paths[0], scope);
+            let answer = serde_json::to_value(project.ask(question)).unwrap();
+            answer["completeness"].clone()
+        };
+        let (none, plain) = (asked("other() {}"), asked("load() {}"));
+        assert_eq!(none["complete"], true, "{folder}");
+        if asked("['load']() {}") != plain {
+            wrong.push(format!("{folder}['load']: {plain}"));
+        }
+        if asked("[key]() {}")["complete"] != false {
+            wrong.push(format!("{folder}[key]"));
+        }
+    }
+    assert_eq!(wrong, Vec::<String>::new());
+}
+
+/// A class written as a value is below the type of the language that it extends, so a value of
+/// that type may be one (EXP-COV-002, ZEXP-137).
+#[test]
+fn exp_cov_002_a_nameless_class_is_below_the_type_it_extends() {
+    let use_it = "export function go(m: Map<string, number>) {\n  m.load();\n}\n";
+    let mut wrong = vec![];
+    for (low, complete) in [
+        ("export class Low extends Map { load() {} }\n", false),
+        ("export default class extends Map { load() {} }\n", false),
+        ("f(class extends Map { load() {} });\n", false),
+        (
+            "export const low = () => class extends Map { load() {} };\n",
+            false,
+        ),
+        (
+            "class Mid extends Map {}\nf(class extends Mid { load() {} });\n",
+            false,
+        ),
+        ("f(class extends make() { load() {} });\n", false),
+        ("f(class extends Map { loads() {} });\n", true),
+        ("f(class extends Set { load() {} });\n", true),
+        ("f(class { load() {} });\n", true),
+    ] {
+        for (folder, scope) in LAYOUTS {
+            let paths = ["a.ts", "low.ts", "use.ts"].map(|file| format!("{folder}{file}"));
+            let files = [
+                (paths[0].as_str(), "export class K {\n  load() {}\n}\n"),
+                (paths[1].as_str(), low),
+                (paths[2].as_str(), use_it),
+            ];
+            let project = super::records::resolved("nameless-below", &files);
+            let question = asked_in("load", &paths[0], scope);
+            let answer = serde_json::to_value(project.ask(question)).unwrap();
+            if answer["completeness"]["complete"] != complete {
+                wrong.push(format!("{folder}{low:?}: {}", answer["completeness"]));
+            }
+        }
+    }
+    assert_eq!(wrong, Vec::<String>::new());
+}
+
+/// What is done with the result of evaluated code does not hide that code is evaluated
+/// (EXP-COV-002, ZEXP-137).
+#[test]
+fn exp_cov_002_a_call_of_what_evaluated_code_returns_is_open() {
+    let mut wrong = vec![];
+    let python = [
+        "eval(k)()",
+        "exec(k)()",
+        "eval(k)()()",
+        "eval(k)()\n    eval(k)",
+    ];
+    let typescript = ["eval(k)()", "Function(k)()", "Function(k)()()"];
+    let cases = python
+        .iter()
+        .map(|body| (".py", format!("def go(k):\n    {body}\n")))
+        .chain(
+            typescript
+                .iter()
+                .map(|body| (".ts", format!("export function go(k: any) {{ {body}; }}\n"))),
+        );
+    for (ending, code) in cases {
+        let a = match ending {
+            ".py" => "def load():\n    pass\n",
+            _ => "export function load() {}\n",
+        };
+        for (folder, scope) in LAYOUTS {
+            let paths = [format!("{folder}a{ending}"), format!("{folder}use{ending}")];
+            let files = [(paths[0].as_str(), a), (paths[1].as_str(), code.as_str())];
+            let project = super::records::resolved("evaluated-result", &files);
+            let question = asked_in("load", &paths[0], scope);
+            let answer = serde_json::to_value(project.ask(question)).unwrap();
+            if answer["completeness"]["complete"] != false {
+                wrong.push(format!("{folder}{code:?}: {}", answer["completeness"]));
+            }
+        }
+    }
+    assert_eq!(wrong, Vec::<String>::new());
+}
+
+/// The four forms as explore-graph wrote them, with the loaded or evaluated name built from a
+/// parameter and the result called (EXP-COV-002, ZEXP-137).
+#[test]
+fn exp_cov_002_what_is_loaded_or_evaluated_and_then_called_is_open() {
+    let mut wrong = vec![];
+    for (ending, body) in [
+        ("py", "def g(k):\n    return eval(k)()\n"),
+        (
+            "py",
+            "import builtins\ndef g(k):\n    return builtins.eval(k)()\n",
+        ),
+        (
+            "py",
+            "import pkgutil\ndef g(k):\n    return pkgutil.resolve_name(__name__ + ':' + k)()\n",
+        ),
+        (
+            "py",
+            "import pydoc\ndef g(k):\n    return pydoc.locate(__name__ + '.' + k)()\n",
+        ),
+        (
+            "ts",
+            "export function g(k: string) {\n  return eval(k)();\n}\n",
+        ),
+    ] {
+        let (own, import) = match ending {
+            "py" => ("def load():\n    return 3\n", "from lib.own import load\n"),
+            _ => (
+                "export function load() {\n  return 3;\n}\n",
+                "import { load } from './own';\n",
+            ),
+        };
+        let reg = format!("{import}{body}");
+        for (folder, scope) in LAYOUTS {
+            let paths = ["own", "reg"].map(|file| format!("{folder}lib/{file}.{ending}"));
+            let files = [(paths[0].as_str(), own), (paths[1].as_str(), reg.as_str())];
+            let project = super::records::resolved("evaluated-then-called", &files);
+            let question = asked_in("load", &paths[0], scope);
+            let answer = serde_json::to_value(project.ask(question)).unwrap();
+            if answer["completeness"]["complete"] != false {
+                wrong.push(format!("{folder}{body:?}: {}", answer["completeness"]));
+            }
+        }
+    }
+    assert_eq!(wrong, Vec::<String>::new());
+}
+
+/// A call of what a call by a computed name returns is still a call by a computed name: a
+/// dispatch table of factories may use anything (EXP-COV-002, ZEXP-137).
+#[test]
+fn exp_cov_002_a_call_of_what_a_computed_call_returns_is_open() {
+    let mut wrong = vec![];
+    for (ending, body, complete) in [
+        ("py", "    T[k]()\n", false),
+        ("py", "    T[k]()()\n", false),
+        ("py", "    T[k]()()()\n", false),
+        ("py", "    getattr(o, k)()\n", false),
+        ("py", "    getattr(o, k)()()\n", false),
+        ("ts", "d[k]();", false),
+        ("ts", "d[k]()();", false),
+        ("ts", "d[k]()()();", false),
+        // In parentheses, and in what TypeScript writes around a value.
+        ("py", "    (T[k])()\n", false),
+        ("py", "    (T[k])()()\n", false),
+        ("py", "    ((T[k]))()()\n", false),
+        ("py", "    (T[k]())()\n", false),
+        ("py", "    (T[k])().run()\n", false),
+        ("py", "    (getattr(o, k))()\n", false),
+        ("py", "    (getattr(o, k))()()\n", false),
+        ("ts", "(d[k])();", false),
+        ("ts", "(d[k])()();", false),
+        ("ts", "(d[k]())();", false),
+        ("ts", "(d[k] as any)();", false),
+        ("ts", "d[k]!();", false),
+        ("ts", "(<any>d[k])();", false),
+        ("ts", "(0, d[k])();", false),
+        // Also where `Reflect.apply` or `operator.call` gets what is called (ZEXP-154).
+        ("ts", "Reflect.apply(d[k], null, []);", false),
+        ("ts", "Reflect.apply(d[k](), null, []);", false),
+        ("ts", "Reflect.apply((d[k] as any), null, []);", false),
+        ("py", "    operator.call((T[k]))\n", false),
+        ("py", "    operator.call(T[k]())\n", false),
+        // With a member between the pick and a call of it.
+        ("ts", "d[k]().x()();", false),
+        ("ts", "d[k]().x.y()();", false),
+        ("ts", "d[k]().x().y()();", false),
+        ("ts", "d[k]().x!();", false),
+        ("ts", "d[k]().bind(null)();", false),
+        ("ts", "d[k]()['run']()();", false),
+        ("ts", "d[k]()[0]()();", false),
+        ("ts", "d[k]()?.x()();", false),
+        ("ts", "Reflect.apply(d[k]().x, null, []);", false),
+        ("ts", "Reflect.apply(d[k]().x.y, null, []);", false),
+        ("ts", "Reflect.apply(d[k]().x(), null, []);", false),
+        ("py", "    T[k]().x()()\n", false),
+        ("py", "    T[k]().bind(o)()\n", false),
+        ("py", "    T[k]()['run']()()\n", false),
+        ("py", "    getattr(o, k)().x()()\n", false),
+        ("py", "    operator.call(T[k]().x)\n", false),
+        // Their neighbours, by a written name or key.
+        ("py", "    T['x']()()\n", true),
+        ("py", "    getattr(o, 'x')()()\n", true),
+        ("ts", "d['x']()();", true),
+        ("py", "    T[0]()()\n", true),
+        ("py", "    T[-1]()()\n", true),
+        ("ts", "d.x()();", true),
+        ("ts", "d[0]()();", true),
+        ("ts", "(d['x'])();", true),
+        ("ts", "(d.x)()();", true),
+        ("py", "    (T.get)()\n", true),
+        ("py", "    T['x']().y()()\n", true),
+        ("py", "    getattr(o, 'x')().y()()\n", true),
+        ("py", "    getattr(o, k).y()()\n", true),
+        ("ts", "d['x']().y()();", true),
+        ("ts", "d.x().y()();", true),
+    ] {
+        let code = match ending {
+            "py" => format!("T = {{}}\ndef go(o, k):\n{body}"),
+            _ => format!("export function go(d: any, k: string) {{ {body} }}\n"),
+        };
+        let load = match ending {
+            "py" => "def load():\n    pass\n",
+            _ => "export function load() {}\n",
+        };
+        for (folder, scope) in LAYOUTS {
+            let paths = [
+                format!("{folder}a.{ending}"),
+                format!("{folder}use.{ending}"),
+            ];
+            let files = [
+                (paths[0].as_str(), load),
+                (paths[1].as_str(), code.as_str()),
+            ];
+            let project = super::records::resolved("computed-result", &files);
+            let question = asked_in("load", &paths[0], scope);
+            let answer = serde_json::to_value(project.ask(question)).unwrap();
+            if answer["completeness"]["complete"] != complete {
+                wrong.push(format!("{folder}{code:?}: {}", answer["completeness"]));
+            }
+        }
+    }
+    assert_eq!(wrong, Vec::<String>::new());
+}
+
+/// What stands between a picked call, `R`, and the next one does not hide the pick: a call by a
+/// computed name stays open with each of these around it (EXP-COV-002, ZEXP-137). With a written
+/// key the same forms stay complete.
+#[test]
+fn exp_cov_002_nothing_between_hides_a_picked_call() {
+    let ts = [
+        "R",
+        "R.x",
+        "R.x.y",
+        "R.x().y",
+        "R[0]",
+        "R['x']",
+        "R[j]",
+        "R?.x",
+        "R?.[0]",
+        "R?.()",
+        "R!",
+        "R!.x",
+        "R`t`",
+        "(R)",
+        "(R).x",
+        "(R as any)",
+        "(R as any).x",
+        "(<any>R).x",
+        "(await R)",
+        "(await R).x",
+        "R.bind(null)",
+    ];
+    let py = [
+        "R",
+        "R.x",
+        "R.x.y",
+        "R.x().y",
+        "R[0]",
+        "R['x']",
+        "R[j]",
+        "(R)",
+        "(R).x",
+        "(await R)",
+        "(await R).x",
+        "R.bind(o)",
+    ];
+    let mut wrong = vec![];
+    let mut ask = |ending: &str, body: &str, complete: bool| {
+        let (load, code) = match ending {
+            "py" => (
+                "def load():\n    pass\ndef load_all():\n    pass\n",
+                format!("import operator\nasync def go(T, o, k, j):\n    {body}\n"),
+            ),
+            _ => (
+                "export function load() {}\nexport function load_all() {}\n",
+                format!(
+                    "export async function go(d: any, o: any, k: string, j: string) {{ {body} }}\n"
+                ),
+            ),
+        };
+        for (folder, scope) in LAYOUTS {
+            let paths = [
+                format!("{folder}a.{ending}"),
+                format!("{folder}use.{ending}"),
+            ];
+            let files = [
+                (paths[0].as_str(), load),
+                (paths[1].as_str(), code.as_str()),
+            ];
+            let project = super::records::resolved("between", &files);
+            for name in ["load", "load_all"] {
+                let question = asked_in(name, &paths[0], scope);
+                let answer = serde_json::to_value(project.ask(question)).unwrap();
+                if answer["completeness"]["complete"] != complete {
+                    wrong.push(format!(
+                        "{folder}{body} {name}: expected complete {complete}"
+                    ));
+                }
+            }
+        }
+    };
+    for (ending, between, picks, written) in [
+        ("ts", &ts[..], vec!["d[k]"], vec!["d['x']", "d[0]", "d.x"]),
+        (
+            "py",
+            &py[..],
+            vec!["T[k]", "getattr(o, k)"],
+            vec!["T['x']", "T[0]", "getattr(o, 'x')"],
+        ),
+    ] {
+        let handed = match ending {
+            "py" => "operator.call",
+            _ => "Reflect.apply",
+        };
+        for form in between {
+            // A computed key between is a pick of its own.
+            let own_pick = form.contains("[j]");
+            for pick in &picks {
+                let of = form.replace('R', &format!("{pick}()"));
+                ask(ending, &format!("{of}();"), false);
+                ask(ending, &format!("{of}()();"), false);
+                ask(ending, &format!("{handed}({of}, null);"), false);
+            }
+            // A chain that starts at the same place as its pick: with a written key, the last
+            // call is a call of a value.
+            for pick in &written {
+                if !form.starts_with('(') && !own_pick {
+                    let of = form.replace('R', &format!("{pick}()"));
+                    ask(ending, &format!("{of}()();"), true);
+                }
+            }
+        }
+    }
+    assert_eq!(wrong, Vec::<String>::new());
+}

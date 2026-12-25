@@ -71,6 +71,20 @@ pub(super) fn join(dir: &str, rest: &str) -> Option<String> {
     Some(parts.join("/"))
 }
 
+/// Whether the written path ends in `.`, `..` or `/`, which only a folder can be.
+pub(super) fn names_a_folder(written: &str) -> bool {
+    matches!(written.rsplit('/').next(), Some("" | "." | ".."))
+}
+
+/// [`join`], keeping a `/` at the end where the written path names a folder.
+pub(super) fn joined(dir: &str, written: &str) -> Option<String> {
+    let mut path = join(dir, written)?;
+    if names_a_folder(written) {
+        path.push('/');
+    }
+    Some(path)
+}
+
 pub(super) fn parent(path: &str) -> &str {
     path.rsplit_once('/').map_or("", |(dir, _)| dir)
 }
@@ -147,7 +161,7 @@ pub(super) fn tsconfig<'a>(
                 let targets = targets.as_array().into_iter().flatten();
                 let targets = targets
                     .filter_map(|t| t.as_str())
-                    .filter_map(|t| join(&from, t))
+                    .filter_map(|t| joined(&from, t))
                     .collect();
                 (pattern, targets)
             })
