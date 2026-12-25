@@ -3096,6 +3096,34 @@ fn exp_cov_003_a_place_stays_named_when_another_file_passes_its_module_on() {
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
+/// EXP-COV-003, ZEXP-153: the answer about a name that only `\N{..}` spells stays partial.
+#[test]
+fn exp_cov_003_a_name_that_an_escape_only_names_keeps_the_answer_open() {
+    let files = [
+        ("app/__init__.py", ""),
+        (
+            "app/a.py",
+            "def café():\n    pass\n\n\ndef cafés():\n    pass\n",
+        ),
+        ("reg.py", "def register(x):\n    pass\n"),
+        (
+            "use.py",
+            "from reg import register\nregister('caf\\N{LATIN SMALL LETTER E WITH ACUTE}')\n",
+        ),
+    ];
+    let project = resolved("named-escape", &files);
+    let question = || in_file("café", "app/a.py");
+    for question in [question(), with(question(), "scope", json!(["app"]))] {
+        let result = project.ask(question);
+        assert_eq!(result.status, Status::Partial);
+    }
+    let places = unresolved(&project.ask(question())).0;
+    assert!(
+        places.iter().any(|at| at.starts_with("use.py:2:")),
+        "{places:?}"
+    );
+}
+
 /// EXP-COV-003, ZEXP-153: a file is read only if the name is in it once its escapes are decoded, so
 /// no other escape in it may hide the one that spells the name.
 #[test]
@@ -3117,6 +3145,24 @@ fn exp_cov_003_a_name_spelled_with_escapes_is_found_beside_any_other_escape() {
         (typescript, "// \\u{\nconst x = '\\x70arse';\n// }\n"),
         (typescript, r"const x = 'p\a\x72se';"),
     ] {
+        assert!(
+            wanted.places(grammar, text.as_bytes()).is_some(),
+            "{text:?}"
+        );
+    }
+    // A letter outside ASCII may be only named, and `\N{..}` then says no more than that.
+    for (name, grammar, text) in [
+        (
+            "café",
+            python,
+            r"x = 'caf\N{LATIN SMALL LETTER E WITH ACUTE}'",
+        ),
+        ("α", python, r"x = '\N{GREEK SMALL LETTER ALPHA}'"),
+        ("α", python, r"x = b'\N{BULLET}.é'"),
+        ("pé", python, r"x = '\uff50é#\160'"),
+        ("parse", typescript, r"<a b=0\uff50arse"),
+    ] {
+        let wanted = Wanted::new(&BTreeSet::from([name.to_owned()]));
         assert!(
             wanted.places(grammar, text.as_bytes()).is_some(),
             "{text:?}"

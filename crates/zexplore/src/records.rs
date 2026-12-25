@@ -83,9 +83,13 @@ impl Wanted {
         let may_have = is_default
             || has_it(bytes)
             // An escape of a number can stand for a letter. Most files that have one, as in a
-            // colour code, have no name even then, so it is worth decoding before reading.
-            || memchr::memchr_iter(b'\\', bytes).any(|at| may_hide(bytes, at))
-                && has_it(unescaped(grammar, bytes).as_bytes())
+            // colour code, have no name even then, so it is worth decoding before reading. Only a
+            // text that decodes to plain ASCII is passed over: what words another one holds is for
+            // the reader to say.
+            || memchr::memchr_iter(b'\\', bytes).any(|at| may_hide(bytes, at)) && {
+                let decoded = unescaped(grammar, bytes);
+                !decoded.is_ascii() || has_name(decoded.as_bytes())
+            }
             || memchr::memchr(b'\\', bytes).is_some() && {
                 // In a string of TypeScript `par\se` is `parse`.
                 let kept = bytes.iter().filter(|b| **b != b'\\');
