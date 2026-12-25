@@ -310,7 +310,7 @@ fn from_label(label: &Value, facts: &FileFacts) -> Edge {
         },
         outcome,
         whole: false,
-        only: false,
+        only_offered: false,
     }
 }
 

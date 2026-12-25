@@ -87,6 +87,24 @@ fn exp_cov_003_an_export_of_the_module_itself_hides_what_a_star_brings() {
             "{erased}"
         );
     }
+    // What the compiler drops does not hide, also where the name leads to a function.
+    for dropped in [
+        "export * from './legacy';\nexport type { parseConfig } from './types';\n",
+        "export * from './legacy';\nimport type { parseConfig } from './types';\n\
+         export { parseConfig };\n",
+        "export * from './legacy';\nexport namespace parseConfig { export type T = string; }\n",
+    ] {
+        let types = "export function parseConfig(t: string) { return t; }\n";
+        let changed = [
+            ("legacy.ts", legacy),
+            ("types.ts", types),
+            ("index.ts", dropped),
+        ];
+        assert!(
+            is_open(MODULE, &changed, "parseConfig", "legacy.ts"),
+            "{dropped}"
+        );
+    }
     // Two stars with one name count as offered.
     let both = "export * from './config';\nexport * from './legacy';\n";
     let changed = [("legacy.ts", legacy), ("index.ts", both)];
@@ -206,6 +224,42 @@ fn exp_cov_003_a_module_that_may_hold_more_than_it_shows_stays_open() {
             &[("config.ts", config("export const = ;\n"))],
         ),
         (
+            "a list that exports a variable",
+            &[(
+                "config.ts",
+                config("let later = () => 1;\nexport { later };\n"),
+            )],
+        ),
+        (
+            "an export assignment of a constant",
+            &[(
+                "index.ts",
+                "export * from './config';\nconst made = () => 1;\nexport = made;\n".into(),
+            )],
+        ),
+        (
+            "nothing but a star from outside",
+            &[("index.ts", "export * from 'somewhere';\n".into())],
+        ),
+        (
+            "a star from a package that is found by a guess",
+            &[
+                (
+                    "package.json",
+                    "{\"private\":true,\"workspaces\":[\"pkg\"]}".into(),
+                ),
+                (
+                    "pkg/package.json",
+                    "{\"name\":\"lib\",\"main\":\"dist/index.js\"}".into(),
+                ),
+                ("pkg/src/index.ts", "export function later() {}\n".into()),
+                (
+                    "index.ts",
+                    "export * from './config';\nexport * from 'lib';\n".into(),
+                ),
+            ],
+        ),
+        (
             "a module that is kept",
             &[("loader.ts", run("", "register(all);\n"))],
         ),
@@ -224,13 +278,47 @@ fn exp_cov_003_a_module_that_may_hold_more_than_it_shows_stays_open() {
     assert_eq!(wrong, [""; 0]);
 }
 
-/// The rule is said for functions directly in a module. A method stays open to every such call.
+/// A file that the question's scope leaves out can still change what the call reaches, and
+/// nothing in the scope says so.
 #[test]
-fn exp_cov_003_a_method_stays_open_to_a_closed_call() {
-    let other = "export class Box {\n  unpack() {}\n}\n";
-    let changed = [("box.ts", other)];
+fn exp_iso_001_a_module_outside_the_scope_still_has_to_be_closed() {
+    let index = "export * from '../lib/config';\n";
+    let other = "export function unrelated() {}\nunrelated();\n";
+    let ask = |more: &str| {
+        let config = format!("{CONFIG}{more}");
+        let files = [
+            ("lib/config.ts", config.as_str()),
+            ("app/index.ts", index),
+            ("app/loader.ts", NAMESPACE),
+            ("app/other.ts", other),
+        ];
+        let question = with(
+            in_file("unrelated", "app/other.ts"),
+            "scope",
+            json!(["app"]),
+        );
+        resolved("closed", &files).ask(question).status != Status::Complete
+    };
+    assert!(!ask(""), "the control");
+    for more in [
+        "eval('parseConfig = make()');\n",
+        "Function('return 1')();\n",
+        "export const = ;\n",
+    ] {
+        assert!(ask(more), "{more}");
+    }
+}
+
+/// The rule is said for functions directly in a module. A method and a nested function stay open
+/// to every such call.
+#[test]
+fn exp_cov_003_only_a_function_directly_in_a_module_is_ruled_out() {
+    let box_ = "export class Box {\n  unpack() {}\n}\n\
+                export function outer() {\n  function inner() {}\n  inner();\n}\n";
+    let changed = [("box.ts", box_)];
     assert!(is_open(MODULE, &changed, "unpack", "box.ts"));
-    assert!(!is_open(MODULE, &changed, "unrelated", "other.ts"));
+    assert!(is_open(MODULE, &changed, "inner", "box.ts"));
+    assert!(!is_open(MODULE, &changed, "outer", "box.ts"));
 }
 
 #[test]

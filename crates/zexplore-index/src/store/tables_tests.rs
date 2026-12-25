@@ -87,7 +87,7 @@ fn edge(kind: EdgeKind, line: u32, column: u32, from: Option<usize>, outcome: Ou
         outcome,
         class,
         whole: false,
-        only: false,
+        only_offered: false,
     }
 }
 fn exact(path: &str) -> Outcome {
@@ -597,7 +597,7 @@ fn exp_cov_003_a_call_that_is_open_to_its_candidates_only_is_listed_under_them()
             complete: true,
         },
     );
-    call.only = true;
+    call.only_offered = true;
     let mut code = code();
     code[2].2 = vec![call];
     build(&dir, &code);

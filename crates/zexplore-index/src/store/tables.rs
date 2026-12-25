@@ -231,7 +231,7 @@ const CLOSED: u8 = 0;
 const OPEN: u8 = 1;
 const OPEN_FOR_ANY: u8 = 2;
 /// Open, but only to the symbols that are candidates: nothing else can run there.
-const OPEN_FOR_THESE: u8 = 3;
+const OPEN_FOR_OFFERED: u8 = 3;
 // What lies at a path. Its content is a digest, or the commit of a submodule.
 const FILE: u8 = 0;
 const LINK: u8 = 1;
@@ -353,16 +353,16 @@ struct EdgeRow {
     target: Option<i64>,
     /// Whether a module that the edge may lead to is passed on there.
     whole: bool,
-    /// Whether the call is open to its candidates only, see [`Edge::only`].
-    only: bool,
+    /// See [`Edge::only_offered`].
+    only_offered: bool,
     candidates: BTreeSet<i64>,
 }
 
 impl EdgeRow {
     fn open(&self) -> u8 {
         let for_any = [Reason::ComputedName, Reason::EvaluatedCode];
-        if self.only {
-            OPEN_FOR_THESE
+        if self.only_offered {
+            OPEN_FOR_OFFERED
         } else if for_any
             .map(|r| UNRESOLVED + number(&REASONS, r))
             .contains(&self.outcome)
@@ -876,7 +876,7 @@ impl Update<'_> {
             class: number(&CLASSES, edge.class),
             target,
             whole: edge.whole,
-            only: edge.only,
+            only_offered: edge.only_offered,
             candidates,
         };
         Ok(((at.line, at.column, number(&KINDS, edge.kind)), row))
@@ -909,7 +909,7 @@ impl Update<'_> {
                 class: r.get(9)?,
                 target: r.get(10)?,
                 whole: r.get(11)?,
-                only: r.get::<_, u8>(12)? == OPEN_FOR_THESE,
+                only_offered: r.get::<_, u8>(12)? == OPEN_FOR_OFFERED,
                 candidates: BTreeSet::new(),
             };
             Ok(((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?), row))

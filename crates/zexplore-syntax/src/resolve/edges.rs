@@ -31,7 +31,7 @@ enum Answer {
     External,
     Unresolved(Reason),
     /// Not known which, and nothing but one of these.
-    Only(Reason, Vec<Item>),
+    Offered(Reason, Vec<Item>),
     /// The source does not say whether these are meant at all.
     Among(Reason, Vec<Item>),
 }
@@ -175,7 +175,7 @@ impl World<'_> {
                     _ => None,
                 };
                 let answer = match closed {
-                    Some(items) => Answer::Only(reason, items),
+                    Some(items) => Answer::Offered(reason, items),
                     None => Answer::Unresolved(reason),
                 };
                 self.emit(EdgeKind::Calls, name, from, answer, out);
@@ -1709,7 +1709,9 @@ impl World<'_> {
             (outcome, EvidenceClass::Unresolved)
         };
         let meant = match &answer {
-            Answer::To(items, _) | Answer::Among(_, items) | Answer::Only(_, items) => &items[..],
+            Answer::To(items, _) | Answer::Among(_, items) | Answer::Offered(_, items) => {
+                &items[..]
+            }
             Answer::Dispatch(_, candidates, _) => candidates,
             _ => &[],
         };
@@ -1740,11 +1742,11 @@ impl World<'_> {
             }
             _ => false,
         };
-        let only = matches!(answer, Answer::Only(..));
+        let only_offered = matches!(answer, Answer::Offered(..));
         let (outcome, class) = match answer {
             Answer::Nothing => return,
             Answer::Among(reason, items) => among(reason, &items),
-            Answer::Only(reason, items) => {
+            Answer::Offered(reason, items) => {
                 let mut candidates: Vec<Target> = targets(&items);
                 candidates.sort();
                 candidates.dedup();
@@ -1794,7 +1796,7 @@ impl World<'_> {
             outcome,
             whole,
             class,
-            only,
+            only_offered,
         });
     }
 
