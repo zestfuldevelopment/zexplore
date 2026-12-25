@@ -929,7 +929,18 @@ fn is_changed(key: &Key, path: &str, old: &Memory, new: &Memory) -> bool {
             let of_scopes = facts.scopes.iter().filter(|s| s.reassigned.contains(name));
             let elsewhere = facts.assigned_members.contains(name);
             let property = facts.replaced_properties.contains(name);
-            vec![format!("{elsewhere} {property} {}", of_scopes.count())]
+            let patched = facts.patched_members.contains(name);
+            vec![format!(
+                "{elsewhere} {property} {patched} {}",
+                of_scopes.count()
+            )]
+        }),
+        Key::Rewritten => differs(&|facts| {
+            let all = (&facts.rewritten, &facts.replaced_modules);
+            let none = all.0.is_empty() && all.1.is_empty();
+            // What a name there stands for is by the file's imports.
+            let imports = (!none).then_some(&facts.imports);
+            vec![format!("{all:?} {imports:?}")]
         }),
         Key::Cycle(_) => differs(&|facts| facts.imports.iter().map(|i| format!("{i:?}")).collect()),
     }
