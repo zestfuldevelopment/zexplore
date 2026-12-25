@@ -84,6 +84,7 @@ fn edge(kind: EdgeKind, line: u32, column: u32, from: Option<usize>, outcome: Ou
         outcome,
         class,
         whole: false,
+        only: false,
     }
 }
 fn exact(path: &str) -> Outcome {
@@ -561,18 +562,9 @@ fn exp_cov_003_an_unresolved_site_is_open_even_if_all_its_candidates_are_known()
         };
         let named = "src/main.py:1 Ambiguous, src/plugin.py:2 UntypedReceiver";
         assert_eq!(ask(Open::Named("parse_config"), 9), (2, named.into()));
-        // A call by a computed name with all its candidates known is open to those only.
-        let any = "src/main.py:3 EvaluatedCode";
-        assert_eq!(ask(Open::ForAnySubject, 9), (1, any.into()));
-        let these = "src/main.py:2 ComputedName, src/main.py:5 ComputedName";
-        let parse_config = view.definitions("parse_config").unwrap();
-        let candidate = parse_config.iter().find(|d| d.path == "src/config.py");
-        let candidate = candidate.unwrap().key;
-        assert_eq!(ask(Open::Among(Some(candidate)), 9), (2, these.into()));
-        assert_eq!(ask(Open::Among(None), 9), (2, these.into()));
-        let other = parse_config.iter().find(|d| d.path != "src/config.py");
-        let other = other.unwrap().key;
-        assert_eq!(ask(Open::Among(Some(other)), 9), (0, String::new()));
+        let any = "src/main.py:2 ComputedName, src/main.py:3 EvaluatedCode, \
+                   src/main.py:5 ComputedName";
+        assert_eq!(ask(Open::ForAnySubject, 9), (3, any.into()));
         let all = "src/main.py:1 Ambiguous, src/main.py:2 ComputedName, \
                    src/main.py:3 EvaluatedCode, src/main.py:4 FunctionValue, \
                    src/main.py:5 ComputedName, \
@@ -582,7 +574,40 @@ fn exp_cov_003_an_unresolved_site_is_open_even_if_all_its_candidates_are_known()
         let first = "src/main.py:1 Ambiguous";
         assert_eq!(ask(Open::All, 1), (6, first.into()));
         assert_eq!(ask(Open::Named("parse_config"), 1), (2, first.into()));
-        assert_eq!(ask(Open::ForAnySubject, 0), (1, String::new()));
+        assert_eq!(ask(Open::ForAnySubject, 0), (3, String::new()));
+    });
+}
+
+/// EXP-COV-003: a call by a computed name whose receiver shows all it can run is open to those
+/// only. A similarly named function beside the candidate is not held open by it.
+#[test]
+fn exp_cov_003_a_call_that_is_open_to_its_candidates_only_is_listed_under_them() {
+    let dir = Dir::new("only");
+    let mut call = edge(
+        EdgeKind::Calls,
+        2,
+        1,
+        None,
+        Outcome::Unresolved {
+            reason: Reason::ComputedName,
+            candidates: vec![target("src/config.py", "parse_config")],
+            complete: true,
+        },
+    );
+    call.only = true;
+    let mut code = code();
+    code[2].2 = vec![call];
+    build(&dir, &code);
+    with_view(&dir, |view| {
+        let total = |which| view.open_sites(which, 9, |_| true).unwrap().total;
+        let found = view.definitions("parse_config").unwrap();
+        let candidate = found.iter().find(|d| d.path == "src/config.py");
+        let other = found.iter().find(|d| d.path != "src/config.py");
+        let (candidate, other) = (candidate.unwrap().key, other.unwrap().key);
+        assert_eq!(total(Open::ForAnySubject), 0);
+        assert_eq!(total(Open::Among(Some(candidate))), 1);
+        assert_eq!(total(Open::Among(Some(other))), 0);
+        assert_eq!(total(Open::Among(None)), 1);
     });
 }
 

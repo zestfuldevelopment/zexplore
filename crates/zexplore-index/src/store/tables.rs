@@ -328,8 +328,8 @@ pub enum Open<'a> {
     Named(&'a str),
     /// Those that may reach any subject: evaluated code and computed names.
     ForAnySubject,
-    /// Those that list their candidates as all there is, and have this definition among them.
-    /// Without one, all that list them so.
+    /// Those that are open to their candidates only, and have this definition among them.
+    /// Without one, all that are open so.
     Among(Option<DefinitionKey>),
     /// All of them, for a subject that escapes as a value and may be reached by any name.
     All,
@@ -353,21 +353,21 @@ struct EdgeRow {
     target: Option<i64>,
     /// Whether a module that the edge may lead to is passed on there.
     whole: bool,
+    /// Whether the call is open to its candidates only, see [`Edge::only`].
+    only: bool,
     candidates: BTreeSet<i64>,
 }
 
 impl EdgeRow {
     fn open(&self) -> u8 {
         let for_any = [Reason::ComputedName, Reason::EvaluatedCode];
-        if for_any
+        if self.only {
+            OPEN_FOR_THESE
+        } else if for_any
             .map(|r| UNRESOLVED + number(&REASONS, r))
             .contains(&self.outcome)
         {
-            let is_computed = self.outcome == UNRESOLVED + number(&REASONS, Reason::ComputedName);
-            match is_computed && self.complete {
-                true => OPEN_FOR_THESE,
-                false => OPEN_FOR_ANY,
-            }
+            OPEN_FOR_ANY
         } else if self.outcome >= UNRESOLVED || (self.outcome == DISPATCH && !self.complete) {
             // An unresolved site stays open even if all its candidates are known, because the
             // source does not say which one runs.
@@ -876,6 +876,7 @@ impl Update<'_> {
             class: number(&CLASSES, edge.class),
             target,
             whole: edge.whole,
+            only: edge.only,
             candidates,
         };
         Ok(((at.line, at.column, number(&KINDS, edge.kind)), row))
@@ -896,7 +897,7 @@ impl Update<'_> {
     fn edge_rows(&self, file: i64) -> Result<BTreeMap<At, EdgeRow>, OpenError> {
         let mut find = self.0.prepare_cached(
             "SELECT line, column, kind, n, name, alias, from_definition, outcome, complete, class,
-                 target, whole FROM edge WHERE file = ?",
+                 target, whole, open FROM edge WHERE file = ?",
         )?;
         let row = |r: &Row| {
             let row = EdgeRow {
@@ -908,6 +909,7 @@ impl Update<'_> {
                 class: r.get(9)?,
                 target: r.get(10)?,
                 whole: r.get(11)?,
+                only: r.get::<_, u8>(12)? == OPEN_FOR_THESE,
                 candidates: BTreeSet::new(),
             };
             Ok(((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?), row))

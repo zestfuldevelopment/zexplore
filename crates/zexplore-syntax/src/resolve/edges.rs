@@ -1692,6 +1692,7 @@ impl World<'_> {
             }
             _ => false,
         };
+        let only = matches!(answer, Answer::Only(..));
         let (outcome, class) = match answer {
             Answer::Nothing => return,
             Answer::Among(reason, items) => among(reason, &items),
@@ -1745,6 +1746,7 @@ impl World<'_> {
             outcome,
             whole,
             class,
+            only,
         });
     }
 

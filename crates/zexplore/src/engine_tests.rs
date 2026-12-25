@@ -308,6 +308,7 @@ fn from_label(label: &Value, facts: &FileFacts) -> Edge {
         },
         outcome,
         whole: false,
+        only: false,
     }
 }
 
@@ -485,10 +486,12 @@ fn exp_acc_001_answers_agree_with_the_labels_of_the_fixtures() {
             graded += 1;
         }
     }
-    // The labels allow more here: the engine does not expand macros. This index is built from the
-    // labelled edges, so a call by a computed name is open only to the candidates that the label
-    // says are all, as in `getattr(legacy, ...)`.
+    // The labels allow more here. Someone who reads `getattr(legacy, ...)` or `handlers[name]` sees
+    // that it cannot reach this symbol, and the engine does not. Nor does it expand macros.
     let expected = [
+        "python-similar-names references-line-parser unresolved_sites",
+        "python-similar-names references-line-parser unresolved_sites",
+        "typescript-similar-names references-line-parser unresolved_sites",
         "rust-similar-names define-parse-config unexpanded_macros",
         "rust-similar-names define-absent unexpanded_macros",
     ];

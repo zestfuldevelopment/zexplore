@@ -76,4 +76,9 @@ pub struct Edge {
     /// on with all that it offers.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub whole: bool,
+    /// The candidates are all that this call by a computed name can run, as its receiver shows,
+    /// so that it is open to those only (ZEXP-116). A complete list of candidates alone does not
+    /// say this.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub only: bool,
 }
