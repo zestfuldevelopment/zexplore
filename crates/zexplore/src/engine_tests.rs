@@ -67,10 +67,13 @@ fn unknown(reason: &str) -> Value {
 
 impl Project {
     fn empty(name: &str) -> Project {
+        Project::empty_in(&std::env::temp_dir(), name)
+    }
+    fn empty_in(base: &Path, name: &str) -> Project {
         // Tests run at the same time, and two may choose the same name.
         static NEXT: AtomicUsize = AtomicUsize::new(0);
         let (process, number) = (std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed));
-        let dir = std::env::temp_dir().join(format!("zx-engine-{process}-{number}-{name}"));
+        let dir = base.join(format!("zx-engine-{process}-{number}-{name}"));
         fs::create_dir_all(dir.join("files")).unwrap();
         fs::create_dir(dir.join("index")).unwrap();
         let worktree = || Worktree {
@@ -1101,6 +1104,93 @@ fn exp_plat_002_a_collision_is_named_and_nothing_is_complete() {
         project.ask(narrow(definitions("absent"))).status,
         Status::Complete
     );
+}
+
+/// The second name that Windows keeps for a folder with a long one, such as `RUNNER~1`.
+#[cfg(windows)]
+fn short_name(folder: &Path) -> PathBuf {
+    use std::os::windows::process::CommandExt;
+    // `cmd` reads its line in its own way, so it is given as it stands.
+    let out = std::process::Command::new("cmd")
+        .raw_arg(r#"/D /C for %I in ("%ZX_FOLDER%") do @echo %~sI"#)
+        .env("ZX_FOLDER", folder)
+        .output()
+        .unwrap();
+    let error = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{error}");
+    PathBuf::from(String::from_utf8(out.stdout).unwrap().trim())
+}
+
+/// EXP-PLAT-002: a project that is opened by its short name is the same project: the same files, the
+/// same digest and the same answer.
+#[cfg(windows)]
+#[test]
+fn exp_plat_002_a_short_name_opens_the_same_project() {
+    // The drive of the test folders may keep no short names. The temp folder of the user is on the
+    // system drive, which does. With neither, nothing is tried here, and that is a failure.
+    let user = std::env::var_os("LOCALAPPDATA").map(|dir| Path::new(&dir).join("Temp"));
+    let bases = [Some(std::env::temp_dir()), user];
+    let found = bases.into_iter().flatten().find_map(|base| {
+        let project = Project::empty_in(&base, "a folder with a long name");
+        // The temp folder can be written with a short name already.
+        let full = fs::canonicalize(&project.engine.worktree.root).unwrap();
+        let full = full.to_str().unwrap();
+        let long = PathBuf::from(full.strip_prefix(r"\\?\").unwrap_or(full));
+        let short = short_name(&long);
+        (short != long).then_some((project, long, short))
+    });
+    let (mut project, long, short) = found.expect("a drive that keeps short names");
+    println!("long {} short {}", long.display(), short.display());
+    assert!(short.to_str().unwrap().contains('~'), "{}", short.display());
+
+    project.engine.worktree.root = long;
+    project.write("app/util.py", "def load():\n    pass\n");
+    let uses = "from util import load\n\ndef go():\n    load()\n";
+    project.write("app/main.py", uses);
+    project.git(&["init", "-q"]);
+    // As the files are written, whatever the system's Git is set to.
+    project.git(&["config", "core.autocrlf", "false"]);
+    project.git(&["add", "-A"]);
+    project.git(&["commit", "-q", "-m", "x"]);
+    let update = |project: &Project| {
+        let worktree = Worktree {
+            root: project.engine.worktree.root.clone(),
+            grant: Scope::whole(),
+            outer_ignore_rules: String::new(),
+        };
+        let index = project.engine.index.clone();
+        let updater = Updater { worktree, index };
+        let updated = updater.update(Default::default()).unwrap();
+        (updated, updater.configuration())
+    };
+    let seen = |project: &Project| {
+        let listing = project.engine.worktree.list(None).unwrap();
+        assert!(listing.git_error.is_none(), "{:?}", listing.git_error);
+        let digest = zexplore_index::worktree::digest(&listing.entries);
+        let mut answer = serde_json::to_value(project.ask(references("load"))).unwrap();
+        // How long it took is not part of the answer.
+        answer.as_object_mut().unwrap().remove("usage");
+        (listing.entries, listing.content_state, digest, answer)
+    };
+    let (first, configuration) = update(&project);
+    project.engine.configuration = configuration.clone();
+    let by_long = seen(&project);
+    // Something to compare: the files are those of a commit, and the use is found.
+    assert_eq!(by_long.1, ContentState::ExactCommit);
+    assert_eq!(by_long.3["status"], "complete", "{}", by_long.3);
+    assert!(
+        by_long.3.to_string().contains("app/main.py"),
+        "{}",
+        by_long.3
+    );
+
+    project.engine.worktree.root = short;
+    assert_eq!(seen(&project), by_long);
+    // The index of the long name serves the short one, and nothing in it is out of date.
+    let (second, same) = update(&project);
+    assert_eq!(same, configuration);
+    assert_eq!(second.generation, first.generation);
+    assert_eq!((second.files_parsed, second.files_resolved), (0, 0));
 }
 
 /// EXP-COV-002: the path of the target can lie outside the requested scope. It is there.
