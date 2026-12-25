@@ -433,6 +433,19 @@ fn exp_cov_003_a_path_that_may_mean_another_file_stays_open() {
             wrong.push(from.to_owned());
         }
     }
+    // Nor does a folder of that name beside the file make it relative: `paths` says what it means.
+    let beside = loader("lib/index");
+    let changed = [
+        ("loader.ts", beside.as_str()),
+        (
+            "tsconfig.json",
+            r#"{"compilerOptions":{"paths":{"lib/*":["./*"]}}}"#,
+        ),
+        ("lib/index.ts", empty),
+    ];
+    if !is_open(MODULE, &changed, "unrelated", "other.ts") {
+        wrong.push("lib/index with a folder of that name beside".to_owned());
+    }
     // The same one module further in.
     let further = "export * from './config';\nexport * from './more';\n";
     let changed = [("index.ts", further), ("more.ts", empty)];
