@@ -126,6 +126,12 @@ pub fn default_values(grammar: Grammar, source: &[u8]) -> Vec<Range<Position>> {
     found.into_iter().map(place).collect()
 }
 
+/// A file with the escapes of its language decoded all at once. A name that [`written`] finds only
+/// by decoding a string or an identifier is in it.
+pub fn unescaped(grammar: Grammar, source: &[u8]) -> String {
+    decode(&String::from_utf8_lossy(source), grammar.language())
+}
+
 /// A text of any kind with the escapes of JavaScript decoded.
 pub fn without_escapes(text: &str) -> String {
     decode(text, Language::TypeScript)
@@ -632,6 +638,14 @@ fn named(name: &str) -> char {
     }
 }
 
+/// The name in `{..}` at the start of the text, if it can be the name of a character.
+fn character_name(text: &str) -> Option<&str> {
+    let inside = text.strip_prefix('{')?;
+    let in_name = |c: char| c.is_ascii_alphanumeric() || c == ' ' || c == '-';
+    let end = inside.find(|c| !in_name(c))?;
+    inside[end..].starts_with('}').then(|| &inside[..end])
+}
+
 /// The text that a string or a name stands for.
 fn decode(text: &str, language: Language) -> String {
     let python = language == Language::Python;
@@ -650,9 +664,11 @@ fn decode(text: &str, language: Language) -> String {
         // The number and how much of `body` it takes.
         let number = match kind {
             'x' => Some((&body[..digits(body, 2, 16)], 16, 0)),
+            // An escape that has no end takes nothing after it along, wherever a `}` comes next.
             'u' if !python && body.starts_with('{') => {
-                let end = body.find('}').unwrap_or(body.len());
-                Some((&body[1..end], 16, 1 + usize::from(end < body.len())))
+                let end = 1 + digits(&body[1..], usize::MAX, 16);
+                let is_closed = body[end..].starts_with('}');
+                is_closed.then(|| (&body[1..end], 16, 2))
             }
             'u' => Some((&body[..digits(body, 4, 16)], 16, 0)),
             'U' if python => Some((&body[..digits(body, 8, 16)], 16, 0)),
@@ -686,10 +702,11 @@ fn decode(text: &str, language: Language) -> String {
             '\r' => rest = body.strip_prefix('\n').unwrap_or(body),
             'n' | 'r' | 't' | 'b' | 'f' | 'v' => out.push(' '),
             'a' if python => out.push(' '),
-            'N' if python => {
-                let (name, after) = body.split_once('}').unwrap_or((body, ""));
-                out.push(named(name.trim_start_matches('{')));
-                rest = after;
+            // Likewise `\N{` without the name of a character and its `}`.
+            'N' if python && character_name(body).is_some() => {
+                let name = character_name(body).unwrap_or_default();
+                out.push(named(name));
+                rest = &body[name.len() + 2..];
             }
             '\\' | '\'' | '"' => out.push(kind),
             // Python keeps the backslash before any other character.

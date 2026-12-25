@@ -492,6 +492,8 @@ A tool cannot list a form of code that it does not know. It can still see that t
 
 Any other place makes the answer partial, and the reason names it. That the resolver recorded nothing there proves nothing.
 
+**The total counts places, not uses.** One use can be at two places. `getattr(x, "load")()` counts twice: at the call, which the parser takes to run any name, and at the string, which writes this one.
+
 **These need a record of their own,** whatever else the file says:
 
 - **A member in a pattern,** as in `const { parse } = config`. It reads a member and declares a variable.

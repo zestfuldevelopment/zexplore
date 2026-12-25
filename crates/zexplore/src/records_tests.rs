@@ -2919,3 +2919,284 @@ fn exp_fresh_004_no_place_is_shown_in_a_file_that_changes_during_the_query() {
     let others: Vec<_> = gaps.iter().filter(|gap| **gap != stale).collect();
     assert!(!others.iter().any(|gap| shown(gap)), "{others:?}");
 }
+
+/// EXP-COV-003, ZEXP-153: a partial answer names every place, also if another one is open already.
+#[test]
+fn exp_cov_003_a_place_without_a_record_is_named_beside_an_open_use() {
+    let python = (
+        "app/a.py",
+        "def load():\n    pass\n\n\ndef load_all():\n    pass\n",
+    );
+    let typescript = (
+        "app/a.ts",
+        "export function load() {}\nexport function loadAll() {}\n",
+    );
+    let python_use = ("app/use.py", "def g(x):\n    x.load()\n");
+    let typescript_use = (
+        "app/use.ts",
+        "export function g(x: any) {\n  x.load();\n}\n",
+    );
+    let cases = [
+        (
+            "the module",
+            python,
+            python_use,
+            (
+                "app/main.py",
+                "from app import a\nfrom ext import register\nregister(a)\n",
+            ),
+            3,
+        ),
+        (
+            "its path as text",
+            python,
+            python_use,
+            (
+                "app/main.py",
+                "from ext import register\n\nregister('app.a')\n",
+            ),
+            3,
+        ),
+        (
+            "its names by a computed key",
+            python,
+            python_use,
+            (
+                "app/main.py",
+                "from app import a\ndef f(k):\n    return vars(a)[k]\n",
+            ),
+            3,
+        ),
+        (
+            "the namespace",
+            typescript,
+            typescript_use,
+            (
+                "app/main.ts",
+                "import * as ns from './a';\nimport { register } from 'ext';\nregister(ns);\n",
+            ),
+            3,
+        ),
+        (
+            "a member of the namespace by a computed key",
+            typescript,
+            typescript_use,
+            (
+                "app/main.ts",
+                "import * as ns from './a';\nexport function f(k: string) {\n  return ns[k];\n}\n",
+            ),
+            3,
+        ),
+    ];
+    let mut wrong = vec![];
+    for (what, module, open, main, line) in cases {
+        for (with_use, files) in [
+            (false, vec![module, main]),
+            (true, vec![module, main, open]),
+        ] {
+            let project = resolved("every-place", &files);
+            let result = project.ask(in_file("load", module.0));
+            let mut places = unresolved(&result).0;
+            for gap in gaps(&result) {
+                if let Gap::ComputedMember { sites, .. } = gap {
+                    places.extend(
+                        sites
+                            .iter()
+                            .map(|s| format!("{}:{}:", s.citation.path, s.at.line)),
+                    );
+                }
+            }
+            let has = |path: &str, line: usize| {
+                let start = format!("{path}:{line}:");
+                places.iter().any(|place| place.starts_with(&start))
+            };
+            let is_right = result.status == Status::Partial
+                && has(main.0, line)
+                && (!with_use || has(open.0, 2))
+                && places.iter().all(|place| !place.starts_with(module.0));
+            if !is_right {
+                wrong.push(format!("{what}, with an open use: {with_use}: {places:?}"));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// EXP-COV-003, ZEXP-153: what keeps an answer open in one file says nothing about a place in
+/// another, also when the question is about one folder.
+#[test]
+fn exp_cov_003_a_place_stays_named_when_another_file_passes_its_module_on() {
+    let module = "export function load() {}\nexport function loadAll() {}\n";
+    let open = ("app/o.ts", "export function run(o: any) { o.go(); }\n");
+    let registers = (
+        "app/h.ts",
+        "declare function register(x: any): void;\nregister(module);\n",
+    );
+    let loads = (
+        "app/h.ts",
+        "export function h(p: string) {\n  return import(p);\n}\n",
+    );
+    let passes_itself = format!("{module}register(module.exports);\n");
+    // Outside the folder a string may rename the symbol. The definition stands for that file.
+    let outside = ("far/s.ts", "export const key = 'load';\n");
+    let key = (
+        "app/s.ts",
+        "export const key = 'load';\nexport const other = 'loadAll';\n",
+    );
+    let picked = (
+        "app/s.ts",
+        "export type A = { load(): void; loadAll(): void };\nexport type B = Pick<A, 'load'>;\n\
+         export type C = Pick<A, 'loadAll'>;\n",
+    );
+    // The place that has to be named, and the files and folder of the question.
+    let cases = [
+        (
+            "a key",
+            "app/s.ts:1:",
+            vec![("app/a.ts", module), open, registers, key],
+            None,
+        ),
+        (
+            "a picked name",
+            "app/s.ts:2:",
+            vec![("app/a.ts", passes_itself.as_str()), open, picked],
+            None,
+        ),
+        (
+            "a folder, the module registered",
+            "app/a.ts:1:",
+            vec![("app/a.ts", module), open, registers, outside],
+            Some("app"),
+        ),
+        (
+            "a folder, a computed load",
+            "app/a.ts:1:",
+            vec![("app/a.ts", module), open, loads, outside],
+            Some("app"),
+        ),
+    ];
+    let mut wrong = vec![];
+    for (what, place, files, folder) in cases {
+        let project = resolved("every-place", &files);
+        let mut question = in_file("load", "app/a.ts");
+        if let Some(folder) = folder {
+            question = with(question, "scope", json!([folder]));
+        }
+        let result = project.ask(question);
+        let places = unresolved(&result).0;
+        let is_right = result.status == Status::Partial
+            && places.iter().any(|at| at.starts_with(place))
+            && places
+                .iter()
+                .all(|at| !at.starts_with("app/s.ts:") || at.starts_with(place));
+        if !is_right {
+            wrong.push(format!("{what}: {:?} {places:?}", result.status));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// EXP-COV-003, ZEXP-153: the answer about a name that only `\N{..}` spells stays partial.
+#[test]
+fn exp_cov_003_a_name_that_an_escape_only_names_keeps_the_answer_open() {
+    let files = [
+        ("app/__init__.py", ""),
+        (
+            "app/a.py",
+            "def café():\n    pass\n\n\ndef cafés():\n    pass\n",
+        ),
+        ("reg.py", "def register(x):\n    pass\n"),
+        (
+            "use.py",
+            "from reg import register\nregister('caf\\N{LATIN SMALL LETTER E WITH ACUTE}')\n",
+        ),
+    ];
+    let project = resolved("named-escape", &files);
+    let question = || in_file("café", "app/a.py");
+    for question in [question(), with(question(), "scope", json!(["app"]))] {
+        let result = project.ask(question);
+        assert_eq!(result.status, Status::Partial);
+    }
+    let places = unresolved(&project.ask(question())).0;
+    assert!(
+        places.iter().any(|at| at.starts_with("use.py:2:")),
+        "{places:?}"
+    );
+}
+
+/// EXP-COV-003, ZEXP-153: a file is read only if the name is in it once its escapes are decoded, so
+/// no other escape in it may hide the one that spells the name.
+#[test]
+fn exp_cov_003_a_name_spelled_with_escapes_is_found_beside_any_other_escape() {
+    let wanted = Wanted::new(&BTreeSet::from(["parse".to_owned()]));
+    let (python, typescript) = (Grammar::Python, Grammar::TypeScript);
+    for (grammar, text) in [
+        (python, r"x = '\x70arse'"),
+        (python, r"x = '\160arse'"),
+        (python, r"x = '\u0070arse'"),
+        (python, r"x = '\U00000070arse'"),
+        (python, r"x = '\N{LATIN SMALL LETTER P}arse'"),
+        (python, "x = 'pa\\\nrse'"),
+        (python, "# \\N{\nx = '\\x70arse'\n# }\n"),
+        (typescript, r"const x = '\x70arse';"),
+        (typescript, r"const x = '\u{70}arse';"),
+        (typescript, r"const x = p\u0061rse;"),
+        (typescript, r"const x = p\u{61}rse;"),
+        (typescript, "// \\u{\nconst x = '\\x70arse';\n// }\n"),
+        (typescript, r"const x = 'p\a\x72se';"),
+    ] {
+        assert!(
+            wanted.places(grammar, text.as_bytes()).is_some(),
+            "{text:?}"
+        );
+    }
+    // A letter outside ASCII may be only named, and `\N{..}` then says no more than that.
+    for (name, grammar, text) in [
+        (
+            "café",
+            python,
+            r"x = 'caf\N{LATIN SMALL LETTER E WITH ACUTE}'",
+        ),
+        ("α", python, r"x = '\N{GREEK SMALL LETTER ALPHA}'"),
+        ("α", python, r"x = b'\N{BULLET}.é'"),
+        ("pé", python, r"x = '\uff50é#\160'"),
+        ("parse", typescript, r"<a b=0\uff50arse"),
+    ] {
+        let wanted = Wanted::new(&BTreeSet::from([name.to_owned()]));
+        assert!(
+            wanted.places(grammar, text.as_bytes()).is_some(),
+            "{text:?}"
+        );
+    }
+    for (grammar, text) in [
+        (python, r"x = '\x70arsed'"),
+        (python, r"x = '\x1b[31mred\x1b[0m'"),
+        (typescript, r"const x = '\u001b[31mred';"),
+    ] {
+        assert!(
+            wanted.places(grammar, text.as_bytes()).is_none(),
+            "{text:?}"
+        );
+    }
+}
+
+/// EXP-COV-002, ZEXP-153: what holds the symbol is searched too, and a place that both searches
+/// find counts once, also beside evaluated code, where the total is counted apart from the list.
+#[test]
+fn exp_cov_002_a_place_found_for_the_symbol_and_for_its_namespace_counts_once() {
+    let files = [
+        (
+            "a.ts",
+            "export namespace N {\n  export function load() {}\n  export function loadAll() {}\n}\n\
+             register(module.exports);\n",
+        ),
+        ("e.ts", "export function e(s: string) {\n  eval(s);\n}\n"),
+    ];
+    let project = resolved("once", &files);
+    let (places, total) = unresolved(&project.ask(in_file("load", "a.ts")));
+    assert!(
+        places.iter().any(|at| at.starts_with("a.ts:5:")),
+        "{places:?}"
+    );
+    assert_eq!(total, places.len() as u64, "{places:?}");
+}
