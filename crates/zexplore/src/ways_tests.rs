@@ -29,7 +29,8 @@
 //! only that folder. There `app.first` is not at the top, so the resolver finds less than in most
 //! repositories. The cases are therefore asked again in a project of their own, see [`Layout`].
 //! `ZEXPLORE_ALONE` is how many cases each of those layouts takes, 100000 for all of the table that
-//! always runs. With it the other one takes only those layouts, and not the folders.
+//! always runs. With it the other one takes only those layouts, and not the folders, and
+//! `ZEXPLORE_LAYOUT` takes one of them alone: `Top`, `Src` or `NoPackageFile`.
 use super::*;
 use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
@@ -1940,6 +1941,23 @@ fn exp_cov_003_no_combination_of_every_way_hides_a_call() {
     let start = std::env::var("ZEXPLORE_START").map_or(0, |start| start.parse().unwrap());
     assert!(start < 6, "a start is a number from 0 to 5");
     eprintln!("start {start}");
+    let layouts = match std::env::var_os("ZEXPLORE_ALONE") {
+        Some(_) => &Layout::ALONE[..],
+        None => &[Layout::Folders],
+    };
+    let only = std::env::var("ZEXPLORE_LAYOUT").ok();
+    let layouts: Vec<Layout> = layouts
+        .iter()
+        .copied()
+        .filter(|layout| {
+            only.as_ref()
+                .is_none_or(|name| *name == format!("{layout:?}"))
+        })
+        .collect();
+    assert!(
+        !layouts.is_empty(),
+        "no layout of this run is called {only:?}"
+    );
     let mut columns = PAIRS.map(|pair| (pair, Fill::One)).to_vec();
     let threes: [&[usize]; 7] = [
         &[HAND, ENTER, USE],
@@ -1952,11 +1970,7 @@ fn exp_cov_003_no_combination_of_every_way_hides_a_call() {
     ];
     columns.extend(threes.map(|three| (three, Fill::InOnePlace(start))));
     columns.push((&[LOAD, ENTER], Fill::One));
-    let layouts = match std::env::var_os("ZEXPLORE_ALONE") {
-        Some(_) => &Layout::ALONE[..],
-        None => &[Layout::Folders],
-    };
-    check(build(&columns), layouts, true);
+    check(build(&columns), &layouts, true);
 }
 
 /// EXP-COV-003: nobody notices a table that runs nowhere.
