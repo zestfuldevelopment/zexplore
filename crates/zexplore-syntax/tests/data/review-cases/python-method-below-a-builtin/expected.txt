@@ -1,0 +1,3 @@
+# A `str` of the project has `load`, so a `str` that is handed in may be one. None has `save`.
+a.py:15 load calls Unresolved unresolved UntypedReceiver
+a.py:16 save calls Syntactic external

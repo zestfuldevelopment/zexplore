@@ -366,7 +366,12 @@ fn exp_det_001_the_number_of_threads_changes_nothing() {
     roots.extend(cases.map(|case| case.unwrap().path()));
     for root in roots {
         let files = files_below(&root.join("files"));
-        same(&root.to_string_lossy(), &Memory::read(&files));
+        let one = same(&root.to_string_lossy(), &Memory::read(&files));
+        // Equal rows can be equally wrong: a part of the setup that all threads share can be
+        // missing. The labelled cases need each part.
+        if root.join("expected.txt").exists() {
+            assert_eq!(unlabelled(&root, &one), None);
+        }
     }
     assert!(same("nothing", &Memory::of(&[])).is_empty());
 
@@ -1382,6 +1387,30 @@ fn site_of(line: &str) -> String {
     line.split(' ').take(2).collect::<Vec<_>>().join(" ")
 }
 
+/// How the edges differ from what `expected.txt` of the case says, if they do.
+fn unlabelled(case: &Path, resolved: &BTreeMap<String, Resolved>) -> Option<String> {
+    let expected = std::fs::read_to_string(case.join("expected.txt")).unwrap();
+    let expected: Vec<&str> = expected.lines().filter(|l| !l.starts_with('#')).collect();
+    let sites: BTreeSet<String> = expected.iter().map(|l| site_of(l)).collect();
+    // Anything about one of these names must be listed, wherever it is.
+    let names: BTreeSet<&str> = expected.iter().filter_map(|l| name_of(l)).collect();
+    let mut found: Vec<String> = resolved
+        .iter()
+        .flat_map(|(path, r)| r.edges.iter().map(move |e| line_of(path, e)))
+        .filter(|line| {
+            sites.contains(&site_of(line)) || name_of(line).is_some_and(|n| names.contains(n))
+        })
+        .collect();
+    let mut wanted: Vec<&str> = expected
+        .into_iter()
+        .filter(|l| !l.ends_with(" none"))
+        .collect();
+    found.sort();
+    wanted.sort();
+    let name = case.file_name().unwrap().to_string_lossy();
+    (found != wanted).then(|| format!("{name}\n  got {found:#?}\n  want {wanted:#?}"))
+}
+
 /// Each case that the review of PR 71 found, and its relatives in the other languages: two
 /// similarly named symbols, and in `expected.txt` the answer at each site that matters. A
 /// line that ends in `none` says that there is no edge. An edge for one of the listed names
@@ -1393,32 +1422,13 @@ fn exp_acc_001_each_case_of_the_review_gives_its_labelled_answer() {
         .map(|c| c.unwrap().path())
         .collect();
     cases.sort();
-    let mut wrong = Vec::new();
-    for case in &cases {
-        let expected = std::fs::read_to_string(case.join("expected.txt")).unwrap();
-        let expected: Vec<&str> = expected.lines().filter(|l| !l.starts_with('#')).collect();
-        let sites: BTreeSet<String> = expected.iter().map(|l| site_of(l)).collect();
-        // Anything about one of these names must be listed, wherever it is.
-        let names: BTreeSet<&str> = expected.iter().filter_map(|l| name_of(l)).collect();
-        let resolved = resolve(&Memory::read(&files_below(&case.join("files"))));
-        let mut found: Vec<String> = resolved
-            .iter()
-            .flat_map(|(path, r)| r.edges.iter().map(move |e| line_of(path, e)))
-            .filter(|line| {
-                sites.contains(&site_of(line)) || name_of(line).is_some_and(|n| names.contains(n))
-            })
-            .collect();
-        let mut wanted: Vec<&str> = expected
-            .into_iter()
-            .filter(|l| !l.ends_with(" none"))
-            .collect();
-        found.sort();
-        wanted.sort();
-        if found != wanted {
-            let name = case.file_name().unwrap().to_string_lossy();
-            wrong.push(format!("{name}\n  got {found:#?}\n  want {wanted:#?}"));
-        }
-    }
+    let wrong: Vec<String> = cases
+        .iter()
+        .filter_map(|case| {
+            let files = files_below(&case.join("files"));
+            unlabelled(case, &resolve(&Memory::read(&files)))
+        })
+        .collect();
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
