@@ -2888,6 +2888,46 @@ fn reviewed() -> Vec<Reviewed> {
             at: None,
             expected: Expected::Complete,
         },
+        Reviewed {
+            name: "what evaluated code returns is called",
+            files: &[FUNCTION, ("app/use.py", "def go(k):\n    eval(k)()\n")],
+            asked: "load",
+            at: Some(("app/use.py", 2, 5)),
+            expected: Expected::Named,
+        },
+        Reviewed {
+            name: "beside it, what a function of the project returns is called",
+            files: &[
+                FUNCTION,
+                (
+                    "app/use.py",
+                    "def evals():\n    return int\n\ndef go():\n    evals()()\n",
+                ),
+            ],
+            asked: "load",
+            at: None,
+            expected: Expected::Complete,
+        },
+        Reviewed {
+            name: "what a call by a computed name returns is called",
+            files: &[
+                FUNCTION,
+                ("app/use.py", "T = {}\n\ndef go(k):\n    T[k]()()\n"),
+            ],
+            asked: "load",
+            at: Some(("app/use.py", 4, 5)),
+            expected: Expected::Named,
+        },
+        Reviewed {
+            name: "beside it, what a call by a written key returns is called",
+            files: &[
+                FUNCTION,
+                ("app/use.py", "T = {}\n\ndef go():\n    T['x']()()\n"),
+            ],
+            asked: "load",
+            at: None,
+            expected: Expected::Complete,
+        },
     ]
 }
 
