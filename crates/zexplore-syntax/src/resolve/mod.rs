@@ -203,6 +203,7 @@ type Orders = HashMap<Item, (Option<Rc<[Ancestor]>>, Vec<Key>, bool)>;
 
 /// Every file, and what is worked out once for all lookups.
 struct World<'a> {
+    project: &'a dyn Project,
     files: Vec<File<'a>>,
     by_path: HashMap<String, usize>,
     python_dirs: Vec<String>,
@@ -280,6 +281,7 @@ impl<'a> World<'a> {
             .map(|(i, f)| (f.path.clone(), i))
             .collect();
         let mut world = World {
+            project,
             files,
             by_path,
             python_dirs: Vec::new(),

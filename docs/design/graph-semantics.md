@@ -152,6 +152,20 @@ A name in a comment, a string or a hidden local is a **text match**, never an ed
 
 A `dispatch` label may also have an incomplete list, for example when an implementation is generated and absent. `candidates_complete` is true when the source shows that nothing else labelled can be reached. It is always false for evaluated code and for modules imported by a computed name.
 
+### The file that a TypeScript import means
+
+A relative path, and a path that `paths` or `baseUrl` leads to, means what the compiler loads for it.
+
+- **A path that ends in `.`, `..` or `/` names a folder,** never the file of that name, unless the folder has its own `package.json`.
+- **A name without an extension** means a `.ts`, `.tsx` or `.d.ts` file before the folder of that name. `.mjs`, `.cjs` and `.jsx` are read as built from `.mts`, `.cts` and `.tsx`.
+
+**Not read** (ZE-M2):
+
+- **A folder's own `package.json`.** The link goes to the folder's index even if `main` there names another file. Where a file of the folder's name lies beside it, the link goes to that file, even for `./m/`.
+- **`moduleSuffixes` in a `tsconfig.json`,** so with it the link can be to the file without the suffix.
+- **The difference between the compiler and Node** where a `.d.ts` file and a folder have one name. The link is to the declarations, which Node does not read.
+- **Several files for one package import.** A `package.json` can name a different source by platform or condition. One is followed and the others are not seen, so an answer about another can be `complete` without the use. `paths` and `baseUrl` come first; then the `exports` conditions `source`, `types`, `import`, `default` and the rest by name, not as written; then, for the package root, the fields `types`, `typings`, `module` and `main`. `browser` and `react-native` are not read.
+
 ### Several definitions with one name
 
 A file can define `pick` and `pick~2`. **A use of `pick` is `exact` if, in every order in which the code as written can run, only one definition can be meant when the use runs.** If two or more can, it is `unresolvable`, and `candidates` lists all of them. This rule decides. The tables and examples below show common cases and are not complete.

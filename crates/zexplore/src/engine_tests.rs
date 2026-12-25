@@ -1860,3 +1860,207 @@ fn exp_cov_002_a_use_through_a_default_without_a_name_stays_open() {
     }
     assert_eq!(wrong, [""; 0]);
 }
+
+/// Each file has a function `start` of its own, so that the uses say which file was linked.
+const START: &str = "export function start() {}\n";
+
+/// The uses of `start` of `target` in `importer`, each with its evidence class.
+fn uses_in(project: &Project, target: &str, importer: &str) -> Vec<String> {
+    let result = project.ask(in_file("start", target));
+    let Some(Answer::References { sites, .. }) = &result.answer else {
+        panic!("not references")
+    };
+    let class = |site: &Reference| {
+        let class = serde_json::to_value(site.evidence.class).unwrap();
+        class.as_str().unwrap().to_string()
+    };
+    let inside = sites.iter().filter(|site| site.citation.path == importer);
+    inside.map(class).collect()
+}
+
+/// EXP-ACC-002: a path that ends in `.`, `..` or `/` names a folder. It was linked to the file of
+/// the folder's name, which neither the compiler nor Node loads for it.
+#[test]
+fn exp_acc_002_a_path_that_names_a_folder_is_never_the_file_of_that_name() {
+    let config = "{\"compilerOptions\": {\"paths\": {\"@dot\": [\"./app/.\"], \
+                  \"@slash\": [\"./app/\"], \"@x/*\": [\"./app/*\"]}}}";
+    let base = "{\"compilerOptions\": {\"baseUrl\": \"./\"}}";
+    // The configuration, the importing file, what it writes, and the folder that it names.
+    let cases = [
+        ("{}", "app/main.ts", ".", "app"),
+        ("{}", "app/main.ts", "./", "app"),
+        ("{}", "app/sub/main.ts", "..", "app"),
+        ("{}", "app/sub/main.ts", "../", "app"),
+        ("{}", "app/sub/deep/main.ts", "../..", "app"),
+        ("{}", "main.ts", "./app/", "app"),
+        ("{}", "main.ts", "./app/.", "app"),
+        (config, "main.ts", "@dot", "app"),
+        (config, "main.ts", "@slash", "app"),
+        (config, "main.ts", "@x/m/", "app/m"),
+        (base, "main.ts", "app/m/", "app/m"),
+        (base, "main.ts", "app/m/.", "app/m"),
+    ];
+    let forms = [
+        "import { start } from 'S';\nstart();\n",
+        "export { start } from 'S';\n",
+        "import * as ns from 'S';\nns.start();\n",
+        "export async function go() { const { start } = await import('S'); start(); }\n",
+        "const { start } = require('S');\nstart();\n",
+        "import m = require('S');\nm.start();\n",
+    ];
+    let mut wrong = vec![];
+    for (config, importer, spec, folder) in cases {
+        for form in forms {
+            for top in ["", "pkg/inner/"] {
+                let at = |path: &str| format!("{top}{path}");
+                let text = form.replace("'S'", &format!("'{spec}'"));
+                let (main, config_at) = (at(importer), at("tsconfig.json"));
+                let index = at(&format!("{folder}/index.ts"));
+                let beside = at(&format!("{folder}.ts"));
+                let files = [
+                    (&*main, &*text),
+                    (&*index, START),
+                    (&*beside, START),
+                    (&*config_at, config),
+                ];
+                let project = records::resolved("folder-path", &files);
+                let (of_index, of_beside) = (
+                    uses_in(&project, &index, &main),
+                    uses_in(&project, &beside, &main),
+                );
+                // Neither form of `require` is linked to anything, so only the wrong file counts.
+                let is_unlinked = of_index.is_empty() && !form.contains("require(");
+                if is_unlinked || !of_beside.is_empty() {
+                    wrong.push(format!("{main} {spec} {form}: {of_index:?} {of_beside:?}"));
+                }
+            }
+        }
+    }
+    assert_eq!(wrong, [""; 0]);
+}
+
+/// EXP-ACC-002: with two files that the written path could mean, the link goes to the one that the
+/// compiler loads. It does not add `.mts` or `.cts`, and `.mjs`, `.cjs` and `.jsx` are built from
+/// their own sources.
+#[test]
+fn exp_acc_002_of_two_files_the_one_that_is_loaded_is_linked() {
+    // What is written, the file that is loaded, and the one beside it.
+    let cases = [
+        ("./m", "m/index.ts", "m.mts"),
+        ("./m", "m/index.ts", "m.cts"),
+        ("./m.mjs", "m.mts", "m.ts"),
+        ("./m.cjs", "m.cts", "m.ts"),
+        ("./m.jsx", "m.tsx", "m.ts"),
+        // These were right before.
+        ("./m", "m.ts", "m/index.ts"),
+        ("./m.js", "m.ts", "m.tsx"),
+        ("./m", "m.mts", "other.ts"),
+    ];
+    let mut wrong = vec![];
+    for (spec, loaded, beside) in cases {
+        for top in ["", "pkg/inner/"] {
+            let at = |path: &str| format!("{top}{path}");
+            let text = format!("import {{ start }} from '{spec}';\nstart();\n");
+            let (main, loaded, beside) = (at("main.ts"), at(loaded), at(beside));
+            let files = [(&*main, &*text), (&*loaded, START), (&*beside, START)];
+            let project = records::resolved("two-files", &files);
+            let of_loaded = uses_in(&project, &loaded, &main);
+            let of_beside = uses_in(&project, &beside, &main);
+            if of_loaded != ["syntactic", "syntactic"] || !of_beside.is_empty() {
+                wrong.push(format!("{main} {spec}: {of_loaded:?} {of_beside:?}"));
+            }
+        }
+    }
+    assert_eq!(wrong, [""; 0]);
+}
+
+/// EXP-ACC-002, EXP-COV-002: a folder's own `package.json` is not read, so a folder that has one
+/// keeps the link that a file of its name, or else its index, gets. In the first cases the
+/// `package.json` names that file, and the link must not be taken from it.
+#[test]
+fn exp_acc_002_a_folder_with_its_own_package_json_keeps_its_link() {
+    let (slash, bare) = ("./m/", "./m");
+    // The `package.json`, what is written, the files beside it, and the one that is linked.
+    let cases: [(&str, &str, &[&str], &str); 7] = [
+        ("{\"main\": \".\"}", slash, &["m.ts", "m/index.ts"], "m.ts"),
+        ("{\"main\": \"../m\"}", slash, &["m.ts", "m/two.ts"], "m.ts"),
+        // The folder holds no TypeScript.
+        ("{\"main\": \"../m\"}", slash, &["m.ts"], "m.ts"),
+        (
+            "{\"main\": \"./two\"}",
+            bare,
+            &["m/index.ts", "m/two.mts"],
+            "m/index.ts",
+        ),
+        (
+            "{\"main\": \"two.js\", \"types\": \"gone.d.ts\"}",
+            bare,
+            &["m/index.ts", "m/two.ts"],
+            "m/index.ts",
+        ),
+        (
+            "{\"main\": \"../m.mts\"}",
+            bare,
+            &["m.mts", "m/index.ts"],
+            "m.mts",
+        ),
+        ("{}", bare, &["m.ts", "m/index.ts"], "m.ts"),
+    ];
+    let mut wrong = vec![];
+    for (manifest, spec, targets, linked) in cases {
+        for top in ["", "pkg/inner/"] {
+            let at = |path: &str| format!("{top}{path}");
+            let call = format!("import {{ start }} from '{spec}';\nstart();\n");
+            let (main, json) = (at("main.ts"), at("m/package.json"));
+            let targets: Vec<String> = targets.iter().map(|path| at(path)).collect();
+            let mut files = vec![(&*main, &*call), (&*json, manifest)];
+            files.extend(targets.iter().map(|path| (&**path, START)));
+            let project = records::resolved("folder-manifest", &files);
+            for target in &targets {
+                let uses = uses_in(&project, target, &main);
+                let expected = match *target == at(linked) {
+                    true => vec!["syntactic"; 2],
+                    false => vec![],
+                };
+                if uses != expected {
+                    wrong.push(format!("{main} {manifest} {target}: {uses:?}"));
+                }
+            }
+        }
+    }
+    assert_eq!(wrong, [""; 0]);
+}
+
+/// EXP-FRESH-001: a file that appears or goes changes where the import in an unchanged file leads.
+#[test]
+fn exp_fresh_001_an_import_of_a_folder_follows_its_files() {
+    let main = "import { start } from '.';\nstart();\n";
+    let project = records::resolved("folder-update", &[("app/main.ts", main), ("app.ts", START)]);
+    let update = || {
+        let updater = zexplore_index::update::Updater {
+            worktree: Worktree {
+                root: project.engine.worktree.root.clone(),
+                grant: Scope::whole(),
+                outer_ignore_rules: String::new(),
+            },
+            index: project.engine.index.clone(),
+        };
+        updater.update(Default::default()).unwrap();
+    };
+    let root = project.engine.worktree.root.clone();
+    let uses = |target| uses_in(&project, target, "app/main.ts").len();
+    assert_eq!(uses("app.ts"), 0);
+    project.write("app/index.ts", START);
+    update();
+    assert_eq!((uses("app/index.ts"), uses("app.ts")), (2, 0));
+    // A `package.json` of the folder appears and goes.
+    project.write("app/package.json", "{}");
+    update();
+    assert_eq!((uses("app.ts"), uses("app/index.ts")), (2, 0));
+    fs::remove_file(root.join("app/package.json")).unwrap();
+    update();
+    assert_eq!((uses("app/index.ts"), uses("app.ts")), (2, 0));
+    fs::remove_file(root.join("app/index.ts")).unwrap();
+    update();
+    assert_eq!(uses("app.ts"), 0);
+}
