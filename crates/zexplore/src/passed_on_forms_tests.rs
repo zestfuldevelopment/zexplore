@@ -2440,6 +2440,340 @@ fn exp_cov_002_a_member_by_string_is_asked_of_every_meaning_of_a_name() {
     }
     assert_eq!(wrong, Vec::<String>::new());
 }
+
+/// `eval` and `exec` run code under any name they are had by, also when they are only kept, and
+/// no other method of those names does (EXP-COV-002, ZEXP-137).
+#[test]
+fn exp_cov_002_eval_and_exec_are_had_through_builtins() {
+    let mid = "import builtins\nfrom builtins import eval as run\n";
+    let forms = [
+        ("def go(c):\n    eval(c)\n", false),
+        ("import builtins\ndef go(c):\n    builtins.eval(c)\n", false),
+        ("import builtins\ndef go(c):\n    builtins.exec(c)\n", false),
+        ("import builtins as b\ndef go(c):\n    b.exec(c)\n", false),
+        ("def go(c):\n    __builtins__.eval(c)\n", false),
+        ("def go(c):\n    __builtins__['eval'](c)\n", false),
+        (
+            "from builtins import eval\ndef go(c):\n    eval(c)\n",
+            false,
+        ),
+        (
+            "from builtins import eval as run\ndef go(c):\n    run(c)\n",
+            false,
+        ),
+        (
+            "from builtins import exec as x\ndef go(c):\n    x(c)\n",
+            false,
+        ),
+        ("from builtins import *\ndef go(c):\n    eval(c)\n", false),
+        ("import builtins\nF = [builtins.eval]\n", false),
+        ("from builtins import exec as x\nF = [x]\n", false),
+        ("def go(xs):\n    return map(eval, xs)\n", false),
+        ("F = exec\n", false),
+        (
+            "import sys\ndef go(n, c):\n    sys.modules[n].eval(c)\n",
+            false,
+        ),
+        (
+            "from .mid import builtins\ndef go(c):\n    builtins.eval(c)\n",
+            false,
+        ),
+        (
+            "from . import mid\ndef go(c):\n    mid.builtins.exec(c)\n",
+            false,
+        ),
+        ("from .mid import run\ndef go(c):\n    run(c)\n", false),
+        ("from . import mid\ndef go(c):\n    mid.run(c)\n", false),
+        (
+            "from . import mid as m\ndef go():\n    return m.run\n",
+            false,
+        ),
+        ("from . import mid\ndef go(c):\n    mid.walk(c)\n", true),
+        ("def go(model, c):\n    model.eval()\n    c.exec()\n", true),
+        ("from torch import nn\ndef go(c):\n    nn.eval(c)\n", true),
+        (
+            "def eval(x):\n    return x\nF = [eval]\ndef go(c):\n    eval(c)\n",
+            true,
+        ),
+        ("import builtins\ndef go(c):\n    builtins.print(c)\n", true),
+        (
+            "import builtins\ndef go(c):\n    builtins.compile(c, 'f', 'exec')\n",
+            true,
+        ),
+        (
+            "import sys\ndef go(n):\n    sys.modules[n].evaluate()\n",
+            true,
+        ),
+        ("from .mid import run\ndef go():\n    pass\n", true),
+    ];
+    let mut wrong = vec![];
+    for (form, complete) in forms {
+        let used = match form.contains("mid") {
+            true => mid,
+            false => "",
+        };
+        for top in ["", "pkg/"] {
+            let at = |path: &str| format!("{top}{path}");
+            let paths = [
+                at("app/__init__.py"),
+                at("app/a.py"),
+                at("app/mid.py"),
+                at("app/use.py"),
+            ];
+            let load = "def load():\n    pass\ndef loads():\n    pass\n";
+            let files: Vec<(&str, &str)> = paths
+                .iter()
+                .map(String::as_str)
+                .zip(["", load, used, form])
+                .collect();
+            let project = resolved("evaluators", &files);
+            let answer = serde_json::to_value(project.ask(in_file("load", &paths[1]))).unwrap();
+            if answer["completeness"]["complete"] != complete {
+                wrong.push(format!("{top}{form:?}: {}", answer["completeness"]));
+            }
+        }
+    }
+    assert_eq!(wrong, Vec::<String>::new());
+}
+
+/// `unittest` loads a test by its name, and `logging` what its settings name, so each may load
+/// any module (EXP-COV-002, ZEXP-137).
+#[test]
+fn exp_cov_002_tests_and_settings_are_loaded_by_name() {
+    let forms = [
+        (
+            "def go(loader, name):\n    loader.loadTestsFromName(name)\n",
+            false,
+        ),
+        (
+            "def go(loader, names):\n    loader.loadTestsFromNames(names)\n",
+            false,
+        ),
+        (
+            "from unittest import defaultTestLoader\ndef go(n):\n    defaultTestLoader.loadTestsFromName(n)\n",
+            false,
+        ),
+        (
+            "import logging.config\ndef go(settings):\n    logging.config.dictConfig(settings)\n",
+            false,
+        ),
+        (
+            "from logging.config import dictConfig\ndef go(settings):\n    dictConfig(settings)\n",
+            false,
+        ),
+        (
+            "from logging.config import dictConfig as configure\nF = configure\n",
+            false,
+        ),
+        (
+            "import logging.config\ndef go(path):\n    logging.config.fileConfig(path)\n",
+            false,
+        ),
+        (
+            "import logging.config\nF = logging.config.dictConfig\n",
+            false,
+        ),
+        (
+            "def go(run, loader):\n    run(loader.loadTestsFromName)\n",
+            false,
+        ),
+        (
+            "import logging.config\ndef go():\n    logging.config.dictConfig({'version': 1})\n",
+            true,
+        ),
+        (
+            "def go(loader, case):\n    loader.loadTestsFromTestCase(case)\n",
+            true,
+        ),
+        (
+            "import logging\ndef go(level):\n    logging.basicConfig(level=level)\n",
+            true,
+        ),
+        (
+            "def go(config, settings):\n    config.dictConfigs(settings)\n",
+            true,
+        ),
+    ];
+    let mut wrong = vec![];
+    for (form, complete) in forms {
+        for top in ["", "pkg/"] {
+            let at = |path: &str| format!("{top}{path}");
+            let paths = [at("app/__init__.py"), at("app/a.py"), at("app/use.py")];
+            let load = "def load():\n    pass\ndef loads():\n    pass\n";
+            let files: Vec<(&str, &str)> = paths
+                .iter()
+                .map(String::as_str)
+                .zip(["", load, form])
+                .collect();
+            let project = resolved("by-a-name", &files);
+            let answer = serde_json::to_value(project.ask(in_file("load", &paths[1]))).unwrap();
+            if answer["completeness"]["complete"] != complete {
+                wrong.push(format!("{top}{form:?}: {}", answer["completeness"]));
+            }
+        }
+    }
+    assert_eq!(wrong, Vec::<String>::new());
+}
+
+/// A file that has `pickle` under another name hands it to whoever imports it from there, also
+/// if it only looks at it itself (EXP-COV-002, ZEXP-137).
+#[test]
+fn exp_cov_002_what_unpickles_is_had_through_another_file() {
+    let users = [
+        "from .mid import p\ndef go(d):\n    p.loads(d)()\n",
+        "from .mid import p as q\ndef go(d):\n    q(d)\n",
+        "from . import mid\ndef go(d):\n    mid.p.loads(d)()\n",
+        "from .mid import *\ndef go(d):\n    p.loads(d)()\n",
+        "from . import mid\ndef go(d):\n    getattr(mid, 'p').loads(d)()\n",
+    ];
+    let mids = [
+        ("import pickle as p\nV = p.__name__\n", false),
+        ("from pickle import loads as p\nV = p.__name__\n", false),
+        ("from pickle import Unpickler as p\nV = p.__name__\n", false),
+        (
+            "import shelve as p\ndef keep(x):\n    p.BsdDbShelf.__name__\n",
+            false,
+        ),
+        (
+            "import pickle as p\ndef keep(x):\n    return p.dumps(x)\n",
+            false,
+        ),
+        (
+            "def keep(x):\n    global p\n    import pickle as p\n    return p.dumps(x)\n",
+            false,
+        ),
+        // A name of the function only, which no other file can take.
+        (
+            "def keep(x):\n    import pickle as p\n    return p.dumps(x)\n",
+            true,
+        ),
+        ("import json as p\nV = p.__name__\n", true),
+        ("from pickle import dumps as p\nV = p.__name__\n", true),
+        (
+            "import pickle\ndef keep(x):\n    return pickle.dumps(x)\n",
+            true,
+        ),
+        (
+            "from pickle import PicklingError as p\nV = p.__name__\n",
+            true,
+        ),
+    ];
+    let mut wrong = vec![];
+    for (mid, complete) in mids {
+        for user in users {
+            for top in ["", "pkg/"] {
+                let at = |path: &str| format!("{top}{path}");
+                let paths = [
+                    at("app/__init__.py"),
+                    at("app/a.py"),
+                    at("app/mid.py"),
+                    at("app/use.py"),
+                ];
+                let load = "def load():\n    pass\ndef loads():\n    pass\n";
+                let files: Vec<(&str, &str)> = paths
+                    .iter()
+                    .map(String::as_str)
+                    .zip(["", load, mid, user])
+                    .collect();
+                let project = resolved("through-a-file", &files);
+                let answer = serde_json::to_value(project.ask(in_file("load", &paths[1]))).unwrap();
+                if answer["completeness"]["complete"] != complete {
+                    wrong.push(format!(
+                        "{top}{mid:?} {user:?}: {}",
+                        answer["completeness"]["complete"]
+                    ));
+                }
+            }
+        }
+    }
+    assert_eq!(wrong, Vec::<String>::new());
+}
+
+/// A project's own `eval` or `builtins` is answered as any other symbol of it, with its use, and
+/// so is what replaces an `exec` that was imported (EXP-ACC-002, ZEXP-137). A parameter that is
+/// only called `builtins` has its use listed; its answer is partial by the rule for that name.
+#[test]
+fn exp_acc_002_the_projects_own_eval_is_listed_and_complete() {
+    let own = "def eval(x):\n    return x\n";
+    let typed = "class Env:\n    def eval(self, x):\n        return x\n\
+                 def go(builtins: Env):\n    builtins.eval(1)\n";
+    let replaced = "from builtins import exec as run\ndef run(x):\n    return x\nrun('a')\n";
+    type Case<'a> = (&'a [(&'a str, &'a str)], &'a str, &'a str, Status);
+    let cases: [Case; 3] = [
+        (
+            &[
+                ("pkg/__init__.py", ""),
+                ("pkg/builtins.py", own),
+                ("main.py", "from pkg import builtins\nbuiltins.eval(1)\n"),
+            ],
+            "eval",
+            "pkg/builtins.py",
+            Status::Complete,
+        ),
+        (&[("main.py", typed)], "eval", "main.py", Status::Partial),
+        (&[("main.py", replaced)], "run", "main.py", Status::Complete),
+    ];
+    let mut wrong = vec![];
+    for (files, name, declared, status) in cases {
+        let project = resolved("own-eval", files);
+        let result = project.ask(in_file(name, declared));
+        let used = sites(&result);
+        if result.status != status || used.len() != 1 {
+            wrong.push(format!("{name} of {files:?}: {:?} {used:?}", result.status));
+        }
+    }
+    assert_eq!(wrong, Vec::<String>::new());
+}
+
+/// A project's own function under a name that a loader has keeps its link. Whether its answer
+/// stays complete differs by the name: ZEXP-137 (EXP-COV-002, EXP-ACC-002). As before this
+/// ticket, a module of the project that is called `pickle` or `shelve` counts as the library's,
+/// and so does `patch.object` of a variable. The loaders that are found by their written name,
+/// whatever they are called on, count for a function of a module. A method is not reached by one.
+#[test]
+fn exp_cov_002_a_projects_own_names_of_loaders_keep_their_links() {
+    use Status::{Complete, Partial};
+    let mut wrong = vec![];
+    for (owner, name, of_a_module, of_a_class) in [
+        ("pickle", "loads", Partial, Complete),
+        ("shelve", "open", Partial, Complete),
+        ("mocker", "patch", Complete, Complete),
+        ("patch", "object", Complete, Partial),
+        ("tools", "dictConfig", Partial, Complete),
+        ("tools", "fileConfig", Partial, Complete),
+        ("tools", "entry_points", Partial, Complete),
+        ("tools", "loadTestsFromName", Partial, Complete),
+        ("tools", "loadTestsFromNames", Partial, Complete),
+    ] {
+        let module = format!("app/{owner}.py");
+        let body = format!("def {name}(x=None):\n    return x\n");
+        let typed = format!(
+            "class Env:\n    def {name}(self, x=None):\n        return x\n\
+             def go({owner}: Env):\n    {owner}.{name}('a.b')\n"
+        );
+        let main = format!("from app import {owner}\ndef go():\n    {owner}.{name}('a.b')\n");
+        let init = ("app/__init__.py", "");
+        for (files, declared, status) in [
+            (
+                vec![init, (module.as_str(), body.as_str()), ("main.py", &main)],
+                module.as_str(),
+                of_a_module,
+            ),
+            (vec![("main.py", typed.as_str())], "main.py", of_a_class),
+        ] {
+            let project = resolved("own-names", &files);
+            let result = project.ask(in_file(name, declared));
+            let used = sites(&result);
+            if result.status != status || used.len() != 1 {
+                wrong.push(format!(
+                    "{owner}.{name} in {declared}: {:?} {used:?}",
+                    result.status
+                ));
+            }
+        }
+    }
+    assert_eq!(wrong, Vec::<String>::new());
+}
 /// EXP-COV-003: `module.exports = { go }` says what a CommonJS file exports. It takes nothing, so
 /// `load` beside it is not handed on. Whoever reads the exports as a whole hands it on.
 #[test]

@@ -3,6 +3,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use tree_sitter::Node;
 
 use super::{Builder, MAX_DEPTH, children, line_of};
+use crate::computed::is_plain_string;
 use crate::facts::{
     Binding, Dataclass, Holds, Position, Qualifier, ScopeId, ScopeKind, SiteKind, SymbolKind,
 };
@@ -724,6 +725,65 @@ fn callee(b: &mut Builder, f: Node, scope: ScopeId, depth: u32) {
     }
 }
 
+fn without_parentheses(mut value: Node) -> Node {
+    while value.kind() == "parenthesized_expression" {
+        let mut parts = children(value).into_iter();
+        match parts.rfind(|c| c.kind() != "comment") {
+            Some(inner) => value = inner,
+            None => break,
+        }
+    }
+    value
+}
+
+fn is_getattr(b: &Builder, call: Node) -> bool {
+    call.child_by_field_name("function")
+        .is_some_and(|inner| b.text(inner) == "getattr")
+}
+
+/// Whether a call by a computed name stands where `value` starts, as in `table[k]().x()()`, where
+/// the key is not written out. The calls around it start there too, and only one edge is kept of
+/// those that start at one place.
+fn returned_by_a_pick(b: &Builder, mut value: Node) -> bool {
+    loop {
+        value = without_parentheses(value);
+        let next = match value.kind() {
+            "call" => {
+                let Some(inner) = value.child_by_field_name("function") else {
+                    return false;
+                };
+                let inner = without_parentheses(inner);
+                let key = match inner.kind() {
+                    "subscript" => inner.child_by_field_name("subscript"),
+                    "call" if is_getattr(b, inner) => {
+                        let arguments = inner.child_by_field_name("arguments");
+                        arguments.and_then(|a| a.named_child(1))
+                    }
+                    _ => None,
+                };
+                let is_picked = key.is_some_and(|key| {
+                    let number = match key.kind() {
+                        "unary_operator" => key.child_by_field_name("argument").unwrap_or(key),
+                        _ => key,
+                    };
+                    !is_plain_string(key) && !matches!(number.kind(), "integer" | "float")
+                });
+                if is_picked {
+                    return true;
+                }
+                Some(inner)
+            }
+            "attribute" => value.child_by_field_name("object"),
+            "subscript" => value.child_by_field_name("value"),
+            _ => None,
+        };
+        let Some(next) = next else {
+            return false;
+        };
+        value = next;
+    }
+}
+
 /// `operator.call(f)` is a call of `f` in another spelling. The other functions that call what they
 /// get do so in code that is not here.
 fn calls_its_argument(b: &Builder, function: Node) -> bool {
@@ -734,13 +794,13 @@ fn calls_its_argument(b: &Builder, function: Node) -> bool {
 
 /// How something is called that no name stands for.
 fn value_call(b: &Builder, value: Node) -> SiteKind {
+    // `(table[k])()` calls what `table[k]()` calls.
+    let value = without_parentheses(value);
     let computed = match value.kind() {
         "subscript" => true,
         // `getattr(x, name)(..)` picks its callee by name.
-        "call" => value
-            .child_by_field_name("function")
-            .is_some_and(|inner| b.text(inner) == "getattr"),
-        _ => false,
+        "call" if is_getattr(b, value) => true,
+        _ => returned_by_a_pick(b, value),
     };
     match computed {
         true => SiteKind::ComputedCall,
@@ -769,6 +829,14 @@ fn member(b: &mut Builder, node: Node, kind: SiteKind, scope: ScopeId, depth: u3
                     Some(name) if name == "super" => Qualifier::Name(name),
                     called => called.map_or(Qualifier::Expression, Qualifier::New),
                 }
+            }
+            // `sys.modules[name]` may be `builtins`, whose `eval` and `exec` run code.
+            "subscript"
+                if matches!(b.text(attr).as_str(), "eval" | "exec")
+                    && o.child_by_field_name("value")
+                        .is_some_and(|v| b.text(v) == "sys.modules") =>
+            {
+                Qualifier::Name("__builtins__".to_owned())
             }
             _ => b
                 .chain(o, "attribute", "object", "attribute")
