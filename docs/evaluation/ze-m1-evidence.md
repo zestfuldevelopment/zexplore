@@ -30,7 +30,7 @@ This is a draft for review. It changes no status: all 19 ZE-M1 rows stay **Pendi
 
 ## Runs and hosts
 
-**Revision.** The candidate is `0b501e36115f1f7dbaebe02981ba15d76ba1891c`. Tests that arrived with PR 154 are marked † and were run at `c73a65a74df9adc433bb4ce2d8b6f9db13fff71a`. No engine source differs between the two: only three test files changed (`zexplore-index/src/store/tests.rs`, `store/process_tests.rs`, `zexplore/src/engine_tests.rs`). The digest of the rules covers test files, so a build of the later commit names its indexes and its producer version differently.
+**Revision.** The candidate is `0b501e36115f1f7dbaebe02981ba15d76ba1891c`. Tests that arrived with PR 154 are marked † and were run at `c73a65a74df9adc433bb4ce2d8b6f9db13fff71a`. No engine source differs between the two: only three test files changed (`zexplore-index/src/store/tests.rs`, `store/process_tests.rs`, `zexplore/src/engine_tests.rs`). **The digest of the rules does differ:** `a74b866d5392` for the candidate and `c1fa2c1f990c` for `c73a65a`, because it reads the test files under `zexplore-index/src` too. So a build of the later commit names its producer version differently and does not reuse an index of the candidate. Everything for the freeze is built from the candidate. PR 156, which adds tests, changes the digest again, to `acf2cfccc800`.
 
 | Run | Commit | What ran | Result |
 | --- | --- | --- | --- |
@@ -652,7 +652,7 @@ What an opener got when the index was removed while it did not hold the lock (th
 
 ## Rows that still lack evidence
 
-**Tests in PR 156, not merged, so not evidence yet:** for FRESH-002 (revision switch, changed settings file in scope), PERF-002 (references counted), PRIV-001 (marker project through the updater), PLAT-002 (two spellings) and the Windows clauses of RES-006 and RES-008. Once it is merged the candidate and this file's revision change.
+**Tests in PR 156, not merged, so not evidence yet:** for FRESH-002 (revision switch, changed settings file in scope), PERF-002 (references counted), PRIV-001 (marker project through the updater), PLAT-002 (two spellings) and the Windows clauses of RES-006 and RES-008. It changes tests only, so the candidate stays. Once it is merged, its tests are cited at a later commit than the candidate, with no engine source differing and the digest of the rules `acf2cfccc800`.
 
 No row has reviewed evidence, and none is recorded in the matrix. Every row needs review by explore-review and the record entered by the matrix's owner (explore-graph). Beyond that:
 
