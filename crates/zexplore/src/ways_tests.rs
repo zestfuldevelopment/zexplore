@@ -2482,14 +2482,14 @@ fn exp_cov_003_no_way_out_and_in_differs_without_the_file_of_a_package() {
 }
 
 /// A form in which a review found that the answer lost a use, or a case beside it that may be
-/// `complete`. The table above cannot make these: two of them ask about a member.
+/// `complete`. The table above cannot make these: several of them ask about a member.
 struct Reviewed {
     name: &'static str,
     /// The first file defines what is asked about. The question is about the folder `app`.
     files: &'static [(&'static str, &'static str)],
     asked: &'static str,
-    /// The line and column that the answer has to list or name. It is where the program uses what
-    /// is asked about; for a computed name, where that expression begins. In two rows the engine
+    /// The line and column that the answer has to list or name. It is where the program uses, or can
+    /// use, what is asked about; for a computed name, where that expression begins. In two rows the engine
     /// names no place of the use, and it is where the engine sees the form. `None` if nothing
     /// uses it.
     at: Option<(&'static str, u32, u32)>,
@@ -2503,6 +2503,9 @@ enum Expected {
     /// The answer lists the place or names it as one that it could not decide. A partial answer
     /// is not enough: something else in the project can keep it partial while the use is lost.
     Named,
+    /// The answer names the place among those that are read by a computed name. It names the key
+    /// there, and not where the expression begins.
+    ReadByName,
 }
 
 const PACKAGE: (&str, &str) = ("app/__init__.py", "");
@@ -2518,6 +2521,10 @@ const FUNCTION: (&str, &str) = ("app/a.py", "def load():\n    return \"RAN\"\n")
 const METHODS: (&str, &str) = (
     "app/a.py",
     "class A:\n    def load(self):\n        return \"RAN\"\n\nclass B:\n    def loads(self):\n        return \"B\"\n",
+);
+const CLASSES: (&str, &str) = (
+    "app/a.ts",
+    "export class A { load() { return \"RAN\"; } }\nexport class B { loads() { return \"B\"; } }\n",
 );
 const CALLS_IT: (&str, &str) = ("app/main.py", "def run(f):\n    return f()\n");
 
@@ -2743,6 +2750,184 @@ fn reviewed() -> Vec<Reviewed> {
             at: None,
             expected: Expected::Complete,
         },
+        Reviewed {
+            name: "a value that a library holds, in Python",
+            files: &[
+                METHODS,
+                PACKAGE,
+                ("app/main.py", "from extlib import app\napp.load()\n"),
+            ],
+            asked: "load",
+            at: Some(("app/main.py", 2, 5)),
+            expected: Expected::Named,
+        },
+        Reviewed {
+            name: "beside it, a member of the library itself",
+            files: &[
+                METHODS,
+                PACKAGE,
+                ("app/main.py", "import extlib\nextlib.load()\n"),
+            ],
+            asked: "load",
+            at: None,
+            expected: Expected::Complete,
+        },
+        Reviewed {
+            name: "a value that a library holds, in TypeScript",
+            files: &[
+                CLASSES,
+                ("app/main.ts", "import { app } from \"ext\";\napp.load();\n"),
+            ],
+            asked: "load",
+            at: Some(("app/main.ts", 2, 5)),
+            expected: Expected::Named,
+        },
+        Reviewed {
+            name: "a value that the global object holds",
+            files: &[CLASSES, ("app/main.ts", "globalThis.app.load();\n")],
+            asked: "load",
+            at: Some(("app/main.ts", 1, 16)),
+            expected: Expected::Named,
+        },
+        Reviewed {
+            name: "beside them, members of the library itself and of Node's own",
+            files: &[
+                CLASSES,
+                (
+                    "app/main.ts",
+                    "import * as ext from \"ext\";\nimport path from \"path\";\next.load();\nexport function go() {\n    return path.posix.load();\n}\n",
+                ),
+            ],
+            asked: "load",
+            at: None,
+            expected: Expected::Complete,
+        },
+        Reviewed {
+            name: "a value is read by a computed name and handed on",
+            files: &[
+                EXPORTED,
+                (
+                    "app/main.ts",
+                    "import { load } from './a.ts';\nconst all: any = [load];\nexport function go(k: number) {\n    setTimeout(all[k]);\n}\ngo(0);\n",
+                ),
+            ],
+            asked: "load",
+            at: Some(("app/main.ts", 4, 20)),
+            expected: Expected::ReadByName,
+        },
+        Reviewed {
+            name: "beside it, an item under a written number",
+            files: &[
+                EXPORTED,
+                (
+                    "app/main.ts",
+                    "import { load } from './a.ts';\nconst all: any = [load];\nsetTimeout(all[0]);\n",
+                ),
+            ],
+            asked: "load",
+            at: Some(("app/main.ts", 2, 19)),
+            expected: Expected::Complete,
+        },
+        Reviewed {
+            name: "a file hands on what it exports",
+            files: &[(
+                "app/a.ts",
+                "const register = require(\"ext\");\nmodule.exports = { load() { return \"RAN\"; } };\nregister(module.exports);\n",
+            )],
+            asked: "load",
+            at: Some(("app/a.ts", 3, 1)),
+            expected: Expected::Named,
+        },
+        Reviewed {
+            name: "beside it, a file that only says what it exports",
+            files: &[(
+                "app/a.ts",
+                "const register = require(\"ext\");\nmodule.exports = { load() { return \"RAN\"; } };\nregister(go);\nfunction go() {}\n",
+            )],
+            asked: "load",
+            at: None,
+            expected: Expected::Complete,
+        },
+        Reviewed {
+            name: "another function calls a member by a computed name",
+            files: &[
+                (
+                    "app/a.ts",
+                    "export function load() { return \"RAN\"; }\nexport function other() { return \"B\"; }\n",
+                ),
+                (
+                    "app/take.ts",
+                    "export function take(x: any, k: string) {\n    return Reflect.apply(x[k], null, []);\n}\n",
+                ),
+                (
+                    "give.ts",
+                    "import * as ns from './app/a.ts';\nimport { take } from './app/take.ts';\ntake(ns, process.argv[2]!);\n",
+                ),
+            ],
+            asked: "load",
+            at: Some(("app/take.ts", 2, 26)),
+            expected: Expected::Named,
+        },
+        Reviewed {
+            name: "beside it, a written member, where only that function is handed over",
+            files: &[
+                (
+                    "app/a.ts",
+                    "export function load() { return \"RAN\"; }\nexport function other() { return \"B\"; }\n",
+                ),
+                (
+                    "app/take.ts",
+                    "export function take(x: any, k: string) {\n    return Reflect.apply(x.other, null, []);\n}\n",
+                ),
+                (
+                    "give.ts",
+                    "import { other } from './app/a.ts';\nimport { take } from './app/take.ts';\ntake({ other }, process.argv[2]!);\n",
+                ),
+            ],
+            asked: "load",
+            at: None,
+            expected: Expected::Complete,
+        },
+        Reviewed {
+            name: "what evaluated code returns is called",
+            files: &[FUNCTION, ("app/use.py", "def go(k):\n    eval(k)()\n")],
+            asked: "load",
+            at: Some(("app/use.py", 2, 5)),
+            expected: Expected::Named,
+        },
+        Reviewed {
+            name: "beside it, what a function of the project returns is called",
+            files: &[
+                FUNCTION,
+                (
+                    "app/use.py",
+                    "def evals():\n    return int\n\ndef go():\n    evals()()\n",
+                ),
+            ],
+            asked: "load",
+            at: None,
+            expected: Expected::Complete,
+        },
+        Reviewed {
+            name: "what a call by a computed name returns is called",
+            files: &[
+                FUNCTION,
+                ("app/use.py", "T = {}\n\ndef go(k):\n    T[k]()()\n"),
+            ],
+            asked: "load",
+            at: Some(("app/use.py", 4, 5)),
+            expected: Expected::Named,
+        },
+        Reviewed {
+            name: "beside it, what a call by a written key returns is called",
+            files: &[
+                FUNCTION,
+                ("app/use.py", "T = {}\n\ndef go():\n    T['x']()()\n"),
+            ],
+            asked: "load",
+            at: None,
+            expected: Expected::Complete,
+        },
     ]
 }
 
@@ -2773,11 +2958,21 @@ fn exp_cov_003_no_form_that_a_review_found_hides_a_use() {
             };
             let at = at.as_deref();
             let is_listed = at.is_some_and(|at| has(&sites(&result), at));
+            let is_read_by_name = |at: &str| {
+                gaps(&result).iter().any(|gap| match gap {
+                    Gap::ComputedMember { sites, .. } => sites.iter().any(|site| {
+                        let (path, key) = (&site.citation.path, site.at);
+                        format!("{path}:{}:{}", key.line, key.column) == at
+                    }),
+                    _ => false,
+                })
+            };
             let is_right = match case.expected {
                 Expected::Complete => is_complete && (at.is_none() || is_listed),
                 Expected::Named => {
                     is_listed || has(&unresolved(&result).0, at.expect("a place in this row"))
                 }
+                Expected::ReadByName => is_read_by_name(at.expect("a place in this row")),
             };
             if !is_right {
                 let why = serde_json::to_value(&result).unwrap()["completeness"].to_string();
