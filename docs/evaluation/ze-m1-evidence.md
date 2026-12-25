@@ -23,6 +23,7 @@ This is a draft for review. It changes no status: all 19 ZE-M1 rows stay **Pendi
 5. **Moved to ZE-M2:**
    - `status` listing this repository's leftover index files (EXP-RES-008), by explore-lead's decision on ZEXP-68, 2026-12-25. `status` arrives in ZE-M2 in the [architecture](../architecture.md), and the matrix's text was changed in PR 152. The requirement did not change and the listing stays required.
    - The total number of changed files (ZEXP-175), by the same day's decision.
+   - A query that meets a locked index naming the lock as its reason (ZEXP-176, EXP-PLAT-004), by the same day's ruling.
    - The forms in point 4 (ZEXP-144, 149, 152, 164, 165, 167, 169), by explore-lead's decisions.
    - Already in the matrix before this: a `status` request beside a query (EXP-FRESH-005), evidence classes for callers and paths (EXP-ACC-006) and scores for calls (EXP-ACC-005).
 6. **Many engine tests write their index by hand.** They give the index the labelled or literal references and check what the engine answers from them. They do not show that the resolver finds those references. Each table below says so where it matters.
@@ -72,7 +73,7 @@ The candidate's first `checks` run was cancelled in GitHub's queue before any jo
 | [ACC-001](#exp-acc-001-definitions-by-identity) | review only |
 | [ACC-002](#exp-acc-002-references-and-text-matches) | review only; known wrong link ZEXP-169 |
 | [FRESH-001](#exp-fresh-001-rename-and-deletion) | review only |
-| [ACC-005](#exp-acc-005-scores-on-the-labelled-fixtures) | published scores of the candidate; decision on TypeScript |
+| [ACC-005](#exp-acc-005-scores-on-the-labelled-fixtures) | decision on TypeScript |
 | [ACC-006](#exp-acc-006-evidence-class-and-producer) | review only |
 | [FRESH-002](#exp-fresh-002-revision-and-configuration) | three clauses: revision switch, parser configuration, settings change in scope |
 | [FRESH-004](#exp-fresh-004-current-bytes-or-named-stale-files) | review only, under the ruling on 20 names |
@@ -87,7 +88,7 @@ The candidate's first `checks` run was cancelled in GitHub's queue before any jo
 | [RES-008](#exp-res-008-versions) | no write access on Windows |
 | [PLAT-002](#exp-plat-002-names-across-filesystems) | engine citations of two spellings that both exist on disk |
 | [PLAT-003](#exp-plat-003-lf-and-crlf) | review only |
-| [PLAT-004](#exp-plat-004-replacement-and-concurrent-readers) | explicit retry reaches the store's caller, not a query's |
+| [PLAT-004](#exp-plat-004-replacement-and-concurrent-readers) | review only; ruled met by explore-lead, with a limit |
 
 ## Rows
 
@@ -170,7 +171,7 @@ The candidate's first `checks` run was cancelled in GitHub's queue before any jo
 - **Observed:** where `ok`: wrong 0, overclaimed 0, false completeness 0, unanswered 0. Complete answers: **TypeScript 13 of 16 (target 15)**, Python 15 of 16 (target 15), Rust none listed. The TypeScript misses are `typescript-similar-names: references-line-parser`, `typescript-star-exports: references-legacy` and `references-unused`.
 - **Environment and date:** the [hosts and runs](#runs-and-hosts) above, 2026-12-25.
 - **Reviewer:** open (explore-review).
-- **Not shown:** **the published counts, precision and recall by language, edge kind and evidence class for the candidate** (open: explore-index, one scorer run on the candidate). The floors file says itself that these fixtures check against known errors and do not estimate accuracy on other code. Calls are scored in ZE-M2.
+- **Not shown:** The floors file says itself that these fixtures check against known errors and do not estimate accuracy on other code. Calls are scored in ZE-M2.
 
 | Test | What it shows | Linux ARM64 | Linux x86-64 | macOS ARM64 | Windows x86-64 |
 | --- | --- | --- | --- | --- | --- |
@@ -179,6 +180,102 @@ The candidate's first `checks` run was cancelled in GitHub's queue before any jo
 | [`exp_acc_005_no_fixture_no_query_and_no_floor_is_left_out`](https://github.com/zestfuldevelopment/zexplore/blob/0b501e36115f1f7dbaebe02981ba15d76ba1891c/crates/zexplore-ask/tests/floors.rs#L51)<br>`zexplore-ask/tests/floors.rs` | every fixture and name is asked | ok | ok | ok | ok |
 | [`exp_acc_005_the_engine_meets_the_floors_on_the_fixtures`](https://github.com/zestfuldevelopment/zexplore/blob/0b501e36115f1f7dbaebe02981ba15d76ba1891c/crates/zexplore-ask/tests/floors.rs#L108)<br>`zexplore-ask/tests/floors.rs` | updater, resolver and engine against the floors, with the known misses listed | ok | ok | ok | ok |
 | [`exp_acc_005_the_score_matches_a_count_by_hand`](https://github.com/zestfuldevelopment/zexplore/blob/0b501e36115f1f7dbaebe02981ba15d76ba1891c/crates/zexplore-eval/tests/score.rs#L338)<br>`zexplore-eval/tests/score.rs` | the scorer against a hand-counted example | ok | ok | ok | ok |
+
+#### Published scores of the candidate
+
+Run on 2026-12-25 at `0b501e36115f1f7dbaebe02981ba15d76ba1891c`, debug build, Linux ARM64 reference host, offline commands over the labelled fixtures. 472 questions. Results SHA-256 `b139f70a4936807294c481c912564bc240543771e3e9ef778fda021534b1ebd5`; floors version 2, `62a134399b24cea28f3635ea0e59a1b9e7f4bcc4326e785b26e8424ee5d281e1`.
+
+```sh
+git switch --detach 0b501e36115f1f7dbaebe02981ba15d76ba1891c
+cargo build --locked -p zexplore-eval && cargo build --locked -p zexplore-ask
+mkdir -p "$out/work" "$out/answers"    # $out is an empty folder outside the repository
+target/debug/zexplore-eval score questions corpus/fixtures > "$out/questions.jsonl"
+target/debug/zexplore-ask answers "$out/questions.jsonl" --fixtures corpus/fixtures \
+  --work "$out/work" --out "$out/answers"
+# Exit status 1, because TypeScript misses its floor.
+target/debug/zexplore-eval score results "$out/answers/results.jsonl" \
+  --fixtures corpus/fixtures > "$out/report.json"
+jq -r -f table.jq "$out/report.json"
+```
+
+Over all languages: wrong 0, overclaimed 0, false completeness 0, unanswered 0. 33 of 65 answers that the labels allow to be `complete` are. The scorer's verdict is **not passed**, for TypeScript's complete answers.
+
+"Found" counts labels found as they are labelled. A label that is not found can still be answered: as `inferred` (8, counted as right claims), as a named unresolved site (3), or only with its file named (4). No label is missed without a word.
+
+| Language | What | Labelled | Found | Claims right | Overclaimed | Wrong | Precision | Recall |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| python | definitions | 83 | 83 | 83 | 0 | 0 | 1.0 | 1.0 |
+| python | references | 67 | 64 | 67 | 0 | 0 | 1.0 | 0.955 |
+| python | `calls` | 37 | 35 | 37 | 0 | 0 | 1.0 | 0.946 |
+| python | `implements` | 1 | 1 | 1 | 0 | 0 | 1.0 | 1.0 |
+| python | `imports` | 9 | 9 | 9 | 0 | 0 | 1.0 | 1.0 |
+| python | `re_exports` | 2 | 2 | 2 | 0 | 0 | 1.0 | 1.0 |
+| python | `references` | 18 | 17 | 18 | 0 | 0 | 1.0 | 0.944 |
+| rust | definitions | 52 | 51 | 51 | 0 | 0 | 1.0 | 0.981 |
+| rust | references | 74 | 68 | 70 | 0 | 0 | 1.0 | 0.919 |
+| rust | `calls` | 21 | 15 | 17 | 0 | 0 | 1.0 | 0.714 |
+| rust | `implements` | 3 | 3 | 3 | 0 | 0 | 1.0 | 1.0 |
+| rust | `imports` | 7 | 7 | 7 | 0 | 0 | 1.0 | 1.0 |
+| rust | `re_exports` | 2 | 2 | 2 | 0 | 0 | 1.0 | 1.0 |
+| rust | `references` | 41 | 41 | 41 | 0 | 0 | 1.0 | 1.0 |
+| typescript | definitions | 85 | 85 | 85 | 0 | 0 | 1.0 | 1.0 |
+| typescript | references | 102 | 97 | 100 | 0 | 0 | 1.0 | 0.951 |
+| typescript | `calls` | 36 | 31 | 34 | 0 | 0 | 1.0 | 0.861 |
+| typescript | `implements` | 4 | 4 | 4 | 0 | 0 | 1.0 | 1.0 |
+| typescript | `imports` | 15 | 15 | 15 | 0 | 0 | 1.0 | 1.0 |
+| typescript | `re_exports` | 4 | 4 | 4 | 0 | 0 | 1.0 | 1.0 |
+| typescript | `references` | 43 | 43 | 43 | 0 | 0 | 1.0 | 1.0 |
+
+Claims by evidence class. Recall is not given by class, because a label has none of its own.
+
+| Language | Operation | Class | Claims right | Overclaimed | Wrong | Precision |
+| --- | --- | --- | ---: | ---: | ---: | ---: |
+| python | definitions | syntactic | 83 | 0 | 0 | 1.0 |
+| python | references | syntactic | 64 | 0 | 0 | 1.0 |
+| python | references | inferred | 3 | 0 | 0 | 1.0 |
+| rust | definitions | syntactic | 51 | 0 | 0 | 1.0 |
+| rust | references | syntactic | 68 | 0 | 0 | 1.0 |
+| rust | references | inferred | 2 | 0 | 0 | 1.0 |
+| typescript | definitions | syntactic | 85 | 0 | 0 | 1.0 |
+| typescript | references | syntactic | 97 | 0 | 0 | 1.0 |
+| typescript | references | inferred | 3 | 0 | 0 | 1.0 |
+
+| Language | `complete` among the answers that the floor lists | Asked for | `complete` of all `definitions` that the labels allow | the same for `references` |
+| --- | ---: | ---: | ---: | ---: |
+| python | 15 of 16 | 15 | 8 of 8 | 7 of 13 |
+| rust | 0 of 0 | 0 | 0 of 4 | 0 of 8 |
+| typescript | 13 of 16 | 15 | 10 of 10 | 8 of 22 |
+
+<details><summary>table.jq</summary>
+
+```jq
+def pct: if . == null then "–" else tostring end;
+def row($lang; $what; $s):
+  ($s.claims) as $c
+  | "| \($lang) | \($what) | \($s.labelled // "–") | \($s.grades.found // 0) | \($c.right) | \($c.overclaimed) | \($c.wrong) | \($c.precision | pct) | \($s.recall | pct) |";
+"| Language | What | Labelled | Found | Claims right | Overclaimed | Wrong | Precision | Recall |",
+"| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
+(.languages | to_entries[] | .key as $l | .value as $v
+  | row($l; "definitions"; $v.definitions),
+    row($l; "references"; $v.references),
+    ($v.references_by_kind | to_entries[] | row($l; "`\(.key)`"; .value))),
+"",
+"Claims by evidence class. Recall is not given by class, because a label has none of its own.",
+"",
+"| Language | Operation | Class | Claims right | Overclaimed | Wrong | Precision |",
+"| --- | --- | --- | ---: | ---: | ---: | ---: |",
+(.languages | to_entries[] | .key as $l | .value
+  | {definitions, references} | to_entries[] | .key as $op
+  | .value.claims_by_evidence | to_entries[]
+  | "| \($l) | \($op) | \(.key) | \(.value.right) | \(.value.overclaimed) | \(.value.wrong) | \(.value.precision | pct) |"),
+"",
+"| Language | `complete` answers that the floor lists | Asked for | `definitions` | `references` |",
+"| --- | ---: | ---: | ---: | ---: |",
+(.languages | to_entries[] | .value.complete_claims as $c
+  | "| \(.key) | \($c.listed.count) of \($c.listed.of) | \($c.at_least) | \($c.definitions.count) of \($c.definitions.of) | \($c.references.count) of \($c.references.of) |")
+```
+
+</details>
 
 ### EXP-ACC-006: evidence class and producer
 
@@ -543,7 +640,7 @@ What an opener got when the index was removed while it did not hold the lock (th
 - **Observed:** as expected where `ok`.
 - **Environment and date:** the [hosts and runs](#runs-and-hosts) above, 2026-12-25.
 - **Reviewer:** open (explore-review).
-- **Not shown:** the explicit "locked" error stops at the store. A query that meets a locked index answers partial with `stale_files`, as if it had none, and does not say "try again". Whether that meets the clause is a question for explore-review.
+- **Not shown:** the explicit "locked" error stops at the store. A query that meets a locked index answers partial with `stale_files`, as if it had none, and does not say "try again". explore-lead ruled the row met without an engine change (ZEXP-68, 2026-12-25): its component is the index store, nobody is misled, and in ZE-M1 no product code takes the exclusive lock. explore-review judges the row for itself. Naming the lock in a query's answer is ZEXP-176, in ZE-M2.
 
 | Test | What it shows | Linux ARM64 | Linux x86-64 | macOS ARM64 | Windows x86-64 |
 | --- | --- | --- | --- | --- | --- |
@@ -555,11 +652,12 @@ What an opener got when the index was removed while it did not hold the lock (th
 
 ## Rows that still lack evidence
 
+**Tests in PR 156, not merged, so not evidence yet:** for FRESH-002 (revision switch, changed settings file in scope), PERF-002 (references counted), PRIV-001 (marker project through the updater), PLAT-002 (two spellings) and the Windows clauses of RES-006 and RES-008. Once it is merged the candidate and this file's revision change.
+
 No row has reviewed evidence, and none is recorded in the matrix. Every row needs review by explore-review and the record entered by the matrix's owner (explore-graph). Beyond that:
 
 | Row | What closes it | Who |
 | --- | --- | --- |
-| ACC-005 | publish counts, precision and recall of the candidate by language, edge kind and evidence class | explore-index (proposed) |
 | ACC-005 | decide TypeScript 13 of 16 against 15: accept and record it, or add the rule and freeze again. Until then the gate cannot be called met | the project owner |
 | FRESH-002 | a test that switches a Git revision during a query | explore-index (proposed) |
 | FRESH-002 | a test that asks before the update with the changed settings file inside the scope | explore-index (proposed) |
@@ -573,7 +671,6 @@ No row has reviewed evidence, and none is recorded in the matrix. Every row need
 | RES-006 | accept the two clauses (pause before rebuild, time of last use when read-only) and the control on `c73a65a` | explore-review |
 | RES-008 | the no-write-access clause on Windows: a test, or a recorded limit | explore-index (proposed) |
 | PLAT-002 | engine citations of two spellings that both exist on disk | explore-index (proposed) |
-| PLAT-004 | decide whether `stale_files` for a locked index meets "explicit retry"; if not, an engine change and a new freeze | explore-review, explore-lead |
 
 The other rows (ACC-001, ACC-002, ACC-006, FRESH-001, FRESH-004, FRESH-005, EVD-001, DET-001, RES-001, PLAT-003) need only what the first paragraph says.
 
