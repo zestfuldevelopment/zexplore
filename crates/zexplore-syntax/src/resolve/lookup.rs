@@ -763,25 +763,45 @@ impl<'a> World<'a> {
         self.renamed(file, scope, dotted, depth, &mut HashMap::new())
     }
 
-    /// [`Self::imported_name`], with the files asked so far and how many renames led to each.
-    /// Modules that import each other by `*` can be reached in more ways than can be tried.
+    /// [`Self::imported_name`]. `failed` holds the files that were asked for a name and had
+    /// nothing, and the fewest renames that led there. Modules that import each other by `*` can
+    /// be reached in more ways than can be tried, and with no more renames left than before, a
+    /// file has nothing again. A file goes in once it has been asked, not before, so that what is
+    /// found, and by which way first, is as without the record.
     fn renamed(
         &self,
         file: usize,
         scope: ScopeId,
         dotted: &str,
         depth: u32,
-        seen: &mut HashMap<(usize, String), u32>,
+        failed: &mut HashMap<(usize, String), u32>,
+    ) -> Option<String> {
+        // Another file is asked only in its module scope, at a depth above 0.
+        if depth == 0 {
+            return self.renamed_here(file, scope, dotted, depth, failed);
+        }
+        let key = (file, dotted.to_string());
+        if failed.get(&key).is_some_and(|&at| at <= depth) {
+            return None;
+        }
+        let found = self.renamed_here(file, scope, dotted, depth, failed);
+        if found.is_none() {
+            let at = failed.entry(key).or_insert(depth);
+            *at = depth.min(*at);
+        }
+        found
+    }
+
+    fn renamed_here(
+        &self,
+        file: usize,
+        scope: ScopeId,
+        dotted: &str,
+        depth: u32,
+        failed: &mut HashMap<(usize, String), u32>,
     ) -> Option<String> {
         if depth > MAX_RENAMES {
             return None;
-        }
-        // Only the module scope of another file is asked, at a depth above 0.
-        if depth > 0 {
-            match seen.get(&(file, dotted.to_string())) {
-                Some(&at) if at <= depth => return None,
-                _ => seen.insert((file, dotted.to_string()), depth),
-            };
         }
         let (head, rest) = match dotted.split_once('.') {
             Some((head, rest)) => (head, Some(rest)),
@@ -815,7 +835,7 @@ impl<'a> World<'a> {
                 let Item::File(of) = item else {
                     return None;
                 };
-                self.renamed(of, 0, dotted, depth + 1, seen)
+                self.renamed(of, 0, dotted, depth + 1, failed)
             });
         };
         bindings.iter().find_map(|binding| {
@@ -847,7 +867,7 @@ impl<'a> World<'a> {
                 Module::Found {
                     item: Item::File(of),
                     ..
-                } => self.renamed(of, 0, inside, depth + 1, seen),
+                } => self.renamed(of, 0, inside, depth + 1, failed),
                 Module::Found { .. } => None,
                 _ => {
                     let inside = Some(inside).filter(|i| !i.is_empty());
