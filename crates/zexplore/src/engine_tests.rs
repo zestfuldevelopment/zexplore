@@ -1426,7 +1426,7 @@ fn exp_cov_003_a_decorated_setter_may_be_reached_under_any_name() {
 }
 
 /// EXP-COV-002, EXP-DET-001: first the sites with the name or an alias, then those that may reach
-/// anything. The list is short and the total is not.
+/// anything, and a place without a record comes last. The list is short and the total is not.
 #[test]
 fn exp_cov_002_unresolved_sites_are_listed_by_how_close_they_are() {
     let calls: String = (0..30).map(|_| "x.parse_config(1)\n").collect();
@@ -1476,7 +1476,9 @@ fn exp_cov_002_unresolved_sites_are_listed_by_how_close_they_are() {
     let project = Project::new("order", &files, &edges);
     let result = project.ask(references("parse_config"));
     let (listed, total) = unresolved(&result);
-    assert_eq!((listed.len(), total), (LISTED, 21));
+    // z.py writes thirty calls, 18 with a record and 12 without one, and each of the thirty counts
+    // once, beside the three sites in zz.py and a.py.
+    assert_eq!((listed.len(), total), (LISTED, 33));
     assert_eq!(listed[17..], ["z.py:18:3", "zz.py:2:3", "a.py:1:1"]);
     let again = project.ask(references("parse_config"));
     assert_eq!(
@@ -1497,10 +1499,18 @@ fn exp_cov_002_unresolved_sites_are_listed_by_how_close_they_are() {
     );
     project.index(&edges);
     let escaped = project.ask(references("parse_config"));
-    assert_eq!(unresolved(&escaped), (listed, 22));
+    assert_eq!(unresolved(&escaped), (listed, 34));
     // Evaluated code can define a name, and a computed name cannot.
     let result = project.ask(definitions("absent"));
     assert_eq!(unresolved(&result), (vec!["a.py:1:1".into()], 1));
+    // Alone, the list shows the 18 records and then the first of the places.
+    let alone: Vec<_> = (1..=18).map(near).collect();
+    let project = Project::new("once", &[files[1], files[2]], &alone);
+    let written: Vec<_> = (1..=LISTED).map(|line| format!("z.py:{line}:3")).collect();
+    assert_eq!(
+        unresolved(&project.ask(references("parse_config"))),
+        (written, 30)
+    );
 }
 
 #[test]
@@ -1519,10 +1529,10 @@ fn exp_cov_003_other_files_keep_an_answer_from_being_complete() {
     };
     assert!(gaps(&result).contains(&in_data), "{:?}", gaps(&result));
     let of_files = ["unsupported_files", "parse_errors", "unexpanded_macros"];
-    assert_eq!(
-        codes(&result),
-        [&of_files[..], &["name_in_data_file"]].concat()
-    );
+    let beside = ["name_in_data_file", "unresolved_sites"];
+    assert_eq!(codes(&result), [&of_files[..], &beside].concat());
+    // The Rust file writes the name in a macro, where no record is.
+    assert_eq!(unresolved(&result), (vec!["lib.rs:1:7".into()], 1));
     assert_eq!(codes(&project.ask(definitions("parse_config"))), of_files);
 }
 

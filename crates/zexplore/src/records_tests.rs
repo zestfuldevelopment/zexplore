@@ -3022,6 +3022,80 @@ fn exp_cov_003_a_place_without_a_record_is_named_beside_an_open_use() {
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
+/// EXP-COV-003, ZEXP-153: what keeps an answer open in one file says nothing about a place in
+/// another, also when the question is about one folder.
+#[test]
+fn exp_cov_003_a_place_stays_named_when_another_file_passes_its_module_on() {
+    let module = "export function load() {}\nexport function loadAll() {}\n";
+    let open = ("app/o.ts", "export function run(o: any) { o.go(); }\n");
+    let registers = (
+        "app/h.ts",
+        "declare function register(x: any): void;\nregister(module);\n",
+    );
+    let loads = (
+        "app/h.ts",
+        "export function h(p: string) {\n  return import(p);\n}\n",
+    );
+    let passes_itself = format!("{module}register(module.exports);\n");
+    // Outside the folder a string may rename the symbol. The definition stands for that file.
+    let outside = ("far/s.ts", "export const key = 'load';\n");
+    let key = (
+        "app/s.ts",
+        "export const key = 'load';\nexport const other = 'loadAll';\n",
+    );
+    let picked = (
+        "app/s.ts",
+        "export type A = { load(): void; loadAll(): void };\nexport type B = Pick<A, 'load'>;\n\
+         export type C = Pick<A, 'loadAll'>;\n",
+    );
+    // The place that has to be named, and the files and folder of the question.
+    let cases = [
+        (
+            "a key",
+            "app/s.ts:1:",
+            vec![("app/a.ts", module), open, registers, key],
+            None,
+        ),
+        (
+            "a picked name",
+            "app/s.ts:2:",
+            vec![("app/a.ts", passes_itself.as_str()), open, picked],
+            None,
+        ),
+        (
+            "a folder, the module registered",
+            "app/a.ts:1:",
+            vec![("app/a.ts", module), open, registers, outside],
+            Some("app"),
+        ),
+        (
+            "a folder, a computed load",
+            "app/a.ts:1:",
+            vec![("app/a.ts", module), open, loads, outside],
+            Some("app"),
+        ),
+    ];
+    let mut wrong = vec![];
+    for (what, place, files, folder) in cases {
+        let project = resolved("every-place", &files);
+        let mut question = in_file("load", "app/a.ts");
+        if let Some(folder) = folder {
+            question = with(question, "scope", json!([folder]));
+        }
+        let result = project.ask(question);
+        let places = unresolved(&result).0;
+        let is_right = result.status == Status::Partial
+            && places.iter().any(|at| at.starts_with(place))
+            && places
+                .iter()
+                .all(|at| !at.starts_with("app/s.ts:") || at.starts_with(place));
+        if !is_right {
+            wrong.push(format!("{what}: {:?} {places:?}", result.status));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
 /// EXP-COV-003, ZEXP-153: a file is read only if the name is in it once its escapes are decoded, so
 /// no other escape in it may hide the one that spells the name.
 #[test]
