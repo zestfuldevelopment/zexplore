@@ -2078,3 +2078,37 @@ fn exp_fresh_001_an_import_of_a_folder_follows_its_files() {
     update();
     assert_eq!(uses("app.ts"), 0);
 }
+
+/// EXP-PERF-001: each definition of a name has the files that use it looked at for a default export,
+/// and each file is parsed once in a question, however many definitions lead to it. The two `load`
+/// are similarly named. Each is called once in `b.ts`, and both calls are resolved. The two in
+/// namespaces are asked about again for their namespace.
+#[test]
+fn exp_perf_001_a_question_parses_a_file_once_for_its_default_export() {
+    let a = "export namespace One {\n  export function load() {}\n}\n\
+             export namespace Two {\n  export function load() {}\n}\n";
+    let b = "import { One, Two } from './a';\nOne.load();\nTwo.load();\nexport default function main() {}\n";
+    let project = records::resolved("parsed-once", &[("a.ts", a), ("b.ts", b)]);
+    PARSED_FOR_DEFAULT.take();
+    let result = project.ask(references("load"));
+    assert_eq!(subjects(&result), ["a.ts#One.load", "a.ts#Two.load"]);
+    assert_eq!(sites(&result), ["calls b.ts:2:5", "calls b.ts:3:5"]);
+    let mut parsed = PARSED_FOR_DEFAULT.take();
+    parsed.sort();
+    assert_eq!(parsed, ["a.ts", "b.ts"]);
+}
+
+/// EXP-PERF-001: what was parsed for one look answers the next one in the same question. `load` is
+/// no default export, and its namespace is. The look for the namespace finds that in the saved parse
+/// of `a.ts` and stops, so `b.ts`, which reaches it by an unresolved `default`, is not parsed.
+#[test]
+fn exp_perf_001_a_saved_parse_answers_for_the_namespace_as_well() {
+    let a = "namespace Tools {\n  export function load() {}\n}\nexport default Tools;\n";
+    let b = "export async function run() {\n  (await import('./a')).default.load();\n}\n";
+    let project = records::resolved("parsed-namespace", &[("a.ts", a), ("b.ts", b)]);
+    PARSED_FOR_DEFAULT.take();
+    let result = project.ask(references("load"));
+    assert_eq!(subjects(&result), ["a.ts#Tools.load"]);
+    assert_eq!(unresolved(&result).0, ["b.ts:2:33", "a.ts:4:16"]);
+    assert_eq!(PARSED_FOR_DEFAULT.take(), ["a.ts"]);
+}

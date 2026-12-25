@@ -55,6 +55,13 @@ pub struct Engine {
     pub(crate) forces_a_grant_on_a_wider_index: bool,
 }
 
+#[cfg(test)]
+thread_local! {
+    /// The files that were parsed for their default export, so that a test can count them.
+    static PARSED_FOR_DEFAULT: std::cell::RefCell<Vec<String>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+}
+
 /// Why there is no answer.
 struct Failed(FailureCode, String);
 
@@ -246,6 +253,7 @@ impl Engine {
             listing,
             elsewhere,
             read: BTreeMap::new(),
+            default_exports: BTreeMap::new(),
             modules: OnceCell::new(),
             outside: OnceCell::new(),
             offering: BTreeMap::new(),
@@ -385,6 +393,9 @@ struct Work<'a> {
     changed: BTreeSet<String>,
     /// The bytes of the files that were opened.
     read: BTreeMap<String, Vec<u8>>,
+    /// Where each file that was looked at makes its default export. A common name has hundreds of
+    /// definitions, often many in one file, and each file is parsed once for all of them.
+    default_exports: BTreeMap<String, Vec<Range<Position>>>,
     /// The files as modules, in the language of the symbol.
     modules: OnceCell<Modules>,
     /// What [`Work::outside_imports`] found, once it was needed.
@@ -878,21 +889,27 @@ impl Work<'_> {
                 if grammar.language() != Language::TypeScript {
                     continue;
                 }
-                let outside;
-                let bytes = match self.elsewhere.indexed.get(&path) {
-                    Some(Entry::File { sha256 }) => {
-                        outside = self.engine.worktree.bytes(&path, sha256);
-                        // One that changed meanwhile may export it now.
-                        let Some(bytes) = &outside else {
-                            return Ok(true);
-                        };
-                        bytes
-                    }
-                    // A changed file outside keeps the answer from being complete anyway.
-                    _ if !self.scope.contains(&path) => return Ok(true),
-                    _ => self.bytes(&path)?,
-                };
-                let mut exported = default_exports(grammar, bytes).into_iter();
+                if !self.default_exports.contains_key(&path) {
+                    let outside;
+                    let bytes = match self.elsewhere.indexed.get(&path) {
+                        Some(Entry::File { sha256 }) => {
+                            outside = self.engine.worktree.bytes(&path, sha256);
+                            // One that changed meanwhile may export it now.
+                            let Some(bytes) = &outside else {
+                                return Ok(true);
+                            };
+                            bytes
+                        }
+                        // A changed file outside keeps the answer from being complete anyway.
+                        _ if !self.scope.contains(&path) => return Ok(true),
+                        _ => self.bytes(&path)?,
+                    };
+                    let found = default_exports(grammar, bytes);
+                    #[cfg(test)]
+                    PARSED_FOR_DEFAULT.with_borrow_mut(|parsed| parsed.push(path.clone()));
+                    self.default_exports.insert(path.clone(), found);
+                }
+                let mut exported = self.default_exports[&path].iter().cloned();
                 if exported.any(|place| places.range(place).next().is_some()) {
                     return Ok(true);
                 }
