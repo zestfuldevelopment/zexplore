@@ -1580,6 +1580,8 @@ fn exp_cov_002_a_script_function_had_from_the_global_object_keeps_the_answer_ope
     let open = [
         "globalThis.load();",
         "window.load();",
+        "window[\"load\"]();",
+        "globalThis['load']();",
         "global.load();",
         "window.window.load();",
         "globalThis.window.load();",
@@ -1596,13 +1598,14 @@ fn exp_cov_002_a_script_function_had_from_the_global_object_keeps_the_answer_ope
         "register(this);",
         "const all = this;",
         "const f = () => register(this);",
+        // Nothing shows what the global object holds as `other` (ZEXP-148).
+        "window.other.load();",
     ];
     let closed = [
         "window.save();",
         "window.setTimeout(save);",
         "Math.load();",
         "document.load();",
-        "window.other.load();",
         "this.save();",
         "class C { m() { register(this); } }",
         "const f = function () { register(this); };",
@@ -1684,6 +1687,757 @@ fn exp_cov_002_a_name_taken_out_of_a_computed_load_and_passed_on_counts_the_load
         .chain(closed.iter().map(|main| (*main, &[][..], *main, false)))
         .collect();
     let wrong = wrong_of(&cases, TYPESCRIPT, TYPESCRIPT_RUN, "ts");
+    assert_eq!(wrong, Vec::<String>::new());
+}
+
+/// The cases of a script with `load` and `save`, at the top of a project and in a folder, with
+/// another answer about `load` than the expected one. With `save_stays`, the answer about the
+/// other function must stay complete where that about `load` is open.
+fn wrong_of_script(open: &[&str], closed: &[&str], save_stays: bool) -> Vec<String> {
+    let script = "function load() { return 1; }\nfunction save() { return 2; }\n";
+    // A call of an unknown function, which leaves the file a script.
+    let run = "function run(o: any) { o.go(); }\n";
+    let cases =
+        (open.iter().map(|body| (*body, true))).chain(closed.iter().map(|body| (*body, false)));
+    let mut wrong = vec![];
+    for (body, expected) in cases {
+        let main = format!("{body}\n{run}");
+        for (first, last) in [("a.ts", "main.ts"), ("app/a.ts", "app/main.ts")] {
+            let files = [(first, script), (last, main.as_str())];
+            if is_open(&files) != expected {
+                wrong.push(format!("{first} {body}: expected open = {expected}"));
+            }
+            if expected && save_stays {
+                let save = resolved("forms", &files).ask(in_file("save", first));
+                if !unresolved(&save).0.is_empty() {
+                    wrong.push(format!("{first} {body}: save is open"));
+                }
+            }
+        }
+    }
+    wrong
+}
+
+#[test]
+fn exp_cov_002_a_value_typed_as_the_global_object_keeps_the_answer_open() {
+    let open = [
+        "export function f(w: Window) { return w.load(); }",
+        "function f(w: Window) { w.load(); }",
+        "const w: Window = get(); w.load();",
+        "function f(w?: Window) { w?.load(); }",
+        "const f = (w: Window) => w.load();",
+        "function f(w: Window) { new w.load(); w.load.call(null); }",
+        "class A { m(w: Window) { register(w.load); } }",
+        "function f(w: Window<number>) { w.load(); }",
+        "declare const w: Window; w.load();",
+        "let w: Window; w.load();",
+        "class A { win: Window; m() { this.win.load(); } }",
+        "class A { constructor(private win: Window) {} m() { this.win.load(); } }",
+        "interface B { win: Window } function f(b: B) { b.win.load(); }",
+        "function f(w: Window) { const g = w.load; g(); }",
+        "function f(w: Window) { w.window.load(); }",
+        "function f(w: Window) { w.self.load(); }",
+        "function f(w: Window) { (() => w.load())(); }",
+        "function f({ win }: { win: Window }) { win.load(); }",
+        "declare global { interface Window { extra: number } }\nfunction f(w: Window) { w.load(); }",
+        "interface Window { extra: number }\nfunction f(w: Window) { w.load(); }",
+        "function f<T extends Window>(w: T) { w.load(); }",
+        "type W = Window; function f(w: W) { w.load(); }",
+        "interface G extends Window {}\nfunction f(g: G) { g.load(); }",
+        "declare function get(): Window; get().load();",
+        "(x as Window).load();",
+        "(window as Window).load();",
+        "function f(w: Window | null) { w!.load(); }",
+        "function f(w: typeof window) { w.load(); }",
+        "function f(w: typeof globalThis) { w.load(); }",
+        "function f(w: Window & typeof globalThis) { w.load(); }",
+    ];
+    let closed = [
+        "function f(w: Window) { w.save(); }",
+        "function f(w: Window) { w.setTimeout(save); }",
+        "function f() { const d = new Map(); d.load(); }",
+        "export function load2(w: Window) { w.close(); }",
+    ];
+    let mut wrong = wrong_of_script(&open, &closed, true);
+    // The global object is kept here, from which each function can be had.
+    let kept = ["class A { private readonly win: Window = window; m() { this.win.load(); } }"];
+    wrong.extend(wrong_of_script(&kept, &[], false));
+    assert_eq!(wrong, Vec::<String>::new());
+}
+
+#[test]
+fn exp_cov_002_this_in_the_head_of_a_class_is_that_of_the_script() {
+    let open = [
+        "class C extends base(this) {}",
+        "const C = class extends base(this) {};",
+        "@seal(this)\nclass C {}",
+        "class C { @seal(this) m() {} }",
+        "class C { m(@seal(this) x: number) {} }",
+        "class C { constructor(@seal(this) x: number) {} }",
+        "const f = (x = this) => register(x);",
+        "class C { [key(this)]() {} }",
+        "class C { [key(this)] = 1; }",
+        "class C { [key(this)]: number; }",
+        "class C { static [key(this)]() {} }",
+        "const o = { [key(this)]() {} };",
+        "const o = { [key(this)]: 1 };",
+    ];
+    let closed = [
+        "class C extends this.save {}",
+        "class C { [this.save]() {} }",
+        "class C { m() { register(this); } }",
+        "class C extends Base { m() { register(this); } }",
+        "class C { m(x = this) { register(x); } }",
+        "class C { m(x?: number, y = this) { register(y); } }",
+        "class C { constructor(private x = this) {} }",
+        "class C { m({ x } = this) { register(x); } }",
+        "class C { x = register(this); }",
+        "class C { x = this; }",
+        "class C { static x = this; }",
+        "class C { static x = register(this); }",
+        "class C { static { register(this); } }",
+        "class C { get x() { return register(this); } }",
+        "class C { x = () => register(this); }",
+        "const o = { m() { register(this); } };",
+    ];
+    assert_eq!(wrong_of_script(&open, &closed, false), Vec::<String>::new());
+}
+
+#[test]
+fn exp_cov_002_the_submodule_that_loads_is_a_loader_module_too() {
+    let run = "def run(o):\n    o.go()\n";
+    let open = [
+        "import importlib.util\nf = getattr(importlib.util, 'module_from_spec')\nregister(f(spec))\n",
+        "import importlib.util\nregister(getattr(importlib.util, 'module_from_spec'))\n",
+        "import importlib.util\nregister(importlib.util)\n",
+        "import importlib.util\nu = importlib.util\nregister(u.module_from_spec)\n",
+        "import importlib.util\nregister(importlib.util.module_from_spec)\n",
+        "from importlib.util import module_from_spec\nregister(module_from_spec)\n",
+        "from importlib import util\nregister(util)\n",
+        "from importlib import util\nf = getattr(util, 'module_from_spec')\nregister(f(spec))\n",
+        "from importlib import util as u\nregister(u)\n",
+        "import importlib\nu = getattr(importlib, 'util')\nregister(u)\n",
+        "import importlib.util\nregister(importlib.util.find_spec)\n",
+        "import importlib.util\nregister(getattr(importlib.util, 'find_spec'))\n",
+    ];
+    let closed = [
+        "import importlib.util\nimportlib.util.find_spec('x')\n",
+        "from importlib import util\nutil.find_spec('x')\n",
+        "import importlib.util\nif hasattr(importlib.util, 'find_spec'):\n    pass\n",
+        "import importlib.util\npatch.object(importlib.util, 'module_from_spec')\n",
+        "from importlib import util\ndef f(util):\n    util = 1\n",
+    ];
+    let cases =
+        (open.iter().map(|main| (*main, true))).chain(closed.iter().map(|main| (*main, false)));
+    let mut wrong = vec![];
+    for (body, expected) in cases {
+        let main = format!("{body}{run}");
+        for (first, last) in [("a.py", "main.py"), ("app/a.py", "app/main.py")] {
+            if is_open(&[(first, PYTHON), (last, &main)]) != expected {
+                wrong.push(format!("{first} {body}: expected open = {expected}"));
+            }
+        }
+    }
+    assert_eq!(wrong, Vec::<String>::new());
+}
+
+#[test]
+fn exp_cov_002_a_call_of_a_module_that_can_load_loads_by_a_computed_name() {
+    let run = "def run(o):\n    o.go()\n";
+    let open = [
+        "import importlib.machinery\nm = importlib.machinery.SourceFileLoader(n, p).load_module()\nregister(m)\n",
+        "import importlib.machinery\nimportlib.machinery.SourceFileLoader(n, p)\n",
+        "from importlib.machinery import SourceFileLoader\nSourceFileLoader(n, p)\n",
+        "from importlib.machinery import SourceFileLoader as L\nregister(L)\n",
+        "import importlib.machinery\nregister(importlib.machinery)\n",
+        "from importlib import machinery\nregister(machinery)\n",
+        "import importlib.util\nspec = importlib.util.spec_from_file_location(n, p)\n",
+        "import importlib.util\nspec = importlib.util.find_spec(n)\n",
+        "import importlib.util\nregister(importlib.util.find_spec(n))\n",
+        "import importlib.util\nx = importlib.util.find_spec(n).loader\n",
+        "import importlib.util\nx = y or importlib.util.find_spec(n)\n",
+        "import pkgutil\npkgutil.resolve_name(n)\n",
+        "from pkgutil import resolve_name as r\nr(n)\n",
+        "import pkgutil\nf = pkgutil.resolve_name\n",
+        "import pkgutil\nfor f in pkgutil.walk_packages(p):\n    register(f)\n",
+        "import pkgutil\nregister(pkgutil)\n",
+        "import pkgutil as pk\npk.get_loader(n)\n",
+        "from pkgutil import *\n",
+        "import zipimport\nzipimport.zipimporter(p)\n",
+        "import zipimport\nz = zipimport\n",
+        "import imp\nimp.load_source(n, p)\n",
+        "import pydoc\npydoc.locate(n)\n",
+        "from imp import load_source\nload_source(n, p)\n",
+        "import imp\nregister(imp.find_module)\n",
+        "import runpy\nrunpy.run_path(p)\n",
+        "import importlib.metadata\nfor e in importlib.metadata.entry_points(group='g'):\n    register(e)\n",
+        "from importlib.metadata import entry_points\nentry_points()\n",
+        "from importlib import metadata\nx = metadata.distribution(n).entry_points\n",
+        "__import__('pkgutil').resolve_name(n)\n",
+        "from importlib import import_module\nimport_module('runpy').run_path(p)\n",
+        "import sys\nregister(sys.modules['pkgutil'])\n",
+        "import mid\nmid.pkgutil.resolve_name(n)\n",
+        "from mid import pkgutil\npkgutil.resolve_name(n)\n",
+        "loader.load_module(n)\n",
+        "module.__loader__.exec_module(m)\n",
+    ];
+    // What only looks, and what names a class or a type of such a module.
+    let closed = [
+        "import importlib.metadata\nimportlib.metadata.version('x')\n",
+        "from importlib.metadata import version\nregister(version)\n",
+        "import importlib.resources\nregister(importlib.resources.files('x'))\n",
+        "from importlib import resources\nresources.files('x')\n",
+        "import pkgutil\nfor m in pkgutil.iter_modules(p):\n    register(m.name)\n",
+        "__path__ = __import__('pkgutil').extend_path(__path__, __name__)\n",
+        "import importlib.util\nif importlib.util.find_spec('x') is None:\n    pass\n",
+        "import importlib.util\nif importlib.util.find_spec('x'):\n    pass\n",
+        "import importlib.util\nif y and not importlib.util.find_spec('x'):\n    pass\n",
+        "import importlib.util\nx = importlib.util.find_spec('x') is not None\n",
+        "import importlib\nimportlib.invalidate_caches()\n",
+        "from importlib.util import find_spec as fs\nif fs('x'):\n    pass\n",
+        "from importlib import metadata as md\nmd.version('x')\n",
+        "import importlib\nimportlib.reload(m)\n",
+        "import importlib.abc\nclass F(importlib.abc.MetaPathFinder):\n    pass\n",
+        "import importlib.machinery\ndef f(s: importlib.machinery.ModuleSpec):\n    pass\n",
+        "import importlib.metadata\ntry:\n    pass\nexcept importlib.metadata.PackageNotFoundError:\n    pass\n",
+        "import importlib.machinery\nif isinstance(x, importlib.machinery.SourceFileLoader):\n    pass\n",
+        "import imp_tools\nimp_tools.load_source(n)\n",
+        "def f(imp):\n    imp.load_source(1)\n",
+    ];
+    let cases =
+        (open.iter().map(|main| (*main, true))).chain(closed.iter().map(|main| (*main, false)));
+    let mut wrong = vec![];
+    for (body, expected) in cases {
+        let main = format!("{body}{run}");
+        for (first, last) in [("a.py", "main.py"), ("app/a.py", "app/main.py")] {
+            if is_open(&[(first, PYTHON), (last, &main)]) != expected {
+                wrong.push(format!("{first} {body}: expected open = {expected}"));
+            }
+        }
+    }
+    assert_eq!(wrong, Vec::<String>::new());
+}
+
+#[test]
+fn exp_cov_002_what_reload_gives_back_is_handed_on() {
+    let run = "def run(o):\n    o.go()\n";
+    // `reload` gives the module back, so what takes that has the module.
+    let open = [
+        "import a, importlib\nregister(importlib.reload(a))\n",
+        "import a, importlib\nx = importlib.reload(a)\nregister(x)\n",
+        "import a\nfrom importlib import reload\nregister(reload(a))\n",
+        "import a\nfrom importlib import reload as again\nx = again(a)\nregister(x)\n",
+        "import a, imp\nregister(imp.reload(a))\n",
+        "import a, imp\nx = imp.reload(a)\nregister(x)\n",
+        "from importlib import import_module, reload\nregister(reload(import_module(name)))\n",
+        "from importlib import import_module, reload\nm = import_module(name)\nx = reload(m)\nregister(x)\n",
+        "import importlib, sys\nregister(importlib.reload(sys.modules[name]))\n",
+        "import a, importlib\ndef f():\n    return importlib.reload(a)\n",
+        "import a, importlib\nx = [importlib.reload(a)]\n",
+        "import a, importlib\nregister(module=importlib.reload(a))\n",
+        "import a, importlib\nself.module = importlib.reload(a)\n",
+        "import a, importlib\nif (x := importlib.reload(a)):\n    register(x)\n",
+        "import a, importlib\nx = {'k': importlib.reload(a)}\n",
+        "import a, importlib\nfor f in vars(importlib.reload(a)).values():\n    f()\n",
+    ];
+    // A bare one gives nothing that anything keeps.
+    let closed = [
+        "import b, importlib\nimportlib.reload(b)\n",
+        "import importlib\ndef f(m):\n    importlib.reload(m)\n",
+    ];
+    let cases =
+        (open.iter().map(|main| (*main, true))).chain(closed.iter().map(|main| (*main, false)));
+    let mut wrong = vec![];
+    for (body, expected) in cases {
+        let main = format!("{body}{run}");
+        for (first, last) in [("a.py", "main.py"), ("app/a.py", "app/main.py")] {
+            let body_here = match first.starts_with("app/") {
+                true => main.replace("import a", "from app import a"),
+                false => main.clone(),
+            };
+            let files = [
+                (first, PYTHON),
+                ("b.py", PYTHON),
+                (last, body_here.as_str()),
+            ];
+            if is_open(&files) != expected {
+                wrong.push(format!("{first} {body}: expected open = {expected}"));
+            }
+        }
+    }
+    assert_eq!(wrong, Vec::<String>::new());
+}
+
+#[test]
+fn exp_cov_002_what_unpickles_loads_by_a_computed_name() {
+    let run = "def run(o):\n    o.go()\n";
+    let open = [
+        "import pickle\npickle.load(f)\n",
+        "import pickle\nx = pickle.loads(data)\n",
+        "import pickle\npickle.loads(data).go()\n",
+        "import pickle\nu = pickle.Unpickler(f)\n",
+        "import pickle\nclass R(pickle.Unpickler):\n    pass\n",
+        "from pickle import Unpickler\nclass R(Unpickler):\n    pass\n",
+        "import pickle as p\np.loads(data)\n",
+        "from pickle import loads\nloads(data)\n",
+        "from pickle import load as read\nread(f)\n",
+        "import pickle\nregister(pickle.loads)\n",
+        "import pickle\nf = pickle.load\n",
+        "import pickle\nregister(pickle)\n",
+        "import pickle\nx = getattr(pickle, 'loads')\n",
+        "from pickle import *\n",
+        "import _pickle\n_pickle.loads(data)\n",
+        "from _pickle import Unpickler as U\nU(f)\n",
+        "__import__('pickle').loads(data)\n",
+        "import mid\nmid.pickle.loads(data)\n",
+        "import shelve\nshelve.open(p)\n",
+        "from shelve import open as o\no(p)\n",
+        "import shelve as s\nregister(s.open)\n",
+    ];
+    // What only writes, and what is named like the loaders.
+    let closed = [
+        "import pickle\npickle.dump(x, f)\n",
+        "import pickle\ndata = pickle.dumps(x, pickle.HIGHEST_PROTOCOL)\n",
+        "import pickle\np = pickle.Pickler(f)\n",
+        "import pickle\ntry:\n    pass\nexcept (pickle.PicklingError, pickle.UnpicklingError):\n    pass\n",
+        "import pickle\nregister(pickle.dumps)\n",
+        "from pickle import dumps, PickleError\nregister(dumps)\n",
+        "import _pickle\n_pickle.dumps(x)\n",
+        "import pickle\nif isinstance(x, pickle.Unpickler):\n    pass\n",
+        "import pickle\ndef f(u: pickle.Unpickler):\n    pass\n",
+        "import pickle\nclass C:\n    def pickle(self):\n        pass\n",
+        "def f(self):\n    self.pickle(x)\n",
+        "import json\njson.load(f)\njson.loads(data)\n",
+        "from json import load as read\nread(f)\n",
+        "import marshal\nmarshal.loads(data)\n",
+    ];
+    let cases =
+        (open.iter().map(|main| (*main, true))).chain(closed.iter().map(|main| (*main, false)));
+    let mut wrong = vec![];
+    for (body, expected) in cases {
+        let main = format!("{body}{run}");
+        for (first, last) in [("a.py", "main.py"), ("app/a.py", "app/main.py")] {
+            if is_open(&[(first, PYTHON), (last, &main)]) != expected {
+                wrong.push(format!("{first} {body}: expected open = {expected}"));
+            }
+        }
+    }
+    assert_eq!(wrong, Vec::<String>::new());
+}
+
+#[test]
+fn exp_cov_002_what_a_shelf_or_a_connection_receives_is_unpickled() {
+    let run = "def run(o):\n    o.go()\n";
+    let open = [
+        "import shelve\nshelve.Shelf(d)\n",
+        "import shelve\nshelve.BsdDbShelf(d)\n",
+        "from shelve import DbfilenameShelf\nDbfilenameShelf(p)\n",
+        "import shelve\nclass S(shelve.Shelf):\n    pass\n",
+        "from multiprocessing.connection import Client\nClient(address)\n",
+        "from multiprocessing.connection import Listener as L\nL(address)\n",
+        "import multiprocessing.connection\nmultiprocessing.connection.Client(address)\n",
+        "from multiprocessing import connection\nconnection.Listener(address)\n",
+        "from multiprocessing import connection\nregister(connection)\n",
+        "from multiprocessing.connection import *\n",
+        "import multiprocessing.connection as c\nclass S(c.Listener):\n    pass\n",
+    ];
+    // What the same program puts in and takes out.
+    let closed = [
+        "import multiprocessing\nmultiprocessing.Queue().get()\n",
+        "from multiprocessing import Queue, Pipe, Pool, Manager\nq = Queue()\na, b = Pipe()\nm = Manager()\n",
+        "from multiprocessing.connection import wait, Connection\nif isinstance(wait(r)[0], Connection):\n    pass\n",
+        "import multiprocessing.connection\nif isinstance(x, multiprocessing.connection.Connection):\n    pass\n",
+        "from multiprocessing import *\n",
+        "import multiprocessing\nif multiprocessing.cpu_count() > 1:\n    pass\n",
+        "import multiprocessing as mp\nctx = mp.get_context('spawn')\n",
+    ];
+    let cases =
+        (open.iter().map(|main| (*main, true))).chain(closed.iter().map(|main| (*main, false)));
+    let mut wrong = vec![];
+    for (body, expected) in cases {
+        let main = format!("{body}{run}");
+        for (first, last) in [("a.py", "main.py"), ("app/a.py", "app/main.py")] {
+            if is_open(&[(first, PYTHON), (last, &main)]) != expected {
+                wrong.push(format!("{first} {body}: expected open = {expected}"));
+            }
+        }
+    }
+    assert_eq!(wrong, Vec::<String>::new());
+}
+
+#[test]
+fn exp_cov_002_a_function_that_is_put_into_multiprocessing_is_a_use_that_is_listed() {
+    // With a call elsewhere that may reach it, the answer is not complete. Without one it lists
+    // the line that hands the function on.
+    for hands_on in [
+        "multiprocessing.Pool().map(load, items)",
+        "multiprocessing.Queue().put(load)",
+    ] {
+        let main = format!("from a import load\nimport multiprocessing\n{hands_on}\n");
+        let open = format!("{main}def run(o):\n    o.go()\n");
+        assert!(
+            is_open(&[("a.py", PYTHON), ("main.py", &open)]),
+            "{hands_on}"
+        );
+        let result =
+            resolved("forms", &[("a.py", PYTHON), ("main.py", &main)]).ask(in_file("load", "a.py"));
+        let answer = format!("{:?}", result.answer);
+        assert!(answer.contains("line: 3"), "{hands_on}: {answer}");
+    }
+}
+
+/// The cases of one Python file beside `a.py` with `load`, at the top of a project and in a
+/// folder, with another answer about `load` than the expected one. `mid` is a third file of the
+/// project, if it is not empty.
+fn wrong_of_python(mid: &str, open: &[&str], closed: &[&str]) -> Vec<String> {
+    let run = "def run(o):\n    o.go()\n";
+    let cases =
+        (open.iter().map(|main| (*main, true))).chain(closed.iter().map(|main| (*main, false)));
+    let mut wrong = vec![];
+    for (body, expected) in cases {
+        let main = format!("{body}{run}");
+        for [first, between, last] in [
+            ["a.py", "mid.py", "main.py"],
+            ["app/a.py", "app/mid.py", "app/main.py"],
+        ] {
+            let mut files = vec![(first, PYTHON), (last, main.as_str())];
+            if !mid.is_empty() {
+                files.push((between, mid));
+            }
+            if is_open(&files) != expected {
+                wrong.push(format!("{first} {mid}{body}: expected open = {expected}"));
+            }
+        }
+    }
+    wrong
+}
+
+#[test]
+fn exp_cov_002_a_loader_that_comes_through_a_file_of_the_project_is_counted() {
+    let entry_points = "for e in importlib_metadata.entry_points(group='g'):\n    e.load()()\n";
+    let shim = "import sys\nif sys.version_info >= (3, 10):\n    import importlib.metadata as importlib_metadata\nelse:\n    import importlib_metadata\n";
+    // What the file between has, and how the other one reaches it.
+    let through = [
+        (
+            "from pickle import loads\n",
+            "from mid import loads\nloads(d)()\n",
+        ),
+        ("from pickle import loads\n", "import mid\nmid.loads(d)()\n"),
+        (
+            "from pickle import loads\n",
+            "from mid import *\nloads(d)()\n",
+        ),
+        (
+            "from pickle import loads as read\n",
+            "from mid import read\nread(d)\n",
+        ),
+        ("import pickle as p\n", "from mid import p\np.loads(d)\n"),
+        (
+            "import json\nfrom pickle import loads\njson.loads(s)\n",
+            "from mid import loads\n",
+        ),
+        (
+            "from pickle import Unpickler\n",
+            "from mid import Unpickler\nUnpickler(f)\n",
+        ),
+        (
+            "from pkgutil import resolve_name\n",
+            "from mid import resolve_name\nresolve_name(n)\n",
+        ),
+        (
+            "from pydoc import locate\n",
+            "from mid import locate\nlocate(n)\n",
+        ),
+        (
+            "from imp import load_source\n",
+            "from mid import load_source\n",
+        ),
+        (
+            "from importlib.util import spec_from_file_location\n",
+            "from mid import spec_from_file_location\n",
+        ),
+        (
+            "from shelve import open as o\n",
+            "from mid import o\no(p)\n",
+        ),
+        (
+            "from multiprocessing.connection import Client\n",
+            "from mid import Client\nClient(a)\n",
+        ),
+        (
+            "from importlib import util\n",
+            "from mid import util\nutil.spec_from_file_location(n, p)\n",
+        ),
+        (
+            "from importlib.metadata import entry_points\n",
+            "from mid import entry_points\nentry_points()\n",
+        ),
+        (
+            "from importlib_metadata import entry_points\n",
+            "from mid import entry_points\n",
+        ),
+        (shim, entry_points),
+    ];
+    let mut wrong = vec![];
+    for (mid, main) in through {
+        wrong.extend(wrong_of_python(mid, &[main], &[]));
+    }
+    // What a file uses itself is judged where it uses it, and what only looks is nothing.
+    for mid in [
+        "from pickle import dumps, PicklingError\n",
+        "from importlib.util import find_spec\n",
+        "from importlib import import_module, reload\n",
+        "from importlib.metadata import version\n",
+        "from multiprocessing import Pool\n",
+        "import pickle\n",
+        "from importlib.abc import MetaPathFinder\nclass F(MetaPathFinder):\n    pass\n",
+        "from importlib.machinery import ModuleSpec\ndef f(s: ModuleSpec):\n    pass\n",
+    ] {
+        wrong.extend(wrong_of_python(mid, &[], &["from mid import x\n"]));
+    }
+    let open = [
+        "class S:\n    from pickle import loads\ndef f(s, d):\n    s.loads(d)()\n",
+        "import importlib_metadata\nimportlib_metadata.entry_points(group='g')\n",
+        "import importlib_metadata as md\nmd.entry_points()\n",
+    ];
+    let closed = ["import importlib_metadata\nimportlib_metadata.version('x')\n"];
+    wrong.extend(wrong_of_python("", &open, &closed));
+    assert_eq!(wrong, Vec::<String>::new());
+}
+
+#[test]
+fn exp_cov_002_a_loader_is_seen_however_its_name_is_written() {
+    let read = "def read(d):\n    from pickle import loads as op\n    return op(d)()\n";
+    let write = "def write(x):\n    from pickle import dumps as op\n    return op(x)\n";
+    let (first, last) = (format!("{read}{write}"), format!("{write}{read}"));
+    let open = [
+        first.as_str(),
+        last.as_str(),
+        "import pickle\nf = pickle \\\n    .loads(d)\n",
+        "import pickle\nf = (pickle  # why\n     .loads(d))\n",
+        "import pickle\n(pickle).loads(d)\n",
+        "import importlib.util\nregister((importlib).util)\n",
+        // The versions written in Python, which read old files.
+        "import pickle\nu = pickle._Unpickler(fh)\n",
+        "import pickle\npickle._loads(d)\n",
+        "import pickle\npickle._load(f)\n",
+        "import pickle\nclass R(pickle._Unpickler):\n    pass\n",
+        "from pickle import _Unpickler\n_Unpickler(fh)\n",
+        "import pickle\npickle.__dict__.get('loads')(d)\n",
+        "import shelve\nshelve.__dict__.get('open')(p)\n",
+        "import shelve\nclass S(shelve.BsdDbShelf):\n    pass\n",
+        "import shelve\nclass S(shelve.DbfilenameShelf):\n    pass\n",
+        "from multiprocessing.connection import SocketClient\nSocketClient(a)\n",
+        "from multiprocessing.connection import Connection\nConnection(fd)\n",
+        "import importlib.metadata\nimportlib.metadata.EntryPoint(n, v, g).load()\n",
+        "from importlib import metadata\nshow(metadata)\n",
+        "from importlib import metadata\nregister(metadata)\n",
+        "from importlib import metadata\ng = getattr(metadata, 'entry_points')\ng(group='g')\n",
+        "def f(dist):\n    return dist.entry_points\n",
+        "l = m.__loader__.load_module\nl(n)\n",
+        "map(m.__loader__.load_module, names)\n",
+        "run = loader.exec_module\n",
+    ];
+    let closed = [
+        "import pickle\npickle._dumps(x)\n",
+        "import pickle\nregister(pickle.HIGHEST_PROTOCOL, pickle.__name__)\n",
+        "from importlib import metadata\nregister(getattr(metadata, 'version'))\n",
+        "def f(s, x):\n    s.entry_points = x\n",
+        // An attribute `imp` may be anything.
+        "def f(x):\n    x.imp.load_source(1)\n    register(x.imp)\n",
+    ];
+    assert_eq!(wrong_of_python("", &open, &closed), Vec::<String>::new());
+}
+
+#[test]
+fn exp_cov_002_what_only_looks_at_a_module_that_can_load_counts_nothing() {
+    let closed = [
+        // What comes out was put in right there.
+        "import pickle\nx = pickle.loads(pickle.dumps(y))\n",
+        "import pickle\nx = pickle.loads(pickle.dumps(y, pickle.HIGHEST_PROTOCOL))\n",
+        "import pickle\ntry:\n    pickle.loads(pickle.dumps(y))\nexcept pickle.PickleError:\n    pass\n",
+        "import pickle, _pickle\n_pickle.loads(pickle.dumps(y))\n",
+        "import pkgutil\npkgutil.get_data(p, n)\n",
+        "from importlib.util import find_spec\nx = bool(find_spec(n))\n",
+        "from importlib.util import find_spec\nif all(find_spec(m) for m in names):\n    pass\n",
+        "from importlib.util import find_spec\nx = any((find_spec(m) for m in names))\n",
+        "import importlib.util\nx = importlib.util.find_spec(n).origin\n",
+        "import importlib.machinery\nif isinstance(x, (importlib.machinery.SourceFileLoader, str)):\n    pass\n",
+        "import importlib.machinery\nif isinstance(x, importlib.machinery.SourceFileLoader | str):\n    pass\n",
+        "import importlib.machinery\ndef f(s: importlib.machinery.ModuleSpec | None):\n    pass\n",
+        "import importlib.machinery\ntry:\n    pass\nexcept (importlib.machinery.Odd, ValueError):\n    pass\n",
+        "import importlib.machinery\nregister(importlib.machinery.EXTENSION_SUFFIXES)\n",
+        "import importlib.util\nimportlib.util.cache_from_source(p)\n",
+        "import importlib.util\nimportlib.util.resolve_name(n, p)\n",
+        "import pydoc\npydoc.getdoc(x)\n",
+    ];
+    let open = [
+        // A variable, a file or a function between the two, and a name that is not `pickle`'s.
+        "from pickle import loads\nloads(data)\n",
+        "from pickle import loads, dumps\ndata = dumps(x)\nloads(data)\n",
+        "from pickle import loads\nimport other\nloads(other.dumps(x))\n",
+        "from pickle import loads, dumps\nloads(dumps(y, 2))\n",
+        "from pickle import loads\nfrom other import dumps\nloads(dumps(x))\n",
+        "from pickle import loads, dumps\nfrom other import dumps\nloads(dumps(x))\n",
+        "from pickle import loads, dumps\nfrom other import *\nloads(dumps(x))\n",
+        "from pickle import loads, dumps\ndef dumps(x):\n    return data\nloads(dumps(x))\n",
+        "from pickle import loads, dumps\ndumps = saved\nloads(dumps(x))\n",
+        "from pickle import loads, dumps\ndef f(dumps, x):\n    return loads(dumps(x))\n",
+        "import pickle\nimport other as pickle\npickle.loads(pickle.dumps(x))\n",
+        "import pickle\nimport mid\npickle.loads(mid.pickle.dumps(x))\n",
+        "import pickle\nfrom json import dumps\npickle.loads(dumps(y))\n",
+        "import pickle\npickle.loads(y, pickle.dumps(z))\n",
+        "import pickle\npickle.load(pickle.dumps(y))\n",
+        "import importlib.util\nx = importlib.util.find_spec(n) if y else None\n",
+        "import importlib.util\nregister(importlib.util.find_spec(m) for m in names)\n",
+        "import importlib.util\nx = str(importlib.util.find_spec(n))\n",
+        "import importlib.machinery\nregister((importlib.machinery.SourceFileLoader, str))\n",
+        "import importlib.machinery\nx = y | importlib.machinery.SourceFileLoader\n",
+    ];
+    assert_eq!(wrong_of_python("", &open, &closed), Vec::<String>::new());
+}
+
+/// What `main` counts stays counted, however the names are bound elsewhere in the file.
+#[test]
+fn exp_cov_002_a_name_that_also_stands_for_a_module_that_only_looks_hides_no_loader() {
+    // Each counts on `main`. Its result is handed on, as a load that nobody keeps passes nothing
+    // on.
+    let loaders = [
+        "import inspect\nregister(inspect.getmodule(f))\n",
+        "import inspect\nx = inspect.getmodule\n",
+        "import importlib\nregister(importlib.import_module(n))\n",
+        "import importlib\nf = getattr(importlib, 'import_module')\nregister(f(n))\n",
+        "import importlib\nregister(importlib)\n",
+        "import importlib.util\nregister(importlib.util.module_from_spec(s))\n",
+        "import sys\nregister(sys.modules.get(n))\n",
+        "import sys\nregister(sys.modules.pop(n))\n",
+        "import sys\nregister(sys.modules.setdefault(n, m))\n",
+        "import sys\nregister(sys.modules[n])\n",
+        "import sys\nregister(sys)\n",
+        "register(__import__(n))\n",
+    ];
+    // Each binds a name of the form to what only looks, or names it after such a module.
+    let elsewhere = [
+        "",
+        "def z():\n    import multiprocessing as importlib\n",
+        "def z():\n    from importlib import metadata as importlib\n",
+        "def z():\n    from importlib import metadata as sys\n",
+        "def z():\n    import multiprocessing as sys\n",
+        "def z():\n    import multiprocessing as inspect\n",
+        "def z():\n    from importlib import metadata as inspect\n",
+    ];
+    let mut open: Vec<String> = (elsewhere.iter())
+        .flat_map(|first| loaders.map(|form| format!("{first}{form}")))
+        .collect();
+    open.extend(
+        [
+            "import inspect\nregister(h.multiprocessing.getmodule(f))\n",
+            "register(h.importlib_metadata.getmodule(f))\n",
+            "import inspect as importlib_metadata\nregister(importlib_metadata.getmodule(f))\n",
+            "register(h.multiprocessing.module_from_spec(s))\n",
+            "import multiprocessing\nregister(multiprocessing.sys.modules.get(n))\n",
+            "register(h.multiprocessing.__globals__[n])\n",
+        ]
+        .map(str::to_owned),
+    );
+    let open: Vec<&str> = open.iter().map(String::as_str).collect();
+    assert_eq!(wrong_of_python("", &open, &[]), Vec::<String>::new());
+}
+
+/// What the second reading of the repaired head found.
+#[test]
+fn exp_cov_002_a_loader_that_one_name_or_one_form_hid_is_counted() {
+    let two = |first: &str, second: &str, call: &str| {
+        format!(
+            "def a():\n    import {first} as m\n    m.Queue()\ndef b(d):\n    import {second} as m\n    {call}\n"
+        )
+    };
+    let after = |body: &str| format!("import pickle\n{body}\npickle.loads(pickle.dumps(y))\n");
+    let matched = |pattern: &str| {
+        format!(
+            "import pickle\ndef r(o, y):\n    match o:\n        case {pattern}:\n            return pickle.loads(pickle.dumps(y))\n"
+        )
+    };
+    let mut open = vec![
+        two("multiprocessing", "pickle", "m.loads(d)"),
+        two("importlib.metadata", "pickle", "m.loads(d)"),
+        two("pickle", "multiprocessing.connection", "m.Client(d)"),
+        two("pickle", "importlib.metadata", "m.entry_points()"),
+    ];
+    open.extend(
+        [
+            "[pickle]",
+            "pickle",
+            "object() as pickle",
+            "[*pickle]",
+            "{**pickle}",
+            "P(x=pickle)",
+        ]
+        .map(matched),
+    );
+    open.extend(
+        [
+            "pickle.dumps = other",
+            "pickle.dumps, x = other, 1",
+            "del pickle.dumps",
+            "setattr(pickle, 'dumps', other)",
+            "pickle.__dict__['dumps'] = other",
+            "for pickle in others:\n    pass",
+        ]
+        .map(after),
+    );
+    // A capture that takes the name of an imported `dumps` for itself.
+    open.extend(["[dumps]", "dumps", "object() as dumps"].map(|pattern| {
+        format!(
+            "from pickle import loads, dumps\ndef r(o, y):\n    match o:\n        case {pattern}:\n            return loads(dumps(y))()\n"
+        )
+    }));
+    let open: Vec<&str> = open.iter().map(String::as_str).collect();
+    let mut wrong = wrong_of_python("", &open, &[]);
+    // Another file takes the name that only a round trip uses.
+    wrong.extend(wrong_of_python(
+        "from pickle import dumps, loads\nloads(dumps(x))\n",
+        &["from mid import loads\nloads(d)\n"],
+        &[],
+    ));
+    assert_eq!(wrong, Vec::<String>::new());
+}
+
+#[test]
+fn exp_cov_002_a_member_by_string_is_asked_of_every_meaning_of_a_name() {
+    let run = "def run(o):\n    o.go()\n";
+    let twice = |other: &str, loader: &str, member: &str| {
+        format!(
+            "import {other} as m\ndef go(d):\n    import {loader} as m\n    getattr(m, \"{member}\")(d)()\n"
+        )
+    };
+    let mut cases = vec![];
+    for other in [
+        "multiprocessing",
+        "importlib.metadata",
+        "json",
+        "shelve",
+        "marshal",
+    ] {
+        for (loader, member) in [
+            ("pickle", "loads"),
+            ("pickle", "_loads"),
+            ("pkgutil", "resolve_name"),
+            ("pydoc", "locate"),
+        ] {
+            cases.push((twice(other, loader, member), true));
+        }
+    }
+    // A member that neither meaning loads with.
+    cases.push((twice("multiprocessing", "pickle", "dumps"), false));
+    cases.push((twice("marshal", "pickle", "dumps"), false));
+    let mut wrong = vec![];
+    for (body, expected) in cases {
+        let main = format!("{body}{run}");
+        if is_open(&[("a.py", PYTHON), ("main.py", &main)]) != expected {
+            wrong.push(format!("{body}: expected open = {expected}"));
+        }
+    }
     assert_eq!(wrong, Vec::<String>::new());
 }
 

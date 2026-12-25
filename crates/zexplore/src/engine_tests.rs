@@ -16,6 +16,8 @@ use zexplore_syntax::lang::extract;
 
 #[path = "closed_tests.rs"]
 mod closed;
+#[path = "held_outside_tests.rs"]
+mod held_outside;
 #[path = "left_out_tests.rs"]
 mod left_out;
 #[path = "members_tests.rs"]
