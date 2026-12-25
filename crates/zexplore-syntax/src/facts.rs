@@ -289,6 +289,34 @@ pub struct Import {
     pub reads: bool,
 }
 
+/// What a TypeScript file shows about the objects that it calls by a computed name, and about what
+/// it offers to those who do.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Closed {
+    /// The calls `x[key](..)` whose `x` is a module taken as a namespace and only read.
+    pub calls: Vec<ClosedCall>,
+    /// Where the file names a function, class or constant of its own that a call of it runs and
+    /// nothing else: nothing assigns to the name, and a function does not use `this`.
+    pub definitions: BTreeSet<Position>,
+    /// Whether it is a module whose own exports are all among those.
+    pub is_closed_module: bool,
+}
+
+impl Closed {
+    pub fn is_empty(&self) -> bool {
+        self.calls.is_empty() && self.definitions.is_empty() && !self.is_closed_module
+    }
+}
+
+/// One call whose receiver can hold nothing but what a module offers.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ClosedCall {
+    /// Where the call's site stands.
+    pub at: Position,
+    /// `x` in `import * as x`.
+    pub namespace: Position,
+}
+
 /// A name that a TypeScript module offers to others.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Export {
@@ -432,6 +460,8 @@ pub struct FileFacts {
     /// The Python classes that have one decorator, which may be `dataclass`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub dataclasses: Vec<Dataclass>,
+    #[serde(default, skip_serializing_if = "Closed::is_empty")]
+    pub closed: Box<Closed>,
     pub gaps: Gaps,
 }
 

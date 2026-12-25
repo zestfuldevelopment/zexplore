@@ -79,6 +79,7 @@ CREATE INDEX IF NOT EXISTS edge_target ON edge(target) WHERE target IS NOT NULL;
 CREATE INDEX IF NOT EXISTS edge_from ON edge(from_definition) WHERE from_definition IS NOT NULL;
 CREATE INDEX IF NOT EXISTS edge_open ON edge(name, open) WHERE open > 0;
 CREATE INDEX IF NOT EXISTS edge_any_subject ON edge(file) WHERE open = 2;
+CREATE INDEX IF NOT EXISTS edge_for_these ON edge(file) WHERE open = 3;
 CREATE TABLE IF NOT EXISTS candidate(
     file INTEGER NOT NULL,
     line INTEGER NOT NULL,
@@ -229,6 +230,8 @@ const UNRESOLVED: u8 = 3;
 const CLOSED: u8 = 0;
 const OPEN: u8 = 1;
 const OPEN_FOR_ANY: u8 = 2;
+/// Open, but only to the symbols that are candidates: nothing else can run there.
+const OPEN_FOR_THESE: u8 = 3;
 // What lies at a path. Its content is a digest, or the commit of a submodule.
 const FILE: u8 = 0;
 const LINK: u8 = 1;
@@ -325,6 +328,9 @@ pub enum Open<'a> {
     Named(&'a str),
     /// Those that may reach any subject: evaluated code and computed names.
     ForAnySubject,
+    /// Those that list their candidates as all there is, and have this definition among them.
+    /// Without one, all that list them so.
+    Among(Option<DefinitionKey>),
     /// All of them, for a subject that escapes as a value and may be reached by any name.
     All,
 }
@@ -357,7 +363,11 @@ impl EdgeRow {
             .map(|r| UNRESOLVED + number(&REASONS, r))
             .contains(&self.outcome)
         {
-            OPEN_FOR_ANY
+            let is_computed = self.outcome == UNRESOLVED + number(&REASONS, Reason::ComputedName);
+            match is_computed && self.complete {
+                true => OPEN_FOR_THESE,
+                false => OPEN_FOR_ANY,
+            }
         } else if self.outcome >= UNRESOLVED || (self.outcome == DISPATCH && !self.complete) {
             // An unresolved site stays open even if all its candidates are known, because the
             // source does not say which one runs.
@@ -1459,6 +1469,7 @@ pub(super) fn open_sites(
     in_file: impl Fn(&str) -> bool,
 ) -> Result<First<StoredSite>, OpenError> {
     // SQLite would look through all edges of a file for the few that can reach any subject.
+    let key;
     let (index, condition, name) = match which {
         Open::Named(name) => (
             "INDEXED BY edge_open",
@@ -1466,6 +1477,18 @@ pub(super) fn open_sites(
             name,
         ),
         Open::ForAnySubject => ("INDEXED BY edge_any_subject", "e.open = 2 AND ?1 = ''", ""),
+        Open::Among(None) => ("INDEXED BY edge_for_these", "e.open = 3 AND ?1 = ''", ""),
+        Open::Among(Some(definition)) => {
+            key = definition.0.to_string();
+            (
+                "INDEXED BY edge_for_these",
+                "e.open = 3 AND EXISTS(SELECT 1 FROM candidate c
+                     WHERE (c.file, c.line, c.column, c.kind, c.n)
+                         = (e.file, e.line, e.column, e.kind, e.n)
+                     AND c.target = CAST(?1 AS INTEGER))",
+                key.as_str(),
+            )
+        }
         Open::All => ("", "e.open > 0 AND ?1 = ''", ""),
     };
     let count = match which {

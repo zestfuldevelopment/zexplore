@@ -57,6 +57,7 @@ fn facts(definitions: Vec<Definition>) -> FileFacts {
         assigned_members: Default::default(),
         modules: Default::default(),
         computed: Default::default(),
+        closed: Default::default(),
         rebound: Default::default(),
         dataclasses: Default::default(),
         replaced_properties: Default::default(),
@@ -560,9 +561,18 @@ fn exp_cov_003_an_unresolved_site_is_open_even_if_all_its_candidates_are_known()
         };
         let named = "src/main.py:1 Ambiguous, src/plugin.py:2 UntypedReceiver";
         assert_eq!(ask(Open::Named("parse_config"), 9), (2, named.into()));
-        let any = "src/main.py:2 ComputedName, src/main.py:3 EvaluatedCode, \
-                   src/main.py:5 ComputedName";
-        assert_eq!(ask(Open::ForAnySubject, 9), (3, any.into()));
+        // A call by a computed name with all its candidates known is open to those only.
+        let any = "src/main.py:3 EvaluatedCode";
+        assert_eq!(ask(Open::ForAnySubject, 9), (1, any.into()));
+        let these = "src/main.py:2 ComputedName, src/main.py:5 ComputedName";
+        let parse_config = view.definitions("parse_config").unwrap();
+        let candidate = parse_config.iter().find(|d| d.path == "src/config.py");
+        let candidate = candidate.unwrap().key;
+        assert_eq!(ask(Open::Among(Some(candidate)), 9), (2, these.into()));
+        assert_eq!(ask(Open::Among(None), 9), (2, these.into()));
+        let other = parse_config.iter().find(|d| d.path != "src/config.py");
+        let other = other.unwrap().key;
+        assert_eq!(ask(Open::Among(Some(other)), 9), (0, String::new()));
         let all = "src/main.py:1 Ambiguous, src/main.py:2 ComputedName, \
                    src/main.py:3 EvaluatedCode, src/main.py:4 FunctionValue, \
                    src/main.py:5 ComputedName, \
@@ -572,7 +582,7 @@ fn exp_cov_003_an_unresolved_site_is_open_even_if_all_its_candidates_are_known()
         let first = "src/main.py:1 Ambiguous";
         assert_eq!(ask(Open::All, 1), (6, first.into()));
         assert_eq!(ask(Open::Named("parse_config"), 1), (2, first.into()));
-        assert_eq!(ask(Open::ForAnySubject, 0), (3, String::new()));
+        assert_eq!(ask(Open::ForAnySubject, 0), (1, String::new()));
     });
 }
 

@@ -13,6 +13,7 @@
 //!   to be complete.
 
 pub(crate) mod builtins;
+mod closed;
 mod config;
 mod edges;
 mod lookup;

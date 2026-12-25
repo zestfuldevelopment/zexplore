@@ -30,6 +30,8 @@ enum Answer {
     Dispatch(Item, Vec<Item>, EvidenceClass),
     External,
     Unresolved(Reason),
+    /// Not known which, and nothing but one of these.
+    Only(Reason, Vec<Item>),
     /// The source does not say whether these are meant at all.
     Among(Reason, Vec<Item>),
 }
@@ -159,7 +161,15 @@ impl World<'_> {
                     SiteKind::ComputedCall => Reason::ComputedName,
                     _ => Reason::FunctionValue,
                 };
-                self.emit(EdgeKind::Calls, name, from, Answer::Unresolved(reason), out);
+                let closed = match site.kind {
+                    SiteKind::ComputedCall => self.closed_call(file, name.at),
+                    _ => None,
+                };
+                let answer = match closed {
+                    Some(items) => Answer::Only(reason, items),
+                    None => Answer::Unresolved(reason),
+                };
+                self.emit(EdgeKind::Calls, name, from, answer, out);
                 return;
             }
             SiteKind::ModuleValue => {
@@ -1651,7 +1661,7 @@ impl World<'_> {
             (outcome, EvidenceClass::Unresolved)
         };
         let meant = match &answer {
-            Answer::To(items, _) | Answer::Among(_, items) => &items[..],
+            Answer::To(items, _) | Answer::Among(_, items) | Answer::Only(_, items) => &items[..],
             Answer::Dispatch(_, candidates, _) => candidates,
             _ => &[],
         };
@@ -1685,6 +1695,17 @@ impl World<'_> {
         let (outcome, class) = match answer {
             Answer::Nothing => return,
             Answer::Among(reason, items) => among(reason, &items),
+            Answer::Only(reason, items) => {
+                let mut candidates: Vec<Target> = targets(&items);
+                candidates.sort();
+                candidates.dedup();
+                let outcome = Outcome::Unresolved {
+                    reason,
+                    candidates,
+                    complete: true,
+                };
+                (outcome, EvidenceClass::Unresolved)
+            }
             Answer::External => (Outcome::External, Syntactic),
             Answer::Unresolved(reason) => (
                 Outcome::Unresolved {
