@@ -11,9 +11,10 @@ use crate::passed_on::{At, each_node, position};
 
 pub(crate) fn closed(root: Node, source: &[u8]) -> Closed {
     let text = |node: Node| &source[node.byte_range()];
-    let (mut calls, mut names, mut imports) = (vec![], BTreeMap::new(), BTreeSet::new());
-    let (mut exports, mut declared) = (vec![], vec![]);
-    let (mut unsure, mut assigned) = (BTreeSet::new(), BTreeSet::new());
+    let (mut calls, mut names, mut exports) = (vec![], BTreeMap::new(), vec![]);
+    let mut assigned = BTreeSet::new();
+    // Each name that the module binds, and whether all of its bindings are good ones.
+    let mut bound: BTreeMap<&[u8], bool> = BTreeMap::new();
     let (mut runs_text, mut is_common, mut is_module) = (false, false, false);
     let mut is_decorated = false;
     each_node(root, |here| {
@@ -35,20 +36,24 @@ pub(crate) fn closed(root: Node, source: &[u8]) -> Closed {
             }
             "import_statement" => {
                 is_module = true;
-                // One inside `declare module` binds nothing outside it.
-                if !is_at_the_top(here) {
+                // One inside `declare module` binds nothing outside it, and `import type` no value.
+                if !is_at_the_top(here) || is_type_only(node) {
                     return true;
                 }
-                each_node(node, |name| match name.node.kind() {
+                each_node(node, |part| match part.node.kind() {
                     // `a as b` binds `b` only.
                     "import_specifier" => {
-                        let alias = name.node.child_by_field_name("alias");
-                        let bound = alias.or_else(|| name.node.child_by_field_name("name"));
-                        imports.extend(bound.map(text));
+                        if !is_type_only(part.node) {
+                            let alias = part.node.child_by_field_name("alias");
+                            let name = alias.or_else(|| part.node.child_by_field_name("name"));
+                            if let Some(name) = name {
+                                bound.entry(text(name)).or_insert(true);
+                            }
+                        }
                         false
                     }
                     "identifier" => {
-                        imports.insert(text(name.node));
+                        bound.entry(text(part.node)).or_insert(true);
                         true
                     }
                     _ => true,
@@ -60,33 +65,45 @@ pub(crate) fn closed(root: Node, source: &[u8]) -> Closed {
                     exports.push(node);
                 }
             }
-            "function_declaration" | "generator_function_declaration" | "class_declaration" => {
-                if let Some(name) = node.child_by_field_name("name") {
-                    if node.kind() != "class_declaration" && uses_this(node) {
-                        unsure.insert(text(name));
-                    }
-                    if is_at_the_top(here) {
-                        declared.push(name);
-                    }
-                }
-            }
             "variable_declarator" => {
-                let is_constant = here
-                    .parent()
-                    .is_some_and(|p| p.node.child(0).is_some_and(|c| c.kind() == "const"));
+                let Some(statement) = here.parent() else {
+                    return true;
+                };
+                let keyword = statement.node.child(0).map_or("", |c| c.kind());
+                // A `var` in a block is the module's too, so each one counts.
+                if keyword != "var" && !is_at_the_top(statement) {
+                    return true;
+                }
+                // What a pattern takes apart is also in `assigned`, so no such name is good.
                 let name = node.child_by_field_name("name");
-                let value = node.child_by_field_name("value");
-                if is_constant
-                    && let Some(name) = name.filter(|n| n.kind() == "identifier")
-                    && value.is_some_and(|value| is_itself(value))
-                    && here.parent().is_some_and(is_at_the_top)
-                {
-                    declared.push(name);
+                if let Some(name) = name.filter(|n| n.kind() == "identifier") {
+                    let value = node.child_by_field_name("value");
+                    let is_good = keyword == "const" && value.is_some_and(is_itself);
+                    *bound.entry(text(name)).or_insert(true) &= is_good;
                 }
             }
+            // A signature binds nothing by itself, and a type is no value.
+            "function_signature" | "interface_declaration" | "type_alias_declaration" => {}
             // A decorator can put another value in the place of a class.
             "decorator" => is_decorated = true,
             "call_expression" => calls.extend(node.child_by_field_name("function")),
+            // Whatever else has a name at the top, such as an abstract class, is not known.
+            kind if is_at_the_top(here) => {
+                let name = match kind {
+                    "import_alias" => node.named_child(0),
+                    _ => node.child_by_field_name("name"),
+                };
+                if let Some(name) = name {
+                    let is_good = match kind {
+                        "function_declaration" | "generator_function_declaration" => {
+                            !uses_this(node)
+                        }
+                        "class_declaration" | "enum_declaration" | "internal_module" => true,
+                        _ => false,
+                    };
+                    *bound.entry(text(name)).or_insert(true) &= is_good;
+                }
+            }
             _ => {}
         }
         true
@@ -95,13 +112,8 @@ pub(crate) fn closed(root: Node, source: &[u8]) -> Closed {
     if runs_text || is_decorated || !is_module {
         return Closed::default();
     }
-    let good = |name: &[u8]| !unsure.contains(name) && !assigned.contains(name);
-    let locals: BTreeSet<&[u8]> = declared
-        .iter()
-        .map(|name| text(*name))
-        .filter(|name| good(name))
-        .collect();
-    let offers_only = |name: Node| imports.contains(text(name)) || locals.contains(text(name));
+    let offers_only =
+        |name: Node| bound.get(text(name)) == Some(&true) && !assigned.contains(text(name));
     let is_closed_module = !is_common
         && exports
             .iter()
@@ -144,9 +156,16 @@ fn is_at_the_top(here: At) -> bool {
     here.parent()
         .is_some_and(|parent| match parent.node.kind() {
             "program" => true,
-            "export_statement" => is_at_the_top(parent),
+            // `namespace N {}` is parsed as an expression.
+            "export_statement" | "expression_statement" => is_at_the_top(parent),
             _ => false,
         })
+}
+
+/// Whether `type` is written on an import or on one name of it.
+fn is_type_only(node: Node) -> bool {
+    let mut cursor = node.walk();
+    node.children(&mut cursor).any(|part| part.kind() == "type")
 }
 
 #[derive(Clone, Copy)]
@@ -288,4 +307,37 @@ fn is_closed_export(export: Node, offers_only: &impl Fn(Node) -> bool) -> bool {
         // Such as the parts of `export = x`.
         _ => false,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// EXP-COV-003, ZEXP-116: what binds a name and what does not. The resolver keeps some of
+    /// these calls open for reasons of its own, so they are asked here.
+    #[test]
+    fn exp_cov_003_a_type_binds_no_value_and_a_pattern_is_not_known() {
+        let is_closed = |body: &str| {
+            let mut parser = tree_sitter::Parser::new();
+            let language = tree_sitter_typescript::LANGUAGE_TYPESCRIPT.into();
+            parser.set_language(&language).unwrap();
+            let tree = parser.parse(body, None).unwrap();
+            closed(tree.root_node(), body.as_bytes()).is_closed_module
+        };
+        for body in [
+            "import type { target } from './t';\nexport { target };",
+            "import { type target } from './t';\nexport { target };",
+            "import type target from './t';\nexport { target };",
+            "const { target } = { target: ext() };\nexport { target };",
+            "const [target] = [ext()];\nexport { target };",
+        ] {
+            assert!(!is_closed(body), "{body}");
+        }
+        for body in [
+            "import { target } from './t';\nexport { target };",
+            "const target = {};\nexport { target };",
+        ] {
+            assert!(is_closed(body), "{body}");
+        }
+    }
 }

@@ -445,6 +445,68 @@ fn exp_cov_003_only_a_name_bound_at_the_top_of_a_module_makes_an_export_closed()
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
+/// A name that a module exports is good only if each of its bindings is. A type is no binding, so
+/// it neither makes a name good nor speaks against it.
+#[test]
+fn exp_cov_003_one_bad_binding_keeps_an_exported_name_open() {
+    let is_open_with = |body: &str| {
+        let index = format!("export * from './config';\ndeclare function ext(): any;\n{body}\n");
+        let changed = [
+            ("index.ts", &*index),
+            (
+                "types.ts",
+                "export type target = () => number;\nexport interface Shape {}\n",
+            ),
+        ];
+        is_open(MODULE, &changed, "unrelated", "other.ts")
+    };
+    let mut wrong = vec![];
+    for body in [
+        "import type { target } from './types';\nexport const target: target = ext();",
+        "import { type target } from './types';\nexport const target: target = ext();",
+        "import type target from './types';\nexport const target: target = ext();",
+        "let target = 1;\nexport { target };",
+        "var target = 1;\nexport { target };",
+        "function target() {}\n{ var target = ext(); }\nexport { target };",
+        "const target = ext();\nexport { target };",
+        "const { target } = ext();\nexport { target };",
+        "const [target] = ext();\nexport default target;",
+        "import target = Far.away;\nexport { target };",
+        "function target() { return this; }\nexport { target };",
+        "abstract class target {}\nnamespace target {}\nexport { target };",
+        "import { target } from './types';\nexport const target = ext();",
+        "enum target { A }\nconst target = ext();\nexport { target };",
+        "namespace target { export interface A {} }\nexport const target = ext();",
+        "interface target {}\nexport const target = ext();",
+        "type target = number;\nexport { target };",
+        "declare const target: any;\nexport { target };",
+        "function target(): void;\nexport { target };",
+    ] {
+        if !is_open_with(body) {
+            wrong.push((body, "complete"));
+        }
+    }
+    for body in [
+        "const target = 1;\nexport { target };",
+        "const target = () => 1;\nexport default target;",
+        "function target() {}\nexport { target };",
+        "function target(a: string): void;\nfunction target(a: any) {}\nexport { target };",
+        "export function target(a: string): void;\nexport function target(a: any) {}",
+        "class target {}\nexport { target };",
+        "enum target { A }\nexport { target };",
+        "namespace target { export const a = 1; }\nexport { target };",
+        "interface target {}\nexport const target = 1;",
+        "import { parseConfig as target } from './config';\nexport { target };",
+        "import * as target from './config';\nexport { target };",
+        "import type { Shape } from './types';\nimport { parseConfig } from './config';\nexport { parseConfig };",
+    ] {
+        if is_open_with(body) {
+            wrong.push((body, "the control is open"));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
 /// A build may take another file for a path than the resolver does. The rule holds only where the
 /// path is relative and one file can be meant.
 #[test]
