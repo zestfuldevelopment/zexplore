@@ -1196,6 +1196,7 @@ fn exp_cov_003_a_load_by_a_computed_name_is_open_without_any_call() {
         ),
     ];
     let python = [
+        ("from pickle import *\nKEPT = loads(data)", true),
         (
             "from importlib import import_module\ndef f(k):\n    return import_module(k)",
             true,
