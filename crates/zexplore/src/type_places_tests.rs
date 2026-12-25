@@ -1041,6 +1041,13 @@ fn sample() -> Vec<Case> {
             let around = around.filter(|a| *a > 0 && is_allowed(p, *a));
             taken.extend(around.take(2).chain([0]).map(|a| (p, a)));
         }
+        let is_known = |p: usize, a: usize| {
+            let case = case(language, &places[p], &arounds[a]);
+            KNOWN.iter().any(|known| known.starts_with(&label(&case)))
+        };
+        let every = (0..places.len()).flat_map(|p| (0..arounds.len()).map(move |a| (p, a)));
+        let known: Vec<_> = every.filter(|(p, a)| is_known(*p, *a)).collect();
+        taken.extend(known);
         taken.retain(|(p, a)| is_allowed(*p, *a));
         let built = taken.into_iter();
         all.extend(built.map(|(p, a)| case(language, &places[p], &arounds[a])));
@@ -1060,7 +1067,8 @@ struct Said {
 }
 
 /// What is wrong today and known: `super()` below a base that is written as `Annotated[A, …]` is
-/// taken as outside (ZEXP-166).
+/// taken as outside (ZEXP-167). The selection and the whole table ask both, and fail when one
+/// of them is right.
 const KNOWN: [&str; 2] = [
     "py super: Annotated: A.load: complete without",
     "py super: Annotated with B: A.load: complete without",
