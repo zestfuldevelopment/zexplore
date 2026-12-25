@@ -1,0 +1,3 @@
+# A member of `B` whose name is not written out may be `load`. Nothing below `Other` has one.
+a.ts:16 load calls Inferred ~> a.ts#A.load
+a.ts:17 load calls Inferred -> a.ts#Other.load
