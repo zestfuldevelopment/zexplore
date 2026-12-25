@@ -741,34 +741,47 @@ fn is_getattr(b: &Builder, call: Node) -> bool {
         .is_some_and(|inner| b.text(inner) == "getattr")
 }
 
-/// Whether `call` gives what a call by a computed name returned, as in `table[k]()()`, where the
-/// key is not written out. All its calls are at one place, and only one of their edges is kept.
-fn returned_by_a_pick(b: &Builder, mut call: Node) -> bool {
-    while call.kind() == "call" {
-        let Some(inner) = call.child_by_field_name("function") else {
+/// Whether a call by a computed name stands where `value` starts, as in `table[k]().x()()`, where
+/// the key is not written out. The calls around it start there too, and only one edge is kept of
+/// those that start at one place.
+fn returned_by_a_pick(b: &Builder, mut value: Node) -> bool {
+    loop {
+        value = without_parentheses(value);
+        let next = match value.kind() {
+            "call" => {
+                let Some(inner) = value.child_by_field_name("function") else {
+                    return false;
+                };
+                let inner = without_parentheses(inner);
+                let key = match inner.kind() {
+                    "subscript" => inner.child_by_field_name("subscript"),
+                    "call" if is_getattr(b, inner) => {
+                        let arguments = inner.child_by_field_name("arguments");
+                        arguments.and_then(|a| a.named_child(1))
+                    }
+                    _ => None,
+                };
+                let is_picked = key.is_some_and(|key| {
+                    let number = match key.kind() {
+                        "unary_operator" => key.child_by_field_name("argument").unwrap_or(key),
+                        _ => key,
+                    };
+                    !is_plain_string(key) && !matches!(number.kind(), "integer" | "float")
+                });
+                if is_picked {
+                    return true;
+                }
+                Some(inner)
+            }
+            "attribute" => value.child_by_field_name("object"),
+            "subscript" => value.child_by_field_name("value"),
+            _ => None,
+        };
+        let Some(next) = next else {
             return false;
         };
-        let inner = without_parentheses(inner);
-        let key = match inner.kind() {
-            "subscript" => inner.child_by_field_name("subscript"),
-            "call" if is_getattr(b, inner) => {
-                let arguments = inner.child_by_field_name("arguments");
-                arguments.and_then(|a| a.named_child(1))
-            }
-            _ => {
-                call = inner;
-                continue;
-            }
-        };
-        return key.is_some_and(|key| {
-            let number = match key.kind() {
-                "unary_operator" => key.child_by_field_name("argument").unwrap_or(key),
-                _ => key,
-            };
-            !is_plain_string(key) && !matches!(number.kind(), "integer" | "float")
-        });
+        value = next;
     }
-    false
 }
 
 /// `operator.call(f)` is a call of `f` in another spelling. The other functions that call what they
@@ -786,8 +799,8 @@ fn value_call(b: &Builder, value: Node) -> SiteKind {
     let computed = match value.kind() {
         "subscript" => true,
         // `getattr(x, name)(..)` picks its callee by name.
-        "call" => is_getattr(b, value) || returned_by_a_pick(b, value),
-        _ => false,
+        "call" if is_getattr(b, value) => true,
+        _ => returned_by_a_pick(b, value),
     };
     match computed {
         true => SiteKind::ComputedCall,

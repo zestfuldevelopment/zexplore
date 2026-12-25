@@ -1013,23 +1013,35 @@ fn callee(b: &mut Builder, f: Node, scope: ScopeId, depth: u32) {
     }
 }
 
-/// Whether `value` is what a call by a computed name returned, as in `table[k]()()`, where the key
-/// is not written out. All its calls are at one place, and only one of their edges is kept.
+/// Whether a call by a computed name stands where `value` starts, as in `table[k]().x()()`, where
+/// the key is not written out. The calls around it start there too, and only one edge is kept of
+/// those that start at one place.
 fn returned_by_a_pick(b: &Builder, value: Node) -> bool {
-    let mut call = bare(value);
-    while call.kind() == "call_expression" {
-        let Some(inner) = call.child_by_field_name("function") else {
+    let mut value = bare(value);
+    loop {
+        let next = match value.kind() {
+            "call_expression" => {
+                let Some(inner) = value.child_by_field_name("function") else {
+                    return false;
+                };
+                let inner = bare(inner);
+                let key = inner.child_by_field_name("index");
+                let is_picked = inner.kind() == "subscript_expression"
+                    && !has_well_known_key(b, inner)
+                    && key.is_some_and(|key| fixed_text(key).is_none() && key.kind() != "number");
+                if is_picked {
+                    return true;
+                }
+                Some(inner)
+            }
+            "member_expression" | "subscript_expression" => value.child_by_field_name("object"),
+            _ => None,
+        };
+        let Some(next) = next else {
             return false;
         };
-        let inner = bare(inner);
-        if inner.kind() == "subscript_expression" {
-            let key = inner.child_by_field_name("index");
-            return !has_well_known_key(b, inner)
-                && key.is_some_and(|key| fixed_text(key).is_none() && key.kind() != "number");
-        }
-        call = inner;
+        value = bare(next);
     }
-    false
 }
 
 /// How something is called that no name stands for.
