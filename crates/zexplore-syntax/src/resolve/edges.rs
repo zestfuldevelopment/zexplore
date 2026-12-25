@@ -37,6 +37,16 @@ enum Answer {
     Each(Vec<Answer>),
 }
 
+/// Whether something of the project was found, also one of several.
+fn is_of_the_project(found: &Answer) -> bool {
+    match found {
+        Answer::To(..) | Answer::Dispatch(..) => true,
+        Answer::Among(_, items) => !items.is_empty(),
+        Answer::Each(all) => all.iter().any(is_of_the_project),
+        Answer::Nothing | Answer::External | Answer::Unresolved(_) => false,
+    }
+}
+
 /// Takes back `syntactic` from edges that a guess about modules led to.
 fn doubt(trail: &Trail, edges: &mut [Edge]) {
     if trail.guessed {
@@ -425,9 +435,18 @@ impl World<'_> {
             // file has it under another name.
             Qualifier::Name(chain) => {
                 let last = chain.rsplit('.').next().unwrap_or(chain);
+                // An object or a parameter of the project that is only called `builtins` is
+                // not the module.
+                let is_not_of_the_project = || {
+                    let head = chain.split('.').next().unwrap_or(chain);
+                    let at = site.name.at;
+                    let trail = &mut Trail::new();
+                    let found = self.lexical(file, site.scope, head, at, Want::Value, trail);
+                    matches!(found, Found::Missing | Found::External)
+                };
                 let of_builtins = is_one
-                    && (matches!(last, "builtins" | "__builtins__")
-                        || imported(chain).as_deref() == Some("builtins"));
+                    && (imported(chain).as_deref() == Some("builtins")
+                        || matches!(last, "builtins" | "__builtins__") && is_not_of_the_project());
                 let full = || imported(&format!("{chain}.{name}"));
                 of_builtins || matches!(full().as_deref(), Some("builtins.eval" | "builtins.exec"))
             }
@@ -435,7 +454,18 @@ impl World<'_> {
         }
     }
 
+    /// What a use means. Text that is evaluated may use anything (ZEXP-137), but what the
+    /// resolver finds in the project under the name is not the built-in function.
     fn answer(&self, file: usize, site: &Site, call: bool, trail: &mut Trail) -> Answer {
+        let found = self.written_answer(file, site, call, trail);
+        let is_python = self.files[file].facts.language == Language::Python;
+        if is_python && self.is_evaluator(file, site) && !is_of_the_project(&found) {
+            return Answer::Unresolved(Reason::EvaluatedCode);
+        }
+        found
+    }
+
+    fn written_answer(&self, file: usize, site: &Site, call: bool, trail: &mut Trail) -> Answer {
         let language = self.files[file].facts.language;
         let name = site.name.text.as_str();
         let at = site.name.at;
@@ -446,9 +476,6 @@ impl World<'_> {
             false if matches!(site.qualifier, Qualifier::TypeMember(_)) => Want::Type,
             false => Want::Value,
         };
-        if language == Language::Python && self.is_evaluator(file, site) {
-            return Answer::Unresolved(Reason::EvaluatedCode);
-        }
         match &site.qualifier {
             Qualifier::Typed(written) => {
                 match self.annotated_type(file, site.scope, written, at, trail) {

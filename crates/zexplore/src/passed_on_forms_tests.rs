@@ -2688,3 +2688,39 @@ fn exp_cov_002_what_unpickles_is_had_through_another_file() {
     }
     assert_eq!(wrong, Vec::<String>::new());
 }
+
+/// A project's own `eval` or `builtins` is answered as any other symbol of it, with its use, and
+/// so is what replaces an `exec` that was imported (EXP-ACC-002, ZEXP-137). A parameter that is
+/// only called `builtins` has its use listed; its answer is partial by the rule for that name.
+#[test]
+fn exp_acc_002_the_projects_own_eval_is_listed_and_complete() {
+    let own = "def eval(x):\n    return x\n";
+    let typed = "class Env:\n    def eval(self, x):\n        return x\n\
+                 def go(builtins: Env):\n    builtins.eval(1)\n";
+    let replaced = "from builtins import exec as run\ndef run(x):\n    return x\nrun('a')\n";
+    type Case<'a> = (&'a [(&'a str, &'a str)], &'a str, &'a str, Status);
+    let cases: [Case; 3] = [
+        (
+            &[
+                ("pkg/__init__.py", ""),
+                ("pkg/builtins.py", own),
+                ("main.py", "from pkg import builtins\nbuiltins.eval(1)\n"),
+            ],
+            "eval",
+            "pkg/builtins.py",
+            Status::Complete,
+        ),
+        (&[("main.py", typed)], "eval", "main.py", Status::Partial),
+        (&[("main.py", replaced)], "run", "main.py", Status::Complete),
+    ];
+    let mut wrong = vec![];
+    for (files, name, declared, status) in cases {
+        let project = resolved("own-eval", files);
+        let result = project.ask(in_file(name, declared));
+        let used = sites(&result);
+        if result.status != status || used.len() != 1 {
+            wrong.push(format!("{name} of {files:?}: {:?} {used:?}", result.status));
+        }
+    }
+    assert_eq!(wrong, Vec::<String>::new());
+}

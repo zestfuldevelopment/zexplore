@@ -574,6 +574,80 @@ fn exp_cov_002_a_renamed_eval_is_found_round_modules_that_import_each_other() {
     }
 }
 
+/// What the project has under the name `eval`, `exec`, `builtins` or one that an import gives
+/// them is not the built-in function, so the link stays: ZEXP-137. Each pair differs in what
+/// takes the name last.
+#[test]
+fn exp_acc_002_a_name_of_the_project_is_not_the_built_in_eval() {
+    let env = "class Env:\n    def eval(self, x):\n        return x\n";
+    let run = "def run(x):\n    return x\n";
+    let exec = "from builtins import exec as run\n";
+    let replaced = format!("{exec}{run}");
+    let replaces = format!("{run}{exec}");
+    let own_eval = "from builtins import eval\ndef eval(x):\n    return x\neval('a')\n";
+    let typed = format!("{env}def go(builtins: Env):\n    builtins.eval(1)\n");
+    let object = format!("{env}builtins = Env()\nbuiltins.eval(1)\n");
+    let ran = format!("{replaced}run('a')\n");
+    let was_replaced = format!("{replaces}run('a')\n");
+    let builtins = ("pkg/builtins.py", "def eval(x):\n    return x\n");
+    let cases: Vec<(Vec<(&str, &str)>, &str)> = vec![
+        (
+            vec![
+                builtins,
+                ("main.py", "from pkg import builtins\nbuiltins.eval(1)\n"),
+            ],
+            "-> pkg/builtins.py#eval",
+        ),
+        (vec![("main.py", &typed)], "-> main.py#Env.eval"),
+        // A variable has no type to follow, and the use stays open for its name only.
+        (vec![("main.py", &object)], "UntypedReceiver"),
+        (vec![("main.py", own_eval)], "-> main.py#eval"),
+        (vec![("main.py", &ran)], "-> main.py#run"),
+        (
+            vec![
+                ("mid.py", &replaced),
+                ("main.py", "from mid import run\nrun('a')\n"),
+            ],
+            "-> mid.py#run",
+        ),
+        (
+            vec![
+                ("mid.py", &replaced),
+                ("main.py", "import mid\nmid.run('a')\n"),
+            ],
+            "-> mid.py#run",
+        ),
+        (vec![("main.py", &was_replaced)], "EvaluatedCode"),
+        (
+            vec![
+                ("mid.py", &replaces),
+                ("main.py", "from mid import run\nrun('a')\n"),
+            ],
+            "EvaluatedCode",
+        ),
+        (
+            vec![
+                ("mid.py", &replaces),
+                ("main.py", "import mid\nmid.run('a')\n"),
+            ],
+            "EvaluatedCode",
+        ),
+    ];
+    let mut wrong = vec![];
+    for (mut files, want) in cases {
+        files.push(("pkg/__init__.py", ""));
+        let resolved = resolve(&Memory::of(&files));
+        let edges = resolved["main.py"].edges.iter();
+        let calls = edges.filter(|e| e.kind == EdgeKind::Calls);
+        let called = calls.filter(|e| matches!(e.name.text.as_str(), "eval" | "run"));
+        let got: Vec<String> = called.map(|e| shown("main.py", e)).collect();
+        if got.len() != 1 || !got[0].contains(want) {
+            wrong.push(format!("{files:?}: {got:?}"));
+        }
+    }
+    assert_eq!(wrong, Vec::<String>::new());
+}
+
 #[test]
 fn exp_acc_002_a_comment_a_string_and_a_hidden_local_are_no_edge() {
     let python = "def parse():\n    pass\ndef f():\n    # parse()\n    x = \"parse()\"\n    parse = lambda: 1\n    return parse()\ndef g(parse):\n    return parse()\n";
