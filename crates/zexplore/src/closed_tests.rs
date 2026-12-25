@@ -347,9 +347,17 @@ fn exp_cov_003_a_call_of_what_a_closed_call_returns_stays_open() {
         "all[k]()[j]();",
         "all[k](j)[j]();",
         "all[k]().x[j]();",
+        "all[k]()();",
         "new all[k]()[j]();",
+        "new (all[k]())();",
         "all[k]()?.[j]?.();",
+        "all[k]()`t`;",
         "all[k]()[j]`t`;",
+        "all[k]()!();",
+        "(all[k]() as any)();",
+        "Reflect.apply(all[k](), null, []);",
+        "Reflect.apply(all[k]().x, null, []);",
+        "Reflect.construct(all[k](), []);",
     ] {
         if !run(body) {
             wrong.push(body);

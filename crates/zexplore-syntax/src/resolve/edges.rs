@@ -43,7 +43,7 @@ enum Answer {
 fn is_of_the_project(found: &Answer) -> bool {
     match found {
         Answer::To(..) | Answer::Dispatch(..) => true,
-        Answer::Among(_, items) => !items.is_empty(),
+        Answer::Among(_, items) | Answer::Offered(_, items) => !items.is_empty(),
         Answer::Each(all) => all.iter().any(is_of_the_project),
         Answer::Nothing | Answer::External | Answer::Unresolved(_) => false,
     }
