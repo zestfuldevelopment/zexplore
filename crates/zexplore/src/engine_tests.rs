@@ -8,7 +8,7 @@ use std::fs;
 use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use zexplore_index::data;
-use zexplore_index::store::{Content, StoredFile, Writer};
+use zexplore_index::store::{Content, FORMAT, StoredFile, Writer};
 use zexplore_index::update::Updater;
 use zexplore_syntax::edges::{Edge, Outcome, Target};
 use zexplore_syntax::facts::{FileFacts, Position, Token};
@@ -1643,8 +1643,155 @@ fn exp_res_004_limits_end_the_work_and_are_named() {
     }
     assert_eq!(limited(json!({"results": 3})).status, Status::Complete);
     let late = limited(json!({"wall_ms": 0}));
-    assert_eq!(codes(&late), ["limit_reached"]);
+    assert_eq!(codes(&late), ["stale_files", "limit_reached"]);
     assert_eq!(late.completeness.unwrap().empty, Some(Empty::Unknown));
+}
+
+/// EXP-FRESH-004: the check of the files stops at its limit, so nothing is known of them. The
+/// answer says so whatever the index holds, also for a file that did change.
+#[test]
+fn exp_fresh_004_a_check_that_stops_at_its_limit_says_its_list_is_incomplete() {
+    let project = two_parsers("stopped");
+    project.write("legacy.py", "def parse_all(text):\n    return text\n");
+    let scoped = with(references("parse_config"), "scope", json!(["config.py"]));
+    for request in [
+        definitions("parse_config"),
+        references("parse_config"),
+        in_file("parse_config", "config.py"),
+        scoped,
+        search("parse_config"),
+    ] {
+        let result = project.ask(with(request, "limits", json!({"wall_ms": 0})));
+        let unknown = Gap::StaleFiles {
+            paths: vec![],
+            list_complete: false,
+        };
+        assert_eq!(gaps(&result), [unknown, limit("wall_ms")]);
+        assert_eq!((result.status, &result.snapshot), (Status::Partial, &None));
+        assert_eq!(result.completeness.unwrap().empty, Some(Empty::Unknown));
+    }
+    // A limit so large that no time can be added to now does not stop the check.
+    let result = project.ask(with(
+        definitions("parse_config"),
+        "limits",
+        json!({"wall_ms": u64::MAX}),
+    ));
+    assert!(!codes(&result).contains(&"limit_reached".into()));
+}
+
+/// EXP-FRESH-004, EXP-ISO-001: the check finished and the time was up before the question was
+/// answered. The changed files that it found are still named, and one outside the requested scope
+/// is not.
+#[test]
+fn exp_fresh_004_changed_files_that_were_found_are_named_when_the_time_is_up() {
+    const LIMIT: u64 = 2000;
+    let project = two_parsers("found");
+    let late = |request: Value| {
+        let request = with(request, "limits", json!({"wall_ms": LIMIT}));
+        let request = project.accepted(request);
+        let started = Instant::now();
+        let limit = std::time::Duration::from_millis(LIMIT);
+        let wait = || std::thread::sleep(limit.saturating_sub(started.elapsed()));
+        let answered = project.engine.run(&request, started, wait);
+        let (_, answer, gaps) = answered.ok().unwrap();
+        assert_eq!(answer, empty(Need::of(&request.query)));
+        gaps
+    };
+    // Nothing changed, so there is nothing to name.
+    assert_eq!(late(definitions("parse_config")), [limit("wall_ms")]);
+    project.write("legacy.py", "def parse_all(text):\n    return text\n");
+    let found = |paths: &[&str], list_complete| Gap::StaleFiles {
+        paths: paths.iter().map(|p| p.to_string()).collect(),
+        list_complete,
+    };
+    assert_eq!(
+        late(references("parse_config")),
+        [found(&["legacy.py"], true), limit("wall_ms")]
+    );
+    let scoped = with(references("parse_config"), "scope", json!(["config.py"]));
+    assert_eq!(late(scoped), [found(&[], false), limit("wall_ms")]);
+}
+
+/// Puts `version` where the header of the one index of the project keeps its format version.
+fn set_format_of_the_index(project: &Project, version: u32) {
+    let entries = fs::read_dir(&project.engine.index).unwrap();
+    let paths = entries.map(|entry| entry.unwrap().path());
+    let mut index = paths.filter(|path| path.extension().is_some_and(|e| e == "db"));
+    let (path, more) = (index.next().unwrap(), index.next());
+    assert_eq!(more, None);
+    let mut bytes = fs::read(&path).unwrap();
+    bytes[60..64].copy_from_slice(&version.to_be_bytes());
+    fs::write(path, bytes).unwrap();
+}
+
+/// Every file in the location of the index, with its bytes.
+fn index_bytes(project: &Project) -> BTreeMap<PathBuf, Vec<u8>> {
+    let entries = fs::read_dir(&project.engine.index).unwrap();
+    let paths = entries.map(|entry| entry.unwrap().path());
+    paths
+        .map(|path| (path.clone(), fs::read(path).unwrap()))
+        .collect()
+}
+
+/// EXP-RES-008: an index of a newer, an older or an unknown version is reported as such, with the
+/// version found, and no file is changed. An answer from it is never a verified empty one.
+#[test]
+fn exp_res_008_an_unusable_index_is_reported_with_the_version_found() {
+    let newer = FORMAT + 1;
+    for (name, format, version) in [
+        ("newer", newer, Some(newer)),
+        ("older", FORMAT - 1, Some(FORMAT - 1)),
+        ("unmarked", 0, None),
+    ] {
+        let project = two_parsers(name);
+        set_format_of_the_index(&project, format);
+        let before = index_bytes(&project);
+        for request in [
+            definitions("parse_config"),
+            references("parse_config"),
+            search("parse_config"),
+        ] {
+            let result = project.ask(request);
+            assert_eq!(gaps(&result), [Gap::UnusableIndex { version }], "{name}");
+            assert_eq!((result.status, &result.snapshot), (Status::Partial, &None));
+            let completeness = result.completeness.unwrap();
+            assert_eq!(completeness.empty, Some(Empty::Unknown));
+            let reason = match version {
+                Some(version) => json!({"code": "unusable_index", "version": version}),
+                None => json!({"code": "unusable_index"}),
+            };
+            assert_eq!(
+                serde_json::to_value(completeness.reasons).unwrap()[0],
+                reason
+            );
+        }
+        assert_eq!(before, index_bytes(&project), "{name}");
+    }
+}
+
+/// EXP-RES-008, EXP-ISO-001: the reason is about the caller's own index only. A caller with a
+/// limited grant has another one, and learns nothing of the one for the whole repository.
+#[test]
+fn exp_res_008_a_limited_grant_learns_nothing_of_another_index() {
+    let mut project = two_parsers("other-grant");
+    set_format_of_the_index(&project, FORMAT + 1);
+    let grant = Scope::paths(&["config.py"]).unwrap();
+    project.engine.worktree.grant = grant;
+    let updater = Updater {
+        worktree: Worktree {
+            root: project.engine.worktree.root.clone(),
+            grant: project.engine.worktree.grant.clone(),
+            outer_ignore_rules: String::new(),
+        },
+        index: project.engine.index.clone(),
+    };
+    project.engine.configuration = updater.configuration();
+    let result = project.ask(definitions("parse_config"));
+    let unknown = Gap::StaleFiles {
+        paths: vec![],
+        list_complete: false,
+    };
+    assert_eq!(gaps(&result), [unknown]);
 }
 
 /// The parser found the definition, and the resolver decided what the use refers to. Both versions

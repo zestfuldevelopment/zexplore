@@ -107,9 +107,14 @@ fn exp_res_004_limits_of_a_search() {
     let all = limited(json!({"results": 200}));
     assert_eq!((matches(&all).len(), all.status), (200, Status::Complete));
     let late = limited(json!({"wall_ms": 0}));
+    // EXP-FRESH-004: the check of the files stopped as well, so no list of changed ones is complete.
+    let unknown = Gap::StaleFiles {
+        paths: vec![],
+        list_complete: false,
+    };
     assert_eq!(
         (matches(&late).len(), gaps(&late)),
-        (0, &[limit("wall_ms")][..])
+        (0, &[unknown, limit("wall_ms")][..])
     );
 }
 

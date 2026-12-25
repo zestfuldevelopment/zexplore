@@ -121,6 +121,13 @@ pub enum Gap {
         paths: Vec<String>,
         list_complete: bool,
     },
+    /// There is an index under this caller's own name that this version must not touch and cannot
+    /// read (EXP-RES-008). No file was compared with it. `version` is its format version, and is
+    /// left out if the file is not an index of a known one.
+    UnusableIndex {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        version: Option<u32>,
+    },
     /// These files were not read, or not searched because of their size or encoding. A submodule is one path here,
     /// because none of its files are indexed. A requested path that is a link, or goes through
     /// one, is here as it was requested, without the link's target.
@@ -279,10 +286,10 @@ pub struct QueryResult {
 }
 
 impl QueryResult {
-    /// An answer from one snapshot, or from none if there is no index. It is complete only if
-    /// nothing may be missing. References are complete only for exactly one subject, and this adds
-    /// that gap itself. If a file changed or a limit ended the work, no subject in the answer does
-    /// not mean that no symbol has the name.
+    /// An answer from one snapshot, or from none if there is no usable index or the check of the
+    /// files stopped at its limit. It is complete only if nothing may be missing. References are complete only for exactly one subject, and this adds
+    /// that gap itself. If a file changed, a limit ended the work or the index could not be used,
+    /// no subject in the answer does not mean that no symbol has the name.
     pub fn answered(
         request_id: String,
         correlation_id: Option<String>,
@@ -292,8 +299,12 @@ impl QueryResult {
         usage: Usage,
     ) -> QueryResult {
         if let Answer::References { subjects, .. } = &answer {
-            let unsure =
-                |gap: &Gap| matches!(gap, Gap::StaleFiles { .. } | Gap::LimitReached { .. });
+            let unsure = |gap: &Gap| {
+                matches!(
+                    gap,
+                    Gap::StaleFiles { .. } | Gap::UnusableIndex { .. } | Gap::LimitReached { .. }
+                )
+            };
             let gap = match subjects.len() {
                 0 if reasons.iter().any(unsure) => None,
                 0 => Some(Gap::SubjectNotFound),

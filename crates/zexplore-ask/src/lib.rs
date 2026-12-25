@@ -307,6 +307,7 @@ fn unusable(result: &QueryResult, links: &BTreeSet<String>) -> Option<String> {
     let why = completeness.reasons.iter().find_map(|gap| match gap {
         Gap::LimitReached { .. } => Some("a limit was reached"),
         Gap::StaleFiles { .. } => Some("files changed since they were indexed"),
+        Gap::UnusableIndex { .. } => Some("the index could not be used"),
         // The list can be cut, but the number is that of all of them.
         Gap::SkippedFiles { paths, total }
             if *total > links.len() as u64 || !paths.iter().all(|path| links.contains(path)) =>
