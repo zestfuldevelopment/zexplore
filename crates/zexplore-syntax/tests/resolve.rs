@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 
 use common::{Memory, files_below};
 use serde_json::Value;
-use zexplore_syntax::edges::{Edge, EdgeKind, Outcome, Target};
+use zexplore_syntax::edges::{Edge, EdgeKind, Outcome, Reason, Target};
 use zexplore_syntax::evidence::EvidenceClass;
 use zexplore_syntax::facts::{FileFacts, Position, SymbolKind};
 use zexplore_syntax::resolve::{Key, Resolved, resolve};
@@ -507,6 +507,164 @@ fn exp_cov_002_hostile_input_ends() {
     let body = body + "absent()\n";
     let files: Vec<(&str, &str)> = names.iter().map(|n| (n.as_str(), body.as_str())).collect();
     assert_eq!(resolve(&Memory::of(&files)).len(), 60);
+}
+
+/// Modules that import each other by `*`: two and three in a ring, and six that each import all.
+/// A member of what a call gives, where no module has the name called, was followed by every way
+/// through them, and six did not end (ZEXP-137). The limit is many times what this takes now.
+#[test]
+fn exp_cov_002_modules_that_import_each_other_by_star_end() {
+    let (done, wait) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let names: Vec<String> = (0..6).map(|i| format!("m{i}.py")).collect();
+        let star = |i: usize| format!("from m{i} import *\n");
+        let ring = |n: usize| (0..n).map(|i| star((i + 1) % n)).collect::<Vec<_>>();
+        let all = vec![(0..6).map(star).collect::<String>(); 6];
+        for imports in [ring(2), ring(3), all] {
+            let bodies: Vec<String> = imports
+                .iter()
+                .map(|i| format!("{i}absent().load()\n"))
+                .collect();
+            let files: Vec<(&str, &str)> = names
+                .iter()
+                .map(String::as_str)
+                .zip(bodies.iter().map(String::as_str))
+                .collect();
+            assert_eq!(resolve(&Memory::of(&files)).len(), imports.len());
+        }
+        done.send(()).unwrap();
+    });
+    let limit = std::time::Duration::from_secs(60);
+    wait.recv_timeout(limit)
+        .expect("modules that import each other by `*` do not end");
+}
+
+/// The same ways are gone for a name that another file may have `eval` under: ZEXP-137. Twelve
+/// modules that each import all.
+#[test]
+fn exp_cov_002_a_renamed_eval_is_found_round_modules_that_import_each_other() {
+    let names: Vec<String> = (0..12).map(|i| format!("m{i}.py")).collect();
+    let star = |i: usize| format!("from m{i} import *\n");
+    let ring = |n: usize| (0..n).map(|i| star((i + 1) % n)).collect::<Vec<_>>();
+    let many = vec![(0..12).map(star).collect::<String>(); 12];
+    // A bare call, a member of what a call gives, a written type and a value made by a call.
+    let uses = "def go(x: Absent):\n    absent()\n    absent().load()\n    x.load()\n    \
+                y = Absent()\n    y.load()\n";
+    for imports in [ring(2), ring(3), many] {
+        let mut bodies: Vec<String> = imports.iter().map(|i| format!("{i}{uses}")).collect();
+        // One of them gives `eval` the name that all of them call, or none does.
+        for renamed in [false, true] {
+            if renamed {
+                let last = bodies.len() - 1;
+                bodies[last].insert_str(0, "from builtins import eval as absent\n");
+            }
+            let files: Vec<(&str, &str)> = names
+                .iter()
+                .map(String::as_str)
+                .zip(bodies.iter().map(String::as_str))
+                .collect();
+            let resolved = resolve(&Memory::of(&files));
+            assert_eq!(resolved.len(), imports.len());
+            let is_evaluated = |e: &Edge| {
+                let evaluated = Reason::EvaluatedCode;
+                matches!(&e.outcome, Outcome::Unresolved { reason, .. } if *reason == evaluated)
+            };
+            assert_eq!(resolved["m0.py"].edges.iter().any(is_evaluated), renamed);
+        }
+    }
+}
+
+/// What the project has under the name `eval`, `exec`, `builtins` or one that an import gives
+/// them is not the built-in function, so the link stays: ZEXP-137. Each pair differs in what
+/// takes the name last.
+#[test]
+fn exp_acc_002_a_name_of_the_project_is_not_the_built_in_eval() {
+    let env = "class Env:\n    def eval(self, x):\n        return x\n";
+    let run = "def run(x):\n    return x\n";
+    let exec = "from builtins import exec as run\n";
+    let replaced = format!("{exec}{run}");
+    let replaces = format!("{run}{exec}");
+    let own_eval = "from builtins import eval\ndef eval(x):\n    return x\neval('a')\n";
+    let typed = format!("{env}def go(builtins: Env):\n    builtins.eval(1)\n");
+    let object = format!("{env}builtins = Env()\nbuiltins.eval(1)\n");
+    let ran = format!("{replaced}run('a')\n");
+    let was_replaced = format!("{replaces}run('a')\n");
+    let local = format!("{env}def go():\n    builtins = Env()\n    builtins.eval(1)\n");
+    let builtins = ("pkg/builtins.py", "def eval(x):\n    return x\n");
+    let cases: Vec<(Vec<(&str, &str)>, &str)> = vec![
+        (
+            vec![
+                builtins,
+                ("main.py", "from pkg import builtins\nbuiltins.eval(1)\n"),
+            ],
+            "-> pkg/builtins.py#eval",
+        ),
+        (
+            vec![
+                builtins,
+                ("main.py", "import pkg.builtins\npkg.builtins.eval(1)\n"),
+            ],
+            "-> pkg/builtins.py#eval",
+        ),
+        (
+            vec![
+                builtins,
+                ("pkg/main.py", "from . import builtins\nbuiltins.eval(1)\n"),
+            ],
+            "-> pkg/builtins.py#eval",
+        ),
+        (vec![("main.py", &typed)], "-> main.py#Env.eval"),
+        (vec![("main.py", &local)], "-> main.py#Env.eval"),
+        // A variable has no type to follow, and the use stays open for its name only.
+        (vec![("main.py", &object)], "UntypedReceiver"),
+        (vec![("main.py", own_eval)], "-> main.py#eval"),
+        (vec![("main.py", &ran)], "-> main.py#run"),
+        (
+            vec![
+                ("mid.py", &replaced),
+                ("main.py", "from mid import run\nrun('a')\n"),
+            ],
+            "-> mid.py#run",
+        ),
+        (
+            vec![
+                ("mid.py", &replaced),
+                ("main.py", "import mid\nmid.run('a')\n"),
+            ],
+            "-> mid.py#run",
+        ),
+        (vec![("main.py", &was_replaced)], "EvaluatedCode"),
+        (
+            vec![
+                ("mid.py", &replaces),
+                ("main.py", "from mid import run\nrun('a')\n"),
+            ],
+            "EvaluatedCode",
+        ),
+        (
+            vec![
+                ("mid.py", &replaces),
+                ("main.py", "import mid\nmid.run('a')\n"),
+            ],
+            "EvaluatedCode",
+        ),
+    ];
+    let mut wrong = vec![];
+    for (mut files, want) in cases {
+        files.push(("pkg/__init__.py", ""));
+        let resolved = resolve(&Memory::of(&files));
+        let mut callers = resolved
+            .iter()
+            .filter(|(path, _)| path.ends_with("main.py"));
+        let edges = callers.next().expect("a caller").1.edges.iter();
+        let calls = edges.filter(|e| e.kind == EdgeKind::Calls);
+        let called = calls.filter(|e| matches!(e.name.text.as_str(), "eval" | "run"));
+        let got: Vec<String> = called.map(|e| shown("main.py", e)).collect();
+        if got.len() != 1 || !got[0].contains(want) {
+            wrong.push(format!("{files:?}: {got:?}"));
+        }
+    }
+    assert_eq!(wrong, Vec::<String>::new());
 }
 
 #[test]
@@ -1026,4 +1184,240 @@ fn exp_acc_001_the_lookups_name_each_change_in_another_file_3() {
 #[test]
 fn exp_acc_001_the_lookups_name_each_change_in_another_file_4() {
     lookups_name_each_change(3);
+}
+
+/// A class on an unknown base, or one written as a value, may be below a class of its own language
+/// and of no other: ZEXP-142. Rust has no such class to add.
+#[test]
+fn exp_acc_002_a_class_of_another_language_is_not_below_a_class() {
+    let rs = (
+        "a.rs",
+        "struct A;\nimpl A {\n    fn load(&self) {}\n    fn run(&self) { self.load() }\n}\n",
+    );
+    let ts = (
+        "a.ts",
+        "export class A {\n  load() {}\n  run() { this.load(); }\n}\n",
+    );
+    let py = (
+        "a.py",
+        "class A:\n    def load(self): pass\n    def run(self): self.load()\n",
+    );
+    let on_a_base = ("b.ts", "export class B extends make() { load() {} }\n");
+    let as_a_value = (
+        "b.ts",
+        "export const mixin = (X: any) => class extends X { load() {} };\n",
+    );
+    let in_python = ("b.py", "class B(make()):\n    def load(self): pass\n");
+    let mut wrong = vec![];
+    for (subject, others, of_its_own) in [
+        (rs, [on_a_base, as_a_value, in_python].as_slice(), false),
+        (ts, [in_python].as_slice(), false),
+        (py, [on_a_base, as_a_value].as_slice(), false),
+        (ts, [on_a_base, as_a_value].as_slice(), true),
+        (py, [in_python].as_slice(), true),
+    ] {
+        let calls = |files: &[(&str, &str)]| {
+            let resolved = resolve(&Memory::of(files));
+            let edges = resolved[subject.0].edges.iter();
+            let edges = edges.filter(|e| e.name.text == "load" && e.kind == EdgeKind::Calls);
+            edges.cloned().collect::<Vec<_>>()
+        };
+        let alone = calls(&[subject]);
+        assert_eq!(alone.len(), 1, "{}", subject.0);
+        for other in others {
+            if (calls(&[subject, *other]) != alone) != of_its_own {
+                wrong.push(format!("{} beside {:?}", subject.0, other.1));
+            }
+        }
+    }
+    assert_eq!(wrong, Vec::<String>::new());
+}
+
+/// A member written `['load']` in a class is the member `load`, and one whose name is not written
+/// out may be any member: ZEXP-137. A number and a symbol of the language are neither.
+#[test]
+fn exp_acc_002_a_member_in_brackets_takes_the_place_of_one_in_a_base() {
+    let base = "export class Base {\n  load() {}\n  loads() {}\n  static all() {}\n  \
+                run() { this.load(); this['load'](); this.loads(); }\n  static go() { this.all(); }\n}\n\
+                export function use(b: Base) { b.load(); }\n";
+    let low = |members: &str| {
+        format!(
+            "import {{ Base }} from './base';\nconst key = 'load';\n\
+             export class Low extends Base {{\n  {members}\n}}\n"
+        )
+    };
+    let calls = |members: &str| {
+        let low = low(members);
+        let resolved = resolve(&Memory::of(&[("base.ts", base), ("low.ts", &low)]));
+        let edges = resolved["base.ts"].edges.iter();
+        let calls = edges.filter(|e| e.kind == EdgeKind::Calls);
+        calls
+            .map(|e| {
+                let others = match &e.outcome {
+                    Outcome::Dispatch { candidates, .. } => candidates
+                        .iter()
+                        .map(|c| c.qualified_name.as_str())
+                        .collect::<Vec<_>>(),
+                    _ => Vec::new(),
+                };
+                format!("{} {others:?}", shown("base.ts", e))
+            })
+            .collect::<Vec<_>>()
+    };
+    let mut wrong = vec![];
+    for (bracketed, plain) in [
+        ("['load']() {}", "load() {}"),
+        ("[`load`]() {}", "load() {}"),
+        ("[ /* the same */ \"load\"]() {}", "load() {}"),
+        ("['load'] = () => {};", "load = () => {};"),
+        (
+            "get ['load']() { return () => {}; }",
+            "get load() { return () => {}; }",
+        ),
+        ("static ['all']() {}", "static all() {}"),
+        ("['loads']() {}", "loads() {}"),
+        ("[Symbol.iterator]() {}", ""),
+        ("[1]() {}", ""),
+        ("['constructor']() {}", ""),
+        ("other() {}", ""),
+    ] {
+        if calls(bracketed) != calls(plain) {
+            wrong.push(format!(
+                "{bracketed} is not as {plain}: {:?}",
+                calls(bracketed)
+            ));
+        }
+    }
+    let alone = calls("");
+    assert_ne!(calls("load() {}"), alone);
+    // Each link in the base class to `load`, `loads` or `all` that the member may stand in for.
+    for (members, objects, statics) in [
+        ("[key]() {}", true, false),
+        ("['lo' + 'ad']() {}", true, false),
+        ("['lo\\x61d']() {}", true, false),
+        ("[`lo${key}`]() {}", true, false),
+        ("'lo\\x61d'() {}", true, false),
+        ("[key] = () => {};", true, false),
+        ("get [key]() { return 1; }", true, false),
+        ("static [key]() {}", false, true),
+    ] {
+        for (before, after) in alone.iter().zip(calls(members)) {
+            let is_static = before.contains(" all ");
+            let is_certain = after.contains("Syntactic");
+            let is_open = if is_static { statics } else { objects };
+            if is_certain != (before.contains("Syntactic") && !is_open) {
+                wrong.push(format!("{members}: {after}"));
+            }
+        }
+    }
+    // The same for a class written as a value, and for one between the call and the method.
+    let value = "import { Base } from './base';\nexport const mixed = (key: string) => class extends Base { [key]() {} };\n";
+    let between = "export class Top { load() {} }\nexport class Mid extends Top {\n  [name]() {}\n  run() { this.load(); }\n}\n";
+    let from_super = "import { Base } from './base';\nexport class Low extends Base {\n  [key]() {}\n  go2() { super.load(); }\n}\n";
+    for (name, files, at) in [
+        (
+            "a value",
+            vec![("base.ts", base), ("low.ts", value)],
+            "base.ts",
+        ),
+        ("between", vec![("mid.ts", between)], "mid.ts"),
+    ] {
+        let resolved = resolve(&Memory::of(&files));
+        let edges = resolved[at].edges.iter();
+        let mut calls = edges.filter(|e| e.kind == EdgeKind::Calls && e.name.text == "load");
+        if calls.any(|e| e.class == EvidenceClass::Syntactic) {
+            wrong.push(name.into());
+        }
+    }
+    // `super` names the member of the base, whatever a class adds beside it.
+    let resolved = resolve(&Memory::of(&[("base.ts", base), ("low.ts", from_super)]));
+    let edges = resolved["low.ts"].edges.iter();
+    let supers = edges.filter(|e| e.kind == EdgeKind::Calls && e.name.text == "load");
+    let supers: Vec<_> = supers.map(|e| e.class).collect();
+    if supers != [EvidenceClass::Syntactic] {
+        wrong.push(format!("super: {supers:?}"));
+    }
+    // In a class that extends nothing of these, the name takes no certainty away.
+    let other = "export class Other { [key]() {} }\n";
+    let resolved = resolve(&Memory::of(&[("base.ts", base), ("other.ts", other)]));
+    let by_itself = resolve(&Memory::of(&[("base.ts", base)]));
+    assert_eq!(resolved["base.ts"].edges, by_itself["base.ts"].edges);
+    assert_eq!(wrong, Vec::<String>::new());
+}
+
+/// A receiver of the written type `B | A` may be either: ZEXP-137. The link to the first stays,
+/// since it is what says that a method is handed around, and beside it stands what is said of a
+/// name that two definitions can be meant by.
+#[test]
+fn exp_acc_002_a_receiver_of_a_union_may_be_of_either_class() {
+    let a = "class A:\n    def load(self): pass\n\nclass B:\n    def load(self): pass\n\n\
+             class Bare:\n    def loads(self): pass\n";
+    let mut wrong = vec![];
+    for (ty, to, others) in [
+        ("B | A", "B.load", &["A.load"][..]),
+        ("A | B", "A.load", &["B.load"]),
+        ("'B | A'", "B.load", &["A.load"]),
+        ("B | None | A", "B.load", &["A.load"]),
+        ("B[int] | A", "B.load", &["A.load"]),
+        ("B | A | str", "B.load", &["A.load"]),
+        // Nothing to add beside the first.
+        ("A | str", "A.load", &[]),
+        ("A | Bare", "A.load", &[]),
+        ("A | None", "A.load", &[]),
+        ("A | A", "A.load", &[]),
+        ("A", "A.load", &[]),
+    ] {
+        for body in ["x.load()", "return x.load"] {
+            let use_it = format!("from a import A, B, Bare\ndef go(x: {ty}):\n    {body}\n");
+            let resolved = resolve(&Memory::of(&[("a.py", a), ("use.py", &use_it)]));
+            let edges = resolved["use.py"].edges.iter();
+            let mut got: Vec<String> = edges
+                .filter(|e| e.name.text == "load")
+                .map(|e| {
+                    let (to, candidates) = match &e.outcome {
+                        Outcome::Exact { to } => (to.qualified_name.clone(), vec![]),
+                        Outcome::Unresolved {
+                            reason, candidates, ..
+                        } => (format!("{reason:?}"), candidates.clone()),
+                        other => (format!("{other:?}"), vec![]),
+                    };
+                    let mut candidates: Vec<_> =
+                        candidates.into_iter().map(|c| c.qualified_name).collect();
+                    candidates.sort();
+                    format!("{:?} {to} {candidates:?}", e.class)
+                })
+                .collect();
+            got.sort();
+            let mut want = vec![format!("Inferred {to} []")];
+            if !others.is_empty() {
+                let mut all: Vec<&str> =
+                    std::iter::once(to).chain(others.iter().copied()).collect();
+                all.sort();
+                want.push(format!("Unresolved Ambiguous {all:?}"));
+            }
+            if got != want {
+                wrong.push(format!("{ty} {body}: {got:?}"));
+            }
+        }
+    }
+    assert_eq!(wrong, Vec::<String>::new());
+}
+
+/// Of two calls in one place, the call of a function value and the evaluation or the computed
+/// name that gave the value, the one that may use any name stays: ZEXP-137.
+#[test]
+fn exp_cov_002_of_two_calls_in_one_place_the_open_one_stays() {
+    let code = "def go(o, k):\n    eval(k)()\n    o[k]()()\n    k()()\n";
+    let resolved = resolve(&Memory::of(&[("use.py", code)]));
+    let mut got: Vec<String> = resolved["use.py"]
+        .edges
+        .iter()
+        .filter_map(|e| match e.outcome {
+            Outcome::Unresolved { reason, .. } => Some(format!("{} {reason:?}", e.name.at.line)),
+            _ => None,
+        })
+        .collect();
+    got.sort();
+    let want = ["2 EvaluatedCode", "3 ComputedName", "4 FunctionValue"];
+    assert_eq!(got, want);
 }
