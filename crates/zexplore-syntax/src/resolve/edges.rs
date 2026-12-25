@@ -1666,7 +1666,7 @@ impl World<'_> {
             // A Rust module is no value, so none is passed on.
             _ => return,
         };
-        let super::modules::Module::Found { item, .. } = found else {
+        let super::modules::Module::Found { item, guessed } = found else {
             return;
         };
         let package = self.files[file].path.ends_with("__init__.py");
@@ -1678,7 +1678,11 @@ impl World<'_> {
             text: import.module.clone(),
             at: import.at,
         };
-        self.emit(kind, &name, None, Answer::To(vec![item], Syntactic), out);
+        let class = match guessed {
+            true => Inferred,
+            false => Syntactic,
+        };
+        self.emit(kind, &name, None, Answer::To(vec![item], class), out);
     }
 
     fn emit(

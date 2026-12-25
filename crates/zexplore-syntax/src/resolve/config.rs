@@ -71,6 +71,20 @@ pub(super) fn join(dir: &str, rest: &str) -> Option<String> {
     Some(parts.join("/"))
 }
 
+/// Whether the written path ends in `.`, `..` or `/`, which only a folder can be.
+pub(super) fn names_a_folder(written: &str) -> bool {
+    matches!(written.rsplit('/').next(), Some("" | "." | ".."))
+}
+
+/// [`join`], keeping a `/` at the end where the written path names a folder.
+pub(super) fn joined(dir: &str, written: &str) -> Option<String> {
+    let mut path = join(dir, written)?;
+    if names_a_folder(written) {
+        path.push('/');
+    }
+    Some(path)
+}
+
 pub(super) fn parent(path: &str) -> &str {
     path.rsplit_once('/').map_or("", |(dir, _)| dir)
 }
@@ -147,7 +161,7 @@ pub(super) fn tsconfig<'a>(
                 let targets = targets.as_array().into_iter().flatten();
                 let targets = targets
                     .filter_map(|t| t.as_str())
-                    .filter_map(|t| join(&from, t))
+                    .filter_map(|t| joined(&from, t))
                     .collect();
                 (pattern, targets)
             })
@@ -236,6 +250,28 @@ impl Package {
             }
         }
         found.iter().filter_map(|e| join(&self.dir, e)).collect()
+    }
+}
+
+/// What the `package.json` of a folder says that importing the folder loads, as paths from the
+/// root.
+#[derive(Clone, Debug)]
+pub(super) struct Folder {
+    /// The file that `typings` or `types` names, which the compiler reads and Node does not.
+    pub types: Option<String>,
+    /// The file that `main` names.
+    pub main: Option<String>,
+}
+
+impl Folder {
+    pub fn read(dir: &str, bytes: &[u8]) -> Option<Folder> {
+        let json = jsonc(bytes)?;
+        let entry = |field: &str| join(dir, json[field].as_str().filter(|e| !e.is_empty())?);
+        let folder = Folder {
+            types: entry("typings").or_else(|| entry("types")),
+            main: entry("main"),
+        };
+        (folder.types.is_some() || folder.main.is_some()).then_some(folder)
     }
 }
 

@@ -209,6 +209,8 @@ struct World<'a> {
     /// By path, with every file that was read for it.
     tsconfigs: BTreeMap<String, (TsConfig, Vec<String>)>,
     packages: Vec<Package>,
+    /// The folders whose `package.json` says what importing them loads.
+    folders_named: BTreeMap<String, config::Folder>,
     crates: Vec<Crate>,
     /// The file that each `mod x;` names.
     rust_children: HashMap<(usize, ImportId), usize>,
@@ -285,6 +287,7 @@ impl<'a> World<'a> {
             python_dirs: Vec::new(),
             tsconfigs: BTreeMap::new(),
             packages: Vec::new(),
+            folders_named: BTreeMap::new(),
             crates: Vec::new(),
             rust_children: HashMap::new(),
             rust_parents: HashMap::new(),
@@ -415,9 +418,12 @@ impl<'a> World<'a> {
         self.python_dirs.sort();
         for dir in dirs.get(&Language::TypeScript).into_iter().flatten() {
             if let Some(path) = join(dir, "package.json")
-                && let Some(package) = project.config(&path).and_then(|b| Package::read(dir, b))
+                && let Some(bytes) = project.config(&path)
             {
-                self.packages.push(package);
+                self.packages.extend(Package::read(dir, bytes));
+                if let Some(folder) = config::Folder::read(dir, bytes) {
+                    self.folders_named.insert(dir.to_string(), folder);
+                }
             }
             let Some(path) = join(dir, "tsconfig.json") else {
                 continue;
