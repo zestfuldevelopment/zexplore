@@ -48,10 +48,7 @@ pub(crate) fn closed(root: Node, source: &[u8]) -> Closed {
                     exports.push(node);
                 }
             }
-            "function_declaration"
-            | "generator_function_declaration"
-            | "function_signature"
-            | "class_declaration" => {
+            "function_declaration" | "generator_function_declaration" | "class_declaration" => {
                 if let Some(name) = node.child_by_field_name("name") {
                     if node.kind() != "class_declaration" && uses_this(node) {
                         unsure.insert(text(name));
@@ -232,8 +229,11 @@ fn is_closed_export(export: Node, offers_only: &impl Fn(Node) -> bool) -> bool {
                     .child_by_field_name("name")
                     .is_some_and(offers_only)
             }
-            "function_signature"
-            | "interface_declaration"
+            // Without a body nothing is there when the code runs, and an `export *` can bring it.
+            "function_signature" => declaration
+                .child_by_field_name("name")
+                .is_some_and(offers_only),
+            "interface_declaration"
             | "type_alias_declaration"
             | "enum_declaration"
             | "internal_module" => true,

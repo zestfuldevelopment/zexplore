@@ -4,10 +4,10 @@
 
 use std::collections::BTreeSet;
 
+use super::config::{join, parent};
 use super::lookup::{Found, Trail};
-use super::modules::Module;
 use super::{Item, Key, World};
-use crate::facts::{FileFacts, Import, Language, Position, SymbolKind};
+use crate::facts::{FileFacts, Import, Language, Position, SiteKind, SymbolKind};
 
 /// The names that have been asked of each file.
 type Asked = BTreeSet<(usize, String)>;
@@ -16,6 +16,16 @@ impl World<'_> {
     pub(super) fn closed_call(&self, file: usize, at: Position) -> Option<Vec<Item>> {
         let facts = self.files[file].facts;
         let call = facts.closed.calls.iter().find(|call| call.at == at)?;
+        // A call of what it returns, as in `all[k]()[j]()`, stands at the same place. Their edges
+        // are one, so what this call can run may only be said where it is the only call there.
+        let calls = facts.sites.iter().filter(|site| site.name.at == at);
+        if calls
+            .filter(|site| site.kind != SiteKind::Reference)
+            .count()
+            != 1
+        {
+            return None;
+        }
         self.namespace_offers(file, call.namespace)
     }
 
@@ -135,12 +145,25 @@ impl World<'_> {
         }
     }
 
-    fn module_file(&self, file: usize, name: &str) -> Option<usize> {
-        match self.typescript_module(file, name) {
-            Module::Found {
-                item: Item::File(found),
-                guessed: false,
-            } => Some(found),
+    /// The one file that a relative path can mean, whatever a build prefers: `./name` or
+    /// `./name.js` where the folder has `name.ts` or `name.tsx` and no other file that begins with
+    /// `name`. A package name or an alias can mean other files to another tool.
+    fn module_file(&self, file: usize, written: &str) -> Option<usize> {
+        let (_, last) = written.rsplit_once('/')?;
+        let is_relative = written.starts_with("./") || written.starts_with("../");
+        if !is_relative || matches!(last, "" | "." | "..") {
+            return None;
+        }
+        let path = join(parent(&self.files[file].path), written)?;
+        let stem = path.strip_suffix(".js").unwrap_or(&path);
+        // A file that is added with a longer name has to be seen, as `name.web.ts` has.
+        self.note(Key::File(format!("{stem}*")));
+        let mut beside = self.files.iter().enumerate().filter_map(|(found, other)| {
+            let more = other.path.strip_prefix(stem)?;
+            (!more.contains('/')).then_some((found, more))
+        });
+        match (beside.next(), beside.next()) {
+            (Some((found, ".ts" | ".tsx")), None) => Some(found),
             _ => None,
         }
     }

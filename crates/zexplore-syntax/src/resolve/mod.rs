@@ -52,7 +52,8 @@ pub trait Project {
 /// the files of a whole directory. When one comes or goes, resolve every file again.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Key {
-    /// A file or directory at this path, or that there is none.
+    /// A file or directory at this path, or that there is none. A path that ends in `*` stands
+    /// for every file in one folder whose path begins so.
     File(String),
     /// What the file at `path` declares or imports as `name`.
     Name { path: String, name: String },

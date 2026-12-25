@@ -422,8 +422,10 @@ If the file also offers the function in another way, such as `export { load as r
 `all[name](text)`, where `all` is `import * as all`, can run only what that module offers. Such a call is open to those definitions only. So it is ruled out for a function that is declared directly in a module and that the module does not offer. Methods and nested functions stay open to it. All of this has to be shown:
 
 - The file with the call is a module, uses neither `eval` nor `Function` and has no decorator. It does nothing with `all` but read members of it, so it keeps no copy and writes none.
-- Every module that offers a name to `all`, also through `export * from` or an import that is passed on, is a TypeScript file of the snapshot that parsed. It is no `.d.ts` file, and it is found by a rule and not by a guess.
-- Each of these modules is closed. It uses neither `eval`, `Function`, `module` nor `exports` and has no decorator. What it exports of its own is a function or a class that it declares, a `const` with a literal or a function written out, an import or a type. No such name is assigned anywhere in it, no such function uses `this` or `super`, and it has no `export =`.
+- No other call starts where this one does. `all[name]()()` and `all[name]().x[other]()` call what was returned, which can be anything, and `Reflect.apply(all[name](), ..)` does too.
+- Every module that offers a name to `all`, also through `export * from` or an import that is passed on, is a TypeScript file of the snapshot that parsed. It is no `.d.ts` file.
+- Its path is written relative, as `./name` or `./name.js`, and one file can be meant: the folder has `name.ts` or `name.tsx` and no other file that begins with `name`. A folder, a package name, an alias, a `baseUrl` and every other ending leave the call open, because another tool or build may take another file for them.
+- Each of these modules is closed. It uses neither `eval`, `Function`, `module` nor `exports` and has no decorator. What it exports of its own is a function or a class that it declares, a `const` with a literal or a function written out, an import or a type. No such name is assigned anywhere in it, no such function uses `this` or `super`, and it has no `export =`. It exports no signature without a body, unless the function itself is there too.
 
 A module's own export hides the same name behind its `export *` as described [above](#names-behind-export-). Here, a name that the compiler removes in any of these modules stops all such hiding, so the call keeps more candidates.
 

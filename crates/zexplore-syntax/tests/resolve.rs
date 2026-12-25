@@ -895,7 +895,13 @@ fn is_changed(key: &Key, path: &str, old: &Memory, new: &Memory) -> bool {
         Key::File(at) => {
             let is_there = |project: &Memory| {
                 let mut paths = project.sources.keys();
-                paths.any(|p| p == at || at.ends_with('/') && p.starts_with(at.as_str()))
+                let beside = |p: &str| {
+                    let more = at.strip_suffix('*').and_then(|stem| p.strip_prefix(stem));
+                    more.is_some_and(|more| !more.contains('/'))
+                };
+                paths.any(|p| {
+                    p == at || at.ends_with('/') && p.starts_with(at.as_str()) || beside(p)
+                })
             };
             let is_setting =
                 at == path && !old.facts.contains_key(at) && !new.facts.contains_key(at);

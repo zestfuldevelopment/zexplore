@@ -326,6 +326,140 @@ fn exp_cov_003_a_call_on_an_object_stays_open() {
     assert!(is_open(OBJECT, &[], "unrelated", "other.ts"));
 }
 
+/// A call site is where the callee starts, so a call of what `all[k]` gave back stands where the
+/// call of `all[k]` does. What the one can run says nothing about the other.
+#[test]
+fn exp_cov_003_a_call_of_what_a_closed_call_returns_stays_open() {
+    let run = |body: &str| {
+        let loader = format!(
+            "import * as all from './index';\nexport function run(k: any, j: any) {{ {body} }}\n"
+        );
+        let changed = [("loader.ts", loader.as_str())];
+        is_open(MODULE, &changed, "unrelated", "other.ts")
+    };
+    assert!(!run("all[k]();"), "the control");
+    assert!(
+        !run("all[k](); all[j]();"),
+        "two calls, each at its own place"
+    );
+    let mut wrong = vec![];
+    for body in [
+        "all[k]()[j]();",
+        "all[k](j)[j]();",
+        "all[k]().x[j]();",
+        "new all[k]()[j]();",
+        "all[k]()?.[j]?.();",
+        "all[k]()[j]`t`;",
+    ] {
+        if !run(body) {
+            wrong.push(body);
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// A build may take another file for a path than the resolver does. The rule holds only where the
+/// path is relative and one file can be meant.
+#[test]
+fn exp_cov_003_a_path_that_may_mean_another_file_stays_open() {
+    let loader = |from: &str| NAMESPACE.replace("./index", from);
+    let empty = "export function parseConfigLines() {}\n";
+    let run = |from: &str, more: &[&str]| {
+        let loader = loader(from);
+        let mut changed = vec![("loader.ts", loader.as_str())];
+        changed.extend(more.iter().map(|path| (*path, empty)));
+        is_open(MODULE, &changed, "unrelated", "other.ts")
+    };
+    for from in ["./index", "./index.js", "./deeper/../index"] {
+        assert!(!run(from, &[]), "the control {from}");
+    }
+    let cases: &[(&str, &[&str])] = &[
+        // A folder, also where the file beside it is what the resolver takes.
+        ("./sub", &["sub/index.ts"]),
+        ("./index/", &["index/index.ts"]),
+        ("./index/.", &["index/index.ts"]),
+        (".", &["index/index.ts"]),
+        ("./", &[]),
+        // Another file that a build may take.
+        ("./index", &["index.js"]),
+        ("./index", &["index.d.ts"]),
+        ("./index", &["index.tsx"]),
+        ("./index", &["index.web.ts"]),
+        ("./index", &["index_web.ts"]),
+        ("./index", &["index.mts"]),
+        ("./index", &["index.cts"]),
+        ("./m", &["m.mts", "m/index.ts"]),
+        ("./m", &["m.cts", "m/index.ts"]),
+        ("./index.mjs", &["index.mts"]),
+        ("./index.cjs", &["index.cts"]),
+        ("./index.jsx", &["index.tsx"]),
+        ("./index.ts", &[]),
+    ];
+    let mut wrong = vec![];
+    for (from, more) in cases {
+        if !run(from, more) {
+            wrong.push(format!("{from} with {more:?}"));
+        }
+    }
+    // A name that is not relative can lead anywhere.
+    for (from, settings) in [
+        (
+            "@app/index",
+            (
+                "tsconfig.json",
+                r#"{"compilerOptions":{"paths":{"@app/*":["./*"]}}}"#,
+            ),
+        ),
+        (
+            "index",
+            ("tsconfig.json", r#"{"compilerOptions":{"baseUrl":"."}}"#),
+        ),
+        (
+            "@app/lib",
+            ("package.json", r#"{"name":"@app/lib","main":"index.ts"}"#),
+        ),
+    ] {
+        let loader = loader(from);
+        let changed = [("loader.ts", loader.as_str()), settings];
+        if !is_open(MODULE, &changed, "unrelated", "other.ts") {
+            wrong.push(from.to_owned());
+        }
+    }
+    // The same one module further in.
+    let further = "export * from './config';\nexport * from './more';\n";
+    let changed = [("index.ts", further), ("more.ts", empty)];
+    assert!(
+        !is_open(MODULE, &changed, "unrelated", "other.ts"),
+        "the control"
+    );
+    let changed = [
+        ("index.ts", further),
+        ("more.ts", empty),
+        ("more.web.ts", empty),
+    ];
+    if !is_open(MODULE, &changed, "unrelated", "other.ts") {
+        wrong.push("a star to a file with another beside it".to_owned());
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// A signature without a body is gone when the code runs, so the star gives the name.
+#[test]
+fn exp_cov_003_a_signature_alone_does_not_hide_what_a_star_brings() {
+    let own = |declaration: &str| {
+        let index = format!("export * from './config';\n{declaration}\n");
+        let changed = [("index.ts", index.as_str())];
+        is_open(MODULE, &changed, "unrelated", "other.ts")
+    };
+    let overloads = "export function f(x: string): void;\nexport function f(x: any) {}";
+    assert!(!own(overloads), "the control");
+    assert!(own("export function parseConfig(x: string): void;"));
+    assert!(own("export declare function parseConfig(x: string): void;"));
+    assert!(own(
+        "function parseConfig(x: string): void;\nexport { parseConfig };"
+    ));
+}
+
 /// Each of these runs `hidden` in Node though the receiver does not name it.
 #[test]
 fn exp_cov_003_three_ways_to_a_symbol_that_the_receiver_does_not_name() {
