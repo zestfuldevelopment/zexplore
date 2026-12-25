@@ -2460,6 +2460,9 @@ enum Expected {
     /// The answer lists the place or names it as one that it could not decide. A partial answer
     /// is not enough: something else in the project can keep it partial while the use is lost.
     Named,
+    /// The answer names the place among those that are read by a computed name. It names the key
+    /// there, and not where the expression begins.
+    ReadByName,
 }
 
 const PACKAGE: (&str, &str) = ("app/__init__.py", "");
@@ -2756,6 +2759,52 @@ fn reviewed() -> Vec<Reviewed> {
             at: None,
             expected: Expected::Complete,
         },
+        Reviewed {
+            name: "a value is read by a computed name and handed on",
+            files: &[
+                EXPORTED,
+                (
+                    "app/main.ts",
+                    "import { load } from './a.ts';\nconst all: any = [load];\nexport function go(k: number) {\n    setTimeout(all[k]);\n}\ngo(0);\n",
+                ),
+            ],
+            asked: "load",
+            at: Some(("app/main.ts", 4, 20)),
+            expected: Expected::ReadByName,
+        },
+        Reviewed {
+            name: "beside it, an item under a written number",
+            files: &[
+                EXPORTED,
+                (
+                    "app/main.ts",
+                    "import { load } from './a.ts';\nconst all: any = [load];\nsetTimeout(all[0]);\n",
+                ),
+            ],
+            asked: "load",
+            at: Some(("app/main.ts", 2, 19)),
+            expected: Expected::Complete,
+        },
+        Reviewed {
+            name: "a file hands on what it exports",
+            files: &[(
+                "app/a.ts",
+                "const register = require(\"ext\");\nmodule.exports = { load() { return \"RAN\"; } };\nregister(module.exports);\n",
+            )],
+            asked: "load",
+            at: Some(("app/a.ts", 3, 1)),
+            expected: Expected::Named,
+        },
+        Reviewed {
+            name: "beside it, a file that only says what it exports",
+            files: &[(
+                "app/a.ts",
+                "const register = require(\"ext\");\nmodule.exports = { load() { return \"RAN\"; } };\nregister(go);\nfunction go() {}\n",
+            )],
+            asked: "load",
+            at: None,
+            expected: Expected::Complete,
+        },
     ]
 }
 
@@ -2786,11 +2835,21 @@ fn exp_cov_003_no_form_that_a_review_found_hides_a_use() {
             };
             let at = at.as_deref();
             let is_listed = at.is_some_and(|at| has(&sites(&result), at));
+            let is_read_by_name = |at: &str| {
+                gaps(&result).iter().any(|gap| match gap {
+                    Gap::ComputedMember { sites, .. } => sites.iter().any(|site| {
+                        let (path, key) = (&site.citation.path, site.at);
+                        format!("{path}:{}:{}", key.line, key.column) == at
+                    }),
+                    _ => false,
+                })
+            };
             let is_right = match case.expected {
                 Expected::Complete => is_complete && (at.is_none() || is_listed),
                 Expected::Named => {
                     is_listed || has(&unresolved(&result).0, at.expect("a place in this row"))
                 }
+                Expected::ReadByName => is_read_by_name(at.expect("a place in this row")),
             };
             if !is_right {
                 let why = serde_json::to_value(&result).unwrap()["completeness"].to_string();
