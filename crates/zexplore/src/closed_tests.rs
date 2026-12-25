@@ -366,6 +366,48 @@ fn exp_cov_003_a_call_of_what_a_closed_call_returns_stays_open() {
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
+/// What a closed call gives back may be the window, and then a member of it is any function of a
+/// script, such as `load`, which nobody else names. `loadLine` is similarly named. The control
+/// gives back another name, so that nothing but the window keeps the answer open.
+#[test]
+fn exp_cov_003_what_a_closed_call_gives_back_may_be_the_window() {
+    let is_open_after = |given: &str, body: &str| {
+        let holder = format!(
+            "declare const {given}: any;\nexport function get(): any {{ return {given}; }}\n"
+        );
+        let loader = format!(
+            "import * as all from './holder';\ndeclare function later(f: any): void;\n\
+             export function run(k: any, j: any): any {{ {body} }}\n"
+        );
+        let files: Files = &[
+            (
+                "script.ts",
+                "function load() {}\nfunction loadLine() { load(); }\n",
+            ),
+            OTHER,
+        ];
+        let changed = [("holder.ts", &*holder), ("loader.ts", &*loader)];
+        is_open(files, &changed, "load", "script.ts")
+    };
+    let mut wrong = vec![];
+    for body in [
+        "const f = all[k]()[j]; f();",
+        "all[k]()[j].call(null);",
+        "later(all[k]()[j]);",
+        "return all[k](); } export function next(k: any, j: any) { const f = run(k, j)[j]; f();",
+    ] {
+        for given in ["window", "frames", "parent", "top"] {
+            if !is_open_after(given, body) {
+                wrong.push((given, body, "complete"));
+            }
+        }
+        if is_open_after("other", body) {
+            wrong.push(("other", body, "the control is open"));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
 /// A build may take another file for a path than the resolver does. The rule holds only where the
 /// path is relative and one file can be meant.
 #[test]
