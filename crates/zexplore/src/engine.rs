@@ -968,6 +968,7 @@ impl Work<'_> {
                 missing.extend(inside.map(|import| (import.path, import.at)));
             }
         }
+        let is_named_nowhere = missing.is_empty();
         // Each of these takes the subject without its name, and the answer lists none of them.
         if !self.cannot_be_called(subject)? {
             missing.extend(offering.passed_on.iter().cloned());
@@ -988,12 +989,17 @@ impl Work<'_> {
             let (paths, total) = first(skipped);
             gaps.push(Gap::SkippedFiles { paths, total });
         }
-        if missing.is_empty()
+        // A place that only holds the module does not say that another name may be in use, so it
+        // does not keep the definition from being listed.
+        let definition = (subject.path.clone(), subject.name.at);
+        if is_named_nowhere
             && gaps.is_empty()
+            && !missing.contains(&definition)
             && (is_outside
                 || self.may_be_renamed_outside(&about, names, &subject.path, &offering)?)
         {
-            missing.push((subject.path.clone(), subject.name.at));
+            missing.push(definition);
+            missing.sort();
         }
         if !missing.is_empty() {
             let sites = missing.into_iter().map(|(path, at)| TextMatch {
