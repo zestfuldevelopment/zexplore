@@ -122,6 +122,9 @@ pub enum Binding {
         /// Where the name is written that binds it.
         name_at: Position,
         written_type: Option<String>,
+        /// The same with its generic arguments, where a Rust type has them, for the rules of
+        /// ZEXP-138 alone. `written_type` stays the name that every other rule reads.
+        full_type: Option<String>,
         /// Where it starts to be seen, for a Rust `let`: after its initializer. A site before
         /// this, in this scope or one inside it, does not see the binding. None: the whole
         /// scope sees it.
@@ -168,10 +171,20 @@ pub struct Scope {
     pub type_name: Option<String>,
     /// Supertypes as written. For a Rust `impl Trait for Type` block, the trait.
     pub bases: Vec<String>,
+    /// In a TypeScript class's body: the name of a member there is not written out, so that it
+    /// may take the place of any member of a base. The second is for a `static` one.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub unread_members: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub unread_statics: bool,
     /// The places of the Python base classes that no name stands for, counted among all bases
     /// without the keywords: 0 in `class A(make_base(), B)`. They are no uses and have no site.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub unknown_bases: Vec<usize>,
+    /// Where a TypeScript class that is written as a value names what it extends. The site there
+    /// is an ordinary use. If no name stands for the base, it is in `unknown_bases`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base_at: Option<Position>,
     /// Every declaration of a name, in source order. `if` and `else`, or two `#[cfg]` items, can
     /// declare one name twice, and the resolver then gives no edge.
     pub names: BTreeMap<String, Vec<Binding>>,
@@ -196,6 +209,12 @@ pub enum SiteKind {
     /// A call whose callee is picked by a computed name, as in `handlers[name](x)`. The name
     /// is the first token of the callee.
     ComputedCall,
+    /// A TypeScript `import("x")` of a fixed path whose module is passed on whole, so that its
+    /// members can be used where no name says so.
+    ModuleValue,
+    /// A call of `x[Symbol.iterator]` or of another well-known symbol, if `Symbol` is the
+    /// language's own.
+    SymbolCall,
     /// A call of any other value that no name stands for, as in `make()(x)`.
     ValueCall,
 }
@@ -226,6 +245,11 @@ pub enum Qualifier {
     Typed(String),
     /// A name written as a type in TypeScript. A value of the same name does not hide it.
     Type,
+    /// A member of the module of a fixed path, as `run` in `(await import("x")).run`. The text
+    /// is the path.
+    Imported(String),
+    /// The same in a type, as `Foo` in `x: import("x").Foo`.
+    ImportedType(String),
     /// A name before a dot in a type, `ns` in `x: ns.Part`. It is a namespace, so a value of
     /// the same name does not hide it.
     Namespace,
@@ -303,6 +327,27 @@ pub struct ModuleUses {
     /// whole. Any module of the language may be reached through them.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub computed_loads: Vec<Position>,
+    /// A TypeScript file without `import` and `export`. What it declares at its top are members
+    /// of the global object.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub script: bool,
+    /// The places where the TypeScript file takes from the global object by a computed name, or
+    /// takes the object itself.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub globals_reads: Vec<Position>,
+    /// The names of the Python imports inside a function. They are no names of the module, unless
+    /// declared `global`.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub local_imports: BTreeSet<Position>,
+    /// The names of the Python imports whose bindings can be had without being written: in a
+    /// class body, or in a function that takes its `locals()`.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub held_imports: BTreeSet<Position>,
+    /// The names in TypeScript that stand for nothing when the code runs: what `export type`,
+    /// `import type` and `{ type a }` name, or the path after `export type *`, and what `declare`
+    /// declares.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub erased: BTreeSet<Position>,
     /// The names at the places of `whole` with all that is written before them: `pkg.first` in
     /// `register(pkg.first)`. One that starts with a dot begins with something else than a name.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
@@ -310,6 +355,41 @@ pub struct ModuleUses {
 }
 
 impl ModuleUses {
+    fn is_empty(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
+/// Where a member is read or written by a name that is a value, as in `obj[key]`. Any member of any
+/// object may be meant there.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ComputedMember {
+    pub at: Position,
+    /// A name that the key consists of. The place does not count if this is one of the
+    /// [constants](ComputedMembers::constants) of a file.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key: Option<Position>,
+    /// Whether the value can get anywhere else, as in `run(obj[key])` and not in `obj[key]()`.
+    pub is_kept: bool,
+    /// The key is a number, so only a member whose name is one can be meant.
+    #[serde(default)]
+    pub is_number: bool,
+    /// An item of a collection and no member: Python's `handlers[key]`, or `handlers.get(key)`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub is_item: bool,
+}
+
+/// What a file says about members that are used by a computed name.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ComputedMembers {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub places: Vec<ComputedMember>,
+    /// The names of the TypeScript constants whose value is written out.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub constants: Vec<Position>,
+}
+
+impl ComputedMembers {
     fn is_empty(&self) -> bool {
         *self == Self::default()
     }
@@ -343,11 +423,29 @@ pub struct FileFacts {
     /// In a box, so that these lists add little to the size of `FileFacts`.
     #[serde(default, skip_serializing_if = "ModuleUses::is_empty")]
     pub modules: Box<ModuleUses>,
+    #[serde(default, skip_serializing_if = "ComputedMembers::is_empty")]
+    pub computed: Box<ComputedMembers>,
     /// The names of members that this file sets in a way that replaces a property of that name
     /// too, as `Object.defineProperty(A.prototype, "size", ..)` or, on a Python class, `A.size = f`
     /// does. An assignment on an object only runs the property's setter.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub replaced_properties: BTreeSet<String>,
+    /// The names of members that Python's `unittest.mock` replaces here while a test runs, as in
+    /// `patch("a.b.read")` and `patch.object(A, "read")`, and those of `vi.spyOn(a, "read")`.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub patched_members: BTreeSet<String>,
+    /// What this file writes a member onto by a name that is not written out, each as the scope and
+    /// the chain of names there: `setattr(lib, name, f)`, `window[name] = f`.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub rewritten: BTreeSet<(ScopeId, String)>,
+    /// The paths of the Python modules that this file replaces, as `sys.modules["a.b"] = ..` does.
+    /// An empty one stands for a path that is not written out.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub replaced_modules: BTreeSet<String>,
+    /// For the keys of a TypeScript object literal of a written generic type: where each key is
+    /// written, and the names among the type's arguments, joined by `,`. In the order of the
+    /// places. The type's own name is that of the key's [`Qualifier::Field`].
+    pub key_arguments: Vec<(Position, String)>,
     /// The Python names that more than one statement binds, a definition or an import among them,
     /// by the scope of the file or class body. Sorted by scope.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]

@@ -676,7 +676,7 @@ fn exp_cov_002_a_module_that_is_loaded_by_a_computed_name_may_be_any_of_them() {
         (
             "table asked",
             "import sys\nfound = name in sys.modules\n",
-            true,
+            false,
         ),
         (
             "table of a renamed sys",
@@ -899,15 +899,18 @@ fn exp_cov_002_a_loader_is_known_by_what_its_name_is_bound_to() {
             "globals().get('a').save()\n",
             true,
         ),
+        ("one that nobody uses", "print(1)\n", true),
+        // What a function from outside gives may be a module of the project, whatever the
+        // function is.
         (
             "another name from outside",
             "from os import path as im\nim(name).save()\n",
-            false,
+            true,
         ),
         (
             "another maker from outside",
             "from outside import make\nmake(name).save()\n",
-            false,
+            true,
         ),
     ];
     let module = "def load():\n    pass\n\ndef save():\n    pass\n";
@@ -916,13 +919,19 @@ fn exp_cov_002_a_loader_is_known_by_what_its_name_is_bound_to() {
         let files = [
             ("a.py", module),
             ("second.py", "import a as ALL\n"),
-            ("compat.py", renamed),
             ("main.py", code),
+            ("compat.py", renamed),
         ];
-        let project = resolved("renamed-loader", &files);
+        // The renamed loader is an open place by itself, so only a case about it has the file.
+        let has_loader = code.contains("compat") || name.contains("nobody uses");
+        let files = &files[..if has_loader { 4 } else { 3 }];
+        let project = resolved("renamed-loader", files);
         let answer = project.ask(in_file("save", "a.py"));
         if (answer.status != Status::Complete) != *is_open {
             wrong.push(format!("{name}: expected open = {is_open}"));
+        }
+        if name.contains("nobody uses") {
+            assert_eq!(unresolved(&answer).0, ["compat.py:1:1"]);
         }
     }
     assert_eq!(wrong, [""; 0]);

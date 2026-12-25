@@ -73,6 +73,7 @@ fn main() {
         for (path, r) in resolve_on(&project, threads) {
             println!("{path} {:?}", r.producer);
             r.edges.iter().for_each(|e| println!("  {e:?}"));
+            r.folders.iter().for_each(|f| println!("  {f:?}"));
             r.lookups.iter().for_each(|l| println!("  {l:?}"));
         }
         return;

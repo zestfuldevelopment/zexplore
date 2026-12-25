@@ -13,8 +13,10 @@
 //! each. What a language does not allow has a [`Rule`], and the tests print how many pairs each
 //! rule leaves out. The expected answer is the last line of the calling file.
 //!
-//! There are far too many cases to run all. The test that always runs takes every pair of entries
-//! from two columns, each in one of the six places that the file between can have. The other one
+//! There are far too many cases to run all. The table that always runs takes every pair of entries
+//! from two columns, each in one of the six places that the file between can have. One hosted job
+//! runs all of it, with `ZEXPLORE_WAYS=whole`. Without that it is a sample, in which each entry is
+//! there at least once: `cargo test` takes it, and so do the hosts whose paths differ. The other one
 //! takes every pair in all six places and every three in one of them. It is for a change to the
 //! rules of a complete answer:
 //! `cargo test --release -p zexplore --lib -- --ignored --nocapture every_way`
@@ -23,9 +25,13 @@
 //! Only the other one crosses columns 2 and 4: two files that each load a module meet only through
 //! what the first of them offers.
 //!
-//! Every case has a folder and names of its own, and the caller may read only that folder.
+//! Most cases share an index, where each has a folder and names of its own, and the caller may read
+//! only that folder. There `app.first` is not at the top, so the resolver finds less than in most
+//! repositories. The cases are therefore asked again in a project of their own, see [`Layout`].
+//! `ZEXPLORE_ALONE` is how many cases each of those layouts takes, 100000 for all of the table that
+//! always runs. With it the other one takes only those layouts, and not the folders.
 use super::*;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 use std::sync::Mutex;
 use zexplore_index::update::{Allowed, Updater};
@@ -137,7 +143,7 @@ mod typescript {
 
     pub fn out() -> Vec<(Text, Given)> {
         let go = "function GO() { return 1; }\n";
-        let ways: [(&str, String, Given); 14] = [
+        let ways: [(&str, String, Given); 17] = [
             ("export function", format!("export {go}"), vec!["GO"]),
             (
                 "export default function",
@@ -184,6 +190,21 @@ mod typescript {
                 "export default { b: a }",
                 format!("{go}export default {{ OTHER: GO }};\n"),
                 vec!["default", "OTHER"],
+            ),
+            (
+                "module.exports = { a }",
+                format!("{go}module.exports = {{ GO }};\n"),
+                vec!["GO"],
+            ),
+            (
+                "module.exports = { b: a }",
+                format!("{go}module.exports = {{ OTHER: GO }};\n"),
+                vec!["OTHER"],
+            ),
+            (
+                "exports.b = a",
+                format!("{go}exports.OTHER = GO;\n"),
+                vec!["OTHER"],
             ),
             (
                 "export default (a)",
@@ -323,6 +344,16 @@ mod typescript {
             ),
         ];
         let mut ways: Vec<Entry> = entries.drain(..).map(|(n, e)| (n.into(), e)).collect();
+        let bare = from.trim_start_matches(['.', '/', '@']);
+        let last = from.rsplit('/').next().unwrap_or(from);
+        for (kind, path) in [
+            ("#own/m", format!("#own/{bare}")),
+            ("#m", format!("#{last}")),
+            ("m?x", format!("{from}?x")),
+        ] {
+            let text = format!("import * as {all} from \"{path}\";\n");
+            ways.push((format!("import * as m from {kind}"), star(text)));
+        }
         for (name, before, load) in LOADERS {
             for (kind, path) in [
                 ("written", format!("\"{from}\"")),
@@ -592,6 +623,22 @@ mod typescript {
                 "f(b)",
                 last.clone()
                     .map(|(_, before)| format!("{pick}pick({before})()")),
+            ),
+            (
+                "b[..]()",
+                last.clone()
+                    .map(|(_, b)| format!("({b} as any)[process.argv[2]!]()")),
+            ),
+            (
+                "Reflect.get(b, ..)()",
+                last.clone()
+                    .map(|(_, b)| format!("Reflect.get({b}, process.argv[2]!)()")),
+            ),
+            (
+                "Reflect.apply(b[..])",
+                last.clone().map(|(_, b)| {
+                    format!("Reflect.apply(({b} as any)[process.argv[2]!], null, [])")
+                }),
             ),
             (
                 "{ ...b }",
@@ -884,6 +931,19 @@ mod python {
         ) {
             entries.push((format!("m in {place}"), whole(text)));
         }
+        // A class has what its body imports, and so have its objects.
+        let class = format!("class BOX:\n    import {from} as x\n");
+        let held = [&["x"], &given[..]].concat();
+        for (name, it, given, own) in [
+            ("import in a class", "BOX.x", given, vec!["BOX", "x"]),
+            ("import in a class, all of it", "BOX", &held, vec!["BOX"]),
+            ("import in a class, an object", "BOX()", &held, vec![]),
+        ] {
+            entries.push((name.into(), Ok(got(class.clone(), it, given, own))));
+        }
+        let text = format!("def run():\n    import {from} as x\n    return locals()\n");
+        let of_locals = got(text, "run()[\"x\"]", given, vec![]);
+        entries.push(("import in a function, locals()".into(), Ok(of_locals)));
         // The names of the file itself have the module, and a string reads it from them.
         for names in ["globals", "vars", "locals"] {
             let text = format!("import {from} as {all}\n");
@@ -1077,6 +1137,18 @@ mod python {
                 "c = getattr(b, ..)",
                 last_of(&|_, b| format!("f = getattr({b}, input())\nf()")),
             ),
+            (
+                "getattr(b, ..)()",
+                last_of(&|_, b| format!("getattr({b}, input())()")),
+            ),
+            (
+                "vars(b)[..]()",
+                last_of(&|_, b| format!("vars({b})[input()]()")),
+            ),
+            (
+                "b.__dict__[..]()",
+                last_of(&|_, b| format!("{b}.__dict__[input()]()")),
+            ),
             ("c = globals()[..]", name.and_then(|()| own("globals()"))),
             (
                 "globals()[..]()",
@@ -1156,11 +1228,14 @@ impl Between {
     }
 }
 
+#[derive(Clone)]
 struct Case {
     name: String,
     files: Vec<(String, String)>,
     /// The name of the calling file.
     user: String,
+    /// The language, and the column and number of each entry in it.
+    ways: Vec<(bool, usize, usize)>,
 }
 
 /// The columns of the table.
@@ -1428,7 +1503,15 @@ impl Table {
         let language = if self.is_python { "python " } else { "" };
         let name = format!("{}: {language}{}", self.between.name(), names.join(" | "));
         let user = files[1].0.clone();
-        Ok((Case { name, files, user }, counts))
+        let ways = (0..5).filter(|column| counts[*column]);
+        let ways = ways.map(|column| (self.is_python, column, row[column]));
+        let case = Case {
+            name,
+            files,
+            user,
+            ways: ways.collect(),
+        };
+        Ok((case, counts))
     }
 
     /// How the file between can hand on what it got, or the module itself without a way in.
@@ -1625,27 +1708,98 @@ pub(super) fn on_threads<T: Send, R: Send>(parts: Vec<T>, work: impl Fn(T) -> R 
     found.into_inner().unwrap()
 }
 
+/// Where the files of a case lie. The resolver looks for `app.first` at the top and in `src`, so an
+/// import can have a target there that it has not in a folder of the case's own.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Layout {
+    /// Many cases in one index, each in a folder with its number. This is fast. The files of other
+    /// cases can add an open place to an answer.
+    Folders,
+    /// One case in a project of its own, as repositories are.
+    Top,
+    Src,
+    /// At the top, and no package has an `__init__.py`.
+    NoPackageFile,
+}
+
+/// Whether to run all cases of the tables that always run, and not a sample. One hosted job does,
+/// see `.github/workflows/checks.yml`.
+pub(super) fn is_whole() -> bool {
+    match std::env::var("ZEXPLORE_WAYS").as_deref() {
+        Ok("whole") => true,
+        Ok(other) => panic!("ZEXPLORE_WAYS is `whole` or not set, not `{other}`"),
+        Err(_) => false,
+    }
+}
+
+impl Layout {
+    pub(super) const ALONE: [Layout; 3] = [Layout::Top, Layout::Src, Layout::NoPackageFile];
+
+    pub(super) fn path(self, n: usize, path: &str) -> String {
+        match self {
+            Layout::Folders => format!("case{n}/{path}"),
+            Layout::Src if path != "tsconfig.json" => format!("src/{path}"),
+            _ => path.to_owned(),
+        }
+    }
+
+    /// How the case has the file, or `None` if it leaves it out.
+    pub(super) fn text(self, path: &str, text: &str) -> Option<String> {
+        match self {
+            Layout::NoPackageFile if path.ends_with("__init__.py") && text.is_empty() => None,
+            Layout::Src if path == "tsconfig.json" => Some(text.replace("./app", "./src/app")),
+            _ => Some(text.to_owned()),
+        }
+    }
+
+    /// What it takes of a long list. A part of it is spread evenly, whatever the order of the list
+    /// repeats. `ZEXPLORE_ALONE` is another number for the cases with a project of their own.
+    pub(super) fn some_of<T: Clone>(self, all: &[T], is_whole: bool) -> Vec<T> {
+        let most = match (self, std::env::var("ZEXPLORE_ALONE")) {
+            (Layout::Folders, _) if is_whole => all.len(),
+            (Layout::Folders, _) => 600,
+            (_, Ok(most)) => most.parse().expect("a number of cases"),
+            (Layout::Top | Layout::NoPackageFile, _) if is_whole => all.len(),
+            (Layout::Top, _) => 400,
+            _ => 60,
+        };
+        spread(all, most)
+    }
+}
+
+/// About so many of a list, spread evenly. It takes the same ones each time.
+fn spread<T: Clone>(all: &[T], most: usize) -> Vec<T> {
+    let place = |n: usize| u64::from((n as u32).wrapping_mul(0x9E37_79B9));
+    let is_taken = |n: &usize| place(*n) * (all.len() as u64) < (most as u64) << 32;
+    let taken = (0..all.len()).filter(is_taken);
+    taken.map(|n| all[n].clone()).collect()
+}
+
+/// The text with names of the case's own, and with the escapes that it asks for.
+fn spelled(n: usize, text: &str) -> String {
+    let words = [
+        "GO", "OTHER", "VIA", "MINE", "SPACE", "ALL", "TAKE", "KEPT", "HELD", "BOX",
+    ];
+    let text = words.iter().fold(text.to_owned(), |text, word| {
+        text.replace(word, &format!("{}{n}", word.to_lowercase()))
+    });
+    let mut parts = text.split(MARK);
+    let first = parts.next().unwrap().to_owned();
+    parts.fold(first, |text, part| {
+        let letter = part.chars().next().unwrap();
+        let rest = &part[letter.len_utf8()..];
+        format!("{text}\\u{:04x}{rest}", letter as u32)
+    })
+}
+
 /// What the cases of one index say: how many answers are complete, and which of them lack the call.
-fn ask_all(cases: &[(usize, Case)]) -> (usize, Vec<String>) {
+fn ask_all(cases: &[(usize, Case)], layout: Layout) -> (usize, Vec<String>) {
     let mut project = Project::empty("ways");
-    let own = |n: usize, text: &str| {
-        let words = [
-            "GO", "OTHER", "VIA", "MINE", "SPACE", "ALL", "TAKE", "KEPT", "HELD",
-        ];
-        let text = words.iter().fold(text.to_owned(), |text, word| {
-            text.replace(word, &format!("{}{n}", word.to_lowercase()))
-        });
-        let mut parts = text.split(MARK);
-        let first = parts.next().unwrap().to_owned();
-        parts.fold(first, |text, part| {
-            let letter = part.chars().next().unwrap();
-            let rest = &part[letter.len_utf8()..];
-            format!("{text}\\u{:04x}{rest}", letter as u32)
-        })
-    };
     for (n, case) in cases {
         for (path, text) in &case.files {
-            project.write(&format!("case{n}/{path}"), own(*n, text));
+            if let Some(text) = layout.text(path, text) {
+                project.write(&layout.path(*n, path), spelled(*n, &text));
+            }
         }
     }
     let worktree = |grant| Worktree {
@@ -1661,12 +1815,15 @@ fn ask_all(cases: &[(usize, Case)]) -> (usize, Vec<String>) {
     let configuration = updater.configuration();
     let (mut complete, mut wrong) = (0, vec![]);
     for (n, case) in cases {
-        project.engine.worktree.grant = Scope::paths(&[format!("case{n}")]).unwrap();
+        if layout == Layout::Folders {
+            let grant = Scope::paths(&[format!("case{n}")]).unwrap();
+            project.force_a_grant_on_a_wider_index(grant);
+        }
         project.engine.configuration = configuration.clone();
         // The file that calls it can have a variable of the same name.
-        let own = format!("case{n}/{}", case.files[0].0);
+        let own = layout.path(*n, &case.files[0].0);
         let question = in_file(&format!("go{n}"), &own);
-        let question = with(question, "scope", json!([format!("case{n}/app")]));
+        let question = with(question, "scope", json!([layout.path(*n, "app")]));
         let result = project.ask(question);
         assert_eq!(subjects(&result).len(), 1, "{}", case.name);
         if result.status != Status::Complete {
@@ -1678,15 +1835,17 @@ fn ask_all(cases: &[(usize, Case)]) -> (usize, Vec<String>) {
             .iter()
             .find(|(path, _)| *path == case.user)
             .unwrap();
-        let call = format!(" case{n}/{}:{}:", case.user, text.lines().count());
+        let user = layout.path(*n, &case.user);
+        let call = format!(" {user}:{}:", text.lines().count());
         if !sites(&result).iter().any(|site| site.contains(&call)) {
-            wrong.push(case.name.clone());
+            wrong.push(format!("{layout:?}: {}", case.name));
         }
     }
     (complete, wrong)
 }
 
-fn check(columns: &[(&[usize], Fill)]) {
+/// The cases for these columns in both languages and all places, always in the same order.
+fn build(columns: &[(&[usize], Fill)]) -> Vec<Case> {
     let places = [false, true].into_iter();
     let places = places.flat_map(|is_python| Between::ALL.map(|between| (is_python, between)));
     let built = on_threads(places.collect(), |(is_python, between)| {
@@ -1699,29 +1858,52 @@ fn check(columns: &[(&[usize], Fill)]) {
             *left_out.entry(rule).or_default() += count;
         }
     }
-    let all = cases.len();
-    let mut parts = vec![];
-    let mut cases = cases.into_iter().enumerate();
-    loop {
-        let part: Vec<_> = cases.by_ref().take(60).collect();
-        if part.is_empty() {
-            break;
-        }
-        parts.push(part);
-    }
-    let (mut complete, mut wrong) = (0, vec![]);
-    for (some, names) in on_threads(parts, |part| ask_all(&part)) {
-        complete += some;
-        wrong.extend(names);
-    }
-    wrong.sort();
     let sum: usize = left_out.values().sum();
     eprintln!("{sum} combinations make no sense and are left out: {left_out:?}");
-    eprintln!(
-        "{all} cases, {complete} complete, {} of them wrong",
-        wrong.len()
-    );
-    assert!(wrong.is_empty(), "{:#?}", wrong);
+    // The threads that built them can end in any order, and a part has to be the same each time.
+    cases.sort_by(|a, b| a.name.cmp(&b.name));
+    cases
+}
+
+/// A few cases in which each entry of each column is there at least once.
+fn sample() -> Vec<Case> {
+    let alone: [&[usize]; 5] = [&[OUT], &[LOAD], &[HAND], &[ENTER], &[USE]];
+    let mut cases = build(&alone.map(|column| (column, Fill::One)));
+    // Not all from the first place.
+    let mut mixed: Vec<_> = cases.drain(..).enumerate().collect();
+    mixed.sort_by_key(|(n, _)| (*n as u32).wrapping_mul(0x9E37_79B9));
+    cases.extend(mixed.into_iter().map(|(_, case)| case));
+    let mut seen = BTreeSet::new();
+    cases.retain(|case| {
+        let before = seen.len();
+        seen.extend(case.ways.iter().copied());
+        seen.len() > before
+    });
+    cases
+}
+
+fn check(cases: Vec<Case>, layouts: &[Layout], is_whole: bool) {
+    let cases: Vec<_> = cases.into_iter().enumerate().collect();
+    let mut all_wrong = vec![];
+    for layout in layouts {
+        let asked = layout.some_of(&cases, is_whole);
+        let together = if *layout == Layout::Folders { 60 } else { 1 };
+        let parts: Vec<_> = asked.chunks(together).collect();
+        let (mut complete, mut wrong) = (0, vec![]);
+        for (some, names) in on_threads(parts, |part| ask_all(part, *layout)) {
+            complete += some;
+            wrong.extend(names);
+        }
+        eprintln!(
+            "{layout:?}: {} of {} cases, {complete} complete, {} of them wrong",
+            asked.len(),
+            cases.len(),
+            wrong.len()
+        );
+        all_wrong.extend(wrong);
+    }
+    all_wrong.sort();
+    assert!(all_wrong.is_empty(), "{all_wrong:#?}");
 }
 
 /// Every pair of columns but the two loads.
@@ -1739,7 +1921,17 @@ const PAIRS: [&[usize]; 9] = [
 
 #[test]
 fn exp_cov_003_no_way_out_and_in_hides_a_call() {
-    check(&PAIRS.map(|pair| (pair, Fill::InOnePlace(0))));
+    let [top, src, no_package_file] = Layout::ALONE;
+    let layouts = [Layout::Folders, top, src, no_package_file];
+    let sample = sample();
+    if !is_whole() {
+        return check(sample, &layouts, false);
+    }
+    let cases = build(&PAIRS.map(|pair| (pair, Fill::InOnePlace(0))));
+    let ways = |cases: &[Case]| BTreeSet::from_iter(cases.iter().flat_map(|c| c.ways.clone()));
+    let missing: Vec<_> = ways(&cases).difference(&ways(&sample)).copied().collect();
+    assert_eq!(missing, [], "the sample has to have each way at least once");
+    check(cases, &layouts, true);
 }
 
 #[test]
@@ -1760,5 +1952,838 @@ fn exp_cov_003_no_combination_of_every_way_hides_a_call() {
     ];
     columns.extend(threes.map(|three| (three, Fill::InOnePlace(start))));
     columns.push((&[LOAD, ENTER], Fill::One));
-    check(&columns);
+    let layouts = match std::env::var_os("ZEXPLORE_ALONE") {
+        Some(_) => &Layout::ALONE[..],
+        None => &[Layout::Folders],
+    };
+    check(build(&columns), layouts, true);
+}
+
+/// EXP-COV-003: nobody notices a table that runs nowhere.
+#[test]
+fn exp_cov_003_a_hosted_job_runs_the_whole_table() {
+    let path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../.github/workflows/checks.yml"
+    );
+    let text = std::fs::read_to_string(path).unwrap();
+    let lines = text
+        .lines()
+        .filter(|line| !line.trim_start().starts_with('#'));
+    let text = lines.collect::<Vec<_>>().join("\n");
+    let mut steps = text.split("\n      - ");
+    let whole = |step: &&str| step.contains("ZEXPLORE_WAYS: whole");
+    let step = steps.find(whole).expect("a step for the whole table");
+    assert!(step.contains("Packages: "), "{step}");
+    assert!(
+        step.contains("cargo test") && step.contains("no_way_out_and_in"),
+        "{step}"
+    );
+    // It runs on one host, which has to be there.
+    let (_, host) = step.split_once("if: matrix.name == '").expect("a host");
+    let (host, _) = host.split_once('\'').unwrap();
+    assert!(text.contains(&format!("{{ name: {host}, ")), "{host}");
+}
+
+/// EXP-PLAT-001, EXP-PRIV-001: on Windows some tests run only without a network. None may be left out
+/// of both steps.
+#[test]
+fn exp_plat_001_each_test_runs_in_one_of_the_two_steps_on_windows() {
+    let path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../.github/workflows/checks.yml"
+    );
+    let text = std::fs::read_to_string(path).unwrap();
+    let skipped = |start: &str| {
+        let mut lines = text.lines().map(str::trim).filter(|l| l.starts_with(start));
+        let line = lines.next().unwrap_or_else(|| panic!("no list {start}"));
+        assert!(lines.next().is_none(), "one list {start}");
+        let words = line.trim_end_matches(')').split_whitespace();
+        let words: Vec<_> = words.collect();
+        let after = words.windows(2).filter(|two| two[0] == "--skip");
+        after.map(|two| two[1].to_owned()).collect::<Vec<_>>()
+    };
+    let (offline, workspace) = (skipped("tests=("), skipped("only_offline=(--"));
+    assert!(!offline.is_empty() && !workspace.is_empty());
+    let own = std::env::current_exe().unwrap();
+    let list = std::process::Command::new(own).arg("--list").output();
+    let list = String::from_utf8(list.unwrap().stdout).unwrap();
+    let names: Vec<_> = list
+        .lines()
+        .filter_map(|l| l.strip_suffix(": test"))
+        .collect();
+    let is_in = |name: &str, all: &[String]| all.iter().any(|one| name.contains(one.as_str()));
+    // Each entry leaves something out, so a group that is renamed does not run twice unseen.
+    for one in offline.iter().chain(&workspace) {
+        assert!(
+            names.iter().any(|name| name.contains(one.as_str())),
+            "{one}"
+        );
+    }
+    let nowhere = names
+        .iter()
+        .filter(|n| is_in(n, &offline) && is_in(n, &workspace));
+    assert_eq!(nowhere.collect::<Vec<_>>(), Vec::<&&str>::new());
+}
+
+/// A way in which a file comes to a package. `app/sub/first.py` defines the function.
+struct Bound {
+    name: &'static str,
+    /// The folders that the file can lie in.
+    folders: &'static [&'static str],
+    got: Got,
+    /// A file that hands the package on to this one.
+    before: Option<(&'static str, &'static str)>,
+}
+
+/// Every way that Python has to bind the package `app` or `app.sub` in a file.
+fn bound() -> Vec<Bound> {
+    const ANY: &[&str] = &["app", "app/deep", "lib"];
+    const TAKEN: &str = "from app import sub\n";
+    let deep: Given = vec!["first", "GO"];
+    let all: Given = vec!["sub", "first", "GO"];
+    let ways = [
+        ("import app", ANY, "import app\n", "app", &all, vec!["app"]),
+        (
+            "import app as b",
+            ANY,
+            "import app as ALL\n",
+            "ALL",
+            &all,
+            vec!["ALL"],
+        ),
+        (
+            "import app, read",
+            ANY,
+            "import app\n",
+            "app.sub",
+            &deep,
+            vec!["app", "sub"],
+        ),
+        (
+            "import app.sub",
+            ANY,
+            "import app.sub\n",
+            "app.sub",
+            &deep,
+            vec!["app", "sub"],
+        ),
+        (
+            "import app.sub, for app",
+            ANY,
+            "import app.sub\n",
+            "app",
+            &all,
+            vec!["app"],
+        ),
+        (
+            "import app.sub as b",
+            ANY,
+            "import app.sub as ALL\n",
+            "ALL",
+            &deep,
+            vec!["ALL"],
+        ),
+        (
+            "import app.sub.first",
+            ANY,
+            "import app.sub.first\n",
+            "app.sub",
+            &deep,
+            vec!["app", "sub"],
+        ),
+        (
+            "import app.sub.first, for app",
+            ANY,
+            "import app.sub.first\n",
+            "app",
+            &all,
+            vec!["app"],
+        ),
+        ("from app import sub", ANY, TAKEN, "sub", &deep, vec!["sub"]),
+        (
+            "from app import sub as b",
+            ANY,
+            "from app import sub as ALL\n",
+            "ALL",
+            &deep,
+            vec!["ALL"],
+        ),
+        (
+            "from . import sub",
+            &["app"],
+            "from . import sub\n",
+            "sub",
+            &deep,
+            vec!["sub"],
+        ),
+        (
+            "from . import sub as b",
+            &["app"],
+            "from . import sub as ALL\n",
+            "ALL",
+            &deep,
+            vec!["ALL"],
+        ),
+        (
+            "from .. import sub",
+            &["app/deep"],
+            "from .. import sub\n",
+            "sub",
+            &deep,
+            vec!["sub"],
+        ),
+        (
+            "from .. import sub as b",
+            &["app/deep"],
+            "from .. import sub as ALL\n",
+            "ALL",
+            &deep,
+            vec!["ALL"],
+        ),
+        (
+            "from app import *",
+            ANY,
+            "from app import *\n",
+            "sub",
+            &deep,
+            vec!["sub"],
+        ),
+        (
+            "in a function",
+            ANY,
+            "def run():\n    from app import sub as x\n    return x\n",
+            "run()",
+            &deep,
+            vec![],
+        ),
+        (
+            "in a function, relative",
+            &["app"],
+            "def run():\n    from . import sub\n    return sub\n",
+            "run()",
+            &deep,
+            vec![],
+        ),
+        (
+            "in a class",
+            ANY,
+            "class SPACE:\n    from app import sub\n",
+            "SPACE.sub",
+            &deep,
+            vec!["SPACE", "sub"],
+        ),
+        (
+            "in a class, all of it",
+            ANY,
+            "class SPACE:\n    from app import sub\n",
+            "SPACE",
+            &all,
+            vec!["SPACE"],
+        ),
+        (
+            "in a class, an object",
+            ANY,
+            "class SPACE:\n    from app import sub\n",
+            "SPACE()",
+            &all,
+            vec![],
+        ),
+        (
+            "in a function, locals()",
+            ANY,
+            "def run():\n    from app import sub\n    return locals()\n",
+            "run()[\"sub\"]",
+            &deep,
+            vec![],
+        ),
+        (
+            "in a class, by its path",
+            ANY,
+            "class SPACE:\n    import app.sub as x\n",
+            "SPACE.x",
+            &deep,
+            vec!["SPACE", "x"],
+        ),
+        (
+            "for a type checker",
+            ANY,
+            "from typing import TYPE_CHECKING\nif TYPE_CHECKING:\n    from app import sub as ALL\n",
+            "ALL",
+            &deep,
+            vec!["ALL"],
+        ),
+        (
+            "in try",
+            ANY,
+            "try:\n    from app import sub as ALL\nexcept ImportError:\n    ALL = None\n",
+            "ALL",
+            &deep,
+            vec!["ALL"],
+        ),
+        (
+            "import_module",
+            ANY,
+            "from importlib import import_module\nALL = import_module(\"app.sub\")\n",
+            "ALL",
+            &deep,
+            vec!["ALL"],
+        ),
+        (
+            "import_module, for app",
+            ANY,
+            "from importlib import import_module\nALL = import_module(\"app\")\n",
+            "ALL",
+            &all,
+            vec!["ALL"],
+        ),
+        (
+            "__import__",
+            ANY,
+            "ALL = __import__(\"app.sub\")\n",
+            "ALL",
+            &all,
+            vec!["ALL"],
+        ),
+        (
+            "sys.modules",
+            ANY,
+            "import sys\nALL = sys.modules[\"app.sub\"]\n",
+            "ALL",
+            &deep,
+            vec!["ALL"],
+        ),
+    ];
+    let bound = |name, folders, text: &str, it: &str, given: &Given, own| Bound {
+        name,
+        folders,
+        got: Got {
+            text: text.into(),
+            it: it.into(),
+            given: given.clone(),
+            own,
+            end: "",
+            is_module: false,
+        },
+        before: None,
+    };
+    let mut all_ways: Vec<Bound> = (ways.into_iter())
+        .map(|(name, folders, text, it, given, own)| bound(name, folders, text, it, given, own))
+        .collect();
+    for (name, folders, text, it, own, taken) in [
+        (
+            "taken over",
+            ANY,
+            "from lib.mid import sub\n",
+            "sub",
+            vec!["sub"],
+            TAKEN,
+        ),
+        (
+            "taken over as b",
+            ANY,
+            "from lib.mid import sub as ALL\n",
+            "ALL",
+            vec!["ALL"],
+            TAKEN,
+        ),
+        (
+            "taken over under a name",
+            ANY,
+            "from lib.mid import x\n",
+            "x",
+            vec!["x"],
+            "from app import sub as x\n",
+        ),
+        (
+            "taken over with *",
+            ANY,
+            "from lib.mid import *\n",
+            "sub",
+            vec!["sub"],
+            TAKEN,
+        ),
+        (
+            "read from another file",
+            ANY,
+            "import lib.mid as m\n",
+            "m.sub",
+            vec!["m", "sub"],
+            TAKEN,
+        ),
+    ] {
+        let mut way = bound(name, folders, text, it, &deep, own);
+        way.before = Some(("lib/mid.py", taken));
+        all_ways.push(way);
+    }
+    all_ways
+}
+
+/// A case with a package, and whether the function is called in it.
+struct Packaged {
+    name: String,
+    files: Vec<(String, String)>,
+    /// The file that calls it on its last line.
+    user: Option<String>,
+    /// Whether the file that binds the package lies in `app` or below it.
+    is_in_app: bool,
+}
+
+/// Each way to bind, with each way to use it in the same file, with each way to hand it on, and with
+/// nothing that calls the function.
+fn packaged() -> Vec<Packaged> {
+    let mut cases = vec![];
+    for way in bound() {
+        for folder in way.folders {
+            let got = &way.got;
+            let mut add = |name: String, files: Vec<(String, String)>, user: Option<&str>| {
+                let own = "def GO():\n    return 1\ndef other():\n    return 2\n";
+                let mut all = vec![("app/sub/first.py".to_owned(), own.to_owned())];
+                all.push(("lib/load.py".into(), "import app.sub.first\n".into()));
+                all.extend(way.before.map(|(path, text)| (path.into(), text.into())));
+                all.extend(files);
+                cases.push(Packaged {
+                    name: format!("{} in {folder} | {name}", way.name),
+                    files: all,
+                    user: user.map(str::to_owned),
+                    is_in_app: folder.starts_with("app"),
+                });
+            };
+            // Another function of the module is called, or nothing is.
+            let other = member(&got.it, &got.given).replace("GO", "other");
+            let user = format!("{folder}/third.py");
+            let text = format!("{}{other}()\n", got.text);
+            add("another one".into(), vec![(user.clone(), text)], None);
+            if folder.starts_with("app") {
+                for (name, call) in python::uses(got) {
+                    let Ok(call) = call else { continue };
+                    let text = format!("{}{call}\n", got.text);
+                    add(name, vec![(user.clone(), text)], Some(&user));
+                }
+            }
+            for (n, (name, hand)) in python::hands(got, "app").into_iter().enumerate() {
+                let Ok((text, handed)) = hand else { continue };
+                let second = (format!("{folder}/second.py"), text);
+                let from = folder.replace('/', ".");
+                let (given, is_argument) = match &handed {
+                    Handed::Module(given) => (given.clone(), false),
+                    Handed::Argument(given) => (given.clone(), true),
+                };
+                let taken = Got {
+                    text: format!("import {from}.second as ALL\n"),
+                    it: if is_argument { "o" } else { "ALL" }.into(),
+                    given,
+                    own: vec![],
+                    end: "",
+                    is_module: false,
+                };
+                if !is_argument {
+                    add(format!("{name} | nothing"), vec![second.clone()], None);
+                }
+                // The uses take turns.
+                let uses = python::uses(&taken).into_iter();
+                let uses: Vec<_> = uses
+                    .filter_map(|(name, call)| Some((name, call.ok()?)))
+                    .collect();
+                for turn in 0..3 {
+                    let (used, call) = &uses[(n * 5 + turn * 13 + way.name.len()) % uses.len()];
+                    let third = match is_argument {
+                        true => python::take(call, second.1.contains("TAKE_TYPED")),
+                        false => format!("{}{call}\n", taken.text),
+                    };
+                    let files = vec![second.clone(), ("app/third.py".into(), third)];
+                    add(format!("{name} | {used}"), files, Some("app/third.py"));
+                }
+            }
+        }
+    }
+    cases
+}
+
+/// EXP-COV-002, EXP-COV-003: a package without an `__init__.py` is one all the same. Each case is asked
+/// with the file in each package and without some of them, and the answers have to be alike.
+#[test]
+fn exp_cov_003_no_way_out_and_in_differs_without_the_file_of_a_package() {
+    let cases: Vec<_> = packaged().into_iter().enumerate().collect();
+    let all: Vec<_> = cases.iter().collect();
+    // Each case has four answers. So the hosted step takes a part, and always the same one.
+    let asked = match (std::env::var("ZEXPLORE_ALONE"), is_whole()) {
+        (Ok(most), _) => spread(&all, most.parse().expect("a number of cases")),
+        (_, true) => spread(&all, 2000),
+        (_, false) => spread(&all, 60),
+    };
+    let sets: [(&str, &[&str]); 4] = [
+        ("each has its file", &["app", "app/sub"]),
+        ("app/sub has none", &["app"]),
+        ("app has none", &["app/sub"]),
+        ("neither has one", &[]),
+    ];
+    let count = asked.len();
+    let found = on_threads(asked, |(n, case)| {
+        let root = ["", "src/", "tests/"][n % 3];
+        let ask = |packages: &[&str]| {
+            let mut project = Project::empty("package");
+            for (path, text) in &case.files {
+                project.write(&format!("{root}{path}"), spelled(*n, text));
+            }
+            for folder in ["lib", "app/deep"].iter().chain(packages) {
+                project.write(&format!("{root}{folder}/__init__.py"), "");
+            }
+            let updater = Updater {
+                worktree: Worktree {
+                    root: project.engine.worktree.root.clone(),
+                    grant: Scope::whole(),
+                    outer_ignore_rules: String::new(),
+                },
+                index: project.engine.index.clone(),
+            };
+            updater.update(Allowed::default()).unwrap();
+            project.engine.configuration = updater.configuration();
+            let question = in_file(&format!("go{n}"), &format!("{root}app/sub/first.py"));
+            let result = project.ask(with(question, "scope", json!([format!("{root}app")])));
+            let is_complete = result.status == Status::Complete;
+            let is_missing = case.user.as_ref().is_some_and(|user| {
+                let (_, text) = case.files.iter().find(|(path, _)| path == user).unwrap();
+                let call = format!(" {root}{user}:{}:", text.lines().count());
+                is_complete && !sites(&result).iter().any(|site| site.contains(&call))
+            });
+            (is_complete, is_missing)
+        };
+        let answers = sets.map(|(_, packages)| ask(packages));
+        let name = format!("{root:6} {}", case.name);
+        // The folder above the outermost package of a file is a root. Below `tests`, a file in `app` or
+        // in `app/deep` finds `app` only if that is a package with a file.
+        let needs_file = |set: &str| {
+            root == "tests/"
+                && case.is_in_app
+                && (set == "app has none" || set == "neither has one")
+        };
+        let lines = sets.iter().zip(answers).filter_map(|((set, _), answer)| {
+            let what = match (answer, answers[0]) {
+                ((_, true), _) => "WRONG",
+                ((true, _), (false, _)) => "complete, and partial with the files",
+                ((false, _), (true, _)) if needs_file(set) => return None,
+                ((false, _), (true, _)) => "partial, and complete with the files",
+                _ => return None,
+            };
+            Some(format!("{what}: {set}: {name}"))
+        });
+        (answers[0].0, lines.collect::<Vec<_>>())
+    });
+    let complete = found.iter().filter(|(is_complete, _)| *is_complete).count();
+    let mut differ: Vec<String> = found.into_iter().flat_map(|(_, lines)| lines).collect();
+    differ.sort();
+    eprintln!(
+        "Packages: {count} of {} cases, {complete} complete, {} of them wrong",
+        cases.len(),
+        differ.len()
+    );
+    assert!(differ.is_empty(), "{differ:#?}");
+}
+
+/// A form in which a review found that the answer lost a use, or a case beside it that may be
+/// `complete`. The table above cannot make these: two of them ask about a member.
+struct Reviewed {
+    name: &'static str,
+    /// The first file defines what is asked about. The question is about the folder `app`.
+    files: &'static [(&'static str, &'static str)],
+    asked: &'static str,
+    /// The line and column that the answer has to list or name. It is where the program uses what
+    /// is asked about; for a computed name, where that expression begins. In two rows the engine
+    /// names no place of the use, and it is where the engine sees the form. `None` if nothing
+    /// uses it.
+    at: Option<(&'static str, u32, u32)>,
+    expected: Expected,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Expected {
+    /// The source shows every use. The answer is `complete`, and it lists the use if there is one.
+    Complete,
+    /// The answer lists the place or names it as one that it could not decide. A partial answer
+    /// is not enough: something else in the project can keep it partial while the use is lost.
+    Named,
+}
+
+const PACKAGE: (&str, &str) = ("app/__init__.py", "");
+const SCRIPT: (&str, &str) = ("app/s.ts", "function load() { return \"RAN\"; }\n");
+const EXPORTED: (&str, &str) = ("app/a.ts", "export function load() { return \"RAN\"; }\n");
+const MID: (&str, &str) = ("app/mid.ts", "export * as 'in-ner' from './a.ts';\n");
+const MID_PLAIN: (&str, &str) = ("app/mid.ts", "export * as 'inner' from './a.ts';\n");
+const GETTER: (&str, &str) = (
+    "app/a.ts",
+    "export class CustomError {\n    name = \"CustomError\";\n    get message() { return \"RAN\"; }\n}\n",
+);
+const FUNCTION: (&str, &str) = ("app/a.py", "def load():\n    return \"RAN\"\n");
+const METHODS: (&str, &str) = (
+    "app/a.py",
+    "class A:\n    def load(self):\n        return \"RAN\"\n\nclass B:\n    def loads(self):\n        return \"B\"\n",
+);
+const CALLS_IT: (&str, &str) = ("app/main.py", "def run(f):\n    return f()\n");
+
+fn reviewed() -> Vec<Reviewed> {
+    vec![
+        Reviewed {
+            name: "a pattern takes the global object out of itself",
+            files: &[
+                SCRIPT,
+                (
+                    "app/main.ts",
+                    "export function go(k: string) {\n    const { parent: w } = window;\n    return w[k];\n}\n",
+                ),
+            ],
+            asked: "load",
+            at: Some(("app/main.ts", 2, 27)),
+            expected: Expected::Named,
+        },
+        Reviewed {
+            name: "a pattern takes what runs a text out of the global object",
+            files: &[
+                SCRIPT,
+                (
+                    "app/main.ts",
+                    "export function go(k: string) {\n    const { Function: F } = window;\n    return new F('return this')()[k];\n}\n",
+                ),
+            ],
+            asked: "load",
+            at: Some(("app/main.ts", 3, 12)),
+            expected: Expected::Named,
+        },
+        Reviewed {
+            name: "a pattern takes any name out of the global object",
+            files: &[
+                SCRIPT,
+                (
+                    "app/main.ts",
+                    "export function go(k: string) {\n    const { Array: x } = window;\n    return x.constructor('return this')()[k];\n}\n",
+                ),
+            ],
+            asked: "load",
+            at: Some(("app/main.ts", 3, 12)),
+            expected: Expected::Named,
+        },
+        Reviewed {
+            name: "beside them, a pattern on an object of the file",
+            files: &[
+                SCRIPT,
+                (
+                    "app/main.ts",
+                    "export function go(k: string) {\n    const { parent: w } = { parent: { other: 1 } };\n    return w.other + k;\n}\n",
+                ),
+            ],
+            asked: "load",
+            at: None,
+            expected: Expected::Complete,
+        },
+        Reviewed {
+            name: "a quoted key takes a module in a pattern",
+            files: &[
+                EXPORTED,
+                MID,
+                (
+                    "app/main.ts",
+                    "import * as ns from './mid.ts';\nexport function go(k: string) {\n    const { 'in-ner': m } = ns;\n    return m[k];\n}\n",
+                ),
+            ],
+            asked: "load",
+            at: Some(("app/main.ts", 4, 12)),
+            expected: Expected::Named,
+        },
+        Reviewed {
+            name: "beside it, a quoted key on an object of the file",
+            files: &[
+                EXPORTED,
+                (
+                    "app/main.ts",
+                    "export function go(k: string) {\n    const { 'in-ner': m } = { 'in-ner': { other: 1 } };\n    return m.other + k;\n}\n",
+                ),
+            ],
+            asked: "load",
+            at: None,
+            expected: Expected::Complete,
+        },
+        Reviewed {
+            name: "import = require of a file, and a member of what it takes",
+            files: &[
+                EXPORTED,
+                MID_PLAIN,
+                (
+                    "app/main.ts",
+                    "import ns = require('./mid.ts');\nexport function go(k: string) {\n    return ns.inner[k];\n}\n",
+                ),
+            ],
+            asked: "load",
+            at: Some(("app/main.ts", 1, 21)),
+            expected: Expected::Named,
+        },
+        Reviewed {
+            name: "beside it, `import * as` of a file, used by a written member",
+            files: &[
+                EXPORTED,
+                (
+                    "app/main.ts",
+                    "import * as ns from './a.ts';\nexport function go(k: string) {\n    return ns.load() + k;\n}\n",
+                ),
+            ],
+            asked: "load",
+            at: Some(("app/main.ts", 3, 15)),
+            expected: Expected::Complete,
+        },
+        Reviewed {
+            name: "a destructured parameter with a type of the language",
+            files: &[
+                GETTER,
+                (
+                    "app/main.ts",
+                    "import { CustomError } from \"./a.ts\";\nexport function read({ message }: Error) {\n    return message;\n}\nread(new CustomError());\n",
+                ),
+            ],
+            asked: "message",
+            at: Some(("app/main.ts", 2, 24)),
+            expected: Expected::Named,
+        },
+        Reviewed {
+            name: "beside it, a destructured value of what the language makes",
+            files: &[
+                GETTER,
+                (
+                    "app/main.ts",
+                    "export function read() {\n    const { message } = new Error(\"x\");\n    return message;\n}\n",
+                ),
+            ],
+            asked: "message",
+            at: None,
+            expected: Expected::Complete,
+        },
+        Reviewed {
+            name: "a module type under the name of a built-in type",
+            files: &[
+                FUNCTION,
+                PACKAGE,
+                (
+                    "app/main.py",
+                    "from types import ModuleType as List\nfrom app import a\ndef f(m: List):\n    return m.load()\nf(a)\n",
+                ),
+            ],
+            asked: "load",
+            at: Some(("app/main.py", 4, 14)),
+            expected: Expected::Named,
+        },
+        Reviewed {
+            name: "beside it, the built-in type itself",
+            files: &[
+                FUNCTION,
+                PACKAGE,
+                ("app/main.py", "def f(m: list):\n    return m.load()\n"),
+            ],
+            asked: "load",
+            at: None,
+            expected: Expected::Complete,
+        },
+        Reviewed {
+            name: "a loader under the name of a built-in, taken with a star",
+            files: &[
+                FUNCTION,
+                PACKAGE,
+                (
+                    "app/own.py",
+                    "from importlib import import_module as open\n",
+                ),
+                (
+                    "app/main.py",
+                    "from app.own import *\nopen(\"app.a\").load()\n",
+                ),
+            ],
+            asked: "load",
+            at: Some(("app/main.py", 2, 15)),
+            expected: Expected::Named,
+        },
+        Reviewed {
+            name: "beside them, the built-in itself after a star",
+            files: &[
+                FUNCTION,
+                PACKAGE,
+                ("app/own.py", "def helper():\n    pass\n"),
+                (
+                    "app/main.py",
+                    "from app.own import *\ndef g():\n    return open(\"x\").load()\n",
+                ),
+            ],
+            asked: "load",
+            at: None,
+            expected: Expected::Complete,
+        },
+        Reviewed {
+            name: "a method handed around outside through a written union",
+            files: &[
+                METHODS,
+                PACKAGE,
+                CALLS_IT,
+                (
+                    "give.py",
+                    "from app.a import A, B\nfrom app.main import run\ndef give(x: A | str):\n    return run(x.load)\ngive(A())\n",
+                ),
+            ],
+            asked: "load",
+            at: Some(("app/main.py", 2, 12)),
+            expected: Expected::Named,
+        },
+        Reviewed {
+            name: "beside it, only a member of the other type of the union",
+            files: &[
+                METHODS,
+                PACKAGE,
+                CALLS_IT,
+                (
+                    "give.py",
+                    "from app.a import A, B\nfrom app.main import run\ndef give(x: A | str):\n    return run(x.upper)\ngive(\"s\")\n",
+                ),
+            ],
+            asked: "load",
+            at: None,
+            expected: Expected::Complete,
+        },
+    ]
+}
+
+/// EXP-COV-002, EXP-COV-003: each form that lost a use in a review, and a case beside each.
+#[test]
+fn exp_cov_003_no_form_that_a_review_found_hides_a_use() {
+    let [top, src, no_package_file] = Layout::ALONE;
+    let mut wrong = vec![];
+    for layout in [Layout::Folders, top, src, no_package_file] {
+        for (n, case) in reviewed().iter().enumerate() {
+            let files: Vec<_> = (case.files.iter())
+                .filter_map(|(path, text)| Some((layout.path(n, path), layout.text(path, text)?)))
+                .collect();
+            let files: Vec<_> = (files.iter())
+                .map(|(path, text)| (path.as_str(), text.as_str()))
+                .collect();
+            let project = super::records::resolved("reviewed", &files);
+            let question = in_file(case.asked, &layout.path(n, case.files[0].0));
+            let scope = json!([layout.path(n, "app")]);
+            let result = project.ask(with(question, "scope", scope));
+            assert_eq!(subjects(&result).len(), 1, "{}", case.name);
+            let is_complete = result.status == Status::Complete;
+            let at = case
+                .at
+                .map(|(path, line, column)| format!("{}:{line}:{column}", layout.path(n, path)));
+            let has = |places: &[String], at: &str| {
+                (places.iter()).any(|place| place.rsplit(' ').next().unwrap() == at)
+            };
+            let at = at.as_deref();
+            let is_listed = at.is_some_and(|at| has(&sites(&result), at));
+            let is_right = match case.expected {
+                Expected::Complete => is_complete && (at.is_none() || is_listed),
+                Expected::Named => {
+                    is_listed || has(&unresolved(&result).0, at.expect("a place in this row"))
+                }
+            };
+            if !is_right {
+                let why = serde_json::to_value(&result).unwrap()["completeness"].to_string();
+                wrong.push(format!("{layout:?}: {}: {why}", case.name));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
 }

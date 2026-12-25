@@ -82,11 +82,22 @@ jobs:
             return "$code"
           }
           kept git -c credential.helper= clone --quiet "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" product
-          kept git -C product -c credential.helper= fetch --quiet origin "$GITHUB_REF"
+          # The commit itself, not $GITHUB_REF: a pull request's test merge can be remade after
+          # the run begins, and then no ref holds the commit the run is for.
+          kept git -C product -c credential.helper= fetch --quiet origin "$GITHUB_SHA" || {
+            echo "::error::commit $GITHUB_SHA, which this run is for, could not be fetched;" \
+                 "no other commit is tested"
+            exit 1
+          }
           kept git -C product checkout --quiet --detach "$GITHUB_SHA"
           kept git -C product -c credential.helper= submodule update --quiet --init --recursive
+          # A commit fetched by itself need not be on any branch. The records say if it is not.
+          if [ "$GITHUB_REF" = refs/heads/main ]; then
+            kept git -C product merge-base --is-ancestor "$GITHUB_SHA" refs/remotes/origin/main || true
+          fi
 
       - name: Build, install and run the baseline
+        if: ${{ !cancelled() }}  # also after a failed clone: the records then say so
         env:
           TARGET: ${{ matrix.name }}
           EXPECTED_ARCH: ${{ matrix.arch }}
@@ -94,7 +105,7 @@ jobs:
         run: |
           if [ "$RUNNER_OS" = Windows ]; then python=python; else python=python3; fi
           "$python" - <<'EOF'
-          import datetime, hashlib, json, os, pathlib, platform, re, shutil, subprocess, sys, tomllib, traceback
+          import csv, datetime, hashlib, json, os, pathlib, platform, re, shutil, subprocess, sys, time, tomllib, traceback
 
           temp = pathlib.Path(os.environ["RUNNER_TEMP"])
           root, hidden = pathlib.Path("product").resolve(), temp / "hidden-checkout"
@@ -134,8 +145,7 @@ jobs:
                       int(done.stdout) if done.returncode == 0
                       else done.stderr.strip().splitlines()[-1][-200:]}
 
-          # What has been checked so far. Cloning with no credential helper came first.
-          checked = {"S1": "checked"}
+          checked = {}  # what has been checked so far; nothing until the clone step is read
 
           omitted = []  # tests the declaration says build leaves out; a reviewer judges them
 
@@ -218,6 +228,11 @@ jobs:
                   ("the runner image is not identified", not record["host"]["image_version"]),
                   ("the workflow file that ran could not be read", workflow_sha256 is None),
                   ("the clone commands were not captured", not any(c["stage"] == "clone" for c in ran)),
+                  ("the commit is not shown to be on the main branch",
+                   os.environ.get("GITHUB_REF") == "refs/heads/main"
+                   and any(c["stage"] == "clone" for c in ran)
+                   and not any(c["stage"] == "clone" and "merge-base" in c["command"]
+                               and c["exit"] == 0 for c in ran)),
               ) if found]
               product = repository.split("/")[-1] or "product"
               folder = pathlib.Path("records")
@@ -249,7 +264,9 @@ jobs:
                                 "rule": None, "reason": entry["why"] or None,
                                 **({"omitted_tests": entry["omitted_tests"]}
                                    if stage == "build" else {})},
-                      "run": {"started": record["started"], "ended": entry["ended"]},
+                      "run": {"started": record["started"], "ended": entry["ended"],
+                              **({"checkout_moves": record["checkout_moves"]}
+                                 if "checkout_moves" in record else {})},
                       "commands": commands_,
                       **seen.get((stage, name), {}),
                       "review": record["review"],
@@ -303,6 +320,50 @@ jobs:
               result("build", verdict, why)
               finish("not reached: the build stage did not pass")
 
+          refusable, patience = os.name == "nt", 60  # seconds; only Windows holds an open folder
+
+          def running():  # Windows: {pid: program name}, or None when it will not say
+              try:
+                  done = subprocess.run(["tasklist", "/fo", "csv", "/nh"], capture_output=True,
+                                        timeout=60, check=True)
+              except (OSError, subprocess.SubprocessError):
+                  return None
+              rows = csv.reader(done.stdout.decode(errors="replace").splitlines())
+              return {row[1]: row[0] for row in rows if len(row) > 1}
+
+          at_start = running() if refusable else None  # before any command of the product
+
+          def left_running():  # names only, of what has started since and is still there
+              found = running()
+              if at_start is None or found is None:
+                  return None
+              return sorted({name for pid, name in found.items()
+                             if at_start.get(pid) != name and name.lower() != "tasklist.exe"})
+
+          def move(old, new, way):  # a program the build started may hold it for a moment
+              started, tries, more = time.monotonic(), 0, {}
+              try:
+                  while True:
+                      tries += 1
+                      try:
+                          return old.rename(new)
+                      except PermissionError:
+                          if not refusable:
+                              raise
+                          if time.monotonic() - started >= patience:
+                              names = left_running()  # one of them may be what holds it
+                              more["left_running"] = names
+                              said = "not known" if names is None else ", ".join(names) or "none"
+                              print(f"::warning::checkout not moved {way}; started in this job "
+                                    f"and still running: {said.replace('%', '%25')}")
+                              raise
+                          time.sleep(1)
+              finally:
+                  if refusable:
+                      record.setdefault("checkout_moves", []).append(
+                          {"move": way, "tries": tries,
+                           "seconds": round(time.monotonic() - started, 1), **more})
+
           def cloned():  # what the clone step ran
               log = temp / "clone.log"
               lines = log.read_text(encoding="utf-8").split("\n") if log.is_file() else []
@@ -313,9 +374,21 @@ jobs:
           # Which version of this file ran; line endings do not count.
           workflow_path = (os.environ.get("GITHUB_WORKFLOW_REF", "").split("@")[0][len(repository) + 1:]
                            or ".github/workflows/standalone.yml")
+          record["commands"] = cloned()
+
+          # The submodules come last: without them the checkout is not the whole commit, and
+          # may be none of it. A log that is missing, empty or cut off does not show them.
+          if not any(c["exit"] == 0 and "submodule" in c["command"] for c in record["commands"]):
+              failed = next((c for c in record["commands"]
+                             if c["exit"] and "merge-base" not in c["command"]), None)
+              said = (f"`git {' '.join(failed['command'][1:])}` exited {failed['exit']}" if failed
+                      else "the clone step did not finish")
+              stop("Blocked", f"commit {record['commit']}, with its submodules, could not be had: "
+                              f"{said}; no other commit is tested")
+          # Only now: until here the files may be another commit's, so nothing is claimed of them.
+          checked["S1"] = "checked"  # cloned with no credential helper, submodules included
           workflow_sha256 = (hashlib.sha256((root / workflow_path).read_bytes().replace(b"\r\n", b"\n"))
                              .hexdigest() if (root / workflow_path).is_file() else None)
-          record["commands"] = cloned()  # after the above, which a crash record needs
 
           def call(stage, argv, cwd, offline=True, toolchain=True, expected_exit=0):
               argv = [a.replace("{prefix}", str(prefix)) for a in argv]
@@ -537,7 +610,7 @@ jobs:
                   work.mkdir(parents=True)
               ready.append((stage, name, check, work))
 
-          root.rename(hidden)  # an installed program cannot count on the source tree
+          move(root, hidden, "away")  # an installed program cannot count on the source tree
 
           def locked():  # the committed lockfiles, wherever the checkout is now
               return {lock: hashlib.sha256((hidden / lock).read_bytes()).hexdigest()
@@ -584,7 +657,7 @@ jobs:
               result(stage, "Failed" if why else "Passed", "; ".join(why), name,
                      {"S9": "checked in part", "S10": "checked in part",
                       "S11": "checked", "S12": "checked"})
-          hidden.rename(root)
+          move(hidden, root, "back")
           finish()
           EOF
 

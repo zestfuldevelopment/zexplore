@@ -1,6 +1,6 @@
 //! Which file, or directory, a module name stands for.
 
-use super::config::{self, ancestors, join, parent};
+use super::config::{self, ancestors, join, joined, names_a_folder, parent};
 use super::{Item, Key, World};
 use crate::facts::Language;
 
@@ -104,6 +104,26 @@ impl World<'_> {
 
     /// The TypeScript source that `path` stands for, as a file, a directory or built output.
     fn typescript_at(&self, path: &str) -> Option<usize> {
+        let folder = join("", path)?;
+        let sources = ["ts", "tsx", "d.ts", "mts", "cts"];
+        // A folder's own `package.json` is not read, so a folder that has one is looked up as any
+        // other path: a file of the name, then the index. To narrow that could take away the link
+        // to the file that the `package.json` names.
+        if (self.project.config(&join(&folder, "package.json")?)).is_some() {
+            return (self.typescript_file(&folder, &sources))
+                .or_else(|| self.typescript_index(&folder));
+        }
+        if names_a_folder(path) {
+            return self.typescript_index(path);
+        }
+        // The compiler does not add `.mts` or `.cts` to a name, so a folder comes before them.
+        (self.typescript_file(path, &sources[..3]))
+            .or_else(|| self.typescript_index(path))
+            .or_else(|| self.typescript_file(path, &sources[3..]))
+    }
+
+    /// The file that `path` stands for, with one of `added` after it where it has no extension.
+    fn typescript_file(&self, path: &str, added: &[&str]) -> Option<usize> {
         let ts = Language::TypeScript;
         // This order is right only while JavaScript is not read. Where `a.js` and `a.ts` both
         // exist, `./a.js` means `a.ts`: once `.js` files are read, the literal file must be
@@ -111,23 +131,35 @@ impl World<'_> {
         if let Some(f) = self.file_at(path, ts) {
             return Some(f);
         }
-        // `./a.js` is written for what `./a.ts` builds.
-        let stem = [".js", ".jsx", ".mjs", ".cjs"]
-            .iter()
-            .find_map(|e| path.strip_suffix(e));
-        for stem in [stem, Some(path)].into_iter().flatten() {
-            for extension in ["ts", "tsx", "d.ts", "mts", "cts"] {
+        // `./a.js` is written for what `./a.ts` builds, and `./a.mjs` for what `./a.mts` does.
+        let stem = [
+            (".js", ["ts", "tsx", "d.ts"].as_slice()),
+            (".jsx", &["tsx", "ts", "d.ts"]),
+            (".mjs", &["mts"]),
+            (".cjs", &["cts"]),
+        ]
+        .into_iter()
+        .find_map(|(written, own)| Some((path.strip_suffix(written)?, own)));
+        if let Some((stem, own)) = stem {
+            let others = ["ts", "tsx", "d.ts", "mts", "cts"];
+            for extension in own.iter().chain(&others) {
                 if let Some(f) = self.file_at(&format!("{stem}.{extension}"), ts) {
                     return Some(f);
                 }
             }
         }
-        for index in ["index.ts", "index.tsx", "index.d.ts"] {
-            if let Some(f) = self.file_at(&join(path, index)?, ts) {
+        for extension in added {
+            if let Some(f) = self.file_at(&format!("{path}.{extension}"), ts) {
                 return Some(f);
             }
         }
         None
+    }
+
+    fn typescript_index(&self, dir: &str) -> Option<usize> {
+        ["index.ts", "index.tsx", "index.d.ts"]
+            .into_iter()
+            .find_map(|index| self.file_at(&join(dir, index)?, Language::TypeScript))
     }
 
     /// The source behind a file that a package offers, and whether the way there is a guess.
@@ -189,7 +221,7 @@ impl World<'_> {
         let dir = parent(&self.files[file].path);
         let file_module = |f: Option<usize>| f.map_or(Module::Missing, |f| found(Item::File(f)));
         if name == "." || name == ".." || name.starts_with("./") || name.starts_with("../") {
-            return file_module(join(dir, name).and_then(|p| self.typescript_at(&p)));
+            return file_module(joined(dir, name).and_then(|p| self.typescript_at(&p)));
         }
         // The nearest `tsconfig.json` above the file is the one that reads it.
         let nearest = ancestors(dir).find_map(|d| {
@@ -232,7 +264,7 @@ impl World<'_> {
             return (middle != name).then_some(Module::Missing);
         }
         let base = tsconfig.base_url.as_deref()?;
-        let path = join(base, name)?;
+        let path = joined(base, name)?;
         self.typescript_at(&path).map(|f| found(Item::File(f)))
     }
 }

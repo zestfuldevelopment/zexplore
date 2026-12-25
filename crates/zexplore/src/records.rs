@@ -14,7 +14,7 @@ use zexplore_syntax::facts::{
     Binding, FileFacts, Import, Language, Position, Qualifier, ScopeKind, Site, SymbolKind,
 };
 use zexplore_syntax::lang::{Grammar, extract};
-use zexplore_syntax::written::{NAMED, What, Written, without_escapes, written};
+use zexplore_syntax::written::{NAMED, What, Written, unescaped, without_escapes, written};
 
 /// What a file with code writes, for the files that may have one of the names.
 pub struct Places {
@@ -82,7 +82,14 @@ impl Wanted {
         let is_default = self.0.contains("default") && has(bytes, "import");
         let may_have = is_default
             || has_it(bytes)
-            || memchr::memchr_iter(b'\\', bytes).any(|at| may_hide(bytes, at))
+            // An escape of a number can stand for a letter. Most files that have one, as in a
+            // colour code, have no name even then, so it is worth decoding before reading. Only a
+            // text that decodes to plain ASCII is passed over: what words another one holds is for
+            // the reader to say.
+            || memchr::memchr_iter(b'\\', bytes).any(|at| may_hide(bytes, at)) && {
+                let decoded = unescaped(grammar, bytes);
+                !decoded.is_ascii() || has_name(decoded.as_bytes())
+            }
             || memchr::memchr(b'\\', bytes).is_some() && {
                 // In a string of TypeScript `par\se` is `parse`.
                 let kept = bytes.iter().filter(|b| **b != b'\\');
@@ -132,6 +139,9 @@ pub struct Subject {
     pub default_is_a_word: bool,
     /// The methods that it overrides, up to the first.
     pub overrides: BTreeSet<DefinitionKey>,
+    /// In TypeScript, what else its file declares under its name: a type beside a value. An
+    /// import of the name brings each of them.
+    pub twins: BTreeSet<DefinitionKey>,
 }
 
 impl Subject {
@@ -142,6 +152,18 @@ impl Subject {
             for key in view.overridden(by)? {
                 if overrides.insert(key) {
                     next.push(key);
+                }
+            }
+        }
+        let mut twins = BTreeSet::new();
+        if Grammar::from_path(&of.path).is_some_and(|g| g.language() == Language::TypeScript) {
+            let name = |d: &StoredDefinition| {
+                let name = d.qualified_name.split('~').next();
+                name.unwrap_or_default().to_owned()
+            };
+            for other in view.definitions(&of.name.text)? {
+                if other.path == of.path && other.key != of.key && name(&other) == name(of) {
+                    twins.insert(other.key);
                 }
             }
         }
@@ -158,6 +180,7 @@ impl Subject {
             // No declaration can have this name in TypeScript, but a member can.
             default_is_a_word: is_top_level && language == Some(Language::TypeScript),
             overrides,
+            twins,
         })
     }
 }
@@ -207,10 +230,34 @@ impl Modules {
         }
     }
 
-    /// Whether an import of it may mean one of them without the resolver knowing. If it finds the
-    /// module and not the name in it, the import that brings the name there counts.
-    pub fn may_be_unsure(&self, module: &str) -> bool {
-        !module.starts_with('.') && !self.found.contains(module) && self.may_have(module)
+    /// Whether the resolver finds the module. It may still not find the name in it.
+    pub fn has_found(&self, module: &str) -> bool {
+        self.found.contains(module)
+    }
+
+    /// Whether an import may mean another file or folder than this one, which the resolver found. One
+    /// with a file comes before a folder without one, wherever it is.
+    pub fn may_have_another(&self, module: &str, folder: &str) -> bool {
+        let found: Vec<&str> = folder.split('/').collect();
+        let written: Vec<&str> = module.split('.').collect();
+        let last = found.last().copied().unwrap_or_default();
+        // `from app import sub` finds `app/sub`, and `import app.sub` too.
+        let with_name = [&written[..], &[last]].concat();
+        let written = match () {
+            () if found.ends_with(&written) => written,
+            () if found.ends_with(&with_name) => with_name,
+            // The import takes it from a file that has it from another import, or it is relative.
+            // What is written there is not known here, only that it ends with this name.
+            () => vec![last],
+        };
+        let ends = self.by_part.get(last).into_iter().flatten();
+        let mut others = ends.filter(|parts| *parts != &found);
+        others.any(|parts| {
+            parts.len() >= written.len()
+                && (parts.iter().rev())
+                    .zip(written.iter().rev())
+                    .all(|(a, b)| a == b)
+        })
     }
 
     /// Whether one of the files or folders may be meant.
@@ -221,7 +268,8 @@ impl Modules {
         }
         if self.language != Language::Python {
             // Node's own modules have a sign that no project can give to a file.
-            return !module.starts_with("node:") && self.by_part.contains_key(&last_part(module));
+            return !module.starts_with("node:")
+                && written_parts(module).any(|part| self.by_part.contains_key(&part));
         }
         // The whole path is written. Only its root is not known.
         let module: Vec<&str> = module.split('.').collect();
@@ -265,6 +313,28 @@ pub fn last_part(path: &str) -> String {
     };
     let mut parts = path.rsplit('/').map(stem);
     parts.find(|part| part != "index").unwrap_or_default()
+}
+
+/// What the last part of a path in the text of an import can stand for. `./work.ts?worker` is the
+/// file `work.ts`. A `#` at the start is a part of the path, as in `#own/work`, and `#work` is
+/// often the file `work`.
+pub fn written_parts(path: &str) -> impl Iterator<Item = String> {
+    let own = without_end(path);
+    let bare = own.strip_prefix('#').filter(|bare| !bare.is_empty());
+    // A file can have one of these signs in its name.
+    [Some(path), Some(own), bare]
+        .into_iter()
+        .flatten()
+        .map(last_part)
+}
+
+/// The path without what a bundler reads: from the first `?` or `#`, but for one at the start.
+pub fn without_end(path: &str) -> &str {
+    let end = path
+        .char_indices()
+        .skip(1)
+        .find(|(_, c)| matches!(c, '?' | '#'));
+    end.map_or(path, |(at, _)| &path[..at])
 }
 
 /// The places in one file that have no record, in source order. `elsewhere_is_sure` says whether a
@@ -358,6 +428,16 @@ impl File<'_> {
         }
         if (uses.iter()).any(|edge| edge.to == Some(self.subject.key)) {
             return true;
+        }
+        // An import or export brings each meaning of the name, and here the subject's is not
+        // recorded. `export { a }` without a path is recorded as a reference that has no site.
+        let has_site = facts.sites.iter().any(|site| site.name.at == at);
+        let brings_twin = |edge: &&StoredEdge| {
+            (!has_site || matches!(edge.kind, EdgeKind::Imports | EdgeKind::ReExports))
+                && edge.to.is_some_and(|to| self.subject.twins.contains(&to))
+        };
+        if uses.iter().any(brings_twin) {
+            return false;
         }
         let sites = facts.sites.iter().filter(|site| site.name.at == at);
         let sites: Vec<&Site> = sites.collect();

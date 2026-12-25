@@ -15,8 +15,10 @@
 pub(crate) mod builtins;
 mod config;
 mod edges;
+mod held;
 mod lookup;
 mod modules;
+mod outside;
 mod rebound;
 
 use std::cell::RefCell;
@@ -24,11 +26,11 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::num::NonZeroUsize;
 use std::ops::Deref;
 use std::rc::Rc;
-use std::sync::OnceLock;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, OnceLock};
 
 use config::{Crate, Package, TsConfig, ancestors, join, parent};
-use lookup::{Ancestor, Found, Kept, Trail};
+use lookup::{Adrift, Ancestor, Found, Kept, Trail, Unnamed};
 
 use crate::edges::{Edge, Outcome, Target};
 use crate::evidence::Producer;
@@ -38,7 +40,7 @@ use crate::facts::{
 use crate::lang::Grammar;
 
 /// The files of one snapshot, as the resolver asks for them.
-pub trait Project {
+pub trait Project: Sync {
     /// The path of every source file from the root of the snapshot, with `/`.
     fn paths(&self) -> Vec<String>;
     /// The facts of the file at `path`, one of [`Project::paths`].
@@ -49,6 +51,8 @@ pub trait Project {
 }
 
 /// Something that was looked up to resolve a site. A change to it can change the answer.
+/// A manifest that was not there, a `package.json` or a `Cargo.toml`, has no key: a new one can move
+/// the files of a whole directory. When one comes or goes, resolve every file again.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Key {
     /// A file or directory at this path, or that there is none.
@@ -57,10 +61,17 @@ pub enum Key {
     Name { path: String, name: String },
     /// The members, `impl` blocks and subtypes of every type of this name, wherever written.
     Members(String),
-    /// Whether anything anywhere declares this name.
+    /// What anywhere declares this name, if anything does.
     Declared(String),
+    /// The classes, wherever written, whose objects have a member of this name and that have a
+    /// base the source does not show or are written as a value. Each may be below any other class.
+    AnywhereBelow(String),
+    /// Whether a TypeScript script anywhere declares this name at its top level.
+    Global(String),
     /// Whether anything anywhere assigns a member of this name, on any object.
     Replaced(String),
+    /// What anywhere is replaced as a whole, or gets members by names that are not to be read.
+    Rewritten,
     /// Whether a chain of imports leads from the Python file at this path back to it.
     Cycle(String),
 }
@@ -72,8 +83,23 @@ pub struct Resolved {
     pub producer: Producer,
     /// Sorted by position, kind and target. No two have the same three.
     pub edges: Vec<Edge>,
+    /// Where the file means a package that has no file, in the order of the places.
+    pub folders: Vec<FolderUse>,
     /// What was looked up, and the positions that looked it up, also where there is no edge.
     pub lookups: BTreeMap<Key, BTreeSet<Position>>,
+}
+
+/// A place that stands for a Python package without an `__init__.py`. No edge can lead to it, because
+/// it has no file. What is done with it is done with the modules in it (EXP-COV-002).
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct FolderUse {
+    pub at: Position,
+    /// The path of the folder.
+    pub folder: String,
+    /// What an import calls it in the file. A place that uses it has none.
+    pub name: Option<String>,
+    /// Whether the place hands it on, as [`Edge::whole`] says it of a module.
+    pub whole: bool,
 }
 
 /// The tool that the edges of a file come from: the resolver and the grammar that it rests on.
@@ -150,15 +176,26 @@ fn key_of(edge: &Edge) -> (Position, crate::edges::EdgeKind, Option<&Target>) {
     (edge.name.at, edge.kind, target)
 }
 
-/// Sorted, with one edge for each site, kind and target. Of two without a target, the
-/// unresolved one stays, because it keeps an answer from being complete. Of two with the same
-/// target, the stronger claim stays.
+/// Sorted, with one edge for each site, kind and target: the store takes no more. Of two
+/// without a target, the unresolved one stays, because it keeps an answer from being complete.
+/// Of two with the same target, the stronger claim stays. `eval(k)()` has two calls in one
+/// place, and the one that evaluates code stays, since it may use anything.
 fn distinct(mut edges: Vec<Edge>) -> Vec<Edge> {
     let outside = |e: &Edge| e.outcome == Outcome::External;
+    let evaluates = |e: &Edge| {
+        matches!(
+            e.outcome,
+            Outcome::Unresolved {
+                reason: crate::edges::Reason::EvaluatedCode,
+                ..
+            }
+        )
+    };
     edges.sort_by(|a, b| {
         key_of(a)
             .cmp(&key_of(b))
             .then(outside(a).cmp(&outside(b)))
+            .then(evaluates(b).cmp(&evaluates(a)))
             .then(a.class.cmp(&b.class))
     });
     edges.dedup_by(|later, first| key_of(later) == key_of(first));
@@ -227,6 +264,7 @@ type Orders = HashMap<Item, (Option<Rc<[Ancestor]>>, Vec<Key>, bool)>;
 
 /// Every file, and what is worked out once for all lookups. Threads share it.
 struct Tables<'a> {
+    project: &'a dyn Project,
     files: Vec<File<'a>>,
     by_path: HashMap<String, usize>,
     python_dirs: Vec<String>,
@@ -248,16 +286,38 @@ struct Tables<'a> {
     /// The members that some file assigns on an object that is not of a class known by
     /// name, with the language of the file.
     assigned_outside: HashSet<(Language, &'a str)>,
+    /// The members that some test replaces while it runs, with the language of the file.
+    patched: HashSet<(Language, &'a str)>,
+    /// What may have any member, since the snapshot replaces the whole or writes a member whose name
+    /// is not to be read: what is outside, by its path in the language, and files of the snapshot.
+    rewritten: (HashSet<(Language, String)>, HashSet<usize>),
     /// The members that some file sets in a way that replaces a property too.
     replaced_properties: HashSet<(Language, &'a str)>,
     /// Every name that a definition, an import or an export introduces.
     declared: HashSet<&'a str>,
+    /// What the top levels of the TypeScript scripts declare: members of the global object.
+    globals: HashSet<&'a str>,
     impls: Impls,
     trait_impls: TraitImpls,
     subtypes: HashMap<Item, Vec<Item>>,
+    /// The classes with a base that the source does not show, by the names of the members that
+    /// their objects can have. Such a class may stand below any other.
+    adrift: HashMap<&'a str, Vec<Adrift>>,
+    /// Of [`Self::classes_below_builtins`].
+    below_builtins: HashMap<(bool, &'a str), HashSet<&'a str>>,
+    /// The names of the methods that traits declare.
+    trait_methods: HashSet<&'a str>,
+    /// `eval`, `exec` and the names that a Python import gives to one of those.
+    evaluator_names: HashSet<&'a str>,
+    /// The Python files that may bind names by means that the source does not show.
+    binding_unseen: HashSet<usize>,
+    /// The TypeScript classes that are written as a value, by the names of their members.
+    unnamed: HashMap<&'a str, Vec<Arc<Unnamed>>>,
     /// Whether each file is on a chain of Python imports that leads back to it. The first thread
     /// that asks works it out for all.
     cycles: OnceLock<Vec<bool>>,
+    /// Whether a TypeScript class has a member whose name is not written out.
+    any_unread: bool,
 }
 
 /// The tables, with what the lookups of one file keep.
@@ -270,6 +330,8 @@ struct World<'a> {
     /// The keys of the lookup in hand.
     keys: RefCell<Vec<Key>>,
     lookups: RefCell<BTreeMap<Key, BTreeSet<Position>>>,
+    /// Those of the file whose edges are made.
+    folders: RefCell<BTreeSet<FolderUse>>,
     memo: RefCell<Memo>,
     /// The methods of one name below a type, which many calls ask for.
     below: RefCell<Belows>,
@@ -292,6 +354,7 @@ impl<'a> Tables<'a> {
             .map(|(i, f)| (f.path.clone(), i))
             .collect();
         let mut tables = Tables {
+            project,
             files,
             by_path,
             python_dirs: Vec::new(),
@@ -308,12 +371,22 @@ impl<'a> Tables<'a> {
             macros: HashMap::new(),
             assigns: HashMap::new(),
             assigned_outside: HashSet::new(),
+            patched: HashSet::new(),
+            rewritten: Default::default(),
             replaced_properties: HashSet::new(),
             declared: HashSet::new(),
+            globals: HashSet::new(),
             impls: HashMap::new(),
             trait_impls: HashMap::new(),
             subtypes: HashMap::new(),
+            adrift: HashMap::new(),
+            below_builtins: HashMap::new(),
+            trait_methods: HashSet::new(),
+            evaluator_names: HashSet::new(),
+            binding_unseen: HashSet::new(),
+            unnamed: HashMap::new(),
             cycles: OnceLock::new(),
+            any_unread: false,
         };
         tables.index();
         tables.configure(project);
@@ -321,6 +394,14 @@ impl<'a> Tables<'a> {
         (tables.rust_children, tables.rust_parents) = World::over(&tables).rust_modules();
         (tables.impls, tables.trait_impls) = World::over(&tables).impls();
         tables.subtypes = World::over(&tables).subtypes();
+        tables.rewritten = World::over(&tables).rewritten_outside();
+        tables.adrift = tables.classes_adrift();
+        tables.below_builtins = tables.classes_below_builtins();
+        tables.trait_methods = tables.methods_of_traits();
+        tables.evaluator_names = tables.names_of_evaluators();
+        tables.unnamed = tables.unnamed_classes();
+        let mut scopes = tables.files.iter().flat_map(|file| &file.facts.scopes);
+        tables.any_unread = scopes.any(|s| s.unread_members || s.unread_statics);
         tables
     }
 
@@ -344,9 +425,15 @@ impl<'a> Tables<'a> {
                 }
             }
             let language = facts.language;
+            if language == Language::Python && outside::binds_unseen(facts) {
+                self.binding_unseen.insert(f);
+            }
             let elsewhere = facts.assigned_members.iter();
             self.assigned_outside
                 .extend(elsewhere.map(|member| (language, member.as_str())));
+            let patched = facts.patched_members.iter();
+            self.patched
+                .extend(patched.map(|member| (language, member.as_str())));
             let properties = facts.replaced_properties.iter();
             self.replaced_properties
                 .extend(properties.map(|member| (language, member.as_str())));
@@ -367,6 +454,9 @@ impl<'a> Tables<'a> {
             for (d, definition) in facts.definitions.iter().enumerate() {
                 let name = definition.name.text.as_str();
                 self.declared.insert(name);
+                if facts.modules.script && definition.scope == 0 {
+                    self.globals.insert(name);
+                }
                 match definition.kind {
                     SymbolKind::Field => {
                         self.field_names.insert(name);
@@ -441,6 +531,7 @@ impl<'a> World<'a> {
             tables,
             keys: RefCell::default(),
             lookups: RefCell::default(),
+            folders: RefCell::default(),
             memo: RefCell::default(),
             below: RefCell::default(),
             held: RefCell::default(),
@@ -456,6 +547,7 @@ impl<'a> World<'a> {
         Resolved {
             producer: producer(facts.language, path),
             edges: distinct(edges),
+            folders: self.folders.into_inner().into_iter().collect(),
             lookups: self.lookups.into_inner(),
         }
     }
@@ -674,7 +766,15 @@ impl<'a> World<'a> {
         }
     }
 
+    /// The file of a `mod x;`. Making or removing one changes the answer.
     fn mod_child(&self, file: usize, import: ImportId) -> Option<usize> {
+        if self.files[file].facts.language != Language::Rust {
+            return None;
+        }
+        let root = self.is_root(&self.files[file].path);
+        for path in self.module_files(file, import, root).into_iter().flatten() {
+            self.note(Key::File(path));
+        }
         self.rust_children.get(&(file, import)).copied()
     }
 
@@ -863,6 +963,43 @@ mod tests {
                 assert!(long.len() > 200 * ways, "{what}, {ways} ways");
             }
         }
+    }
+
+    /// A name that a rename leads to only by the shorter of two ways round a ring of `*` imports.
+    /// The longer way is gone first, and reaches `t` with too few renames left to end. `t` is
+    /// asked again by the short way, so it may not count as asked for good (ZEXP-137).
+    #[test]
+    fn exp_cov_002_a_file_that_had_too_few_renames_left_is_asked_again() {
+        let mut files = vec![
+            (
+                "m".to_string(),
+                "from l1 import *\nfrom t import *\n".to_string(),
+            ),
+            ("t".to_string(), "from r1 import a as name\n".to_string()),
+            ("r1".to_string(), "from r2 import b as a\n".to_string()),
+            // The ring is closed here.
+            (
+                "r2".to_string(),
+                "from m import *\nfrom importlib import import_module as b\n".to_string(),
+            ),
+        ];
+        for i in 1..6 {
+            files.push((format!("l{i}"), format!("from l{} import *\n", i + 1)));
+        }
+        files.push(("l6".to_string(), "from t import *\n".to_string()));
+        let files = files.into_iter().map(|(name, source)| {
+            let path = format!("{name}.py");
+            let facts = extract(Grammar::from_path(&path).unwrap(), source.as_bytes());
+            (path, (source.into_bytes(), Some(facts)))
+        });
+        let project = Files(files.collect());
+        let tables = Tables::new(&project);
+        let world = World::over(&tables);
+        let ask = |path: &str, depth| world.imported_name(world.by_path[path], 0, "name", depth);
+        let want = Some("importlib.import_module".to_string());
+        assert_eq!(ask("m.py", 0), want);
+        // The long way alone ends short.
+        assert_eq!(ask("l1.py", 1), None);
     }
 
     /// The same for the order of Python classes, where every class has both of the next two.

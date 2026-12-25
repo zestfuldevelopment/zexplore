@@ -1,0 +1,9 @@
+# extlib is another module, and json may have any member. extlibs, which is similarly named, and
+# other are neither.
+main.py:4 load imports Syntactic external
+main.py:6 load calls Unresolved unresolved UntypedReceiver
+main.py:7 go calls Unresolved unresolved UntypedReceiver
+main.py:8 loads calls Syntactic external
+main.py:9 dump calls Unresolved unresolved UntypedReceiver
+main.py:10 dumps calls Syntactic external
+main.py:5 loads imports Syntactic external

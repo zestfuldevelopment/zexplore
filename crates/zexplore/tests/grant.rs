@@ -189,10 +189,47 @@ fn exp_iso_001_an_answer_is_the_same_as_without_the_withheld_files() {
     }
     assert!(found.iter().zip(&no_index).all(|(a, b)| a != b));
 
-    // The comparison can fail. From the other index, the import of a hidden function would no
-    // longer be unresolved, and that tells the caller that the function exists.
-    let from_wider = with.answers(&grant, &Scope::whole());
-    let reasons = |answer: &Value| answer["completeness"]["reasons"].clone();
-    let mut pairs = from_wider.iter().zip(&found);
-    assert!(pairs.any(|(wider, own)| reasons(wider) != reasons(own)));
+    // From the other index, the import of a hidden function would no longer be unresolved, and that
+    // tells the caller that the function exists. So there is no answer from it, nor from one for a
+    // part of the grant. The refusal is the same for both and says nothing about either.
+    let part = Scope::paths(&["visible/app.py"]).unwrap();
+    with.update(&part);
+    let refused = with.answers(&grant, &Scope::whole());
+    assert_eq!(with.answers(&grant, &part), refused);
+    for (request, answer) in requests().iter().zip(&refused) {
+        assert_eq!(answer["status"], "failed", "{request}: {answer}");
+        assert_eq!(answer["failure"], refused[0]["failure"], "{request}");
+        assert_eq!(answer["snapshot"], json!(null), "{request}");
+    }
+    let text = refused[0]["failure"]["text"].as_str().unwrap();
+    let digest = with.updater(&grant).configuration();
+    for part in ["visible", "hidden", "index-v", &digest.as_str()[..8]] {
+        assert!(!text.contains(part), "{text}");
+    }
+    // One grant that is written in another way is the same.
+    let again = Scope::paths(&["visible/app.py", "visible"]).unwrap();
+    assert_eq!(with.answers(&grant, &again), found);
+}
+
+/// The launcher's ignore rules decide which files are read, as the grant does.
+#[test]
+fn exp_iso_001_an_index_for_other_ignore_rules_is_refused() {
+    let grant = Scope::paths(&["visible"]).unwrap();
+    let repository = Repository::new("rules", &[&VISIBLE]);
+    repository.update(&grant);
+    let ask = |rules: &str| {
+        let mut worktree = repository.worktree(&grant);
+        worktree.outer_ignore_rules = rules.into();
+        let engine = Engine {
+            worktree,
+            index: repository.0.join("index"),
+            configuration: repository.updater(&grant).configuration(),
+        };
+        let request = json!({"version": 1, "operation": "search", "target": {"text": "load"}});
+        let request = Request::parse(&request.to_string()).unwrap();
+        let result = engine.answer("same".into(), request.accept(&grant).unwrap());
+        serde_json::to_value(result).unwrap()["status"].clone()
+    };
+    assert_ne!(ask(""), "failed");
+    assert_eq!(ask("config.py\n"), "failed");
 }

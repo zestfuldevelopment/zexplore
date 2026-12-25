@@ -477,6 +477,12 @@ mod tests {
         ledger.append(end).unwrap();
     }
 
+    /// Closes the ledger, to open it again. Until it runs, a program that another test is just
+    /// starting has a copy of the open file, and would keep the lock that dropping it leaves.
+    fn close(ledger: Ledger) {
+        ledger.file.unlock().unwrap();
+    }
+
     #[test]
     fn exp_cost_001_first_starts_and_extra_starts_are_counted_apart() {
         let dir = TempDir::new().unwrap();
@@ -585,14 +591,14 @@ mod tests {
                 .unwrap_err()
                 .contains("in use")
         );
-        drop(ledger);
+        close(ledger);
         let path = dir.path().join(FILE);
         let mut text = std::fs::read_to_string(&path).unwrap();
         text.push_str(r#"{"event":"start","id":"b"#);
         std::fs::write(&path, text).unwrap();
         let ledger = Ledger::open(dir.path(), false).unwrap();
         assert_eq!((ledger.runs_started(), ledger.entries().len()), (1, 3));
-        drop(ledger);
+        close(ledger);
         assert!(
             Ledger::open(dir.path(), true)
                 .unwrap_err()

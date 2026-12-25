@@ -10,9 +10,7 @@ use std::path::{Path, PathBuf};
 /// find, and answers that it should call `complete`. The engine changes and not the label or the
 /// floor, so this list only gets shorter. It is empty before the engine is frozen for the accuracy
 /// sample. A wrong reference or a false `complete` never goes on it.
-const KNOWN_FAILURES: [(&str, &str); 5] = [
-    ("typescript-access-forms: e12", "ZEXP-102"),
-    ("typescript-members: references-member", "ZEXP-116"),
+const KNOWN_FAILURES: [(&str, &str); 3] = [
     (
         "typescript-similar-names: references-line-parser",
         "ZEXP-116",

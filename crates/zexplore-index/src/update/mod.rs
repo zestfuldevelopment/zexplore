@@ -9,9 +9,9 @@ use crate::snapshot::{Sha256, Snapshot, WORKTREE_RULE};
 use crate::store::{ACCESS_DIGITS, Content, OpenError, StoredFile, Update, View, Writer};
 use crate::worktree::{Change, Entry, Known, ListError, Listing, Worktree, changes};
 use crate::worktree::{in_parallel, sha256};
-use std::cell::OnceCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
+use std::sync::OnceLock;
 use std::time::Instant;
 use zexplore_syntax::facts::FileFacts;
 use zexplore_syntax::lang::{Grammar, extract_all};
@@ -116,7 +116,7 @@ impl Before {
 /// `None` if its bytes are not the listed ones any more.
 struct Settings<'a> {
     sha256: &'a Sha256,
-    bytes: OnceCell<Option<Vec<u8>>>,
+    bytes: OnceLock<Option<Vec<u8>>>,
 }
 
 /// The files as the resolver asks for them.
@@ -186,6 +186,25 @@ fn read(worktree: &Worktree, files: &[(&String, &Entry)]) -> Option<BTreeMap<Str
     Some(found)
 }
 
+/// The digits that stand for what decides which files are read: the grant and the launcher's ignore
+/// rules.
+fn access(worktree: &Worktree) -> String {
+    let mut access = match worktree.grant.starts() {
+        None => "whole repository\n".to_owned(),
+        Some(paths) => paths.iter().map(|path| format!("path {path}\n")).collect(),
+    };
+    // Last, because it can hold any text.
+    access += &format!("ignore\n{}", worktree.outer_ignore_rules);
+    sha256(access.as_bytes()).as_str()[..ACCESS_DIGITS].to_owned()
+}
+
+/// Whether the index with this configuration was built for exactly what this caller may read. The
+/// resolver has used every file in an index, so one for a wider grant shows that others exist, even
+/// if each result is compared with the grant (EXP-ISO-001).
+pub fn is_built_for(configuration: &Sha256, worktree: &Worktree) -> bool {
+    configuration.as_str().starts_with(&access(worktree))
+}
+
 impl Updater {
     /// Names the index: all that makes one useless as a whole. Contents of files are not in it,
     /// because an edit is an ordinary update of the same index (EXP-FRESH-002).
@@ -193,23 +212,14 @@ impl Updater {
     /// The first digits stand for what decides which files are read, and the others for the code
     /// that reads them.
     pub fn configuration(&self) -> Sha256 {
-        let mut access = match self.worktree.grant.starts() {
-            None => "whole repository\n".to_owned(),
-            Some(paths) => paths.iter().map(|path| format!("path {path}\n")).collect(),
-        };
-        // Last, because it can hold any text.
-        access += &format!("ignore\n{}", self.worktree.outer_ignore_rules);
         let mut rest = format!("rules {}\n", crate::RULES);
         for grammar in [Grammar::Rust, Grammar::TypeScript, Grammar::Python] {
             let parser = grammar.producer();
             rest += &format!("parser {} {}\n", parser.name, parser.version);
         }
-        let (access, rest) = (sha256(access.as_bytes()), sha256(rest.as_bytes()));
-        let digits = [
-            &access.as_str()[..ACCESS_DIGITS],
-            &rest.as_str()[ACCESS_DIGITS..],
-        ];
-        Sha256::try_from(digits.concat()).expect("two halves of a digest")
+        let rest = sha256(rest.as_bytes());
+        let digits = access(&self.worktree) + &rest.as_str()[ACCESS_DIGITS..];
+        Sha256::try_from(digits).expect("two halves of a digest")
     }
 
     /// Makes the index describe the files as they are now, or changes nothing.
@@ -291,7 +301,7 @@ impl Updater {
             .iter()
             .filter_map(|(path, entry)| match entry {
                 Entry::File { sha256 } if may_be_settings(path) => {
-                    let bytes = OnceCell::new();
+                    let bytes = OnceLock::new();
                     Some((path.as_str(), Settings { sha256, bytes }))
                 }
                 _ => None,
@@ -371,7 +381,8 @@ impl Updater {
             }
             for (path, resolved) in &resolved {
                 let is_new = update.put_edges(path, files.facts[path], &resolved.edges)?;
-                updated.files_with_new_edges += usize::from(is_new);
+                let has_new_folders = update.put_folders(path, &resolved.folders)?;
+                updated.files_with_new_edges += usize::from(is_new || has_new_folders);
             }
             Ok(())
         };

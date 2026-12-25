@@ -1,6 +1,7 @@
 use super::*;
 use crate::store::{First, Problem, Reader};
 use crate::worktree::Scope;
+use std::collections::BTreeSet;
 use std::fs;
 use std::path::Path;
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -76,6 +77,13 @@ fn databases(index: &Path) -> Vec<PathBuf> {
         .collect()
 }
 
+fn tables(db: &rusqlite::Connection) -> Vec<String> {
+    let sql = "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'";
+    let mut find = db.prepare(sql).unwrap();
+    let names = find.query_map([], |r| r.get(0)).unwrap();
+    names.collect::<Result<_, _>>().unwrap()
+}
+
 /// Everything that the one index here says, without row numbers, the generation's number and what
 /// only the change check uses.
 fn rows(index: &Path) -> Vec<String> {
@@ -94,31 +102,50 @@ fn rows(index: &Path) -> Vec<String> {
         definition("from_definition"),
         definition("target"),
     );
-    let queries = [
+    let mut queries = vec![
         "SELECT 'snapshot', snapshot FROM generation".to_owned(),
         "SELECT 'file', path, entry, content, state, parse_errors, depth_cutoffs,
              possible_macro_calls, problem, open_sites, edges_digest, hex(facts) FROM file"
             .into(),
         format!(
-            "SELECT 'definition', {own}, name, kind, line, column, first, last FROM definition"
+            "SELECT 'definition', {own}, name, kind, line, column, first, last, declarations
+             FROM definition"
         ),
         format!(
             "SELECT 'edge', path, line, column, kind, n, name, alias, {from}, outcome, complete,
-                 open, class, {target} FROM edge JOIN file ON file.id = edge.file"
+                 open, class, whole, {target} FROM edge JOIN file ON file.id = edge.file"
         ),
         format!(
             "SELECT 'candidate', path, line, column, kind, n, {target}
              FROM candidate JOIN file ON file.id = candidate.file"
         ),
-        "SELECT 'data name', name, path FROM data_name JOIN file ON file.id = data_name.file"
-            .into(),
     ];
+    // The others have rows of a file, and no number but the file's own, which is left out below. A
+    // new table is one of them, so that none is forgotten here.
+    let named = ["generation", "file", "definition", "edge", "candidate"];
+    let others = tables(&db).into_iter();
+    queries.extend(
+        others
+            .filter(|t| !named.contains(&t.as_str()))
+            .map(|t| format!("SELECT '{t}', f.path, t.* FROM {t} t JOIN file f ON f.id = t.file")),
+    );
+    // So that no column of the five is forgotten either.
+    let unread: Vec<String> = named
+        .iter()
+        .zip(&queries)
+        .flat_map(|(table, sql)| unread_columns(&db, table, sql))
+        .collect();
+    assert_eq!(unread, NOT_COMPARED);
     let mut all = Vec::new();
     for sql in &queries {
         let mut find = db.prepare(sql).unwrap();
-        let columns = find.column_count();
+        let columns = find.column_names().enumerate();
+        let columns = columns.filter(|(_, name)| *name != "file").map(|(n, _)| n);
+        let columns: Vec<usize> = columns.collect();
         let row = |r: &rusqlite::Row| {
-            let values = (0..columns).map(|n| r.get::<_, rusqlite::types::Value>(n));
+            let values = columns
+                .iter()
+                .map(|n| r.get::<_, rusqlite::types::Value>(*n));
             values.collect::<Result<Vec<_>, _>>()
         };
         for row in find.query_map([], row).unwrap() {
@@ -127,6 +154,26 @@ fn rows(index: &Path) -> Vec<String> {
     }
     all.sort();
     all
+}
+
+/// The columns that [`rows`] leaves out: numbers of rows and of the generation, and what only the
+/// change check uses.
+const NOT_COMPARED: &[&str] = &[
+    "generation.only_row",
+    "generation.number",
+    "generation.check_context",
+    "file.id",
+    "file.check_record",
+];
+
+/// The columns of the table that the query doesn't name.
+fn unread_columns(db: &rusqlite::Connection, table: &str, sql: &str) -> Vec<String> {
+    let find = db.prepare(&format!("SELECT * FROM {table}")).unwrap();
+    let is_word = |c: char| c.is_alphanumeric() || c == '_';
+    let words: BTreeSet<&str> = sql.split(|c| !is_word(c)).collect();
+    let columns = find.column_names();
+    let unread = columns.filter(|column| !words.contains(column));
+    unread.map(|column| format!("{table}.{column}")).collect()
 }
 
 fn assert_same(found: &[String], expected: &[String], what: &str) {
@@ -382,6 +429,205 @@ fn exp_fresh_001_random_edits_equal_a_clean_build_3() {
 #[test]
 fn exp_fresh_001_random_edits_equal_a_clean_build_4() {
     random_edits(4);
+}
+
+/// Edits the files at random, and compares the index with a clean build after each step. Gives the
+/// number of steps that changed edges in a file that was not edited, and the tables with rows.
+fn edits_of(
+    case: &str,
+    files: &[(String, String)],
+    seed: u64,
+    steps: usize,
+    filled: &mut BTreeSet<String>,
+) -> usize {
+    let mut reached = 0;
+    let dir = Dir::new(&[]);
+    for (path, text) in files {
+        dir.write(path, text);
+    }
+    let updater = dir.whole();
+    updater.update(ANY).unwrap();
+    let mut random = Random(0x9e37_79b9_7f4a_7c15 ^ seed);
+    for step in 0..steps {
+        let (path, text) = &files[random.below(files.len())];
+        let there = dir.0.join("files").join(path).exists();
+        let lines: Vec<&str> = text.split_inclusive('\n').collect();
+        let edit = match random.below(4) {
+            0 if there => {
+                dir.remove(path);
+                "delete"
+            }
+            1 => {
+                dir.write(path, text);
+                "restore"
+            }
+            2 => {
+                let ending = &path[path.rfind('.').unwrap()..];
+                let same = files.iter().filter(|(p, _)| p.ends_with(ending));
+                let same: Vec<_> = same.collect();
+                dir.write(path, &same[random.below(same.len())].1);
+                "write another file's text to"
+            }
+            _ => {
+                let out = random.below(lines.len().max(1));
+                let kept = lines.iter().enumerate().filter(|(l, _)| *l != out);
+                dir.write(path, &kept.map(|(_, line)| *line).collect::<String>());
+                "take a line out of"
+            }
+        };
+        let done = updater.update(ANY).unwrap();
+        let what = format!("{case}, step {step}: {edit} {path}");
+        let now = rows(&updater.index);
+        assert_same(&now, &dir.clean(Scope::whole()), &what);
+        filled.extend(
+            now.iter()
+                .filter_map(|row| Some(row.split('"').nth(1)?.to_owned())),
+        );
+        reached += usize::from(done.files_with_new_edges > done.files_parsed);
+    }
+    reached
+}
+
+/// Edits of the labelled cases, whose files show the forms that the resolver has a rule for. After
+/// each, the index has to equal a clean build.
+fn edits_of_labelled_cases(part: usize) {
+    let all = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let all = all.join("../zexplore-syntax/tests/data/review-cases");
+    let cases = fs::read_dir(all).unwrap().map(|c| c.unwrap().path());
+    let mut cases: Vec<PathBuf> = cases.collect();
+    cases.sort();
+    assert!(cases.len() > 100);
+    let mut reached = 0;
+    for (n, case) in cases.iter().enumerate().filter(|(n, _)| n % 4 == part) {
+        let root = case.join("files");
+        let mut files: Vec<(String, String)> = Vec::new();
+        let mut open = vec![root.clone()];
+        while let Some(dir) = open.pop() {
+            for path in fs::read_dir(dir).unwrap().map(|e| e.unwrap().path()) {
+                if path.is_dir() {
+                    open.push(path);
+                } else {
+                    let name = path.strip_prefix(&root).unwrap().to_str().unwrap();
+                    files.push((name.to_owned(), fs::read_to_string(&path).unwrap()));
+                }
+            }
+        }
+        files.sort();
+        let case = case.file_name().unwrap().display().to_string();
+        reached += edits_of(&case, &files, n as u64 + 1, 8, &mut BTreeSet::new());
+    }
+    // As above: edits have to change edges in files that were not edited.
+    println!("in {reached} steps");
+    assert!(reached >= 10, "only in {reached} steps");
+}
+
+/// The labelled cases do not fill each table of the index. These files do.
+#[test]
+fn exp_fresh_001_edits_that_reach_each_table_equal_a_clean_build() {
+    let files = [
+        ("notes.json", "{\"run\": \"first\"}\n"),
+        (
+            "pkg/__init__.py",
+            "from .first import run\nfrom .missing import gone\n",
+        ),
+        ("bare/first.py", "def run():\n    pass\n"),
+        ("pkg/first.py", "def run():\n    pass\n"),
+        ("pkg/second.py", "def run():\n    pass\n"),
+        (
+            "use.py",
+            "from importlib import import_module as load\nimport pkg\n\ndef local():\n    from pkg import first\n    \
+             first.run()\n\ndef held():\n    from pkg import second\n    return locals()\n\n\
+             class Box:\n    from pkg import first\n\nregister(pkg)\n\
+             import bare.first\nregister(bare)\n\
+             load(name)\n",
+        ),
+        ("web/draw.ts", "function draw() {}\nfunction erase() {}\n"),
+        (
+            "web/part.ts",
+            "export class Part { draw() {} }\nexport const KEY = \"draw\";\n",
+        ),
+        (
+            "web/low.ts",
+            "import { Part } from \"./part\";\nexport class Low extends Part { draw() {} }\n",
+        ),
+        (
+            "web/use.ts",
+            "import { KEY, Part } from \"./part\";\nimport { gone } from \"./gone\";\n\
+             import * as part from \"./part\";\nregister(gone, part);\nwindow.draw();\n\
+             run(globalThis[key]);\nnew Part().draw();\nconst p: Part = make();\np.draw();\n\
+             run(p[KEY]);\n",
+        ),
+        (
+            "web/all.ts",
+            "export * from \"./part\";\nexport { Low as Part } from \"./low\";\n\
+             export type { Part as Shape } from \"./part\";\n",
+        ),
+    ];
+    let files = files.map(|(path, text)| (path.to_owned(), text.to_owned()));
+    let mut filled = BTreeSet::new();
+    let reached = edits_of("each table", &files, 1, 40, &mut filled);
+    assert!(reached >= 5, "only in {reached} steps");
+    let dir = Dir::new(&[("a.py", "")]);
+    dir.whole().update(ANY).unwrap();
+    let [path] = &databases(&dir.0.join("index"))[..] else {
+        panic!("not one index");
+    };
+    let all = tables(&rusqlite::Connection::open(path).unwrap());
+    let empty = all.iter().filter(|t| !filled.contains(*t));
+    // The one row of `generation` is there as `snapshot`.
+    let empty: Vec<_> = empty.filter(|t| *t != "generation").collect();
+    assert_eq!(empty, [""; 0], "{filled:?}");
+}
+
+#[test]
+fn exp_fresh_001_edits_of_labelled_cases_equal_a_clean_build_1() {
+    edits_of_labelled_cases(0);
+}
+#[test]
+fn exp_fresh_001_edits_of_labelled_cases_equal_a_clean_build_2() {
+    edits_of_labelled_cases(1);
+}
+#[test]
+fn exp_fresh_001_edits_of_labelled_cases_equal_a_clean_build_3() {
+    edits_of_labelled_cases(2);
+}
+#[test]
+fn exp_fresh_001_edits_of_labelled_cases_equal_a_clean_build_4() {
+    edits_of_labelled_cases(3);
+}
+
+/// The resolver leaves out an open read of a name that nothing in the snapshot has. The read is
+/// there once a file has the name, although its own file did not change, and gone again after.
+#[test]
+fn exp_fresh_001_an_open_read_appears_once_the_project_has_its_name() {
+    for (extension, reads, own) in [
+        (
+            "py",
+            "from extlib import app\nprint(app.size)\nprint(app.sizes)\n",
+            ["class A:\n    size = 1\n", "class A:\n    other = 1\n"],
+        ),
+        (
+            "ts",
+            "import { app } from \"ext\";\nrun(app.size);\nrun(app.sizes);\n",
+            ["class A { size = 1; }\n", "class A { other = 1; }\n"],
+        ),
+    ] {
+        let (main, a) = (format!("main.{extension}"), format!("a.{extension}"));
+        let dir = Dir::new(&[(&main, reads), (&a, own[1])]);
+        let updater = dir.whole();
+        let read = || -> Vec<String> {
+            let of_name = |row: &String| row.contains("Text(\"edge\")") && row.contains(&main);
+            let all = rows(&updater.index).into_iter().filter(of_name);
+            all.filter(|row| row.contains("Text(\"size")).collect()
+        };
+        for (text, places) in [(own[1], 0), (own[0], 1), (own[1], 0)] {
+            dir.write(&a, text);
+            updater.update(ANY).unwrap();
+            let found = read();
+            assert_eq!(found.len(), places, "{main} {text}: {found:#?}");
+            assert_same(&rows(&updater.index), &dir.clean(Scope::whole()), &main);
+        }
+    }
 }
 
 #[test]
