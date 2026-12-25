@@ -439,7 +439,7 @@ fn patched(name: At, source: &[u8], patches: &[&[u8]]) -> Option<Option<Computed
 
 /// Whether the node is a string whose text is what the source writes: an escape and a part that is
 /// filled in hide it from the search for names.
-fn is_plain_string(node: Node) -> bool {
+pub(crate) fn is_plain_string(node: Node) -> bool {
     let is_text = |part: Node| match part.kind() {
         "string_start" | "string_end" | "string_fragment" => true,
         "string_content" => part.named_child_count() == 0,

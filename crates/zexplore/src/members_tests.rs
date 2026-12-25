@@ -2274,7 +2274,10 @@ fn exp_cov_002_a_call_of_what_a_computed_call_returns_is_open() {
         ("py", "    T['x']()()\n", true),
         ("py", "    getattr(o, 'x')()()\n", true),
         ("ts", "d['x']()();", true),
+        ("py", "    T[0]()()\n", true),
+        ("py", "    T[-1]()()\n", true),
         ("ts", "d.x()();", true),
+        ("ts", "d[0]()();", true),
     ] {
         let code = match ending {
             "py" => format!("T = {{}}\ndef go(o, k):\n{body}"),

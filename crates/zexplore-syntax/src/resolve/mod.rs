@@ -151,17 +151,15 @@ fn key_of(edge: &Edge) -> (Position, crate::edges::EdgeKind, Option<&Target>) {
 
 /// Sorted, with one edge for each site, kind and target: the store takes no more. Of two
 /// without a target, the unresolved one stays, because it keeps an answer from being complete.
-/// Of two with the same target, the stronger claim stays. `eval(k)()` and `table[k]()()` have two
-/// calls in one place, and the one that may use any name stays: it evaluates code, or picks by a
-/// computed name.
+/// Of two with the same target, the stronger claim stays. `eval(k)()` has two calls in one
+/// place, and the one that evaluates code stays, since it may use anything.
 fn distinct(mut edges: Vec<Edge>) -> Vec<Edge> {
     let outside = |e: &Edge| e.outcome == Outcome::External;
-    let opens_any = |e: &Edge| {
-        use crate::edges::Reason::{ComputedName, EvaluatedCode};
+    let evaluates = |e: &Edge| {
         matches!(
             e.outcome,
             Outcome::Unresolved {
-                reason: ComputedName | EvaluatedCode,
+                reason: crate::edges::Reason::EvaluatedCode,
                 ..
             }
         )
@@ -170,7 +168,7 @@ fn distinct(mut edges: Vec<Edge>) -> Vec<Edge> {
         key_of(a)
             .cmp(&key_of(b))
             .then(outside(a).cmp(&outside(b)))
-            .then(opens_any(b).cmp(&opens_any(a)))
+            .then(evaluates(b).cmp(&evaluates(a)))
             .then(a.class.cmp(&b.class))
     });
     edges.dedup_by(|later, first| key_of(later) == key_of(first));

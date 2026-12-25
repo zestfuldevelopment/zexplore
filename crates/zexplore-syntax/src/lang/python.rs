@@ -3,6 +3,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use tree_sitter::Node;
 
 use super::{Builder, MAX_DEPTH, children, line_of};
+use crate::computed::is_plain_string;
 use crate::facts::{
     Binding, Dataclass, Holds, Position, Qualifier, ScopeId, ScopeKind, SiteKind, SymbolKind,
 };
@@ -711,9 +712,7 @@ fn callee(b: &mut Builder, f: Node, scope: ScopeId, depth: u32) {
             let computed = match f.kind() {
                 "subscript" => true,
                 // `getattr(x, name)(..)` picks its callee by name.
-                "call" => f
-                    .child_by_field_name("function")
-                    .is_some_and(|inner| b.text(inner) == "getattr"),
+                "call" => is_getattr(b, f) || returned_by_a_pick(b, f),
                 _ => false,
             };
             let kind = match computed {
@@ -724,6 +723,40 @@ fn callee(b: &mut Builder, f: Node, scope: ScopeId, depth: u32) {
             walk(b, f, scope, depth + 1);
         }
     }
+}
+
+fn is_getattr(b: &Builder, call: Node) -> bool {
+    call.child_by_field_name("function")
+        .is_some_and(|inner| b.text(inner) == "getattr")
+}
+
+/// Whether `call` gives what a call by a computed name returned, as in `table[k]()()`, where the
+/// key is not written out. All its calls are at one place, and only one of their edges is kept.
+fn returned_by_a_pick(b: &Builder, mut call: Node) -> bool {
+    while call.kind() == "call" {
+        let Some(inner) = call.child_by_field_name("function") else {
+            return false;
+        };
+        let key = match inner.kind() {
+            "subscript" => inner.child_by_field_name("subscript"),
+            "call" if is_getattr(b, inner) => {
+                let arguments = inner.child_by_field_name("arguments");
+                arguments.and_then(|a| a.named_child(1))
+            }
+            _ => {
+                call = inner;
+                continue;
+            }
+        };
+        return key.is_some_and(|key| {
+            let number = match key.kind() {
+                "unary_operator" => key.child_by_field_name("argument").unwrap_or(key),
+                _ => key,
+            };
+            !is_plain_string(key) && !matches!(number.kind(), "integer" | "float")
+        });
+    }
+    false
 }
 
 /// `object.name`: a use of a member of the object.

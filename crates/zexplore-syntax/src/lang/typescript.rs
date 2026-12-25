@@ -1000,6 +1000,7 @@ fn callee(b: &mut Builder, f: Node, scope: ScopeId, depth: u32) {
             let kind = match f.kind() {
                 "subscript_expression" if has_well_known_key(b, f) => SiteKind::SymbolCall,
                 "subscript_expression" | "import" => SiteKind::ComputedCall,
+                _ if returned_by_a_pick(b, f) => SiteKind::ComputedCall,
                 _ => SiteKind::ValueCall,
             };
             b.indirect(kind, f, scope);
@@ -1011,6 +1012,25 @@ fn callee(b: &mut Builder, f: Node, scope: ScopeId, depth: u32) {
             walk(b, f, scope, depth + 1);
         }
     }
+}
+
+/// Whether `value` is what a call by a computed name returned, as in `table[k]()()`, where the key
+/// is not written out. All its calls are at one place, and only one of their edges is kept.
+fn returned_by_a_pick(b: &Builder, value: Node) -> bool {
+    let mut call = bare(value);
+    while call.kind() == "call_expression" {
+        let Some(inner) = call.child_by_field_name("function") else {
+            return false;
+        };
+        let inner = bare(inner);
+        if inner.kind() == "subscript_expression" {
+            let key = inner.child_by_field_name("index");
+            return !has_well_known_key(b, inner)
+                && key.is_some_and(|key| fixed_text(key).is_none() && key.kind() != "number");
+        }
+        call = inner;
+    }
+    false
 }
 
 /// `object.name`: a use of a member of the object.

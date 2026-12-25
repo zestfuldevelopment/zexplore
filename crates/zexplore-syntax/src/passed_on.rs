@@ -1327,7 +1327,8 @@ fn in_a_loading_module(chain: &str, bound: &Bound) -> Option<String> {
 
 /// Whether an import takes from such a module a name that the file does not use itself. It is
 /// there for another file, and the reader of that one cannot tell what it is. What unpickles is
-/// there for it also if the file reads it: `p.__name__` here says nothing about `p.loads` there.
+/// there for it also if the file reads it, where another file can take the name: `p.__name__` here
+/// says nothing about `p.loads` there.
 fn imports_for_another(node: Node, source: &[u8], python: &PythonNames) -> bool {
     let from = node.child_by_field_name("module_name");
     let mut cursor = node.walk();
@@ -1345,12 +1346,43 @@ fn imports_for_another(node: Node, source: &[u8], python: &PythonNames) -> bool 
         );
         another_name
             && !known_there
-            && (unpickles || !python.used.contains(known_as))
+            && (!python.used.contains(known_as)
+                || unpickles && !is_a_functions_own(node, known_as, source))
             && !only_looks(&stands_for)
             // Their own rules find these by the name alone, or by what is asked of the answer.
             && !is_by_path(&stands_for)
             && stands_for != "importlib.util.find_spec"
     })
+}
+
+/// Whether the name that `import` binds is that of a function only, so that no other file can
+/// take it. What a class body binds can be had as a member of the class.
+fn is_a_functions_own(import: Node, name: &[u8], source: &[u8]) -> bool {
+    let mut around = import.parent();
+    while let Some(node) = around {
+        match node.kind() {
+            "class_definition" => return false,
+            "function_definition" => return !declares_global(node, name, source),
+            _ => around = node.parent(),
+        }
+    }
+    false
+}
+
+fn declares_global(function: Node, name: &[u8], source: &[u8]) -> bool {
+    let mut left = vec![function];
+    while let Some(node) = left.pop() {
+        let mut cursor = node.walk();
+        if node.kind() == "global_statement" {
+            let mut names = node.named_children(&mut cursor);
+            if names.any(|n| &source[n.byte_range()] == name) {
+                return true;
+            }
+        } else {
+            left.extend(node.named_children(&mut cursor));
+        }
+    }
+    false
 }
 
 /// The loaders that go by the path they are given.

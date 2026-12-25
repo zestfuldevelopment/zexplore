@@ -2638,6 +2638,15 @@ fn exp_cov_002_what_unpickles_is_had_through_another_file() {
             "import pickle as p\ndef keep(x):\n    return p.dumps(x)\n",
             false,
         ),
+        (
+            "def keep(x):\n    global p\n    import pickle as p\n    return p.dumps(x)\n",
+            false,
+        ),
+        // A name of the function only, which no other file can take.
+        (
+            "def keep(x):\n    import pickle as p\n    return p.dumps(x)\n",
+            true,
+        ),
         ("import json as p\nV = p.__name__\n", true),
         ("from pickle import dumps as p\nV = p.__name__\n", true),
         (
