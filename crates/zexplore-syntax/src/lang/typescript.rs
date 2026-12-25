@@ -1750,7 +1750,8 @@ fn is_computed(name: Node) -> bool {
 }
 
 /// The text of a member's name that is written in brackets, as in `['load']`. A method called
-/// `constructor` in this way is not the constructor, and stays without a symbol.
+/// `constructor` in this way is not the constructor to the language, yet it is a symbol of that
+/// name: beside the constructor, a use is open between the two.
 fn fixed_key(name: Node) -> Option<Node> {
     if name.kind() != "computed_property_name" {
         return None;

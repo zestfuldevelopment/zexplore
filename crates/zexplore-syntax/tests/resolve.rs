@@ -589,6 +589,7 @@ fn exp_acc_002_a_name_of_the_project_is_not_the_built_in_eval() {
     let object = format!("{env}builtins = Env()\nbuiltins.eval(1)\n");
     let ran = format!("{replaced}run('a')\n");
     let was_replaced = format!("{replaces}run('a')\n");
+    let local = format!("{env}def go():\n    builtins = Env()\n    builtins.eval(1)\n");
     let builtins = ("pkg/builtins.py", "def eval(x):\n    return x\n");
     let cases: Vec<(Vec<(&str, &str)>, &str)> = vec![
         (
@@ -598,7 +599,22 @@ fn exp_acc_002_a_name_of_the_project_is_not_the_built_in_eval() {
             ],
             "-> pkg/builtins.py#eval",
         ),
+        (
+            vec![
+                builtins,
+                ("main.py", "import pkg.builtins\npkg.builtins.eval(1)\n"),
+            ],
+            "-> pkg/builtins.py#eval",
+        ),
+        (
+            vec![
+                builtins,
+                ("pkg/main.py", "from . import builtins\nbuiltins.eval(1)\n"),
+            ],
+            "-> pkg/builtins.py#eval",
+        ),
         (vec![("main.py", &typed)], "-> main.py#Env.eval"),
+        (vec![("main.py", &local)], "-> main.py#Env.eval"),
         // A variable has no type to follow, and the use stays open for its name only.
         (vec![("main.py", &object)], "UntypedReceiver"),
         (vec![("main.py", own_eval)], "-> main.py#eval"),
@@ -637,7 +653,10 @@ fn exp_acc_002_a_name_of_the_project_is_not_the_built_in_eval() {
     for (mut files, want) in cases {
         files.push(("pkg/__init__.py", ""));
         let resolved = resolve(&Memory::of(&files));
-        let edges = resolved["main.py"].edges.iter();
+        let mut callers = resolved
+            .iter()
+            .filter(|(path, _)| path.ends_with("main.py"));
+        let edges = callers.next().expect("a caller").1.edges.iter();
         let calls = edges.filter(|e| e.kind == EdgeKind::Calls);
         let called = calls.filter(|e| matches!(e.name.text.as_str(), "eval" | "run"));
         let got: Vec<String> = called.map(|e| shown("main.py", e)).collect();
