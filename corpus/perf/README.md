@@ -116,6 +116,28 @@ cargo run --release --manifest-path corpus/repos/verify/Cargo.toml -- --cache <d
 `verify` rebuilds the list from the pinned source and compares it byte for byte. A change to the
 corpus or the rule shows up there. Do not rewrite the list after any timing has been recorded.
 
+## Running the list
+
+`run/` times the list and writes the report. It is a workspace of its own, so that the root
+`Cargo.lock`, which the index's rules digest reads, stays as it is. Its lock takes every version
+from the root's. Export each repository first, with `export` of the corpus tool in
+`corpus/repos/verify`, into one folder per repository.
+
+```sh
+perf="cargo run --release --locked --manifest-path corpus/perf/run/Cargo.toml --"
+$perf time corpus/perf/queries.json <exports> <index> <out>   # <index> and <out> must be new
+$perf report corpus/perf/queries.json corpus/perf/left-out.json <exports> <out> [<reference out>]
+$perf compare corpus/perf/queries.json <out> <other out>      # answers that differ, whatever the time
+$perf check-left-out corpus/perf/queries.json corpus/perf/left-out.json <exports>
+```
+
+`time` refuses a list whose digest is not the one in `queries.sha256`. It starts one process to
+build each index, one to open it and answer a first request, and one for the warm-up and the timed
+requests. `report` groups the answers, compares every `search` with a search of its own and prints
+the report. It stops if [`left-out.json`](left-out.json) does not name exactly the requests that
+the source shows to have no symbol. Figures of a **debug** build say nothing about speed, and the
+report names the build.
+
 ## Limitations
 
 - The `path` of a `references` request is a file in which the lexical scan saw the name defined. Some

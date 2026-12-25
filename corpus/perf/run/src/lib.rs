@@ -7,3 +7,4 @@ pub mod leftout;
 pub mod report;
 pub mod request;
 pub mod scan;
+pub mod time;

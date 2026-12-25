@@ -8,14 +8,23 @@ use zexplore_perf::report::*;
 use zexplore_perf::request::Operation::{Definitions, References, Search};
 
 fn named(ids: &[&str]) -> BTreeMap<String, String> {
-    ids.iter().map(|id| (id.to_string(), "no symbol: `mod x;`".to_string())).collect()
+    ids.iter()
+        .map(|id| (id.to_string(), "no symbol: `mod x;`".to_string()))
+        .collect()
 }
 
 #[test]
 fn exp_perf_001_a_left_out_or_absent_request_does_not_count() {
     let (mut requests, answers) = set(52);
     requests[0].counted = false;
-    let rows = rows(&requests, &answers, &BTreeMap::new(), &named(&["q02"]), None).unwrap();
+    let rows = rows(
+        &requests,
+        &answers,
+        &BTreeMap::new(),
+        &named(&["q02"]),
+        None,
+    )
+    .unwrap();
     assert_eq!(rows.len(), 52);
     assert_eq!(result(&rows).unwrap().count, 50);
     assert_eq!(result(&rows).unwrap().median, Some(27.5));
@@ -24,7 +33,14 @@ fn exp_perf_001_a_left_out_or_absent_request_does_not_count() {
 #[test]
 fn exp_perf_001_leaving_out_cannot_take_a_list_below_50() {
     let (requests, answers) = set(50);
-    let rows = rows(&requests, &answers, &BTreeMap::new(), &named(&["q01"]), None).unwrap();
+    let rows = rows(
+        &requests,
+        &answers,
+        &BTreeMap::new(),
+        &named(&["q01"]),
+        None,
+    )
+    .unwrap();
     assert_eq!(result(&rows), Err(49));
 }
 
@@ -41,7 +57,16 @@ fn exp_perf_001_a_request_without_an_answer_has_failed() {
 fn exp_perf_001_an_answer_to_no_request_is_refused() {
     let (requests, mut answers) = set(50);
     answers.insert("q99".into(), answers["q01"].clone());
-    assert!(rows(&requests, &answers, &BTreeMap::new(), &BTreeMap::new(), None).is_err());
+    assert!(
+        rows(
+            &requests,
+            &answers,
+            &BTreeMap::new(),
+            &BTreeMap::new(),
+            None
+        )
+        .is_err()
+    );
     let line = "q01\t1.50\t{\"status\":\"complete\"}\n";
     assert_eq!(zexplore_perf::report::answers(line).unwrap()["q01"].ms, 1.5);
     assert!(zexplore_perf::report::answers(&line.repeat(2)).is_err());
@@ -53,7 +78,14 @@ fn exp_perf_001_a_second_run_is_held_against_the_reference() {
     let (requests, reference) = set(50);
     let mut now = reference.clone();
     now.get_mut("q03").unwrap().answer = answer(Definitions, 1, vec![parse_errors(1)]);
-    let rows = rows(&requests, &now, &BTreeMap::new(), &BTreeMap::new(), Some(&reference)).unwrap();
+    let rows = rows(
+        &requests,
+        &now,
+        &BTreeMap::new(),
+        &BTreeMap::new(),
+        Some(&reference),
+    )
+    .unwrap();
     assert_eq!(rows[2].group, Group::Wrong);
     assert_eq!(rows.iter().filter(|r| r.group == Group::Wrong).count(), 1);
 }
@@ -83,15 +115,29 @@ fn exp_perf_001_the_section_names_what_the_reference_asks_for() {
     requests[51].stratum = "definitions-absent".into();
     answers.insert(
         "r1".into(),
-        Timed { ms: 400.0, answer: answer(References, 1, vec![parse_errors(3)]) },
+        Timed {
+            ms: 400.0,
+            answer: answer(References, 1, vec![parse_errors(3)]),
+        },
     );
     let found = vec![("a.rs".to_string(), 1, 1)];
-    answers.insert("s1".into(), Timed { ms: 2.0, answer: answer(Search, 1, vec![]) });
+    answers.insert(
+        "s1".into(),
+        Timed {
+            ms: 2.0,
+            answer: answer(Search, 1, vec![]),
+        },
+    );
     let searched = BTreeMap::from([("s1".to_string(), found)]);
     let left = named(&["q01"]);
     let lines = BTreeMap::from([(
         "q01".to_string(),
-        vec![Hit { kind: Kind::ModWithoutBody, path: "lib.rs".into(), line: 4, text: "mod x;".into() }],
+        vec![Hit {
+            kind: Kind::ModWithoutBody,
+            path: "lib.rs".into(),
+            line: 4,
+            text: "mod x;".into(),
+        }],
     )]);
     let rows = rows(&requests, &answers, &searched, &left, None).unwrap();
     let text = section("made-up", &rows, &left, &lines);

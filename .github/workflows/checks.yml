@@ -96,6 +96,7 @@ jobs:
           rustc -vV
           cargo fetch --locked
           cargo fetch --locked --manifest-path corpus/repos/verify/Cargo.toml
+          cargo fetch --locked --manifest-path corpus/perf/run/Cargo.toml
           echo "CARGO_NET_OFFLINE=true" >> "$GITHUB_ENV"
 
       - name: Build
@@ -224,9 +225,14 @@ jobs:
           cargo fmt --all --check
           cargo clippy --workspace --all-targets --locked $FEATURES -- -D warnings
           cargo clippy --all-targets --locked --manifest-path corpus/repos/verify/Cargo.toml -- -D warnings
+          cargo fmt --check --manifest-path corpus/perf/run/Cargo.toml
+          cargo clippy --all-targets --locked --manifest-path corpus/perf/run/Cargo.toml --target-dir target -- -D warnings
 
       - name: Corpus tool tests
         run: cargo test --locked --manifest-path corpus/repos/verify/Cargo.toml
+
+      - name: Speed run tool tests
+        run: cargo test --locked --manifest-path corpus/perf/run/Cargo.toml --target-dir target
 
       # The sandbox tests need bubblewrap and run in the session-tests jobs below.
       - name: Workspace tests, without the sandbox session tests

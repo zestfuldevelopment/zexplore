@@ -7,7 +7,7 @@ version = 1
 
 # Independent Cargo workspaces, each with its own Cargo.lock. The second one
 # checks the pinned corpus and is kept out of the root workspace on purpose.
-manifests = ["Cargo.toml", "corpus/repos/verify/Cargo.toml"]
+manifests = ["Cargo.toml", "corpus/repos/verify/Cargo.toml", "corpus/perf/run/Cargo.toml"]
 
 # Each command has its own time limit, so the workspace tests run in two: the tests of `zexplore`,
 # which take the longest, and those of every other package.
@@ -23,6 +23,7 @@ build = [
   ["cargo", "test", "--locked", "--no-default-features", "--package", "zexplore"],
   ["cargo", "test", "--workspace", "--locked", "--no-default-features", "--exclude", "zexplore"],
   ["cargo", "test", "--locked", "--manifest-path", "corpus/repos/verify/Cargo.toml"],
+  ["cargo", "test", "--locked", "--manifest-path", "corpus/perf/run/Cargo.toml"],
 ]
 
 install = [["cargo", "install", "--locked", "--path", "crates/zexplore-eval", "--root", "{prefix}"]]

@@ -35,7 +35,10 @@ fn versions(lock: &str) -> BTreeMap<String, Vec<String>> {
             let line = package.lines().find(|l| l.starts_with(name)).unwrap();
             line.split('"').nth(1).unwrap().to_string()
         };
-        found.entry(field("name = ")).or_default().push(field("version = "));
+        found
+            .entry(field("name = "))
+            .or_default()
+            .push(field("version = "));
     }
     found
 }
@@ -49,8 +52,13 @@ fn exp_perf_001_the_lock_takes_every_version_from_the_root_lock() {
         if name == "zexplore-perf" {
             continue;
         }
-        let known = root.get(name).unwrap_or_else(|| panic!("{name} is not in the root lock"));
-        assert!(found.iter().all(|v| known.contains(v)), "{name} {found:?}, root {known:?}");
+        let known = root
+            .get(name)
+            .unwrap_or_else(|| panic!("{name} is not in the root lock"));
+        assert!(
+            found.iter().all(|v| known.contains(v)),
+            "{name} {found:?}, root {known:?}"
+        );
     }
     for name in ["tree-sitter", "tree-sitter-rust", "rusqlite", "zexplore"] {
         assert!(own.contains_key(name), "{name}");

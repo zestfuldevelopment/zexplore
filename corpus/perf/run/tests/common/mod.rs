@@ -23,8 +23,13 @@ pub fn request(id: &str, operation: Operation) -> Request {
 
 /// An answer with `results` entries and these reasons.
 pub fn answer(operation: Operation, results: usize, reasons: Vec<Value>) -> Value {
-    let status = if reasons.is_empty() { "complete" } else { "partial" };
-    let entries = vec![json!({"at": {"line": 1, "column": 1}, "citation": {"path": "a.rs"}}); results];
+    let status = if reasons.is_empty() {
+        "complete"
+    } else {
+        "partial"
+    };
+    let entries =
+        vec![json!({"at": {"line": 1, "column": 1}, "citation": {"path": "a.rs"}}); results];
     let answer = match operation {
         Operation::Definitions => json!({"operation": "definitions", "symbols": entries}),
         Operation::References => {
@@ -61,7 +66,10 @@ pub fn set(count: usize) -> (Vec<Request>, BTreeMap<String, Timed>) {
         .iter()
         .enumerate()
         .map(|(n, r)| {
-            let timed = Timed { ms: (n + 1) as f64, answer: answer(r.operation, 1, vec![]) };
+            let timed = Timed {
+                ms: (n + 1) as f64,
+                answer: answer(r.operation, 1, vec![]),
+            };
             (r.id.clone(), timed)
         })
         .collect();

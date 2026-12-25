@@ -6,13 +6,18 @@ use zexplore_perf::request::Operation;
 
 /// `timed` answers of 1, 2, 3 ms and so on, and the rest without a time.
 fn times(count: usize, timed: usize) -> Vec<Option<f64>> {
-    (1..=count).map(|n| (n <= timed).then_some(n as f64)).collect()
+    (1..=count)
+        .map(|n| (n <= timed).then_some(n as f64))
+        .collect()
 }
 
 #[test]
 fn exp_perf_001_positions_are_those_of_protocol_4_8() {
     assert_eq!(median(&[Some(3.0), Some(1.0), Some(2.0)]), Some(2.0));
-    assert_eq!(median(&[Some(4.0), Some(1.0), Some(2.0), Some(3.0)]), Some(2.5));
+    assert_eq!(
+        median(&[Some(4.0), Some(1.0), Some(2.0), Some(3.0)]),
+        Some(2.5)
+    );
     assert_eq!(median(&times(60, 60)), Some(30.5));
     assert_eq!(p95(&times(60, 60)), Some(57.0));
     assert_eq!(p95(&times(20, 20)), Some(19.0));
