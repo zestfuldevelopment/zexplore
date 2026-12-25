@@ -44,13 +44,17 @@ jobs:
           persist-credentials: false
           fetch-depth: 0
 
-      - name: The engine and the list are the candidate's
+      # The whole tree is compared, so only what is left out is named. A difference and an
+      # error of Git both fail the step. A path that is misspelled here leaves its files in
+      # the comparison.
+      - name: Nothing but the harness differs from the candidate
         run: |
           git merge-base --is-ancestor "$CANDIDATE" HEAD
-          all=$(git diff --name-only "$CANDIDATE" HEAD -- crates corpus Cargo.toml Cargo.lock rust-toolchain.toml .cargo)
-          changed=$(printf '%s\n' "$all" | grep -v -E '^corpus/perf/(run/|left-out\.json$|README\.md$)' || true)
-          printf '%s' "$changed"
-          test -z "$changed"
+          git diff --exit-code --name-only "$CANDIDATE" HEAD -- \
+            ':(exclude).github/workflows/speed.yml' \
+            ':(exclude)corpus/perf/run' \
+            ':(exclude)corpus/perf/left-out.json' \
+            ':(exclude)corpus/perf/README.md'
 
       - name: Host facts
         env:
@@ -114,7 +118,19 @@ jobs:
           corpus/perf/run/target/release/zexplore-perf time corpus/perf/queries.json \
             "$RUNNER_TEMP/exports" "$RUNNER_TEMP/index" out/speed | tee -a "$GITHUB_STEP_SUMMARY"
           cp "$RUNNER_TEMP/host.txt" out/speed/host.txt
-          test "$(ls out/speed/*.tsv | wc -l)" -eq 9
+
+      # Nine repositories with 75 timed requests each. Every file has to hold each of its own
+      # requests once, and every line an answer.
+      - name: Every request has an answer
+        run: |
+          jq -r '.repositories[] | .id as $of | .timed[] | "\($of)\t\(.id)"' corpus/perf/queries.json |
+            tr -d '\r' | sort > "$RUNNER_TEMP/asked.txt"
+          test "$(wc -l < "$RUNNER_TEMP/asked.txt")" -eq 675
+          for file in out/speed/*.tsv; do
+            awk -F '\t' -v of="$(basename "$file" .tsv)" '{ print of "\t" $1 }' "$file"
+          done | sort > "$RUNNER_TEMP/answered.txt"
+          diff "$RUNNER_TEMP/asked.txt" "$RUNNER_TEMP/answered.txt"
+          cut -f 3 out/speed/*.tsv | jq -es 'length == 675 and all(.[]; has("status"))'
 
       - name: Keep the answers
         if: always()
