@@ -143,7 +143,7 @@ mod typescript {
 
     pub fn out() -> Vec<(Text, Given)> {
         let go = "function GO() { return 1; }\n";
-        let ways: [(&str, String, Given); 14] = [
+        let ways: [(&str, String, Given); 17] = [
             ("export function", format!("export {go}"), vec!["GO"]),
             (
                 "export default function",
@@ -190,6 +190,21 @@ mod typescript {
                 "export default { b: a }",
                 format!("{go}export default {{ OTHER: GO }};\n"),
                 vec!["default", "OTHER"],
+            ),
+            (
+                "module.exports = { a }",
+                format!("{go}module.exports = {{ GO }};\n"),
+                vec!["GO"],
+            ),
+            (
+                "module.exports = { b: a }",
+                format!("{go}module.exports = {{ OTHER: GO }};\n"),
+                vec!["OTHER"],
+            ),
+            (
+                "exports.b = a",
+                format!("{go}exports.OTHER = GO;\n"),
+                vec!["OTHER"],
             ),
             (
                 "export default (a)",
@@ -608,6 +623,22 @@ mod typescript {
                 "f(b)",
                 last.clone()
                     .map(|(_, before)| format!("{pick}pick({before})()")),
+            ),
+            (
+                "b[..]()",
+                last.clone()
+                    .map(|(_, b)| format!("({b} as any)[process.argv[2]!]()")),
+            ),
+            (
+                "Reflect.get(b, ..)()",
+                last.clone()
+                    .map(|(_, b)| format!("Reflect.get({b}, process.argv[2]!)()")),
+            ),
+            (
+                "Reflect.apply(b[..])",
+                last.clone().map(|(_, b)| {
+                    format!("Reflect.apply(({b} as any)[process.argv[2]!], null, [])")
+                }),
             ),
             (
                 "{ ...b }",
@@ -1105,6 +1136,18 @@ mod python {
             (
                 "c = getattr(b, ..)",
                 last_of(&|_, b| format!("f = getattr({b}, input())\nf()")),
+            ),
+            (
+                "getattr(b, ..)()",
+                last_of(&|_, b| format!("getattr({b}, input())()")),
+            ),
+            (
+                "vars(b)[..]()",
+                last_of(&|_, b| format!("vars({b})[input()]()")),
+            ),
+            (
+                "b.__dict__[..]()",
+                last_of(&|_, b| format!("{b}.__dict__[input()]()")),
             ),
             ("c = globals()[..]", name.and_then(|()| own("globals()"))),
             (

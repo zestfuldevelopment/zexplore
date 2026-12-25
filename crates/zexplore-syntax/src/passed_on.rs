@@ -194,6 +194,7 @@ pub(crate) fn modules(
             found.globals_reads.push(position(node));
         }
         if language == Language::TypeScript {
+            found.erased.extend(erased(node));
             declares_them |= node.kind() == "ambient_declaration";
             // At the top of a CommonJS module `this` is what it exports.
             let is_exports = node.kind() == "this" && !found.script && at_top_of_this;
@@ -587,6 +588,47 @@ fn count_loads_passed_on(
 /// The names of the object whose members the functions of a script are.
 pub(crate) fn is_global_object(name: &[u8]) -> bool {
     matches!(name, b"globalThis" | b"window" | b"self" | b"global")
+}
+
+/// The places in the statement that name something which is gone when the code runs.
+fn erased(statement: Node) -> Vec<Position> {
+    let mut places = Vec::new();
+    let is_type = |node: Node| {
+        let mut cursor = node.walk();
+        node.children(&mut cursor).any(|c| c.kind() == "type")
+    };
+    let declares = statement.kind() == "ambient_declaration";
+    if !declares && !matches!(statement.kind(), "import_statement" | "export_statement") {
+        return places;
+    }
+    let is_whole = declares || is_type(statement);
+    // Without a path or a list of names, the statement exports a declaration of its own.
+    let names_others = declares
+        || statement.child_by_field_name("source").is_some()
+        || statement
+            .named_child(0)
+            .is_some_and(|c| c.kind() == "export_clause");
+    if !names_others {
+        return places;
+    }
+    each_node(statement, |here| {
+        let node = here.node;
+        match node.kind() {
+            "import_specifier" | "export_specifier" => {
+                let name = node.child_by_field_name("name");
+                places.extend(name.filter(|_| is_whole || is_type(node)).map(position));
+                false
+            }
+            "identifier" | "type_identifier" | "string" if is_whole => {
+                places.push(position(node));
+                false
+            }
+            // What a function takes or gives is no name of the module.
+            "formal_parameters" | "type_annotation" | "class_body" => false,
+            _ => true,
+        }
+    });
+    places
 }
 
 /// Whether what a CommonJS module exports is used so that a function can be had from it by a name
