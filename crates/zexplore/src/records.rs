@@ -6,7 +6,7 @@
 //! (EXP-COV-003), and says that the resolver has a gap (EXP-COV-002).
 use crate::text::{Encoding, Names};
 use std::collections::{BTreeMap, BTreeSet};
-use zexplore_index::data::{identifiers, is_in_name};
+use zexplore_index::data::{identifiers, is_in_name, may_spell_ascii};
 use zexplore_index::store::{DefinitionKey, OpenError, StoredDefinition, StoredEdge, View};
 use zexplore_syntax::edges::EdgeKind;
 use zexplore_syntax::evidence::EvidenceClass;
@@ -68,9 +68,9 @@ impl Wanted {
             || word.contains(NAMED) && self.0.iter().any(|name| !name.is_ascii())
     }
 
-    /// `None` if the file cannot have one of them, not even with an escape in it. That is quick
-    /// to see, and it saves reading most files as code.
-    pub fn places(&self, grammar: Grammar, bytes: &[u8]) -> Option<Places> {
+    /// Whether a file has to be read as code to see whether it writes one of the names. That is
+    /// quick to see, and it saves reading most files.
+    pub(crate) fn may_write(&self, grammar: Grammar, bytes: &[u8]) -> bool {
         let has_name = |bytes: &[u8]| self.0.iter().any(|name| has(bytes, name));
         let other_spelling = |bytes: &[u8]| {
             let text = String::from_utf8_lossy(bytes);
@@ -80,22 +80,33 @@ impl Wanted {
         let has_it = |bytes: &[u8]| has_name(bytes) || !bytes.is_ascii() && other_spelling(bytes);
         // `import x from` names it without writing it.
         let is_default = self.0.contains("default") && has(bytes, "import");
-        let may_have = is_default
+        is_default
             || has_it(bytes)
             // An escape of a number can stand for a letter. Most files that have one, as in a
-            // colour code, have no name even then, so it is worth decoding before reading. Only a
-            // text that decodes to plain ASCII is passed over: what words another one holds is for
-            // the reader to say.
+            // colour code, have no name even then, so it is worth decoding before reading.
             || memchr::memchr_iter(b'\\', bytes).any(|at| may_hide(bytes, at)) && {
                 let decoded = unescaped(grammar, bytes);
-                !decoded.is_ascii() || has_name(decoded.as_bytes())
+                has_name(decoded.as_bytes()) || self.may_be_spelled(&decoded)
             }
             || memchr::memchr(b'\\', bytes).is_some() && {
                 // In a string of TypeScript `par\se` is `parse`.
                 let kept = bytes.iter().filter(|b| **b != b'\\');
                 has_it(&kept.copied().collect::<Vec<_>>())
-            };
-        may_have
+            }
+    }
+
+    /// Whether a text that escapes stand for may have one of the names in other characters. What
+    /// words it makes of them is for the reader to say.
+    fn may_be_spelled(&self, decoded: &str) -> bool {
+        // [`NAMED`] stands for a character that is not known.
+        let any = self.0.iter().any(|name| !name.is_ascii());
+        let mut other = decoded.chars().filter(|c| !c.is_ascii());
+        other.any(|c| any || c == NAMED || may_spell_ascii(c))
+    }
+
+    /// `None` if the file does not write one of them, not even with an escape in it.
+    pub fn places(&self, grammar: Grammar, bytes: &[u8]) -> Option<Places> {
+        self.may_write(grammar, bytes)
             .then(|| written(grammar, bytes, &|word| self.has(word)))
             .filter(|written| !written.is_empty())
             .map(|written| Places {

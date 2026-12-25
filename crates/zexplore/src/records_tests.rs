@@ -13,6 +13,8 @@
 use super::ways::{Layout, is_whole, on_threads};
 use super::*;
 use crate::records::{Modules, Places, Subject, Wanted, without_record};
+use unicode_normalization::UnicodeNormalization;
+use zexplore_index::data::is_in_name;
 use zexplore_index::store::{StoredDefinition, StoredEdge};
 use zexplore_index::update::{Allowed, Updater};
 
@@ -3199,4 +3201,65 @@ fn exp_cov_002_a_place_found_for_the_symbol_and_for_its_namespace_counts_once() 
         "{places:?}"
     );
     assert_eq!(total, places.len() as u64, "{places:?}");
+}
+
+/// The characters outside ASCII, each with its normal form.
+fn normal_forms() -> impl Iterator<Item = (char, String)> {
+    let outside = (0x80..=u32::from(char::MAX)).filter_map(char::from_u32);
+    outside.map(|c| (c, std::iter::once(c).nfkc().collect()))
+}
+
+/// EXP-COV-003, ZEXP-153: a character whose normal form has an ASCII letter, digit or `_` can
+/// stand for a part of a name, so a file in which only an escape puts it is read.
+#[test]
+fn exp_cov_003_every_character_that_normalises_to_ascii_forces_the_read() {
+    let wanted = Wanted::new(&BTreeSet::from(["load".to_owned()]));
+    let part = |c: char| c.is_ascii_alphanumeric() || c == '_';
+    let (mut forced, mut passed_over) = (0, vec![]);
+    for (c, _) in normal_forms().filter(|(_, normal)| normal.contains(part)) {
+        let text = format!("x = '\\U{:08x}'", u32::from(c));
+        if !wanted.may_write(Grammar::Python, text.as_bytes()) {
+            passed_over.push(c);
+        }
+        forced += 1;
+    }
+    assert!(forced > 1000, "{forced}");
+    assert!(passed_over.is_empty(), "{passed_over:?}");
+}
+
+/// EXP-COV-003, ZEXP-153: where one such character spells a letter of a name that a string
+/// writes, the file is found to write the name.
+#[test]
+fn exp_cov_003_a_name_with_a_letter_that_an_escape_spells_in_another_form_is_found() {
+    let (mut tried, mut missed) = (0, vec![]);
+    for (c, normal) in normal_forms() {
+        let mut letters = normal.chars();
+        let (Some(letter), None) = (letters.next(), letters.next()) else {
+            continue;
+        };
+        if !is_in_name(c) || !(letter.is_ascii_alphanumeric() || letter == '_') {
+            continue;
+        }
+        let wanted = Wanted::new(&BTreeSet::from([format!("q{letter}q")]));
+        let text = format!("f(x, 'q\\U{:08x}q')", u32::from(c));
+        if wanted.places(Grammar::Python, text.as_bytes()).is_none() {
+            missed.push(c);
+        }
+        tried += 1;
+    }
+    assert!(tried > 900, "{tried}");
+    assert!(missed.is_empty(), "{missed:?}");
+}
+
+/// EXP-COV-002, ZEXP-153: a file whose escapes stand for characters that no ASCII name can have
+/// is not read, and one that only names a character is.
+#[test]
+fn exp_cov_002_characters_that_cannot_spell_the_name_do_not_force_the_read() {
+    let wanted = Wanted::new(&BTreeSet::from(["load".to_owned()]));
+    let python = Grammar::Python;
+    for text in [r"x = '\x1b[31m é'", r"x = 'α \u2022 \u65e5'"] {
+        assert!(!wanted.may_write(python, text.as_bytes()), "{text:?}");
+    }
+    let text = r"x = '\N{FULLWIDTH LATIN SMALL LETTER L}oad'";
+    assert!(wanted.may_write(python, text.as_bytes()));
 }

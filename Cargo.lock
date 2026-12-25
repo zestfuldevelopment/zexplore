@@ -784,6 +784,7 @@ dependencies = [
  "memchr",
  "serde",
  "serde_json",
+ "unicode-normalization",
  "zexplore-index",
  "zexplore-syntax",
 ]
