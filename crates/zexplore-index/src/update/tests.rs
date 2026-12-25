@@ -26,7 +26,7 @@ impl Dir {
     fn new(files: &[(&str, &str)]) -> Dir {
         static NEXT: AtomicU32 = AtomicU32::new(0);
         let (process, n) = (std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed));
-        let dir = Dir(std::env::temp_dir().join(format!("zx-update-{process}-{n}")));
+        let dir = Dir(crate::scratch::dir().join(format!("zx-update-{process}-{n}")));
         fs::create_dir_all(dir.0.join("files")).unwrap();
         for (path, text) in files {
             dir.write(path, text);

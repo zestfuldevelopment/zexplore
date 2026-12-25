@@ -7,6 +7,9 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use zexplore_index::snapshot::ContentState::{self, *};
 use zexplore_index::worktree::{Change, Entry, Known, Listing, Scope, Why, Worktree, changes};
 
+#[path = "../src/scratch.rs"]
+mod scratch;
+
 /// A new directory that is removed at the end.
 struct Dir(PathBuf);
 
@@ -15,7 +18,7 @@ impl Dir {
         static NEXT: AtomicU32 = AtomicU32::new(0);
         let n = NEXT.fetch_add(1, Ordering::Relaxed);
         let name = format!("zexplore worktree {} {n}", std::process::id());
-        let path = std::env::temp_dir().join(name);
+        let path = scratch::dir().join(name);
         fs::create_dir_all(&path).unwrap();
         Dir(path)
     }

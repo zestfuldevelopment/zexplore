@@ -26,6 +26,8 @@ mod passed_on;
 mod passed_on_forms;
 #[path = "records_tests.rs"]
 mod records;
+#[path = "../../zexplore-index/src/scratch.rs"]
+mod scratch;
 #[path = "search_tests.rs"]
 mod search;
 #[path = "type_places_tests.rs"]
@@ -69,7 +71,7 @@ fn unknown(reason: &str) -> Value {
 
 impl Project {
     fn empty(name: &str) -> Project {
-        Project::empty_in(&std::env::temp_dir(), name)
+        Project::empty_in(&scratch::dir(), name)
     }
     fn empty_in(base: &Path, name: &str) -> Project {
         // Tests run at the same time, and two may choose the same name.

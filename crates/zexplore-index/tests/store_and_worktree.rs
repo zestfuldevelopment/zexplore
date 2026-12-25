@@ -6,9 +6,12 @@ use zexplore_index::snapshot::{Sha256, Snapshot, WORKTREE_RULE};
 use zexplore_index::store::{Content, OpenError, Reader, StoredFile, Writer};
 use zexplore_index::worktree::{Entry, Known, Scope, Worktree};
 
+#[path = "../src/scratch.rs"]
+mod scratch;
+
 #[test]
 fn exp_fresh_004_a_check_goes_on_from_what_the_store_kept() {
-    let dir = std::env::temp_dir().join(format!("zx-kept-{}", std::process::id()));
+    let dir = scratch::dir().join(format!("zx-kept-{}", std::process::id()));
     let (files, index) = (dir.join("files"), dir.join("index"));
     fs::create_dir_all(&files).unwrap();
     fs::create_dir(&index).unwrap();

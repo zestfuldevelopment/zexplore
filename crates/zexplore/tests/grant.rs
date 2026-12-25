@@ -9,6 +9,9 @@ use zexplore::request::Request;
 use zexplore_index::update::{Allowed, Updater};
 use zexplore_index::worktree::{Scope, Worktree};
 
+#[path = "../../zexplore-index/src/scratch.rs"]
+mod scratch;
+
 /// `visible/` calls `hidden/`, and `hidden/` calls back. Each language has a `load` on both sides.
 const VISIBLE: [(&str, &str); 7] = [
     (
@@ -80,7 +83,7 @@ impl Drop for Repository {
 
 impl Repository {
     fn new(name: &str, files: &[&[(&str, &str)]]) -> Repository {
-        let dir = std::env::temp_dir().join(format!("zx-grant-{}-{name}", std::process::id()));
+        let dir = scratch::dir().join(format!("zx-grant-{}-{name}", std::process::id()));
         let root = dir.join("files");
         for (path, text) in files.concat() {
             let path = root.join(path);
