@@ -20,9 +20,9 @@ jobs:
   check:
     name: check (${{ matrix.name }})
     runs-on: ${{ matrix.runner }}
-    # Windows takes longest, most of it for tests that make many small files. 60 minutes is for the
-    # time being: ZEXP-140 brings those tests down, and then the limit goes back to 30.
-    timeout-minutes: ${{ matrix.name == 'windows-x86_64' && 60 || 30 }}
+    # linux-arm64 also runs the whole table of ways, which grows with the forms that are added to
+    # it, so it has longer (ZEXP-140).
+    timeout-minutes: ${{ matrix.name == 'linux-arm64' && 45 || 30 }}
     strategy:
       fail-fast: false
       matrix:
