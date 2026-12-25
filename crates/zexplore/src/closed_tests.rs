@@ -408,6 +408,43 @@ fn exp_cov_003_what_a_closed_call_gives_back_may_be_the_window() {
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
+/// Only what is declared or imported at the top of a module is what its names mean there.
+#[test]
+fn exp_cov_003_only_a_name_bound_at_the_top_of_a_module_makes_an_export_closed() {
+    let is_open_with = |body: &str| {
+        let index = format!("export * from './config';\ndeclare function ext(): any;\n{body}\n");
+        is_open(MODULE, &[("index.ts", &index)], "unrelated", "other.ts")
+    };
+    let mut wrong = vec![];
+    for body in [
+        "function helper() { function target() {} }\nexport const target = ext();",
+        "function helper() { function target() {} }\nexport let target = ext();",
+        "function helper() { function target() {} }\nlet target = ext();\nexport { target };",
+        "function helper() { function* target() {} }\nexport const target = ext();",
+        "function helper() { const target = 1; }\nexport const target = ext();",
+        "function helper() { class target {} }\nexport const target = ext();",
+        "{ const target = 1; }\nexport let target = ext();",
+        "import { parseConfig as kept } from './config';\nexport const parseConfig = ext();",
+        "declare module 'far' { import { target } from 'x'; }\nexport const target = ext();",
+    ] {
+        if !is_open_with(body) {
+            wrong.push((body, "complete"));
+        }
+    }
+    for body in [
+        "export const target = 1;",
+        "function target() {}\nexport { target };",
+        "export class Target {}\nconst other = 1;\nexport default other;",
+        "import { parseConfig as kept } from './config';\nexport { kept };",
+        "import { parseConfig } from './config';\nexport { parseConfig };",
+    ] {
+        if is_open_with(body) {
+            wrong.push((body, "the control is open"));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
 /// A build may take another file for a path than the resolver does. The rule holds only where the
 /// path is relative and one file can be meant.
 #[test]

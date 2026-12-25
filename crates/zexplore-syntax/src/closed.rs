@@ -35,11 +35,23 @@ pub(crate) fn closed(root: Node, source: &[u8]) -> Closed {
             }
             "import_statement" => {
                 is_module = true;
-                each_node(node, |name| {
-                    if name.node.kind() == "identifier" {
-                        imports.insert(text(name.node));
+                // One inside `declare module` binds nothing outside it.
+                if !is_at_the_top(here) {
+                    return true;
+                }
+                each_node(node, |name| match name.node.kind() {
+                    // `a as b` binds `b` only.
+                    "import_specifier" => {
+                        let alias = name.node.child_by_field_name("alias");
+                        let bound = alias.or_else(|| name.node.child_by_field_name("name"));
+                        imports.extend(bound.map(text));
+                        false
                     }
-                    true
+                    "identifier" => {
+                        imports.insert(text(name.node));
+                        true
+                    }
+                    _ => true,
                 });
             }
             "export_statement" => {
@@ -53,7 +65,9 @@ pub(crate) fn closed(root: Node, source: &[u8]) -> Closed {
                     if node.kind() != "class_declaration" && uses_this(node) {
                         unsure.insert(text(name));
                     }
-                    declared.push(name);
+                    if is_at_the_top(here) {
+                        declared.push(name);
+                    }
                 }
             }
             "variable_declarator" => {
@@ -65,6 +79,7 @@ pub(crate) fn closed(root: Node, source: &[u8]) -> Closed {
                 if is_constant
                     && let Some(name) = name.filter(|n| n.kind() == "identifier")
                     && value.is_some_and(|value| is_itself(value))
+                    && here.parent().is_some_and(is_at_the_top)
                 {
                     declared.push(name);
                 }
@@ -121,6 +136,17 @@ pub(crate) fn closed(root: Node, source: &[u8]) -> Closed {
         }
     }
     found
+}
+
+/// Whether the statement is one of the module itself, also behind `export`, so that the name it
+/// binds is what the name means in an export.
+fn is_at_the_top(here: At) -> bool {
+    here.parent()
+        .is_some_and(|parent| match parent.node.kind() {
+            "program" => true,
+            "export_statement" => is_at_the_top(parent),
+            _ => false,
+        })
 }
 
 #[derive(Clone, Copy)]

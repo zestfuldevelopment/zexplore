@@ -466,7 +466,9 @@ If the file also offers the function in another way, such as `export { load as r
 A module's own export hides the same name behind its `export *` as described [above](#names-behind-export-). Here, a name that the compiler removes in any of these modules stops all such hiding, so the call keeps more candidates.
 
 This rules out nothing else. A function that the module offers is also used as a value by `all[name]`, under the rules above.
-\nWhat `all[name]()` gives back is followed as what any call gives back. Where a function of the module returns the global object, by a name that [it is known by](#unresolved-sites), a member of it that is kept and called keeps the answer `partial`. A window got in a way that nobody follows, such as `document.defaultView` or `iframe.contentWindow`, is not seen: after a function that returns one, `const f = all[name]()[key]; f()` can call a script's function and the answer says `complete`, as with any other function in place of `all[name]`.\n
+
+What `all[name]()` gives back is followed as what any call gives back. Where a function of the module returns the global object, by a name that [it is known by](#unresolved-sites), a member of it that is kept and called keeps the answer `partial`. A window got in a way that nobody follows, such as `document.defaultView` or `iframe.contentWindow`, is not seen: after a function that returns one, `const f = all[name]()[key]; f()` can call a script's function and the answer says `complete`, as with any other function in place of `all[name]`.
+
 #### Types and enum members
 
 **No open call reaches a TypeScript interface, type alias or enum member,** because none of them can be called. A type does not exist when the program runs. An enum member is a number or a string. So using one as a type or passing it on is no escape, and nor is passing on or loading a module that holds it. The other points still apply: an unresolved site with its name, a call by a computed name and evaluated code all count. A read such as `Side[key]` counts for an enum member if it is in the requested files. Its value cannot be called, so one from elsewhere brings no use there.
