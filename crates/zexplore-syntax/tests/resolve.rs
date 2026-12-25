@@ -709,6 +709,43 @@ fn exp_cov_003_a_limit_on_a_base_that_replaces_a_method_leaves_its_call_open() {
     }
 }
 
+/// A member whose name is not written out may take a method's place in a class above or below. A
+/// limit on what is above must not read as "there is none".
+#[test]
+fn exp_cov_003_a_limit_above_a_class_leaves_its_call_open_where_a_name_is_unwritten() {
+    let a = "export class A {}\n";
+    let b = "export class B extends Far {\n  load() {}\n}\nexport function go(x: B) {\n  x.load();\n}\n";
+    let other = "declare const key: string;\nexport class Other {\n  [key]() {}\n}\n";
+    let load = |count: usize| {
+        let mut files = far_and_near(count, a, b);
+        files.push(("other.ts".into(), other.into()));
+        let found = uses(&files, "b.ts", "load").into_iter();
+        let calls = found.filter(|(kind, _)| *kind == EdgeKind::Calls);
+        calls.collect::<Vec<_>>()
+    };
+    let found = load(3);
+    assert!(
+        matches!(found[..], [(_, Outcome::Exact { .. })]),
+        "{found:?}"
+    );
+    let found = load(80);
+    assert!(is_open(&found, &["b.ts#B.load"]), "{found:?}");
+}
+
+/// What a name before `.exec` stands for says whether the built-in function is meant. Behind a
+/// limit the use stays open.
+#[test]
+fn exp_cov_003_a_limit_on_a_name_for_builtins_leaves_the_use_open() {
+    let user = "from m00 import builtins\n\ndef go(text):\n    builtins.exec(text)\n";
+    for count in [3, 80] {
+        let mut files = passing(count, "py", &|n| format!("from {n} import *\n"), "last");
+        files.push(("last.py".into(), "import builtins\n".into()));
+        files.push(("user.py".into(), user.into()));
+        let found = uses(&files, "user.py", "exec");
+        assert!(is_open(&found, &[]), "{count}: {found:?}");
+    }
+}
+
 /// The tables of subtypes and of `impl` blocks leave out what a limit hides. The name in the
 /// header says so.
 #[test]
