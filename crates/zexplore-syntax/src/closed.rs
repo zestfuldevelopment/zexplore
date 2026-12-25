@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use tree_sitter::Node;
 
-use crate::facts::{Closed, ClosedCall, Position};
+use crate::facts::{Closed, ClosedCall};
 use crate::passed_on::{At, each_node, position};
 
 pub(crate) fn closed(root: Node, source: &[u8]) -> Closed {
@@ -84,11 +84,6 @@ pub(crate) fn closed(root: Node, source: &[u8]) -> Closed {
         return Closed::default();
     }
     let good = |name: &[u8]| !unsure.contains(name) && !assigned.contains(name);
-    let definitions: BTreeSet<Position> = declared
-        .iter()
-        .filter(|name| good(text(**name)))
-        .map(|name| position(*name))
-        .collect();
     let locals: BTreeSet<&[u8]> = declared
         .iter()
         .map(|name| text(*name))
@@ -101,7 +96,6 @@ pub(crate) fn closed(root: Node, source: &[u8]) -> Closed {
             .all(|export| is_closed_export(*export, &offers_only));
     let mut found = Closed {
         calls: vec![],
-        definitions,
         is_closed_module,
     };
     for callee in calls {

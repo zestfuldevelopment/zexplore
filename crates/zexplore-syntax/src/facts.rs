@@ -295,16 +295,14 @@ pub struct Import {
 pub struct Closed {
     /// The calls `x[key](..)` whose `x` is a module taken as a namespace and only read.
     pub calls: Vec<ClosedCall>,
-    /// Where the file names a function, class or constant of its own that a call of it runs and
-    /// nothing else: nothing assigns to the name, and a function does not use `this`.
-    pub definitions: BTreeSet<Position>,
-    /// Whether it is a module whose own exports are all among those.
+    /// Whether it is a module whose own exports are all imports, or functions, classes and
+    /// constants that run as written: nothing assigns to the name, and no function uses `this`.
     pub is_closed_module: bool,
 }
 
 impl Closed {
     pub fn is_empty(&self) -> bool {
-        self.calls.is_empty() && self.definitions.is_empty() && !self.is_closed_module
+        self.calls.is_empty() && !self.is_closed_module
     }
 }
 

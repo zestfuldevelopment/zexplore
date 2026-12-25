@@ -417,6 +417,18 @@ What stands whole above the error in a broken file is labelled like any other co
 
 If the file also offers the function in another way, such as `export { load as read } from "./a"`, that way counts as usual. The rule needs all names under which `a` offers the function to be hidden.
 
+#### A call on a namespace
+
+`all[name](text)`, where `all` is `import * as all`, can run only what that module offers. Such a call is open to those definitions only. So it is ruled out for a function that is declared directly in a module and that the module does not offer. Methods and nested functions stay open to it. All of this has to be shown:
+
+- The file with the call is a module, uses neither `eval` nor `Function` and has no decorator. It does nothing with `all` but read members of it, so it keeps no copy and writes none.
+- Every module that offers a name to `all`, also through `export * from` or an import that is passed on, is a TypeScript file of the snapshot that parsed. It is no `.d.ts` file, and it is found by a rule and not by a guess.
+- Each of these modules is closed. It uses neither `eval`, `Function`, `module` nor `exports` and has no decorator. What it exports of its own is a function or a class that it declares, a `const` with a literal or a function written out, an import or a type. No such name is assigned anywhere in it, no such function uses `this` or `super`, and it has no `export =`.
+
+A module's own export hides the same name behind its `export *` as described [above](#names-behind-export-). Here, a name that the compiler removes in any of these modules stops all such hiding, so the call keeps more candidates.
+
+This rules out nothing else. A function that the module offers is also used as a value by `all[name]`, under the rules above.
+
 #### Types and enum members
 
 **No open call reaches a TypeScript interface, type alias or enum member,** because none of them can be called. A type does not exist when the program runs. An enum member is a number or a string. So using one as a type or passing it on is no escape, and nor is passing on or loading a module that holds it. The other points still apply: an unresolved site with its name, a call by a computed name and evaluated code all count. A read such as `Side[key]` counts for an enum member if it is in the requested files. Its value cannot be called, so one from elsewhere brings no use there.
