@@ -149,15 +149,26 @@ fn key_of(edge: &Edge) -> (Position, crate::edges::EdgeKind, Option<&Target>) {
     (edge.name.at, edge.kind, target)
 }
 
-/// Sorted, with one edge for each site, kind and target. Of two without a target, the
-/// unresolved one stays, because it keeps an answer from being complete. Of two with the same
-/// target, the stronger claim stays.
+/// Sorted, with one edge for each site, kind and target: the store takes no more. Of two
+/// without a target, the unresolved one stays, because it keeps an answer from being complete.
+/// Of two with the same target, the stronger claim stays. `eval(k)()` has two calls in one
+/// place, and the one that evaluates code stays, since it may use anything.
 fn distinct(mut edges: Vec<Edge>) -> Vec<Edge> {
     let outside = |e: &Edge| e.outcome == Outcome::External;
+    let evaluates = |e: &Edge| {
+        matches!(
+            e.outcome,
+            Outcome::Unresolved {
+                reason: crate::edges::Reason::EvaluatedCode,
+                ..
+            }
+        )
+    };
     edges.sort_by(|a, b| {
         key_of(a)
             .cmp(&key_of(b))
             .then(outside(a).cmp(&outside(b)))
+            .then(evaluates(b).cmp(&evaluates(a)))
             .then(a.class.cmp(&b.class))
     });
     edges.dedup_by(|later, first| key_of(later) == key_of(first));
@@ -248,10 +259,14 @@ struct World<'a> {
     below_builtins: HashMap<(bool, &'a str), HashSet<&'a str>>,
     /// The names of the methods that traits declare.
     trait_methods: HashSet<&'a str>,
+    /// `eval`, `exec` and the names that a Python import gives to one of those.
+    evaluator_names: HashSet<&'a str>,
     /// The Python files that may bind names by means that the source does not show.
     binding_unseen: HashSet<usize>,
     /// The TypeScript classes that are written as a value, by the names of their members.
     unnamed: HashMap<&'a str, Vec<Rc<Unnamed>>>,
+    /// Whether a TypeScript class has a member whose name is not written out.
+    any_unread: bool,
     /// The keys of the lookup in hand.
     keys: RefCell<Vec<Key>>,
     lookups: RefCell<BTreeMap<Key, BTreeSet<Position>>>,
@@ -309,8 +324,10 @@ impl<'a> World<'a> {
             adrift: HashMap::new(),
             below_builtins: HashMap::new(),
             trait_methods: HashSet::new(),
+            evaluator_names: HashSet::new(),
             binding_unseen: HashSet::new(),
             unnamed: HashMap::new(),
+            any_unread: false,
             keys: RefCell::default(),
             lookups: RefCell::default(),
             folders: RefCell::default(),
@@ -616,7 +633,10 @@ impl<'a> World<'a> {
         self.adrift = self.classes_adrift();
         self.below_builtins = self.classes_below_builtins();
         self.trait_methods = self.methods_of_traits();
+        self.evaluator_names = self.names_of_evaluators();
         self.unnamed = self.unnamed_classes();
+        let mut scopes = self.files.iter().flat_map(|file| &file.facts.scopes);
+        self.any_unread = scopes.any(|s| s.unread_members || s.unread_statics);
     }
 
     fn note(&self, key: Key) {
@@ -846,6 +866,42 @@ mod tests {
                 assert!(long.len() > 200 * ways, "{what}, {ways} ways");
             }
         }
+    }
+
+    /// A name that a rename leads to only by the shorter of two ways round a ring of `*` imports.
+    /// The longer way is gone first, and reaches `t` with too few renames left to end. `t` is
+    /// asked again by the short way, so it may not count as asked for good (ZEXP-137).
+    #[test]
+    fn exp_cov_002_a_file_that_had_too_few_renames_left_is_asked_again() {
+        let mut files = vec![
+            (
+                "m".to_string(),
+                "from l1 import *\nfrom t import *\n".to_string(),
+            ),
+            ("t".to_string(), "from r1 import a as name\n".to_string()),
+            ("r1".to_string(), "from r2 import b as a\n".to_string()),
+            // The ring is closed here.
+            (
+                "r2".to_string(),
+                "from m import *\nfrom importlib import import_module as b\n".to_string(),
+            ),
+        ];
+        for i in 1..6 {
+            files.push((format!("l{i}"), format!("from l{} import *\n", i + 1)));
+        }
+        files.push(("l6".to_string(), "from t import *\n".to_string()));
+        let files = files.into_iter().map(|(name, source)| {
+            let path = format!("{name}.py");
+            let facts = extract(Grammar::from_path(&path).unwrap(), source.as_bytes());
+            (path, (source.into_bytes(), Some(facts)))
+        });
+        let project = Files(files.collect());
+        let world = World::new(&project);
+        let ask = |path: &str, depth| world.imported_name(world.by_path[path], 0, "name", depth);
+        let want = Some("importlib.import_module".to_string());
+        assert_eq!(ask("m.py", 0), want);
+        // The long way alone ends short.
+        assert_eq!(ask("l1.py", 1), None);
     }
 
     /// The same for the order of Python classes, where every class has both of the next two.

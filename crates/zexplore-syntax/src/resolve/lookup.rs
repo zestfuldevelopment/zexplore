@@ -760,6 +760,46 @@ impl<'a> World<'a> {
         dotted: &str,
         depth: u32,
     ) -> Option<String> {
+        self.renamed(file, scope, dotted, depth, &mut HashMap::new())
+    }
+
+    /// [`Self::imported_name`]. `failed` holds the files that were asked for a name and had
+    /// nothing, and the fewest renames that led there. Modules that import each other by `*` can
+    /// be reached in more ways than can be tried, and with no more renames left than before, a
+    /// file has nothing again. A file goes in once it has been asked, not before, so that what is
+    /// found, and by which way first, is as without the record.
+    fn renamed(
+        &self,
+        file: usize,
+        scope: ScopeId,
+        dotted: &str,
+        depth: u32,
+        failed: &mut HashMap<(usize, String), u32>,
+    ) -> Option<String> {
+        // Another file is asked only in its module scope, at a depth above 0.
+        if depth == 0 {
+            return self.renamed_here(file, scope, dotted, depth, failed);
+        }
+        let key = (file, dotted.to_string());
+        if failed.get(&key).is_some_and(|&at| at <= depth) {
+            return None;
+        }
+        let found = self.renamed_here(file, scope, dotted, depth, failed);
+        if found.is_none() {
+            let at = failed.entry(key).or_insert(depth);
+            *at = depth.min(*at);
+        }
+        found
+    }
+
+    fn renamed_here(
+        &self,
+        file: usize,
+        scope: ScopeId,
+        dotted: &str,
+        depth: u32,
+        failed: &mut HashMap<(usize, String), u32>,
+    ) -> Option<String> {
         if depth > MAX_RENAMES {
             return None;
         }
@@ -795,7 +835,7 @@ impl<'a> World<'a> {
                 let Item::File(of) = item else {
                     return None;
                 };
-                self.imported_name(of, 0, dotted, depth + 1)
+                self.renamed(of, 0, dotted, depth + 1, failed)
             });
         };
         bindings.iter().find_map(|binding| {
@@ -811,16 +851,28 @@ impl<'a> World<'a> {
                 None if local == Some(first) => first,
                 _ => &import.module,
             };
-            match self.python_module(file, module) {
+            let mut module = module.to_string();
+            let inside = joined([member, rest, None]);
+            let mut inside = inside.as_str();
+            // `run` after `from . import mid` or `import pkg.mid` is looked up in that file.
+            while let Some((next, after)) = inside.split_once('.') {
+                let dot = if module.ends_with('.') { "" } else { "." };
+                let deeper = format!("{module}{dot}{next}");
+                if !matches!(self.python_module(file, &deeper), Module::Found { .. }) {
+                    break;
+                }
+                (module, inside) = (deeper, after);
+            }
+            match self.python_module(file, &module) {
                 Module::Found {
                     item: Item::File(of),
                     ..
-                } => {
-                    let inside = joined([member, rest, None]);
-                    self.imported_name(of, 0, &inside, depth + 1)
-                }
+                } => self.renamed(of, 0, inside, depth + 1, failed),
                 Module::Found { .. } => None,
-                _ => Some(joined([Some(module), member, rest])),
+                _ => {
+                    let inside = Some(inside).filter(|i| !i.is_empty());
+                    Some(joined([Some(module.as_str()), inside, None]))
+                }
             }
         })
     }
@@ -1341,7 +1393,14 @@ impl<'a> World<'a> {
     }
 
     pub(super) fn is_python(&self, item: Item) -> bool {
-        matches!(item, Item::Def(f, _) if self.files[f].facts.language == Language::Python)
+        self.language_of(item) == Some(Language::Python)
+    }
+
+    fn language_of(&self, item: Item) -> Option<Language> {
+        match item {
+            Item::Def(f, _) => Some(self.files[f].facts.language),
+            _ => None,
+        }
     }
 
     /// The member of a Python class that its method resolution order reaches first, after
@@ -1611,7 +1670,9 @@ impl<'a> World<'a> {
                     above,
                     is_open,
                 });
-                for name in scope.names.keys() {
+                // No member is called by the empty name: it stands for one that is not read.
+                let unread = (scope.unread_members || scope.unread_statics).then_some("");
+                for name in scope.names.keys().map(String::as_str).chain(unread) {
                     all.entry(name).or_default().push(class.clone());
                 }
             }
@@ -1619,9 +1680,59 @@ impl<'a> World<'a> {
         all
     }
 
+    /// Whether a member whose name is not written out may take the place of `item` in what
+    /// counts as a `class`: in an object, or with `statics` on the class itself. It may stand in
+    /// a class below, or between `class` and the one that has `item`.
+    pub(super) fn may_be_unread(&self, class: Item, item: Item, statics: bool) -> bool {
+        if !self.any_unread {
+            return false;
+        }
+        let is_unread = |file: usize, body: usize| {
+            let scope = &self.files[file].facts.scopes[body];
+            match statics {
+                true => scope.unread_statics,
+                false => scope.unread_members,
+            }
+        };
+        let has_unread = |of: &Item| match *of {
+            Item::Def(f, d) => {
+                let definition = &self.files[f].facts.definitions[d];
+                let mut bodies = definition.body.iter().chain(&definition.merged);
+                bodies.any(|body| is_unread(f, *body))
+            }
+            _ => false,
+        };
+        let owner = match item {
+            Item::Def(f, d) => {
+                let facts = self.files[f].facts;
+                let around = facts.definitions[d].scope;
+                facts.scopes[around].definition.map(|o| Item::Def(f, o))
+            }
+            _ => None,
+        };
+        let done = owner.map_or_else(BTreeSet::new, |o| self.above(o));
+        if self.above(class).difference(&done).any(has_unread) {
+            return true;
+        }
+        let (mut seen, mut queue) = (BTreeSet::from([class]), vec![class]);
+        while let Some(ty) = queue.pop() {
+            for &below in self.subtypes.get(&ty).into_iter().flatten() {
+                if seen.insert(below) {
+                    if has_unread(&below) {
+                        return true;
+                    }
+                    queue.push(below);
+                }
+            }
+        }
+        let mut values = self.unnamed.get("").into_iter().flatten();
+        values.any(|one| one.above.contains(&class) && is_unread(one.file, one.body))
+    }
+
     /// What the classes written as a value that may be below `class` have as `name`.
     pub(super) fn unnamed_below(&self, class: Item, name: &str, of_statics: bool) -> Vec<Item> {
-        if self.is_python(class) {
+        // Only TypeScript writes a class as a value, and only a TypeScript class is below none.
+        if self.language_of(class) != Some(Language::TypeScript) {
             return Vec::new();
         }
         self.note(Key::AnywhereBelow(name.to_owned()));
@@ -1681,7 +1792,7 @@ impl<'a> World<'a> {
         let mut found = Vec::new();
         for one in adrift {
             // A known class above or below is none of these, and languages do not mix.
-            if self.is_python(one.class) != self.is_python(class)
+            if self.language_of(one.class) != self.language_of(class)
                 || above.contains(&one.class)
                 || one.before.contains(&class)
                 || one.after.contains(&class)
