@@ -1667,6 +1667,7 @@ fn exp_acc_002_a_default_without_a_name_is_not_linked_to_what_it_holds() {
         ("export default class { static load() {} }", "load"),
         ("export default class { field = 1; load() {} }", "field"),
         ("export default (class { load() {} });", "load"),
+        ("export default @sealed class { load() {} }", "load"),
         ("export default wrap(class { load() {} });", "load"),
         ("export default new (class { load() {} })();", "load"),
         ("export default function () { function load() {} }", "load"),
