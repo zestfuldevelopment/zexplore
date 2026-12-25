@@ -2586,3 +2586,553 @@ fn exp_cov_003_a_value_that_is_read_by_a_computed_name_and_kept_may_be_called_el
     }
     assert_eq!(wrong, [""; 0]);
 }
+
+/// `mid.ts` takes everything from `a.ts` with `export *`, and is handed on. What it exports itself
+/// under the same name hides the one from `a.ts`, if that is certainly a value.
+#[test]
+fn exp_cov_002_an_own_export_hides_what_a_star_export_would_bring() {
+    const MAIN: &str = "import * as m from './mid';\nregister(m);\n";
+    fn cases<'a>(all: &[(&'a str, &'a [(&'a str, &'a str)])], is_open: bool) -> Vec<Case<'a>> {
+        let cases = all
+            .iter()
+            .map(|(name, files)| (*name, *files, MAIN, is_open));
+        cases.collect()
+    }
+    let b = ("b.ts", "export function load() {}\n");
+    let c = ("c.ts", "export function load() {}\n");
+    let hidden: &[(&str, &[(&str, &str)])] = &[
+        (
+            "a function",
+            &[(
+                "mid.ts",
+                "export * from './a';\nexport function load() {}\n",
+            )],
+        ),
+        (
+            "a constant, before the star",
+            &[("mid.ts", "export const load = 1;\nexport * from './a';\n")],
+        ),
+        (
+            "a class",
+            &[("mid.ts", "export * from './a';\nexport class load {}\n")],
+        ),
+        (
+            "a list of names",
+            &[(
+                "mid.ts",
+                "export * from './a';\nfunction load() {}\nexport { load };\n",
+            )],
+        ),
+        (
+            "another function under this name",
+            &[(
+                "mid.ts",
+                "export * from './a';\nfunction other() {}\nexport { other as load };\n",
+            )],
+        ),
+        (
+            "from another file",
+            &[
+                b,
+                (
+                    "mid.ts",
+                    "export * from './a';\nexport { load } from './b';\n",
+                ),
+            ],
+        ),
+        (
+            "imported from another file",
+            &[
+                b,
+                (
+                    "mid.ts",
+                    "import { load } from './b';\nexport * from './a';\nexport { load };\n",
+                ),
+            ],
+        ),
+        (
+            "through one more star",
+            &[
+                (
+                    "low.ts",
+                    "export * from './a';\nexport function load() {}\n",
+                ),
+                ("mid.ts", "export * from './low';\n"),
+            ],
+        ),
+        (
+            "at the end of two stars",
+            &[
+                ("low.ts", "export * from './a';\n"),
+                (
+                    "mid.ts",
+                    "export * from './low';\nexport function load() {}\n",
+                ),
+            ],
+        ),
+    ];
+    let open: &[(&str, &[(&str, &str)])] = &[
+        (
+            "nothing of its own",
+            &[("mid.ts", "export * from './a';\n")],
+        ),
+        (
+            "another name",
+            &[(
+                "mid.ts",
+                "export * from './a';\nexport function read() {}\n",
+            )],
+        ),
+        (
+            "not exported",
+            &[("mid.ts", "export * from './a';\nfunction load() {}\n")],
+        ),
+        (
+            "its own under another name",
+            &[(
+                "mid.ts",
+                "export * from './a';\nfunction load() {}\nexport { load as read };\n",
+            )],
+        ),
+        (
+            "both, and the other one under another name",
+            &[(
+                "mid.ts",
+                "export * from './a';\nexport { load as read } from './a';\nexport function load() {}\n",
+            )],
+        ),
+        (
+            "both, and the module as a member",
+            &[(
+                "mid.ts",
+                "export * from './a';\nexport * as all from './a';\nexport function load() {}\n",
+            )],
+        ),
+        (
+            "only on one of two ways",
+            &[
+                (
+                    "low.ts",
+                    "export * from './a';\nexport function load() {}\n",
+                ),
+                ("mid.ts", "export * from './low';\nexport * from './a';\n"),
+            ],
+        ),
+        (
+            "two stars",
+            &[
+                c,
+                ("mid.ts", "export * from './a';\nexport * from './c';\n"),
+            ],
+        ),
+        (
+            "an interface",
+            &[("mid.ts", "export * from './a';\nexport interface load {}\n")],
+        ),
+        (
+            "a type alias",
+            &[("mid.ts", "export * from './a';\nexport type load = 1;\n")],
+        ),
+        (
+            "a type in a list of names",
+            &[(
+                "mid.ts",
+                "export * from './a';\ninterface load {}\nexport { load };\n",
+            )],
+        ),
+        (
+            "export type of a class",
+            &[(
+                "mid.ts",
+                "export * from './a';\nclass load {}\nexport type { load };\n",
+            )],
+        ),
+        (
+            "export { type a }",
+            &[
+                b,
+                (
+                    "mid.ts",
+                    "export * from './a';\nexport { type load } from './b';\n",
+                ),
+            ],
+        ),
+        (
+            "export type from another file",
+            &[
+                b,
+                (
+                    "mid.ts",
+                    "export * from './a';\nexport type { load } from './b';\n",
+                ),
+            ],
+        ),
+        (
+            "import type, then a list of names",
+            &[
+                b,
+                (
+                    "mid.ts",
+                    "import type { load } from './b';\nexport * from './a';\nexport { load };\n",
+                ),
+            ],
+        ),
+        (
+            "import { type a }, then a list of names",
+            &[
+                b,
+                (
+                    "mid.ts",
+                    "import { type load } from './b';\nexport * from './a';\nexport { load };\n",
+                ),
+            ],
+        ),
+        (
+            "from a file that has it from an export type",
+            &[
+                c,
+                ("b.ts", "export type { load } from './c';\n"),
+                (
+                    "mid.ts",
+                    "export * from './a';\nexport { load } from './b';\n",
+                ),
+            ],
+        ),
+        (
+            "from a namespace that is a type",
+            &[
+                c,
+                (
+                    "b.ts",
+                    "import type * as all from './c';\nexport import load = all.load;\n",
+                ),
+                (
+                    "mid.ts",
+                    "export * from './a';\nexport { load } from './b';\n",
+                ),
+            ],
+        ),
+        (
+            "declared",
+            &[(
+                "mid.ts",
+                "export * from './a';\nexport declare function load(): void;\n",
+            )],
+        ),
+        (
+            "declared, then a list of names",
+            &[(
+                "mid.ts",
+                "export * from './a';\ndeclare const load: any;\nexport { load };\n",
+            )],
+        ),
+        (
+            "declared in another file",
+            &[
+                ("b.ts", "export declare const load: any;\n"),
+                (
+                    "mid.ts",
+                    "export * from './a';\nexport { load } from './b';\n",
+                ),
+            ],
+        ),
+        (
+            "a const enum",
+            &[(
+                "mid.ts",
+                "export * from './a';\nexport const enum load { A }\n",
+            )],
+        ),
+        (
+            "a namespace with types only",
+            &[(
+                "mid.ts",
+                "export * from './a';\nexport namespace load { export type A = 1; }\n",
+            )],
+        ),
+        (
+            "from a package",
+            &[(
+                "mid.ts",
+                "export * from './a';\nexport { load } from 'pkg';\n",
+            )],
+        ),
+    ];
+    let mut wrong = wrong_of(&cases(hidden, false), TYPESCRIPT, TYPESCRIPT_RUN, "ts");
+    wrong.extend(wrong_of(
+        &cases(open, true),
+        TYPESCRIPT,
+        TYPESCRIPT_RUN,
+        "ts",
+    ));
+    // A description only says what another file has.
+    let described: &[Case] = &[(
+        "a description",
+        &[(
+            "mid.d.ts",
+            "export * from './a';\nexport function load(): void;\n",
+        )],
+        MAIN,
+        true,
+    )];
+    wrong.extend(wrong_of(described, TYPESCRIPT, TYPESCRIPT_RUN, "ts"));
+    // The parser does not know this form yet, and an error in the text has a reason of its own.
+    let files = [
+        ("a.ts", TYPESCRIPT),
+        c,
+        ("b.ts", "export type * from './c';\n"),
+        (
+            "mid.ts",
+            "export * from './a';\nexport { load } from './b';\n",
+        ),
+        ("main.ts", MAIN),
+    ];
+    let of_types = resolved("types", &files).ask(in_file("load", "a.ts"));
+    assert_eq!(of_types.status, Status::Partial);
+    // `default` never passes through a star, but no rule says so.
+    let default: &[Case] = &[(
+        "cautious: the default export",
+        &[("mid.ts", "export * from './a';\n")],
+        MAIN,
+        true,
+    )];
+    let module = "export default function load() {}\nexport function save() {}\n";
+    wrong.extend(wrong_of(default, module, TYPESCRIPT_RUN, "ts"));
+    assert_eq!(wrong, [""; 0]);
+}
+
+/// EXP-COV-003: some functions of the language do nothing but call what they are given. That is a
+/// call in another spelling, and an open one if no name stands for what is called.
+#[test]
+fn exp_cov_003_a_call_in_another_spelling_is_a_call() {
+    // Outside the requested files, or the place that hands the module on would be open by itself.
+    let is_open = |module: (&str, &str), hands_on: (&str, &str), main: (&str, &str)| {
+        let project = resolved("spelling", &[module, hands_on, main]);
+        let question = in_file("load", module.0);
+        let result = project.ask(with(question, "scope", json!(["app"])));
+        let is_named = unresolved(&result)
+            .0
+            .iter()
+            .any(|at| at.starts_with(main.0));
+        assert_eq!(
+            is_named,
+            result.status != Status::Complete,
+            "{main:?} {:?}",
+            gaps(&result)
+        );
+        is_named
+    };
+    let typescript = [
+        ("Reflect.apply(o.go, null, []);", true),
+        ("Reflect.apply(o['go'], null, []);", true),
+        ("Reflect.apply((o.go), null, []);", true),
+        ("Reflect.apply(/* now */ o.go, null, []);", true),
+        ("Reflect?.apply(o.go, null, []);", true),
+        ("globalThis.Reflect.apply(o.go, null, []);", true),
+        ("Reflect.construct(o.go, []);", true),
+        ("Function.prototype.call.call(o.go, null);", true),
+        ("Function.prototype.apply.call(o.go, null);", true),
+        ("const f = Reflect.apply; f(o.go, null, []);", true),
+        ("export const f = Reflect.apply;", true),
+        ("setTimeout(o.go);", false),
+        ("Reflect.has(o, 'go');", false),
+        ("Reflect.apply(Math.max, null, []);", true),
+    ];
+    let python = [
+        ("import operator\noperator.call(o.go)\n", true),
+        ("from operator import call\ncall(o.go)\n", true),
+        ("from operator import call as now\nnow(o.go)\n", true),
+        ("import operator\nKEEP = operator.call\n", true),
+        ("import operator\noperator.itemgetter(0)\n", false),
+        ("sorted([], key=o.go)\n", false),
+    ];
+    let mut wrong = vec![];
+    for (text, expected) in typescript {
+        let main = format!("declare const o: any;\n{text}\n");
+        let hands_on = "import * as ns from '../app/a';\nexport default ns;\n";
+        if is_open(
+            ("app/a.ts", TYPESCRIPT),
+            ("lib/all.ts", hands_on),
+            ("app/main.ts", &main),
+        ) != expected
+        {
+            wrong.push(format!("{text}: expected open = {expected}"));
+        }
+    }
+    for (text, expected) in python {
+        let hands_on = "import app.a\nALL = app.a\n";
+        if is_open(
+            ("app/a.py", PYTHON),
+            ("lib/all.py", hands_on),
+            ("app/main.py", text),
+        ) != expected
+        {
+            wrong.push(format!("{text}: expected open = {expected}"));
+        }
+    }
+    assert_eq!(wrong, [""; 0]);
+}
+
+/// EXP-COV-003, ZEXP-154: a value that another function calls is called, whether it is read by a
+/// written name or by a computed one. Beside a written name, a similarly named function that is not
+/// read stays complete.
+#[test]
+fn exp_cov_003_a_value_that_another_function_calls_is_called() {
+    let forms = [
+        "Reflect.apply(VALUE, null, []);",
+        "Function.prototype.call.call(VALUE, null);",
+        "Function.prototype.apply.call(VALUE, null);",
+        "Reflect.construct(VALUE, []);",
+    ];
+    let mut wrong = vec![];
+    for form in forms {
+        for (value, is_computed) in [("x.go", false), ("x[k]", true)] {
+            let text = form.replace("VALUE", value);
+            let take = format!("export function take(x: any, k: string) {{\n  {text}\n}}\n");
+            let project = resolved(
+                "called-by-another",
+                &[
+                    ("app/a.ts", "export function go() {}\n"),
+                    ("app/other.ts", "export function goAll() {}\n"),
+                    ("app/take.ts", &take),
+                    (
+                        "lib/main.ts",
+                        "import * as ns from '../app/a';\nimport { take } from '../app/take';\n\
+                         take(ns, process.argv[2]!);\n",
+                    ),
+                ],
+            );
+            let other = (!is_computed).then_some(("goAll", "app/other.ts", true));
+            for (name, file, is_complete) in [Some(("go", "app/a.ts", false)), other]
+                .into_iter()
+                .flatten()
+            {
+                let question = with(in_file(name, file), "scope", json!(["app"]));
+                let result = project.ask(question);
+                if (result.status == Status::Complete) != is_complete {
+                    wrong.push(format!("{text} {name}: {:?}", gaps(&result)));
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// EXP-COV-003: ways in which code reaches a function of its own module by a computed name. A rule
+/// that rules out such a call (ZE-M2) has to keep each of them open. Every one runs `load` in
+/// Python 3 or in Node, but for `eval('vars')()`, which gives the function's own names.
+#[test]
+fn exp_cov_003_a_module_reaches_its_own_functions_by_a_computed_name_in_many_ways() {
+    let python = [
+        "def g(k, v=vars()):\n    return v[k]()\n",
+        "def g(k, *, v=locals()):\n    return v[k]()\n",
+        "g = lambda k, v=vars(): v[k]()\n",
+        "def g(k):\n    return eval('globals()')[k]()\n",
+        "def g(k):\n    return eval('vars')()[k]()\n",
+        "def g(k):\n    return getattr(__loader__.load_module(__name__), k)()\n",
+    ];
+    let typescript = [
+        "const all = arguments[0];\nexport function g(k: string) { return all[k](); }\n",
+        "export function g(k: string) { return eval('exports')[k](); }\n",
+        "export function g(k: string) { return require('module')._cache[__filename].exports[k](); }\n",
+        "export function g(k: string) { return (module as any).constructor._cache[__filename].exports[k](); }\n",
+    ];
+    let mut wrong = vec![];
+    for form in python {
+        let main = format!("from lib.own import load\n{form}");
+        let project = resolved(
+            "own-names",
+            &[
+                ("lib/own.py", "def load():\n    pass\n"),
+                ("lib/other.py", "def load_all():\n    pass\n"),
+                ("lib/reg.py", &main),
+            ],
+        );
+        if project.ask(in_file("load", "lib/own.py")).status == Status::Complete {
+            wrong.push(form);
+        }
+    }
+    for form in typescript {
+        let main = format!("export function load() {{}}\nexport function loadAll() {{}}\n{form}");
+        let project = resolved("own-names", &[("lib/own.ts", &main)]);
+        if project.ask(in_file("load", "lib/own.ts")).status == Status::Complete {
+            wrong.push(form);
+        }
+    }
+    assert_eq!(wrong, [""; 0]);
+}
+
+/// EXP-COV-002: the path of an `export *` is no name that the file takes. `lib` in
+/// `export * from 'lib'` must not be taken for `export { lib }`, or a file further up that exports
+/// its own `lib` would seem to hide what the star brings. A similarly named function beside it
+/// stays complete, and the function's own name still hides.
+#[test]
+fn exp_cov_002_the_path_of_a_star_export_is_no_name_that_it_brings() {
+    // The path as written, and another export with the same name.
+    let paths = [
+        ("a package", "lib", "export const lib = 1;\n"),
+        ("a tsconfig alias", "shared", "export const shared = 1;\n"),
+        ("a path from the base folder", "a", "export const a = 1;\n"),
+        (
+            "a relative path",
+            "./a",
+            "const q = 1;\nexport { q as './a' };\n",
+        ),
+        (
+            "a path that is `default`",
+            "default",
+            "const q = 1;\nexport { q as default };\n",
+        ),
+    ];
+    let own_name = "export function load() {}\n";
+    let mut wrong = vec![];
+    for (name, path, same_name) in paths {
+        let (file, mid, top, c, other) = match path {
+            "lib" => (
+                "pkg/lib/index.ts",
+                "pkg/app/mid.ts",
+                "pkg/app/top.ts",
+                "pkg/app/c.ts",
+                "pkg/app/other.ts",
+            ),
+            "default" => ("default.ts", "mid.ts", "top.ts", "c.ts", "other.ts"),
+            _ => ("a.ts", "mid.ts", "top.ts", "c.ts", "other.ts"),
+        };
+        for (further_down, is_open) in [(same_name, true), (own_name, false)] {
+            let star = format!("export * from '{path}';\n");
+            let above = format!("export * from './mid';\n{further_down}");
+            let project = resolved(
+                "star-path",
+                &[
+                    (file, "export function load() {}\n"),
+                    (
+                        "package.json",
+                        "{\"private\":true,\"workspaces\":[\"pkg/*\"]}",
+                    ),
+                    (
+                        "pkg/lib/package.json",
+                        "{\"name\":\"lib\",\"main\":\"index.ts\"}",
+                    ),
+                    (
+                        "tsconfig.json",
+                        "{\"compilerOptions\":{\"baseUrl\":\".\",\
+                         \"paths\":{\"shared\":[\"./a\"]}}}",
+                    ),
+                    (mid, &star),
+                    (top, &above),
+                    (c, "import * as m from './top';\nregister(m);\n"),
+                    (other, "export function loadAll() {}\nloadAll();\n"),
+                ],
+            );
+            let result = project.ask(in_file("load", file));
+            if (result.status != Status::Complete) != is_open {
+                wrong.push(format!("{name}, {further_down:?}: {:?}", result.status));
+            }
+            let beside = project.ask(in_file("loadAll", other));
+            if beside.status != Status::Complete {
+                wrong.push(format!("{name}, the neighbour: {:?}", gaps(&beside)));
+            }
+        }
+    }
+    assert_eq!(wrong, [""; 0]);
+}

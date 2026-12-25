@@ -11,7 +11,7 @@ use unicode_normalization::UnicodeNormalization;
 use zexplore_syntax::edges::{Edge, EdgeKind, Outcome, Reason, Target};
 use zexplore_syntax::evidence::EvidenceClass;
 use zexplore_syntax::facts::{
-    Declaration, Definition, FileFacts, Gaps, Lines, Position, SymbolKind, Token,
+    Declaration, Definition, FileFacts, Gaps, Import, Language, Lines, Position, SymbolKind, Token,
 };
 use zexplore_syntax::resolve::FolderUse;
 
@@ -130,6 +130,29 @@ CREATE TABLE IF NOT EXISTS computed_member(
     number INTEGER NOT NULL,
     -- 1 for an item of a collection, which is no member.
     item INTEGER NOT NULL,
+    PRIMARY KEY (file, line, column)
+) WITHOUT ROWID;
+-- Where a TypeScript file writes `export * from`. The edge there has the path for a name.
+CREATE TABLE IF NOT EXISTS star(
+    file INTEGER NOT NULL REFERENCES file DEFERRABLE INITIALLY DEFERRED,
+    line INTEGER NOT NULL,
+    column INTEGER NOT NULL,
+    PRIMARY KEY (file, line, column)
+) WITHOUT ROWID;
+-- What a TypeScript file with an `export *` exports itself, by the name that others import and the
+-- place where the file writes its own name for it.
+CREATE TABLE IF NOT EXISTS own_export(
+    file INTEGER NOT NULL REFERENCES file DEFERRABLE INITIALLY DEFERRED,
+    name TEXT NOT NULL,
+    line INTEGER NOT NULL,
+    column INTEGER NOT NULL,
+    PRIMARY KEY (file, name, line, column)
+) WITHOUT ROWID;
+-- The names in TypeScript that stand for nothing when the code runs.
+CREATE TABLE IF NOT EXISTS erased(
+    file INTEGER NOT NULL REFERENCES file DEFERRABLE INITIALLY DEFERRED,
+    line INTEGER NOT NULL,
+    column INTEGER NOT NULL,
     PRIMARY KEY (file, line, column)
 ) WITHOUT ROWID;
 -- The names of constants whose value is written out.
@@ -437,6 +460,9 @@ impl Update<'_> {
             "import_place",
             "computed_member",
             "written_constant",
+            "own_export",
+            "star",
+            "erased",
         ];
         self.clear(id, &by_file)?;
         let modules = facts.map(|facts| &*facts.modules);
@@ -486,6 +512,24 @@ impl Update<'_> {
                     place.is_number,
                     place.is_item
                 ])?;
+        }
+        for at in modules.iter().flat_map(|m| &m.erased) {
+            self.0
+                .prepare_cached("INSERT INTO erased VALUES (?, ?, ?)")?
+                .execute(params![id, at.line, at.column])?;
+        }
+        for at in facts.map(star_exports).unwrap_or_default() {
+            self.0
+                .prepare_cached("INSERT OR IGNORE INTO star VALUES (?, ?, ?)")?
+                .execute(params![id, at.line, at.column])?;
+        }
+        for (name, at) in facts
+            .map(|f| own_exports(&file.path, f))
+            .unwrap_or_default()
+        {
+            self.0
+                .prepare_cached("INSERT OR IGNORE INTO own_export VALUES (?, ?, ?, ?)")?
+                .execute(params![id, name, at.line, at.column])?;
         }
         for at in facts.iter().flat_map(|facts| &facts.computed.constants) {
             self.0
@@ -650,6 +694,9 @@ impl Update<'_> {
             "import_place",
             "computed_member",
             "written_constant",
+            "own_export",
+            "star",
+            "erased",
             "outside_import",
             "folder_use",
             "whole_name",
@@ -1033,14 +1080,15 @@ fn first_sites(
 }
 
 /// The files that export this target again, and with `imports` also those that import it, as the
-/// target or as a candidate. Each comes once for each name that it gives the target, and without one
-/// for `export * from "./a"`. Far fewer rows
-/// than all the sites of a module that much code uses.
+/// target or as a candidate. Each comes once for each name that it gives the target, and says
+/// whether it does so by `export *`. The name is then none for a relative path, and otherwise the
+/// path, which is no name that anybody takes. Far fewer rows than all the sites of a module that
+/// much code uses.
 pub(super) fn offered_by(
     db: &Connection,
     target: DefinitionKey,
     imports: bool,
-) -> Result<Vec<(String, Option<String>)>, OpenError> {
+) -> Result<Vec<(String, Option<String>, bool)>, OpenError> {
     let again = number(&KINDS, EdgeKind::ReExports);
     let taken = match imports {
         true => number(&KINDS, EdgeKind::Imports),
@@ -1048,21 +1096,94 @@ pub(super) fn offered_by(
     };
     // An import that is local to a function is no name of the module.
     let mut find = db.prepare_cached(
-        "SELECT f.path, COALESCE(e.alias, iif(e.name GLOB '.*', NULL, e.name)) FROM edge e JOIN file f ON f.id = e.file
+        "SELECT f.path, COALESCE(e.alias, iif(e.name GLOB '.*', NULL, e.name)),
+         EXISTS(SELECT 1 FROM star s WHERE s.file = e.file AND s.line = e.line AND s.column = e.column)
+         FROM edge e JOIN file f ON f.id = e.file
          WHERE e.target = ?1 AND e.kind IN (?2, ?3)
          AND NOT EXISTS(SELECT 1 FROM import_place p WHERE p.file = e.file
                         AND p.line = e.line AND p.column = e.column AND NOT p.held)
          UNION
-         SELECT f.path, COALESCE(e.alias, iif(e.name GLOB '.*', NULL, e.name)) FROM candidate c
+         SELECT f.path, COALESCE(e.alias, iif(e.name GLOB '.*', NULL, e.name)),
+         EXISTS(SELECT 1 FROM star s WHERE s.file = e.file AND s.line = e.line AND s.column = e.column)
+         FROM candidate c
          JOIN edge e USING (file, line, column, kind, n) JOIN file f ON f.id = e.file
          WHERE c.target = ?1 AND e.kind IN (?2, ?3)
          AND NOT EXISTS(SELECT 1 FROM import_place p WHERE p.file = e.file
                         AND p.line = e.line AND p.column = e.column AND NOT p.held)",
     )?;
     let paths = find.query_map(params![target.0, again, taken], |r| {
-        Ok((r.get(0)?, r.get(1)?))
+        Ok((r.get(0)?, r.get(1)?, r.get(2)?))
     })?;
     Ok(paths.collect::<Result<_, _>>()?)
+}
+
+/// Where a TypeScript file writes `export * from`.
+fn star_exports(facts: &FileFacts) -> Vec<Position> {
+    let is_star = |i: &&Import| i.re_export && i.local_name.is_none() && i.member.is_none();
+    match facts.language {
+        Language::TypeScript => facts.imports.iter().filter(is_star).map(|i| i.at).collect(),
+        _ => Vec::new(),
+    }
+}
+
+/// What a file with an `export *` exports itself, which hides the same name there: each name, and
+/// where the edge or the definition of its own stands. A `.d.ts` only describes another file.
+fn own_exports<'f>(path: &str, facts: &'f FileFacts) -> Vec<(&'f str, Position)> {
+    let is_star = |i: &Import| i.re_export && i.scope == 0 && i.local_name.is_none();
+    if facts.language != Language::TypeScript
+        || [".d.ts", ".d.mts", ".d.cts"]
+            .iter()
+            .any(|end| path.ends_with(end))
+        || !facts.imports.iter().any(is_star)
+    {
+        return Vec::new();
+    }
+    let declared = facts.exports.iter().filter(|e| e.scope == 0);
+    let declared = declared.map(|e| (e.exported.text.as_str(), e.local.at));
+    let again = facts.imports.iter().filter(|i| i.re_export && i.scope == 0);
+    let again = again.filter_map(|i| Some((i.local_name.as_ref()?.text.as_str(), i.at)));
+    let erased = &facts.modules.erased;
+    let all = declared.chain(again).filter(|(_, at)| !erased.contains(at));
+    all.collect()
+}
+
+/// Whether the file certainly exports a value of its own by this name, so that no `export *` in it
+/// brings another one.
+///
+/// If the name stands for a type, the compiler can drop the line, and the other one is there when
+/// the code runs. So the definition has to be a value, and no edge to it or to a whole module may
+/// come from an `export type` or `import type`, because the name can come by way of that.
+pub(super) fn hides(db: &Connection, path: &str, name: &str) -> Result<bool, OpenError> {
+    let values = [
+        SymbolKind::Function,
+        SymbolKind::Class,
+        SymbolKind::Constant,
+        SymbolKind::Variable,
+    ]
+    .map(|kind| format!("'{}'", word(kind)))
+    .join(", ");
+    let again = number(&KINDS, EdgeKind::ReExports);
+    let mut find = db.prepare_cached(&format!(
+        "SELECT EXISTS(
+             SELECT 1 FROM own_export o JOIN file f ON f.id = o.file
+             WHERE f.path = ?1 AND o.name = ?2 AND (
+                 EXISTS(SELECT 1 FROM definition d
+                        WHERE (d.file, d.line, d.column) = (o.file, o.line, o.column)
+                        AND d.kind IN ({values}))
+                 OR EXISTS(SELECT 1 FROM edge e JOIN definition d ON d.id = e.target
+                           WHERE (e.file, e.line, e.column) = (o.file, o.line, o.column)
+                           AND e.outcome = {EXACT} AND d.kind IN ({values})
+                           AND NOT EXISTS(SELECT 1 FROM erased r
+                                          WHERE (r.file, r.line, r.column) = (d.file, d.line, d.column))
+                           AND NOT EXISTS(SELECT 1 FROM edge t
+                                          JOIN erased r USING (file, line, column)
+                                          WHERE t.target = d.id))))
+         AND NOT EXISTS(
+             SELECT 1 FROM erased r JOIN edge t USING (file, line, column)
+             JOIN definition m ON m.id = t.target
+             WHERE t.kind = {again} AND m.qualified_name = '')"
+    ))?;
+    Ok(find.query_row([path, name], |r| r.get(0))?)
 }
 
 /// The places that import this definition, or may, under a name that can be had without being
