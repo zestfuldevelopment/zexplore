@@ -1,0 +1,580 @@
+# ZE-M1 gate evidence (draft)
+
+**On tellus, tokio, glm-acp-agent and django the median of `references` alone is over 100 ms** (141, 125, 149 and 160 ms; release build, Linux ARM64, shared machine, one run, preliminary), although all nine whole-list medians, which decide [EXP-PERF-001](#exp-perf-001-speed), are under 100 ms.
+
+This is a draft for review. It changes no status: all 19 ZE-M1 rows stay **Pending** in the [verification matrix](../verification-matrix.md). Nothing here has been reviewed as evidence. The tests' pull requests were reviewed, which is not the same.
+
+[Open points](#said-openly) · [Runs and hosts](#runs-and-hosts) · [Summary](#summary) · [Rows](#rows) · [What still lacks](#rows-that-still-lack-evidence)
+
+## Said openly
+
+1. **TypeScript misses its floor for complete answers: 13 of 16, target at least 15.** The floors test passes because it lists the three misses as known failures. A green run is therefore not a met floor. The project owner decides what ZE-M1 does about it (ZEXP-116). PR 136, which would add the missing rule, is a draft and not in the candidate, because a false `complete` came from the rule itself.
+2. **Speed, `references` alone:** over 100 ms on four repositories, as above. tokio's 95th percentile is "none", because three of its answers are wrong.
+3. **At most 20 changed files are named.** A longer list says that it is incomplete and gives no total (EXP-FRESH-004, explore-lead's decision on ZEXP-68, 2026-12-25). Giving the total is ZEXP-175, in ZE-M2.
+4. **The candidate can answer `complete` and be wrong.** These forms are known, have open tickets and were left for after ZE-M1 by explore-lead's decisions. The list is what was found on the board tonight, not a proof that there are no others:
+   - `super()` below a base written inline as `Annotated[A, …]` leaves the call out (ZEXP-167).
+   - A call through a class name or `super` past a class with a computed member name is linked as certain (ZEXP-169).
+   - A relative TypeScript import with two possible files is linked to one, and in some forms the other reads `complete` (ZEXP-164).
+   - A package that names a different source per platform or format is linked to one, and the other's answer can be `complete` (ZEXP-165).
+   - Rare ways in which something from outside is an object of the project, such as a write that does not name its target, a test that replaces a module, or text that is run (ZEXP-149).
+   - Rare ways of loading by name (ZEXP-152), and a loading module passed on under another name by a project file (ZEXP-144, reasoned from the rule and not run).
+
+   The floors of EXP-ACC-005 measure only the labelled fixtures, so "no wrong" there says nothing about forms outside them. [Graph semantics](../design/graph-semantics.md) states the rules and their limits.
+5. **Moved to ZE-M2:**
+   - `status` listing this repository's leftover index files (EXP-RES-008), by explore-lead's decision on ZEXP-68, 2026-12-25. `status` arrives in ZE-M2 in the [architecture](../architecture.md), and the matrix's text was changed in PR 152. The requirement did not change and the listing stays required.
+   - The total number of changed files (ZEXP-175), by the same day's decision.
+   - The forms in point 4 (ZEXP-144, 149, 152, 164, 165, 167, 169), by explore-lead's decisions.
+   - Already in the matrix before this: a `status` request beside a query (EXP-FRESH-005), evidence classes for callers and paths (EXP-ACC-006) and scores for calls (EXP-ACC-005).
+6. **Many engine tests write their index by hand.** They give the index the labelled or literal references and check what the engine answers from them. They do not show that the resolver finds those references. Each table below says so where it matters.
+
+## Runs and hosts
+
+**Revision.** The candidate is `0b501e36115f1f7dbaebe02981ba15d76ba1891c`. Tests that arrived with PR 154 are marked † and were run at `c73a65a74df9adc433bb4ce2d8b6f9db13fff71a`. No engine source differs between the two: only three test files changed (`zexplore-index/src/store/tests.rs`, `store/process_tests.rs`, `zexplore/src/engine_tests.rs`). The digest of the rules covers test files, so a build of the later commit names its indexes and its producer version differently.
+
+| Run | Commit | What ran | Result |
+| --- | --- | --- | --- |
+| [checks 51847121329](https://github.com/zestfuldevelopment/zexplore/actions/runs/51847121329) | candidate | workspace and corpus tool tests on four hosts, engine tests without a network | open ¹: 1 of 4 host jobs finished, both session-test jobs passed |
+| [standalone 51847121334](https://github.com/zestfuldevelopment/zexplore/actions/runs/51847121334) | candidate | clone, build, install and declared demonstrations on four hosts | success |
+| [checks 51848136368](https://github.com/zestfuldevelopment/zexplore/actions/runs/51848136368) | `c73a65a` | as above | success, all seven jobs |
+| local, reference host (ZEXP-141, row 1) | candidate | workspace tests and fixture floors, debug build, 21:03–21:18 UTC | 741 passed, 0 failed, 5 ignored; floors 5 passed |
+
+The candidate's first `checks` run was cancelled in GitHub's queue before any job ran. It was run again on the same commit.
+
+| Host (GitHub-hosted) | OS and image | CPUs | Filesystem | Case-sensitive | Unicode spellings stay apart |
+| --- | --- | ---: | --- | --- | --- |
+| Linux ARM64 | Linux 7.0, ubuntu24-arm64 20261213.212.1 | 4 | ext4 | yes | yes |
+| Linux x86-64 | Linux 7.0, ubuntu24 20261129.29.1 | 4 | ext4 | yes | yes |
+| macOS ARM64 | Darwin 25.6.0, macos26 20261215.0569.1 | 3 | APFS | no | no |
+| Windows x86-64 | Windows 10.0.26100, win25-vs2026 20261213.340.1 | 4 | NTFS | no | yes |
+
+- **Toolchain:** rustc 1.100.1, debug builds.
+- **Parsers and store** (`Cargo.lock`): tree-sitter 0.27.3 with the Python 0.25.0, Rust 0.24.2 and TypeScript 0.23.2 grammars; rusqlite 0.44.0.
+- **Checkout line endings:** every host checks out with `core.autocrlf=true` and checks that no byte of the repository was rewritten. Tests that need CRLF write it themselves.
+- **Reference host:** Linux ARM64, 20 cores, shared.
+
+**Without a network** the hosted runs repeat the engine's own tests (`cargo test -p zexplore --lib`, without the large table of forms). Linux uses an empty network namespace and macOS a sandbox profile, both for the whole process tree. Windows uses a firewall rule on the test program's path, which does not cover the `git` that it starts. The crate's integration tests and the other crates' tests are **not** run without a network.
+
+| Host | Candidate | `c73a65a` |
+| --- | --- | --- |
+| Linux ARM64 | open ¹ | 243 passed, 3 ignored |
+| Linux x86-64 | 241 passed, 3 ignored | 243 passed, 3 ignored |
+| macOS ARM64 | open ¹ | 243 passed, 3 ignored |
+| Windows x86-64 | open ¹ | 242 passed, 3 ignored |
+
+**Reading the tables.** `ok`: the test ran in that host's job and passed. ¹ open: the candidate's job had not finished when this was written; explore-index fills it in. ² not built: the test is compiled for other systems only, so that host has no evidence from it.
+
+## Summary
+
+"Record only" means that no missing test, figure or decision was found: what is left is the candidate's hosted results where marked open, and review.
+
+| Row | Missing, besides review |
+| --- | --- |
+| [ACC-001](#exp-acc-001-definitions-by-identity) | record only |
+| [ACC-002](#exp-acc-002-references-and-text-matches) | record only; known wrong link ZEXP-169 |
+| [FRESH-001](#exp-fresh-001-rename-and-deletion) | record only |
+| [ACC-005](#exp-acc-005-scores-on-the-labelled-fixtures) | published scores of the candidate; decision on TypeScript |
+| [ACC-006](#exp-acc-006-evidence-class-and-producer) | record only |
+| [FRESH-002](#exp-fresh-002-revision-and-configuration) | three clauses: revision switch, parser configuration, settings change in scope |
+| [FRESH-004](#exp-fresh-004-current-bytes-or-named-stale-files) | record only, under the ruling on 20 names |
+| [FRESH-005](#exp-fresh-005-snapshot-digest) | record only |
+| [EVD-001](#exp-evd-001-citations) | record only |
+| [PERF-001](#exp-perf-001-speed) | synthetic-set tests, published run, other hosts, harness in the repository |
+| [PERF-002](#exp-perf-002-reuse) | parser configuration; re-resolved references counted |
+| [PRIV-001](#exp-priv-001-offline-and-nothing-executed) | a decision whether the marker must also pass through the updater |
+| [DET-001](#exp-det-001-stable-order) | record only |
+| [RES-001](#exp-res-001-atomic-publication) | record only |
+| [RES-006](#exp-res-006-locks-and-last-use) | read-only location on Windows |
+| [RES-008](#exp-res-008-versions) | no write access on Windows |
+| [PLAT-002](#exp-plat-002-names-across-filesystems) | engine citations of two spellings that both exist on disk |
+| [PLAT-003](#exp-plat-003-lf-and-crlf) | record only |
+| [PLAT-004](#exp-plat-004-replacement-and-concurrent-readers) | explicit retry reaches the store's caller, not a query's |
+
+## Rows
+
+### EXP-ACC-001: definitions by identity
+
+- **Method** ([matrix](../verification-matrix.md#ze-m1)): use duplicate names in two modules and check the chosen declaration and line.
+- **Component:** symbol resolver (`zexplore-syntax`), updater and store (`zexplore-index`), engine (`zexplore`).
+- **Revision:** `0b501e3`; tests marked † at `c73a65a`.
+- **Fixture:** the 16 labelled fixtures in `corpus/fixtures`, the review cases of `zexplore-syntax`, and small projects that the tests write, each with two functions of one name.
+- **Expected:** both declarations of a name, each with its own path and line, and no use of one listed for the other.
+- **Observed:** as expected where `ok`.
+- **Environment and date:** the [hosts and runs](#runs-and-hosts) above, 2026-12-25.
+- **Reviewer:** open (explore-review).
+- **Not shown:** nothing the method asks for.
+
+| Test | What it shows | Linux ARM64 | Linux x86-64 | macOS ARM64 | Windows x86-64 |
+| --- | --- | --- | --- | --- | --- |
+| [`exp_acc_001_every_labelled_definition_is_found_where_it_is_labelled`](https://github.com/zestfuldevelopment/zexplore/blob/0b501e36115f1f7dbaebe02981ba15d76ba1891c/crates/zexplore-syntax/tests/extract.rs#L58)<br>`zexplore-syntax/tests/extract.rs` | parser: each labelled symbol of the fixtures, at its line, column and extent | open ¹ | ok | open ¹ | open ¹ |
+| [`exp_acc_001_the_fixtures_have_no_wrong_and_no_overclaimed_edge`](https://github.com/zestfuldevelopment/zexplore/blob/0b501e36115f1f7dbaebe02981ba15d76ba1891c/crates/zexplore-syntax/tests/resolve.rs#L269)<br>`zexplore-syntax/tests/resolve.rs` | resolver: its edges against the labels | open ¹ | ok | open ¹ | open ¹ |
+| [`exp_acc_001_each_case_of_the_review_gives_its_labelled_answer`](https://github.com/zestfuldevelopment/zexplore/blob/0b501e36115f1f7dbaebe02981ba15d76ba1891c/crates/zexplore-syntax/tests/resolve.rs#L1474)<br>`zexplore-syntax/tests/resolve.rs` | resolver: two similarly named symbols, the answer at each listed site | open ¹ | ok | open ¹ | open ¹ |
+| [`exp_acc_001_two_functions_of_one_name_keep_their_own_references`](https://github.com/zestfuldevelopment/zexplore/blob/0b501e36115f1f7dbaebe02981ba15d76ba1891c/crates/zexplore-index/src/store/tables_tests.rs#L213)<br>`zexplore-index/src/store/tables_tests.rs` | store: `parse_config` at `src/config.py:3` and `src/legacy.py:7`, each with its own references (index written by hand) | open ¹ | ok | open ¹ | open ¹ |
+| [`exp_evd_001_every_citation_of_the_fixtures_reopens_as_what_it_is_said_to_be`](https://github.com/zestfuldevelopment/zexplore/blob/0b501e36115f1f7dbaebe02981ba15d76ba1891c/crates/zexplore/tests/citations.rs#L215)<br>`zexplore/tests/citations.rs` | updater, resolver and engine: each returned symbol matches its labelled extent | open ¹ | ok | open ¹ | open ¹ |
+| [`exp_acc_001_answers_agree_with_the_labels_of_the_fixtures`](https://github.com/zestfuldevelopment/zexplore/blob/0b501e36115f1f7dbaebe02981ba15d76ba1891c/crates/zexplore/src/engine_tests.rs#L401)<br>`zexplore/src/engine_tests.rs` | engine: the sites of each symbol, from an index that holds the labelled edges | open ¹ | ok | open ¹ | open ¹ |
+| [`exp_acc_001_two_symbols_with_one_name_stay_apart`](https://github.com/zestfuldevelopment/zexplore/blob/0b501e36115f1f7dbaebe02981ba15d76ba1891c/crates/zexplore/tests/contract.rs#L326)<br>`zexplore/tests/contract.rs` | result format only: the symbols are built from the labels, and nothing is resolved | open ¹ | ok | open ¹ | open ¹ |
+
+### EXP-ACC-002: references and text matches
+
+- **Method** ([matrix](../verification-matrix.md#ze-m1)): compare a real call, a comment and a shadowing local against labelled occurrences.
+- **Component:** reference engine: resolver and engine.
+- **Revision:** `0b501e3`; tests marked † at `c73a65a`.
+- **Fixture:** the labelled fixtures, and source that the tests write.
+- **Expected:** a real call is a reference; a comment, a string and a shadowed name are not.
+- **Observed:** as expected where `ok`.
+- **Environment and date:** the [hosts and runs](#runs-and-hosts) above, 2026-12-25.
+- **Reviewer:** open (explore-review).
+- **Not shown:** nothing the method asks for. ZEXP-169 is a form outside the fixtures where a reference is called certain and can be wrong ([said openly](#said-openly), 4).
+
+| Test | What it shows | Linux ARM64 | Linux x86-64 | macOS ARM64 | Windows x86-64 |
+| --- | --- | --- | --- | --- | --- |
+| [`exp_acc_002_a_comment_a_string_and_a_hidden_local_are_no_edge`](https://github.com/zestfuldevelopment/zexplore/blob/0b501e36115f1f7dbaebe02981ba15d76ba1891c/crates/zexplore-syntax/tests/resolve.rs#L1287)<br>`zexplore-syntax/tests/resolve.rs` | resolver: a call in a comment, in a string and of a shadowing local gives no edge to the function | open ¹ | ok | open ¹ | open ¹ |
+| [`exp_acc_002_python_names_are_bound_where_python_binds_them`](https://github.com/zestfuldevelopment/zexplore/blob/0b501e36115f1f7dbaebe02981ba15d76ba1891c/crates/zexplore-syntax/tests/scopes.rs#L50)<br>`zexplore-syntax/tests/scopes.rs` | parser: which names are local | open ¹ | ok | open ¹ | open ¹ |
+| [`exp_acc_002_typescript_names_are_bound_where_typescript_binds_them`](https://github.com/zestfuldevelopment/zexplore/blob/0b501e36115f1f7dbaebe02981ba15d76ba1891c/crates/zexplore-syntax/tests/scopes.rs#L336)<br>`zexplore-syntax/tests/scopes.rs` | the same for TypeScript | open ¹ | ok | open ¹ | open ¹ |
+| [`exp_acc_002_rust_names_are_bound_where_rust_binds_them`](https://github.com/zestfuldevelopment/zexplore/blob/0b501e36115f1f7dbaebe02981ba15d76ba1891c/crates/zexplore-syntax/tests/scopes.rs#L121)<br>`zexplore-syntax/tests/scopes.rs` | the same for Rust | open ¹ | ok | open ¹ | open ¹ |
+| [`exp_acc_001_the_fixtures_have_no_wrong_and_no_overclaimed_edge`](https://github.com/zestfuldevelopment/zexplore/blob/0b501e36115f1f7dbaebe02981ba15d76ba1891c/crates/zexplore-syntax/tests/resolve.rs#L269)<br>`zexplore-syntax/tests/resolve.rs` | resolver against the labelled occurrences | open ¹ | ok | open ¹ | open ¹ |
+| [`exp_acc_005_the_engine_meets_the_floors_on_the_fixtures`](https://github.com/zestfuldevelopment/zexplore/blob/0b501e36115f1f7dbaebe02981ba15d76ba1891c/crates/zexplore-ask/tests/floors.rs#L108)<br>`zexplore-ask/tests/floors.rs` | updater, resolver and engine: no wrong reference against the labels | open ¹ | ok | open ¹ | open ¹ |
+
+### EXP-FRESH-001: rename and deletion
+
+- **Method** ([matrix](../verification-matrix.md#ze-m1)): rename an exported function, delete a caller and compare incremental output with a clean rebuild.
+- **Component:** index updater (`zexplore-index`).
+- **Revision:** `0b501e3`; tests marked † at `c73a65a`.
+- **Fixture:** projects that the tests write, in Python, TypeScript and Rust.
+- **Expected:** no stale definition or edge; the updated index holds the same rows as a clean build.
+- **Observed:** as expected where `ok`.
+- **Environment and date:** the [hosts and runs](#runs-and-hosts) above, 2026-12-25.
+- **Reviewer:** open (explore-review).
+- **Not shown:** nothing the method asks for. "Output" is compared as the stored rows, not as query answers.
+
+| Test | What it shows | Linux ARM64 | Linux x86-64 | macOS ARM64 | Windows x86-64 |
+| --- | --- | --- | --- | --- | --- |
+| [`exp_fresh_001_an_edit_changes_the_answers_in_files_that_did_not_change`](https://github.com/zestfuldevelopment/zexplore/blob/0b501e36115f1f7dbaebe02981ba15d76ba1891c/crates/zexplore-index/src/update/tests.rs#L241)<br>`zexplore-index/src/update/tests.rs` | the method as written: an exported function is renamed and a caller file removed; the index equals a clean build | open ¹ | ok | open ¹ | open ¹ |
+| [`exp_fresh_001_random_edits_equal_a_clean_build_1`](https://github.com/zestfuldevelopment/zexplore/blob/0b501e36115f1f7dbaebe02981ba15d76ba1891c/crates/zexplore-index/src/update/tests.rs#L418)<br>`zexplore-index/src/update/tests.rs` | random writes, deletions, renames and settings changes, 30 steps, equal after each (seed 1) | open ¹ | ok | open ¹ | open ¹ |
+| [`exp_fresh_001_random_edits_equal_a_clean_build_2`](https://github.com/zestfuldevelopment/zexplore/blob/0b501e36115f1f7dbaebe02981ba15d76ba1891c/crates/zexplore-index/src/update/tests.rs#L422)<br>`zexplore-index/src/update/tests.rs` | seed 2 | open ¹ | ok | open ¹ | open ¹ |
+| [`exp_fresh_001_random_edits_equal_a_clean_build_3`](https://github.com/zestfuldevelopment/zexplore/blob/0b501e36115f1f7dbaebe02981ba15d76ba1891c/crates/zexplore-index/src/update/tests.rs#L426)<br>`zexplore-index/src/update/tests.rs` | seed 3 | open ¹ | ok | open ¹ | open ¹ |
+| [`exp_fresh_001_random_edits_equal_a_clean_build_4`](https://github.com/zestfuldevelopment/zexplore/blob/0b501e36115f1f7dbaebe02981ba15d76ba1891c/crates/zexplore-index/src/update/tests.rs#L430)<br>`zexplore-index/src/update/tests.rs` | seed 4 | open ¹ | ok | open ¹ | open ¹ |
+| [`exp_fresh_001_edits_of_labelled_cases_equal_a_clean_build_1`](https://github.com/zestfuldevelopment/zexplore/blob/0b501e36115f1f7dbaebe02981ba15d76ba1891c/crates/zexplore-index/src/update/tests.rs#L583)<br>`zexplore-index/src/update/tests.rs` | the same over the resolver's labelled cases, part 1 | open ¹ | ok | open ¹ | open ¹ |
+| [`exp_fresh_001_edits_of_labelled_cases_equal_a_clean_build_2`](https://github.com/zestfuldevelopment/zexplore/blob/0b501e36115f1f7dbaebe02981ba15d76ba1891c/crates/zexplore-index/src/update/tests.rs#L587)<br>`zexplore-index/src/update/tests.rs` | part 2 | open ¹ | ok | open ¹ | open ¹ |
+| [`exp_fresh_001_edits_of_labelled_cases_equal_a_clean_build_3`](https://github.com/zestfuldevelopment/zexplore/blob/0b501e36115f1f7dbaebe02981ba15d76ba1891c/crates/zexplore-index/src/update/tests.rs#L591)<br>`zexplore-index/src/update/tests.rs` | part 3 | open ¹ | ok | open ¹ | open ¹ |
+| [`exp_fresh_001_edits_of_labelled_cases_equal_a_clean_build_4`](https://github.com/zestfuldevelopment/zexplore/blob/0b501e36115f1f7dbaebe02981ba15d76ba1891c/crates/zexplore-index/src/update/tests.rs#L595)<br>`zexplore-index/src/update/tests.rs` | part 4 | open ¹ | ok | open ¹ | open ¹ |
+| [`exp_fresh_001_edits_that_reach_each_table_equal_a_clean_build`](https://github.com/zestfuldevelopment/zexplore/blob/0b501e36115f1f7dbaebe02981ba15d76ba1891c/crates/zexplore-index/src/update/tests.rs#L526)<br>`zexplore-index/src/update/tests.rs` | edits that fill each table of the index | open ¹ | ok | open ¹ | open ¹ |
+| [`exp_fresh_001_a_renamed_caller_is_named_although_its_edges_are_the_same`](https://github.com/zestfuldevelopment/zexplore/blob/0b501e36115f1f7dbaebe02981ba15d76ba1891c/crates/zexplore-index/src/update/tests.rs#L666)<br>`zexplore-index/src/update/tests.rs` | a renamed caller shows its new name | open ¹ | ok | open ¹ | open ¹ |
+
+### EXP-ACC-005: scores on the labelled fixtures
+
+- **Method** ([matrix](../verification-matrix.md#ze-m1)): record the floors in the frozen corpus first; score every labelled fixture by the grading rules and publish counts, precision and recall by language, edge kind and evidence class; compare the scorer with a hand-counted example.
+- **Component:** corpus scorer (`zexplore-eval`), run through `zexplore-ask`.
+- **Revision:** `0b501e3`; tests marked † at `c73a65a`.
+- **Fixture:** the 16 labelled fixtures. Floors: `corpus/fixtures/floors.json` version 2, declared 2026-12-23, SHA-256 `62a134399b24cea28f3635ea0e59a1b9e7f4bcc4326e785b26e8424ee5d281e1`.
+- **Expected:** no wrong, overclaimed, falsely complete or unanswered result, and at least nine in ten of the listed complete answers in each language.
+- **Observed:** where `ok`: wrong 0, overclaimed 0, false completeness 0, unanswered 0. Complete answers: **TypeScript 13 of 16 (target 15)**, Python 15 of 16 (target 15), Rust none listed. The TypeScript misses are `typescript-similar-names: references-line-parser`, `typescript-star-exports: references-legacy` and `references-unused`.
+- **Environment and date:** the [hosts and runs](#runs-and-hosts) above, 2026-12-25.
+- **Reviewer:** open (explore-review).
+- **Not shown:** **the published counts, precision and recall by language, edge kind and evidence class for the candidate** (open: explore-index, one scorer run on the candidate). The floors file says itself that these fixtures check against known errors and do not estimate accuracy on other code. Calls are scored in ZE-M2.
+
+| Test | What it shows | Linux ARM64 | Linux x86-64 | macOS ARM64 | Windows x86-64 |
+| --- | --- | --- | --- | --- | --- |
+| [`exp_acc_005_the_floors_are_the_recorded_ones`](https://github.com/zestfuldevelopment/zexplore/blob/0b501e36115f1f7dbaebe02981ba15d76ba1891c/crates/zexplore-eval/tests/floors.rs#L121)<br>`zexplore-eval/tests/floors.rs` | the floors file has its recorded digest | open ¹ | ok | open ¹ | open ¹ |
+| [`exp_acc_005_the_floors_follow_from_the_labels`](https://github.com/zestfuldevelopment/zexplore/blob/0b501e36115f1f7dbaebe02981ba15d76ba1891c/crates/zexplore-eval/tests/floors.rs#L101)<br>`zexplore-eval/tests/floors.rs` | its counts follow from the labels | open ¹ | ok | open ¹ | open ¹ |
+| [`exp_acc_005_no_fixture_no_query_and_no_floor_is_left_out`](https://github.com/zestfuldevelopment/zexplore/blob/0b501e36115f1f7dbaebe02981ba15d76ba1891c/crates/zexplore-ask/tests/floors.rs#L51)<br>`zexplore-ask/tests/floors.rs` | every fixture and name is asked | open ¹ | ok | open ¹ | open ¹ |
+| [`exp_acc_005_the_engine_meets_the_floors_on_the_fixtures`](https://github.com/zestfuldevelopment/zexplore/blob/0b501e36115f1f7dbaebe02981ba15d76ba1891c/crates/zexplore-ask/tests/floors.rs#L108)<br>`zexplore-ask/tests/floors.rs` | updater, resolver and engine against the floors, with the known misses listed | open ¹ | ok | open ¹ | open ¹ |
+| [`exp_acc_005_the_score_matches_a_count_by_hand`](https://github.com/zestfuldevelopment/zexplore/blob/0b501e36115f1f7dbaebe02981ba15d76ba1891c/crates/zexplore-eval/tests/score.rs#L338)<br>`zexplore-eval/tests/score.rs` | the scorer against a hand-counted example | open ¹ | ok | open ¹ | open ¹ |
+
+### EXP-ACC-006: evidence class and producer
+
+- **Method** ([matrix](../verification-matrix.md#ze-m1)): inspect every returned definition and reference for one class, a producer and a version; mark a name-only match as syntactic in a mutated answer and require the check to fail.
+- **Component:** reference engine.
+- **Revision:** `0b501e3`; tests marked † at `c73a65a`.
+- **Fixture:** the 16 labelled fixtures, built with the updater and the resolver.
+- **Expected:** one class, the producer and its version on every item; the mutated answer is rejected.
+- **Observed:** as expected where `ok`.
+- **Environment and date:** the [hosts and runs](#runs-and-hosts) above, 2026-12-25.
+- **Reviewer:** open (explore-review).
+- **Not shown:** nothing the method asks for in ZE-M1. Callers and paths are ZE-M2.
+
+| Test | What it shows | Linux ARM64 | Linux x86-64 | macOS ARM64 | Windows x86-64 |
+| --- | --- | --- | --- | --- | --- |
+| [`exp_acc_006_every_definition_and_reference_has_one_class_a_producer_and_a_version`](https://github.com/zestfuldevelopment/zexplore/blob/0b501e36115f1f7dbaebe02981ba15d76ba1891c/crates/zexplore/tests/evidence.rs#L132)<br>`zexplore/tests/evidence.rs` | every item of every answer; more than 200 definitions and 200 references, six producers | open ¹ | ok | open ¹ | open ¹ |
+| [`exp_acc_006_a_name_only_match_marked_syntactic_fails_the_check`](https://github.com/zestfuldevelopment/zexplore/blob/0b501e36115f1f7dbaebe02981ba15d76ba1891c/crates/zexplore/tests/evidence.rs#L167)<br>`zexplore/tests/evidence.rs` | the mutation, in more than 10 places | open ¹ | ok | open ¹ | open ¹ |
+| [`exp_acc_006_an_item_without_a_class_a_producer_or_a_version_fails_the_check`](https://github.com/zestfuldevelopment/zexplore/blob/0b501e36115f1f7dbaebe02981ba15d76ba1891c/crates/zexplore/tests/evidence.rs#L224)<br>`zexplore/tests/evidence.rs` | the check refuses each missing part | open ¹ | ok | open ¹ | open ¹ |
+| [`exp_acc_006_a_name_only_match_fails`](https://github.com/zestfuldevelopment/zexplore/blob/0b501e36115f1f7dbaebe02981ba15d76ba1891c/crates/zexplore-eval/tests/score.rs#L730)<br>`zexplore-eval/tests/score.rs` | the scorer refuses matches by name alone | open ¹ | ok | open ¹ | open ¹ |
+| [`exp_acc_006_evidence_can_be_too_strong_or_too_weak`](https://github.com/zestfuldevelopment/zexplore/blob/0b501e36115f1f7dbaebe02981ba15d76ba1891c/crates/zexplore-eval/tests/score.rs#L815)<br>`zexplore-eval/tests/score.rs` | the scorer counts overclaimed evidence | open ¹ | ok | open ¹ | open ¹ |
+| [`exp_acc_006_a_claim_names_what_decided_it_and_its_rules`](https://github.com/zestfuldevelopment/zexplore/blob/0b501e36115f1f7dbaebe02981ba15d76ba1891c/crates/zexplore/src/engine_tests.rs#L1800)<br>`zexplore/src/engine_tests.rs` | parser and resolver are named with the rules digest (index written by hand) | open ¹ | ok | open ¹ | open ¹ |
+
+### EXP-FRESH-002: revision and configuration
+
+- **Method** ([matrix](../verification-matrix.md#ze-m1)): switch revisions during a query and get one generation; change only the parser configuration and get a different configuration digest; change only a `.gitignore`, then only a `tsconfig.json`, and get the same index file, a new generation, another digest and no unchanged file parsed; before that update get a partial answer when the changed file is in scope, and one about uses that does not name it when it is not; a `.gitignore` outside the scope that adds or removes a file in it makes `definitions` partial and names the file.
+- **Component:** index reader.
+- **Revision:** `0b501e3`; tests marked † at `c73a65a`.
+- **Fixture:** projects that the tests write.
+- **Expected:** each clause above.
+- **Observed:** the clauses in the table hold where `ok`.
+- **Environment and date:** the [hosts and runs](#runs-and-hosts) above, 2026-12-25.
+- **Reviewer:** open (explore-review).
+- **Not shown:** (a) **no test switches a Git revision** during a query (open: not assigned; proposed explore-index). (b) **the parser configuration:** the parser version is compiled in. It is to be shown with a second build of the candidate in which only that version is patched, with no change to main (explore-lead's ruling; open, not yet built). (c) **no test found that asks, before the update, with the changed `.gitignore` or `tsconfig.json` inside the requested scope** (open: proposed explore-index; a test, no engine change expected).
+
+| Test | What it shows | Linux ARM64 | Linux x86-64 | macOS ARM64 | Windows x86-64 |
+| --- | --- | --- | --- | --- | --- |
+| [`exp_res_001_a_new_generation_does_not_mix_with_the_old_one`](https://github.com/zestfuldevelopment/zexplore/blob/0b501e36115f1f7dbaebe02981ba15d76ba1891c/crates/zexplore/src/engine_tests.rs#L1848)<br>`zexplore/src/engine_tests.rs` | a generation published during a query: the answer keeps to the one it started with (index written by hand). **No revision is switched.** | open ¹ | ok | open ¹ | open ¹ |
+| [`exp_fresh_002_an_ignore_or_settings_file_is_an_ordinary_update`](https://github.com/zestfuldevelopment/zexplore/blob/0b501e36115f1f7dbaebe02981ba15d76ba1891c/crates/zexplore-index/src/update/tests.rs#L713)<br>`zexplore-index/src/update/tests.rs` | `tsconfig.json`, then `.gitignore`: same index file, new generation, new digest, no file parsed | open ¹ | ok | open ¹ | open ¹ |
+| [`exp_fresh_004_an_ignore_file_outside_the_requested_scope_counts`](https://github.com/zestfuldevelopment/zexplore/blob/0b501e36115f1f7dbaebe02981ba15d76ba1891c/crates/zexplore/src/engine_tests.rs#L1378)<br>`zexplore/src/engine_tests.rs` | a changed `.gitignore` or `tsconfig.json` outside the scope: uses are partial and unnamed; a `.gitignore` that adds or removes a file in scope makes `definitions` partial and names it | open ¹ | ok | open ¹ | open ¹ |
+| [`exp_fresh_004_a_change_outside_the_requested_scope_can_move_a_reference`](https://github.com/zestfuldevelopment/zexplore/blob/0b501e36115f1f7dbaebe02981ba15d76ba1891c/crates/zexplore/src/engine_tests.rs#L857)<br>`zexplore/src/engine_tests.rs` | the same for a changed file that passes a name on; the digest is the generation's | open ¹ | ok | open ¹ | open ¹ |
+
+### EXP-FRESH-004: current bytes, or named stale files
+
+- **Method** ([matrix](../verification-matrix.md#ze-m1)): edit, add and delete files without committing, query at once and compare with a clean index; change more files than one update covers and require a partial result that names them with a complete list; stop the check at its limit and require the list to be marked incomplete.
+- **Component:** index updater and engine.
+- **Revision:** `0b501e3`; tests marked † at `c73a65a`.
+- **Fixture:** projects that the tests write.
+- **Expected:** current bytes, or a partial result that names stale files and says whether the list is complete.
+- **Observed:** as expected where `ok`.
+- **Environment and date:** the [hosts and runs](#runs-and-hosts) above, 2026-12-25.
+- **Reviewer:** open (explore-review).
+- **Not shown:** no total of changed files, and at most 20 names (ZEXP-175). `wall_ms` is looked at between files, so one large file or a slow `git` can pass the limit.
+
+| Test | What it shows | Linux ARM64 | Linux x86-64 | macOS ARM64 | Windows x86-64 |
+| --- | --- | --- | --- | --- | --- |
+| [`exp_fresh_004_a_changed_file_is_named_and_not_cited`](https://github.com/zestfuldevelopment/zexplore/blob/0b501e36115f1f7dbaebe02981ba15d76ba1891c/crates/zexplore/src/engine_tests.rs#L570)<br>`zexplore/src/engine_tests.rs` | an edit, an added and a deleted file, asked at once: named, nothing cited from them (index written by hand) | open ¹ | ok | open ¹ | open ¹ |
+| [`exp_fresh_001_random_edits_equal_a_clean_build_1`](https://github.com/zestfuldevelopment/zexplore/blob/0b501e36115f1f7dbaebe02981ba15d76ba1891c/crates/zexplore-index/src/update/tests.rs#L418)<br>`zexplore-index/src/update/tests.rs` | after the update the index equals a clean one (seeds 1–4, see FRESH-001) | open ¹ | ok | open ¹ | open ¹ |
+| [`exp_fresh_004_too_many_changes_are_all_named_and_change_nothing`](https://github.com/zestfuldevelopment/zexplore/blob/0b501e36115f1f7dbaebe02981ba15d76ba1891c/crates/zexplore-index/src/update/tests.rs#L752)<br>`zexplore-index/src/update/tests.rs` | updater: a refused update names every change and publishes nothing | open ¹ | ok | open ¹ | open ¹ |
+| [`exp_fresh_004_after_a_refused_update_a_question_names_the_changed_files`](https://github.com/zestfuldevelopment/zexplore/blob/c73a65a74df9adc433bb4ce2d8b6f9db13fff71a/crates/zexplore/src/engine_tests.rs#L1718) †<br>`zexplore/src/engine_tests.rs` | a question after it names all three files with a complete list; above 20, 20 names and "incomplete" | ok | ok | ok | ok |
+| [`exp_fresh_004_a_check_that_stops_at_its_limit_says_its_list_is_incomplete`](https://github.com/zestfuldevelopment/zexplore/blob/0b501e36115f1f7dbaebe02981ba15d76ba1891c/crates/zexplore/src/engine_tests.rs#L1653)<br>`zexplore/src/engine_tests.rs` | a stopped check: partial, empty incomplete list, then `limit_reached` | open ¹ | ok | open ¹ | open ¹ |
+| [`exp_fresh_004_changed_files_that_were_found_are_named_when_the_time_is_up`](https://github.com/zestfuldevelopment/zexplore/blob/0b501e36115f1f7dbaebe02981ba15d76ba1891c/crates/zexplore/src/engine_tests.rs#L1686)<br>`zexplore/src/engine_tests.rs` | a finished check past its time still names what it found | open ¹ | ok | open ¹ | open ¹ |
+| [`exp_fresh_004_a_check_that_runs_out_of_time_says_so_and_changes_nothing`](https://github.com/zestfuldevelopment/zexplore/blob/0b501e36115f1f7dbaebe02981ba15d76ba1891c/crates/zexplore-index/src/update/tests.rs#L774)<br>`zexplore-index/src/update/tests.rs` | updater: a stopped check publishes nothing | open ¹ | ok | open ¹ | open ¹ |
+| [`exp_fresh_004_a_file_that_changes_during_the_query_is_not_cited`](https://github.com/zestfuldevelopment/zexplore/blob/0b501e36115f1f7dbaebe02981ba15d76ba1891c/crates/zexplore/src/engine_tests.rs#L602)<br>`zexplore/src/engine_tests.rs` | a change after the comparison is not cited | open ¹ | ok | open ¹ | open ¹ |
+
+### EXP-FRESH-005: snapshot digest
+
+- **Method** ([matrix](../verification-matrix.md#ze-m1)): digests for a clean tree, a changed byte, an untracked file, an ignored file, a link target and a submodule commit, by the rule; under a limited grant, a withheld edit and commit change nothing and no base is shown; under a full grant the base is shown and changes after a commit; every content state, with a CRLF-converted checkout not exact; a mode-only commit; no comparison by tree ID for a narrowed scope.
+- **Component:** index reader (worktree listing and engine).
+- **Revision:** `0b501e3`; tests marked † at `c73a65a`.
+- **Fixture:** Git repositories that the tests write.
+- **Expected:** each clause above.
+- **Observed:** as expected where `ok`.
+- **Environment and date:** the [hosts and runs](#runs-and-hosts) above, 2026-12-25.
+- **Reviewer:** open (explore-review).
+- **Not shown:** nothing the method asks for in ZE-M1. The `status` comparison is ZE-M2. The link test returns early where a link cannot be made; the hosted hosts all report that they can.
+
+| Test | What it shows | Linux ARM64 | Linux x86-64 | macOS ARM64 | Windows x86-64 |
+| --- | --- | --- | --- | --- | --- |
+| [`exp_fresh_005_the_digest_follows_its_published_rule`](https://github.com/zestfuldevelopment/zexplore/blob/0b501e36115f1f7dbaebe02981ba15d76ba1891c/crates/zexplore-index/tests/worktree.rs#L113)<br>`zexplore-index/tests/worktree.rs` | the digest equals one computed with `sha256sum` from the rule; content state `not_git` | open ¹ | ok | open ¹ | open ¹ |
+| [`exp_fresh_005_a_clean_tree_is_exactly_its_commit`](https://github.com/zestfuldevelopment/zexplore/blob/0b501e36115f1f7dbaebe02981ba15d76ba1891c/crates/zexplore-index/tests/worktree.rs#L126)<br>`zexplore-index/tests/worktree.rs` | clean: `exact_commit`, with revision and tree ID as Git gives them | open ¹ | ok | open ¹ | open ¹ |
+| [`exp_fresh_005_every_kind_of_change_moves_the_digest`](https://github.com/zestfuldevelopment/zexplore/blob/0b501e36115f1f7dbaebe02981ba15d76ba1891c/crates/zexplore-index/tests/worktree.rs#L138)<br>`zexplore-index/tests/worktree.rs` | changed byte, untracked and deleted file | open ¹ | ok | open ¹ | open ¹ |
+| [`exp_fresh_005_an_ignored_file_is_left_out_and_rules_out_exact_commit`](https://github.com/zestfuldevelopment/zexplore/blob/0b501e36115f1f7dbaebe02981ba15d76ba1891c/crates/zexplore-index/tests/worktree.rs#L164)<br>`zexplore-index/tests/worktree.rs` | ignored file | open ¹ | ok | open ¹ | open ¹ |
+| [`exp_fresh_005_a_link_counts_by_its_target_and_is_not_followed`](https://github.com/zestfuldevelopment/zexplore/blob/0b501e36115f1f7dbaebe02981ba15d76ba1891c/crates/zexplore-index/tests/worktree.rs#L384)<br>`zexplore-index/tests/worktree.rs` | link target | open ¹ | ok | open ¹ | open ¹ |
+| [`exp_fresh_005_a_submodule_counts_by_its_commit`](https://github.com/zestfuldevelopment/zexplore/blob/0b501e36115f1f7dbaebe02981ba15d76ba1891c/crates/zexplore-index/tests/worktree.rs#L480)<br>`zexplore-index/tests/worktree.rs` | submodule commit | open ¹ | ok | open ¹ | open ¹ |
+| [`exp_fresh_005_a_converted_checkout_is_not_exact`](https://github.com/zestfuldevelopment/zexplore/blob/0b501e36115f1f7dbaebe02981ba15d76ba1891c/crates/zexplore-index/tests/worktree.rs#L210)<br>`zexplore-index/tests/worktree.rs` | LF converted to CRLF is not `exact_commit` | open ¹ | ok | open ¹ | open ¹ |
+| [`exp_fresh_005_before_the_first_commit_there_is_no_base`](https://github.com/zestfuldevelopment/zexplore/blob/0b501e36115f1f7dbaebe02981ba15d76ba1891c/crates/zexplore-index/tests/worktree.rs#L554)<br>`zexplore-index/tests/worktree.rs` | before the first commit: `commit_plus_changes`, no base | open ¹ | ok | open ¹ | open ¹ |
+| [`exp_fresh_005_a_broken_repository_is_unknown_and_not_an_error_free_answer`](https://github.com/zestfuldevelopment/zexplore/blob/0b501e36115f1f7dbaebe02981ba15d76ba1891c/crates/zexplore-index/tests/worktree.rs#L564)<br>`zexplore-index/tests/worktree.rs` | content state `unknown` | open ¹ | ok | open ¹ | open ¹ |
+| [`exp_fresh_005_a_change_of_mode_alone_moves_the_tree_and_not_the_digest`](https://github.com/zestfuldevelopment/zexplore/blob/0b501e36115f1f7dbaebe02981ba15d76ba1891c/crates/zexplore-index/tests/worktree.rs#L372)<br>`zexplore-index/tests/worktree.rs` | mode-only commit: other tree ID, same digest | open ¹ | ok | open ¹ | open ¹ |
+| [`exp_fresh_005_under_a_limited_grant_withheld_edits_and_commits_change_no_answer`](https://github.com/zestfuldevelopment/zexplore/blob/0b501e36115f1f7dbaebe02981ba15d76ba1891c/crates/zexplore/tests/identity.rs#L66)<br>`zexplore/tests/identity.rs` | answers: identical, without base, revision, tree ID or object format | open ¹ | ok | open ¹ | open ¹ |
+| [`exp_fresh_005_under_a_full_grant_the_base_is_given_and_a_commit_changes_it`](https://github.com/zestfuldevelopment/zexplore/blob/0b501e36115f1f7dbaebe02981ba15d76ba1891c/crates/zexplore/tests/identity.rs#L117)<br>`zexplore/tests/identity.rs` | answers: all three, and they follow the commit | open ¹ | ok | open ¹ | open ¹ |
+| [`exp_fresh_005_tree_ids_are_not_compared_for_a_narrowed_scope`](https://github.com/zestfuldevelopment/zexplore/blob/0b501e36115f1f7dbaebe02981ba15d76ba1891c/crates/zexplore/tests/identity.rs#L160)<br>`zexplore/tests/identity.rs` | a reader written in the test refuses the comparison. ZE-M1 has no operation that compares (explore-lead: a rule for readers) | open ¹ | ok | open ¹ | open ¹ |
+
+### EXP-EVD-001: citations
+
+- **Method** ([matrix](../verification-matrix.md#ze-m1)): reopen each citation against pinned files with Unicode and mixed line endings and compare contents, with none invalid; change a cited file during the query and require a retry or a partial result.
+- **Component:** citation builder.
+- **Revision:** `0b501e3`; tests marked † at `c73a65a`.
+- **Fixture:** the 16 labelled fixtures, checked against their manifest digests, each also with mixed CRLF and LF; a project in three languages with multibyte text before names.
+- **Expected:** no invalid citation.
+- **Observed:** no invalid citation where `ok`.
+- **Environment and date:** the [hosts and runs](#runs-and-hosts) above, 2026-12-25.
+- **Reviewer:** open (explore-review).
+- **Not shown:** where the labels have no site for a place named in a reason, such as a standard-library call, the test requires only that a word or a quoted name starts there. The number of citations opened at the candidate is not recorded.
+
+| Test | What it shows | Linux ARM64 | Linux x86-64 | macOS ARM64 | Windows x86-64 |
+| --- | --- | --- | --- | --- | --- |
+| [`exp_evd_001_every_citation_of_the_fixtures_reopens_as_what_it_is_said_to_be`](https://github.com/zestfuldevelopment/zexplore/blob/0b501e36115f1f7dbaebe02981ba15d76ba1891c/crates/zexplore/tests/citations.rs#L215)<br>`zexplore/tests/citations.rs` | definitions, declarations, references, search matches and places in reasons, more than 500 in all | open ¹ | ok | open ¹ | open ¹ |
+| [`exp_evd_001_mixed_line_endings_change_no_citation_of_the_fixtures`](https://github.com/zestfuldevelopment/zexplore/blob/0b501e36115f1f7dbaebe02981ba15d76ba1891c/crates/zexplore/tests/citations.rs#L268)<br>`zexplore/tests/citations.rs` | the same with mixed line endings | open ¹ | ok | open ¹ | open ¹ |
+| [`exp_evd_001_citations_reopen_with_multibyte_text_and_mixed_line_endings`](https://github.com/zestfuldevelopment/zexplore/blob/0b501e36115f1f7dbaebe02981ba15d76ba1891c/crates/zexplore/tests/citations.rs#L346)<br>`zexplore/tests/citations.rs` | multibyte text before names | open ¹ | ok | open ¹ | open ¹ |
+| [`exp_fresh_004_a_file_that_changes_during_the_query_is_not_cited`](https://github.com/zestfuldevelopment/zexplore/blob/0b501e36115f1f7dbaebe02981ba15d76ba1891c/crates/zexplore/src/engine_tests.rs#L602)<br>`zexplore/src/engine_tests.rs` | a cited file changes during the query: partial | open ¹ | ok | open ¹ | open ¹ |
+| [`exp_evd_001_a_line_after_the_end_is_never_cited`](https://github.com/zestfuldevelopment/zexplore/blob/0b501e36115f1f7dbaebe02981ba15d76ba1891c/crates/zexplore/src/engine_tests.rs#L962)<br>`zexplore/src/engine_tests.rs` | no line past the end of a file | open ¹ | ok | open ¹ | open ¹ |
+| [`exp_evd_001_a_search_agrees_with_a_plain_one`](https://github.com/zestfuldevelopment/zexplore/blob/0b501e36115f1f7dbaebe02981ba15d76ba1891c/crates/zexplore/src/search_tests.rs#L187)<br>`zexplore/src/search_tests.rs` | search matches against a plain search | open ¹ | ok | open ¹ | open ¹ |
+
+### EXP-PERF-001: speed
+
+- **Method** ([matrix](../verification-matrix.md#ze-m1)): run the pinned suite on the [performance reference](../verification-matrix.md#performance-reference) after warm-up and publish sample count, median, p95 and groups apart from indexing; synthetic sets for the grouping and position rules.
+- **Component:** query engine; the list is built by the corpus tool (`corpus/repos/verify`).
+- **Revision:** `0b501e3`; tests marked † at `c73a65a`.
+- **Fixture:** the nine repositories pinned in the [corpus](corpus.md), all public.
+- **Expected:** a median below 100 ms for each repository over the whole list, and the synthetic sets as written.
+- **Observed:** preliminary only: all nine whole-list medians are below 100 ms (the highest is django, 56 ms). `references` alone is above on four. The table's tests check the list, not speed.
+- **Environment and date:** the [hosts and runs](#runs-and-hosts) above, 2026-12-25.
+- **Reviewer:** open (explore-review).
+- **Not shown:** the published figures and the synthetic-set tests; see below.
+
+| Test | What it shows | Linux ARM64 | Linux x86-64 | macOS ARM64 | Windows x86-64 |
+| --- | --- | --- | --- | --- | --- |
+| [`exp_perf_001_the_list_is_the_same_each_time_and_complete`](https://github.com/zestfuldevelopment/zexplore/blob/0b501e36115f1f7dbaebe02981ba15d76ba1891c/corpus/repos/verify/src/perf.rs#L511)<br>`verify/src/perf.rs` | the list follows from the pinned source | open ¹ | ok | open ¹ | open ¹ |
+| [`exp_perf_001_the_committed_list_matches_its_digest`](https://github.com/zestfuldevelopment/zexplore/blob/0b501e36115f1f7dbaebe02981ba15d76ba1891c/corpus/repos/verify/src/perf.rs#L617)<br>`verify/src/perf.rs` | the frozen list is unchanged | open ¹ | ok | open ¹ | open ¹ |
+| [`exp_perf_001_changing_one_query_changes_the_digest_and_fails`](https://github.com/zestfuldevelopment/zexplore/blob/0b501e36115f1f7dbaebe02981ba15d76ba1891c/corpus/repos/verify/src/perf.rs#L555)<br>`verify/src/perf.rs` | a changed query is noticed | open ¹ | ok | open ¹ | open ¹ |
+| [`exp_perf_001_every_committed_request_has_a_documented_form`](https://github.com/zestfuldevelopment/zexplore/blob/0b501e36115f1f7dbaebe02981ba15d76ba1891c/corpus/repos/verify/src/perf.rs#L569)<br>`verify/src/perf.rs` | request forms, with the fixed `results` limit | open ¹ | ok | open ¹ | open ¹ |
+| [`exp_perf_001_a_path_prefers_a_file_that_defines_the_name_once`](https://github.com/zestfuldevelopment/zexplore/blob/0b501e36115f1f7dbaebe02981ba15d76ba1891c/corpus/repos/verify/src/perf.rs#L547)<br>`verify/src/perf.rs` | list rule | open ¹ | ok | open ¹ | open ¹ |
+| [`exp_perf_001_prose_is_not_a_definition`](https://github.com/zestfuldevelopment/zexplore/blob/0b501e36115f1f7dbaebe02981ba15d76ba1891c/corpus/repos/verify/src/perf.rs#L627)<br>`verify/src/perf.rs` | list rule | open ¹ | ok | open ¹ | open ¹ |
+| [`exp_perf_001_a_corpus_too_small_for_the_rule_gives_no_list`](https://github.com/zestfuldevelopment/zexplore/blob/0b501e36115f1f7dbaebe02981ba15d76ba1891c/corpus/repos/verify/tests/corpus.rs#L211)<br>`verify/tests/corpus.rs` | list rule | open ¹ | ok | open ¹ | open ¹ |
+
+#### Preliminary figures on the candidate
+
+**Release build** of the candidate, Linux ARM64 reference host, one run, 2026-12-25 21:02–21:03 UTC, load average 9.0 to 11.5 (not a quiet machine). Frozen list `corpus/perf/queries.json`, SHA-256 `9932e0a97e9e2124ab1b0c0a22cbf8e0c9494209822f6f6cf60a0b371060522f`: 10 warm-up requests, then the 75 timed ones in file order. Milliseconds, as median / 95th percentile (samples).
+
+| Repository | Whole list | `references` | `definitions` | `search` | failed / wrong / cut / partial / complete | Index build, ms | Open and first query, ms |
+| --- | --- | --- | --- | --- | --- | ---: | ---: |
+| cargo-codesign-rs | 3.3 / 59.6 (54) | 43.0 / 66.0 (15) | 1.9 / 2.7 (19) | 3.5 / 4.3 (20) | 0 / 0 / 0 / 39 / 15 | 82 | 3.4 |
+| tellus | 6.4 / 252.6 (60) | **140.5** / 451.3 (20) | 4.8 / 17.9 (20) | 6.2 / 6.7 (20) | 0 / 0 / 0 / 51 / 9 | 675 | 3.9 |
+| tokio | 9.3 / none (55) | **124.7** / none (16) | 5.5 / 12.2 (19) | 9.2 / 11.9 (20) | 0 / 3 / 0 / 42 / 10 | 645 | 10.5 |
+| vercel-error | 2.1 / 56.3 (57) | 25.1 / 135.2 (17) | 1.5 / 1.9 (20) | 2.1 / 3.0 (20) | 0 / 0 / 0 / 44 / 13 | 116 | 3.4 |
+| glm-acp-agent | 3.1 / 186.0 (56) | **149.1** / 230.9 (16) | 2.2 / 3.5 (20) | 3.1 / 3.6 (20) | 0 / 0 / 0 / 40 / 16 | 377 | 2.2 |
+| chibi-yomi | 3.3 / 55.4 (60) | 21.8 / 61.8 (20) | 0.8 / 1.1 (20) | 3.3 / 3.5 (20) | 0 / 0 / 0 / 26 / 34 | 108 | 2.2 |
+| s7commplus | 5.7 / 228.6 (60) | 94.4 / 440.6 (20) | 4.3 / 5.7 (20) | 5.7 / 6.7 (20) | 0 / 0 / 0 / 49 / 11 | 565 | 3.0 |
+| vue-core | 8.7 / 460.4 (53) | 64.3 / 506.6 (13) | 6.4 / 8.4 (20) | 8.9 / 9.8 (20) | 0 / 0 / 0 / 42 / 11 | 1106 | 9.2 |
+| django | 56.3 / 416.8 (60) | **160.4** / 529.9 (20) | 44.4 / 55.8 (20) | 56.3 / 61.6 (20) | 0 / 0 / 0 / 50 / 10 | 6049 | 45.9 |
+
+Answers by reason (one answer can have several), and the totals that the reference asks for:
+
+| Reason | cargo-codesign-rs | tellus | tokio | vercel-error | glm-acp-agent | chibi-yomi | s7commplus | vue-core | django |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `computed_load` | 0 | 0 | 0 | 0 | 0 | 0 | 13 | 11 | 2 |
+| `computed_member` | 0 | 0 | 0 | 9 | 7 | 7 | 19 | 12 | 20 |
+| `limit_reached:results` | 5 | 16 | 11 | 7 | 5 | 6 | 11 | 9 | 15 |
+| `name_in_data_file` | 2 | 8 | 5 | 4 | 2 | 7 | 5 | 4 | 7 |
+| `parse_errors` | 0 | 36 | 0 | 0 | 0 | 0 | 14 | 30 | 11 |
+| `several_symbols` | 1 | 3 | 1 | 0 | 0 | 0 | 1 | 1 | 0 |
+| `subject_not_found` | 0 | 0 | 3 | 0 | 0 | 0 | 0 | 0 | 0 |
+| `unexpanded_macros` | 34 | 40 | 35 | 0 | 0 | 0 | 0 | 0 | 0 |
+| `unresolved_sites` | 13 | 18 | 11 | 17 | 9 | 20 | 20 | 33 | 40 |
+| `unsupported_files` | 0 | 30 | 0 | 33 | 28 | 0 | 40 | 31 | 34 |
+| unresolved sites, summed over answers | 16409 | 108519 | 257475 | 7930 | 78487 | 4524 | 184165 | 583170 | 1704407 |
+| files with parse errors, most in one answer | 0 | 2 | 0 | 0 | 0 | 0 | 3 | 2 | 1 |
+
+- **What a time covers:** one process with the index open, from the raw request text to the complete result as JSON. It leaves out process start and transport.
+- **"Wrong" here:** `definitions` and `references` have no labels on these repositories, so it only catches a name that was not found. All `search` answers matched an independent scan, position by position, up to 200.
+- **The three wrong tokio answers** are `references` for `fmt`, `Never` and `made_progress` (q04, q28, q67), each written inside a macro call. The engine says `subject_not_found`, in a partial answer with `unexpanded_macros`.
+- **25 requests are left out** as no symbol, decided from the source. explore-lead checked them and added one (`tokio-q12`):
+  - 10 are a Rust `mod x;`: `cargo-codesign-rs-q03`, `cargo-codesign-rs-q04`, `cargo-codesign-rs-q17`, `cargo-codesign-rs-q30`, `cargo-codesign-rs-q53`, `tokio-q24`, `tokio-q44`, `tokio-q51`, `tokio-q60`, `tokio-q12`.
+  - 1 is `&'static str`, which the scan read as `static str`: `cargo-codesign-rs-q37`.
+  - 14 are a `type X` inside an import: `glm-acp-agent-q20`, `glm-acp-agent-q21`, `glm-acp-agent-q53`, `glm-acp-agent-q74`, `vercel-error-q17`, `vercel-error-q40`, `vercel-error-q49`, `vue-core-q12`, `vue-core-q13`, `vue-core-q24`, `vue-core-q34`, `vue-core-q39`, `vue-core-q58`, `vue-core-q63`.
+
+#### Still open
+
+| What | Who delivers |
+| --- | --- |
+| The published run, on a quiet machine | explore-harness |
+| The same list on Linux x86-64, macOS and Windows | explore-harness (proposal asked for on ZEXP-68; nothing started) |
+| The method's synthetic sets: failures never lower the median; 25 of 50 misses and 26 gives a number; 47 gives no 95th percentile and 48 does; wrong and partial counts as wrong; more parse failures count as wrong. **No report code in the repository computes these, so no test does** | not assigned; proposed explore-harness |
+| The harness and its grouping script are outside the repository, so the figures cannot be reproduced from it | explore-harness |
+| What the [list's rules](../../corpus/perf/README.md) also ask to be shown: folder and whole-repository `references`, absent names, complete `references` answers, result counts, each left-out line | explore-harness, with the published run |
+
+### EXP-PERF-002: reuse
+
+- **Method** ([matrix](../verification-matrix.md#ze-m1)): count parsed files: none with no edits, exactly one after a one-file edit; count re-resolved references separately; change the parser configuration and expect the affected files to be parsed again; compare the answers with a clean build.
+- **Component:** incremental indexer.
+- **Revision:** `0b501e3`; tests marked † at `c73a65a`.
+- **Fixture:** a six-file Python project that the tests write.
+- **Expected:** each clause above.
+- **Observed:** the counts in the table where `ok`.
+- **Environment and date:** the [hosts and runs](#runs-and-hosts) above, 2026-12-25.
+- **Reviewer:** open (explore-review).
+- **Not shown:** (a) **the parser configuration itself:** as for FRESH-002, a second build with only the parser version patched (open, not yet built). (b) **re-resolved references are not counted:** the updater counts re-resolved files. All files are resolved again, so the index's edges give the number, but no test or report says it, and no ruling covers this (open: explore-lead to rule, or explore-index to count). (c) the comparison with a clean build is of stored rows, not of answers.
+
+| Test | What it shows | Linux ARM64 | Linux x86-64 | macOS ARM64 | Windows x86-64 |
+| --- | --- | --- | --- | --- | --- |
+| [`exp_perf_002_no_edit_parses_nothing_and_one_edit_parses_one_file`](https://github.com/zestfuldevelopment/zexplore/blob/0b501e36115f1f7dbaebe02981ba15d76ba1891c/crates/zexplore-index/src/update/tests.rs#L634)<br>`zexplore-index/src/update/tests.rs` | no edit: nothing parsed; one edit: 1 file parsed, 6 resolved again; same bytes with a new time: nothing; rows equal a clean build | open ¹ | ok | open ¹ | open ¹ |
+| [`exp_perf_002_a_new_parser_configuration_parses_the_files_again`](https://github.com/zestfuldevelopment/zexplore/blob/0b501e36115f1f7dbaebe02981ba15d76ba1891c/crates/zexplore-index/src/update/tests.rs#L701)<br>`zexplore-index/src/update/tests.rs` | all 6 parsed again, into a second index file. **An ignore rule stands in** for the parser version | open ¹ | ok | open ¹ | open ¹ |
+| [`exp_perf_002_an_index_that_is_up_to_date_is_not_written`](https://github.com/zestfuldevelopment/zexplore/blob/0b501e36115f1f7dbaebe02981ba15d76ba1891c/crates/zexplore-index/src/update/tests.rs#L688)<br>`zexplore-index/src/update/tests.rs` | nothing is written without a change | open ¹ | ok | open ¹ | open ¹ |
+
+### EXP-PRIV-001: offline, and nothing executed
+
+- **Method** ([matrix](../verification-matrix.md#ze-m1)): use a network-disabled fixture with a harmless build marker and confirm the marker is untouched.
+- **Component:** local engine.
+- **Revision:** `0b501e3`; tests marked † at `c73a65a`.
+- **Fixture:** a repository whose `build.rs`, `conftest.py` and `package.json` script would each create a file `ran`.
+- **Expected:** the marker is untouched, with no network.
+- **Observed:** untouched where `ok`. The hosted runs repeat the first test without a network ([above](#runs-and-hosts)), and the job fails unless it reports `ok` there.
+- **Environment and date:** the [hosts and runs](#runs-and-hosts) above, 2026-12-25.
+- **Reviewer:** open (explore-review).
+- **Not shown:** the marker project is not indexed by the updater and resolver: the test writes its index. The updater's own tests are not run without a network. On Windows `git` is not covered. The method as written asks for the query; whether the milestone's "index offline" needs the marker to pass through the updater is a question for explore-lead. The older record in the matrix is at `eab0786` and is to be replaced by this one.
+
+| Test | What it shows | Linux ARM64 | Linux x86-64 | macOS ARM64 | Windows x86-64 |
+| --- | --- | --- | --- | --- | --- |
+| [`exp_priv_001_a_query_runs_and_writes_nothing`](https://github.com/zestfuldevelopment/zexplore/blob/0b501e36115f1f7dbaebe02981ba15d76ba1891c/crates/zexplore/src/search_tests.rs#L317)<br>`zexplore/src/search_tests.rs` | after `definitions`, `references` and `search`, the same files with the same content and times, and no `ran` (index written by hand) | open ¹ | ok | open ¹ | open ¹ |
+| [`exp_priv_001_the_crate_reads_no_files_and_starts_no_process`](https://github.com/zestfuldevelopment/zexplore/blob/0b501e36115f1f7dbaebe02981ba15d76ba1891c/crates/zexplore-syntax/tests/extract.rs#L373)<br>`zexplore-syntax/tests/extract.rs` | the parser crate's source uses no file, process, network or environment call | open ¹ | ok | open ¹ | open ¹ |
+
+### EXP-DET-001: stable order
+
+- **Method** ([matrix](../verification-matrix.md#ze-m1)): shuffle discovery order and compare ranked paths and tie breaks across runs.
+- **Component:** ranker: store order and resolver.
+- **Revision:** `0b501e3`; tests marked † at `c73a65a`.
+- **Fixture:** projects that the tests write, and the labelled fixtures.
+- **Expected:** the same order and ties for any discovery order.
+- **Observed:** as expected where `ok`.
+- **Environment and date:** the [hosts and runs](#runs-and-hosts) above, 2026-12-25.
+- **Reviewer:** open (explore-review).
+- **Not shown:** nothing the method asks for.
+
+| Test | What it shows | Linux ARM64 | Linux x86-64 | macOS ARM64 | Windows x86-64 |
+| --- | --- | --- | --- | --- | --- |
+| [`exp_det_001_the_order_of_indexing_changes_no_answer`](https://github.com/zestfuldevelopment/zexplore/blob/0b501e36115f1f7dbaebe02981ba15d76ba1891c/crates/zexplore/src/search_tests.rs#L145)<br>`zexplore/src/search_tests.rs` | files and edges indexed forwards and backwards: same answers and digest (index written by hand) | open ¹ | ok | open ¹ | open ¹ |
+| [`exp_det_001_answers_follow_path_bytes_and_leave_overrides_out`](https://github.com/zestfuldevelopment/zexplore/blob/0b501e36115f1f7dbaebe02981ba15d76ba1891c/crates/zexplore-index/src/store/tables_tests.rs#L254)<br>`zexplore-index/src/store/tables_tests.rs` | answers follow path bytes, then line and column | open ¹ | ok | open ¹ | open ¹ |
+| [`exp_det_001_the_order_of_the_files_changes_nothing`](https://github.com/zestfuldevelopment/zexplore/blob/0b501e36115f1f7dbaebe02981ba15d76ba1891c/crates/zexplore-syntax/tests/resolve.rs#L339)<br>`zexplore-syntax/tests/resolve.rs` | resolver: rotated file orders give the same edges | open ¹ | ok | open ¹ | open ¹ |
+| [`exp_det_001_the_number_of_threads_changes_nothing`](https://github.com/zestfuldevelopment/zexplore/blob/0b501e36115f1f7dbaebe02981ba15d76ba1891c/crates/zexplore-syntax/tests/resolve.rs#L354)<br>`zexplore-syntax/tests/resolve.rs` | resolver: 1, 2, 3, 8 and 64 threads | open ¹ | ok | open ¹ | open ¹ |
+
+### EXP-RES-001: atomic publication
+
+- **Method** ([matrix](../verification-matrix.md#ze-m1)): interrupt a write before publication and confirm the prior complete generation remains readable.
+- **Component:** index store.
+- **Revision:** `0b501e3`; tests marked † at `c73a65a`.
+- **Fixture:** indexes that the tests write; a second process that is killed.
+- **Expected:** the last complete generation stays readable.
+- **Observed:** as expected where `ok`.
+- **Environment and date:** the [hosts and runs](#runs-and-hosts) above, 2026-12-25.
+- **Reviewer:** open (explore-review).
+- **Not shown:** nothing the method asks for.
+
+| Test | What it shows | Linux ARM64 | Linux x86-64 | macOS ARM64 | Windows x86-64 |
+| --- | --- | --- | --- | --- | --- |
+| [`exp_res_001_a_writer_killed_inside_a_change_publishes_nothing`](https://github.com/zestfuldevelopment/zexplore/blob/0b501e36115f1f7dbaebe02981ba15d76ba1891c/crates/zexplore-index/src/store/process_tests.rs#L162)<br>`zexplore-index/src/store/process_tests.rs` | killed inside the first build and inside an update | open ¹ | ok | open ¹ | open ¹ |
+| [`exp_res_001_a_writer_killed_at_any_moment_leaves_a_whole_generation`](https://github.com/zestfuldevelopment/zexplore/blob/0b501e36115f1f7dbaebe02981ba15d76ba1891c/crates/zexplore-index/src/store/process_tests.rs#L186)<br>`zexplore-index/src/store/process_tests.rs` | killed at 25 moments: a whole generation and a sound database | open ¹ | ok | open ¹ | open ¹ |
+| [`exp_res_001_a_reader_sees_one_whole_generation`](https://github.com/zestfuldevelopment/zexplore/blob/0b501e36115f1f7dbaebe02981ba15d76ba1891c/crates/zexplore-index/src/store/tests.rs#L91)<br>`zexplore-index/src/store/tests.rs` | an open view keeps its generation; a failed change publishes nothing | open ¹ | ok | open ¹ | open ¹ |
+
+### EXP-RES-006: locks and last use
+
+- **Method** ([matrix](../verification-matrix.md#ze-m1)): refuse the exclusive lock while a process uses the index; keep opening while another removes and rebuilds, at once and after a pause; a control without the lock must fail on Linux; removed while waiting; the lock file comes first; leftovers make a build use another name; from a read-only location refuse the exclusive lock outside, create nothing and leave the time of last use; advance that time at most once a day; on all four hosts.
+- **Component:** index store.
+- **Revision:** `0b501e3`; tests marked † at `c73a65a`.
+- **Fixture:** indexes that the tests write; up to three other processes.
+- **Expected:** each clause above.
+- **Observed:** as expected where `ok`. For the two clauses marked † the candidate's own run shows only the older, narrower test.
+- **Environment and date:** the [hosts and runs](#runs-and-hosts) above, 2026-12-25.
+- **Reviewer:** open (explore-review).
+- **Not shown:** **the read-only clause on Windows:** the test is built for Unix only (open: proposed explore-index, a Windows test or a recorded limit).
+
+| Test | What it shows | Linux ARM64 | Linux x86-64 | macOS ARM64 | Windows x86-64 |
+| --- | --- | --- | --- | --- | --- |
+| [`exp_res_006_the_lock_shows_use_until_the_index_is_closed`](https://github.com/zestfuldevelopment/zexplore/blob/0b501e36115f1f7dbaebe02981ba15d76ba1891c/crates/zexplore-index/src/store/tests.rs#L227)<br>`zexplore-index/src/store/tests.rs` | exclusive lock refused while in use, given after the close | open ¹ | ok | open ¹ | open ¹ |
+| [`exp_res_001_a_view_in_another_process_does_not_change`](https://github.com/zestfuldevelopment/zexplore/blob/0b501e36115f1f7dbaebe02981ba15d76ba1891c/crates/zexplore-index/src/store/process_tests.rs#L221)<br>`zexplore-index/src/store/process_tests.rs` | the same across processes | open ¹ | ok | open ¹ | open ¹ |
+| [`exp_res_006_removal_never_disturbs_a_process_that_opens_the_index`](https://github.com/zestfuldevelopment/zexplore/blob/0b501e36115f1f7dbaebe02981ba15d76ba1891c/crates/zexplore-index/src/store/process_tests.rs#L244)<br>`zexplore-index/src/store/process_tests.rs` | 40 removals and rebuilds beside three openers: no error, no older generation. At the candidate only at once; **the pause before a rebuild is †**, at `c73a65a` | open ¹ | ok | open ¹ | open ¹ |
+| [`exp_res_006_without_the_lock_a_removal_fails_a_paused_opener`](https://github.com/zestfuldevelopment/zexplore/blob/c73a65a74df9adc433bb4ce2d8b6f9db13fff71a/crates/zexplore-index/src/store/tests.rs#L271) †<br>`zexplore-index/src/store/tests.rs` | the control | ok | ok | ok | ok |
+| [`exp_res_006_an_index_removed_during_the_wait_is_gone`](https://github.com/zestfuldevelopment/zexplore/blob/0b501e36115f1f7dbaebe02981ba15d76ba1891c/crates/zexplore-index/src/store/tests.rs#L246)<br>`zexplore-index/src/store/tests.rs` | removed while a process waits for the shared lock | open ¹ | ok | open ¹ | open ¹ |
+| [`exp_res_006_the_lock_file_comes_first`](https://github.com/zestfuldevelopment/zexplore/blob/0b501e36115f1f7dbaebe02981ba15d76ba1891c/crates/zexplore-index/src/store/tests.rs#L269)<br>`zexplore-index/src/store/tests.rs` | the first file of a build is the lock file | open ¹ | ok | open ¹ | open ¹ |
+| [`exp_res_006_a_build_uses_no_name_with_leftovers`](https://github.com/zestfuldevelopment/zexplore/blob/0b501e36115f1f7dbaebe02981ba15d76ba1891c/crates/zexplore-index/src/store/tests.rs#L214)<br>`zexplore-index/src/store/tests.rs` | companions alone, and a `.removing` file | open ¹ | ok | open ¹ | open ¹ |
+| [`exp_res_006_a_read_only_location_gains_no_file`](https://github.com/zestfuldevelopment/zexplore/blob/0b501e36115f1f7dbaebe02981ba15d76ba1891c/crates/zexplore-index/src/store/tests.rs#L307)<br>`zexplore-index/src/store/tests.rs` | exclusive lock refused, no new file. **The assertion that the time of last use stays is †** | open ¹ | ok | open ¹ | open ¹ |
+| [`exp_res_006_last_use_advances_at_most_once_a_day`](https://github.com/zestfuldevelopment/zexplore/blob/0b501e36115f1f7dbaebe02981ba15d76ba1891c/crates/zexplore-index/src/store/tests.rs#L283)<br>`zexplore-index/src/store/tests.rs` | with the clock moved | open ¹ | ok | open ¹ | open ¹ |
+
+#### The control without the lock
+
+What an opener got when the index was removed while it did not hold the lock (the output of `exp_res_006_without_the_lock_a_removal_fails_a_paused_opener` † at `c73a65a`):
+
+| Host | Paused between finding and opening | Paused between opening and reading |
+| --- | --- | --- |
+| Linux ARM64 and x86-64 | removed; the opener gets "unable to open database file" | removed; the opener gets a disk I/O error |
+| macOS ARM64 | removed; "unable to open database file" | removed; disk I/O error |
+| Windows x86-64 | removed; "unable to open database file" | **removal refused** (the file is in use), and the opener reads the right generation |
+
+### EXP-RES-008: versions
+
+- **Method** ([matrix](../verification-matrix.md#ze-m1)): indexes of a newer, an older, a missing and an unrecognised version in one directory, one opened by a second process; a build beside them changes no byte of them or their companions and gives a correct index of its own; without write access the index is reported unusable with the version found, never as an empty answer. (Listing leftovers with `status` is ZE-M2.)
+- **Component:** index store and engine.
+- **Revision:** `0b501e3`; tests marked † at `c73a65a`.
+- **Fixture:** indexes that the tests write.
+- **Expected:** no changed byte; a separate correct index, or a report with the version found.
+- **Observed:** as expected where `ok`.
+- **Environment and date:** the [hosts and runs](#runs-and-hosts) above, 2026-12-25.
+- **Reviewer:** open (explore-review).
+- **Not shown:** **no write access on Windows** (the tests are built for Unix only). The reason is given for a file under the name of this caller's own index. Index names hold the format version, so after an upgrade the older index is not looked at, and a query says `stale_files`. Naming such files is `status`, in ZE-M2.
+
+| Test | What it shows | Linux ARM64 | Linux x86-64 | macOS ARM64 | Windows x86-64 |
+| --- | --- | --- | --- | --- | --- |
+| [`exp_res_008_a_build_beside_four_other_versions_changes_none_of_them`](https://github.com/zestfuldevelopment/zexplore/blob/c73a65a74df9adc433bb4ce2d8b6f9db13fff71a/crates/zexplore-index/src/store/process_tests.rs#L330) †<br>`zexplore-index/src/store/process_tests.rs` | the method's four with `-wal` and `-shm`, one held open: every byte the same, own index correct | ok | ok | ok | ok |
+| [`exp_res_008_files_of_other_versions_keep_every_byte`](https://github.com/zestfuldevelopment/zexplore/blob/0b501e36115f1f7dbaebe02981ba15d76ba1891c/crates/zexplore-index/src/store/tests.rs#L145)<br>`zexplore-index/src/store/tests.rs` | the same at the candidate, with one process | open ¹ | ok | open ¹ | open ¹ |
+| [`exp_res_008_two_versions_work_side_by_side`](https://github.com/zestfuldevelopment/zexplore/blob/0b501e36115f1f7dbaebe02981ba15d76ba1891c/crates/zexplore-index/src/store/process_tests.rs#L287)<br>`zexplore-index/src/store/process_tests.rs` | a later version in another process goes on working | open ¹ | ok | open ¹ | open ¹ |
+| [`exp_res_008_an_unusable_index_is_reported_with_the_version_found`](https://github.com/zestfuldevelopment/zexplore/blob/0b501e36115f1f7dbaebe02981ba15d76ba1891c/crates/zexplore/src/engine_tests.rs#L1739)<br>`zexplore/src/engine_tests.rs` | `unusable_index` with the version, empty and unknown, no file changed (index written by hand) | open ¹ | ok | open ¹ | open ¹ |
+| [`exp_res_008_without_write_access_a_question_reports_the_version_found`](https://github.com/zestfuldevelopment/zexplore/blob/c73a65a74df9adc433bb4ce2d8b6f9db13fff71a/crates/zexplore/src/engine_tests.rs#L1832) †<br>`zexplore/src/engine_tests.rs` | the same from a location without write access | ok | ok | ok | not built ² |
+| [`exp_res_008_without_write_access_the_version_found_is_reported`](https://github.com/zestfuldevelopment/zexplore/blob/0b501e36115f1f7dbaebe02981ba15d76ba1891c/crates/zexplore-index/src/store/tests.rs#L349)<br>`zexplore-index/src/store/tests.rs` | updater: the version is reported | open ¹ | ok | open ¹ | open ¹ |
+| [`exp_res_008_a_limited_grant_learns_nothing_of_another_index`](https://github.com/zestfuldevelopment/zexplore/blob/0b501e36115f1f7dbaebe02981ba15d76ba1891c/crates/zexplore/src/engine_tests.rs#L1775)<br>`zexplore/src/engine_tests.rs` | a limited caller learns nothing of the index for the whole repository | open ¹ | ok | open ¹ | open ¹ |
+
+### EXP-PLAT-002: names across filesystems
+
+- **Method** ([matrix](../verification-matrix.md#ze-m1)): index a spaced Unicode path, case variants and a link or junction outside scope; expect distinct citations where representable, a collision diagnostic otherwise and no outside content.
+- **Component:** repository walker and engine.
+- **Revision:** `0b501e3`; tests marked † at `c73a65a`.
+- **Fixture:** Git repositories that record `Case.rs` beside `case.rs` and two spellings of `café.rs`; a link (a junction on Windows) to a folder outside.
+- **Expected:** as the method says.
+- **Observed:** as expected where `ok`. How many of the two pairs collided on each host is printed by the test but not kept by a passing run.
+- **Environment and date:** the [hosts and runs](#runs-and-hosts) above, 2026-12-25.
+- **Reviewer:** open (explore-review).
+- **Not shown:** **no test asks the engine for citations of two spellings that both exist on disk** (Linux) (open: proposed explore-index, a test).
+
+| Test | What it shows | Linux ARM64 | Linux x86-64 | macOS ARM64 | Windows x86-64 |
+| --- | --- | --- | --- | --- | --- |
+| [`exp_plat_002_a_path_with_spaces_and_unicode_keeps_its_name`](https://github.com/zestfuldevelopment/zexplore/blob/0b501e36115f1f7dbaebe02981ba15d76ba1891c/crates/zexplore-index/tests/worktree.rs#L470)<br>`zexplore-index/tests/worktree.rs` | spaced Unicode path is listed under its name | open ¹ | ok | open ¹ | open ¹ |
+| [`exp_plat_003_mixed_line_endings_and_unicode_cite_the_right_lines`](https://github.com/zestfuldevelopment/zexplore/blob/0b501e36115f1f7dbaebe02981ba15d76ba1891c/crates/zexplore/src/engine_tests.rs#L1864)<br>`zexplore/src/engine_tests.rs` | a definition is cited under a path with a space and accented letters | open ¹ | ok | open ¹ | open ¹ |
+| [`exp_plat_002_spellings_stay_apart_or_collide_visibly`](https://github.com/zestfuldevelopment/zexplore/blob/0b501e36115f1f7dbaebe02981ba15d76ba1891c/crates/zexplore-index/tests/worktree.rs#L437)<br>`zexplore-index/tests/worktree.rs` | both spellings listed, or a collision that names the lost one | open ¹ | ok | open ¹ | open ¹ |
+| [`exp_plat_002_a_linked_directory_adds_no_outside_content`](https://github.com/zestfuldevelopment/zexplore/blob/0b501e36115f1f7dbaebe02981ba15d76ba1891c/crates/zexplore-index/tests/worktree.rs#L409)<br>`zexplore-index/tests/worktree.rs` | nothing from behind the link, also under a narrowed grant | open ¹ | ok | open ¹ | open ¹ |
+| [`exp_plat_002_a_collision_is_named_and_nothing_is_complete`](https://github.com/zestfuldevelopment/zexplore/blob/0b501e36115f1f7dbaebe02981ba15d76ba1891c/crates/zexplore/src/engine_tests.rs#L1088)<br>`zexplore/src/engine_tests.rs` | engine: a collision gives `skipped_files` and no complete answer | open ¹ | ok | open ¹ | open ¹ |
+| [`exp_plat_002_a_short_name_opens_the_same_project`](https://github.com/zestfuldevelopment/zexplore/blob/0b501e36115f1f7dbaebe02981ba15d76ba1891c/crates/zexplore/src/engine_tests.rs#L1132)<br>`zexplore/src/engine_tests.rs` | Windows: a short name opens the same project | open ¹ | not built ² | open ¹ | open ¹ |
+
+### EXP-PLAT-003: LF and CRLF
+
+- **Method** ([matrix](../verification-matrix.md#ze-m1)): query paired LF and CRLF snapshots containing multibyte text; reopen each cited range against its own digest and compare the logical lines; reject a stale digest.
+- **Component:** citation builder.
+- **Revision:** `0b501e3`; tests marked † at `c73a65a`.
+- **Fixture:** the fixtures `python-lines-lf` and `python-lines-crlf`.
+- **Expected:** the same logical lines under each digest, and a stale digest rejected.
+- **Observed:** as expected where `ok`.
+- **Environment and date:** the [hosts and runs](#runs-and-hosts) above, 2026-12-25.
+- **Reviewer:** open (explore-review).
+- **Not shown:** the reader that reopens by digest is in the test: ZE-M1 has no operation that takes a digest.
+
+| Test | What it shows | Linux ARM64 | Linux x86-64 | macOS ARM64 | Windows x86-64 |
+| --- | --- | --- | --- | --- | --- |
+| [`exp_plat_003_the_line_ending_pair_differs_in_nothing_else`](https://github.com/zestfuldevelopment/zexplore/blob/0b501e36115f1f7dbaebe02981ba15d76ba1891c/crates/zexplore-eval/tests/corpus.rs#L319)<br>`zexplore-eval/tests/corpus.rs` | the pair differs in line endings only, with multibyte text before a site | open ¹ | ok | open ¹ | open ¹ |
+| [`exp_plat_003_the_pair_reopens_each_range_against_its_own_digest`](https://github.com/zestfuldevelopment/zexplore/blob/0b501e36115f1f7dbaebe02981ba15d76ba1891c/crates/zexplore/tests/citations.rs#L467)<br>`zexplore/tests/citations.rs` | different digests, equal answers and lines; neither digest opens the other checkout | open ¹ | ok | open ¹ | open ¹ |
+| [`exp_plat_003_a_stale_digest_is_refused`](https://github.com/zestfuldevelopment/zexplore/blob/0b501e36115f1f7dbaebe02981ba15d76ba1891c/crates/zexplore/tests/citations.rs#L497)<br>`zexplore/tests/citations.rs` | after an edit the old result is refused; before an update nothing is cited from the file | open ¹ | ok | open ¹ | open ¹ |
+| [`exp_plat_003_mixed_line_endings_and_unicode_cite_the_right_lines`](https://github.com/zestfuldevelopment/zexplore/blob/0b501e36115f1f7dbaebe02981ba15d76ba1891c/crates/zexplore/src/engine_tests.rs#L1864)<br>`zexplore/src/engine_tests.rs` | mixed endings in one file | open ¹ | ok | open ¹ | open ¹ |
+
+### EXP-PLAT-004: replacement and concurrent readers
+
+- **Method** ([matrix](../verification-matrix.md#ze-m1)): hold a reader open while replacing an index, interrupt publication and restart; require a complete old or new generation, explicit retry on lock contention and no mixed results.
+- **Component:** index store.
+- **Revision:** `0b501e3`; tests marked † at `c73a65a`.
+- **Fixture:** indexes that the tests write; a second process.
+- **Expected:** whole generations and an explicit retry.
+- **Observed:** as expected where `ok`.
+- **Environment and date:** the [hosts and runs](#runs-and-hosts) above, 2026-12-25.
+- **Reviewer:** open (explore-review).
+- **Not shown:** the explicit "locked" error stops at the store. A query that meets a locked index answers partial with `stale_files`, as if it had none, and does not say "try again". Whether that meets the clause is a question for explore-review.
+
+| Test | What it shows | Linux ARM64 | Linux x86-64 | macOS ARM64 | Windows x86-64 |
+| --- | --- | --- | --- | --- | --- |
+| [`exp_res_001_a_view_in_another_process_does_not_change`](https://github.com/zestfuldevelopment/zexplore/blob/0b501e36115f1f7dbaebe02981ba15d76ba1891c/crates/zexplore-index/src/store/process_tests.rs#L221)<br>`zexplore-index/src/store/process_tests.rs` | a held view keeps its generation over 29 publications | open ¹ | ok | open ¹ | open ¹ |
+| [`exp_res_001_a_writer_killed_at_any_moment_leaves_a_whole_generation`](https://github.com/zestfuldevelopment/zexplore/blob/0b501e36115f1f7dbaebe02981ba15d76ba1891c/crates/zexplore-index/src/store/process_tests.rs#L186)<br>`zexplore-index/src/store/process_tests.rs` | interrupted and restarted | open ¹ | ok | open ¹ | open ¹ |
+| [`exp_res_001_a_writer_killed_inside_a_change_publishes_nothing`](https://github.com/zestfuldevelopment/zexplore/blob/0b501e36115f1f7dbaebe02981ba15d76ba1891c/crates/zexplore-index/src/store/process_tests.rs#L162)<br>`zexplore-index/src/store/process_tests.rs` | interrupted inside a change | open ¹ | ok | open ¹ | open ¹ |
+| [`exp_res_001_a_reader_sees_one_whole_generation`](https://github.com/zestfuldevelopment/zexplore/blob/0b501e36115f1f7dbaebe02981ba15d76ba1891c/crates/zexplore-index/src/store/tests.rs#L91)<br>`zexplore-index/src/store/tests.rs` | old or new, never mixed | open ¹ | ok | open ¹ | open ¹ |
+| [`exp_plat_004_a_second_writer_gets_an_error_and_not_a_wrong_answer`](https://github.com/zestfuldevelopment/zexplore/blob/0b501e36115f1f7dbaebe02981ba15d76ba1891c/crates/zexplore-index/src/store/tests.rs#L129)<br>`zexplore-index/src/store/tests.rs` | a second writer gets `Locked`, then succeeds | open ¹ | ok | open ¹ | open ¹ |
+
+## Rows that still lack evidence
+
+No row has reviewed evidence, and none is recorded in the matrix. For every row that needs: the candidate's hosted results filled in, review by explore-review, and the record entered by the matrix's owner (explore-graph). Beyond that:
+
+| Row | What closes it | Who |
+| --- | --- | --- |
+| ACC-005 | publish counts, precision and recall of the candidate by language, edge kind and evidence class | explore-index (proposed) |
+| ACC-005 | decide TypeScript 13 of 16 against 15: accept and record it, or add the rule and freeze again. Until then the gate cannot be called met | the project owner |
+| FRESH-002 | a test that switches a Git revision during a query | explore-index (proposed) |
+| FRESH-002 | a test that asks before the update with the changed settings file inside the scope | explore-index (proposed) |
+| FRESH-002, PERF-002 | a second build of the candidate with only the parser version patched, showing the other digest and the files parsed again | not assigned; explore-index (proposed) |
+| PERF-002 | a count of re-resolved references, or a ruling that the file count and the edge rows are enough | explore-lead, then explore-index |
+| PERF-001 | report code with the synthetic-set tests | explore-harness (proposed) |
+| PERF-001 | the published run on a quiet machine, with the harness in the repository and everything the list's rules ask | explore-harness |
+| PERF-001 | figures for the other three hosts | explore-harness |
+| PRIV-001 | a ruling whether the marker project must also be indexed by the updater without a network; if so, a test in the offline step | explore-lead, then explore-index |
+| RES-006 | the read-only clause on Windows: a test, or a recorded limit | explore-index (proposed) |
+| RES-006 | accept the two clauses (pause before rebuild, time of last use when read-only) and the control on `c73a65a` | explore-review |
+| RES-008 | the no-write-access clause on Windows: a test, or a recorded limit | explore-index (proposed) |
+| PLAT-002 | engine citations of two spellings that both exist on disk | explore-index (proposed) |
+| PLAT-004 | decide whether `stale_files` for a locked index meets "explicit retry"; if not, an engine change and a new freeze | explore-review, explore-lead |
+
+The other rows (ACC-001, ACC-002, ACC-006, FRESH-001, FRESH-004, FRESH-005, EVD-001, DET-001, RES-001, PLAT-003) need only what the first paragraph says.
+
+**Hosts.** The gate "all of the above pass on the four hosts" rests on the hosted runs above. Where a table says "not built", that host has no evidence for that clause.
