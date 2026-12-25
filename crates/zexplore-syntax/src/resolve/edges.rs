@@ -149,6 +149,15 @@ impl World<'_> {
             return;
         }
         let from = self.enclosing(file, site.scope);
+        if self.runs_text(file, site, trail) {
+            let kind = match site.kind {
+                SiteKind::Reference => EdgeKind::References,
+                _ => EdgeKind::Calls,
+            };
+            let answer = Answer::Unresolved(Reason::EvaluatedCode);
+            self.emit(kind, name, from, answer, out);
+            return;
+        }
         let call = match site.kind {
             SiteKind::Reference => false,
             SiteKind::Call => true,
@@ -206,6 +215,27 @@ impl World<'_> {
         } else {
             self.answer(file, site, call, trail)
         };
+        // A type is not replaced at run time.
+        let is_type = matches!(
+            site.qualifier,
+            Qualifier::Type
+                | Qualifier::Namespace
+                | Qualifier::TypeMember(_)
+                | Qualifier::ImportedType(_)
+        );
+        let answer = match answer {
+            Answer::External
+                if !is_type
+                    && (self.is_put_outside(facts.language, &name.text)
+                        || self.is_of_something_rewritten(file, site)
+                        || matches!(&site.qualifier,
+                            Qualifier::New(of) | Qualifier::Typed(of) | Qualifier::Field(Some(of))
+                                if self.is_of_ours(file, site.scope, of))) =>
+            {
+                Answer::Unresolved(Reason::UntypedReceiver)
+            }
+            answer => answer,
+        };
         match call {
             true => self.emit_call(name, from, answer, out),
             false => {
@@ -231,6 +261,23 @@ impl World<'_> {
                 self.emit(EdgeKind::References, name, from, answer, out);
             }
         }
+    }
+
+    /// Whether a function of the language that runs text is called, or `eval` is kept, as in
+    /// `(0, eval)(text)`. `Function` as a value is mostly a type that a library asks for.
+    fn runs_text(&self, file: usize, site: &Site, trail: &mut Trail) -> bool {
+        let name = site.name.text.as_str();
+        let does = match self.files[file].facts.language {
+            Language::Python => matches!(name, "eval" | "exec"),
+            Language::TypeScript if site.kind == SiteKind::Reference => name == "eval",
+            Language::TypeScript => matches!(name, "eval" | "Function"),
+            Language::Rust => false,
+        };
+        // In `Function(text)()` the outer call has the place and the name of the inner one.
+        let is_bare = site.qualifier == Qualifier::None
+            || matches!(site.kind, SiteKind::ValueCall | SiteKind::ComputedCall);
+        let mut own = || self.lexical(file, site.scope, name, site.name.at, Want::Value, trail);
+        does && is_bare && matches!(own(), Found::Missing | Found::External)
     }
 
     fn is_global(&self, name: &str) -> bool {
@@ -365,15 +412,14 @@ impl World<'_> {
         let is_one = matches!(name, "eval" | "exec");
         let imported = |written: &str| self.imported_name(file, site.scope, written, 0);
         match &site.qualifier {
-            Qualifier::None => match imported(name) {
-                // `from builtins import eval as run`, also through another file.
-                Some(full) => matches!(full.as_str(), "builtins.eval" | "builtins.exec"),
-                None => {
-                    let (scope, at, want) = (site.scope, site.name.at, Want::Value);
-                    let found = self.lexical(file, scope, name, at, want, &mut Trail::new());
-                    is_one && matches!(found, Found::Missing | Found::External)
-                }
-            },
+            // `from builtins import eval as run`, also through another file. The bare names
+            // themselves are [`Self::runs_text`]'s.
+            Qualifier::None => {
+                matches!(
+                    imported(name).as_deref(),
+                    Some("builtins.eval" | "builtins.exec")
+                )
+            }
             // `builtins.exec`, also as `b.exec` after `import builtins as b`, as
             // `mid.builtins.exec` where another file imports it, and as `mid.run` where that
             // file has it under another name.
@@ -418,15 +464,7 @@ impl World<'_> {
             }
             Qualifier::None | Qualifier::Type | Qualifier::Namespace => {
                 let found = self.lexical(file, site.scope, name, at, want, trail);
-                let evaluates = match language {
-                    Language::Python => matches!(name, "eval" | "exec"),
-                    Language::TypeScript => matches!(name, "eval" | "Function"),
-                    Language::Rust => false,
-                };
                 match found {
-                    Found::Missing | Found::External if call && evaluates => {
-                        Answer::Unresolved(Reason::EvaluatedCode)
-                    }
                     Found::Local { scope, .. } if call => {
                         match self.runs_nothing_named(file, scope, name, at, trail) {
                             true => Answer::Nothing,
@@ -1503,6 +1541,9 @@ impl World<'_> {
                 // calls the type or the loader.
                 let is_module = |name: &str| name.ends_with("ModuleType") || gives_a_module(name);
                 match ty {
+                    Found::External | Found::Missing if self.is_of_ours(file, scope, &written) => {
+                        Answer::Unresolved(Reason::UntypedReceiver)
+                    }
                     Found::External
                         if language == Language::Python
                             && (is_module(plain)
@@ -1532,9 +1573,15 @@ impl World<'_> {
                 }
             }
             Found::Local { .. } => Answer::Unresolved(Reason::UntypedReceiver),
+            Found::External if !in_type && self.may_hold_ours(file, site.scope, chain) => {
+                Answer::Unresolved(Reason::UntypedReceiver)
+            }
             Found::External => Answer::External,
             Found::Missing if self.builtin(file, site.scope, head) => {
-                only_if(!self.may_be_rebound(file, head))
+                match !in_type && self.may_hold_ours(file, site.scope, chain) {
+                    true => Answer::Unresolved(Reason::UntypedReceiver),
+                    false => only_if(!self.may_be_rebound(file, head)),
+                }
             }
             Found::Missing => Answer::Unresolved(Reason::UntypedReceiver),
             Found::Items(items) => {
@@ -1896,7 +1943,18 @@ impl World<'_> {
                     self.emit(kind, token, from, Answer::To(items, Syntactic), out);
                 }
             }
-            Found::External => self.emit(kind, token, from, Answer::External, out),
+            Found::External => {
+                // Under another name, its uses do not say what they are uses of.
+                let member = import.member.as_ref().map(|m| m.text.as_str());
+                let local = import.local_name.as_ref().map(|l| l.text.as_str());
+                let is_put = member
+                    .is_some_and(|m| local != Some(m) && self.is_put_outside(facts.language, m));
+                let answer = match is_put {
+                    true => Answer::Unresolved(Reason::UntypedReceiver),
+                    false => Answer::External,
+                };
+                self.emit(kind, token, from, answer, out);
+            }
             Found::Local { .. } => {}
             Found::Missing => {
                 let answer = Answer::Unresolved(Reason::NotFound);

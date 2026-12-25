@@ -422,6 +422,18 @@ pub struct FileFacts {
     /// does. An assignment on an object only runs the property's setter.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub replaced_properties: BTreeSet<String>,
+    /// The names of members that Python's `unittest.mock` replaces here while a test runs, as in
+    /// `patch("a.b.read")` and `patch.object(A, "read")`, and those of `vi.spyOn(a, "read")`.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub patched_members: BTreeSet<String>,
+    /// What this file writes a member onto by a name that is not written out, each as the scope and
+    /// the chain of names there: `setattr(lib, name, f)`, `window[name] = f`.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub rewritten: BTreeSet<(ScopeId, String)>,
+    /// The paths of the Python modules that this file replaces, as `sys.modules["a.b"] = ..` does.
+    /// An empty one stands for a path that is not written out.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub replaced_modules: BTreeSet<String>,
     /// For the keys of a TypeScript object literal of a written generic type: where each key is
     /// written, and the names among the type's arguments, joined by `,`. In the order of the
     /// places. The type's own name is that of the key's [`Qualifier::Field`].

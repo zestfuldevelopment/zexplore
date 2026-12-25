@@ -1,0 +1,20 @@
+# The library, the global object and the page may have been given an A. test.ts writes process.app
+# and a member loads onto something from outside, and only names are compared.
+# A project file passes a module on, which stays one, and a value that the library holds.
+main.ts:4 load calls Unresolved unresolved UntypedReceiver
+main.ts:5 load calls Unresolved unresolved UntypedReceiver
+main.ts:6 load calls Syntactic external
+main.ts:7 load calls Syntactic external
+main.ts:8 load calls Unresolved unresolved UntypedReceiver
+main.ts:9 load calls Unresolved unresolved UntypedReceiver
+main.ts:10 load calls Syntactic external
+main.ts:11 load calls Unresolved unresolved UntypedReceiver
+main.ts:12 loads calls Unresolved unresolved UntypedReceiver
+main.ts:13 loads calls Unresolved unresolved UntypedReceiver
+main.ts:16 load calls Syntactic external
+main.ts:17 load calls Syntactic external
+main.ts:18 load calls Unresolved unresolved UntypedReceiver
+main.ts:19 load calls Unresolved unresolved UntypedReceiver
+main.ts:21 load calls Unresolved unresolved UntypedReceiver
+main.ts:22 load calls Syntactic external
+test.ts:2 loads references Unresolved unresolved UntypedReceiver

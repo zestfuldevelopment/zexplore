@@ -1,12 +1,13 @@
 # A write on an object takes the place of a cached_property, which has no setter: the next read gives
 # the object's own value. So no use of val and held is certain, because Low.fill writes to them. A
 # write to a property runs its setter, and size stays certain. Nothing writes to vals, of which there
-# are two that are not related.
+# are two that are not related. Nothing shows that functional is a module and no object that django
+# holds, so functional.cached_property may be the project's own (ZEXP-148).
 a.py:1 cached_property imports Syntactic external
 a.py:3 functional imports Syntactic external
 a.py:7 cached_property calls Syntactic external
 a.py:11 functional references Syntactic external
-a.py:11 cached_property calls Syntactic external
+a.py:11 cached_property calls Unresolved unresolved UntypedReceiver
 a.py:15 cached_property calls Syntactic external
 a.py:19 property calls Syntactic external
 a.py:23 size references Syntactic -> a.py#Up.size

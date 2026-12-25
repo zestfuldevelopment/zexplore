@@ -507,16 +507,42 @@ fn exp_cov_002_hostile_input_ends() {
     let body = body + "absent()\n";
     let files: Vec<(&str, &str)> = names.iter().map(|n| (n.as_str(), body.as_str())).collect();
     assert_eq!(resolve(&Memory::of(&files)).len(), 60);
-    // One of them gives `eval` the name that all of them call, so each call is followed there.
-    let renamed = format!("from builtins import eval as absent\n{body}");
-    let mut files = files;
-    files[59].1 = &renamed;
-    let resolved = resolve(&Memory::of(&files));
-    let is_evaluated = |e: &Edge| {
-        let evaluated = Reason::EvaluatedCode;
-        matches!(&e.outcome, Outcome::Unresolved { reason, .. } if *reason == evaluated)
-    };
-    assert!(resolved["m0.py"].edges.iter().any(is_evaluated));
+}
+
+/// Modules that import each other by `*`, two and three in a ring and twelve that each import all.
+/// A name that none of them has is followed through every one of those imports: ZEXP-137. To go
+/// each way through twelve of them would not end.
+#[test]
+fn exp_cov_002_modules_that_import_each_other_by_star_end() {
+    let names: Vec<String> = (0..12).map(|i| format!("m{i}.py")).collect();
+    let star = |i: usize| format!("from m{i} import *\n");
+    let ring = |n: usize| (0..n).map(|i| star((i + 1) % n)).collect::<Vec<_>>();
+    let many = vec![(0..12).map(star).collect::<String>(); 12];
+    // A bare call, a member of what a call gives, a written type and a value made by a call.
+    let uses = "def go(x: Absent):\n    absent()\n    absent().load()\n    x.load()\n    \
+                y = Absent()\n    y.load()\n";
+    for imports in [ring(2), ring(3), many] {
+        let mut bodies: Vec<String> = imports.iter().map(|i| format!("{i}{uses}")).collect();
+        // One of them gives `eval` the name that all of them call, or none does.
+        for renamed in [false, true] {
+            if renamed {
+                let last = bodies.len() - 1;
+                bodies[last].insert_str(0, "from builtins import eval as absent\n");
+            }
+            let files: Vec<(&str, &str)> = names
+                .iter()
+                .map(String::as_str)
+                .zip(bodies.iter().map(String::as_str))
+                .collect();
+            let resolved = resolve(&Memory::of(&files));
+            assert_eq!(resolved.len(), imports.len());
+            let is_evaluated = |e: &Edge| {
+                let evaluated = Reason::EvaluatedCode;
+                matches!(&e.outcome, Outcome::Unresolved { reason, .. } if *reason == evaluated)
+            };
+            assert_eq!(resolved["m0.py"].edges.iter().any(is_evaluated), renamed);
+        }
+    }
 }
 
 #[test]
@@ -939,7 +965,18 @@ fn is_changed(key: &Key, path: &str, old: &Memory, new: &Memory) -> bool {
             let of_scopes = facts.scopes.iter().filter(|s| s.reassigned.contains(name));
             let elsewhere = facts.assigned_members.contains(name);
             let property = facts.replaced_properties.contains(name);
-            vec![format!("{elsewhere} {property} {}", of_scopes.count())]
+            let patched = facts.patched_members.contains(name);
+            vec![format!(
+                "{elsewhere} {property} {patched} {}",
+                of_scopes.count()
+            )]
+        }),
+        Key::Rewritten => differs(&|facts| {
+            let all = (&facts.rewritten, &facts.replaced_modules);
+            let none = all.0.is_empty() && all.1.is_empty();
+            // What a name there stands for is by the file's imports.
+            let imports = (!none).then_some(&facts.imports);
+            vec![format!("{all:?} {imports:?}")]
         }),
         Key::Cycle(_) => differs(&|facts| facts.imports.iter().map(|i| format!("{i:?}")).collect()),
     }
@@ -1244,10 +1281,10 @@ fn exp_acc_002_a_receiver_of_a_union_may_be_of_either_class() {
     assert_eq!(wrong, Vec::<String>::new());
 }
 
-/// Two calls in one place keep an edge each where their reasons differ: ZEXP-137. The call of a
-/// function value, and beside it the evaluation or the computed name that gave the value.
+/// Of two calls in one place, the call of a function value and the evaluation or the computed
+/// name that gave the value, the one that may use any name stays: ZEXP-137.
 #[test]
-fn exp_cov_002_two_calls_in_one_place_keep_both_edges() {
+fn exp_cov_002_of_two_calls_in_one_place_the_open_one_stays() {
     let code = "def go(o, k):\n    eval(k)()\n    o[k]()()\n    k()()\n";
     let resolved = resolve(&Memory::of(&[("use.py", code)]));
     let mut got: Vec<String> = resolved["use.py"]
@@ -1259,12 +1296,6 @@ fn exp_cov_002_two_calls_in_one_place_keep_both_edges() {
         })
         .collect();
     got.sort();
-    let want = [
-        "2 EvaluatedCode",
-        "2 FunctionValue",
-        "3 ComputedName",
-        "3 FunctionValue",
-        "4 FunctionValue",
-    ];
+    let want = ["2 EvaluatedCode", "3 ComputedName", "4 FunctionValue"];
     assert_eq!(got, want);
 }

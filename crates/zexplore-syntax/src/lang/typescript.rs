@@ -1003,6 +1003,11 @@ fn callee(b: &mut Builder, f: Node, scope: ScopeId, depth: u32) {
                 _ => SiteKind::ValueCall,
             };
             b.indirect(kind, f, scope);
+            // `(Function as any)(text)`. As a value alone, `Function` is mostly a type to ask for.
+            let called = bare(f);
+            if called.kind() == "identifier" && b.text(called) == "Function" {
+                b.site(SiteKind::Call, called, Qualifier::None, scope);
+            }
             walk(b, f, scope, depth + 1);
         }
     }
@@ -1394,11 +1399,26 @@ fn set_members(b: &mut Builder, function: Node, arguments: Node, scope: ScopeId)
         (
             "Object.defineProperty" | "Reflect.defineProperty" | "Reflect.set",
             [object, name, ..],
-        ) => {
-            members.extend(literal(b, *name).map(|member| (*object, member)));
-        }
+        ) => match literal(b, *name) {
+            Some(member) => members.push((*object, member)),
+            None => rewrites(b, *object, scope),
+        },
+        // Of `vi`, whatever the file calls it.
+        (stub, [name, ..]) if stub.ends_with(".stubGlobal") => match literal(b, *name) {
+            Some(member) => members.push((*name, member)),
+            None => _ = b.facts.rewritten.insert((scope, "globalThis".into())),
+        },
+        // A test's `vi.spyOn(process, "load").mockImplementation(f)`, also of `jest`.
+        (spy, [object, name, ..]) if spy.ends_with(".spyOn") => match literal(b, *name) {
+            Some(member) => _ = b.facts.patched_members.insert(member),
+            None => rewrites(b, *object, scope),
+        },
         ("Object.assign" | "Object.defineProperties", [object, sources @ ..]) => {
-            for source in sources.iter().filter(|s| s.kind() == "object") {
+            for source in sources {
+                if source.kind() != "object" {
+                    rewrites(b, *object, scope);
+                    continue;
+                }
                 for entry in children(*source) {
                     let key = match entry.kind() {
                         "pair" => entry.child_by_field_name("key"),
@@ -1411,7 +1431,11 @@ fn set_members(b: &mut Builder, function: Node, arguments: Node, scope: ScopeId)
                         "computed_property_name" => None,
                         _ => Some(b.text(key)),
                     });
-                    members.extend(member.map(|member| (*object, member)));
+                    match member {
+                        Some(member) => members.push((*object, member)),
+                        None if entry.kind() == "comment" => {}
+                        None => rewrites(b, *object, scope),
+                    }
                 }
             }
         }
@@ -1425,6 +1449,35 @@ fn set_members(b: &mut Builder, function: Node, arguments: Node, scope: ScopeId)
         }
         let own = object.kind() == "this" && is_class_this(b, scope);
         b.assigns_member(scope, member, own);
+    }
+}
+
+/// Records that `object`, a chain of names, gets a member whose name is not written out.
+fn rewrites(b: &mut Builder, object: Node, scope: ScopeId) {
+    let chain = b.chain(bare(object), "member_expression", "object", "property");
+    let chain = chain.map(|chain| (scope, chain));
+    b.facts.rewritten.extend(chain);
+}
+
+/// The value itself, without parentheses and without what says its type.
+fn bare(mut value: Node) -> Node {
+    loop {
+        let inner = match value.kind() {
+            "parenthesized_expression"
+            | "as_expression"
+            | "satisfies_expression"
+            | "non_null_expression" => children(value).into_iter().find(|c| c.kind() != "comment"),
+            // `<any>value` and `(0, value)`
+            "type_assertion" | "sequence_expression" => {
+                let mut parts = children(value).into_iter();
+                parts.rfind(|c| c.kind() != "comment")
+            }
+            _ => None,
+        };
+        match inner {
+            Some(inner) => value = inner,
+            None => return value,
+        }
     }
 }
 
@@ -1458,9 +1511,18 @@ fn assigned(b: &mut Builder, left: Node, scope: ScopeId, holds: Holds) {
                         .and_then(|index| literal(b, index)),
                 };
                 let object = node.child_by_field_name("object");
-                if let (Some(object), Some(member)) = (object, member) {
-                    let own = object.kind() == "this" && is_class_this(b, scope);
-                    b.assigns_member(scope, member, own);
+                match (object, member) {
+                    (Some(object), Some(member)) => {
+                        let own = object.kind() == "this" && is_class_this(b, scope);
+                        b.assigns_member(scope, member, own);
+                    }
+                    (Some(object), None) => {
+                        let index = node.child_by_field_name("index");
+                        if index.is_some_and(|index| index.kind() != "number") {
+                            rewrites(b, object, scope);
+                        }
+                    }
+                    _ => {}
                 }
             }
             _ => stack.extend(children(node)),
