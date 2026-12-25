@@ -1677,6 +1677,11 @@ fn exp_acc_002_a_default_without_a_name_is_not_linked_to_what_it_holds() {
         ),
         ("export default function* () { function load() {} }", "load"),
         ("export default () => { function load() {} };", "load"),
+        // These were linked to nothing before, and stay so.
+        ("export default { load() {} };", "load"),
+        ("export = class { load() {} };", "load"),
+        ("module.exports = class { load() {} };", "load"),
+        ("exports.default = class { load() {} };", "load"),
     ];
     // Each form is asked for the first thing it declares, which the link went to.
     // Then each way to take the default: the lines of a file that passes it on, and of one that uses it.
@@ -1692,6 +1697,8 @@ fn exp_acc_002_a_default_without_a_name_is_not_linked_to_what_it_holds() {
             "export { default as X } from 'A';\n",
             "import { X } from 'M';\nnew X();\n",
         ),
+        ("", "const C = (await import('A')).default;\nnew C();\n"),
+        ("", "const C = require('A');\nnew C();\n"),
     ];
     let own = "export default function load() {}\n";
     let calls = "import load from 'K';\nload();\n";
