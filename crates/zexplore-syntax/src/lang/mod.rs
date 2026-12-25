@@ -178,10 +178,18 @@ fn on_this_thread(grammar: Grammar, source: &[u8]) -> FileFacts {
         Grammar::Python => python::walk(&mut b, root, 0, 0),
     }
     b.settle_assignments();
-    let (modules, imported) = crate::passed_on::modules(root, b.facts.language, source);
+    let (mut modules, imported, own_names) =
+        crate::passed_on::modules(root, b.facts.language, source);
     b.facts.computed = Box::new(crate::computed::members(root, b.facts.language, source));
     b.settle_properties();
     drop_nameless(&mut b.facts);
+    for (at, own) in own_names {
+        if is_free(&b.facts, at, &own.name) {
+            own.count(at, &mut modules);
+        }
+    }
+    modules.computed_loads.sort();
+    modules.computed_loads.dedup();
     b.facts.key_arguments.sort();
     let mut modules = written_at_uses(&b.facts, modules);
     modules.whole.extend(imported);
@@ -190,6 +198,23 @@ fn on_this_thread(grammar: Grammar, source: &[u8]) -> FileFacts {
         python_bindings::record(&mut b.facts, source, root);
     }
     b.facts
+}
+
+/// Whether nothing in the file binds the name that is used at this place. A place without a site
+/// binds it itself.
+fn is_free(facts: &FileFacts, at: Position, name: &str) -> bool {
+    let site = facts.sites.iter().find(|site| site.name.at == at);
+    let Some(site) = site else {
+        return !facts.scopes.iter().any(|s| s.names.contains_key(name));
+    };
+    let mut scope = Some(site.scope);
+    while let Some(id) = scope {
+        if facts.scopes[id].names.contains_key(name) {
+            return false;
+        }
+        scope = facts.scopes[id].parent;
+    }
+    true
 }
 
 /// Keeps the places of `whole` where an edge to a module can stand. The rest would only make the

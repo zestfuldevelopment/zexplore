@@ -557,6 +557,11 @@ fn exp_fresh_001_edits_that_reach_each_table_equal_a_clean_build() {
              run(globalThis[key]);\nnew Part().draw();\nconst p: Part = make();\np.draw();\n\
              run(p[KEY]);\n",
         ),
+        (
+            "web/all.ts",
+            "export * from \"./part\";\nexport { Low as Part } from \"./low\";\n\
+             export type { Part as Shape } from \"./part\";\n",
+        ),
     ];
     let files = files.map(|(path, text)| (path.to_owned(), text.to_owned()));
     let mut filled = BTreeSet::new();

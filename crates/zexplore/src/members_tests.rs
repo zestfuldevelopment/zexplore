@@ -2347,6 +2347,12 @@ fn exp_cov_002_a_call_of_what_a_computed_call_returns_is_open() {
         ("ts", "d[k]!();", false),
         ("ts", "(<any>d[k])();", false),
         ("ts", "(0, d[k])();", false),
+        // Also where `Reflect.apply` or `operator.call` gets what is called (ZEXP-154).
+        ("ts", "Reflect.apply(d[k], null, []);", false),
+        ("ts", "Reflect.apply(d[k](), null, []);", false),
+        ("ts", "Reflect.apply((d[k] as any), null, []);", false),
+        ("py", "    operator.call((T[k]))\n", false),
+        ("py", "    operator.call(T[k]())\n", false),
         // Their neighbours, by a written name or key.
         ("py", "    T['x']()()\n", true),
         ("py", "    getattr(o, 'x')()()\n", true),

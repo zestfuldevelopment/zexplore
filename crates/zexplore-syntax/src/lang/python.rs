@@ -330,6 +330,11 @@ fn visit(b: &mut Builder, node: Node, scope: ScopeId, depth: u32, start: Option<
                 keywords(b, node, args, scope);
                 if let Some(f) = node.child_by_field_name("function") {
                     set_attribute(b, f, args, scope);
+                    if calls_its_argument(b, f)
+                        && let Some(called) = args.named_child(0)
+                    {
+                        b.indirect(value_call(b, called), called, scope);
+                    }
                     patch(b, f, args, scope);
                     // `patch = classmethod(patch)`
                     if b.text(f).ends_with("classmethod")
@@ -679,6 +684,11 @@ fn import_from(b: &mut Builder, node: Node, scope: ScopeId) {
         if child == module {
             continue;
         }
+        // It calls what it gets, under whatever name.
+        let member = child.child_by_field_name("name").unwrap_or(child);
+        if from == "operator" && b.text(member) == "call" {
+            b.indirect(SiteKind::ValueCall, member, scope);
+        }
         match child.kind() {
             "dotted_name" => {
                 let member = b.token(child);
@@ -709,19 +719,7 @@ fn callee(b: &mut Builder, f: Node, scope: ScopeId, depth: u32) {
         "identifier" => b.site(SiteKind::Call, f, Qualifier::None, scope),
         "attribute" => member(b, f, SiteKind::Call, scope, depth + 1),
         _ => {
-            // `(table[k])()` calls what `table[k]()` calls.
-            let picked = without_parentheses(f);
-            let computed = match picked.kind() {
-                "subscript" => true,
-                // `getattr(x, name)(..)` picks its callee by name.
-                "call" => is_getattr(b, picked) || returned_by_a_pick(b, picked),
-                _ => false,
-            };
-            let kind = match computed {
-                true => SiteKind::ComputedCall,
-                false => SiteKind::ValueCall,
-            };
-            b.indirect(kind, f, scope);
+            b.indirect(value_call(b, f), f, scope);
             walk(b, f, scope, depth + 1);
         }
     }
@@ -773,6 +771,30 @@ fn returned_by_a_pick(b: &Builder, mut call: Node) -> bool {
     false
 }
 
+/// `operator.call(f)` is a call of `f` in another spelling. The other functions that call what they
+/// get do so in code that is not here.
+fn calls_its_argument(b: &Builder, function: Node) -> bool {
+    // A chain can be as long as the file, so its text is only read if it can be this one.
+    let name = "operator.call";
+    function.byte_range().len() == name.len() && b.text(function) == name
+}
+
+/// How something is called that no name stands for.
+fn value_call(b: &Builder, value: Node) -> SiteKind {
+    // `(table[k])()` calls what `table[k]()` calls.
+    let value = without_parentheses(value);
+    let computed = match value.kind() {
+        "subscript" => true,
+        // `getattr(x, name)(..)` picks its callee by name.
+        "call" => is_getattr(b, value) || returned_by_a_pick(b, value),
+        _ => false,
+    };
+    match computed {
+        true => SiteKind::ComputedCall,
+        false => SiteKind::ValueCall,
+    }
+}
+
 /// `object.name`: a use of a member of the object.
 fn member(b: &mut Builder, node: Node, kind: SiteKind, scope: ScopeId, depth: u32) {
     let object = node.child_by_field_name("object");
@@ -808,6 +830,10 @@ fn member(b: &mut Builder, node: Node, kind: SiteKind, scope: ScopeId, depth: u3
                 .map_or(Qualifier::Expression, Qualifier::Name),
         };
         b.site(kind, attr, q, scope);
+        // Whoever has `operator.call` can call with it. If it is called here, the argument says so.
+        if kind == SiteKind::Reference && calls_its_argument(b, node) {
+            b.indirect(SiteKind::ValueCall, node, scope);
+        }
     }
     if let Some(o) = object {
         walk(b, o, scope, depth);

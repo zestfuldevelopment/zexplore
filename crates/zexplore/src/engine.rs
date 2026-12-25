@@ -413,6 +413,7 @@ impl Work<'_> {
         let mut gaps = self.file_gaps(need, &names, BTreeSet::new())?;
         let mut sites = vec![];
         if references {
+            let mut read_as_values = None;
             for (subject, definition) in definitions.iter().enumerate() {
                 let found = self.view.references(definition.key)?.into_iter();
                 let current = found.filter(|site| self.is_current(&site.path));
@@ -427,7 +428,10 @@ impl Work<'_> {
             }
             if !definitions.is_empty() {
                 let is_default = self.is_default_export(&definitions, &names)?;
-                gaps.extend(self.uses_that_are_not_known(&definitions, &names, is_default)?);
+                let (found, by_values) =
+                    self.uses_that_are_not_known(&definitions, &names, is_default)?;
+                gaps.extend(found);
+                read_as_values = by_values;
                 if is_default {
                     names.insert("default".into());
                 }
@@ -443,6 +447,7 @@ impl Work<'_> {
                     gaps = self.places_without_record(&around, &names)?;
                 }
             }
+            gaps.extend(read_as_values);
         } else {
             let evaluated = self.open_sites(Open::ForAnySubject, u32::MAX)?.rows;
             let evaluated = evaluated.into_iter();
@@ -732,7 +737,7 @@ impl Work<'_> {
         subjects: &[StoredDefinition],
         names: &BTreeSet<String>,
         is_default: bool,
-    ) -> Result<Vec<Gap>, Stop> {
+    ) -> Result<(Vec<Gap>, Option<Gap>), Stop> {
         // The languages in which a module hands a subject on.
         let (mut escapes, mut held, mut members) = (false, Vec::new(), Vec::new());
         for subject in subjects {
@@ -762,9 +767,17 @@ impl Work<'_> {
         }
         // A module that is loaded by a computed name may be any of them.
         let computed = self.computed_loads(&held)?;
+        let used_as_values = match escapes || !computed.is_empty() {
+            true => self.values_read_by_a_computed_name(subjects)?,
+            false => Vec::new(),
+        };
         // And what is read from an object by a computed name may be any member. Inside the scope it
         // is a use. A value from outside can only get to an open site.
-        let read = self.computed_members(&members)?;
+        let mut read = self.computed_members(&members)?;
+        let is_member_read_here = read.iter().any(|(path, _)| self.scope.contains(path));
+        read.extend(used_as_values);
+        read.sort();
+        read.dedup();
         let is_read_here = read.iter().any(|(path, _)| self.scope.contains(path));
         let is_called = !read.is_empty() && members.iter().any(|m| m.can_be_called);
         let (mut in_data, mut open) = (BTreeSet::new(), vec![]);
@@ -806,12 +819,20 @@ impl Work<'_> {
         if total.is_some_and(|total| total > 0) {
             gaps.extend(self.computed_load(computed));
         }
+        let mut computed_member = None;
         if is_read_here || total.is_some_and(|total| total > 0) {
             let (sites, total) = self.shown(read);
-            gaps.extend((total > 0).then_some(Gap::ComputedMember { sites, total }));
+            computed_member = (total > 0).then_some(Gap::ComputedMember { sites, total });
         }
-        gaps.extend(unresolved(open, total));
-        Ok(gaps)
+        let unknown = unresolved(open, total);
+        // A reason that only the values give comes apart, so that the search of the text for more
+        // places, which runs where nothing else is in the way, still names what it did.
+        if gaps.is_empty() && unknown.is_none() && !is_member_read_here {
+            return Ok((gaps, computed_member));
+        }
+        gaps.extend(computed_member);
+        gaps.extend(unknown);
+        Ok((gaps, None))
     }
 
     /// Whether one of the subjects is what `import x from` brings from some file. Then an import
@@ -1283,8 +1304,8 @@ impl Work<'_> {
         if let Some(found) = self.offering.get(&asked) {
             return Ok(found.clone());
         }
-        let mut modules = self.modules_around(subject)?;
-        if modules.is_empty() {
+        let around = self.modules_around(subject)?;
+        if around.is_empty() {
             let files = BTreeSet::from([subject.path.clone()]);
             let names = BTreeSet::new();
             let passed_on = BTreeSet::new();
@@ -1297,25 +1318,47 @@ impl Work<'_> {
                 false,
             ));
         }
-        modules.extend(also.map(|path| (path.to_owned(), String::new())));
         let grant = &self.engine.worktree.grant;
         // In Python an imported name is one of the module's own.
         let python = grammar(&subject.path)?.language() == Language::Python;
+        // Each module with the names under which it has the subject, or what leads to it. None: any.
+        let mut given = None;
+        if !python && around.len() == 1 {
+            let names = self.view.names(subject.key, |path| path == subject.path)?;
+            given = Some(BTreeSet::from_iter(names));
+        }
+        let around = around.into_iter();
+        let mut modules: Vec<_> = around
+            .map(|(path, name)| (path, name, given.clone()))
+            .collect();
+        modules.extend(also.map(|path| (path.to_owned(), String::new(), None)));
         let offering = |key| -> Result<_, Stop> {
             let paths = self.view.offered_by(key, python)?.into_iter();
-            Ok(paths.filter(|(path, _)| grant.contains(path)))
+            Ok(paths.filter(|(path, ..)| grant.contains(path)))
         };
-        let file = |(path, _)| (path, String::new());
-        modules.extend(offering(subject.key)?.map(file));
+        let named = |name: Option<String>| name.map(|name| BTreeSet::from([name]));
+        let direct = offering(subject.key)?;
+        // The path of an `export *` is no name under which it has the subject.
+        modules.extend(
+            direct.map(|(path, name, is_star)| {
+                (path, String::new(), named(name.filter(|_| !is_star)))
+            }),
+        );
         let mut names = BTreeSet::new();
-        let mut seen = BTreeSet::new();
+        let mut seen: BTreeMap<(String, String), Option<BTreeSet<String>>> = BTreeMap::new();
         let mut is_passed_on = false;
         let mut places = BTreeSet::new();
         // One that is passed on answers the second question only. The callers need all the files.
-        while let Some((path, name)) = modules.pop() {
-            if !seen.insert((path.clone(), name.clone())) {
-                continue;
+        while let Some((path, name, mut given)) = modules.pop() {
+            let key = (path.clone(), name.clone());
+            if let Some(before) = seen.get(&key) {
+                given = match (before, given) {
+                    (None, _) => continue,
+                    (Some(before), Some(now)) if now.is_subset(before) => continue,
+                    (Some(before), now) => now.map(|now| now.union(before).cloned().collect()),
+                };
             }
+            seen.insert(key, given.clone());
             // A Python package has its modules as attributes.
             if python && name.is_empty() {
                 let folders = path.match_indices('/').map(|(end, _)| &path[..end]);
@@ -1325,10 +1368,13 @@ impl Work<'_> {
                         folder => format!("{folder}/__init__.py"),
                     };
                     if package != path && grant.contains(&package) {
-                        modules.push((package, String::new()));
+                        modules.push((package, String::new(), None));
                     }
                     // Without that file no edge leads to the package.
-                    if seen.insert((folder.to_owned(), String::new())) {
+                    if seen
+                        .insert((folder.to_owned(), String::new()), None)
+                        .is_none()
+                    {
                         let uses = self.view.folder_uses(folder)?.into_iter();
                         for used in uses.filter(|used| grant.contains(&used.path)) {
                             is_passed_on |= used.is_passed_on;
@@ -1337,7 +1383,7 @@ impl Work<'_> {
                             }
                             if let Some(name) = used.name {
                                 names.insert(name);
-                                modules.push((used.path, String::new()));
+                                modules.push((used.path, String::new(), None));
                             }
                         }
                     }
@@ -1361,14 +1407,33 @@ impl Work<'_> {
                 let same =
                     same.filter(|d| d.kind == SymbolKind::Module && d.qualified_name == name);
                 let same = same.filter(|d| grant.contains(&d.path));
-                modules.extend(same.map(|d| (d.path, d.qualified_name)));
+                modules.extend(same.map(|d| (d.path, d.qualified_name, None)));
                 let elsewhere = |other: &str| other != path && grant.contains(other);
                 let open = self.view.open_sites(Open::Named(last), 1, elsewhere)?;
                 is_passed_on |= !open.rows.is_empty();
             }
             let by: Vec<_> = offering(module.key)?.collect();
-            names.extend(by.iter().filter_map(|(_, name)| name.clone()));
-            modules.extend(by.into_iter().map(file));
+            for (path, name, is_star) in by {
+                names.extend(name.clone());
+                let given = match (name.filter(|_| !is_star), &given) {
+                    (Some(name), _) => named(Some(name)),
+                    // `export *` brings what the file doesn't export itself by the same name.
+                    (None, Some(given)) => {
+                        let mut left = given.clone();
+                        for name in given {
+                            if self.view.hides(&path, name)? {
+                                left.remove(name);
+                            }
+                        }
+                        if left.is_empty() {
+                            continue;
+                        }
+                        Some(left)
+                    }
+                    (None, None) => None,
+                };
+                modules.push((path, String::new(), given));
+            }
         }
         // `const { inner: kept } = require("./outer")` keeps the module `inner`. What a load gives is
         // not followed, so the place is open and has only the name. Python's rule for a load counts
@@ -1382,7 +1447,7 @@ impl Work<'_> {
                 is_passed_on = kept.iter().any(|path| grant.contains(path));
             }
         }
-        let files = seen.into_iter().map(|(path, _)| path).collect();
+        let files = seen.into_keys().map(|(path, _)| path).collect();
         let passed_on = places;
         let offering = Offering {
             files,
@@ -1451,9 +1516,36 @@ impl Work<'_> {
                     && (member.is_number || !is_known)
                     && (member.can_be_called || is_inside)
             };
-            is_current && members.iter().any(is_meant)
+            !place.is_item && is_current && members.iter().any(is_meant)
         };
         Ok(places.filter(counts).map(|p| (p.path, p.at)).collect())
+    }
+
+    /// The places in the requested scope that take a value out of an object by a computed name and
+    /// keep it, in the language of a subject. One that is used as a value may be in any object, and
+    /// what gets the value may call it in code that is not here: `sorted(all, key=o[key])`.
+    fn values_read_by_a_computed_name(
+        &self,
+        subjects: &[StoredDefinition],
+    ) -> Result<Vec<(String, Position)>, Stop> {
+        let language = |path: &str| Grammar::from_path(path).map(Grammar::language);
+        let mut languages = Vec::new();
+        for subject in subjects {
+            if !self.cannot_be_called(subject)? {
+                languages.extend(language(&subject.path));
+            }
+        }
+        let grant = &self.engine.worktree.grant;
+        let mut places = self.view.computed_members()?;
+        places.retain(|place| {
+            let is_known = place.is_number
+                || (place.constant.as_ref()).is_some_and(|path| grant.contains(path));
+            place.is_kept
+                && !is_known
+                && self.is_current(&place.path)
+                && language(&place.path).is_some_and(|l| languages.contains(&l))
+        });
+        Ok(places.into_iter().map(|p| (p.path, p.at)).collect())
     }
 
     /// Whether a decorator or an attribute may have received the symbol. The index does not record

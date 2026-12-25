@@ -651,6 +651,11 @@ fn visit(b: &mut Builder, node: Node, scope: ScopeId, depth: u32, start: Option<
             }
             if let (Some(f), Some(a)) = (f, node.child_by_field_name("arguments")) {
                 set_members(b, f, a, scope);
+                if calls_its_argument(b, f)
+                    && let Some(called) = children(a).into_iter().find(|c| c.kind() != "comment")
+                {
+                    b.indirect(value_call(b, without_parentheses(called)), called, scope);
+                }
             }
             for field in ["arguments", "type_arguments"] {
                 if let Some(a) = node.child_by_field_name(field) {
@@ -997,17 +1002,8 @@ fn callee(b: &mut Builder, f: Node, scope: ScopeId, depth: u32) {
             walk(b, object, scope, depth + 1);
         }
         _ => {
-            // `(table[k])()` and `(table[k] as Run)()` call what `table[k]()` calls.
+            b.indirect(value_call(b, f), f, scope);
             let called = bare(f);
-            let kind = match called.kind() {
-                "subscript_expression" if has_well_known_key(b, called) => SiteKind::SymbolCall,
-                // In parentheses, a key that is written stays the plain value that it was.
-                "subscript_expression" if key_name(b, called).is_none() => SiteKind::ComputedCall,
-                "import" => SiteKind::ComputedCall,
-                _ if returned_by_a_pick(b, f) => SiteKind::ComputedCall,
-                _ => SiteKind::ValueCall,
-            };
-            b.indirect(kind, f, scope);
             // `(Function as any)(text)`. As a value alone, `Function` is mostly a type to ask for.
             if called.kind() == "identifier" && b.text(called) == "Function" {
                 b.site(SiteKind::Call, called, Qualifier::None, scope);
@@ -1036,8 +1032,50 @@ fn returned_by_a_pick(b: &Builder, value: Node) -> bool {
     false
 }
 
+/// How something is called that no name stands for.
+fn value_call(b: &Builder, value: Node) -> SiteKind {
+    // `(table[k])()` and `(table[k] as Run)()` call what `table[k]()` calls.
+    let called = bare(value);
+    match called.kind() {
+        "subscript_expression" if has_well_known_key(b, called) => SiteKind::SymbolCall,
+        // In parentheses, a key that is written stays the plain value that it was.
+        "subscript_expression" if called != value && key_name(b, called).is_some() => {
+            SiteKind::ValueCall
+        }
+        "subscript_expression" | "import" => SiteKind::ComputedCall,
+        _ if returned_by_a_pick(b, called) => SiteKind::ComputedCall,
+        _ => SiteKind::ValueCall,
+    }
+}
+
+/// `Reflect.apply(f)` is a call of `f` in another spelling. The other functions that call what they
+/// get do so in code that is not here.
+fn calls_its_argument(b: &Builder, function: Node) -> bool {
+    // A chain can be as long as the file, so its text is only read if it can be one of these.
+    if function.byte_range().len() > 64 {
+        return false;
+    }
+    let chain = b.chain(function, "member_expression", "object", "property");
+    let chain = chain.unwrap_or_default();
+    matches!(
+        chain.strip_prefix("globalThis.").unwrap_or(&chain),
+        "Reflect.apply"
+            | "Reflect.construct"
+            | "Function.prototype.call"
+            | "Function.prototype.apply"
+    )
+}
+
 /// `object.name`: a use of a member of the object.
 fn member(b: &mut Builder, node: Node, kind: SiteKind, scope: ScopeId, depth: u32) {
+    // Whoever has `Reflect.apply` can call with it. If it is called here, the argument says so.
+    // The call has the last name: one with `Function` for its name would run text.
+    if kind == SiteKind::Reference
+        && calls_its_argument(b, node)
+        && let Some(property) = node.child_by_field_name("property")
+    {
+        b.indirect(SiteKind::ValueCall, property, scope);
+    }
     let object = node.child_by_field_name("object");
     let property = node.child_by_field_name("property");
     if let (Some(o), Some(property)) = (object, property) {

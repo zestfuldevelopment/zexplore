@@ -49,6 +49,31 @@ fn place(node: Node, key: Option<Node>, is_kept: bool) -> Option<ComputedMember>
         key: key.map(position),
         is_kept,
         is_number: false,
+        is_item: false,
+    })
+}
+
+/// The place of an item that is read by a key which is a value, and kept. A function in it was used
+/// as a value before, so this only matters for one that was.
+fn item(here: At, key: Node, source: &[u8]) -> Option<ComputedMember> {
+    let is_written = is_plain_string(key)
+        || matches!(
+            key.kind(),
+            "integer" | "float" | "slice" | "unary_operator" | "number"
+        );
+    let is_target = here.parent().is_some_and(|p| match p.node.kind() {
+        "assignment" | "augmented_assignment" | "for_statement" | "for_in_clause" => {
+            is_field(p.node, "left", here.node)
+        }
+        "delete_statement" | "pattern_list" | "tuple_pattern" | "list_pattern" => true,
+        _ => false,
+    });
+    if is_written || is_target || !is_kept(here, source) {
+        return None;
+    }
+    Some(ComputedMember {
+        is_item: true,
+        ..place(here.node, None, true)?
     })
 }
 
@@ -188,6 +213,22 @@ fn in_python(here: At, source: &[u8], patches: &[&[u8]]) -> Option<ComputedMembe
             }
         });
         return (from == Some(b"builtins") && gives_one).then(|| place(node, None, true))?;
+    }
+    let is_in_a_type = || here.around().any(|n| n.kind() == "type");
+    match node.kind() {
+        "subscript" if !is_in_a_type() => return item(here, field(node, "subscript")?, source),
+        "call" => {
+            let function = field(node, "function")?;
+            let name = field(function, "attribute").unwrap_or(function);
+            let is_reader = match &source[name.byte_range()] {
+                b"get" | b"pop" | b"__getitem__" => function.kind() == "attribute",
+                b"itemgetter" => true,
+                _ => false,
+            };
+            let key = field(node, "arguments").and_then(|a| a.named_child(0));
+            return item(here, key.filter(|_| is_reader)?, source);
+        }
+        _ => {}
     }
     // A name that is defined, imported or a keyword is no use of the function.
     let is_use = match parent.node.kind() {
@@ -468,6 +509,14 @@ fn in_typescript(here: At, source: &[u8]) -> Option<ComputedMember> {
         "subscript_expression" => {
             let index = unwrapped(field(node, "index")?);
             keyed(index, index, is_kept(here, source), source)
+        }
+        // `handlers.get(key)` on a `Map`
+        "call_expression" => {
+            let function = field(node, "function")?;
+            let name = field(function, "property")?;
+            let key = field(node, "arguments").and_then(|a| a.named_child(0));
+            let key = key.filter(|_| &source[name.byte_range()] == b"get")?;
+            item(here, unwrapped(key), source)
         }
         // `const { [key]: read } = obj`
         "computed_property_name" => {
