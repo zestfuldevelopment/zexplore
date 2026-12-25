@@ -114,6 +114,8 @@ fn leave_open(edges: &mut Vec<Edge>) {
             complete: false,
         };
         edge.class = EvidenceClass::Unresolved;
+        // Nothing shows that only what was found can run there.
+        edge.only_offered = false;
         open.push(edge);
     }
     *edges = open;
@@ -2343,4 +2345,47 @@ fn gives_a_module(callee: &str) -> bool {
         // `getattr` gives whatever the name holds, also a module.
         "import_module" | "__import__" | "module_from_spec" | "run_module" | "run_path" | "getattr"
     ) || matches!(last, "get" | "pop" | "setdefault") && of.ends_with("modules")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// EXP-COV-003, ZEXP-116: where a lookup was cut off, an edge that named all that can run
+    /// there no longer says so.
+    #[test]
+    fn exp_cov_003_a_cut_off_lookup_takes_back_that_only_the_offered_can_run() {
+        let to = Target {
+            path: "a.ts".to_owned(),
+            qualified_name: "load".to_owned(),
+        };
+        let mut edges = vec![Edge {
+            kind: EdgeKind::Calls,
+            name: Token {
+                text: "all".to_owned(),
+                at: Position { line: 1, column: 1 },
+            },
+            alias: None,
+            from: None,
+            outcome: Outcome::Unresolved {
+                reason: Reason::ComputedName,
+                candidates: vec![to.clone()],
+                complete: true,
+            },
+            class: EvidenceClass::Unresolved,
+            whole: false,
+            only_offered: true,
+        }];
+        leave_open(&mut edges);
+        assert_eq!(edges.len(), 1);
+        assert!(!edges[0].only_offered);
+        assert_eq!(
+            edges[0].outcome,
+            Outcome::Unresolved {
+                reason: Reason::ComputedName,
+                candidates: vec![to],
+                complete: false,
+            }
+        );
+    }
 }

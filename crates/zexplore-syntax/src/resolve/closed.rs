@@ -96,10 +96,14 @@ impl World<'_> {
             });
             match import {
                 Some(import) => self.taken(file, import, erases, asked, items)?,
-                None => match self.bound(file, 0, local, None, false, &mut Trail::new()) {
-                    Some(Found::Items(found)) => items.extend(found),
-                    _ => return None,
-                },
+                None => {
+                    // Cut off at a limit, what was found may not be all.
+                    let trail = &mut Trail::unreported();
+                    match self.bound(file, 0, local, None, false, trail) {
+                        Some(Found::Items(found)) if !trail.is_limited() => items.extend(found),
+                        _ => return None,
+                    }
+                }
             }
         }
         for import in facts.imports.iter().filter(|i| i.re_export && i.scope == 0) {
