@@ -82,6 +82,7 @@ Two definitions with the same qualified name in one file get `~2`, `~3` and so o
 | Checked-in generated file | Ordinary symbols. The manifest gives the file the role `generated`. |
 | Generated file that is absent | Not in the snapshot. Uses of it are `external`. |
 | TypeScript `const` in a module whose value is directly an arrow function or a function expression, `const f = (x) => …` | One symbol, a `function`. The code inside belongs to it. The written type of the variable belongs to the module. A `let` or `var` stays a variable, because it can get another value. With `const f = memo((x) => …)`, `f` is a constant, because it is what `memo` returns. The code inside such a wrapped function belongs to the function around it, or to the module. |
+| TypeScript class or function without a name, as in `export default class { … }` | Not a symbol. An import of it is linked to no symbol, and never to one that is declared inside it. What is declared inside has its own rules, and a member is named without the class, as in `src/app.ts#load`. |
 | Named function, class or type inside a function | A symbol, as in `app/registry.py#traced.wrapper`. So is a Rust `const` or `static` there. |
 | Constant in a Rust `impl` or trait, or in a TypeScript namespace | A symbol of kind `constant`. |
 | Named module: a TypeScript namespace, or a Rust `mod` with its body in the same file | A symbol of kind `module`, at its name. Its members have it in their names, as in `geometry.area`. A `definitions` query returns it like any other symbol. |

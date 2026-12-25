@@ -943,7 +943,10 @@ fn export(b: &mut Builder, node: Node, scope: ScopeId, depth: u32, first: u32) {
                 clause: false,
             });
         }
-        let new = (b.facts.definitions.len() > before).then_some(before);
+        // The default is what this statement declares at this level, never something inside it: a
+        // class or function without a name declares nothing here.
+        let new = (before..b.facts.definitions.len())
+            .find(|&def| b.facts.definitions[def].scope == scope);
         if let (Some(_), Some(def)) = (default, merged.or(new)) {
             b.bind_name(scope, "default".into(), Binding::Definition(def));
         }
