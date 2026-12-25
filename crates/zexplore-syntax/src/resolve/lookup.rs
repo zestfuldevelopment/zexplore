@@ -1,12 +1,14 @@
 //! What a name means where it is written: lexical scope, imports, re-exports and members.
 
 use std::collections::{BTreeSet, HashMap};
+use std::ops::{Deref, DerefMut};
 use std::rc::Rc;
+use std::sync::Arc;
 
 use super::builtins;
 use super::modules::Module;
 use super::rebound::When;
-use super::{Item, Key, World};
+use super::{Item, Key, Tables, World};
 use crate::facts::{
     Binding, DefinitionId, Export, Holds, ImportId, Language, Position, Qualifier, ScopeId,
     ScopeKind, SiteKind, SymbolKind,
@@ -95,8 +97,8 @@ pub(super) enum Ancestor {
 pub(super) struct Adrift {
     class: Item,
     /// The classes that its objects look through before that base, and those after it.
-    before: Rc<[Item]>,
-    after: Rc<[Item]>,
+    before: Arc<[Item]>,
+    after: Arc<[Item]>,
 }
 
 /// A TypeScript class that is written as a value and extends something. It has no symbol of its
@@ -116,28 +118,111 @@ pub(super) struct Trail {
     /// A cycle or a limit cut something off, so the result holds for this lookup only.
     cut: bool,
     budget: u32,
+    /// A limit cut something off, so a name that was not found may still be declared. A cycle
+    /// sets only `cut`: every way round it was tried.
+    limited: bool,
     /// A module name was followed by a convention that no configuration states, or the `*`
     /// that brought it in may bring in another from outside.
     pub guessed: bool,
     /// What modules in a cycle offered when this lookup first went through them. Going through
-    /// them again on every other way round could take for ever.
-    seen: HashMap<(Item, String), Found>,
+    /// them again on every other way round could take for ever. Where a limit cut something off,
+    /// also how many steps in that was: with fewer steps behind it, a lookup gets further.
+    seen: HashMap<(Item, String), (Found, Option<usize>)>,
+}
+
+/// A lookup with limits of its own inside another, which it tells when it ends that a limit cut
+/// something off. Nobody has to think of that.
+pub(super) struct Apart<'a> {
+    own: Trail,
+    outer: &'a mut Trail,
+}
+
+impl Deref for Apart<'_> {
+    type Target = Trail;
+
+    fn deref(&self) -> &Trail {
+        &self.own
+    }
+}
+
+impl DerefMut for Apart<'_> {
+    fn deref_mut(&mut self) -> &mut Trail {
+        &mut self.own
+    }
+}
+
+impl Drop for Apart<'_> {
+    fn drop(&mut self) {
+        self.outer.limited |= self.own.limited;
+        // `memo` and `orders` do not keep that a limit was met, so they must not keep the answer.
+        self.outer.cut |= self.own.limited;
+    }
+}
+
+/// An answer that is kept, with whether a limit cut something off. Only a trail that takes that
+/// over can have it.
+pub(super) struct Kept<T> {
+    answer: T,
+    limited: bool,
+}
+
+impl<T> Kept<T> {
+    pub fn new(answer: T, trail: &Trail) -> Kept<T> {
+        Kept {
+            answer,
+            limited: trail.limited,
+        }
+    }
+
+    pub fn get(&self, trail: &mut Trail) -> &T {
+        trail.limited |= self.limited;
+        trail.cut |= self.limited;
+        &self.answer
+    }
 }
 
 impl Trail {
-    pub fn new() -> Trail {
+    /// For what becomes an edge: `doubt` then takes back what a limit leaves uncertain.
+    pub fn of_an_edge() -> Trail {
+        Trail::new()
+    }
+
+    /// For a lookup that tells nobody of a limit. The use has to say why that is safe.
+    pub fn unreported() -> Trail {
+        Trail::new()
+    }
+
+    /// For a lookup inside this one that does not use up its limits.
+    pub fn apart(&mut self) -> Apart<'_> {
+        Apart {
+            own: Trail::new(),
+            outer: self,
+        }
+    }
+
+    pub fn is_limited(&self) -> bool {
+        self.limited
+    }
+
+    fn new() -> Trail {
         Trail {
             stack: Vec::new(),
             cut: false,
             budget: BUDGET,
+            limited: false,
             guessed: false,
             seen: HashMap::new(),
         }
     }
 
     fn enter(&mut self, step: Step) -> bool {
-        if self.budget == 0 || self.stack.len() >= MAX_CHAIN || self.stack.contains(&step) {
+        if self.stack.contains(&step) {
             self.cut = true;
+            return false;
+        }
+        if self.budget == 0 || self.stack.len() >= MAX_CHAIN {
+            self.cut = true;
+            self.limited = true;
             return false;
         }
         self.budget -= 1;
@@ -150,7 +235,93 @@ impl Trail {
     }
 }
 
-impl<'a> World<'a> {
+impl<'a> Tables<'a> {
+    /// The classes of [`Adrift`], by the names that their members have.
+    pub(super) fn classes_adrift(&self) -> HashMap<&'a str, Vec<Adrift>> {
+        let world = World::over(self);
+        let mut all: HashMap<&'a str, Vec<Adrift>> = HashMap::new();
+        for (f, file) in self.files.iter().enumerate() {
+            for (d, definition) in file.facts.definitions.iter().enumerate() {
+                if definition.kind != SymbolKind::Class {
+                    continue;
+                }
+                let class = Item::Def(f, d);
+                let found = match file.facts.language {
+                    Language::Python => world.python_adrift(class),
+                    _ => world.typescript_adrift(class),
+                };
+                let Some((before, after)) = found else {
+                    continue;
+                };
+                let mut names = BTreeSet::new();
+                for item in before.iter().chain(&after) {
+                    let Item::Def(f, d) = *item else { continue };
+                    for body in world.bodies(f, d) {
+                        let names_here = self.files[f].facts.scopes[body].names.keys();
+                        names.extend(names_here.map(String::as_str));
+                    }
+                }
+                let (before, after) = (before.into(), after.into());
+                let adrift = Adrift {
+                    class,
+                    before,
+                    after,
+                };
+                for name in names {
+                    all.entry(name).or_default().push(adrift.clone());
+                }
+            }
+        }
+        all
+    }
+
+    /// The classes of [`Unnamed`], by the names of their members.
+    pub(super) fn unnamed_classes(&self) -> HashMap<&'a str, Vec<Arc<Unnamed>>> {
+        let world = World::over(self);
+        let mut all: HashMap<&'a str, Vec<Arc<Unnamed>>> = HashMap::new();
+        for (f, file) in self.files.iter().enumerate() {
+            for (body, scope) in file.facts.scopes.iter().enumerate() {
+                let is_named = scope
+                    .definition
+                    .is_some_and(|d| world.is_class(Item::Def(f, d)));
+                let extends = scope.base_at.is_some() || !scope.unknown_bases.is_empty();
+                if is_named || !extends || file.facts.language != Language::TypeScript {
+                    continue;
+                }
+                let site = scope.base_at.and_then(|at| {
+                    let mut sites = file.facts.sites.iter();
+                    sites.position(|site| site.scope == body && site.name.at == at)
+                });
+                // As in `python_adrift`.
+                let trail = &mut Trail::unreported();
+                let base = site.map_or(Found::Missing, |s| world.base(f, s, trail));
+                let (above, is_open) = match world.is_unread(f, site, &base) {
+                    true => (Vec::new(), true),
+                    false => {
+                        let base = base.one().filter(|b| world.is_class(*b));
+                        let above = base.map_or_else(BTreeSet::new, |b| world.above(b, trail));
+                        let is_open = base.is_some_and(|b| world.typescript_adrift(b).is_some());
+                        (above.into_iter().collect(), is_open)
+                    }
+                };
+                let class = Arc::new(Unnamed {
+                    file: f,
+                    body,
+                    above,
+                    is_open,
+                });
+                // No member is called by the empty name: it stands for one that is not read.
+                let unread = (scope.unread_members || scope.unread_statics).then_some("");
+                for name in scope.names.keys().map(String::as_str).chain(unread) {
+                    all.entry(name).or_default().push(class.clone());
+                }
+            }
+        }
+        all
+    }
+}
+
+impl World<'_> {
     pub(super) fn is_type(kind: SymbolKind) -> bool {
         matches!(
             kind,
@@ -1136,7 +1307,10 @@ impl<'a> World<'a> {
             trail.guessed |= guessed;
             return found.clone();
         }
-        if let Some(found) = trail.seen.get(&key) {
+        let steps = trail.stack.len();
+        if let Some((found, cut_at)) = trail.seen.get(&key)
+            && cut_at.is_none_or(|cut_at| steps >= cut_at)
+        {
             let found = found.clone();
             trail.cut = true;
             return found;
@@ -1146,16 +1320,19 @@ impl<'a> World<'a> {
         }
         let (cut, noted) = (trail.cut, self.keys.borrow().len());
         let guessed = std::mem::take(&mut trail.guessed);
+        let limited = std::mem::take(&mut trail.limited);
         trail.cut = false;
         let found = self.offered(module, name, trail);
         trail.leave();
-        let keys = self.noted_since(noted);
+        let keys = self.noted_since(noted, |_| true);
         if trail.cut {
-            trail.seen.insert(key, found.clone());
+            let cut_at = trail.limited.then_some(steps);
+            trail.seen.insert(key, (found.clone(), cut_at));
         } else {
             let entry = (found.clone(), keys, trail.guessed);
             self.memo.borrow_mut().insert(key, entry);
         }
+        trail.limited |= limited;
         trail.guessed |= guessed;
         trail.cut |= cut;
         found
@@ -1339,7 +1516,7 @@ impl<'a> World<'a> {
         if self.is_python(ty) {
             return self.python_member(ty, 0, name, want, trail);
         }
-        let members = self.declared_members(ty, name, want);
+        let members = self.declared_members(ty, name, want, trail);
         if !members.is_empty() {
             return Found::items(members);
         }
@@ -1366,12 +1543,18 @@ impl<'a> World<'a> {
     }
 
     /// The members that the type declares itself, by what the use of the name can mean.
-    pub(super) fn declared_members(&self, ty: Item, name: &str, want: Want) -> Vec<Item> {
+    pub(super) fn declared_members(
+        &self,
+        ty: Item,
+        name: &str,
+        want: Want,
+        trail: &mut Trail,
+    ) -> Vec<Item> {
         if let Item::Def(f, d) = ty {
             let written = &self.files[f].facts.definitions[d].name.text;
             self.note(Key::Members(written.clone()));
         }
-        if let Some(last) = self.last_member(ty, name) {
+        if let Some(last) = self.last_member(ty, name, trail) {
             return last;
         }
         let (inherent, by_trait) = self.own_members(ty, name);
@@ -1422,7 +1605,7 @@ impl<'a> World<'a> {
             match *ancestor {
                 Ancestor::Unknown(..) => unread = true,
                 Ancestor::Class(ty) => {
-                    let members = self.declared_members(ty, name, want);
+                    let members = self.declared_members(ty, name, want, trail);
                     if !members.is_empty() {
                         trail.guessed |= unread;
                         return Found::items(members);
@@ -1449,7 +1632,7 @@ impl<'a> World<'a> {
         trail.cut = false;
         let order = self.linearize(class, trail).map(Rc::<[Ancestor]>::from);
         trail.leave();
-        let keys = self.noted_since(noted);
+        let keys = self.noted_since(noted, |_| true);
         if !trail.cut {
             let entry = (order.clone(), keys, trail.guessed);
             self.orders.borrow_mut().insert(class, entry);
@@ -1472,31 +1655,7 @@ impl<'a> World<'a> {
             lists.push(list);
         }
         lists.push(bases);
-        // C3: take the first head that no list still has further down.
-        let mut order = vec![Ancestor::Class(class)];
-        let mut at = vec![0; lists.len()];
-        loop {
-            let mut heads = lists
-                .iter()
-                .zip(&at)
-                .filter_map(|(l, &i)| l.get(i))
-                .peekable();
-            if heads.peek().is_none() {
-                return Some(order);
-            }
-            let next = *heads.find(|head| {
-                let later =
-                    |(l, &i): (&Vec<Ancestor>, &usize)| l.iter().skip(i + 1).any(|a| a == *head);
-                !lists.iter().zip(&at).any(later)
-            })?;
-            for (list, i) in lists.iter().zip(&mut at) {
-                *i += usize::from(list.get(*i) == Some(&next));
-            }
-            order.push(next);
-            if order.len() > BUDGET as usize {
-                return None;
-            }
-        }
+        merge(class, &lists, BUDGET as usize, trail)
     }
 
     /// The macros called `name` that `#[macro_export]`, which is not read, may have put in
@@ -1578,53 +1737,24 @@ impl<'a> World<'a> {
             && !(*base == Found::Missing && site.is_some_and(is_builtin))
     }
 
-    /// The classes of [`Adrift`], by the names that their members have.
-    pub(super) fn classes_adrift(&self) -> HashMap<&'a str, Vec<Adrift>> {
-        let mut all: HashMap<&'a str, Vec<Adrift>> = HashMap::new();
-        for (f, file) in self.files.iter().enumerate() {
-            for (d, definition) in file.facts.definitions.iter().enumerate() {
-                if definition.kind != SymbolKind::Class {
-                    continue;
-                }
-                let class = Item::Def(f, d);
-                let found = match file.facts.language {
-                    Language::Python => self.python_adrift(class),
-                    _ => self.typescript_adrift(class),
-                };
-                let Some((before, after)) = found else {
-                    continue;
-                };
-                let mut names = BTreeSet::new();
-                for item in before.iter().chain(&after) {
-                    let Item::Def(f, d) = *item else { continue };
-                    for body in self.bodies(f, d) {
-                        let names_here = self.files[f].facts.scopes[body].names.keys();
-                        names.extend(names_here.map(String::as_str));
-                    }
-                }
-                let (before, after) = (before.into(), after.into());
-                let adrift = Adrift {
-                    class,
-                    before,
-                    after,
-                };
-                for name in names {
-                    all.entry(name).or_default().push(adrift.clone());
-                }
-            }
-        }
-        all
-    }
-
     fn python_adrift(&self, class: Item) -> Option<(Vec<Item>, Vec<Item>)> {
-        let order = self.order(class, &mut Trail::new())?;
+        let trail = &mut Trail::unreported();
+        let order = self.order(class, trail);
+        if trail.is_limited() {
+            // Whether it has such a base is not known, so it counts as having one after all others.
+            let above = self.above(class, &mut Trail::unreported());
+            return Some((above.into_iter().collect(), Vec::new()));
+        }
+        let order = order?;
         let gap = order.iter().position(|ancestor| match *ancestor {
             Ancestor::Unknown(Item::Def(f, d), place, false) => self
                 .bodies(f, d)
                 .flat_map(|body| self.written_bases(f, body))
                 .nth(place)
                 .is_some_and(|site| {
-                    let base = site.map_or(Found::Missing, |s| self.base(f, s, &mut Trail::new()));
+                    // A base that a limit leaves unnamed counts as one that cannot be read.
+                    let trail = &mut Trail::unreported();
+                    let base = site.map_or(Found::Missing, |s| self.base(f, s, trail));
                     self.is_unread(f, site, &base)
                 }),
             _ => false,
@@ -1639,51 +1769,16 @@ impl<'a> World<'a> {
         Some((classes(&order[..gap]), classes(&order[gap + 1..])))
     }
 
-    pub(super) fn unnamed_classes(&self) -> HashMap<&'a str, Vec<Rc<Unnamed>>> {
-        let mut all: HashMap<&'a str, Vec<Rc<Unnamed>>> = HashMap::new();
-        for (f, file) in self.files.iter().enumerate() {
-            for (body, scope) in file.facts.scopes.iter().enumerate() {
-                let is_named = scope
-                    .definition
-                    .is_some_and(|d| self.is_class(Item::Def(f, d)));
-                let extends = scope.base_at.is_some() || !scope.unknown_bases.is_empty();
-                if is_named || !extends || file.facts.language != Language::TypeScript {
-                    continue;
-                }
-                let site = scope.base_at.and_then(|at| {
-                    let mut sites = file.facts.sites.iter();
-                    sites.position(|site| site.scope == body && site.name.at == at)
-                });
-                let base = site.map_or(Found::Missing, |s| self.base(f, s, &mut Trail::new()));
-                let (above, is_open) = match self.is_unread(f, site, &base) {
-                    true => (Vec::new(), true),
-                    false => {
-                        let base = base.one().filter(|b| self.is_class(*b));
-                        let above = base.map_or_else(BTreeSet::new, |b| self.above(b));
-                        let is_open = base.is_some_and(|b| self.typescript_adrift(b).is_some());
-                        (above.into_iter().collect(), is_open)
-                    }
-                };
-                let class = Rc::new(Unnamed {
-                    file: f,
-                    body,
-                    above,
-                    is_open,
-                });
-                // No member is called by the empty name: it stands for one that is not read.
-                let unread = (scope.unread_members || scope.unread_statics).then_some("");
-                for name in scope.names.keys().map(String::as_str).chain(unread) {
-                    all.entry(name).or_default().push(class.clone());
-                }
-            }
-        }
-        all
-    }
-
     /// Whether a member whose name is not written out may take the place of `item` in what
     /// counts as a `class`: in an object, or with `statics` on the class itself. It may stand in
     /// a class below, or between `class` and the one that has `item`.
-    pub(super) fn may_be_unread(&self, class: Item, item: Item, statics: bool) -> bool {
+    pub(super) fn may_be_unread(
+        &self,
+        class: Item,
+        item: Item,
+        statics: bool,
+        trail: &mut Trail,
+    ) -> bool {
         if !self.any_unread {
             return false;
         }
@@ -1710,8 +1805,8 @@ impl<'a> World<'a> {
             }
             _ => None,
         };
-        let done = owner.map_or_else(BTreeSet::new, |o| self.above(o));
-        if self.above(class).difference(&done).any(has_unread) {
+        let done = owner.map_or_else(BTreeSet::new, |o| self.above(o, trail));
+        if self.above(class, trail).difference(&done).any(has_unread) {
             return true;
         }
         let (mut seen, mut queue) = (BTreeSet::from([class]), vec![class]);
@@ -1765,7 +1860,8 @@ impl<'a> World<'a> {
                 return Some((before, Vec::new()));
             }
             let site = self.extends(f, body)?;
-            let base = self.base(f, site, &mut Trail::new());
+            // As in `python_adrift`.
+            let base = self.base(f, site, &mut Trail::unreported());
             if self.is_unread(f, Some(site), &base) {
                 return Some((before, Vec::new()));
             }
@@ -1782,13 +1878,14 @@ impl<'a> World<'a> {
         class: Item,
         name: &str,
         after: bool,
-        members: impl Fn(Item) -> Vec<Item>,
+        trail: &mut Trail,
+        members: impl Fn(Item, &mut Trail) -> Vec<Item>,
     ) -> Vec<Item> {
         self.note(Key::AnywhereBelow(name.to_owned()));
         let Some(adrift) = self.adrift.get(name) else {
             return Vec::new();
         };
-        let above = self.above(class);
+        let above = self.above(class, trail);
         let mut found = Vec::new();
         for one in adrift {
             // A known class above or below is none of these, and languages do not mix.
@@ -1800,15 +1897,16 @@ impl<'a> World<'a> {
                 continue;
             }
             // Python puts a class between two others only if it is below the second one.
-            let between = |c: &&Item| {
-                let theirs = self.above(**c);
+            let mut between = |c: Item| {
+                let theirs = self.above(c, trail);
                 above.iter().any(|a| *a != class && theirs.contains(a))
             };
-            let has = |c: &Item| Some(members(*c)).filter(|m| !m.is_empty());
-            let taken = match after {
-                false => one.before.iter().find_map(has),
-                true => one.after.iter().filter(between).find_map(has),
+            let places: Vec<Item> = match after {
+                false => one.before.to_vec(),
+                true => one.after.iter().copied().filter(|c| between(*c)).collect(),
             };
+            let mut has = |c| Some(members(c, trail)).filter(|m| !m.is_empty());
+            let taken = places.into_iter().find_map(&mut has);
             if let Some(taken) = taken {
                 let Item::Def(f, d) = one.class else { continue };
                 let written = &self.files[f].facts.definitions[d].name.text;
@@ -1828,11 +1926,13 @@ impl<'a> World<'a> {
         name: &str,
         after: bool,
         want: Want,
+        trail: &mut Trail,
     ) -> Vec<Item> {
-        let mut found = self.may_be_below(class, name, after, |c| match self.is_python(c) {
-            true => self.declared_members(c, name, want),
+        let own = |c, trail: &mut Trail| match self.is_python(c) {
+            true => self.declared_members(c, name, want, trail),
             false => self.own_members(c, name).0,
-        });
+        };
+        let mut found = self.may_be_below(class, name, after, trail, own);
         found.extend(self.unnamed_below(class, name, false));
         found.retain(|other| *other != item);
         found
@@ -2062,4 +2162,90 @@ fn rust_segments(path: &str) -> Vec<&str> {
         .filter(|(i, p)| !p.is_empty() || rooted && *i == 0)
         .map(|(_, p)| p)
         .collect()
+}
+
+/// The order of `class`, made by C3 from those of its bases and the bases themselves: the first
+/// head that no list still has further down comes next. `None` if there is no such order, or it
+/// has more than `most` classes.
+fn merge(
+    class: Item,
+    lists: &[Vec<Ancestor>],
+    most: usize,
+    trail: &mut Trail,
+) -> Option<Vec<Ancestor>> {
+    let mut order = vec![Ancestor::Class(class)];
+    let mut at = vec![0; lists.len()];
+    loop {
+        let mut heads = lists
+            .iter()
+            .zip(&at)
+            .filter_map(|(l, &i)| l.get(i))
+            .peekable();
+        if heads.peek().is_none() {
+            return Some(order);
+        }
+        let next = *heads.find(|head| {
+            let later =
+                |(l, &i): (&Vec<Ancestor>, &usize)| l.iter().skip(i + 1).any(|a| a == *head);
+            !lists.iter().zip(&at).any(later)
+        })?;
+        for (list, i) in lists.iter().zip(&mut at) {
+            *i += usize::from(list.get(*i) == Some(&next));
+        }
+        order.push(next);
+        if order.len() > most {
+            trail.cut = true;
+            trail.limited = true;
+            return None;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The outer lookup hears of a limit, and its own answer is then for this time only.
+    #[test]
+    fn exp_cov_003_a_limit_apart_reaches_the_outer_lookup_and_keeps_its_answer_out_of_the_caches() {
+        for limited in [false, true] {
+            let mut outer = Trail::new();
+            outer.apart().limited = limited;
+            assert_eq!((outer.limited, outer.cut), (limited, limited));
+
+            let own = Trail {
+                limited,
+                ..Trail::new()
+            };
+            let mut outer = Trail::new();
+            assert_eq!(*Kept::new(1, &own).get(&mut outer), 1);
+            assert_eq!((outer.limited, outer.cut), (limited, limited));
+        }
+        // Being cut off by a cycle is the business of the lookup inside alone.
+        let mut outer = Trail::new();
+        outer.apart().cut = true;
+        assert_eq!((outer.limited, outer.cut), (false, false));
+    }
+
+    /// No order for lack of a consistent one is an answer. No order because of a limit is not.
+    #[test]
+    fn exp_cov_003_an_order_of_classes_that_is_too_long_counts_as_cut_off() {
+        let class = |n| Ancestor::Class(Item::File(n));
+        let ordered = |lists: &[Vec<Ancestor>], most| {
+            let mut trail = Trail::new();
+            let order = merge(Item::File(0), lists, most, &mut trail);
+            assert_eq!(trail.cut, trail.limited);
+            (order, trail.limited)
+        };
+        let lists = [
+            vec![class(1), class(3)],
+            vec![class(2), class(3)],
+            vec![class(1), class(2)],
+        ];
+        let all = vec![class(0), class(1), class(2), class(3)];
+        assert!(ordered(&lists, 4) == (Some(all), false));
+        assert!(ordered(&lists, 3) == (None, true));
+        let against = [vec![class(1), class(2)], vec![class(2), class(1)]];
+        assert!(ordered(&against, 4) == (None, false));
+    }
 }

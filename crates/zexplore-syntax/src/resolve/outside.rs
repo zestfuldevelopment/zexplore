@@ -6,7 +6,7 @@ use std::collections::{HashMap, HashSet};
 
 use super::lookup::Want;
 use super::modules::Module;
-use super::{Found, Item, Key, Trail, World};
+use super::{Found, Item, Key, Tables, Trail, World};
 use crate::facts::{FileFacts, Language, Position, Qualifier, ScopeId, Site, SymbolKind};
 
 const MAX_DEPTH: u32 = 8;
@@ -153,7 +153,7 @@ pub(super) fn binds_unseen(facts: &FileFacts) -> bool {
         || is_named(&PYTHON_WRITES_MEMBERS) && is_named(&PYTHON_GIVES_MODULES)
 }
 
-impl<'a> World<'a> {
+impl World<'_> {
     /// Whether the Python `file` may have a `name` of its own at run time though its source
     /// declares none: by what it, or a module that it takes `*` from, does, or because
     /// something assigns a member of this name, as `builtins.str = A` does.
@@ -358,7 +358,9 @@ impl<'a> World<'a> {
             false => Found::Missing,
         }
     }
+}
 
+impl<'a> Tables<'a> {
     /// `eval`, `exec` and every name that a Python import gives to one of them, directly or to a
     /// name that another import gave.
     pub(super) fn names_of_evaluators(&self) -> HashSet<&'a str> {
@@ -389,6 +391,7 @@ impl<'a> World<'a> {
     /// The members of the classes below each type of the language, by name and by whether the
     /// classes are Python ones.
     pub(super) fn classes_below_builtins(&self) -> HashMap<(bool, &'a str), HashSet<&'a str>> {
+        let world = World::over(self);
         let mut all: HashMap<(bool, &'a str), HashSet<&'a str>> = HashMap::new();
         for (f, file) in self.files.iter().enumerate() {
             let language = file.facts.language;
@@ -407,15 +410,15 @@ impl<'a> World<'a> {
                     }
                 }
                 if definition.kind == SymbolKind::Class {
-                    let bodies = self.bodies(f, d).map(|body| (body, None)).collect();
-                    self.note_below(f, Some(Item::Def(f, d)), bodies, &mut all);
+                    let bodies = world.bodies(f, d).map(|body| (body, None)).collect();
+                    self.note_below(&world, f, Some(Item::Def(f, d)), bodies, &mut all);
                 }
             }
             // `class extends Map { .. }` written as a value is below `Map` too.
             for (body, scope) in file.facts.scopes.iter().enumerate() {
                 let is_named = scope
                     .definition
-                    .is_some_and(|d| self.is_class(Item::Def(f, d)));
+                    .is_some_and(|d| world.is_class(Item::Def(f, d)));
                 let extends = scope.base_at.is_some() || !scope.unknown_bases.is_empty();
                 if is_named || !extends || language != Language::TypeScript {
                     continue;
@@ -425,7 +428,7 @@ impl<'a> World<'a> {
                     let mut sites = file.facts.sites.iter();
                     sites.position(|site| site.scope == body && site.name.at == at)
                 });
-                self.note_below(f, None, vec![(body, site)], &mut all);
+                self.note_below(&world, f, None, vec![(body, site)], &mut all);
             }
         }
         all
@@ -436,6 +439,7 @@ impl<'a> World<'a> {
     /// each with the site of a base that the resolver does not list.
     fn note_below(
         &self,
+        world: &World<'_>,
         file: usize,
         class: Option<Item>,
         bodies: Vec<(ScopeId, Option<usize>)>,
@@ -460,18 +464,24 @@ impl<'a> World<'a> {
             }
             let listed = self.bases.get(&(f, body)).into_iter().flatten().copied();
             for site in listed.chain(site) {
-                let declared =
-                    |b: &Item| self.is_class(*b) || self.kind_of(*b) == Some(SymbolKind::Interface);
-                let base = self.base(f, site, &mut Trail::new());
+                let declared = |b: &Item| {
+                    world.is_class(*b) || world.kind_of(*b) == Some(SymbolKind::Interface)
+                };
+                let trail = &mut Trail::unreported();
+                let base = world.base(f, site, trail);
+                // A base that a limit leaves unnamed may be of any kind.
+                if trail.is_limited() {
+                    kinds.insert(ANY_KIND);
+                }
                 match base.one().filter(declared) {
                     Some(base) if !chain.contains(&base) => {
                         chain.push(base);
                         if let Item::Def(f, d) = base {
-                            queue.extend(self.bodies(f, d).map(|body| (f, body, None)));
+                            queue.extend(world.bodies(f, d).map(|body| (f, body, None)));
                         }
                     }
                     Some(_) => {}
-                    None => kinds.extend(self.kind_of_base(f, site)),
+                    None => kinds.extend(self.kind_of_base(world, f, site)),
                 }
             }
         }
@@ -488,7 +498,7 @@ impl<'a> World<'a> {
 
     /// The type of the language that a base which the snapshot does not declare is, or
     /// [`ANY_KIND`] where the source does not show what it derives from.
-    fn kind_of_base(&self, file: usize, site: usize) -> Option<&'a str> {
+    fn kind_of_base(&self, world: &World<'_>, file: usize, site: usize) -> Option<&'a str> {
         let facts = self.files[file].facts;
         let site = &facts.sites[site];
         let written = site.name.text.as_str();
@@ -498,7 +508,7 @@ impl<'a> World<'a> {
         // Seen from outside the class. `Exception` or `HTMLElement` is none of the others.
         let outside = facts.scopes[site.scope].parent.unwrap_or(site.scope);
         let is_other = matches!(written, "ABC" | "Generic" | "Protocol" | "Enum")
-            || self.builtin(file, outside, written);
+            || world.builtin(file, outside, written);
         (!is_other).then_some(ANY_KIND)
     }
 
