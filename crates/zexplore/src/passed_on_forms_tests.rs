@@ -2724,3 +2724,53 @@ fn exp_acc_002_the_projects_own_eval_is_listed_and_complete() {
     }
     assert_eq!(wrong, Vec::<String>::new());
 }
+
+/// A project's own function under a name that a loader has keeps its link. Whether its answer
+/// stays complete differs by the name: ZEXP-137 (EXP-COV-002, EXP-ACC-002). As before this
+/// ticket, a module of the project that is called `pickle` or `shelve` counts as the library's,
+/// and so does `patch.object` of a variable. The loaders that are found by their written name,
+/// whatever they are called on, count for a function of a module. A method is not reached by one.
+#[test]
+fn exp_cov_002_a_projects_own_names_of_loaders_keep_their_links() {
+    use Status::{Complete, Partial};
+    let mut wrong = vec![];
+    for (owner, name, of_a_module, of_a_class) in [
+        ("pickle", "loads", Partial, Complete),
+        ("shelve", "open", Partial, Complete),
+        ("mocker", "patch", Complete, Complete),
+        ("patch", "object", Complete, Partial),
+        ("tools", "dictConfig", Partial, Complete),
+        ("tools", "fileConfig", Partial, Complete),
+        ("tools", "entry_points", Partial, Complete),
+        ("tools", "loadTestsFromName", Partial, Complete),
+        ("tools", "loadTestsFromNames", Partial, Complete),
+    ] {
+        let module = format!("app/{owner}.py");
+        let body = format!("def {name}(x=None):\n    return x\n");
+        let typed = format!(
+            "class Env:\n    def {name}(self, x=None):\n        return x\n\
+             def go({owner}: Env):\n    {owner}.{name}('a.b')\n"
+        );
+        let main = format!("from app import {owner}\ndef go():\n    {owner}.{name}('a.b')\n");
+        let init = ("app/__init__.py", "");
+        for (files, declared, status) in [
+            (
+                vec![init, (module.as_str(), body.as_str()), ("main.py", &main)],
+                module.as_str(),
+                of_a_module,
+            ),
+            (vec![("main.py", typed.as_str())], "main.py", of_a_class),
+        ] {
+            let project = resolved("own-names", &files);
+            let result = project.ask(in_file(name, declared));
+            let used = sites(&result);
+            if result.status != status || used.len() != 1 {
+                wrong.push(format!(
+                    "{owner}.{name} in {declared}: {:?} {used:?}",
+                    result.status
+                ));
+            }
+        }
+    }
+    assert_eq!(wrong, Vec::<String>::new());
+}
