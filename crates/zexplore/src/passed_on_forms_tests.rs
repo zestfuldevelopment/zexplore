@@ -2164,82 +2164,75 @@ fn exp_cov_003_a_module_reaches_its_own_functions_by_a_computed_name_in_many_way
 
 /// EXP-COV-002: the path of an `export *` is no name that the file takes. `lib` in
 /// `export * from 'lib'` must not be taken for `export { lib }`, or a file further up that exports
-/// its own `lib` would seem to hide what the star brings.
+/// its own `lib` would seem to hide what the star brings. A similarly named function beside it
+/// stays complete, and the function's own name still hides.
 #[test]
 fn exp_cov_002_the_path_of_a_star_export_is_no_name_that_it_brings() {
-    let load = "export function load() {}\n";
-    let hand_on = "import * as m from './top';\nregister(m);\n";
-    let package = |mid: &'static str, top: &'static str| {
-        [
-            ("pkg/lib/index.ts", load),
-            (
-                "package.json",
-                "{\"private\":true,\"workspaces\":[\"pkg/*\"]}",
-            ),
-            (
-                "pkg/lib/package.json",
-                "{\"name\":\"lib\",\"main\":\"index.ts\"}",
-            ),
-            ("pkg/app/mid.ts", mid),
-            ("pkg/app/top.ts", top),
-            ("pkg/app/c.ts", hand_on),
-        ]
-    };
-    let based = |mid: &'static str, top: &'static str| {
-        [
-            ("a.ts", load),
-            ("tsconfig.json", "{\"compilerOptions\":{\"baseUrl\":\".\"}}"),
-            ("mid.ts", mid),
-            ("top.ts", top),
-            ("c.ts", hand_on),
-        ]
-    };
-    let cases = [
+    // The path as written, and another export with the same name.
+    let paths = [
+        ("a package", "lib", "export const lib = 1;\n"),
+        ("a tsconfig alias", "shared", "export const shared = 1;\n"),
+        ("a path from the base folder", "a", "export const a = 1;\n"),
         (
-            "a package, and its name further up",
-            is_open(&package(
-                "export * from 'lib';\n",
-                "export * from './mid';\nexport const lib = 1;\n",
-            )),
-            true,
+            "a relative path",
+            "./a",
+            "const q = 1;\nexport { q as './a' };\n",
         ),
         (
-            "a package, and its name in the same file",
-            is_open(&package(
-                "export * from 'lib';\nexport const lib = 1;\n",
-                "export * from './mid';\n",
-            )),
-            true,
-        ),
-        (
-            "a path from the base folder, and its name further up",
-            is_open(&based(
-                "export * from 'a';\n",
-                "export * from './mid';\nexport const a = 1;\n",
-            )),
-            true,
-        ),
-        (
-            "a package, and the function's name further up",
-            is_open(&package(
-                "export * from 'lib';\n",
-                "export * from './mid';\nexport function load() {}\n",
-            )),
-            false,
-        ),
-        (
-            "a path from the base folder, and the function's name in the same file",
-            is_open(&based(
-                "export * from 'a';\nexport function load() {}\n",
-                "export * from './mid';\n",
-            )),
-            false,
+            "a path that is `default`",
+            "default",
+            "const q = 1;\nexport { q as default };\n",
         ),
     ];
-    let wrong: Vec<_> = cases
-        .iter()
-        .filter(|(_, is_open, expected)| is_open != expected)
-        .map(|(name, _, _)| *name)
-        .collect();
+    let own_name = "export function load() {}\n";
+    let mut wrong = vec![];
+    for (name, path, same_name) in paths {
+        let (file, mid, top, c, other) = match path {
+            "lib" => (
+                "pkg/lib/index.ts",
+                "pkg/app/mid.ts",
+                "pkg/app/top.ts",
+                "pkg/app/c.ts",
+                "pkg/app/other.ts",
+            ),
+            "default" => ("default.ts", "mid.ts", "top.ts", "c.ts", "other.ts"),
+            _ => ("a.ts", "mid.ts", "top.ts", "c.ts", "other.ts"),
+        };
+        for (further_down, is_open) in [(same_name, true), (own_name, false)] {
+            let star = format!("export * from '{path}';\n");
+            let above = format!("export * from './mid';\n{further_down}");
+            let project = resolved(
+                "star-path",
+                &[
+                    (file, "export function load() {}\n"),
+                    (
+                        "package.json",
+                        "{\"private\":true,\"workspaces\":[\"pkg/*\"]}",
+                    ),
+                    (
+                        "pkg/lib/package.json",
+                        "{\"name\":\"lib\",\"main\":\"index.ts\"}",
+                    ),
+                    (
+                        "tsconfig.json",
+                        "{\"compilerOptions\":{\"baseUrl\":\".\",\
+                         \"paths\":{\"shared\":[\"./a\"]}}}",
+                    ),
+                    (mid, &star),
+                    (top, &above),
+                    (c, "import * as m from './top';\nregister(m);\n"),
+                    (other, "export function loadAll() {}\nloadAll();\n"),
+                ],
+            );
+            let result = project.ask(in_file("load", file));
+            if (result.status != Status::Complete) != is_open {
+                wrong.push(format!("{name}, {further_down:?}: {:?}", result.status));
+            }
+            let beside = project.ask(in_file("loadAll", other));
+            if beside.status != Status::Complete {
+                wrong.push(format!("{name}, the neighbour: {:?}", gaps(&beside)));
+            }
+        }
+    }
     assert_eq!(wrong, [""; 0]);
 }

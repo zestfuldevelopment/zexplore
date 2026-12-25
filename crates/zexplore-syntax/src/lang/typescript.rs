@@ -1032,8 +1032,12 @@ fn calls_its_argument(b: &Builder, function: Node) -> bool {
 /// `object.name`: a use of a member of the object.
 fn member(b: &mut Builder, node: Node, kind: SiteKind, scope: ScopeId, depth: u32) {
     // Whoever has `Reflect.apply` can call with it. If it is called here, the argument says so.
-    if kind == SiteKind::Reference && calls_its_argument(b, node) {
-        b.indirect(SiteKind::ValueCall, node, scope);
+    // The call has the last name: one with `Function` for its name would run text.
+    if kind == SiteKind::Reference
+        && calls_its_argument(b, node)
+        && let Some(property) = node.child_by_field_name("property")
+    {
+        b.indirect(SiteKind::ValueCall, property, scope);
     }
     let object = node.child_by_field_name("object");
     let property = node.child_by_field_name("property");
