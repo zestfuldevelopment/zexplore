@@ -402,6 +402,8 @@ fn exp_cov_003_a_path_that_may_mean_another_file_stays_open() {
         ("./index.cjs", &["index.cts"]),
         ("./index.jsx", &["index.tsx"]),
         ("./index.ts", &[]),
+        // A declaration file is not what runs.
+        ("./index.d", &["index.d.ts"]),
     ];
     let mut wrong = vec![];
     for (from, more) in cases {
