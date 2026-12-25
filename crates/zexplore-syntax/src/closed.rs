@@ -95,8 +95,7 @@ pub(crate) fn closed(root: Node, source: &[u8]) -> Closed {
         .filter(|name| good(name))
         .collect();
     let offers_only = |name: Node| imports.contains(text(name)) || locals.contains(text(name));
-    let is_closed_module = is_module
-        && !is_common
+    let is_closed_module = !is_common
         && exports
             .iter()
             .all(|export| is_closed_export(*export, &offers_only));
