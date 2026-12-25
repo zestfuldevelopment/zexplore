@@ -760,6 +760,46 @@ impl<'a> World<'a> {
         dotted: &str,
         depth: u32,
     ) -> Option<String> {
+        self.renamed(file, scope, dotted, depth, &mut HashMap::new())
+    }
+
+    /// [`Self::imported_name`]. `failed` holds the files that were asked for a name and had
+    /// nothing, and the fewest renames that led there. Modules that import each other by `*` can
+    /// be reached in more ways than can be tried, and with no more renames left than before, a
+    /// file has nothing again. A file goes in once it has been asked, not before, so that what is
+    /// found, and by which way first, is as without the record.
+    fn renamed(
+        &self,
+        file: usize,
+        scope: ScopeId,
+        dotted: &str,
+        depth: u32,
+        failed: &mut HashMap<(usize, String), u32>,
+    ) -> Option<String> {
+        // Another file is asked only in its module scope, at a depth above 0.
+        if depth == 0 {
+            return self.renamed_here(file, scope, dotted, depth, failed);
+        }
+        let key = (file, dotted.to_string());
+        if failed.get(&key).is_some_and(|&at| at <= depth) {
+            return None;
+        }
+        let found = self.renamed_here(file, scope, dotted, depth, failed);
+        if found.is_none() {
+            let at = failed.entry(key).or_insert(depth);
+            *at = depth.min(*at);
+        }
+        found
+    }
+
+    fn renamed_here(
+        &self,
+        file: usize,
+        scope: ScopeId,
+        dotted: &str,
+        depth: u32,
+        failed: &mut HashMap<(usize, String), u32>,
+    ) -> Option<String> {
         if depth > MAX_RENAMES {
             return None;
         }
@@ -795,7 +835,7 @@ impl<'a> World<'a> {
                 let Item::File(of) = item else {
                     return None;
                 };
-                self.imported_name(of, 0, dotted, depth + 1)
+                self.renamed(of, 0, dotted, depth + 1, failed)
             });
         };
         bindings.iter().find_map(|binding| {
@@ -817,7 +857,7 @@ impl<'a> World<'a> {
                     ..
                 } => {
                     let inside = joined([member, rest, None]);
-                    self.imported_name(of, 0, &inside, depth + 1)
+                    self.renamed(of, 0, &inside, depth + 1, failed)
                 }
                 Module::Found { .. } => None,
                 _ => Some(joined([Some(module), member, rest])),

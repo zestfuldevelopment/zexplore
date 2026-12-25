@@ -846,6 +846,42 @@ mod tests {
         }
     }
 
+    /// A name that a rename leads to only by the shorter of two ways round a ring of `*` imports.
+    /// The longer way is gone first, and reaches `t` with too few renames left to end. `t` is
+    /// asked again by the short way, so it may not count as asked for good (ZEXP-137).
+    #[test]
+    fn exp_cov_002_a_file_that_had_too_few_renames_left_is_asked_again() {
+        let mut files = vec![
+            (
+                "m".to_string(),
+                "from l1 import *\nfrom t import *\n".to_string(),
+            ),
+            ("t".to_string(), "from r1 import a as name\n".to_string()),
+            ("r1".to_string(), "from r2 import b as a\n".to_string()),
+            // The ring is closed here.
+            (
+                "r2".to_string(),
+                "from m import *\nfrom importlib import import_module as b\n".to_string(),
+            ),
+        ];
+        for i in 1..6 {
+            files.push((format!("l{i}"), format!("from l{} import *\n", i + 1)));
+        }
+        files.push(("l6".to_string(), "from t import *\n".to_string()));
+        let files = files.into_iter().map(|(name, source)| {
+            let path = format!("{name}.py");
+            let facts = extract(Grammar::from_path(&path).unwrap(), source.as_bytes());
+            (path, (source.into_bytes(), Some(facts)))
+        });
+        let project = Files(files.collect());
+        let world = World::new(&project);
+        let ask = |path: &str, depth| world.imported_name(world.by_path[path], 0, "name", depth);
+        let want = Some("importlib.import_module".to_string());
+        assert_eq!(ask("m.py", 0), want);
+        // The long way alone ends short.
+        assert_eq!(ask("l1.py", 1), None);
+    }
+
     /// The same for the order of Python classes, where every class has both of the next two.
     #[test]
     fn exp_cov_002_what_the_order_of_classes_keeps_does_not_double_with_each_step() {

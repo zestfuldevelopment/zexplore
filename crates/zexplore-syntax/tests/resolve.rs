@@ -509,6 +509,36 @@ fn exp_cov_002_hostile_input_ends() {
     assert_eq!(resolve(&Memory::of(&files)).len(), 60);
 }
 
+/// Modules that import each other by `*`: two and three in a ring, and six that each import all.
+/// A member of what a call gives, where no module has the name called, was followed by every way
+/// through them, and six did not end (ZEXP-137). The limit is many times what this takes now.
+#[test]
+fn exp_cov_002_modules_that_import_each_other_by_star_end() {
+    let (done, wait) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let names: Vec<String> = (0..6).map(|i| format!("m{i}.py")).collect();
+        let star = |i: usize| format!("from m{i} import *\n");
+        let ring = |n: usize| (0..n).map(|i| star((i + 1) % n)).collect::<Vec<_>>();
+        let all = vec![(0..6).map(star).collect::<String>(); 6];
+        for imports in [ring(2), ring(3), all] {
+            let bodies: Vec<String> = imports
+                .iter()
+                .map(|i| format!("{i}absent().load()\n"))
+                .collect();
+            let files: Vec<(&str, &str)> = names
+                .iter()
+                .map(String::as_str)
+                .zip(bodies.iter().map(String::as_str))
+                .collect();
+            assert_eq!(resolve(&Memory::of(&files)).len(), imports.len());
+        }
+        done.send(()).unwrap();
+    });
+    let limit = std::time::Duration::from_secs(60);
+    wait.recv_timeout(limit)
+        .expect("modules that import each other by `*` do not end");
+}
+
 #[test]
 fn exp_acc_002_a_comment_a_string_and_a_hidden_local_are_no_edge() {
     let python = "def parse():\n    pass\ndef f():\n    # parse()\n    x = \"parse()\"\n    parse = lambda: 1\n    return parse()\ndef g(parse):\n    return parse()\n";
