@@ -342,6 +342,8 @@ A tool may claim `complete` only when every rule for the operation holds:
 | 5. Unresolved sites | None in scope may reach the subject or any symbol the search expanded | Does not apply | Does not apply |
 | 6. Written places | Every [place that writes the name](#written-places) in scope is accounted for | Does not apply | Does not apply |
 
+**An ignored file is not seen.** A snapshot of a working tree leaves out what Git ignores. So neither a link nor `complete` takes such a file into account, also where the compiler or Node would load it instead of the one that is read. An ignored `name.js` beside `name.ts` is such a file: an import of `./name.js` leads to `name.ts` here. It is usually what the compiler made from `name.ts`.
+
 ### Data files
 
 A data file holds no code, such as `Cargo.toml` or a README. It does not have to be in a supported language, but it can still name a symbol: `tool = "pkg.cli:main"` in `pyproject.toml` runs `main`.
@@ -424,7 +426,7 @@ If the file also offers the function in another way, such as `export { load as r
 - The file with the call is a module, uses neither `eval` nor `Function` and has no decorator. It does nothing with `all` but read members of it, so it keeps no copy and writes none.
 - No other call starts where this one does. `all[name]()()` and `all[name]().x[other]()` call what was returned, which can be anything, and `Reflect.apply(all[name](), ..)` does too.
 - Every module that offers a name to `all`, also through `export * from` or an import that is passed on, is a TypeScript file of the snapshot that parsed. It is no `.d.ts` file.
-- Its path is written relative, as `./name` or `./name.js`, and one file can be meant: the folder has `name.ts` or `name.tsx` and no other file that begins with `name`. A folder, a package name, an alias, a `baseUrl` and every other ending leave the call open, because another tool or build may take another file for them. The rule sees only the files of the snapshot, and a file that Git ignores is not one. So an ignored `name.js` beside `name.ts`, which Node loads for `./name.js`, does not keep the call open. It is usually what the compiler made from `name.ts`. A file beside it that is too large or cannot be read as code keeps the answer partial.
+- Its path is written relative, as `./name` or `./name.js`, and one file can be meant: the folder has `name.ts` or `name.tsx` and no other file that begins with `name`. A folder, a package name, an alias, a `baseUrl` and every other ending leave the call open, because another tool or build may take another file for them. A file beside it that is too large or cannot be read as code keeps the answer partial. One that Git ignores [is not seen at all](#completeness).
 - Each of these modules is closed. It uses neither `eval`, `Function`, `module` nor `exports` and has no decorator. What it exports of its own is a function or a class that it declares, a `const` with a literal or a function written out, an import or a type. No such name is assigned anywhere in it, no such function uses `this` or `super`, and it has no `export =`. It exports no signature without a body, unless the function itself is there too.
 
 A module's own export hides the same name behind its `export *` as described [above](#names-behind-export-). Here, a name that the compiler removes in any of these modules stops all such hiding, so the call keeps more candidates.
