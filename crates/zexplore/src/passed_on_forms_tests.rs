@@ -2440,3 +2440,149 @@ fn exp_cov_002_a_member_by_string_is_asked_of_every_meaning_of_a_name() {
     }
     assert_eq!(wrong, Vec::<String>::new());
 }
+/// EXP-COV-003: `module.exports = { go }` says what a CommonJS file exports. It takes nothing, so
+/// `load` beside it is not handed on. Whoever reads the exports as a whole hands it on.
+#[test]
+fn exp_cov_003_setting_what_a_file_exports_hands_nothing_on() {
+    let cases = [
+        ("module.exports = { go };", false),
+        ("exports = module.exports = { go };", false),
+        ("(module.exports as any) = { go };", false),
+        ("module['exports'] = { go };", false),
+        ("module.exports.go = go;", false),
+        ("exports.go = go;", false),
+        ("module.exports = { go };\nregister(module.exports);", true),
+        ("register(exports);", true),
+        ("const all = module.exports;", true),
+        ("const all = exports = module.exports;", true),
+        ("module.exports[key]();", true),
+        ("exports[key]();", true),
+        ("[module.exports] = [go];", true),
+        ("register(module);", true),
+        ("register(this);", true),
+        ("const { exports: all } = module;", true),
+        ("register(require.main.exports);", true),
+        ("register(module.children);", true),
+        ("register(process.mainModule);", true),
+        // Asked about, or another thing with the name.
+        ("if (require.main === module) go();", false),
+        ("typeof module !== 'undefined' && module.id;", false),
+        ("const module = make();\nregister(module);", false),
+        (
+            "function f(exports: any) { register(exports); }\nf(1);",
+            false,
+        ),
+        ("class C { m() { register(this); } }", false),
+    ];
+    let mut wrong = vec![];
+    for (text, expected) in cases {
+        let own =
+            format!("function load() {{}}\nfunction load_all() {{}}\nfunction go() {{}}\n{text}\n");
+        if is_open(&[("a.ts", &own), ("main.ts", "require('./a').go();\n")]) != expected {
+            wrong.push(format!("{text}: expected open = {expected}"));
+        }
+    }
+    // The function of another file is not among the exports that are handed on.
+    let files = [
+        ("a.ts", TYPESCRIPT),
+        (
+            "b.ts",
+            "export function load() {}\nregister(module.exports);\n",
+        ),
+    ];
+    let other = resolved("forms", &files).ask(in_file("load", "a.ts"));
+    if other.status != Status::Complete {
+        wrong.push("another file's load is not handed on".to_owned());
+    }
+    // What the object is made of is handed on as anywhere else.
+    for (text, expected) in [
+        ("module.exports = { ...require('./a'), go };", true),
+        (
+            "exports = module.exports = { ...require('./a'), go };",
+            true,
+        ),
+        (
+            "module.exports = { read: require('./a').save(), go };",
+            false,
+        ),
+    ] {
+        let main = format!("function go() {{}}\n{text}\n");
+        if is_open(&[("a.ts", TYPESCRIPT), ("main.ts", &main)]) != expected {
+            wrong.push(format!("{text}: expected open = {expected}"));
+        }
+    }
+    assert_eq!(wrong, [""; 0]);
+}
+
+/// EXP-COV-003: a function that is used as a value may be what a computed read gives, and what gets
+/// it can call it in code that is not here.
+#[test]
+fn exp_cov_003_a_value_that_is_read_by_a_computed_name_and_kept_may_be_called_elsewhere() {
+    let python = [
+        ("sorted([], key=all_of[k])\n", true),
+        ("f = all_of[k]\n", true),
+        ("def g(d: dict):\n    return d.get(k)\n", true),
+        ("def g(d: dict):\n    return d.pop(k)\n", true),
+        ("f = getattr(all_of, k)\n", true),
+        ("f = all_of[0]\n", false),
+        ("f = all_of['run']\n", false),
+        ("all_of[k] = 1\n", false),
+        ("del all_of[k]\n", false),
+        ("x: dict[k, k] = {}\n", false),
+        (
+            "from operator import itemgetter\nsorted([], key=itemgetter(k))\n",
+            true,
+        ),
+    ];
+    let typescript = [
+        ("setTimeout(all[k]);\n", true),
+        ("export const f = all[k];\n", true),
+        ("export const { [k]: f } = all;\n", true),
+        (
+            "export function g(m: Map<string, any>) {\n    return m.get(k);\n}\n",
+            true,
+        ),
+        ("setTimeout(all[0]);\n", false),
+        ("setTimeout(all.run);\n", false),
+        ("all[k] = 1;\n", false),
+    ];
+    let mut wrong = vec![];
+    for (language, extension, module, main) in [
+        (
+            "Python",
+            "py",
+            PYTHON,
+            "from a import load\nk = input()\nall_of = [load]\nf = all_of[k]\n",
+        ),
+        (
+            "TypeScript",
+            "ts",
+            TYPESCRIPT,
+            "import { load } from './a';\ndeclare const k: any;\nconst all: any = [load];\nsetTimeout(all[k]);\n",
+        ),
+    ] {
+        let (a, user) = (format!("a.{extension}"), format!("main.{extension}"));
+        let project = resolved("kept", &[(&a, module), (&user, main)]);
+        if project.ask(in_file("save", &a)).status != Status::Complete {
+            wrong.push(format!("{language}: save is not used as a value"));
+        }
+    }
+    for (is_value, holds) in [(true, "[load]"), (false, "[1]")] {
+        for (text, expected) in python {
+            let main = format!("from a import load\nk = input()\nall_of = {holds}\nload()\n{text}");
+            if is_open(&[("a.py", PYTHON), ("main.py", &main)]) != (expected && is_value) {
+                wrong.push(format!("{holds} {text}"));
+            }
+        }
+        for (text, expected) in typescript {
+            let main = format!(
+                "import {{ load }} from './a';\ndeclare const k: any;\n\
+                 const all: any = {holds};\nload();\n{text}"
+            );
+            if is_open(&[("a.ts", TYPESCRIPT), ("main.ts", &main)]) != (expected && is_value) {
+                wrong.push(format!("{holds} {text}"));
+            }
+        }
+    }
+    assert_eq!(wrong, [""; 0]);
+}
