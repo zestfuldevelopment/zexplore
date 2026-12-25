@@ -9,7 +9,7 @@ use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use zexplore_index::data;
 use zexplore_index::store::{Content, FORMAT, StoredFile, Writer};
-use zexplore_index::update::Updater;
+use zexplore_index::update::{Allowed, UpdateError, Updater};
 use zexplore_syntax::edges::{Edge, Outcome, Target};
 use zexplore_syntax::facts::{FileFacts, Position, Token};
 use zexplore_syntax::lang::extract;
@@ -1712,6 +1712,62 @@ fn exp_fresh_004_changed_files_that_were_found_are_named_when_the_time_is_up() {
     assert_eq!(late(scoped), [found(&[], false), limit("wall_ms")]);
 }
 
+/// EXP-FRESH-004: more files changed than one update may cover. The update publishes nothing, and
+/// a question names every one of them. A list that does not hold all of them says so.
+#[test]
+fn exp_fresh_004_after_a_refused_update_a_question_names_the_changed_files() {
+    let project = two_parsers("refused");
+    let updater = Updater {
+        worktree: Worktree {
+            root: project.engine.worktree.root.clone(),
+            grant: Scope::whole(),
+            outer_ignore_rules: String::new(),
+        },
+        index: project.engine.index.clone(),
+    };
+    updater.update(Allowed::default()).unwrap();
+    let up_to_two = Allowed {
+        files: Some(2),
+        ..Allowed::default()
+    };
+    project.write("config.py", "def parse_all(text):\n    return text\n");
+    project.write("new.py", CONFIG);
+    fs::remove_file(project.engine.worktree.root.join("legacy.py")).unwrap();
+    let refused = updater.update(up_to_two);
+    assert!(
+        matches!(refused, Err(UpdateError::TooMany(_))),
+        "{refused:?}"
+    );
+    let changed = Gap::StaleFiles {
+        paths: ["config.py", "legacy.py", "new.py"]
+            .map(String::from)
+            .into(),
+        list_complete: true,
+    };
+    for request in [
+        definitions("parse_config"),
+        references("parse_config"),
+        search("parse_config"),
+    ] {
+        let result = project.ask(request);
+        assert_eq!(result.status, Status::Partial);
+        assert_eq!(gaps(&result)[0], changed);
+    }
+    // More than a list holds.
+    for n in 0..LISTED {
+        project.write(&format!("more{n:02}.py"), "x = 1\n");
+    }
+    let result = project.ask(definitions("parse_config"));
+    let Gap::StaleFiles {
+        paths,
+        list_complete,
+    } = &gaps(&result)[0]
+    else {
+        panic!("{:?}", gaps(&result));
+    };
+    assert_eq!((paths.len(), *list_complete), (LISTED, false));
+}
+
 /// Puts `version` where the header of the one index of the project keeps its format version.
 fn set_format_of_the_index(project: &Project, version: u32) {
     let entries = fs::read_dir(&project.engine.index).unwrap();
@@ -1767,6 +1823,43 @@ fn exp_res_008_an_unusable_index_is_reported_with_the_version_found() {
         }
         assert_eq!(before, index_bytes(&project), "{name}");
     }
+}
+
+/// EXP-RES-008: the same without write access. Nothing can be built beside it, and the answer is
+/// not an empty one that is verified.
+#[cfg(unix)]
+#[test]
+fn exp_res_008_without_write_access_a_question_reports_the_version_found() {
+    use std::os::unix::fs::PermissionsExt;
+    let project = two_parsers("unusable-read-only");
+    let newer = FORMAT + 1;
+    set_format_of_the_index(&project, newer);
+    let before = index_bytes(&project);
+    let index = &project.engine.index;
+    let allow = |folder, file| {
+        let set = |path: &Path, mode| {
+            fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
+        };
+        set(index, folder);
+        for path in before.keys() {
+            set(path, file);
+        }
+    };
+    allow(0o500, 0o400);
+    if fs::File::create(index.join("probe")).is_ok() {
+        eprintln!("skipped: this user can write to a read-only directory");
+        allow(0o700, 0o600);
+        return;
+    }
+    let result = project.ask(references("parse_config"));
+    let after = index_bytes(&project);
+    allow(0o700, 0o600);
+    let found = Gap::UnusableIndex {
+        version: Some(newer),
+    };
+    assert_eq!(gaps(&result), [found]);
+    assert_eq!(result.completeness.unwrap().empty, Some(Empty::Unknown));
+    assert_eq!(before, after);
 }
 
 /// EXP-RES-008, EXP-ISO-001: the reason is about the caller's own index only. A caller with a
