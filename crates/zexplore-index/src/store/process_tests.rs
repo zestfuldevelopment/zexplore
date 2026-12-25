@@ -4,6 +4,7 @@ use super::place::{APPLICATION_ID, lock_path};
 use super::tables_tests::{publish_stamped, stamp_of};
 use super::tests::{Dir, configuration, lock_alone, sqlite_file, writer};
 use super::*;
+use std::collections::BTreeMap;
 use std::fs::{self, File};
 use std::io::{BufRead, BufReader, Write};
 use std::path::PathBuf;
@@ -154,6 +155,19 @@ fn child() {
                 .unwrap();
             say(rows);
         }
+        "a later version that stays open" => {
+            let index = Dir::index_in(&dir, "");
+            let lock = File::open(lock_path(&index)).unwrap();
+            lock.lock_shared().unwrap();
+            let db = Connection::open(&index).unwrap();
+            let rows = || -> i64 {
+                db.query_row("SELECT count(*) FROM other", [], |r| r.get(0))
+                    .unwrap()
+            };
+            say(rows());
+            wait_for_a_word();
+            say(rows());
+        }
         _ => panic!("no role {role}"),
     }
 }
@@ -269,6 +283,10 @@ fn exp_res_006_removal_never_disturbs_a_process_that_opens_the_index() {
             fs::remove_file(part(suffix)).unwrap();
         }
         lock.unlock().unwrap();
+        // At once in one round, and after a pause in the next, so that openers find nothing.
+        if removed % 2 == 1 {
+            std::thread::sleep(Duration::from_millis(60));
+        }
         let mut w = Writer::open(&dir.0, &configuration()).unwrap();
         for _ in 0..2 {
             publish_stamped(&mut w, next, || ());
@@ -281,6 +299,70 @@ fn exp_res_006_removal_never_disturbs_a_process_that_opens_the_index() {
         assert!(read > 0);
         assert!(other.child.wait().unwrap().success());
     }
+}
+
+/// A database in WAL mode that keeps its companion files when it is closed, as an index does.
+fn another_index(path: &Path, application_id: u32, version: u32) {
+    sqlite_file(path, application_id, version);
+    let db = Connection::open(path).unwrap();
+    let mode: String = db
+        .query_row("PRAGMA journal_mode=WAL", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(mode, "wal");
+    let mut keep = 1;
+    db.file_control(None::<&str>, FileControl::PersistWal(&mut keep))
+        .unwrap();
+    db.execute_batch("INSERT INTO other VALUES (2)").unwrap();
+}
+
+/// Every file of the directory with its bytes.
+fn files(dir: &Path) -> BTreeMap<std::ffi::OsString, Vec<u8>> {
+    let entries = fs::read_dir(dir).unwrap().map(Result::unwrap);
+    entries
+        .map(|e| (e.file_name(), fs::read(e.path()).unwrap()))
+        .collect()
+}
+
+/// EXP-RES-008: indexes of a newer, an older, a missing and an unrecognised version, one of them
+/// open in a second process. A build beside them changes no byte of them or of their companion
+/// files, and its own index gives what was published.
+#[test]
+fn exp_res_008_a_build_beside_four_other_versions_changes_none_of_them() {
+    let dir = Dir::new("four");
+    another_index(&dir.index(""), APPLICATION_ID, FORMAT + 1);
+    another_index(&dir.index("-2"), APPLICATION_ID, FORMAT - 1);
+    another_index(&dir.index("-3"), APPLICATION_ID, 0);
+    for suffix in ["", "-wal", "-shm"] {
+        let path = format!("{}{suffix}", dir.index("-4").display());
+        fs::write(path, "not a database").unwrap();
+    }
+    // The newer and the older version also under the names that they give their own indexes.
+    for version in [FORMAT + 1, FORMAT - 1] {
+        let name = format!("index-v{version}-{}.db", configuration().as_str());
+        another_index(&dir.0.join(name), APPLICATION_ID, version);
+    }
+    File::create(lock_path(&dir.index(""))).unwrap();
+    let mut other = Other::start("a later version that stays open", &dir);
+    assert_eq!(other.hear(), "2");
+
+    let before = files(&dir.0);
+    assert!(before.len() >= 4 * 3, "{:?}", before.keys());
+    let mut w = writer(&dir);
+    publish_stamped(&mut w, 1, || ());
+    assert_eq!(stamp(&dir.0).unwrap(), 1);
+    publish_stamped(&mut w, 2, || ());
+    assert_eq!(stamp(&dir.0).unwrap(), 2);
+    drop(w);
+    assert!(dir.index("-5").exists());
+
+    let after = files(&dir.0);
+    for (name, bytes) in &before {
+        assert!(after[name] == *bytes, "{name:?} changed");
+    }
+    // Its own index, lock and WAL files, and nothing beside the others.
+    assert_eq!(after.len(), before.len() + 4, "{:?}", after.keys());
+    other.tell();
+    assert_eq!(other.hear(), "2", "the second process still reads its own");
 }
 
 #[test]
