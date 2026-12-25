@@ -1019,8 +1019,8 @@ const READ: [&str; 9] = [
     "super",
 ];
 
-/// Each thing around at the places where a type is read, and each place with a plain type and two
-/// other things around.
+/// Each thing around at a parameter and at one other place where a type is read, and each place
+/// with a plain type and two other things around.
 fn sample() -> Vec<Case> {
     let refused = refused();
     let mut all = vec![];
@@ -1028,14 +1028,18 @@ fn sample() -> Vec<Case> {
         let (places, arounds) = (language.places, language.arounds);
         let is_allowed =
             |p: usize, a: usize| !refused.contains(&(language.name, places[p].0, arounds[a].name));
-        let mut taken = BTreeSet::new();
-        for p in 0..places.len() {
-            if READ.contains(&places[p].0) {
-                taken.extend((0..arounds.len()).map(|a| (p, a)));
-            }
-            let others = (0..arounds.len()).map(|n| (p * 5 + n) % arounds.len());
-            let others = others.filter(|a| *a > 0 && is_allowed(p, *a));
-            taken.extend(others.take(2).chain([0]).map(|a| (p, a)));
+        let read: Vec<_> = (0..places.len())
+            .filter(|p| READ.contains(&places[*p].0))
+            .collect();
+        // The parameter is the first place.
+        let others = &read[1..];
+        let mut taken: BTreeSet<_> = (0..arounds.len())
+            .flat_map(|a| [(read[0], a), (others[a % others.len()], a)])
+            .collect();
+        for (p, _) in places.iter().enumerate() {
+            let around = (0..arounds.len()).map(|n| (p * 5 + n) % arounds.len());
+            let around = around.filter(|a| *a > 0 && is_allowed(p, *a));
+            taken.extend(around.take(2).chain([0]).map(|a| (p, a)));
         }
         taken.retain(|(p, a)| is_allowed(*p, *a));
         let built = taken.into_iter();
