@@ -20,8 +20,9 @@ jobs:
   check:
     name: check (${{ matrix.name }})
     runs-on: ${{ matrix.runner }}
-    # Windows takes about 27 minutes, most of it for tests that make many small files.
-    timeout-minutes: ${{ matrix.name == 'windows-x86_64' && 40 || 30 }}
+    # Windows takes longest, most of it for tests that make many small files. 60 minutes is for the
+    # time being: ZEXP-140 brings those tests down, and then the limit goes back to 30.
+    timeout-minutes: ${{ matrix.name == 'windows-x86_64' && 60 || 30 }}
     strategy:
       fail-fast: false
       matrix:
@@ -170,6 +171,12 @@ jobs:
               cp "$reader.exe" "$RUNNER_TEMP/offline/zexplore-eval.exe"
               .github/scripts/offline-reader.sh "$RUNNER_TEMP/offline/zexplore-eval.exe" out 5
               cp "$engine" "$RUNNER_TEMP/offline/engine.exe"
+              # The test projects go to the drive of the checkout, which is faster than the one
+              # that holds the temp folder of the user.
+              mkdir -p "$RUNNER_TEMP/projects"
+              projects=$(cygpath -w "$RUNNER_TEMP/projects")
+              export TMP="$projects" TEMP="$projects"
+              echo "test projects in $projects"
               "$RUNNER_TEMP/offline/engine.exe" "${tests[@]}" | tee "$log" ;;
           esac
           # Kept per host and never compared across hosts.
@@ -227,6 +234,11 @@ jobs:
           echo "Session tests are not part of this check; see the session-tests jobs." >> "$GITHUB_STEP_SUMMARY"
           only_offline=()
           if [ "$RUNNER_OS" = Windows ]; then
+            # As above, the test projects go to the drive of the checkout.
+            mkdir -p "$RUNNER_TEMP/projects"
+            projects=$(cygpath -w "$RUNNER_TEMP/projects")
+            export TMP="$projects" TEMP="$projects"
+            echo "test projects in $projects"
             # Slow here, because they make many small files. They ran above, without a network. A
             # test compares the two lists, so that none is left out of both (ZEXP-110).
             only_offline=(-- --skip engine::tests::members:: --skip engine::tests::passed_on --skip engine::tests::records::)
