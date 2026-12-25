@@ -312,44 +312,74 @@ fn exp_fresh_004_an_unsupported_file_that_changes_is_stale() {
     assert_eq!(gaps, [stale]);
 }
 
-/// EXP-PRIV-001: files that a build or a test runner would run stay unused, and nothing is written.
+/// Every file below a folder with its bytes and its time, without what Git keeps for itself.
+fn tree(dir: &Path, into: &mut BTreeMap<PathBuf, (Vec<u8>, std::time::SystemTime)>) {
+    for entry in fs::read_dir(dir).unwrap() {
+        let entry = entry.unwrap();
+        if entry.file_name() == ".git" {
+            continue;
+        }
+        if entry.file_type().unwrap().is_dir() {
+            tree(&entry.path(), into);
+        } else {
+            let modified = entry.metadata().unwrap().modified().unwrap();
+            into.insert(entry.path(), (fs::read(entry.path()).unwrap(), modified));
+        }
+    }
+}
+
+/// EXP-PRIV-001: files that a build, an install or a test runner would run stay unused while the
+/// updater and resolver index the repository, and while it is asked. Nothing in it is written.
 #[test]
 fn exp_priv_001_a_query_runs_and_writes_nothing() {
-    let project = two_parsers("marker");
-    project.write(
-        "build.rs",
-        "fn main() { std::fs::write(\"ran\", \"\").unwrap(); }\n",
-    );
-    project.write(
-        "Cargo.toml",
-        "[package]\nname = \"a\"\nbuild = \"build.rs\"\n",
-    );
-    project.write("conftest.py", "open('ran', 'w')\n");
-    project.write(
-        "package.json",
-        "{\"scripts\": {\"prepare\": \"touch ran\"}}\n",
-    );
-    project.index(&uses());
+    let project = Project::empty("marker");
+    // Each of the files below would make this one if it ran, from whatever folder.
+    let marker = project.dir.join("ran");
+    let at = marker.to_str().unwrap().replace('\\', "/");
+    let build = format!("fn main() {{ std::fs::write(r\"{at}\", \"\").unwrap(); }}\n");
+    let python = format!("open(r'{at}', 'w')\n");
+    let package = format!("{{\"scripts\": {{\"prepare\": \"touch '{at}'\"}}}}\n");
+    for (path, text) in [
+        ("config.py", CONFIG),
+        ("main.py", MAIN),
+        ("build.rs", &build),
+        (
+            "Cargo.toml",
+            "[package]\nname = \"a\"\nversion = \"0.0.0\"\nbuild = \"build.rs\"\n",
+        ),
+        ("src/lib.rs", "pub fn lib() {}\n"),
+        ("setup.py", &python),
+        ("conftest.py", &python),
+        ("package.json", &package),
+        (
+            "index.js",
+            &format!("require(\"fs\").writeFileSync(\"{at}\", \"\");\n"),
+        ),
+    ] {
+        project.write(path, text);
+    }
+    project.git(&["init", "-q"]);
+    project.git(&["add", "."]);
+    project.git(&["commit", "-qm", "one"]);
     let files = || {
-        let files = fs::read_dir(&project.engine.worktree.root).unwrap();
-        let mut files: Vec<_> = files
-            .map(|entry| {
-                let entry = entry.unwrap();
-                let modified = entry.metadata().unwrap().modified().unwrap();
-                (entry.file_name(), fs::read(entry.path()).unwrap(), modified)
-            })
-            .collect();
-        files.sort();
+        let mut files = BTreeMap::new();
+        tree(&project.engine.worktree.root, &mut files);
         files
     };
     let before = files();
-    for request in [
-        definitions("parse_config"),
-        references("parse_config"),
-        search("ran"),
+    assert_eq!(before.len(), 9);
+
+    // The code among them was read and parsed, so this is not a run that left them aside.
+    assert!(project.update().files_parsed >= 6);
+    for (request, expected) in [
+        (definitions("main"), "build.rs"),
+        (references("parse_config"), "main.py"),
+        (search("ran"), "package.json"),
     ] {
-        project.ask(request);
+        let result = serde_json::to_value(project.ask(request)).unwrap();
+        assert_ne!(result["status"], "failed", "{result}");
+        assert!(result["answer"].to_string().contains(expected), "{result}");
     }
+    assert!(!marker.exists(), "something ran");
     assert_eq!(files(), before);
-    assert_eq!(before.len(), 7);
 }
