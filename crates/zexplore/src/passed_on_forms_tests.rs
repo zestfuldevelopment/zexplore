@@ -1699,6 +1699,7 @@ fn exp_cov_003_setting_what_a_file_exports_hands_nothing_on() {
         ("module.exports.go = go;", false),
         ("exports.go = go;", false),
         ("module.exports = { go };\nregister(module.exports);", true),
+        ("register(exports);", true),
         ("const all = module.exports;", true),
         ("const all = exports = module.exports;", true),
         ("module.exports[key]();", true),
