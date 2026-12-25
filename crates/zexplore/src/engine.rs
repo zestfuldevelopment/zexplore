@@ -413,6 +413,7 @@ impl Work<'_> {
         let mut gaps = self.file_gaps(need, &names, BTreeSet::new())?;
         let mut sites = vec![];
         if references {
+            let mut read_as_values = None;
             for (subject, definition) in definitions.iter().enumerate() {
                 let found = self.view.references(definition.key)?.into_iter();
                 let current = found.filter(|site| self.is_current(&site.path));
@@ -427,7 +428,10 @@ impl Work<'_> {
             }
             if !definitions.is_empty() {
                 let is_default = self.is_default_export(&definitions, &names)?;
-                gaps.extend(self.uses_that_are_not_known(&definitions, &names, is_default)?);
+                let (found, by_values) =
+                    self.uses_that_are_not_known(&definitions, &names, is_default)?;
+                gaps.extend(found);
+                read_as_values = by_values;
                 if is_default {
                     names.insert("default".into());
                 }
@@ -443,6 +447,7 @@ impl Work<'_> {
                     gaps = self.places_without_record(&around, &names)?;
                 }
             }
+            gaps.extend(read_as_values);
         } else {
             let evaluated = self.open_sites(Open::ForAnySubject, u32::MAX)?.rows;
             let evaluated = evaluated.into_iter();
@@ -732,7 +737,7 @@ impl Work<'_> {
         subjects: &[StoredDefinition],
         names: &BTreeSet<String>,
         is_default: bool,
-    ) -> Result<Vec<Gap>, Stop> {
+    ) -> Result<(Vec<Gap>, Option<Gap>), Stop> {
         // The languages in which a module hands a subject on.
         let (mut escapes, mut held, mut members) = (false, Vec::new(), Vec::new());
         for subject in subjects {
@@ -762,9 +767,17 @@ impl Work<'_> {
         }
         // A module that is loaded by a computed name may be any of them.
         let computed = self.computed_loads(&held)?;
+        let used_as_values = match escapes || !computed.is_empty() {
+            true => self.values_read_by_a_computed_name(subjects)?,
+            false => Vec::new(),
+        };
         // And what is read from an object by a computed name may be any member. Inside the scope it
         // is a use. A value from outside can only get to an open site.
-        let read = self.computed_members(&members)?;
+        let mut read = self.computed_members(&members)?;
+        let is_member_read_here = read.iter().any(|(path, _)| self.scope.contains(path));
+        read.extend(used_as_values);
+        read.sort();
+        read.dedup();
         let is_read_here = read.iter().any(|(path, _)| self.scope.contains(path));
         let is_called = !read.is_empty() && members.iter().any(|m| m.can_be_called);
         let (mut in_data, mut open) = (BTreeSet::new(), vec![]);
@@ -820,12 +833,20 @@ impl Work<'_> {
         if total.is_some_and(|total| total > 0) {
             gaps.extend(self.computed_load(computed));
         }
+        let mut computed_member = None;
         if is_read_here || total.is_some_and(|total| total > 0) {
             let (sites, total) = self.shown(read);
-            gaps.extend((total > 0).then_some(Gap::ComputedMember { sites, total }));
+            computed_member = (total > 0).then_some(Gap::ComputedMember { sites, total });
         }
-        gaps.extend(unresolved(open, total));
-        Ok(gaps)
+        let unknown = unresolved(open, total);
+        // A reason that only the values give comes apart, so that the search of the text for more
+        // places, which runs where nothing else is in the way, still names what it did.
+        if gaps.is_empty() && unknown.is_none() && !is_member_read_here {
+            return Ok((gaps, computed_member));
+        }
+        gaps.extend(computed_member);
+        gaps.extend(unknown);
+        Ok((gaps, None))
     }
 
     /// Whether one of the subjects is what `import x from` brings from some file. Then an import
@@ -1509,9 +1530,36 @@ impl Work<'_> {
                     && (member.is_number || !is_known)
                     && (member.can_be_called || is_inside)
             };
-            is_current && members.iter().any(is_meant)
+            !place.is_item && is_current && members.iter().any(is_meant)
         };
         Ok(places.filter(counts).map(|p| (p.path, p.at)).collect())
+    }
+
+    /// The places in the requested scope that take a value out of an object by a computed name and
+    /// keep it, in the language of a subject. One that is used as a value may be in any object, and
+    /// what gets the value may call it in code that is not here: `sorted(all, key=o[key])`.
+    fn values_read_by_a_computed_name(
+        &self,
+        subjects: &[StoredDefinition],
+    ) -> Result<Vec<(String, Position)>, Stop> {
+        let language = |path: &str| Grammar::from_path(path).map(Grammar::language);
+        let mut languages = Vec::new();
+        for subject in subjects {
+            if !self.cannot_be_called(subject)? {
+                languages.extend(language(&subject.path));
+            }
+        }
+        let grant = &self.engine.worktree.grant;
+        let mut places = self.view.computed_members()?;
+        places.retain(|place| {
+            let is_known = place.is_number
+                || (place.constant.as_ref()).is_some_and(|path| grant.contains(path));
+            place.is_kept
+                && !is_known
+                && self.is_current(&place.path)
+                && language(&place.path).is_some_and(|l| languages.contains(&l))
+        });
+        Ok(places.into_iter().map(|p| (p.path, p.at)).collect())
     }
 
     /// Whether a decorator or an attribute may have received the symbol. The index does not record
