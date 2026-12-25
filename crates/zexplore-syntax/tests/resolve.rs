@@ -746,6 +746,24 @@ fn exp_cov_003_a_limit_on_a_name_for_builtins_leaves_the_use_open() {
     }
 }
 
+/// A base that is spelled like one that adds nothing, `Enum`, may be a class of the project that
+/// is below `str`. Behind a limit, a class on it counts as below any type.
+#[test]
+fn exp_cov_003_a_limit_on_a_base_leaves_its_class_below_any_type() {
+    let user = "from m00 import Enum\n\nclass Name(Enum):\n    def load(self):\n        pass\n\ndef run(x: str):\n    x.load()\n";
+    for count in [3, 80] {
+        let mut files = passing(count, "py", &|n| format!("from {n} import *\n"), "last");
+        files.push(("last.py".into(), "class Enum(str):\n    pass\n".into()));
+        files.push(("user.py".into(), user.into()));
+        let found = uses(&files, "user.py", "load").into_iter();
+        let calls: Vec<_> = found.filter(|(kind, _)| *kind == EdgeKind::Calls).collect();
+        let [(_, outcome)] = &calls[..] else {
+            panic!("{count}: {calls:?}");
+        };
+        assert_ne!(*outcome, Outcome::External, "{count}");
+    }
+}
+
 /// The tables of subtypes and of `impl` blocks leave out what a limit hides. The name in the
 /// header says so.
 #[test]
