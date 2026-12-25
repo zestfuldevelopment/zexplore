@@ -2848,6 +2848,46 @@ fn reviewed() -> Vec<Reviewed> {
             at: None,
             expected: Expected::Complete,
         },
+        Reviewed {
+            name: "another function calls a member by a computed name",
+            files: &[
+                (
+                    "app/a.ts",
+                    "export function load() { return \"RAN\"; }\nexport function other() { return \"B\"; }\n",
+                ),
+                (
+                    "app/take.ts",
+                    "export function take(x: any, k: string) {\n    return Reflect.apply(x[k], null, []);\n}\n",
+                ),
+                (
+                    "give.ts",
+                    "import * as ns from './app/a.ts';\nimport { take } from './app/take.ts';\ntake(ns, process.argv[2]!);\n",
+                ),
+            ],
+            asked: "load",
+            at: Some(("app/take.ts", 2, 26)),
+            expected: Expected::Named,
+        },
+        Reviewed {
+            name: "beside it, a written member, where only that function is handed over",
+            files: &[
+                (
+                    "app/a.ts",
+                    "export function load() { return \"RAN\"; }\nexport function other() { return \"B\"; }\n",
+                ),
+                (
+                    "app/take.ts",
+                    "export function take(x: any, k: string) {\n    return Reflect.apply(x.other, null, []);\n}\n",
+                ),
+                (
+                    "give.ts",
+                    "import { other } from './app/a.ts';\nimport { take } from './app/take.ts';\ntake({ other }, process.argv[2]!);\n",
+                ),
+            ],
+            asked: "load",
+            at: None,
+            expected: Expected::Complete,
+        },
     ]
 }
 
