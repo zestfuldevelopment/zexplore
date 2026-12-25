@@ -2017,42 +2017,60 @@ fn exp_cov_003_a_module_without_a_file_that_is_handed_on_is_open_without_any_cal
     assert!(wrong.is_empty(), "{} wrong: {wrong:#?}", wrong.len());
 }
 
+/// At the top of a project, and in a folder that the question is about.
+const LAYOUTS: [(&str, Option<&str>); 2] = [("", None), ("app/", Some("app"))];
+
+/// The question about `name` in `file`, about `scope` where one is given.
+fn asked_in(name: &str, file: &str, scope: Option<&str>) -> Value {
+    let question = in_file(name, file);
+    match scope {
+        Some(scope) => with(question, "scope", json!([scope])),
+        None => question,
+    }
+}
+
 /// A file of another language that comes or goes leaves the answer as it was, and an updated
 /// index says the same as a new one (EXP-ACC-002, EXP-FRESH-001, ZEXP-142).
 #[test]
 fn exp_fresh_001_a_class_of_another_language_changes_no_answer() {
-    let rs = (
-        "a.rs",
-        "struct A;\nimpl A {\n    fn load(&self) {}\n    fn run(&self) { self.load() }\n}\n",
-    );
-    let ts = ("b.ts", "export class B extends make() { load() {} }\n");
-    let asked = |project: &Project| {
-        let result = project.ask(in_file("load", rs.0));
-        let answer = serde_json::to_value(result).unwrap();
-        (answer["answer"].clone(), answer["completeness"].clone())
-    };
-    let alone = asked(&super::records::resolved("language", &[rs]));
-    let both = super::records::resolved("language", &[rs, ts]);
-    assert_eq!(asked(&both), alone);
-    let update = |project: &Project| {
-        let updater = zexplore_index::update::Updater {
-            worktree: zexplore_index::worktree::Worktree {
-                root: project.engine.worktree.root.clone(),
-                grant: zexplore_index::worktree::Scope::whole(),
-                outer_ignore_rules: String::new(),
-            },
-            index: project.engine.index.clone(),
+    for (folder, scope) in LAYOUTS {
+        let (first, other) = (format!("{folder}a.rs"), format!("{folder}b.ts"));
+        let rs = (
+            first.as_str(),
+            "struct A;\nimpl A {\n    fn load(&self) {}\n    fn run(&self) { self.load() }\n}\n",
+        );
+        let ts = (
+            other.as_str(),
+            "export class B extends make() { load() {} }\n",
+        );
+        let asked = |project: &Project| {
+            let result = project.ask(asked_in("load", rs.0, scope));
+            let answer = serde_json::to_value(result).unwrap();
+            (answer["answer"].clone(), answer["completeness"].clone())
         };
-        updater.update(Default::default()).unwrap();
-    };
-    let mut changed = super::records::resolved("language", &[rs]);
-    changed.write(ts.0, ts.1);
-    update(&changed);
-    changed.engine.configuration = both.engine.configuration.clone();
-    assert_eq!(asked(&changed), alone);
-    std::fs::remove_file(changed.engine.worktree.root.join(ts.0)).unwrap();
-    update(&changed);
-    assert_eq!(asked(&changed), alone);
+        let alone = asked(&super::records::resolved("language", &[rs]));
+        let both = super::records::resolved("language", &[rs, ts]);
+        assert_eq!(asked(&both), alone);
+        let update = |project: &Project| {
+            let updater = zexplore_index::update::Updater {
+                worktree: zexplore_index::worktree::Worktree {
+                    root: project.engine.worktree.root.clone(),
+                    grant: zexplore_index::worktree::Scope::whole(),
+                    outer_ignore_rules: String::new(),
+                },
+                index: project.engine.index.clone(),
+            };
+            updater.update(Default::default()).unwrap();
+        };
+        let mut changed = super::records::resolved("language", &[rs]);
+        changed.write(ts.0, ts.1);
+        update(&changed);
+        changed.engine.configuration = both.engine.configuration.clone();
+        assert_eq!(asked(&changed), alone);
+        std::fs::remove_file(changed.engine.worktree.root.join(ts.0)).unwrap();
+        update(&changed);
+        assert_eq!(asked(&changed), alone);
+    }
 }
 
 /// `patch` under another name and `mocker.spy` write a member as `patch` does, and `entry_points`
@@ -2140,6 +2158,40 @@ fn exp_cov_002_a_member_written_by_another_name_is_counted() {
     assert_eq!(wrong, Vec::<String>::new());
 }
 
+/// A member written in brackets overrides as the same member written plainly does, and one whose
+/// name is not written out may be any member (EXP-ACC-002, ZEXP-137).
+#[test]
+fn exp_acc_002_a_member_in_brackets_is_answered_as_a_plain_one() {
+    let base = "export class Base {\n  load() {}\n  run() { this.load(); }\n}\n";
+    let low = |members: &str| {
+        format!(
+            "import {{ Base }} from './base';\ndeclare const key: string;\n\
+             export class Low extends Base {{\n  {members}\n}}\n"
+        )
+    };
+    let mut wrong = vec![];
+    for (folder, scope) in LAYOUTS {
+        let paths = [format!("{folder}base.ts"), format!("{folder}low.ts")];
+        let asked = |members: &str| {
+            let low = low(members);
+            let files = [(paths[0].as_str(), base), (paths[1].as_str(), low.as_str())];
+            let project = super::records::resolved("bracket-member", &files);
+            let question = asked_in("load", &paths[0], scope);
+            let answer = serde_json::to_value(project.ask(question)).unwrap();
+            answer["completeness"].clone()
+        };
+        let (none, plain) = (asked("other() {}"), asked("load() {}"));
+        assert_eq!(none["complete"], true, "{folder}");
+        if asked("['load']() {}") != plain {
+            wrong.push(format!("{folder}['load']: {plain}"));
+        }
+        if asked("[key]() {}")["complete"] != false {
+            wrong.push(format!("{folder}[key]"));
+        }
+    }
+    assert_eq!(wrong, Vec::<String>::new());
+}
+
 /// A class written as a value is below the type of the language that it extends, so a value of
 /// that type may be one (EXP-COV-002, ZEXP-137).
 #[test]
@@ -2163,15 +2215,19 @@ fn exp_cov_002_a_nameless_class_is_below_the_type_it_extends() {
         ("f(class extends Set { load() {} });\n", true),
         ("f(class { load() {} });\n", true),
     ] {
-        let files = [
-            ("a.ts", "export class K {\n  load() {}\n}\n"),
-            ("low.ts", low),
-            ("use.ts", use_it),
-        ];
-        let project = super::records::resolved("nameless-below", &files);
-        let answer = serde_json::to_value(project.ask(in_file("load", "a.ts"))).unwrap();
-        if answer["completeness"]["complete"] != complete {
-            wrong.push(format!("{low:?}: {}", answer["completeness"]));
+        for (folder, scope) in LAYOUTS {
+            let paths = ["a.ts", "low.ts", "use.ts"].map(|file| format!("{folder}{file}"));
+            let files = [
+                (paths[0].as_str(), "export class K {\n  load() {}\n}\n"),
+                (paths[1].as_str(), low),
+                (paths[2].as_str(), use_it),
+            ];
+            let project = super::records::resolved("nameless-below", &files);
+            let question = asked_in("load", &paths[0], scope);
+            let answer = serde_json::to_value(project.ask(question)).unwrap();
+            if answer["completeness"]["complete"] != complete {
+                wrong.push(format!("{folder}{low:?}: {}", answer["completeness"]));
+            }
         }
     }
     assert_eq!(wrong, Vec::<String>::new());
@@ -2202,12 +2258,15 @@ fn exp_cov_002_a_call_of_what_evaluated_code_returns_is_open() {
             ".py" => "def load():\n    pass\n",
             _ => "export function load() {}\n",
         };
-        let paths = [format!("a{ending}"), format!("use{ending}")];
-        let files = [(paths[0].as_str(), a), (paths[1].as_str(), code.as_str())];
-        let project = super::records::resolved("evaluated-result", &files);
-        let answer = serde_json::to_value(project.ask(in_file("load", &paths[0]))).unwrap();
-        if answer["completeness"]["complete"] != false {
-            wrong.push(format!("{code:?}: {}", answer["completeness"]));
+        for (folder, scope) in LAYOUTS {
+            let paths = [format!("{folder}a{ending}"), format!("{folder}use{ending}")];
+            let files = [(paths[0].as_str(), a), (paths[1].as_str(), code.as_str())];
+            let project = super::records::resolved("evaluated-result", &files);
+            let question = asked_in("load", &paths[0], scope);
+            let answer = serde_json::to_value(project.ask(question)).unwrap();
+            if answer["completeness"]["complete"] != false {
+                wrong.push(format!("{folder}{code:?}: {}", answer["completeness"]));
+            }
         }
     }
     assert_eq!(wrong, Vec::<String>::new());
@@ -2244,13 +2303,16 @@ fn exp_cov_002_what_is_loaded_or_evaluated_and_then_called_is_open() {
                 "import { load } from './own';\n",
             ),
         };
-        let paths = [format!("lib/own.{ending}"), format!("lib/reg.{ending}")];
         let reg = format!("{import}{body}");
-        let files = [(paths[0].as_str(), own), (paths[1].as_str(), reg.as_str())];
-        let project = super::records::resolved("evaluated-then-called", &files);
-        let answer = serde_json::to_value(project.ask(in_file("load", &paths[0]))).unwrap();
-        if answer["completeness"]["complete"] != false {
-            wrong.push(format!("{body:?}: {}", answer["completeness"]));
+        for (folder, scope) in LAYOUTS {
+            let paths = ["own", "reg"].map(|file| format!("{folder}lib/{file}.{ending}"));
+            let files = [(paths[0].as_str(), own), (paths[1].as_str(), reg.as_str())];
+            let project = super::records::resolved("evaluated-then-called", &files);
+            let question = asked_in("load", &paths[0], scope);
+            let answer = serde_json::to_value(project.ask(question)).unwrap();
+            if answer["completeness"]["complete"] != false {
+                wrong.push(format!("{folder}{body:?}: {}", answer["completeness"]));
+            }
         }
     }
     assert_eq!(wrong, Vec::<String>::new());
@@ -2287,15 +2349,21 @@ fn exp_cov_002_a_call_of_what_a_computed_call_returns_is_open() {
             "py" => "def load():\n    pass\n",
             _ => "export function load() {}\n",
         };
-        let paths = [format!("a.{ending}"), format!("use.{ending}")];
-        let files = [
-            (paths[0].as_str(), load),
-            (paths[1].as_str(), code.as_str()),
-        ];
-        let project = super::records::resolved("computed-result", &files);
-        let answer = serde_json::to_value(project.ask(in_file("load", &paths[0]))).unwrap();
-        if answer["completeness"]["complete"] != complete {
-            wrong.push(format!("{code:?}: {}", answer["completeness"]));
+        for (folder, scope) in LAYOUTS {
+            let paths = [
+                format!("{folder}a.{ending}"),
+                format!("{folder}use.{ending}"),
+            ];
+            let files = [
+                (paths[0].as_str(), load),
+                (paths[1].as_str(), code.as_str()),
+            ];
+            let project = super::records::resolved("computed-result", &files);
+            let question = asked_in("load", &paths[0], scope);
+            let answer = serde_json::to_value(project.ask(question)).unwrap();
+            if answer["completeness"]["complete"] != complete {
+                wrong.push(format!("{folder}{code:?}: {}", answer["completeness"]));
+            }
         }
     }
     assert_eq!(wrong, Vec::<String>::new());
