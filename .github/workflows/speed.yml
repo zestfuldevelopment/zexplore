@@ -1,0 +1,125 @@
+# ZEXP-68: the speed run over the frozen list on GitHub's own runners (EXP-PERF-001).
+# It runs on a push to this one branch, which is not for merging. The engine is that of
+# the freeze candidate, and each job fails if a file of it differs.
+# These are shared virtual machines. Their figures are published beside those of the
+# reference host and decide nothing. No job here is a required check.
+name: speed
+
+on:
+  push:
+    branches: [zexp-68-speed]
+
+# No token scopes and no secrets. The repository is public.
+permissions: {}
+
+concurrency:
+  group: speed-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  speed:
+    name: speed (${{ matrix.name }}, ${{ matrix.run }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        name: [linux-arm64, linux-x86_64, macos-arm64, windows-x86_64]
+        # Three runners for each host, to show how far two of the same kind are apart.
+        run: [1, 2, 3]
+        include:
+          - { name: linux-arm64, runner: ubuntu-24.04-arm, arch: ARM64 }
+          - { name: linux-x86_64, runner: ubuntu-24.04, arch: X64 }
+          - { name: macos-arm64, runner: macos-26, arch: ARM64 }
+          - { name: windows-x86_64, runner: windows-2025, arch: X64 }
+    env:
+      LC_ALL: C
+      CANDIDATE: 0b501e36115f1f7dbaebe02981ba15d76ba1891c
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: The engine and the list are the candidate's
+        run: |
+          git merge-base --is-ancestor "$CANDIDATE" HEAD
+          all=$(git diff --name-only "$CANDIDATE" HEAD -- crates corpus Cargo.toml Cargo.lock rust-toolchain.toml .cargo)
+          changed=$(printf '%s\n' "$all" | grep -v -E '^corpus/perf/(run/|left-out\.json$|README\.md$)' || true)
+          printf '%s' "$changed"
+          test -z "$changed"
+
+      - name: Host facts
+        env:
+          EXPECTED_ARCH: ${{ matrix.arch }}
+        run: |
+          test "$RUNNER_ARCH" = "$EXPECTED_ARCH"
+          windows() { powershell -NoProfile -Command "$1" | tr -d '\r'; }
+          {
+            echo "commit: $GITHUB_SHA, engine of $CANDIDATE"
+            echo "run: $GITHUB_RUN_ID, job: ${{ matrix.name }} ${{ matrix.run }}"
+            uname -srm
+            echo "image: $ImageOS $ImageVersion"
+            case $RUNNER_OS in
+              Linux)
+                echo "cpu: $(lscpu | sed -n 's/^Model name: *//p' | head -1)"
+                echo "cpus: $(nproc)"
+                echo "memory: $(free -g | awk '/^Mem:/ {print $2}') GiB"
+                echo "filesystem: $(findmnt -no FSTYPE -T "$RUNNER_TEMP")" ;;
+              macOS)
+                echo "cpu: $(sysctl -n machdep.cpu.brand_string)"
+                echo "cpus: $(sysctl -n hw.ncpu)"
+                echo "memory: $(( $(sysctl -n hw.memsize) >> 30 )) GiB"
+                diskutil info / | grep 'File System Personality' | tr -s ' ' ;;
+              Windows)
+                echo "cpu: $(windows '(Get-CimInstance Win32_Processor).Name')"
+                echo "cpus: $NUMBER_OF_PROCESSORS"
+                echo "memory: $(windows '[math]::Round((Get-CimInstance Win32_ComputerSystem).TotalPhysicalMemory / 1GB)') GiB"
+                echo "filesystem: $(windows '(Get-Volume -DriveLetter (Get-Item $env:RUNNER_TEMP).PSDrive.Name).FileSystem')"
+                echo "real-time virus scan: $(windows '(Get-MpComputerStatus).RealTimeProtectionEnabled' || echo unknown)" ;;
+            esac
+            echo "source files: the pinned blobs as they are, so no line ending is converted"
+          } | tee "$RUNNER_TEMP/host.txt" | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Toolchain and fetch
+        run: |
+          rustup toolchain install
+          rustc -vV
+          cargo fetch --locked --manifest-path corpus/perf/run/Cargo.toml
+          cargo fetch --locked --manifest-path corpus/repos/verify/Cargo.toml
+
+      - name: Release build
+        run: |
+          cargo build --release --locked --offline --manifest-path corpus/perf/run/Cargo.toml
+          cargo build --locked --offline --manifest-path corpus/repos/verify/Cargo.toml
+          rustc -V >> "$RUNNER_TEMP/host.txt"
+
+      # Fetches the nine pinned public repositories, so this step needs a network. The tool
+      # checks each tree's digest. Nothing from them is built or run.
+      - name: Export the pinned repositories
+        run: |
+          for manifest in corpus/repos/*/manifest.json; do
+            id=$(basename "$(dirname "$manifest")")
+            cargo run -q --locked --offline --manifest-path corpus/repos/verify/Cargo.toml -- \
+              --cache "$RUNNER_TEMP/corpus-cache" export "$id" "$RUNNER_TEMP/exports/$id"
+          done
+
+      # A release build. The figures are worked out afterwards from the answers, on one host.
+      - name: Time the frozen list
+        run: |
+          mkdir -p out
+          corpus/perf/run/target/release/zexplore-perf time corpus/perf/queries.json \
+            "$RUNNER_TEMP/exports" "$RUNNER_TEMP/index" out/speed | tee -a "$GITHUB_STEP_SUMMARY"
+          cp "$RUNNER_TEMP/host.txt" out/speed/host.txt
+          test "$(ls out/speed/*.tsv | wc -l)" -eq 9
+
+      - name: Keep the answers
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: speed-${{ matrix.name }}-${{ matrix.run }}
+          path: out/speed/
+          if-no-files-found: warn

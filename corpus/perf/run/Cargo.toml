@@ -1,0 +1,23 @@
+# Times the frozen query list and groups the answers (EXP-PERF-001). See ../README.md.
+[package]
+name = "zexplore-perf"
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.89"
+license = "Apache-2.0"
+publish = false
+
+[dependencies]
+memchr = "2"
+serde_json = "1"
+sha2 = "0.10"
+zexplore = { path = "../../../crates/zexplore" }
+zexplore-index = { path = "../../../crates/zexplore-index" }
+zexplore-syntax = { path = "../../../crates/zexplore-syntax" }
+
+# Its own workspace, so that the root `Cargo.lock` stays as it is: the index's rules digest reads
+# that file. This lock started as a copy of it, and a test keeps every shared version the same.
+[workspace]
+
+[profile.dev.package.sha2]
+opt-level = 3
