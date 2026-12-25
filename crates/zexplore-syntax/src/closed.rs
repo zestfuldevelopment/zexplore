@@ -264,9 +264,8 @@ fn is_closed_export(export: Node, offers_only: &impl Fn(Node) -> bool) -> bool {
                 .filter(|s| s.kind() == "export_specifier")
                 .all(|s| s.child_by_field_name("name").is_some_and(offers_only))
         }
-        // `export = x`
-        "=" => false,
         "export" | ";" | "default" | "comment" => true,
+        // Such as the parts of `export = x`.
         _ => false,
     })
 }
