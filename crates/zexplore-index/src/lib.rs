@@ -8,6 +8,8 @@ pub const RULES: &str = env!("ZEXPLORE_RULES");
 pub mod data;
 #[cfg(test)]
 mod scratch;
+#[cfg(test)]
+mod scratch_tests;
 pub mod snapshot;
 pub mod store;
 pub mod update;
