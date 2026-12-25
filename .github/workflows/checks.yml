@@ -253,6 +253,8 @@ jobs:
         if: matrix.name == 'linux-arm64'
         env:
           ZEXPLORE_WAYS: whole
+          # The projects of the table in memory, which made it about a tenth faster here (ZEXP-140).
+          TMPDIR: /dev/shm
         run: |
           cargo test --locked -p zexplore --lib -- --nocapture --test-threads 1 \
             no_way_out_and_in records::exp_cov 2>&1 | tee ways.log
