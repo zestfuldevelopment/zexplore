@@ -612,6 +612,8 @@ Any other place makes the answer partial, and the reason names it. That the reso
 
 **A string that is only the name, or a path with it, also makes the answer partial:** `ForeignKey("Article")`, `patch("app.Article")`, `load("./parse")`. Something may turn it into a use, as with a name in a [data file](#data-files). So does any string with the name in a Python annotation, such as `"list[Article]"`. The names in Python's `__all__` do not, because the resolver follows them. None of this makes the string an edge or changes a label.
 
+List the name in `__all__ = ["parse"]` and in `"please parse this"` as a possible use among the written places even though neither string gives the answer the reason `name_in_string`.
+
 **A question limited to a folder** also needs the other files that the caller may read. One of them can give the subject a new name, as in `export import Other = t.Turn`, and the folder then uses only that name. So look for the subject's names there too. Each place must be one of those listed above, or a direct call, which gives no name. Any other place makes the answer partial. So does a file there in a language that the tool does not read, such as JavaScript, if its text has one of the names, or if it imports a module that offers the subject and may take more from it than members by their names. `register(require("./plugins"))` does that, and `import { load } from "./plugins"` does not. The module can also have a name of its own in another file: after `export * as all from "./plugins"` or `from . import plugins as all`, a file with the word `all` counts. A load whose path is not one written string, such as `` require(`./${name}`) ``, may be of any module and counts too. The answer then points at the definition and never names the file outside the folder. A file that the caller may not read changes nothing.
 
 **An import counts as external** only if it cannot mean a file that the caller may read. The resolver calls a module external when it finds no file for it at a usual root, a path in `tsconfig.json` or a package name of the workspace. That is no proof: Python takes a file beside the script before its own module, and a bundler can map `@/first` without a sign in the project. So compare the import with the files here by whole parts of the path:
@@ -631,6 +633,53 @@ A load counts like an import: `require("@/first")`, `import_module("first")` or 
 - a name that is put together when the program runs, such as `"Art" + "icle"` or `f"{kind}cle"`, if the file with it lies outside the folder or in a language that the tool does not read
 - a name in a compressed file outside the folder, or the import of a whole module in a compiled one
 - an import that gets its file from a tool under a name that no file or folder here has, such as a bundler's alias `#kit` for `src/tools.ts`
+
+#### Text in a language without a parser
+
+Check each whole name, including aliases, in three ways. Keep the existing treatment of non-text files and invalid UTF-8.
+
+1. Search the text as written.
+2. Search again after removing escaped line breaks (backslash followed by LF or CRLF), single and double quotes and backslashes; try each text both keeping `$` directly before a single or double quote and removing it with the quote. A match in either reading counts. This catches `pa""rse`, `pa\rse`, `'pa'rse`, `pa$'r'se`, `pa$''rse`, `"pa""rse$"x` and `pa` joined to `rse` across an escaped line break. A match in either of these searches leaves the file unsearched for uses and forces false.
+3. Return to the original text. Preserve possible escapes before removing backslashes. Apply the same removals to the remaining text, trying both readings of `$` directly before a quote. Each escape may stand for one unknown character. That character can be part of the name or a separator where a word starts or ends. If any reading can spell the whole name, count the file as undecoded for that name and require false. An unrelated escape leaves the statement unchanged.
+
+For a backslash followed by any letter, try both the letter itself and an unknown character. Also recognize a backslash followed by a letter and braces (such as `\u{72}`, `\x{72}` and `\N{...}`), while keeping the readings without the braces too; a backslash with digits, a backslash with `x`, `u` or `U` and hexadecimal digits, `%` with two hexadecimal digits, and numeric character references such as `&#114;` and `&#x72;`. The value and number base are immaterial. Try every possible length when the end is ambiguous. For example, `\1622` could be one unknown character, or one followed by `2`, `22` or `622`. For a name with non-ASCII letters, also allow a run of `%hh` or `\xhh` byte escapes to stand for one character.
+
+In `x\nparse`, `x%20parse`, `x\x20parse` and `x\040parse`, a separator can expose the whole word `parse`. In `parse\tx` the literal search already finds it before the backslash. Keep that first match. Neither `x\nparse_all` nor `%20parse_all` writes the shorter name.
+
+The shell examples share a path and a `files.digest`. The answer stays partial with `unsupported_files`. For `parse`, the statement can be true for `parse_all`, the backreference in `sed 's/\(a\)/\1/'`, `%actor_id` and `pa%72ses`. Their whole words cannot spell `parse`. In contrast, `pa\162se`, `pa\u{72}se` and `pa%72se` can all spell it. A run of five or more escapes in a row blocks every name of that length, even without a single literal letter. As a limit, pieces joined by evaluation—such as an empty command substitution in a shell script, `$()` in a Makefile or `'pa' || 'rse'` in SQL—are names computed from separate values and need never be written. Likewise, a word that needs both readings of `$` before a quote at once is not recognised—for example `echo "x$"pa$'r'se`, which prints `x$parse`—because each reading either keeps every `$` before a quote or removes them all.
+
+#### Limits on mentions
+
+Group mentions by file and kind. Give the citation once and list the places as pairs of line and byte column. By default, `limits.mentions` allows **300 places in total** across strings and data files that themselves make the answer partial (`name_in_string` or `name_in_data_file`). Keep all comments and other mentions, even if the answer is partial for another reason. A cut forces the written-place statement to false. Report the omitted places in the count and the first ones in the sample. The ordinary `results` limit is independent.
+
+The full list can be large. For example, at depth one the part kept in full for `a` in Django was estimated at about 360 kB of compact JSON. That is no upper bound. The request limits on bytes read and elapsed time do not cap the size of the answer. Use depth one for callers and narrow the scope to reduce it. ZE-M3 adds a limit on output tokens.
+
+#### Reading the written-place labels
+
+[The EXP-COV-004 cases](../../corpus/fixtures/written-places.json) ask about `parse`. In the starting pair, `load` calls `parse` and `load_all` calls `parse_all`. The latter is never a use of the former. Two answers can account for every written place and still leave other uses possible.
+
+- In `runtime-name`, calling `lookup("rse", text)` runs `parse`. The parser cannot tell which property the caller will select. The answer stays partial with `unresolved_sites`, even though no written place is missing.
+- In `image`, a GIF comment contains `parse`. The answer excludes the image and counts one file in `files.not_covered`. The shell script in `shell` can invoke the function. It counts as unsearched and forces false.
+
+`other_places` lists tokens that provably refer to something else. Do not count them as uses, mentions or gaps. A path selects the intended definition even when another file calls its own `parse`. A parameter shadows the import only inside its function. A literal key and a call on a typed `Reader` belong to neither the imported function nor its callers. An optional fourth element in a use gives the spelling of an alias.
+
+In Python, `api.parse` and `read` reach the same function. The star import follows `__all__`. List the string in `__all__` even though that declaration alone leaves the status unchanged. The string in `patch('m.parse')` is a possible use and keeps the answer partial. The module applies `@parse` while defining `decorated`, so the caller is `src/decorate.py#`.
+
+For every case, `written_places_only` requires checking the text shown to the reader. It may say “All written places in the covered files are accounted for.” It must never say or imply that no one else uses the symbol. Count a misleading answer as wrong even if every number matches.
+
+Each case builds its own project from the named files. Start with `defaults`, replace any keys specified in the case, then append `add` to the file list. Join source lines with LF including the last line, or decode the exact bytes in `hex`. Use the whole project unless the case narrows the grant or scope. Apply `after_index` replacements after indexing. Simulate an unreadable file or a stop at the indicated step in tests, independently of OS permissions and clock speed.
+
+- Ask both operations unless specified. Depth applies to callers. A target path selects the named file. `callers` and `exclude_callers` describe the source, before any limit. An import counts for references. A use only as a type, an import or a re-export needs no caller.
+- A place gives the file key, one-based line and one-based byte column. A mention adds its kind and whether it is a possible use. Require all listed uses, mentions and declarations. For a value or a call via a base method, include the labelled possible use to earn true. Also check the answer with that use withheld. `if_omitted` gives the required boolean then.
+- Use the case's `results` limit for ordinary results. The subject and import in a references answer leave no room for the call at two. A caller needs room for the subject, caller and site. Mentions are outside this limit. A stop that prevents listing them still forces false.
+- Require the labelled file counts, missing-place total and first places. A lower bound can be zero. Never name a file in `hide`. Require the digest and its rule name even for a false statement. Compare the digest where specified and compare the entire result for `same_answer_as`, holding request ID fixed and ignoring elapsed time. `measured` restricts the enabled languages in a test only.
+- Keep the original status, reasons and result version. Where a reason is specified it must be among those returned. A complete answer must never say false. A missing field in a legacy result means unknown. It cannot earn credit for a labelled statement. The separate `legacy` control keeps just the relevant result fields of an old answer to `pair`. Even with status `complete`, it says nothing about written places. Check the reader against that control separately from the new answers.
+
+For the three long lists, append `repeat.line` to the source `repeat.count` times, with LF after each copy. Each copy writes the name once. The `group` label describes one citation for the file and kind, with one place on every line from `first_line` through `last_line` at the given byte column. Compare every pair, the number shown and the total before applying the limit.
+
+All three cases set `limits.mentions` explicitly to its default of 300. Both the 1,001 comments and the 1,001 longer messages remain visible in their respective complete answers. The third project has 1,001 strings containing just the name, which already make the answer partial. Show 300, say false, count exactly 701 omissions and list the first 20.
+
+These cases vary the state of a project between indexing and asking. They have their own counts and label digest in [the floors](../../corpus/fixtures/floors.json), separate from the inventories of fixed snapshots. The label checks run without an engine. Verification of the answers is pending.
 
 ## Grading
 

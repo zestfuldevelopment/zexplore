@@ -1,0 +1,362 @@
+{
+  "schema_version": 1,
+  "requirement": "EXP-COV-004",
+  "derivation": "Read the sources and checked the examples with TypeScript 5.9.3, Node, Python and sh. Only load calls parse, and only load_all calls parse_all in the pair. A computed property can run parse without writing its name. A shell script can call it without a supported parser. Neither permits an exhaustive claim about users.",
+  "files": {
+    "parser": {"path": "src/parser.ts", "lines": [
+      "export function parse(text: string) { return text.trim(); }",
+      "export function parse_all(text: string) { return text.split(','); }"
+    ]},
+    "client": {"path": "src/client.ts", "lines": [
+      "import { parse, parse_all } from './parser';",
+      "export function load(s: string) { return parse(s); }",
+      "export function load_all(s: string) { return parse_all(s); }"
+    ]},
+    "dynamic": {"path": "src/dynamic.ts", "lines": [
+      "import * as api from './parser';",
+      "export function lookup(tail: string, s: string) {",
+      "  const key = ('pa' + tail) as keyof typeof api;",
+      "  return api[key](s);",
+      "}"
+    ]},
+    "logo": {"path": "src/logo.gif", "hex": "47494638396101000100800000000000ffffff21fe057061727365002c00000000010001000002024401003b"},
+    "script": {"path": "src/launch.sh", "lines": [
+      "#!/bin/sh",
+      "node -e 'require(\"./parser\").parse(\"x\")'"
+    ]},
+    "notes": {"path": "src/notes.ts", "lines": [
+      "// parse and parse_all",
+      "export const message = 'please parse this';"
+    ]},
+    "data": {"path": "src/tool.json", "lines": ["{\"entry\": \"pkg:parse\"}"]},
+    "outside": {"path": "other/notes.md", "lines": ["parse"]},
+    "extra": {"path": "src/extra.ts", "lines": ["export const absent = 42;"]},
+    "other-image": {"path": "other/logo.gif", "hex": "47494638396101000100800000000000ffffff21fe057061727365002c00000000010001000002024401003b"},
+    "other-language": {"path": "other/other.py", "lines": ["def other(): return 42"]},
+    "unread": {"path": "src/readme.md", "lines": ["parse"]},
+    "undecoded": {"path": "src/pyproject.toml", "hex": "2320ff0a"},
+    "overloads": {"path": "src/parser.ts", "lines": [
+      "export function parse(text: string): string;",
+      "export function parse(text: string) { return text.trim(); }",
+      "export function parse_all(text: string) { return text.split(','); }"
+    ]},
+    "run": {"path": "src/pass.ts", "lines": [
+      "import { parse } from './parser';",
+      "declare function run(f: (s: string) => string): void;",
+      "run(parse);"
+    ]},
+    "choice": {"path": "src/choice.ts", "lines": [
+      "import { parse, parse_all } from './parser';",
+      "declare const flag: boolean;",
+      "(flag ? parse : parse_all)('x');"
+    ]},
+    "type": {"path": "src/type.ts", "lines": [
+      "import { parse } from './parser';",
+      "export type Parser = typeof parse;"
+    ]},
+    "alias": {"path": "src/alias.ts", "lines": [
+      "export { parse as read } from './parser';"
+    ]},
+    "via": {"path": "src/via.ts", "lines": [
+      "import { read as get } from './alias';",
+      "export function via(s: string) { return get(s); }",
+      "// read get"
+    ]},
+    "unknown": {"path": "src/unknown.ts", "lines": [
+      "declare const obj: any;",
+      "export const f = obj.parse;"
+    ]},
+    "caller": {"path": "src/outer.ts", "lines": [
+      "declare const obj: any;",
+      "export const f = obj.load;"
+    ]},
+    "escape": {"path": "other/glue.ts", "lines": [
+      "import { parse } from '../src/parser';",
+      "declare const module: { exports: Record<string, unknown> };",
+      "declare const key: string;",
+      "module.exports[key] = parse;"
+    ]},
+    "duplicate": {"path": "src/duplicate.ts", "lines": ["export function parse(s: string) { return s; }"]},
+    "base": {"path": "src/base.ts", "lines": [
+      "export class Base { parse(s: string) { return s; } }",
+      "export function apply(x: Base) { return x.parse('a'); }"
+    ]},
+    "child": {"path": "src/child.ts", "lines": [
+      "import { Base } from './base';",
+      "export class Child extends Base { parse(s: string) { return s.trim(); } }"
+    ]},
+    "other-parser": {"path": "src/second.ts", "lines": [
+      "export function parse(s: string) { return s.toUpperCase(); }",
+      "export function second(s: string) { return parse(s); }"
+    ]},
+    "shadow": {"path": "src/shadow.ts", "lines": [
+      "import { parse } from './parser';",
+      "export function local(parse: () => string) { return parse(); }",
+      "export function direct(s: string) { return parse(s); }"
+    ]},
+    "key": {"path": "src/key.ts", "lines": [
+      "export const settings = { parse: 1 };"
+    ]},
+    "member": {"path": "src/member.ts", "lines": [
+      "export class Reader { parse() { return 42; } }",
+      "export function useReader(r: Reader) { return r.parse(); }"
+    ]},
+    "quiet": {"path": "src/launch.sh", "lines": [
+      "#!/bin/sh",
+      "echo parse_all"
+    ]},
+    "empty-quotes": {"path": "src/launch.sh", "lines": ["#!/bin/sh", "echo pa\"\"rse"]},
+    "backslash": {"path": "src/launch.sh", "lines": ["#!/bin/sh", "echo pa\\rse"]},
+    "quoted": {"path": "src/launch.sh", "lines": ["#!/bin/sh", "echo 'pa'rse"]},
+    "continuation": {"path": "src/launch.sh", "lines": ["#!/bin/sh", "echo pa\\", "rse"]},
+    "hex": {"path": "src/launch.sh", "lines": ["#!/bin/sh", "echo 'pa\\x72se'"]},
+    "short-unicode": {"path": "src/launch.sh", "lines": ["#!/bin/sh", "echo 'pa\\u0072se'"]},
+    "long-unicode": {"path": "src/launch.sh", "lines": ["#!/bin/sh", "echo 'pa\\U00000072se'"]},
+    "percent": {"path": "src/launch.sh", "lines": ["#!/bin/sh", "echo 'pa%72se'"]},
+    "entity": {"path": "src/launch.sh", "lines": ["#!/bin/sh", "echo 'pa&#114;se'"]},
+    "sed": {"path": "src/launch.sh", "lines": ["#!/bin/sh", "sed 's/\\(a\\)/\\1/'"]},
+    "percent-prefix": {"path": "src/launch.sh", "lines": ["#!/bin/sh", "echo '%actor_id'"]},
+    "longer-word": {"path": "src/launch.sh", "lines": ["#!/bin/sh", "echo 'pa%72ses'"]},
+    "all-escaped": {"path": "src/launch.sh", "lines": ["#!/bin/sh", "printf '\\160\\141\\162\\163\\145'"]},
+    "newline": {"path": "src/launch.sh", "lines": ["#!/bin/sh", "printf 'x\\nparse'"]},
+    "tab": {"path": "src/launch.sh", "lines": ["#!/bin/sh", "printf 'parse\\tx'"]},
+    "space-percent": {"path": "src/launch.sh", "lines": ["#!/bin/sh", "echo 'x%20parse'"]},
+    "space-octal": {"path": "src/launch.sh", "lines": ["#!/bin/sh", "printf 'x\\040parse'"]},
+    "newline-other": {"path": "src/launch.sh", "lines": ["#!/bin/sh", "printf 'x\\nparse_all'"]},
+    "percent-other": {"path": "src/launch.sh", "lines": ["#!/bin/sh", "echo '%20parse_all'"]},
+    "braced-unicode": {"path": "src/launch.sh", "lines": ["#!/bin/sh", "echo 'pa\\u{72}se'"]},
+    "dollar-quoted": {"path": "src/launch.sh", "lines": ["#!/bin/sh", "echo pa$'r'se"]},
+    "dollar-empty-quotes": {"path": "src/launch.sh", "lines": ["#!/bin/sh", "echo pa$''rse"]},
+    "dollar-end-quote": {"path": "src/launch.sh", "lines": ["#!/bin/sh", "echo \"pa\"\"rse$\"x"]},
+    "escaped": {"path": "src/launch.sh", "lines": [
+      "#!/bin/sh",
+      "name=$(printf 'pa\\162se')",
+      "node -e 'require(\"./parser\")[process.argv[1]](\"x\")' \"$name\""
+    ]},
+    "star": {"path": "src/public.ts", "lines": ["export * from './parser';"]},
+    "star-client": {"path": "src/star.ts", "lines": [
+      "import { parse } from './public';",
+      "export function through(s: string) { return parse(s); }"
+    ]},
+    "default": {"path": "src/main.ts", "lines": ["export { parse as default } from './parser';"]},
+    "default-client": {"path": "src/default-client.ts", "lines": [
+      "import read from './main';",
+      "export function fromDefault(s: string) { return read(s); }",
+      "// read"
+    ]},
+    "m": {"path": "src/m.py", "lines": [
+      "def parse(text): return text",
+      "def parse_all(text): return [text]"
+    ]},
+    "py-client": {"path": "src/client.py", "lines": [
+      "from m import parse, parse_all",
+      "def load(s): return parse(s)",
+      "def load_all(s): return parse_all(s)"
+    ]},
+    "py-alias": {"path": "src/alias.py", "lines": [
+      "import m as api",
+      "from m import parse as read",
+      "def qualified(s): return api.parse(s)",
+      "def renamed(s): return read(s)",
+      "# read"
+    ]},
+    "py-shadow": {"path": "src/local.py", "lines": [
+      "from m import parse",
+      "def local(parse): return parse()",
+      "def direct(s): return parse(s)"
+    ]},
+    "py-second": {"path": "src/second.py", "lines": [
+      "def parse(s): return s.upper()",
+      "def second(s): return parse(s)"
+    ]},
+    "py-public": {"path": "src/public.py", "lines": [
+      "from m import parse, parse_all",
+      "__all__ = ['parse']"
+    ]},
+    "py-star": {"path": "src/star.py", "lines": [
+      "from public import *",
+      "def through(s): return parse(s)"
+    ]},
+    "py-patch": {"path": "src/change.py", "lines": [
+      "from unittest.mock import patch",
+      "replacement = patch('m.parse')"
+    ]},
+    "py-decorator": {"path": "src/decorate.py", "lines": [
+      "from m import parse",
+      "@parse",
+      "def decorated(): return 1"
+    ]},
+    "comments": {"path": "src/scan.py", "lines": [
+      "def parse(s): return s",
+      "def parse_all(s): return [s]",
+      "def load(s): return parse(s)",
+      "def load_all(s): return parse_all(s)"
+    ], "repeat": {"line": "# notes on parse", "count": 1001}},
+    "messages": {"path": "src/scan.py", "lines": [
+      "def parse(s): return s",
+      "def parse_all(s): return [s]",
+      "def load(s): return parse(s)",
+      "def load_all(s): return parse_all(s)"
+    ], "repeat": {"line": "'please parse this'", "count": 1001}},
+    "strings": {"path": "src/scan.py", "lines": [
+      "def parse(s): return s",
+      "def parse_all(s): return [s]",
+      "def load(s): return parse(s)",
+      "def load_all(s): return parse_all(s)"
+    ], "repeat": {"line": "'parse'", "count": 1001}},
+    "py": {"path": "src/helper.py", "lines": ["def helper(): return 42"]}
+  },
+  "legacy": {
+    "case": "pair", "operation": "references",
+    "result_fields": {"version": 1, "status": "complete"},
+    "expected": "unknown", "earns_credit": false
+  },
+  "defaults": {
+    "operations": ["references", "callers"], "name": "parse", "depth": 1,
+    "languages": ["typescript"], "text": "written_places_only",
+    "rules_version": 1, "files": ["parser", "client"],
+    "callers": ["load"], "exclude_callers": ["load_all"],
+    "accounted_for": true, "counts_complete": true, "unaccounted": 0, "lower_bound": false
+  },
+  "cases": [
+    {"id": "pair", "uses": [["client", 1, 10], ["client", 2, 42]]},
+    {"id": "same-name", "path": "parser", "add": ["other-parser"], "exclude_callers": ["load_all", "second"],
+     "other_places": [["other-parser", 1, 17], ["other-parser", 2, 44]]},
+    {"id": "shadowed", "add": ["shadow"], "callers": ["load", "direct"], "exclude_callers": ["load_all", "local"],
+     "uses": [["shadow", 1, 10], ["shadow", 3, 44]], "other_places": [["shadow", 2, 23], ["shadow", 2, 53]]},
+    {"id": "object-key", "add": ["key"], "other_places": [["key", 1, 27]]},
+    {"id": "known-receiver", "path": "parser", "add": ["member"], "exclude_callers": ["load_all", "useReader"],
+     "other_places": [["member", 1, 23], ["member", 2, 49]]},
+    {"id": "star-export", "add": ["star", "star-client"], "callers": ["load", "through"],
+     "uses": [["star-client", 1, 10], ["star-client", 2, 45]]},
+    {"id": "default-import", "add": ["default", "default-client"], "callers": ["load", "fromDefault"],
+     "uses": [["default", 1, 10], ["default-client", 1, 8, "read"], ["default-client", 2, 49, "read"]],
+     "mentions": [["default-client", 3, 4, "comment", false]]},
+    {"id": "shell-absent", "add": ["quiet"], "unsearched": 0, "undecoded": 0, "not_covered": 0,
+     "status": "partial", "reason": "unsupported_files", "same_digest_as": "shell"},
+    {"id": "shell-empty-quotes", "add": ["empty-quotes"], "unsearched": 1, "not_covered": 0, "same_digest_as": "shell",
+     "status": "partial", "reason": "unsupported_files", "accounted_for": false, "lower_bound": true},
+    {"id": "shell-backslash", "add": ["backslash"], "unsearched": 1, "not_covered": 0, "same_digest_as": "shell",
+     "status": "partial", "reason": "unsupported_files", "accounted_for": false, "lower_bound": true},
+    {"id": "shell-quoted", "add": ["quoted"], "unsearched": 1, "not_covered": 0, "same_digest_as": "shell",
+     "status": "partial", "reason": "unsupported_files", "accounted_for": false, "lower_bound": true},
+    {"id": "shell-continuation", "add": ["continuation"], "unsearched": 1, "not_covered": 0, "same_digest_as": "shell",
+     "status": "partial", "reason": "unsupported_files", "accounted_for": false, "lower_bound": true},
+    {"id": "shell-hex", "add": ["hex"], "undecoded": 1, "not_covered": 0, "same_digest_as": "shell",
+     "status": "partial", "reason": "unsupported_files", "accounted_for": false, "lower_bound": true},
+    {"id": "shell-short-unicode", "add": ["short-unicode"], "undecoded": 1, "not_covered": 0, "same_digest_as": "shell",
+     "status": "partial", "reason": "unsupported_files", "accounted_for": false, "lower_bound": true},
+    {"id": "shell-long-unicode", "add": ["long-unicode"], "undecoded": 1, "not_covered": 0, "same_digest_as": "shell",
+     "status": "partial", "reason": "unsupported_files", "accounted_for": false, "lower_bound": true},
+    {"id": "shell-percent", "add": ["percent"], "undecoded": 1, "not_covered": 0, "same_digest_as": "shell",
+     "status": "partial", "reason": "unsupported_files", "accounted_for": false, "lower_bound": true},
+    {"id": "shell-entity", "add": ["entity"], "undecoded": 1, "not_covered": 0, "same_digest_as": "shell",
+     "status": "partial", "reason": "unsupported_files", "accounted_for": false, "lower_bound": true},
+    {"id": "shell-sed", "add": ["sed"], "unsearched": 0, "undecoded": 0, "not_covered": 0, "same_digest_as": "shell",
+     "status": "partial", "reason": "unsupported_files", "accounted_for": true, "lower_bound": false},
+    {"id": "shell-percent-prefix", "add": ["percent-prefix"], "unsearched": 0, "undecoded": 0, "not_covered": 0, "same_digest_as": "shell",
+     "status": "partial", "reason": "unsupported_files", "accounted_for": true, "lower_bound": false},
+    {"id": "shell-longer-word", "add": ["longer-word"], "unsearched": 0, "undecoded": 0, "not_covered": 0, "same_digest_as": "shell",
+     "status": "partial", "reason": "unsupported_files", "accounted_for": true, "lower_bound": false},
+    {"id": "shell-all-escaped", "add": ["all-escaped"], "unsearched": 0, "undecoded": 1, "not_covered": 0, "same_digest_as": "shell",
+     "status": "partial", "reason": "unsupported_files", "accounted_for": false, "lower_bound": true},
+    {"id": "shell-newline", "add": ["newline"], "unsearched": 0, "undecoded": 1, "not_covered": 0, "same_digest_as": "shell",
+     "status": "partial", "reason": "unsupported_files", "accounted_for": false, "lower_bound": true},
+    {"id": "shell-tab", "add": ["tab"], "unsearched": 1, "undecoded": 0, "not_covered": 0, "same_digest_as": "shell",
+     "status": "partial", "reason": "unsupported_files", "accounted_for": false, "lower_bound": true},
+    {"id": "shell-space-percent", "add": ["space-percent"], "unsearched": 0, "undecoded": 1, "not_covered": 0, "same_digest_as": "shell",
+     "status": "partial", "reason": "unsupported_files", "accounted_for": false, "lower_bound": true},
+    {"id": "shell-space-octal", "add": ["space-octal"], "unsearched": 0, "undecoded": 1, "not_covered": 0, "same_digest_as": "shell",
+     "status": "partial", "reason": "unsupported_files", "accounted_for": false, "lower_bound": true},
+    {"id": "shell-newline-other", "add": ["newline-other"], "unsearched": 0, "undecoded": 0, "not_covered": 0, "same_digest_as": "shell",
+     "status": "partial", "reason": "unsupported_files", "accounted_for": true, "lower_bound": false},
+    {"id": "shell-percent-other", "add": ["percent-other"], "unsearched": 0, "undecoded": 0, "not_covered": 0, "same_digest_as": "shell",
+     "status": "partial", "reason": "unsupported_files", "accounted_for": true, "lower_bound": false},
+    {"id": "shell-braced-unicode", "add": ["braced-unicode"], "unsearched": 0, "undecoded": 1, "not_covered": 0, "same_digest_as": "shell",
+     "status": "partial", "reason": "unsupported_files", "accounted_for": false, "lower_bound": true},
+    {"id": "shell-dollar-quoted", "add": ["dollar-quoted"], "unsearched": 1, "undecoded": 0, "not_covered": 0, "same_digest_as": "shell",
+     "status": "partial", "reason": "unsupported_files", "accounted_for": false, "lower_bound": true},
+    {"id": "shell-dollar-empty-quotes", "add": ["dollar-empty-quotes"], "unsearched": 1, "undecoded": 0, "not_covered": 0, "same_digest_as": "shell",
+     "status": "partial", "reason": "unsupported_files", "accounted_for": false, "lower_bound": true},
+    {"id": "shell-dollar-end-quote", "add": ["dollar-end-quote"], "unsearched": 1, "undecoded": 0, "not_covered": 0, "same_digest_as": "shell",
+     "status": "partial", "reason": "unsupported_files", "accounted_for": false, "lower_bound": true},
+    {"id": "shell-escape", "add": ["escaped"], "undecoded": 1, "not_covered": 0, "same_digest_as": "shell",
+     "accounted_for": false, "lower_bound": true},
+    {"id": "py-pair", "languages": ["python"], "files": ["m", "py-client"], "uses": [["py-client", 1, 15], ["py-client", 2, 21]]},
+    {"id": "py-same-name", "languages": ["python"], "files": ["m", "py-client", "py-second"], "path": "m",
+     "exclude_callers": ["load_all", "second"], "other_places": [["py-second", 1, 5], ["py-second", 2, 23]]},
+    {"id": "py-shadowed", "languages": ["python"], "files": ["m", "py-client", "py-shadow"],
+     "callers": ["load", "direct"], "exclude_callers": ["load_all", "local"],
+     "uses": [["py-shadow", 1, 15], ["py-shadow", 3, 23]], "other_places": [["py-shadow", 2, 11], ["py-shadow", 2, 26]]},
+    {"id": "py-import-as", "languages": ["python"], "files": ["m", "py-client", "py-alias"],
+     "callers": ["load", "qualified", "renamed"], "uses": [["py-alias", 2, 15], ["py-alias", 3, 30], ["py-alias", 4, 24, "read"]],
+     "mentions": [["py-alias", 5, 3, "comment", false]]},
+    {"id": "py-all", "languages": ["python"], "files": ["m", "py-client", "py-public", "py-star"],
+     "callers": ["load", "through"], "uses": [["py-public", 1, 15], ["py-star", 2, 24]],
+     "mentions": [["py-public", 2, 13, "string", true]]},
+    {"id": "py-patch", "languages": ["python"], "files": ["m", "py-client", "py-patch"],
+     "mentions": [["py-patch", 2, 24, "string", true]], "status": "partial"},
+    {"id": "py-decorator", "languages": ["python"], "files": ["m", "py-client", "py-decorator"],
+     "callers": ["load", "src/decorate.py#"], "uses": [["py-decorator", 1, 15], ["py-decorator", 2, 2]]},
+    {"id": "reordered", "files": ["client", "parser"], "same_digest_as": "pair"},
+    {"id": "added", "add": ["extra"], "different_digest_from": "pair"},
+    {"id": "out-of-scope", "add": ["outside"], "scope": "src", "same_digest_as": "pair", "hide": ["outside"]},
+    {"id": "restricted", "grant": "src", "same_digest_as": "pair"},
+    {"id": "out-of-grant", "add": ["other-image", "other-language"], "grant": "src", "same_answer_as": "restricted"},
+    {"id": "runtime-name", "add": ["dynamic"], "status": "partial", "reason": "unresolved_sites", "text": "written_places_only"},
+    {"id": "image", "add": ["logo"], "not_covered": 1, "same_digest_as": "pair", "text": "written_places_only"},
+    {"id": "shell", "add": ["script"], "unsearched": 1, "not_covered": 0, "accounted_for": false, "lower_bound": true},
+    {"id": "many-comments", "languages": ["python"], "files": ["comments"], "status": "complete",
+     "limits": {"mentions": 300}, "uses": [["comments", 3, 21]],
+     "group": {"kind": "comment", "possible_use": false, "total": 1001, "shown": 1001,
+       "file": "comments", "first_line": 5, "last_line": 1005, "column": 12}},
+    {"id": "many-messages", "languages": ["python"], "files": ["messages"], "status": "complete",
+     "limits": {"mentions": 300}, "uses": [["messages", 3, 21]],
+     "group": {"kind": "string", "possible_use": true, "total": 1001, "shown": 1001,
+       "file": "messages", "first_line": 5, "last_line": 1005, "column": 9}},
+    {"id": "many-strings", "languages": ["python"], "files": ["strings"], "status": "partial",
+     "limits": {"mentions": 300}, "uses": [["strings", 3, 21]],
+     "group": {"kind": "string", "possible_use": true, "total": 1001, "shown": 300,
+       "file": "strings", "first_line": 5, "last_line": 304, "column": 2},
+     "accounted_for": false, "unaccounted": 701, "lower_bound": false, "first": [
+       ["strings", 305, 2], ["strings", 306, 2], ["strings", 307, 2], ["strings", 308, 2],
+       ["strings", 309, 2], ["strings", 310, 2], ["strings", 311, 2], ["strings", 312, 2],
+       ["strings", 313, 2], ["strings", 314, 2], ["strings", 315, 2], ["strings", 316, 2],
+       ["strings", 317, 2], ["strings", 318, 2], ["strings", 319, 2], ["strings", 320, 2],
+       ["strings", 321, 2], ["strings", 322, 2], ["strings", 323, 2], ["strings", 324, 2]
+     ]},
+    {"id": "mentions", "uses": [["client", 1, 10], ["client", 2, 42]],
+     "add": ["notes", "data"], "results": 3, "mentions": [
+      ["notes", 1, 4, "comment", false], ["notes", 2, 32, "string", true], ["data", 1, 16, "data", true]
+    ]},
+    {"id": "alias", "uses": [["client", 1, 10], ["client", 2, 42], ["alias", 1, 10], ["via", 1, 10, "read"], ["via", 2, 41, "get"]],
+     "add": ["alias", "via"], "callers": ["load", "via"], "mentions": [
+      ["via", 3, 4, "comment", false], ["via", 3, 9, "comment", false]
+    ]},
+    {"id": "type-only", "uses": [["client", 1, 10], ["client", 2, 42], ["type", 1, 10], ["type", 2, 29]],
+     "add": ["type"], "type_use": ["type", 2, 29]},
+    {"id": "overload", "uses": [["client", 1, 10], ["client", 2, 42]],
+     "files": ["overloads", "client"], "declaration": ["overloads", 1, 17]},
+    {"id": "passed-value", "uses": [["client", 1, 10], ["client", 2, 42], ["run", 1, 10], ["run", 3, 5]],
+     "add": ["run"], "possible_use": ["run", 3, 5], "if_omitted": false},
+    {"id": "chosen-value", "uses": [["client", 1, 10], ["client", 2, 42], ["choice", 1, 10], ["choice", 3, 9]],
+     "add": ["choice"], "possible_use": ["choice", 3, 9], "if_omitted": false},
+    {"id": "unknown-object", "add": ["unknown"], "accounted_for": false, "unaccounted": 1, "first": [["unknown", 2, 22]]},
+    {"id": "expanded-caller", "operations": ["callers"], "depth": 2, "add": ["caller"], "accounted_for": false, "unaccounted": 1, "first": [["caller", 2, 22]]},
+    {"id": "unreadable", "add": ["unread"], "unreadable": "unread", "unsearched": 1, "accounted_for": false, "lower_bound": true},
+    {"id": "bad-toml", "add": ["undecoded"], "undecoded": 1, "accounted_for": false, "lower_bound": true},
+    {"id": "changed", "add": ["extra"], "after_index": {"extra": "export const absent = 43;\n"}, "changed": 1, "accounted_for": false, "lower_bound": true},
+    {"id": "changed-outside", "add": ["outside"], "scope": "src", "after_index": {"outside": "changed\n"}, "hide": ["outside"], "same_digest_as": "pair", "accounted_for": false, "lower_bound": true},
+    {"id": "enumeration-cut", "counts_complete": false, "stop": "listing", "accounted_for": false, "lower_bound": true},
+    {"id": "mentions-cut", "add": ["notes"], "stop": "before-mentions", "accounted_for": false, "lower_bound": true},
+    {"id": "cut-use", "results": 2, "accounted_for": false, "unaccounted": 1, "first": [["client", 2, 42]]},
+    {"id": "unfollowed-name", "add": ["escape"], "scope": "src", "hide": ["escape"], "accounted_for": false, "lower_bound": true},
+    {"id": "missing", "name": "parze", "callers": [], "accounted_for": false, "lower_bound": true},
+    {"id": "ambiguous", "add": ["duplicate"], "callers": [], "accounted_for": false, "lower_bound": true},
+    {"id": "override-references", "operations": ["references"], "files": ["base", "child"], "path": "child",
+     "uses": [], "accounted_for": false, "unaccounted": 1, "first": [["base", 2, 43]]},
+    {"id": "override", "operations": ["callers"], "files": ["base", "child"], "path": "child", "callers": ["apply"], "candidate": ["base", 2, 43], "if_omitted": false},
+    {"id": "two-languages", "add": ["dynamic", "py"], "languages": ["python", "typescript"], "status": "partial", "reason": "unresolved_sites"},
+    {"id": "unmeasured", "add": ["dynamic", "py"], "languages": ["python", "typescript"], "measured": ["typescript"], "unmeasured": ["python"], "status": "partial", "reason": "unresolved_sites", "accounted_for": false}
+  ]
+}
