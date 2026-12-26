@@ -5,6 +5,13 @@
 
 use std::path::PathBuf;
 
+/// Let freshly written files become eligible for saved stamps on Linux ext4 before indexing.
+#[allow(dead_code)]
+pub fn wait_for_file_stamps() {
+    #[cfg(target_os = "linux")]
+    std::thread::sleep(std::time::Duration::from_millis(2100));
+}
+
 pub fn dir() -> PathBuf {
     let temp = std::env::temp_dir();
     match std::env::var_os("RUNNER_TEMP").map(PathBuf::from) {
