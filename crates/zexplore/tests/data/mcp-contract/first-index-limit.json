@@ -1,0 +1,16 @@
+{
+  "version": 1,
+  "request_id": "00000000-0000-4000-8000-000000000117",
+  "status": "partial",
+  "answer": {"operation": "definitions", "symbols": []},
+  "completeness": {
+    "complete": false,
+    "reasons": [
+      {"code": "stale_files", "paths": [], "list_complete": false},
+      {"code": "limit_reached", "limit": "bytes_read"},
+      {"code": "index_not_built", "command": "zexplore index"}
+    ],
+    "empty": "unknown"
+  },
+  "usage": {"bytes_read": 0, "wall_ms": 1}
+}

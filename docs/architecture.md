@@ -88,6 +88,7 @@ A partial answer lists every reason that applies. A reason with a list of files 
 | `name_in_data_file` | A [data file](design/graph-semantics.md#data-files), such as `pyproject.toml`, contains the subject's name and may use it. The reason names the file. |
 | `test_recognition` | Test collection can be configured. Only complete, empty impact with no suggestions and a start outside recognised test files allows a complete tests answer. |
 | `limit_reached` | A limit ended the work. The reason names it. |
+| `index_not_built` | A wall or byte limit stopped the update and zexplore verified that no usable generation exists. It accompanies `limit_reached` and gives `zexplore index` as the command to prepare the index. |
 
 **What a reader can do about it.** Some reasons come from the code and stay until zexplore learns more about the language. Others say that something went wrong or was cut short, and may need attention:
 
@@ -108,6 +109,7 @@ A partial answer lists every reason that applies. A reason with a list of files 
 | `skipped_files` | A file could not be read, is too large, or is a link or submodule. Or the request names a path that is not there. | **Look at the paths** |
 | `stale_files` | Files changed after they were indexed | **Update the index and ask again** |
 | `limit_reached` | The request's own limit | **Ask again with a higher limit or a smaller scope** |
+| `index_not_built` | The first index build stopped at a limit | **Run `zexplore index`**, then ask again |
 
 The first seven are the normal case and no sign of a fault. A reader that does not know a reason treats it as one that may need attention.
 
