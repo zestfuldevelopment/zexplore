@@ -17,9 +17,10 @@ use zexplore_syntax::evidence::EvidenceClass;
 use zexplore_syntax::facts::{FileFacts, Position, SymbolKind};
 use zexplore_syntax::resolve::{Key, Resolved, resolve, resolve_on};
 
-const FIXTURES: [&str; 17] = [
+const FIXTURES: [&str; 20] = [
     "python-bindings-and-mentions",
     "python-broken-file",
+    "python-impact",
     "python-lines-crlf",
     "python-lines-lf",
     "python-members",
@@ -27,9 +28,11 @@ const FIXTURES: [&str; 17] = [
     "python-similar-names",
     "python-unknown-empty",
     "python-unsupported-file",
+    "rust-impact",
     "rust-paths-and-patterns",
     "rust-similar-names",
     "typescript-access-forms",
+    "typescript-impact",
     "typescript-members",
     "typescript-paths",
     "typescript-similar-names",

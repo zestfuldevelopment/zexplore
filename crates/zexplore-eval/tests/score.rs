@@ -665,9 +665,9 @@ fn exp_acc_005_answers_made_from_the_labels_pass() {
     assert_eq!(report["other_kind"], json!([]));
     assert_eq!(report["complete_claims"], json!({"count": 65, "of": 65}));
     for (language, definitions, references) in [
-        ("python", 83, 67),
-        ("rust", 52, 74),
-        ("typescript", 89, 106),
+        ("python", 109, 88),
+        ("rust", 55, 76),
+        ("typescript", 92, 111),
     ] {
         let of = &report["languages"][language];
         assert_eq!(of["definitions"]["grades"], json!({"found": definitions}));
@@ -836,7 +836,7 @@ fn exp_acc_006_evidence_can_be_too_strong_or_too_weak() {
     // `inferred` finds no required fact, and is not wrong.
     let report = with_class(SYNTACTIC, INFERRED);
     assert_eq!(report["wrong"], json!([]));
-    assert_eq!(failures(&report).len(), 83 + 64 + 51 + 68 + 89 + 101);
+    assert_eq!(failures(&report).len(), 109 + 85 + 54 + 70 + 92 + 106);
 }
 
 #[test]
@@ -1129,7 +1129,7 @@ fn exp_acc_005_an_unanswered_question_is_a_miss() {
         let report = graded(&corpus(), &lines);
         assert_eq!(list(&report, "unanswered").len(), 1);
         assert_eq!(failures(&report).len(), 2);
-        assert_eq!(report["languages"]["rust"]["definitions"]["labelled"], 52);
+        assert_eq!(report["languages"]["rust"]["definitions"]["labelled"], 55);
         assert_eq!(report["complete_claims"]["count"], 64);
     }
     let report = graded(&corpus(), &[]);

@@ -1,10 +1,10 @@
 {
   "schema_version": 1,
-  "version": 5,
+  "version": 6,
   "requirement": "EXP-ACC-005",
   "milestone": "ZE-M2",
   "declared": "2026-12-26",
-  "changes": "Version 5 adds 17 hand-labelled path questions in nine fixtures (EXP-ACC-007, EXP-DET-001, EXP-COV-002, EXP-COV-003). The new TypeScript fixture also adds four definitions, four references, two resolved calls, two open calls, one callers question and three callees questions. Earlier answers and thresholds stand.",
+  "changes": "Version 6 adds dependency, impact and test questions (EXP-ACC-004, EXP-COV-002, EXP-COV-003, EXP-DET-001). Three fixtures add definitions, references, callers and callees. Both line-ending fixtures add the same questions about a possible call. Earlier answers and thresholds stand.",
   "basis": "Require every syntax fact. The syntax-only baseline has no type checker or macro expansion. The language notes under callers explain the remaining call sites. No score from an engine was used to set these floors.",
   "limits_of_use": "A check against known errors on small fixtures that the spike was tuned on. It does not estimate accuracy on other code.",
   "rules": [
@@ -19,6 +19,8 @@
     "`complete_answers` is the other side of false completeness, so that an engine that never claims `complete` fails. `of` lists the labelled queries that graph-semantics.md lets an engine without types answer `complete`, worked out from the rules and the source and not from a run. At least nine in ten of them, rounded up, must be answered `complete` and be right. `may_be_partial` gives the reason for each other one. One false `complete` fails, whatever this floor says. If the rules become narrower, the list grows and never shrinks.",
     "Always publish, without a floor: correct `complete` claims out of `queries.complete`, for definitions, references and callers apart; facts returned as `inferred`; disclosed and silent misses, apart; and scores by edge kind and evidence class, with counts. An empty class has no precision.",
     "Apply the same zero limits and reporting rules to callees. Score callers and callees separately, with the same call sites in opposite directions.",
+    "For dependencies, impact and tests apply the same zero limits. Require every labelled result with its minimum depth and strongest proof, including candidates and suggestions. Cite the underlying sites with their own evidence. Never promote a derived result to a compiler fact.",
+    "Count complete and partial answers by operation and language. Require nine in ten eligible complete answers rounded up. A partial exception excuses no missing result. Rust requires partial without compiler data. An empty partial answer is unknown.",
     "A changed label or a new fixture needs a new version of this file, with a reason and explore-lead's approval, before the affected score is run. No floor is lowered to pass."
   ],
   "at_most": {
@@ -29,14 +31,14 @@
   "languages": {
     "python": {
       "definitions": {
-        "labelled": 83,
-        "required": 83,
+        "labelled": 109,
+        "required": 109,
         "may_be_missed": [],
-        "modules_left_out": 19
+        "modules_left_out": 28
       },
       "references": {
-        "labelled": 67,
-        "required": 64,
+        "labelled": 88,
+        "required": 85,
         "may_be_missed": [
           "python-bindings-and-mentions: e7",
           "python-members: e15",
@@ -51,16 +53,16 @@
     },
     "rust": {
       "definitions": {
-        "labelled": 52,
-        "required": 51,
+        "labelled": 55,
+        "required": 54,
         "may_be_missed": [
           "rust-similar-names: src/generated.rs#parse_config_fast"
         ],
-        "modules_left_out": 10
+        "modules_left_out": 11
       },
       "references": {
-        "labelled": 74,
-        "required": 68,
+        "labelled": 76,
+        "required": 70,
         "may_be_missed": [
           "rust-paths-and-patterns: e39",
           "rust-similar-names: e4",
@@ -78,14 +80,14 @@
     },
     "typescript": {
       "definitions": {
-        "labelled": 89,
-        "required": 89,
+        "labelled": 92,
+        "required": 92,
         "may_be_missed": [],
-        "modules_left_out": 25
+        "modules_left_out": 27
       },
       "references": {
-        "labelled": 106,
-        "required": 101,
+        "labelled": 111,
+        "required": 106,
         "may_be_missed": [
           "typescript-access-forms: e6",
           "typescript-access-forms: e11",
@@ -200,8 +202,8 @@
       "python": {
         "basis": "Lexical calls, decorators and the declared self method follow from syntax. Two receiver bindings require types. Calls through parameters or unknown objects can remain open.",
         "sites": {
-          "labelled": 37,
-          "required": 35,
+          "labelled": 50,
+          "required": 48,
           "may_be_missed": [
             "python-members: e15",
             "python-similar-names: e24"
@@ -210,19 +212,20 @@
           "unresolvable": 11
         },
         "queries": {
-          "complete": 6,
+          "complete": 7,
           "partial": 18,
-          "certain": 29,
+          "certain": 32,
           "possible": 16
         },
         "complete_answers": {
-          "at_least": 5,
+          "at_least": 6,
           "of": [
             "python-bindings-and-mentions: callers-deepen",
             "python-lines-crlf: callers-parse-config",
             "python-lines-lf: callers-parse-config",
             "python-members: callers-create",
-            "python-renamed-value: callers-unused"
+            "python-renamed-value: callers-unused",
+            "python-impact: callers-parse"
           ],
           "may_be_partial": {
             "python-similar-names: callers-unused": "Ruling out the computed getattr in load_by_kind needs proof that legacy cannot supply this function."
@@ -230,10 +233,10 @@
         }
       },
       "rust": {
-        "basis": "Require all fifteen syntax sites, including the macro invocation. Three more calls need expansion and three need receiver types. The two function pointer calls have no fixed target. Without compiler data unexpanded macros prevent complete answers.",
+        "basis": "Require all seventeen syntax sites, including the macro invocation. Three more calls need expansion and three need receiver types. The two function pointer calls have no fixed target. Without compiler data unexpanded macros prevent complete answers.",
         "sites": {
-          "labelled": 21,
-          "required": 15,
+          "labelled": 23,
+          "required": 17,
           "may_be_missed": [
             "rust-paths-and-patterns: e39",
             "rust-similar-names: e4",
@@ -246,9 +249,9 @@
           "unresolvable": 2
         },
         "queries": {
-          "complete": 6,
+          "complete": 7,
           "partial": 2,
-          "certain": 19,
+          "certain": 20,
           "possible": 4
         },
         "complete_answers": {
@@ -260,15 +263,16 @@
             "rust-similar-names: callers-current-two": "Unexpanded Rust macros",
             "rust-similar-names: callers-current-deep": "Unexpanded Rust macros",
             "rust-similar-names: callers-unused": "Unexpanded Rust macros",
-            "rust-similar-names: callers-file-read": "Unexpanded Rust macros"
+            "rust-similar-names: callers-file-read": "Unexpanded Rust macros",
+            "rust-impact: callers-parse": "Unexpanded Rust macros"
           }
         }
       },
       "typescript": {
         "basis": "Require module aliases, fixed keys and the declared this method. Five sites require type information for a receiver or loaded module. Computed calls, any receivers and function parameters can remain open.",
         "sites": {
-          "labelled": 38,
-          "required": 33,
+          "labelled": 40,
+          "required": 35,
           "may_be_missed": [
             "typescript-access-forms: e6",
             "typescript-access-forms: e11",
@@ -280,18 +284,19 @@
           "unresolvable": 8
         },
         "queries": {
-          "complete": 8,
+          "complete": 9,
           "partial": 8,
-          "certain": 25,
+          "certain": 26,
           "possible": 15
         },
         "complete_answers": {
-          "at_least": 4,
+          "at_least": 5,
           "of": [
             "typescript-members: callers-create",
             "typescript-members: callers-square",
             "typescript-star-exports: callers-legacy",
-            "typescript-typed-values: callers-apply"
+            "typescript-typed-values: callers-apply",
+            "typescript-impact: callers-parse"
           ],
           "may_be_partial": {
             "typescript-access-forms: callers-subclass-method": "Dispatch in growAll requires types.",
@@ -313,10 +318,10 @@
     ],
     "languages": {
       "python": {
-        "basis": "Require the same 35 syntax sites as callers, including both decorator applications. Two other targets require receiver types. Expanding the owner of any of the eleven open calls requires a partial answer. Builtins such as len and map add no local targets.",
+        "basis": "Require the same 48 syntax sites as callers, including all three decorator applications. Two other targets require receiver types. Expanding the owner of any of the eleven open calls requires a partial answer. Builtins such as len and map add no local targets.",
         "sites": {
-          "labelled": 37,
-          "required": 35,
+          "labelled": 50,
+          "required": 48,
           "may_be_missed": [
             "python-members: e15",
             "python-similar-names: e24"
@@ -325,13 +330,13 @@
           "unresolvable": 11
         },
         "queries": {
-          "complete": 50,
+          "complete": 63,
           "partial": 26,
-          "certain": 86,
+          "certain": 99,
           "possible": 37
         },
         "complete_answers": {
-          "at_least": 32,
+          "at_least": 44,
           "of": [
             "python-bindings-and-mentions: callees-fast",
             "python-bindings-and-mentions: callees-start",
@@ -367,7 +372,20 @@
             "python-similar-names: callees-traced",
             "python-similar-names: callees-unused",
             "python-unknown-empty: callees-double",
-            "python-unknown-empty: callees-run"
+            "python-unknown-empty: callees-run",
+            "python-impact: callees-parser",
+            "python-impact: callees-forward",
+            "python-impact: callees-verify",
+            "python-impact: callees-client",
+            "python-impact: callees-old",
+            "python-impact: callees-init",
+            "python-impact: callees-read",
+            "python-impact: callees-make",
+            "python-impact: callees-module",
+            "python-impact: callees-check-bridge",
+            "python-impact: callees-test-bridge",
+            "python-impact: callees-launch",
+            "python-impact: callees-shape"
           ],
           "may_be_partial": {
             "python-members: callees-describe": "The declared method is known. Proving that dispatch also covers the override can require types.",
@@ -389,10 +407,10 @@
         }
       },
       "rust": {
-        "basis": "Require 15 syntax sites, including the macro invocation. Three more sites need expansion and three need receiver types. Both function pointer calls stay open. Without compiler data every Rust answer is partial, even for a leaf or an external call.",
+        "basis": "Require 17 syntax sites, including the macro invocation. Three more sites need expansion and three need receiver types. Both function pointer calls stay open. Without compiler data every Rust answer is partial, even for a leaf or an external call.",
         "sites": {
-          "labelled": 21,
-          "required": 15,
+          "labelled": 23,
+          "required": 17,
           "may_be_missed": [
             "rust-paths-and-patterns: e39",
             "rust-similar-names: e4",
@@ -405,9 +423,9 @@
           "unresolvable": 2
         },
         "queries": {
-          "complete": 35,
+          "complete": 38,
           "partial": 4,
-          "certain": 63,
+          "certain": 65,
           "possible": 10
         },
         "complete_answers": {
@@ -448,15 +466,18 @@
             "rust-similar-names: callees-start-1": "Every Rust answer has the unexpanded_macros gap without compiler data.",
             "rust-similar-names: callees-start-2": "Every Rust answer has the unexpanded_macros gap without compiler data.",
             "rust-similar-names: callees-unused": "Every Rust answer has the unexpanded_macros gap without compiler data.",
-            "rust-similar-names: callees-use-generated": "Every Rust answer has the unexpanded_macros gap without compiler data."
+            "rust-similar-names: callees-use-generated": "Every Rust answer has the unexpanded_macros gap without compiler data.",
+            "rust-impact: callees-parse": "Unexpanded Rust macros",
+            "rust-impact: callees-line": "Unexpanded Rust macros",
+            "rust-impact: callees-test": "Unexpanded Rust macros"
           }
         }
       },
       "typescript": {
-        "basis": "Require 33 syntax sites, including both spellings of the fixed module member and both calls from anonymous functions. Five more sites need receiver or module types. Expanding the owner of any of the eight open calls requires a partial answer.",
+        "basis": "Require 35 syntax sites, including both spellings of the fixed module member and both calls from anonymous functions. Five more sites need receiver or module types. Expanding the owner of any of the eight open calls requires a partial answer.",
         "sites": {
-          "labelled": 38,
-          "required": 33,
+          "labelled": 40,
+          "required": 35,
           "may_be_missed": [
             "typescript-access-forms: e6",
             "typescript-access-forms: e11",
@@ -468,13 +489,13 @@
           "unresolvable": 8
         },
         "queries": {
-          "complete": 44,
+          "complete": 47,
           "partial": 13,
-          "certain": 79,
+          "certain": 81,
           "possible": 36
         },
         "complete_answers": {
-          "at_least": 23,
+          "at_least": 26,
           "of": [
             "typescript-access-forms: callees-loud",
             "typescript-access-forms: callees-read",
@@ -500,7 +521,10 @@
             "typescript-star-exports: callees-read-line",
             "typescript-typed-values: callees-four",
             "typescript-typed-values: callees-module",
-            "typescript-typed-values: callees-reset"
+            "typescript-typed-values: callees-reset",
+            "typescript-impact: callees-parse",
+            "typescript-impact: callees-line",
+            "typescript-impact: callees-spec"
           ],
           "may_be_partial": {
             "typescript-access-forms: callees-grow": "Binding the method on an element of the array and enumerating overrides needs types.",
@@ -610,6 +634,191 @@
       }
     }
   },
+  "dependencies": {
+    "rules": [
+      "Follow outgoing uses from the start and all its members. Stop at imports, re-exports and overrides. Require construction bodies at the same step. File depth counts crossings on the symbol path, with grouping only at the end."
+    ],
+    "languages": {
+      "python": {
+        "queries": {
+          "complete": 5,
+          "partial": 2,
+          "certain": 8,
+          "possible": 4,
+          "suggestions": 0,
+          "verified_empty": 0,
+          "unknown": 0
+        },
+        "complete_answers": {
+          "at_least": 5,
+          "of": [
+            "python-impact: dependencies-unrelated",
+            "python-impact: dependencies-internal",
+            "python-impact: dependencies-import-stops",
+            "python-impact: dependencies-class",
+            "python-impact: dependencies-construction"
+          ],
+          "may_be_partial": {}
+        }
+      },
+      "rust": {
+        "queries": {
+          "complete": 1,
+          "partial": 0,
+          "certain": 2,
+          "possible": 0,
+          "suggestions": 0,
+          "verified_empty": 0,
+          "unknown": 0
+        },
+        "complete_answers": {
+          "at_least": 0,
+          "of": [],
+          "may_be_partial": {
+            "rust-impact: dependencies-test": "Unexpanded Rust macros"
+          }
+        }
+      },
+      "typescript": {
+        "queries": {
+          "complete": 1,
+          "partial": 0,
+          "certain": 1,
+          "possible": 0,
+          "suggestions": 0,
+          "verified_empty": 0,
+          "unknown": 0
+        },
+        "complete_answers": {
+          "at_least": 1,
+          "of": [
+            "typescript-impact: dependencies-spec"
+          ],
+          "may_be_partial": {}
+        }
+      }
+    }
+  },
+  "impact": {
+    "rules": [
+      "Reverse the same uses, including construction. Require callers coverage and a partial answer for an escape. Count a certain reliance separately from any claim about behaviour."
+    ],
+    "languages": {
+      "python": {
+        "queries": {
+          "complete": 3,
+          "partial": 4,
+          "certain": 14,
+          "possible": 2,
+          "suggestions": 0,
+          "verified_empty": 0,
+          "unknown": 2
+        },
+        "complete_answers": {
+          "at_least": 3,
+          "of": [
+            "python-impact: impact-parse",
+            "python-impact: impact-files",
+            "python-impact: impact-construction"
+          ],
+          "may_be_partial": {}
+        }
+      },
+      "rust": {
+        "queries": {
+          "complete": 1,
+          "partial": 0,
+          "certain": 2,
+          "possible": 0,
+          "suggestions": 0,
+          "verified_empty": 0,
+          "unknown": 0
+        },
+        "complete_answers": {
+          "at_least": 0,
+          "of": [],
+          "may_be_partial": {
+            "rust-impact: impact-parse": "Unexpanded Rust macros"
+          }
+        }
+      },
+      "typescript": {
+        "queries": {
+          "complete": 1,
+          "partial": 0,
+          "certain": 2,
+          "possible": 0,
+          "suggestions": 0,
+          "verified_empty": 0,
+          "unknown": 0
+        },
+        "complete_answers": {
+          "at_least": 1,
+          "of": [
+            "typescript-impact: impact-parse"
+          ],
+          "may_be_partial": {}
+        }
+      }
+    }
+  },
+  "tests": {
+    "rules": [
+      "Use the impact walk. Require test_recognition unless impact is complete and empty, there is no suggestion and the start is outside recognised test files. Count entry points at depth zero. Require a certain call path for certainty. Require inferred evidence and the labelled reason for each suggestion, with both citations for fixture parameters."
+    ],
+    "languages": {
+      "python": {
+        "queries": {
+          "complete": 1,
+          "partial": 10,
+          "certain": 4,
+          "possible": 0,
+          "suggestions": 3,
+          "verified_empty": 1,
+          "unknown": 3
+        },
+        "complete_answers": {
+          "at_least": 1,
+          "of": [
+            "python-impact: tests-unused"
+          ],
+          "may_be_partial": {}
+        }
+      },
+      "rust": {
+        "queries": {
+          "complete": 0,
+          "partial": 2,
+          "certain": 2,
+          "possible": 0,
+          "suggestions": 0,
+          "verified_empty": 0,
+          "unknown": 0
+        },
+        "complete_answers": {
+          "at_least": 0,
+          "of": [],
+          "may_be_partial": {}
+        }
+      },
+      "typescript": {
+        "queries": {
+          "complete": 0,
+          "partial": 3,
+          "certain": 2,
+          "possible": 0,
+          "suggestions": 1,
+          "verified_empty": 0,
+          "unknown": 0
+        },
+        "complete_answers": {
+          "at_least": 0,
+          "of": [],
+          "may_be_partial": {}
+        }
+      }
+    }
+  },
   "fixtures": {
     "python-bindings-and-mentions": {
       "manifest_sha256": "c6e6060f32343c4d3502ebfe5336aa5f61d8e2fe59134f053254691e6d86ed0a",
@@ -619,13 +828,17 @@
       "manifest_sha256": "acf6b5e76fb9c21bc4f5eb24e48beef989b89050d7ecb66afaa5d29803175436",
       "labels_sha256": "647b7ec78141feba1b2ab594343abde7a99d6ca28950c0b316f4f7c1f649ecc8"
     },
+    "python-impact": {
+      "manifest_sha256": "97aa8db82e710c901ac76317fcbfbeddea3ca70ae4d30b5e6d41e22181b72658",
+      "labels_sha256": "ea5e27e160e49adee7b595f73f8074b8ad85d7fca580d31b5642e82f9a2483a2"
+    },
     "python-lines-crlf": {
       "manifest_sha256": "be19c9f6f587f61ab64ebc0cb9fcc45fd6e6d765fa275596d55316d3939e59a3",
-      "labels_sha256": "bb67af3bd996f83eb7ef78773f106e5e2fce125d6cbfa416cb2229b931bf19f3"
+      "labels_sha256": "ce76a9fd7b5f202d8d1a3868b689aaf2ddd1b5d364531239097aa20e6317dc16"
     },
     "python-lines-lf": {
       "manifest_sha256": "936d1c1656fe2f39bf27cedf3ed0ccf6970eb63cb8c7ae2a3e58323bd5aaf442",
-      "labels_sha256": "d06a81a48b55d2f9c2c3c1d83475ef12123d5c82f0600133f39aa33d6ee49b7c"
+      "labels_sha256": "01af9ab4ba28de0c5b7057e3335900147efffa2f776909ea5a024fc33b469688"
     },
     "python-members": {
       "manifest_sha256": "b222519225f69909e3fb571f0dcd8861c3842d2ce9180f59c6e0c038c58d2f00",
@@ -647,6 +860,10 @@
       "manifest_sha256": "190376668ffa76003f45e360f5a62040eb2bf7d96f32086e583dfa0589072ad2",
       "labels_sha256": "27b88e642b332910261be800277e0092712ccdd9bcb49d94023cf88ab9f897e7"
     },
+    "rust-impact": {
+      "manifest_sha256": "6121816488aa0c5a7335c85abd4225255a3d0daab147adf88d55788f4fa67729",
+      "labels_sha256": "88c984413c805aed4f2dd885631126ab68907214b3ab20a27b163ddddc131970"
+    },
     "rust-paths-and-patterns": {
       "manifest_sha256": "df70694908928ce57eb1748d8f2cf5f9abaf40f39f02b4bb8df56cdda19a60a5",
       "labels_sha256": "2a9537141418e797a913343626cdf348af012f78c6b8ae4f4687daa156afb190"
@@ -658,6 +875,10 @@
     "typescript-access-forms": {
       "manifest_sha256": "0525e653f72d40089915f494103e8088c0faef5b17ab06ac57339d83a8a357b4",
       "labels_sha256": "d6f727bc2dd557d3cdeebf198231e65fc5bcdefc868d022eb3f5d5ba84aef9ff"
+    },
+    "typescript-impact": {
+      "manifest_sha256": "7ccde1eb006d03e71cffb12bdb131dfea6c3326a6cf23550a08accfe32264f0e",
+      "labels_sha256": "4b6371184ffb4db892a042e2ff4889481093f324e76de6b589d3937c73ab12b5"
     },
     "typescript-members": {
       "manifest_sha256": "2c090ea030d3ba7ba681b2884be46df4c8647006182f7f7e74e0052ae2f0bffd",

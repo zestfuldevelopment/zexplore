@@ -1,0 +1,48 @@
+{
+  "schema_version": 1,
+  "id": "typescript-impact",
+  "description": "A spec calls parseLine at module level and reads parseOld without invoking it.",
+  "requirements": [
+    "EXP-COV-001",
+    "EXP-PLAT-001",
+    "EXP-COV-002",
+    "EXP-COV-003",
+    "EXP-ACC-003",
+    "EXP-ACC-004",
+    "EXP-DET-001"
+  ],
+  "languages": [
+    "typescript"
+  ],
+  "source": {
+    "type": "embedded",
+    "root": "files"
+  },
+  "file_count": 2,
+  "tree_sha256": "9ddaa50b06449fb185029bf2384a10993c6a6d673943317574a9b19e96fd7521",
+  "files": [
+    {
+      "path": "parser.spec.ts",
+      "bytes": 77,
+      "sha256": "d28a16329f96a825cf93418f4b370fcff6e4fae9ffbef60875a565c61193ddb4",
+      "line_endings": "lf",
+      "language": "typescript",
+      "role": "source"
+    },
+    {
+      "path": "parser.ts",
+      "bytes": 159,
+      "sha256": "d6eb895d380e6293dd5ee56e90fa47c2957c391ff0d9aa413268db9ca239be7b",
+      "line_endings": "lf",
+      "language": "typescript",
+      "role": "source"
+    }
+  ],
+  "excluded": [],
+  "filesystem": {
+    "requires_case_sensitive": false,
+    "requires_unicode_preserving": false,
+    "requires_symlinks": false,
+    "longest_path_bytes": 14
+  }
+}

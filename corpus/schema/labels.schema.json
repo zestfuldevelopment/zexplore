@@ -70,6 +70,16 @@
           "extent": { "$ref": "#/$defs/lines" },
           "container": { "oneOf": [{ "$ref": "#/$defs/symbol_id" }, { "type": "null" }] },
           "requires": { "$ref": "#/$defs/requires" },
+          "escapes": { "const": true, "description": "A value use or decorator limits reverse coverage." },
+          "test_entry": { "const": true, "description": "An entry point under the test recognition rules. For TypeScript mark the file module." },
+          "parameters": {
+            "type": "array", "minItems": 1, "uniqueItems": true,
+            "description": "Test parameters matching pytest fixtures. The parameter is a local binding, never a call.",
+            "items": {
+              "type": "object", "additionalProperties": false, "required": ["fixture", "site"],
+              "properties": { "fixture": { "$ref": "#/$defs/symbol_id" }, "site": { "$ref": "#/$defs/site" } }
+            }
+          },
           "declarations": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/site" }, "description": "Other declarations of the same symbol, such as overload signatures." },
           "note": { "type": "string" }
         }
@@ -89,6 +99,7 @@
           "resolution": { "enum": ["exact", "dispatch", "external", "unresolvable"] },
           "to": { "oneOf": [{ "$ref": "#/$defs/symbol_id" }, { "type": "null" }] },
           "requires": { "$ref": "#/$defs/requires" },
+          "runs": { "type": "array", "minItems": 1, "uniqueItems": true, "items": { "$ref": "#/$defs/symbol_id" }, "description": "Bodies executed by this exact construction, at the class step." },
           "candidates": { "type": "array", "items": { "$ref": "#/$defs/symbol_id" }, "description": "Labelled symbols this occurrence may reach at run time." },
           "candidates_complete": { "type": "boolean", "description": "True when the source shows that no other labelled symbol can be reached. When false the edge blocks every caller and reference query." },
           "external": { "type": "string", "minLength": 1 },
@@ -120,7 +131,48 @@
     },
     "queries": {
       "type": "array",
-      "items": {
+      "items": { "oneOf": [{ "$ref": "#/$defs/query" }, { "$ref": "#/$defs/relationship" }] }
+    }
+  },
+  "$defs": {
+    "relationship": {
+      "type": "object", "additionalProperties": false,
+      "required": ["id", "operation", "expected"],
+      "oneOf": [{ "required": ["subject"] }, { "required": ["file"] }],
+      "properties": {
+        "id": { "type": "string", "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$" },
+        "operation": { "enum": ["dependencies", "impact", "tests"] },
+        "subject": { "$ref": "#/$defs/symbol_id" },
+        "file": { "type": "string", "minLength": 1 },
+        "depth": { "type": "integer", "minimum": 1 },
+        "note": { "type": "string" },
+        "expected": {
+          "type": "object", "additionalProperties": false,
+          "required": ["completeness", "results", "blockers"],
+          "properties": {
+            "completeness": { "enum": ["complete", "partial"] },
+            "blockers": { "type": "array", "uniqueItems": true, "items": { "type": "string", "pattern": "^e[0-9]+$" } },
+            "reasons": { "type": "array", "minItems": 1, "uniqueItems": true, "items": { "enum": ["escaped", "test_recognition"] } },
+            "results": {
+              "type": "array", "items": {
+                "type": "object", "additionalProperties": false, "required": ["depth"],
+                "oneOf": [{ "required": ["symbol"] }, { "required": ["file"] }],
+                "anyOf": [{ "required": ["certainty"] }, { "required": ["suggestion"] }],
+                "not": { "required": ["certainty", "suggestion"] },
+                "properties": {
+                  "symbol": { "$ref": "#/$defs/symbol_id" },
+                  "file": { "type": "string", "minLength": 1 },
+                  "depth": { "type": "integer", "minimum": 0 },
+                  "certainty": { "enum": ["certain", "possible"] },
+                  "suggestion": { "enum": ["import", "fixture", "non_call", "candidate"] }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "query": {
         "type": "object",
         "additionalProperties": false,
         "required": ["id", "operation", "expected"],
@@ -174,10 +226,7 @@
           },
           { "if": { "properties": { "operation": { "enum": ["callers", "callees"] } } }, "then": { "required": ["depth"] }, "else": { "properties": { "depth": false } } }
         ]
-      }
-    }
-  },
-  "$defs": {
+    },
     "line": { "type": "integer", "minimum": 1, "description": "One plus the number of 0x0A bytes before the position." },
     "column": { "type": "integer", "minimum": 1, "description": "One plus the number of bytes since the start of the line. UTF-8 bytes, not characters or UTF-16 units." },
     "lines": { "type": "array", "prefixItems": [{ "type": "integer", "minimum": 1 }, { "type": "integer", "minimum": 1 }], "minItems": 2, "maxItems": 2, "description": "Inclusive first and last line." },

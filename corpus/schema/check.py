@@ -183,6 +183,115 @@ def blocked_otherwise(labels, asked):
     return any("site" not in b or b["site"]["text"] in names for b in labels.get("other_blockers", []))
 
 
+def relationship(labels, query, symbols, uncertain, may_reach, position):
+    """EXP-ACC-004. Keep call-only paths distinct until after the walk."""
+    tests = query["operation"] == "tests"
+    reverse = query["operation"] != "dependencies"
+    file = query.get("file")
+    limit = query.get("depth", len(symbols) + 1 if tests else 1)
+    roots = {s["id"] for s in symbols.values() if file and s["file"] == file}
+    if not file:
+        roots = {query["subject"]}
+        while more := {s["id"] for s in symbols.values() if s["container"] in roots} - roots:
+            roots.update(more)
+
+    # A lower rank is stronger. A terminal use can supply a result but
+    # cannot improve a path that continues from that result.
+    calls, use, candidate, imported, fixture = range(5)
+    terminal = {"imports", "re_exports", "overrides"}
+    pending = [(s, 0, calls) for s in roots]
+    expanded, found, entries, imports = {}, {}, {}, {}
+    test_files = {s["file"] for s in symbols.values() if s.get("test_entry")}
+    test_files.update(s["file"] for s in symbols.values()
+                      if re.fullmatch(r"(test_.*|.*_test)\.py", Path(s["file"]).name))
+
+    def record(table, key, depth, rank):
+        old_depth, old_rank = table.get(key, (depth, rank))
+        table[key] = min(depth, old_depth), min(rank, old_rank)
+
+    def test_at(key, depth, rank):
+        if not tests:
+            return
+        symbol = symbols[key]
+        if symbol.get("test_entry"):
+            record(entries, symbol["file"] if is_file_module(symbol) else key, depth, rank)
+        for test in symbols.values():
+            for param in test.get("parameters", []):
+                if param["fixture"] == key:
+                    d = depth + int(not file or symbol["file"] != test["file"])
+                    if d <= limit:
+                        record(entries, test["id"], d, fixture)
+
+    for root in roots:
+        test_at(root, 0, calls)
+    while pending:
+        here, depth, rank = pending.pop()
+        # At the last file, local calls can still reach a test at no cost.
+        if depth == limit and not (file and tests):
+            continue
+        if expanded.get((here, rank), limit + 1) <= depth:
+            continue
+        expanded[here, rank] = depth
+        for edge in labels["edges"]:
+            owner = edge["from"]
+            for target in [edge["to"], *edge.get("candidates", [])]:
+                if not target:
+                    continue
+                bodies = edge.get("runs", [])
+                if (reverse and here != target and here not in bodies) or (not reverse and here != owner):
+                    continue
+                there = owner if reverse else target
+                path = symbols[there]["file"]
+                distance = depth + int(not file or symbols[here]["file"] != path)
+                if distance > limit:
+                    continue
+                quality = max(rank, candidate if target != edge["to"] else
+                              calls if edge["kind"] == "calls" else use)
+                if not file or path != file:
+                    record(found, path if file else there, distance, quality)
+                if edge["kind"] == "imports" and path in test_files:
+                    record(imports, path, distance, imported)
+                else:
+                    test_at(there, distance, quality)
+                if edge["kind"] not in terminal:
+                    pending.append((there, distance, quality))
+                    if not reverse:
+                        pending.extend((body, distance, quality) for body in bodies)
+
+    visited = {symbol for symbol, _ in expanded}
+    asked = visited if reverse else set()
+    blockers = may_reach(asked) if reverse else [e for e in uncertain if e["from"] in visited]
+    reasons = []
+    if any(symbols[s].get("escapes") for s in asked):
+        reasons.append("escaped")
+    gap = bool(blockers or blocked_otherwise(labels, asked) or reasons)
+    if tests:
+        covered = {symbols[e]["file"] if e in symbols else e for e in entries}
+        entries.update({p: hit for p, hit in imports.items() if p not in covered})
+        if gap or found or entries or any(symbols[s]["file"] in test_files for s in roots):
+            reasons.append("test_recognition")
+        found = entries
+
+    def order(key):
+        pos = position(key) if key in symbols else (path_key(key), 0, 0, b"")
+        return found[key][0], pos
+
+    results = []
+    for key in sorted(found, key=order):
+        depth, rank = found[key]
+        hit = {"symbol" if key in symbols else "file": key, "depth": depth}
+        if tests and rank != calls:
+            hit["suggestion"] = ["", "non_call", "candidate", "import", "fixture"][rank]
+        else:
+            hit["certainty"] = "possible" if rank == candidate else "certain"
+        results.append(hit)
+    answer = {"completeness": "partial" if gap or reasons else "complete", "results": results,
+              "blockers": sorted((e["id"] for e in blockers), key=lambda i: int(i[1:]))}
+    if reasons:
+        answer["reasons"] = reasons
+    return answer
+
+
 def expected_answer(labels, query):
     """Recompute a query's answer from the labelled symbols and edges."""
     symbols = {s["id"]: s for s in labels["symbols"]}
@@ -199,6 +308,8 @@ def expected_answer(labels, query):
         return path_key(s["file"]), s["line"], s["column"], path_key(symbol_id)
 
     operation, asked = query["operation"], set()
+    if operation in ("dependencies", "impact", "tests"):
+        return relationship(labels, query, symbols, uncertain, may_reach, position)
     if operation == "definitions":
         ids = [s["id"] for s in labels["symbols"] if s["name"] == query["name"] and not is_file_module(s)]
         results = [{"symbol": i} for i in sorted(ids, key=position)]
@@ -264,6 +375,16 @@ def check_labels(manifest, labels, contents):
         if not s["id"].startswith(s["file"] + "#"):
             errors.append(f"{what}: id does not start with its file")
         need(s["container"], what)
+        for param in s.get("parameters", []):
+            site = param["site"]
+            check_site(site, what)
+            fixture = symbols.get(param["fixture"], {})
+            allowed = {s["file"]} | {(parent / "conftest.py").as_posix() for parent in Path(s["file"]).parents}
+            if not (s.get("test_entry") and s["language"] == "python" and site["file"] == s["file"]
+                    and s["line"] <= site["line"] <= s["extent"][1] and fixture.get("file") in allowed
+                    and site["text"] == fixture.get("name") and fixture.get("escapes")
+                    and any(m["site"] == site and m["reason"] == "local_binding" for m in labels["text_matches"])):
+                errors.append(f"{what}: invalid fixture parameter")
         first, last = s["extent"]
         total = len(contents.get(s["file"], b"").splitlines())
         if not first <= s["line"] <= last <= total:
@@ -281,6 +402,11 @@ def check_labels(manifest, labels, contents):
         what = f"edge {e['id']}"
         for symbol_id in [e["from"], e["to"], *e.get("candidates", [])]:
             need(symbol_id, what)
+        for body in e.get("runs", []):
+            if not (e["kind"] == "calls" and e["resolution"] == "exact"
+                    and symbols.get(e["to"], {}).get("kind") == "class"
+                    and symbols.get(body, {}).get("kind") == "method"):
+                errors.append(f"{what}: invalid construction")
         site = e["site"]
         check_site(site, what)
         accounted.add((site["file"], site["line"], site["column"]))
@@ -329,6 +455,8 @@ def check_labels(manifest, labels, contents):
     for q in labels["queries"]:
         if q.get("subject") is not None and q["subject"] not in symbols:
             errors.append(f"query {q['id']}: unknown subject")
+        elif "file" in q and not any(s["file"] == q["file"] for s in symbols.values()):
+            errors.append(f"query {q['id']}: unknown file")
         elif q.get("destination") is not None and q["destination"] not in symbols:
             errors.append(f"query {q['id']}: unknown destination")
         elif q["expected"] != (actual := expected_answer(labels, q)):
@@ -405,7 +533,25 @@ def self_test(directory):
             "why": "name_in_string", "site": d["labels"]["edges"][first_exact]["site"]}])), "is not labelled as a string"),
         ("unknown field", edit(lambda d: d["manifest"].update(extra=1)), "manifest.schema.json"),
     ]
+    if any(s.get("parameters") for s in labels["symbols"]):
+        def wrong_parameter(documents):
+            test = next(s for s in documents["labels"]["symbols"] if s.get("parameters"))
+            test["parameters"][0]["site"]["column"] += 1
+        cases.append(("uncited fixture parameter", edit(wrong_parameter), "invalid fixture parameter"))
+    if any(q["id"] == "impact-construction" for q in labels["queries"]):
+        def skip_body(documents):
+            for edge in documents["labels"]["edges"]:
+                edge.pop("runs", None)
+        cases.append(("constructor skipped", edit(skip_body), "impact-construction: edges give"))
     for i, q in enumerate(labels["queries"]):
+        if q["operation"] in ("dependencies", "impact", "tests"):
+            def break_answer(documents, i=i):
+                hits = documents["labels"]["queries"][i]["expected"]["results"]
+                if hits:
+                    hits[0]["depth"] += 1
+                else:
+                    hits.append({"symbol": first_named["id"], "depth": 1, "certainty": "certain"})
+            cases.append((q["id"] + " wrong reachability", edit(break_answer), "edges give"))
         if q["operation"] != "path":
             continue
 
