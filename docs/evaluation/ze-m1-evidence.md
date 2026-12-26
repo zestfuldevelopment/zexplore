@@ -13,7 +13,7 @@ This is a draft for review. It changes no status: all 19 ZE-M1 rows stay **Pendi
 1. **TypeScript misses its floor for complete answers: 13 of 16, target at least 15.** The floors test passes because it lists the three misses as known failures. A green run is therefore not a met floor. The project owner decides what ZE-M1 does about it (ZEXP-116). PR 136, which would add the missing rule, is a draft and not in the candidate, because a false `complete` came from the rule itself.
 2. **Speed, `references` alone:** over 100 ms on four repositories, as above. tokio's 95th percentile is "none", because three of its answers are wrong. On hosted macOS and Windows runners django's whole-list median is also over 100 ms ([figures](#figures-on-the-four-hosted-hosts)).
 3. **At most 20 changed files are named.** A longer list says that it is incomplete and gives no total (EXP-FRESH-004, explore-lead's decision on ZEXP-68, 2026-12-25). Giving the total is ZEXP-175, in ZE-M2.
-4. **The candidate can call its list of stale files complete when it is not.** If a file is found to have changed while a question is answered, it joins the list, but the list stays marked complete although nothing is compared again. A file that the request leaves out, read to see which other names it gives the subject, does not even join it: no `stale_files` is reported for it. The answer stays partial either way, through `stale_files` or through another reason such as `unresolved_sites`, so no answer reads `complete` because of this. EXP-FRESH-004 is **not met at the candidate** in this case (explore-lead on ZEXP-141, 2026-12-26). The repair is ZEXP-177, and the row takes its evidence for this case from that commit.
+4. **The candidate can call its list of stale files complete when it is not.** If a file is found to have changed while a question is answered, it joins the list, but the list stays marked complete although nothing is compared again. A file that the request leaves out, read to see which other names it gives the subject, does not even join it: no `stale_files` is reported for it. The answer stays partial either way, through `stale_files` or through another reason such as `unresolved_sites`, so no answer reads `complete` because of this. EXP-FRESH-004 is **not met at the candidate** in this case (explore-lead on ZEXP-141, 2026-12-26). The repair (ZEXP-177) was merged to `main` as `e316b09` in PR 157, after the candidate, and the row takes its evidence for this case from that commit.
 5. **The candidate can answer `complete` and be wrong.** These forms are known, have open tickets and were left for after ZE-M1 by explore-lead's decisions. The list is what was found on the board tonight, not a proof that there are no others:
    - `super()` below a base written inline as `Annotated[A, …]` leaves the call out (ZEXP-167).
    - A call through a class name or `super` past a class with a computed member name is linked as certain (ZEXP-169).
@@ -33,7 +33,7 @@ This is a draft for review. It changes no status: all 19 ZE-M1 rows stay **Pendi
 
 ## Runs and hosts
 
-**Revision.** The candidate is `0b501e36115f1f7dbaebe02981ba15d76ba1891c`. Tests that arrived with PR 154 are marked † and were run at `c73a65a74df9adc433bb4ce2d8b6f9db13fff71a`. No engine source differs between the two: only three test files changed (`zexplore-index/src/store/tests.rs`, `store/process_tests.rs`, `zexplore/src/engine_tests.rs`). **The digest of the rules does differ:** `a74b866d5392` for the candidate and `c1fa2c1f990c` for `c73a65a`, because it reads the test files under `zexplore-index/src` too. So a build of the later commit names its producer version differently and does not reuse an index of the candidate. Everything for the freeze is built from the candidate. Tests that arrived or changed with PR 156 are marked ‡. It was merged as `a7c58f6e5bc3de80fbb516a1fa098f39999f9493`, which the links use, and their hosted results are from the run of its head `1ded809`; `crates` and `Cargo.lock` are the same in both. Between the candidate and `a7c58f6` only test files under `crates` differ, and the digest of the rules is `acf2cfccc800`.
+**Revision.** The candidate is `0b501e36115f1f7dbaebe02981ba15d76ba1891c`. Tests that arrived with PR 154 are marked † and were run at `c73a65a74df9adc433bb4ce2d8b6f9db13fff71a`. No engine source differs between the two: only three test files changed (`zexplore-index/src/store/tests.rs`, `store/process_tests.rs`, `zexplore/src/engine_tests.rs`). **The digest of the rules does differ:** `a74b866d5392` for the candidate and `c1fa2c1f990c` for `c73a65a`, because it reads the test files under `zexplore-index/src` too. So a build of the later commit names its producer version differently and does not reuse an index of the candidate. Everything for the freeze is built from the candidate. Tests that arrived or changed with PR 156 are marked ‡. It was merged as `a7c58f6e5bc3de80fbb516a1fa098f39999f9493`, which the links use, and their hosted results are from the run of its head `1ded809`; `crates` and `Cargo.lock` are the same in both. Between the candidate and `a7c58f6` only test files under `crates` differ, and the digest of the rules is `acf2cfccc800`. Tests that arrived or changed with PR 157 are marked ¶. It was merged as `e316b090329afe88ead4d77bdf04c73359b2ea1f`, with the same tree as its head `7fae632`, whose hosted run is used. **This is the first commit here whose engine differs from the candidate's** (ZEXP-177). **The digest of the rules does not tell an engine with this repair from one without it:** it is `acf2cfccc800` at both `a7c58f6` and `e316b09`, because it covers the index and parser crates and `Cargo.lock`, not the `zexplore` crate.
 
 | Run | Commit | What ran | Result |
 | --- | --- | --- | --- |
@@ -41,6 +41,7 @@ This is a draft for review. It changes no status: all 19 ZE-M1 rows stay **Pendi
 | [standalone 51847121334](https://github.com/zestfuldevelopment/zexplore/actions/runs/51847121334) | candidate | clone, build, install and declared demonstrations on four hosts | success |
 | [checks 51848136368](https://github.com/zestfuldevelopment/zexplore/actions/runs/51848136368) | `c73a65a` | as above | success, all seven jobs |
 | [checks 51864377841](https://github.com/zestfuldevelopment/zexplore/actions/runs/51864377841) | `1ded809` | as above | success, all seven jobs |
+| [checks 51870424106](https://github.com/zestfuldevelopment/zexplore/actions/runs/51870424106) | `7fae632` | as above | success, all seven jobs |
 | local, reference host (ZEXP-141, row 1) | candidate | workspace tests and fixture floors, debug build, 21:03–21:18 UTC | 741 passed, 0 failed, 5 ignored; floors 5 passed |
 
 The candidate's first `checks` run was cancelled in GitHub's queue before any job ran. It was run again on the same commit.
@@ -59,12 +60,12 @@ The candidate's first `checks` run was cancelled in GitHub's queue before any jo
 
 **Without a network** the hosted runs repeat the engine's own tests (`cargo test -p zexplore --lib`, without the large table of forms). Linux uses an empty network namespace and macOS a sandbox profile, both for the whole process tree. Windows uses a firewall rule on the test program's path, which does not cover the `git` that it starts. The crate's integration tests and the other crates' tests are **not** run without a network.
 
-| Host | Candidate | `c73a65a` | `1ded809` |
-| --- | --- | --- | --- |
-| Linux ARM64 | 241 passed, 3 ignored | 243 passed, 3 ignored | 246 passed, 3 ignored |
-| Linux x86-64 | 241 passed, 3 ignored | 243 passed, 3 ignored | 246 passed, 3 ignored |
-| macOS ARM64 | 241 passed, 3 ignored | 243 passed, 3 ignored | 246 passed, 3 ignored |
-| Windows x86-64 | 241 passed, 3 ignored | 242 passed, 3 ignored | 246 passed, 3 ignored |
+| Host | Candidate | `c73a65a` | `1ded809` | `7fae632` |
+| --- | --- | --- | --- | --- |
+| Linux ARM64 | 241 passed, 3 ignored | 243 passed, 3 ignored | 246 passed, 3 ignored | 248 passed, 3 ignored |
+| Linux x86-64 | 241 passed, 3 ignored | 243 passed, 3 ignored | 246 passed, 3 ignored | 248 passed, 3 ignored |
+| macOS ARM64 | 241 passed, 3 ignored | 243 passed, 3 ignored | 246 passed, 3 ignored | 248 passed, 3 ignored |
+| Windows x86-64 | 241 passed, 3 ignored | 242 passed, 3 ignored | 246 passed, 3 ignored | 248 passed, 3 ignored |
 
 **Reading the tables.** `ok`: the test ran in that host's job and passed. "Not built": the test is compiled for other systems only, so that host has no evidence from it.
 
@@ -80,7 +81,7 @@ The candidate's first `checks` run was cancelled in GitHub's queue before any jo
 | [ACC-005](#exp-acc-005-scores-on-the-labelled-fixtures) | decision on TypeScript |
 | [ACC-006](#exp-acc-006-evidence-class-and-producer) | review only |
 | [FRESH-002](#exp-fresh-002-revision-and-configuration) | the parser configuration |
-| [FRESH-004](#exp-fresh-004-current-bytes-or-named-stale-files) | **not met at the candidate** in one case; repair in ZEXP-177 |
+| [FRESH-004](#exp-fresh-004-current-bytes-or-named-stale-files) | **not met at the candidate** in one case; review, with that case at `e316b09` |
 | [FRESH-005](#exp-fresh-005-snapshot-digest) | review; one test fails by chance (ZEXP-179) |
 | [EVD-001](#exp-evd-001-citations) | review only |
 | [PERF-001](#exp-perf-001-speed) | the published run on a quiet machine |
@@ -312,7 +313,7 @@ def row($lang; $what; $s):
 - **Observed:** the clauses in the table hold where `ok`.
 - **Environment and date:** the [hosts and runs](#runs-and-hosts) above, 2026-12-25.
 - **Reviewer:** open (explore-review).
-- **Not shown:** **the parser configuration:** the parser version is compiled in. It is to be shown with a second build of the candidate in which only that version is patched, with no change to main (explore-lead's ruling; after the freeze). The revision test below asserts `list_complete: true`, which is the fault of [point 4](#said-openly); it shows one generation, not that the list is complete.
+- **Not shown:** **the parser configuration:** the parser version is compiled in. It is to be shown with a second build of the candidate in which only that version is patched, with no change to main (explore-lead's ruling; after the freeze). The revision test is cited at `e316b09`, where it asserts that the list of stale files is incomplete ([point 4](#said-openly)).
 
 | Test | What it shows | Linux ARM64 | Linux x86-64 | macOS ARM64 | Windows x86-64 |
 | --- | --- | --- | --- | --- | --- |
@@ -320,20 +321,20 @@ def row($lang; $what; $s):
 | [`exp_fresh_002_an_ignore_or_settings_file_is_an_ordinary_update`](https://github.com/zestfuldevelopment/zexplore/blob/0b501e36115f1f7dbaebe02981ba15d76ba1891c/crates/zexplore-index/src/update/tests.rs#L713)<br>`zexplore-index/src/update/tests.rs` | `tsconfig.json`, then `.gitignore`: same index file, new generation, new digest, no file parsed | ok | ok | ok | ok |
 | [`exp_fresh_004_an_ignore_file_outside_the_requested_scope_counts`](https://github.com/zestfuldevelopment/zexplore/blob/0b501e36115f1f7dbaebe02981ba15d76ba1891c/crates/zexplore/src/engine_tests.rs#L1378)<br>`zexplore/src/engine_tests.rs` | a changed `.gitignore` or `tsconfig.json` outside the scope: uses are partial and unnamed; a `.gitignore` that adds or removes a file in scope makes `definitions` partial and names it | ok | ok | ok | ok |
 | [`exp_fresh_004_a_change_outside_the_requested_scope_can_move_a_reference`](https://github.com/zestfuldevelopment/zexplore/blob/0b501e36115f1f7dbaebe02981ba15d76ba1891c/crates/zexplore/src/engine_tests.rs#L857)<br>`zexplore/src/engine_tests.rs` | the same for a changed file that passes a name on; the digest is the generation's | ok | ok | ok | ok |
-| [`exp_fresh_002_a_revision_switched_during_a_query_gives_one_generation`](https://github.com/zestfuldevelopment/zexplore/blob/a7c58f6e5bc3de80fbb516a1fa098f39999f9493/crates/zexplore/src/engine_tests.rs#L2414) ‡<br>`zexplore/src/engine_tests.rs` | a real `git checkout` and update after the comparison: digests and base of the first generation, nothing from the other revision, the changed file named | ok | ok | ok | ok |
+| [`exp_fresh_002_a_revision_switched_during_a_query_gives_one_generation`](https://github.com/zestfuldevelopment/zexplore/blob/e316b090329afe88ead4d77bdf04c73359b2ea1f/crates/zexplore/src/engine_tests.rs#L2472) ¶<br>`zexplore/src/engine_tests.rs` | a real `git checkout` and update after the comparison: digests and base of the first generation, nothing from the other revision, the changed file named, the list incomplete | ok | ok | ok | ok |
 | [`exp_fresh_002_a_changed_ignore_or_settings_file_in_scope_is_named_until_the_update`](https://github.com/zestfuldevelopment/zexplore/blob/a7c58f6e5bc3de80fbb516a1fa098f39999f9493/crates/zexplore/src/engine_tests.rs#L2369) ‡<br>`zexplore/src/engine_tests.rs` | changed `.gitignore` and `tsconfig.json` inside the scope, all three operations: partial and named before the update, nothing parsed by it, then complete with another digest | ok | ok | ok | ok |
 
 ### EXP-FRESH-004: current bytes, or named stale files
 
 - **Method** ([matrix](../verification-matrix.md#ze-m1)): edit, add and delete files without committing, query at once and compare with a clean index; change more files than one update covers and require a partial result that names them with a complete list; stop the check at its limit and require the list to be marked incomplete.
 - **Component:** index updater and engine.
-- **Revision:** `0b501e3`; tests marked † at `c73a65a`. For a change found during a query, the commit of the repair (ZEXP-177), not merged yet.
+- **Revision:** `0b501e3`; tests marked † at `c73a65a`. For a change found during a query, `e316b09` (PR 157, ZEXP-177), tests marked ¶.
 - **Fixture:** projects that the tests write.
 - **Expected:** current bytes, or a partial result that names stale files and says whether the list is complete.
-- **Observed:** as expected where `ok`, with one exception. **Not met at the candidate:** after a change that is found during a query the list is still marked complete ([point 4](#said-openly)).
+- **Observed:** as expected where `ok`, with one exception. **Not met at the candidate:** after a change that is found during a query the list is still marked complete ([point 4](#said-openly)). At `e316b09` the list is incomplete in each case of the rows marked ¶. Compared with `a7c58f6` before the merge, 14,956 finished answers on projects kept outside the repository and the whole results of 794 names are the same apart from the time (debug build, Linux ARM64; no file changes during those questions, so this shows only that nothing else moved).
 - **Environment and date:** the [hosts and runs](#runs-and-hosts) above, 2026-12-25.
 - **Reviewer:** open (explore-review).
-- **Not shown:** no total of changed files, and at most 20 names (ZEXP-175). `wall_ms` is looked at between files, so one large file or a slow `git` can pass the limit.
+- **Not shown:** no total of changed files, and at most 20 names (ZEXP-175). A file that has grown past 16 MiB since the comparison is not read, so it is not found to have changed; a search names it as not searched. `wall_ms` is looked at between files, so one large file or a slow `git` can pass the limit.
 
 | Test | What it shows | Linux ARM64 | Linux x86-64 | macOS ARM64 | Windows x86-64 |
 | --- | --- | --- | --- | --- | --- |
@@ -345,6 +346,10 @@ def row($lang; $what; $s):
 | [`exp_fresh_004_changed_files_that_were_found_are_named_when_the_time_is_up`](https://github.com/zestfuldevelopment/zexplore/blob/0b501e36115f1f7dbaebe02981ba15d76ba1891c/crates/zexplore/src/engine_tests.rs#L1686)<br>`zexplore/src/engine_tests.rs` | a finished check past its time still names what it found | ok | ok | ok | ok |
 | [`exp_fresh_004_a_check_that_runs_out_of_time_says_so_and_changes_nothing`](https://github.com/zestfuldevelopment/zexplore/blob/0b501e36115f1f7dbaebe02981ba15d76ba1891c/crates/zexplore-index/src/update/tests.rs#L774)<br>`zexplore-index/src/update/tests.rs` | updater: a stopped check publishes nothing | ok | ok | ok | ok |
 | [`exp_fresh_004_a_file_that_changes_during_the_query_is_not_cited`](https://github.com/zestfuldevelopment/zexplore/blob/0b501e36115f1f7dbaebe02981ba15d76ba1891c/crates/zexplore/src/engine_tests.rs#L602)<br>`zexplore/src/engine_tests.rs` | a change after the comparison is not cited. At the candidate it also asserts `list_complete: true`, which ZEXP-177 corrects | ok | ok | ok | ok |
+| [`exp_fresh_004_a_change_found_during_the_query_leaves_the_list_incomplete`](https://github.com/zestfuldevelopment/zexplore/blob/e316b090329afe88ead4d77bdf04c73359b2ea1f/crates/zexplore/src/engine_tests.rs#L639) ¶<br>`zexplore/src/engine_tests.rs` | a change found in a cited file, by a text search, and by the search for uses without a record: named, list incomplete | ok | ok | ok | ok |
+| [`exp_fresh_004_a_change_found_outside_the_requested_scope_is_counted`](https://github.com/zestfuldevelopment/zexplore/blob/e316b090329afe88ead4d77bdf04c73359b2ea1f/crates/zexplore/src/engine_tests.rs#L662) ¶<br>`zexplore/src/engine_tests.rs` | the two reads of a file that the request leaves out: list incomplete, the file not named | ok | ok | ok | ok |
+| [`exp_fresh_004_an_unsupported_file_that_changes_is_stale`](https://github.com/zestfuldevelopment/zexplore/blob/e316b090329afe88ead4d77bdf04c73359b2ea1f/crates/zexplore/src/search_tests.rs#L300) ¶<br>`zexplore/src/search_tests.rs` | a file that is only searched for a name: named, list incomplete | ok | ok | ok | ok |
+| [`exp_fresh_004_a_file_that_changes_during_the_query_is_not_cited`](https://github.com/zestfuldevelopment/zexplore/blob/e316b090329afe88ead4d77bdf04c73359b2ea1f/crates/zexplore/src/engine_tests.rs#L618) ¶<br>`zexplore/src/engine_tests.rs` | not cited, and the list incomplete | ok | ok | ok | ok |
 
 ### EXP-FRESH-005: snapshot digest
 
@@ -712,11 +717,10 @@ No row has reviewed evidence, and none is recorded in the matrix. Every row need
 | --- | --- | --- |
 | ACC-005 | decide TypeScript 13 of 16 against 15: accept and record it, or add the rule and freeze again. Until then the gate cannot be called met | the project owner |
 | FRESH-002, PERF-002 | after the freeze, a second build of the candidate with only the parser version patched, showing the other digest and the files parsed again | explore-index |
-| FRESH-004 | the repair of the list after a change during a query, merged, with its tests cited here (ZEXP-177) | explore-index |
 | FRESH-005 | the repair of the test that fails by chance, merged (ZEXP-179) | explore-index |
 | PERF-001 | the published run on a quiet machine, with everything the list's rules ask | explore-harness |
 | RES-006 | accept the two clauses (pause before rebuild, time of last use when read-only) and the control on `c73a65a` | explore-review |
 
-The other rows (ACC-001, ACC-002, ACC-006, FRESH-001, EVD-001, PRIV-001, DET-001, RES-001, RES-008, PLAT-002, PLAT-003) need only what the first paragraph says.
+The other rows (ACC-001, ACC-002, ACC-006, FRESH-001, FRESH-004, EVD-001, PRIV-001, DET-001, RES-001, RES-008, PLAT-002, PLAT-003) need only what the first paragraph says.
 
 **Hosts.** The gate "all of the above pass on the four hosts" rests on the hosted runs above. Where a table says "not built", that host has no evidence for that clause.
