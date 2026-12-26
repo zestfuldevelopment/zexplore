@@ -1,0 +1,156 @@
+{
+  "schema_version": 1,
+  "corpus": "typescript-impact",
+  "tree_sha256": "a40ff55011bc1760e280aa5f0f76a0f81ad0042b7d58ef71a2f12d364391a65e",
+  "labelling": "exhaustive",
+  "derivation": {
+    "method": "source_reading",
+    "author": "GPT-6",
+    "date": "2026-12-26",
+    "notes": "Source reading for EXP-ACC-004. Compiled with TypeScript 5.9.3 and ran in Node with a counter on parseLine and an exception if parseOld ran. The spec called parseLine. A counter on Shape.prototype.toString recorded one call from the template literal."
+  },
+  "symbols": [
+    {
+      "id": "parser.spec.ts#", "name": "parser.spec", "kind": "module", "language": "typescript",
+      "file": "parser.spec.ts", "line": 1, "column": 1, "extent": [1, 6],
+      "container": null, "requires": "syntax", "test_entry": true
+    },
+    {
+      "id": "parser.ts#", "name": "parser", "kind": "module", "language": "typescript",
+      "file": "parser.ts", "line": 1, "column": 1, "extent": [1, 11],
+      "container": null, "requires": "syntax"
+    },
+    {
+      "id": "parser.ts#parse", "name": "parse", "kind": "function", "language": "typescript",
+      "file": "parser.ts", "line": 1, "column": 17, "extent": [1, 3],
+      "container": "parser.ts#", "requires": "syntax"
+    },
+    {
+      "id": "parser.ts#parseLine", "name": "parseLine", "kind": "function", "language": "typescript",
+      "file": "parser.ts", "line": 5, "column": 17, "extent": [5, 7],
+      "container": "parser.ts#", "requires": "syntax"
+    },
+    {
+      "id": "parser.ts#parseOld", "name": "parseOld", "kind": "function", "language": "typescript",
+      "file": "parser.ts", "line": 9, "column": 17, "extent": [9, 11],
+      "container": "parser.ts#", "requires": "syntax", "escapes": true
+    },
+    {
+      "id": "shape.ts#", "name": "shape", "kind": "module", "language": "typescript",
+      "file": "shape.ts", "line": 1, "column": 1, "extent": [1, 5],
+      "container": null, "requires": "syntax"
+    },
+    {
+      "id": "shape.ts#Shape", "name": "Shape", "kind": "class", "language": "typescript",
+      "file": "shape.ts", "line": 1, "column": 14, "extent": [1, 5],
+      "container": "shape.ts#", "requires": "syntax"
+    },
+    {
+      "id": "shape.ts#Shape.toString", "name": "toString", "kind": "method", "language": "typescript",
+      "file": "shape.ts", "line": 2, "column": 3, "extent": [2, 4],
+      "container": "shape.ts#Shape", "requires": "syntax"
+    }
+  ],
+  "edges": [
+    {
+      "id": "e1", "kind": "imports", "from": "parser.spec.ts#",
+      "site": {"file": "parser.spec.ts", "line": 1, "column": 10, "text": "parseLine"},
+      "resolution": "exact", "to": "parser.ts#parseLine", "requires": "syntax"
+    },
+    {
+      "id": "e2", "kind": "imports", "from": "parser.spec.ts#",
+      "site": {"file": "parser.spec.ts", "line": 1, "column": 21, "text": "parseOld"},
+      "resolution": "exact", "to": "parser.ts#parseOld", "requires": "syntax"
+    },
+    {
+      "id": "e3", "kind": "calls", "from": "parser.spec.ts#",
+      "site": {"file": "parser.spec.ts", "line": 4, "column": 1, "text": "parseLine"},
+      "resolution": "exact", "to": "parser.ts#parseLine", "requires": "syntax"
+    },
+    {
+      "id": "e4", "kind": "references", "from": "parser.spec.ts#",
+      "site": {"file": "parser.spec.ts", "line": 5, "column": 6, "text": "parseOld"},
+      "resolution": "exact", "to": "parser.ts#parseOld", "requires": "syntax"
+    },
+    {
+      "id": "e5", "kind": "imports", "from": "parser.spec.ts#",
+      "site": {"file": "parser.spec.ts", "line": 2, "column": 10, "text": "Shape"},
+      "resolution": "exact", "to": "shape.ts#Shape", "requires": "syntax"
+    },
+    {
+      "id": "e6", "kind": "calls", "from": "parser.spec.ts#",
+      "site": {"file": "parser.spec.ts", "line": 6, "column": 13, "text": "Shape"},
+      "resolution": "exact", "to": "shape.ts#Shape", "requires": "syntax"
+    },
+    {
+      "id": "e7", "kind": "calls", "from": "parser.ts#parseLine",
+      "site": {"file": "parser.ts", "line": 6, "column": 10, "text": "parse"},
+      "resolution": "exact", "to": "parser.ts#parse", "requires": "syntax"
+    }
+  ],
+  "text_matches": [],
+  "queries": [
+    {
+      "id": "callers-parse", "operation": "callers", "subject": "parser.ts#parse", "depth": 1,
+      "expected": {"completeness": "complete", "blockers": [], "results": [
+        {"symbol": "parser.ts#parseLine", "depth": 1, "certainty": "certain"}
+      ]}
+    },
+    {
+      "id": "callees-parse", "operation": "callees", "subject": "parser.ts#parse", "depth": 1,
+      "expected": {"completeness": "complete", "blockers": [], "results": []}
+    },
+    {
+      "id": "callees-line", "operation": "callees", "subject": "parser.ts#parseLine", "depth": 1,
+      "expected": {"completeness": "complete", "blockers": [], "results": [
+        {"symbol": "parser.ts#parse", "depth": 1, "certainty": "certain"}
+      ]}
+    },
+    {
+      "id": "callees-spec", "operation": "callees", "subject": "parser.spec.ts#", "depth": 1,
+      "expected": {"completeness": "complete", "blockers": [], "results": [
+        {"symbol": "parser.ts#parseLine", "depth": 1, "certainty": "certain"},
+        {"symbol": "shape.ts#Shape", "depth": 1, "certainty": "certain"}
+      ]}
+    },
+    {
+      "id": "dependencies-spec", "operation": "dependencies", "file": "parser.spec.ts", "depth": 1,
+      "expected": {"completeness": "complete", "blockers": [], "results": [
+        {"file": "parser.ts", "depth": 1, "certainty": "certain"},
+        {"file": "shape.ts", "depth": 1, "certainty": "certain"}
+      ]}
+    },
+    {
+      "id": "impact-parse", "operation": "impact", "subject": "parser.ts#parse", "depth": 2,
+      "expected": {"completeness": "complete", "blockers": [], "results": [
+        {"symbol": "parser.ts#parseLine", "depth": 1, "certainty": "certain"},
+        {"symbol": "parser.spec.ts#", "depth": 2, "certainty": "certain"}
+      ]}
+    },
+    {
+      "id": "tests-parse", "operation": "tests", "subject": "parser.ts#parse",
+      "expected": {"completeness": "partial", "blockers": [], "reasons": ["test_recognition"], "results": [
+        {"file": "parser.spec.ts", "depth": 2, "certainty": "certain"}
+      ]}
+    },
+    {
+      "id": "tests-template", "operation": "tests", "subject": "shape.ts#Shape.toString",
+      "expected": {"completeness": "partial", "blockers": [], "reasons": ["runs_unnamed", "test_recognition"], "results": []},
+      "note": "The template literal at parser.spec.ts:6 invokes toString without naming it. An empty list remains unknown."
+    },
+    {
+      "id": "tests-value", "operation": "tests", "subject": "parser.ts#parseOld",
+      "expected": {"completeness": "partial", "blockers": [], "reasons": ["escaped", "test_recognition"], "results": [
+        {"file": "parser.spec.ts", "depth": 1, "suggestion": "non_call"}
+      ]},
+      "note": "A read and an import are insufficient for a certain call."
+    },
+    {
+      "id": "tests-file", "operation": "tests", "file": "parser.ts", "depth": 1,
+      "expected": {"completeness": "partial", "blockers": [], "reasons": ["escaped", "test_recognition"], "results": [
+        {"file": "parser.spec.ts", "depth": 1, "certainty": "certain"}
+      ]},
+      "note": "A certain call to parseLine suffices for the file. The value use of parseOld still limits coverage."
+    }
+  ]
+}

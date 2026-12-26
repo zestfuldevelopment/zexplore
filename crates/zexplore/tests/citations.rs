@@ -214,7 +214,7 @@ fn problems(fixture: &Fixture, request: &Value, result: &QueryResult) -> Vec<Str
 }
 
 /// The questions of all fixtures. A new fixture or label changes the number.
-const QUESTIONS: usize = 1025;
+const QUESTIONS: usize = 1262;
 
 /// The answers to the questions of one fixture, in their order.
 type Answers = Arc<OnceLock<Vec<QueryResult>>>;

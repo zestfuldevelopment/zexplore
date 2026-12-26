@@ -362,12 +362,14 @@ impl Fixture {
             operation: question.operation,
             name,
             subject,
+            file: None,
             destination: None,
             depth: None,
             expected: crate::labels::Answer {
                 completeness: Completeness::Partial,
                 results: vec![],
                 blockers: vec![],
+                reasons: vec![],
             },
             note: None,
         };

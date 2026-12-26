@@ -174,7 +174,7 @@ pub fn fixtures() -> Vec<Fixture> {
         .map(|entry| entry.file_name().into_string().unwrap())
         .collect();
     names.sort();
-    assert!(names.len() >= 16, "fixtures are missing: {names:?}");
+    assert!(names.len() >= 20, "fixtures are missing: {names:?}");
     names.into_iter().map(fixture).collect()
 }
 

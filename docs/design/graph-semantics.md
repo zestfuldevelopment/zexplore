@@ -114,7 +114,7 @@ Each edge has a source symbol (`from`), a site and a target (`to`). The source i
 | `implements` | A type declares that it implements or extends another. |
 | `overrides` | A method fulfils or replaces a method of a supertype. |
 
-Containment is the `container` field and is not an edge. File dependencies and suggested tests are derived from these edges and are always reported separately from them (EXP-ACC-004). A test that reaches a symbol by a path of certain calls covers it by that path. Any other suggestion, such as a matching file name, is `inferred`.
+Containment is the `container` field and is not an edge. File dependencies and suggested tests are derived from these edges and are always reported separately from them (EXP-ACC-004). See [the rules for tests](#dependencies-impact-and-relevant-tests).
 
 The site is the token that names the target. For a call whose callee has no name, such as `handlers[name](text)`, it is the first token of the callee expression.
 
@@ -357,7 +357,38 @@ A found path can be `complete` only if the usual coverage rules hold and no open
 
 For an empty result check every reachable body. Absence is verified only if the search is complete and no open call could bridge the gap. Otherwise it is unknown. An open call in an unreachable body cannot change the answer.
 
-**Order.** Definitions and references sort by path bytes, line and column. Callers and callees sort by depth first. This is the comparison order for labels (EXP-DET-001). A ranker may present results differently.
+### Dependencies, impact and relevant tests
+
+**Dependencies** follow the uses in the [edge table](#edges) from user to target. **Impact** follows the same uses in reverse. If `launch` calls `use_parser`, then `use_parser` is a dependency of `launch`, and the impact of changing `use_parser` includes `launch`. This establishes reliance. Whether a change breaks the caller depends on what the change does.
+
+- Start at the named symbol and everything it contains, recursively. For a file start at its module and all its symbols. Reaching a symbol later adds neither its container nor its other members.
+- Follow calls, references and `implements`. In either direction, an import, re-export or `overrides` edge counts only as a single step from the start because it relies on the name without running the body. For example, `test_core.py` imports `parse_old` but never calls it, so changing `legacy` inside `parse_old` has no impact on that file.
+- Walk over symbols even for a file question. One use costs one step for a symbol question. For a file question only crossing into another file costs a step. Group dependencies and impact by file at the end, leaving out the starting file. Suppose `A.x` uses `B.h` and `B.f` uses `C.g`. That gives A a dependency on B. Reaching C would require a path from `h` to `f` or another use leading there.
+- As for callers, keep each result once at its smallest depth. It is certain if any path within the limit is certain and possible if every path needs a candidate. Keep the evidence and citation of each contributing site separate from that judgement (EXP-ACC-004). Even a certain dependency is a derived answer. It carries no claim of compiler confirmation.
+- Coverage follows callees in the forward direction and callers in reverse, including [escapes](#unresolved-sites) and the rules for narrowed searches. A step outside the requested scope that can lead back into it gives `outside_scope`. Passing a function to a decorator can hide uses of it. Impact stays partial even when the decorator has no known caller. Completeness concerns the listed edges. The walk does not trace values through variables or the implicit effects of running top-level code on loading a file.
+
+**Construction.** Callees still list only the class named by the call. Dependencies list the class and each body that construction runs, including an inherited initializer, at the same step. Continue through those bodies. For a file question count each crossing directly from the caller. In `python-impact`, `build.py` constructs `Badge` from `badges.py`. Its inherited initializer lives in `foundation.py`. Both files are dependencies of `build.py` at depth one, even though the initializer calls nothing. In reverse, a user of the class through construction also uses those bodies. If `make` calls `Shape()` and `Shape.__init__` calls `helper`, the impact of `helper` reaches the initializer at depth one and `make` at two. Calling `Shape()` alone gives no route through `Shape.read`. The same rule applies to call paths and tests. Where a required body could be missed the answer must stay partial (ZEXP-195). Examples include Python `__new__`, `__init__` and a dataclass’s `__post_init__`, and TypeScript constructors, `super()` and instance field initialization.
+
+**Methods that can run without a written use.** When impact or tests start at or reach one of these methods, give `partial` with `unresolved_sites` at its name. This applies even at the depth limit and even with known callers.
+
+- Python methods named `__x__`, except a constructor body whose constructions the walk follows. In `test_guard`, `with guard:` runs `Guard.__enter__` without naming it.
+- TypeScript methods named `toString`, `toLocaleString`, `valueOf`, `toJSON` or `then`. For example, `${shape}` in a template literal can run `toString`, `JSON.stringify(shape)` can run `toJSON` and `await job` can run `then`. Include `next`, `return` and `throw` too. Iteration, leaving a loop early and forwarding an exception through `yield*` can invoke them. Getters and setters have written property uses and are exempt from this name rule.
+
+Dependencies still cover only written uses and the bodies of construction. Implicit calls add no edges (ZEXP-195).
+
+**Tests** filter that impact walk. Check the start and its contents too. An entry point there is a result at depth zero. A test that calls `make` in the example above is a result for `helper` at three. Only a route of certain calls makes the test certain. This describes a call path, with no claim that a runner selects the test or executes every branch.
+
+| Language | Entry point |
+| --- | --- |
+| Python | In `test_*.py` and `*_test.py`, functions beginning with `test` and such methods of classes beginning with `Test`. Also such methods of classes certainly derived from `unittest.TestCase` in any file. |
+| Rust | A function with an attribute whose last path component is `test` or `rstest`. |
+| TypeScript | The file for `*.test.*`, `*.spec.*` and files under `__tests__/`. Test code belongs to the module. |
+
+Every other result is an `inferred` suggestion with its reason. A route may need a candidate or a use other than a call. At any depth within the limit, if a test file imports a reached symbol but there is no route to a test there, suggest the file and cite the import. For `legacy`, this suggests `test_core.py` at depth two even though that file is outside its impact. When a test takes a pytest fixture by name from its own file or a `conftest.py` in its directory or an ancestor, suggest the test and cite both the parameter and the fixture. Look for these suggestions at the start too. The parameter stays a local binding and adds no call. A file name resembling the subject supplies no citation.
+
+**Verified absence** (EXP-COV-003). A tests answer is complete only when impact is complete and empty, there is no suggestion and the start lies outside recognised test files. Otherwise include `test_recognition` alongside any gaps in impact. A project can configure collection to find other tests. Even an empty list can then miss a test.
+
+**Order.** Definitions and references sort by path bytes, line and column. Callers, callees, dependencies, impact and tests sort by depth first. At the same path and depth a file sorts before its symbols. This is the comparison order for labels (EXP-DET-001). A ranker may present results differently.
 
 ## Completeness
 
@@ -374,7 +405,7 @@ A tool may claim `complete` only when every rule for the operation holds:
 
 | Rule | Operations that start from one symbol | `definitions` | `search` |
 | --- | --- | --- | --- |
-| 1. Subject | The name resolved to exactly one symbol | None, one or several symbols may match. No unexpanded macro or evaluated code in scope could define the name. | Needs no symbol |
+| 1. Subject | The name resolved to exactly one symbol, or a file target identified one file in scope | None, one or several symbols may match. No unexpanded macro or evaluated code in scope could define the name. | Needs no symbol |
 | 2. Files | Every source file in scope was read, is in a supported language and parsed without errors. [Data files](#data-files) follow their own rule. | The same | Every text file in scope was searched, whatever its format or language. It does not have to parse. A file with a zero byte is not text, unless it is in a supported language. |
 | 3. Freshness | The index matches the bytes of the snapshot | The same | The same |
 | 4. Limits | No limit, timeout or cancellation cut the work short | The same | The same |
@@ -637,6 +668,8 @@ Each of the first three of the first table also holds a comment, a string and a 
 
 In `typescript-paths` (EXP-ACC-007), `parseLine` certainly calls `parse`. The function `choose` calls `parseLine` and then calls a function held in `read`. The second call can reach `parse` directly. The call through `eval` in `evaluate` has no named target.
 
+In `python-impact`, `client.run` calls only `bridge.unrelated`. `runner.launch` reaches `core.parse` by way of two functions in `bridge`. The internal call costs no file crossing. Only a custom pytest collection rule finds `checks.verify_parser`. The ordinary test of `make` reaches `helper` through construction. The tests that take `value` and `shared` each give a suggestion, even without a call to the fixture. In `rust-impact`, the attribute identifies `accepts_line`. In `typescript-impact`, the spec calls `parseLine` and only reads `parseOld`. A template literal invokes `Shape.toString` without a written call.
+
 ### What a parser cannot resolve
 
 | Fixture | Site | Why | `requires` |
@@ -670,6 +703,8 @@ uv run corpus/schema/check.py --self-test
 ```
 
 The checker validates both files against their schemas, compares every digest and position with the bytes on disk, and finds any use of a labelled name that has no label. It recomputes each expected answer from the labelled edges. The self-test breaks copies of each fixture in different ways, with one more for a fixture that has a `dispatch` edge, and requires a rejection for the right reason. The checker reads files only. It never runs fixture code.
+
+For EXP-ACC-004, labels record the start as `subject` or `file`. A symbol can mark a `test_entry`, an `accessor`, a value that `escapes` or fixture `parameters` with their sites. A construction edge lists the bodies it `runs`. A result gives its symbol or file, depth and either certainty or the reason for a `suggestion`. Alongside edge blockers, `reasons` records escapes, methods that can run without a named use (`runs_unnamed`) and limits on test recognition. Here `escaped` identifies the labelled coverage gap, which uses the existing caller coverage reason in an answer.
 
 The checker is an authoring aid. Evidence for EXP-PLAT-001 comes from the Rust reader (ZEXP-10), and both must agree on every fixture.
 

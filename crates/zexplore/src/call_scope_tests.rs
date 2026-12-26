@@ -82,7 +82,7 @@ fn exp_cov_002_complete_single_file_callers_agree_with_the_grant() {
         .filter(|p| p.is_dir())
         .collect();
     folders.sort();
-    assert_eq!(folders.len(), 17);
+    assert_eq!(folders.len(), 20);
     let mut checks = Checks::default();
     for folder in folders {
         let labels = read(folder.join("labels.json"));
