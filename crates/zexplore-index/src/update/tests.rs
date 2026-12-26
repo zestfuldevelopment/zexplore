@@ -475,17 +475,70 @@ fn edits_of(
                 "take a line out of"
             }
         };
-        let done = updater.update(ANY).unwrap();
         let what = format!("{case}, step {step}: {edit} {path}");
-        let now = rows(&updater.index);
-        assert_same(&now, &dir.clean(Scope::whole()), &what);
-        filled.extend(
-            now.iter()
-                .filter_map(|row| Some(row.split('"').nth(1)?.to_owned())),
-        );
+        let done = check_edit(&dir, &updater, &what, filled);
         reached += usize::from(done.files_with_new_edges > done.files_parsed);
     }
     reached
+}
+
+fn check_edit(dir: &Dir, updater: &Updater, what: &str, filled: &mut BTreeSet<String>) -> Updated {
+    let done = updater.update(ANY).unwrap();
+    let now = rows(&updater.index);
+    assert_same(&now, &dir.clean(Scope::whole()), what);
+    filled.extend(
+        now.iter()
+            .filter_map(|row| Some(row.split('"').nth(1)?.to_owned())),
+    );
+    done
+}
+
+/// A bare staticmethod proves only `Shape.create` is wrapped. The similarly named `creates`
+/// method is plain. Shadowing the decorator takes back the proof, even in an unedited file.
+fn edit_builtin_method_wrappers(filled: &mut BTreeSet<String>) {
+    let plain =
+        "class Shape:\n    def create(self):\n        pass\n    def creates(self):\n        pass\n";
+    let decorated = "class Shape:\n    @staticmethod\n    def create():\n        pass\n    def creates(self):\n        pass\n";
+    let shadowed = format!("def staticmethod(method):\n    return method\n\n{decorated}");
+    let wildcard = format!("from hooks import *\n\n{decorated}");
+    let hook = "def keep(method):\n    return method\n";
+    let export = "def staticmethod(method):\n    return method\n";
+    let rebind =
+        "import builtins\ndef keep(method):\n    return method\nbuiltins.staticmethod = keep\n";
+    let dir = Dir::new(&[("shape.py", plain), ("hooks.py", hook)]);
+    let updater = dir.whole();
+    updater.update(ANY).unwrap();
+    for (what, path, text, wrapper) in [
+        ("add decorator", "shape.py", Some(decorated), Some(2)),
+        ("remove decorator", "shape.py", Some(plain), None),
+        ("restore decorator", "shape.py", Some(decorated), Some(2)),
+        ("shadow the name", "shape.py", Some(shadowed.as_str()), None),
+        ("remove local shadow", "shape.py", Some(decorated), Some(2)),
+        (
+            "import from hooks",
+            "shape.py",
+            Some(wildcard.as_str()),
+            Some(4),
+        ),
+        ("export the name", "hooks.py", Some(export), None),
+        ("remove the export", "hooks.py", Some(hook), Some(4)),
+        ("replace the builtin", "hooks.py", Some(rebind), None),
+        ("restore the builtin", "hooks.py", Some(hook), Some(4)),
+        ("delete decorated file", "shape.py", None, None),
+    ] {
+        match text {
+            Some(text) => dir.write(path, text),
+            None => dir.remove(path),
+        }
+        check_edit(&dir, &updater, what, filled);
+        let mut reader = Reader::open(&updater.index, &updater.configuration()).unwrap();
+        let view = reader.view().unwrap();
+        assert_eq!(
+            view.builtin_method_wrappers("shape.py").unwrap(),
+            wrapper.into_iter().collect(),
+            "{what}"
+        );
+    }
 }
 
 /// Edits of the labelled cases, whose files show the forms that the resolver has a rule for. After
@@ -567,6 +620,7 @@ fn exp_fresh_001_edits_that_reach_each_table_equal_a_clean_build() {
     let mut filled = BTreeSet::new();
     let reached = edits_of("each table", &files, 1, 40, &mut filled);
     assert!(reached >= 5, "only in {reached} steps");
+    edit_builtin_method_wrappers(&mut filled);
     let dir = Dir::new(&[("a.py", "")]);
     dir.whole().update(ANY).unwrap();
     let [path] = &databases(&dir.0.join("index"))[..] else {
