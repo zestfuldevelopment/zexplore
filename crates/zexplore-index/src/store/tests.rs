@@ -151,6 +151,13 @@ fn exp_plat_004_a_second_writer_gets_an_error_and_not_a_wrong_answer() {
 #[test]
 fn exp_res_008_files_of_other_versions_keep_every_byte() {
     let dir = Dir::new("versions");
+    let digest = configuration();
+    for version in [14, 15] {
+        let index = dir
+            .0
+            .join(format!("index-v{version}-{}.db", digest.as_str()));
+        sqlite_file(&index, APPLICATION_ID, version);
+    }
     sqlite_file(&dir.index(""), APPLICATION_ID, FORMAT + 1);
     sqlite_file(&dir.index("-2"), APPLICATION_ID, 0);
     sqlite_file(&dir.index("-3"), 0, FORMAT);

@@ -280,7 +280,7 @@ fn visit(
             };
             let is_static = kind == SymbolKind::Method && has_word(node, &["static"]);
             if node.kind() == "method_definition" && may_be_any_name(b, name) {
-                has_unread(b, scope, is_static);
+                computed_class_member(b, name, scope, is_static, false);
             }
             let accessor =
                 accessor(node).map(|is_static| (scope, is_static, b.text(written(name))));
@@ -481,7 +481,7 @@ fn visit(
             if let Some(name) = name {
                 let is_static = has_word(node, &["static"]);
                 if may_be_any_name(b, name) {
-                    has_unread(b, scope, is_static);
+                    computed_class_member(b, name, scope, is_static, true);
                 }
                 if !is_computed(name) {
                     let def = b.define(SymbolKind::Field, written(name), first, node, scope);
@@ -1919,13 +1919,26 @@ fn may_be_any_name(b: &Builder, name: Node) -> bool {
     }
 }
 
-/// Notes that a class, whose body is `scope`, has a member whose name is not written out.
-fn has_unread(b: &mut Builder, scope: ScopeId, is_static: bool) {
-    let body = &mut b.facts.scopes[scope];
-    match is_static {
-        true => body.unread_statics = true,
-        false => body.unread_members = true,
-    }
+fn computed_class_member(
+    b: &mut Builder,
+    name: Node,
+    scope: ScopeId,
+    is_static: bool,
+    is_field: bool,
+) {
+    let key = match parts(name).as_slice() {
+        [key] if key.kind() == "identifier" => Some(*key),
+        [key] if key.kind() == "member_expression" => key.child_by_field_name("property"),
+        _ => None,
+    };
+    let key = key.map(Builder::position);
+    b.facts.scopes[scope]
+        .computed_class_members
+        .push(crate::facts::ComputedClassMember {
+            key,
+            is_static,
+            is_field,
+        });
 }
 
 /// Whether a member's name is written out, not computed.

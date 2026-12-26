@@ -536,6 +536,92 @@
         "results": [{"symbol": "uses.py#make", "depth": 1, "certainty": "certain"}],
         "blockers": []
       }
+    },
+    {
+      "id": "callees-create", "operation": "callees",
+      "subject": "shapes.py#Shape.create", "depth": 1,
+      "expected": {"completeness": "complete", "blockers": [], "results": [
+        {"symbol": "shapes.py#Shape", "depth": 1, "certainty": "certain"}
+      ]}
+    },
+    {
+      "id": "callees-describe", "operation": "callees",
+      "subject": "shapes.py#Shape.describe", "depth": 1,
+      "expected": {"completeness": "complete", "blockers": [], "results": [
+        {"symbol": "shapes.py#Shape.area", "depth": 1, "certainty": "certain"},
+        {"symbol": "shapes.py#Square.area", "depth": 1, "certainty": "possible"}
+      ]}
+    },
+    {
+      "id": "callees-square-area", "operation": "callees",
+      "subject": "shapes.py#Square.area", "depth": 1,
+      "expected": {"completeness": "complete", "blockers": [], "results": [
+        {"symbol": "shapes.py#Shape.area", "depth": 1, "certainty": "certain"}
+      ]}
+    },
+    {
+      "id": "callees-label", "operation": "callees",
+      "subject": "shapes.py#Square.label", "depth": 1,
+      "expected": {"completeness": "complete", "blockers": [], "results": [
+        {"symbol": "shapes.py#Shape.describe", "depth": 1, "certainty": "certain"}
+      ]}
+    },
+    {
+      "id": "callees-label-2", "operation": "callees",
+      "subject": "shapes.py#Square.label", "depth": 2,
+      "expected": {"completeness": "complete", "blockers": [], "results": [
+        {"symbol": "shapes.py#Shape.describe", "depth": 1, "certainty": "certain"},
+        {"symbol": "shapes.py#Shape.area", "depth": 2, "certainty": "certain"},
+        {"symbol": "shapes.py#Square.area", "depth": 2, "certainty": "possible"}
+      ]}
+    },
+    {
+      "id": "callees-areas", "operation": "callees",
+      "subject": "shapes.py#Square.areas", "depth": 1,
+      "expected": {"completeness": "complete", "blockers": [], "results": [
+        {"symbol": "shapes.py#Square.area", "depth": 1, "certainty": "certain"}
+      ]}
+    },
+    {
+      "id": "callees-total", "operation": "callees",
+      "subject": "uses.py#total", "depth": 1,
+      "expected": {"completeness": "complete", "blockers": [], "results": [
+        {"symbol": "shapes.py#Square.area", "depth": 1, "certainty": "certain"},
+        {"symbol": "uses.py#area", "depth": 1, "certainty": "certain"}
+      ]}
+    },
+    {
+      "id": "callees-total-2", "operation": "callees",
+      "subject": "uses.py#total", "depth": 2,
+      "expected": {"completeness": "complete", "blockers": [], "results": [
+        {"symbol": "shapes.py#Square.area", "depth": 1, "certainty": "certain"},
+        {"symbol": "uses.py#area", "depth": 1, "certainty": "certain"},
+        {"symbol": "shapes.py#Shape.area", "depth": 2, "certainty": "certain"}
+      ]}
+    },
+    {
+      "id": "callees-make", "operation": "callees",
+      "subject": "uses.py#make", "depth": 1,
+      "expected": {"completeness": "complete", "blockers": [], "results": [
+        {"symbol": "shapes.py#Shape.create", "depth": 1, "certainty": "certain"}
+      ]}
+    },
+    {
+      "id": "callees-make-2", "operation": "callees",
+      "subject": "uses.py#make", "depth": 2,
+      "expected": {"completeness": "complete", "blockers": [], "results": [
+        {"symbol": "shapes.py#Shape.create", "depth": 1, "certainty": "certain"},
+        {"symbol": "shapes.py#Shape", "depth": 2, "certainty": "certain"}
+      ]}
+    },
+    {
+      "id": "callees-measure", "operation": "callees",
+      "subject": "uses.py#measure", "depth": 1,
+      "expected": {"completeness": "partial", "blockers": ["e21"], "results": [
+        {"symbol": "shapes.py#Shape.area", "depth": 1, "certainty": "possible"},
+        {"symbol": "shapes.py#Square.area", "depth": 1, "certainty": "possible"},
+        {"symbol": "uses.py#area", "depth": 1, "certainty": "possible"}
+      ]}
     }
   ]
 }

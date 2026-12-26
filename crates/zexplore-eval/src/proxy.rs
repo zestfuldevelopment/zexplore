@@ -14,7 +14,7 @@ use std::io::{Read, Write};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, Shutdown, SocketAddr, TcpListener, TcpStream};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use crate::Result;
 
@@ -253,46 +253,89 @@ pub fn report(channel: &OwnedFd, seen: &Surroundings) -> Result<()> {
     }
 }
 
+/// How long a connection that two processes hold, or a process that cannot be
+/// read, is given to become clear.
+const PATIENCE: Duration = Duration::from_secs(2);
+
 /// None if `pid` alone holds the other end of a loopback connection.
 /// Otherwise the program that does, or why that is unclear.
 fn other_owner(client: &TcpStream, pid: u32) -> Option<String> {
     let ends = client.peer_addr().ok().zip(client.local_addr().ok());
+    let Some((peer, own)) = ends else {
+        return Some("(closed)".into());
+    };
+    let look = || socket(&tables(), peer, own).map(|inode| format!("socket:[{inode}]"));
+    match proof(pid, look, holders).err()? {
+        Doubt::Unclear(why) => Some(why.into()),
+        Doubt::Other(first) => {
+            let first = first.and_then(|p| std::fs::read_link(format!("/proc/{p}/exe")).ok());
+            let name = first.and_then(|f| Some(f.file_name()?.to_string_lossy().into_owned()));
+            let name = name.map(|n| n.trim_start_matches('{').chars().take(40).collect());
+            Some(name.unwrap_or_else(|| "(closed)".into()))
+        }
+    }
+}
+
+/// Why a connection is not proven to be the CLI's alone.
+#[derive(Debug, PartialEq, Eq)]
+enum Doubt {
+    /// The CLI does not hold it. The first process that does, if any.
+    Other(Option<u32>),
+    /// Recorded as it is written here.
+    Unclear(&'static str),
+}
+
+/// Whether `pid` alone holds the connection. `look` names the socket that has
+/// its ends now, and `held` lists the processes that have a socket open, or
+/// gives None if one of them cannot be read.
+fn proof(
+    pid: u32,
+    mut look: impl FnMut() -> std::result::Result<String, &'static str>,
+    mut held: impl FnMut(&str) -> Option<BTreeSet<u32>>,
+) -> std::result::Result<(), Doubt> {
+    // The name is kept while the holders are unclear: reading the tables takes
+    // milliseconds however few sockets they list.
+    let socket = find(&mut look).map_err(Doubt::Unclear)?;
     // A forking process shares its descriptors for a moment, and one that is
     // starting or ending cannot be read. Both pass. If not, refuse.
     let mut unclear = "(shared)";
-    // The kernel's tables change while they are read, which can hide a socket.
-    let mut unseen = 0;
-    for _ in 0..200 {
-        let tables = tables();
-        let socket = match ends.map(|(peer, own)| socket(&tables, peer, own)) {
-            Some(Ok(inode)) => format!("socket:[{inode}]"),
-            Some(Err("(closed)")) if unseen < 3 => {
-                unseen += 1;
-                std::thread::sleep(Duration::from_millis(1));
-                continue;
+    let began = Instant::now();
+    loop {
+        match held(&socket) {
+            None => unclear = "(unreadable)",
+            Some(found) if found == BTreeSet::from([pid]) => {
+                // This end may have been closed or replaced since its name was
+                // read, so it has to have the same one still.
+                return match find(&mut look) {
+                    Ok(now) if now == socket => Ok(()),
+                    Ok(_) => Err(Doubt::Unclear("(closed)")),
+                    Err(why) => Err(Doubt::Unclear(why)),
+                };
             }
-            Some(Err(why)) => return Some(why.into()),
-            None => return Some("(closed)".into()),
-        };
-        let Some(found) = holders(&socket) else {
-            unclear = "(unreadable)";
-            std::thread::sleep(Duration::from_millis(1));
-            continue;
-        };
-        if found == BTreeSet::from([pid]) {
-            return None;
+            Some(found) if !found.contains(&pid) => {
+                return Err(Doubt::Other(found.first().copied()));
+            }
+            Some(_) => {}
         }
-        if !found.contains(&pid) {
-            let first = found
-                .first()
-                .and_then(|p| std::fs::read_link(format!("/proc/{p}/exe")).ok());
-            let name = first.and_then(|f| Some(f.file_name()?.to_string_lossy().into_owned()));
-            let name = name.map(|n| n.trim_start_matches('{').chars().take(40).collect());
-            return Some(name.unwrap_or_else(|| "(closed)".into()));
+        if began.elapsed() >= PATIENCE {
+            return Err(Doubt::Unclear(unclear));
         }
         std::thread::sleep(Duration::from_millis(1));
     }
-    Some(unclear.into())
+}
+
+/// Asks again when nothing is found: the kernel's tables change while they are
+/// read, which can hide a socket.
+fn find(
+    look: &mut impl FnMut() -> std::result::Result<String, &'static str>,
+) -> std::result::Result<String, &'static str> {
+    for _ in 0..3 {
+        match look() {
+            Err("(closed)") => std::thread::sleep(Duration::from_millis(1)),
+            found => return found,
+        }
+    }
+    look()
 }
 
 fn tables() -> String {
@@ -435,6 +478,85 @@ mod tests {
         );
         let mapped = line("0000000000000000FFFF00000100007F", 9);
         assert_eq!(of(&(cli + &mapped)), Err("(ambiguous)"));
+    }
+
+    /// What `proof` says of process 7 when the lookups and the holders are
+    /// these, in turn. Every one of them has to be asked for.
+    fn proven(
+        looks: &[std::result::Result<&str, &'static str>],
+        holds: &[Option<&[u32]>],
+    ) -> std::result::Result<(), Doubt> {
+        let mut looks = looks.iter();
+        let mut holds = holds.iter();
+        let end = proof(
+            7,
+            || looks.next().expect("another lookup").map(String::from),
+            |socket| {
+                assert_eq!(socket, "a");
+                let found = holds.next().expect("another look at the holders");
+                found.map(|pids| pids.iter().copied().collect())
+            },
+        );
+        assert_eq!((looks.next(), holds.next()), (None, None));
+        end
+    }
+
+    #[test]
+    fn exp_cov_001_a_connection_is_served_only_if_the_proof_holds_to_the_end() {
+        let (a, hidden) = (Ok("a"), Err("(closed)"));
+        let closed = || Err(Doubt::Unclear("(closed)"));
+        let (shared, alone): (Option<&[u32]>, _) = (Some(&[7, 9]), Some(&[7][..]));
+        assert_eq!(proven(&[a, a], &[shared, None, alone]), Ok(()));
+        // Handed over, or closed by everyone, while the holders were unclear.
+        let handed = proven(&[a], &[shared, Some(&[9])]);
+        assert_eq!(handed, Err(Doubt::Other(Some(9))));
+        let dropped = proven(&[a], &[shared, Some(&[])]);
+        assert_eq!(dropped, Err(Doubt::Other(None)));
+        // Closed or replaced after its name was read.
+        assert_eq!(proven(&[a, Ok("b")], &[alone]), closed());
+        assert_eq!(
+            proven(&[a, hidden, hidden, hidden, hidden], &[alone]),
+            closed()
+        );
+        let two = proven(&[a, Err("(ambiguous)")], &[alone]);
+        assert_eq!(two, Err(Doubt::Unclear("(ambiguous)")));
+        // A table that hid it once is read again.
+        assert_eq!(proven(&[hidden, a, hidden, a], &[alone]), Ok(()));
+        assert_eq!(proven(&[hidden, hidden, hidden, hidden], &[]), closed());
+    }
+
+    /// The same with the kernel's own tables.
+    #[test]
+    fn exp_cov_001_a_connection_closed_after_its_socket_was_named_is_refused() {
+        let ask = |close: bool| {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+            let (inner, _) = listener.accept().unwrap();
+            let (peer, own) = (inner.peer_addr().unwrap(), inner.local_addr().unwrap());
+            let mut client = Some(client);
+            proof(
+                7,
+                || socket(&tables(), peer, own).map(String::from),
+                |_| {
+                    if close {
+                        drop(client.take());
+                    }
+                    Some(BTreeSet::from([7]))
+                },
+            )
+        };
+        assert_eq!(ask(false), Ok(()));
+        assert_eq!(ask(true), Err(Doubt::Unclear("(closed)")));
+    }
+
+    #[test]
+    fn exp_cov_001_holders_that_stay_unclear_are_refused_in_the_end() {
+        let ask = |found: Option<BTreeSet<u32>>| proof(7, || Ok("a".into()), |_| found.clone());
+        let began = Instant::now();
+        assert_eq!(ask(None), Err(Doubt::Unclear("(unreadable)")));
+        let both = Some(BTreeSet::from([7, 9]));
+        assert_eq!(ask(both), Err(Doubt::Unclear("(shared)")));
+        assert!(began.elapsed() >= PATIENCE * 2);
     }
 
     #[test]

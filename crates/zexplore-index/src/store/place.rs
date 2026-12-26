@@ -13,7 +13,8 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime};
 
 /// Raised by any change to the tables or to what they mean.
-pub const FORMAT: u32 = 15;
+/// The combined schema uses 16 because branches used 14 and 15 for different index contents.
+pub const FORMAT: u32 = 16;
 /// "zxpl". Marks an SQLite file as zexplore's.
 pub const APPLICATION_ID: u32 = 0x7a78_706c;
 /// Longest wait for another process.

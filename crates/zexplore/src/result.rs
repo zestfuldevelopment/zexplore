@@ -154,6 +154,9 @@ pub enum Gap {
     StaleFiles {
         paths: Vec<String>,
         list_complete: bool,
+        /// The exact number of stale paths in scope. Omitted when the count is unknown.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        total: Option<u64>,
     },
     /// There is an index under this caller's own name that this version must not touch and cannot
     /// read (EXP-RES-008). No file was compared with it. `version` is its format version, and is

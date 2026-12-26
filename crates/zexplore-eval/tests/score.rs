@@ -1080,6 +1080,10 @@ fn exp_cov_003_a_miss_says_whether_it_was_disclosed() {
             "not_known",
         ),
         (
+            json!({"code": "stale_files", "paths": [e6.0], "list_complete": true, "total": 1}),
+            "file_named",
+        ),
+        (
             json!({"code": "unsupported_files", "total": 1,
                 "files": [{"path": e6.0, "name_found_as_text": null}]}),
             "file_named",

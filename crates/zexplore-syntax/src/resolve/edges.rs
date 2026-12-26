@@ -1205,7 +1205,9 @@ impl World<'_> {
             return Answer::To(items, Syntactic);
         }
         let (below, in_doubt) = self.held_below(class, name, false, trail);
-        let in_doubt = in_doubt
+        let computed = self.may_be_unread(class, item, name, false, trail);
+        let in_doubt = computed
+            || in_doubt
             || !self
                 .adrift_below(class, item, name, false, Want::Value, trail)
                 .is_empty();
@@ -1215,7 +1217,7 @@ impl World<'_> {
             true => Inferred,
             false => Syntactic,
         };
-        match others.is_empty() {
+        match others.is_empty() && !computed {
             true => Answer::To(items, evidence),
             false if call => Answer::To(items, Inferred),
             false => Answer::Dispatch(item, others, evidence),
@@ -1323,11 +1325,12 @@ impl World<'_> {
         let mut adrift = self.may_be_below(class, name, false, trail, own);
         adrift.extend(self.unnamed_below(class, name, true));
         adrift.retain(|other| *other != item);
-        let is_sure = adrift.is_empty() && !self.may_be_unread(class, item, true, trail);
+        let computed = self.may_be_unread(class, item, name, true, trail);
+        let is_sure = adrift.is_empty() && !computed;
         // A field there can hold any function.
         others.extend(adrift.into_iter().filter(|i| !is_run(i)));
         let evidence = if is_sure { Syntactic } else { Inferred };
-        if others.is_empty() {
+        if others.is_empty() && !computed {
             return Answer::To(items, evidence);
         }
         // A read gives whatever the class below has.
@@ -1367,7 +1370,7 @@ impl World<'_> {
             // So may a subtype that declares the name as a field.
             // On `self`, so may a base of a class below that cannot be read.
             let (below, mut hidden, mut unread) = self.reached_below(class, name, false, trail);
-            hidden |= self.may_be_unread(class, item, false, trail);
+            hidden |= self.may_be_unread(class, item, name, false, trail);
             let on_self = used == Used::CalledOnSelf;
             if on_self {
                 let adrift = self.adrift_below(class, item, name, false, Want::Call, trail);
@@ -1657,7 +1660,7 @@ impl World<'_> {
                             false => self.type_member(base, name, want, trail),
                         };
                         if let Found::Items(items) = found {
-                            return Answer::To(items, Syntactic);
+                            return self.on_class_chain(base, items, is_static, call, trail);
                         }
                     }
                     None => external |= base == Found::External,
@@ -1804,6 +1807,9 @@ impl World<'_> {
                                     );
                                 match call && !holds && self.replaced(item, name, trail) {
                                     true => Answer::Among(Reason::FunctionValue, vec![one]),
+                                    false if !in_type => {
+                                        self.on_class_chain(item, found, true, call, trail)
+                                    }
                                     false => Answer::To(vec![one], evidence),
                                 }
                             }
@@ -1827,6 +1833,28 @@ impl World<'_> {
                 }
             }
         }
+    }
+
+    /// The written member remains a possible target when the chain can supply an unknown one.
+    fn on_class_chain(
+        &self,
+        class: Item,
+        items: Vec<Item>,
+        statics: bool,
+        call: bool,
+        trail: &mut Trail,
+    ) -> Answer {
+        if let [item] = items[..]
+            && self.unread_on_class_chain(class, item, statics, trail)
+        {
+            return if !call || self.is_direct_call(item) {
+                Answer::Dispatch(item, Vec::new(), Inferred)
+            } else {
+                // `emit_call` records the read and leaves the call of its value open.
+                Answer::To(items, Inferred)
+            };
+        }
+        Answer::To(items, Syntactic)
     }
 
     fn may_be_a_module(&self, items: &[Item]) -> bool {
@@ -1905,6 +1933,15 @@ impl World<'_> {
         }
     }
 
+    fn is_direct_call(&self, item: Item) -> bool {
+        use SymbolKind::*;
+        !self.is_property(item)
+            && matches!(
+                self.kind_of(item),
+                Some(Function | Method | Class | Struct | EnumMember | Macro)
+            )
+    }
+
     /// The edges of a call. A target that only holds a function is named, and the function that
     /// runs is not known.
     fn emit_call(
@@ -1914,7 +1951,6 @@ impl World<'_> {
         answer: Answer,
         out: &mut Vec<Edge>,
     ) {
-        use SymbolKind::*;
         if let Answer::Each(answers) = answer {
             for answer in answers {
                 self.emit_call(name, from, answer, out);
@@ -1924,11 +1960,7 @@ impl World<'_> {
         if let Answer::To(items, evidence) = &answer
             && let [item] = items[..]
             && item != Item::Open
-            && (self.is_property(item)
-                || !matches!(
-                    self.kind_of(item),
-                    Some(Function | Method | Class | Struct | EnumMember | Macro)
-                ))
+            && !self.is_direct_call(item)
         {
             let answer = Answer::To(items.clone(), *evidence);
             self.emit(EdgeKind::References, name, from, answer, out);
