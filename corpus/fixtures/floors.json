@@ -4,7 +4,7 @@
   "requirement": "EXP-ACC-005",
   "milestone": "ZE-M2",
   "declared": "2026-12-26",
-  "changes": "Version 5 adds 12 hand-labelled path questions in eight fixtures (EXP-ACC-007, EXP-DET-001, EXP-COV-002, EXP-COV-003). The fixture sources, earlier answers and thresholds are unchanged.",
+  "changes": "Version 5 adds 17 hand-labelled path questions in nine fixtures (EXP-ACC-007, EXP-DET-001, EXP-COV-002, EXP-COV-003). The new TypeScript fixture also adds four definitions, four references, two resolved calls, two open calls, one callers question and three callees questions. Earlier answers and thresholds stand.",
   "basis": "Require every syntax fact. The syntax-only baseline has no type checker or macro expansion. The language notes under callers explain the remaining call sites. No score from an engine was used to set these floors.",
   "limits_of_use": "A check against known errors on small fixtures that the spike was tuned on. It does not estimate accuracy on other code.",
   "rules": [
@@ -78,14 +78,14 @@
     },
     "typescript": {
       "definitions": {
-        "labelled": 85,
-        "required": 85,
+        "labelled": 89,
+        "required": 89,
         "may_be_missed": [],
-        "modules_left_out": 24
+        "modules_left_out": 25
       },
       "references": {
-        "labelled": 102,
-        "required": 97,
+        "labelled": 106,
+        "required": 101,
         "may_be_missed": [
           "typescript-access-forms: e6",
           "typescript-access-forms: e11",
@@ -267,8 +267,8 @@
       "typescript": {
         "basis": "Require module aliases, fixed keys and the declared this method. Five sites require type information for a receiver or loaded module. Computed calls, any receivers and function parameters can remain open.",
         "sites": {
-          "labelled": 36,
-          "required": 31,
+          "labelled": 38,
+          "required": 33,
           "may_be_missed": [
             "typescript-access-forms: e6",
             "typescript-access-forms: e11",
@@ -277,13 +277,13 @@
             "typescript-similar-names: e28"
           ],
           "dispatch": 3,
-          "unresolvable": 6
+          "unresolvable": 8
         },
         "queries": {
           "complete": 8,
-          "partial": 7,
-          "certain": 24,
-          "possible": 14
+          "partial": 8,
+          "certain": 25,
+          "possible": 15
         },
         "complete_answers": {
           "at_least": 4,
@@ -453,10 +453,10 @@
         }
       },
       "typescript": {
-        "basis": "Require 31 syntax sites, including both spellings of the fixed module member and both calls from anonymous functions. Five more sites need receiver or module types. Expanding the owner of any of the six open calls requires a partial answer.",
+        "basis": "Require 33 syntax sites, including both spellings of the fixed module member and both calls from anonymous functions. Five more sites need receiver or module types. Expanding the owner of any of the eight open calls requires a partial answer.",
         "sites": {
-          "labelled": 36,
-          "required": 31,
+          "labelled": 38,
+          "required": 33,
           "may_be_missed": [
             "typescript-access-forms: e6",
             "typescript-access-forms: e11",
@@ -465,16 +465,16 @@
             "typescript-similar-names: e28"
           ],
           "dispatch": 3,
-          "unresolvable": 6
+          "unresolvable": 8
         },
         "queries": {
-          "complete": 43,
-          "partial": 11,
-          "certain": 77,
-          "possible": 35
+          "complete": 44,
+          "partial": 13,
+          "certain": 79,
+          "possible": 36
         },
         "complete_answers": {
-          "at_least": 22,
+          "at_least": 23,
           "of": [
             "typescript-access-forms: callees-loud",
             "typescript-access-forms: callees-read",
@@ -484,6 +484,7 @@
             "typescript-members: callees-make",
             "typescript-members: callees-make-2",
             "typescript-members: callees-square-area",
+            "typescript-paths: callees-line",
             "typescript-similar-names: callees-check",
             "typescript-similar-names: callees-include",
             "typescript-similar-names: callees-load",
@@ -528,9 +529,9 @@
   },
   "path": {
     "rules": [
-      "Follow calls from subject to destination. Require the shortest route, preferring an all-certain route at equal length. Break remaining ties by the sequence of symbol positions in result order and then call site order. References, imports and re-exports add no call step.",
+      "Follow calls from subject to destination. Require the shortest route, preferring an all-certain route at equal length. Break remaining ties by the sequence of symbol positions in result order and then call site order. References, imports and re-exports add no call step. For equal endpoints require the shortest cycle of at least one call.",
       "Compare the ordered steps, edge IDs, symbols, depth and certainty of each edge. Use the cited edge for the source position and required evidence. A route is possible if any step is possible. Require every labelled route, including the ones through candidates. Count certain and possible routes separately.",
-      "Apply the global zero limits. Reject a missing citation, an invented hop, an overclaim or a wrong tie. Use outgoing coverage through the last expansion. Without a route check every reachable body. An open call that could bridge the gap forbids verified absence. Empty complete means verified and empty partial means unknown.",
+      "Apply the global zero limits. Reject a missing citation, an invented hop, an overclaim or a wrong tie. Use outgoing coverage through the last expansion. Without a route check every reachable body. An open call that could bridge the gap forbids verified absence. Empty complete means verified and empty partial means unknown. A found route requires coverage against a shorter route or a better tie.",
       "Require nine in ten eligible complete answers per language, rounded up. The exceptions allow partial answers only. Rust stays partial without compiler data."
     ],
     "languages": {
@@ -583,24 +584,28 @@
       },
       "typescript": {
         "queries": {
-          "complete": 2,
-          "partial": 0,
-          "certain": 2,
-          "possible": 0,
-          "verified_empty": 0,
-          "unknown": 0
+          "complete": 5,
+          "partial": 2,
+          "certain": 3,
+          "possible": 1,
+          "verified_empty": 2,
+          "unknown": 1
         },
         "steps": {
-          "certain": 3,
-          "possible": 0
+          "certain": 5,
+          "possible": 1
         },
         "complete_answers": {
-          "at_least": 2,
+          "at_least": 4,
           "of": [
+            "typescript-paths: path-verified-empty",
             "typescript-similar-names: path-diamond",
+            "typescript-similar-names: path-no-cycle",
             "typescript-star-exports: path-shortest"
           ],
-          "may_be_partial": {}
+          "may_be_partial": {
+            "typescript-similar-names: path-cycle": "The string type alone cannot exclude prototype replacements for startsWith and slice."
+          }
         }
       }
     }
@@ -658,9 +663,13 @@
       "manifest_sha256": "2c090ea030d3ba7ba681b2884be46df4c8647006182f7f7e74e0052ae2f0bffd",
       "labels_sha256": "a5d21a8fcc95e8a96c395f1090214a7f66a78a94ce024c52a0bfc893522e9815"
     },
+    "typescript-paths": {
+      "manifest_sha256": "e7dfc8e279795ae06017d627c3c3c6c9d3c9a4bf7506ad7e71e61fbaf29dd94d",
+      "labels_sha256": "8c75eced5bee40b72999d8c9173c46b14a51410ee81be270d1e8265a2da2152c"
+    },
     "typescript-similar-names": {
       "manifest_sha256": "fadf79d610bc25f7735bf28724ce6283ded4afb008165189e4a97c2431e13879",
-      "labels_sha256": "632afe4957f56e3ebccaa14f01a30e55f55266605515c3269924c69f8cd08956"
+      "labels_sha256": "862fd3b494a96297d85357c08ba57c0461af02d363be61966080a27e5a283225"
     },
     "typescript-star-exports": {
       "manifest_sha256": "79d4fa20100ac254d0464905925ff5dc370aabf129872351bdabb958e39617f3",

@@ -274,7 +274,7 @@ fn exp_plat_001_every_project_fixture_passes() {
             checked += 1;
         }
     }
-    assert!(checked >= 16, "only {checked} fixtures were found");
+    assert!(checked >= 17, "only {checked} fixtures were found");
 }
 
 /// EXP-COV-002: a file that was not read or parsed makes every answer partial, also one that no

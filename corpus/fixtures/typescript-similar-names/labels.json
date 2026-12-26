@@ -985,6 +985,21 @@
         {"edge": "e12", "symbol": "src/config.ts#parseConfig", "depth": 2, "certainty": "certain"}
       ]},
       "note": "Both load and reload call the current parser. The definition of load comes first, so its two-step path wins."
+    },
+    {
+      "id": "path-cycle", "operation": "path",
+      "subject": "src/config.ts#parseConfig", "destination": "src/config.ts#parseConfig",
+      "expected": {"completeness": "complete", "blockers": [], "results": [
+        {"edge": "e1", "symbol": "src/config.ts#include", "depth": 1, "certainty": "certain"},
+        {"edge": "e3", "symbol": "src/config.ts#parseConfig", "depth": 2, "certainty": "certain"}
+      ]},
+      "note": "An include prefix takes the parser through include and back. The shortest cycle takes two calls."
+    },
+    {
+      "id": "path-no-cycle", "operation": "path",
+      "subject": "src/config.ts#unusedConfig", "destination": "src/config.ts#unusedConfig",
+      "expected": {"completeness": "complete", "blockers": [], "results": []},
+      "note": "Returning a constant makes no calls. There is no cycle, even though the endpoints are equal."
     }
   ]
 }
