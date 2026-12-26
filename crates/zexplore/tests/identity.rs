@@ -66,6 +66,7 @@ fn edit_withheld(project: &Project) {
 fn exp_fresh_005_under_a_limited_grant_withheld_edits_and_commits_change_no_answer() {
     let grant = Scope::paths(&["visible"]).unwrap();
     let project = project("limited");
+    scratch::wait_for_file_stamps();
     project.update(&grant);
     let before = answers(&project, &grant);
     let commit = project.git(&["rev-parse", "HEAD"]);

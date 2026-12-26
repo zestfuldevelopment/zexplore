@@ -2,7 +2,8 @@
 
 use crate::engine::{Engine, budget_gaps, stopped_before_answer};
 use crate::request::{Accepted, Refusal, Refused, Request};
-use crate::result::{FailureCode, Gap, QueryResult, Status, Usage};
+use crate::result::{Failure, FailureCode, Gap, QueryResult, RESULT_VERSION, Status, Usage};
+use serde::Serialize;
 use sha2::{Digest, Sha256};
 use std::env;
 use std::fs::{self, DirBuilder};
@@ -10,7 +11,8 @@ use std::io::{self, ErrorKind};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 use zexplore_index::budget::{Budget, Cancelled, Stopped};
-use zexplore_index::store::OpenError;
+use zexplore_index::snapshot::Snapshot;
+use zexplore_index::store::{FileCounts, OpenError, Reader};
 use zexplore_index::update::{Allowed, UpdateError, Updater};
 use zexplore_index::worktree::{ListError, Scope, Worktree};
 
@@ -71,33 +73,13 @@ pub fn query(
         accepted.limits.results = Some(accepted.limits.results.unwrap_or(max).min(max));
     }
 
-    let root = launch
-        .root
-        .canonicalize()
-        .map_err(|_| LaunchError::WorktreeRoot)?;
-    let worktree = Worktree {
-        root,
-        grant: launch.grant,
-        outer_ignore_rules: String::new(),
-    };
-    let index = match worktree.git_root_with_budget(&budget) {
-        Some(true) => Some(index_directory(&worktree.root, launch.index_dir)?),
-        Some(false) => return Err(LaunchError::WorktreeRoot),
-        None => None,
-    };
+    let updater = locate(launch.root, launch.index_dir, launch.grant, &budget)?;
     notify(QueryEvent::Start {
         request_id: &request_id,
         correlation_id: accepted.correlation_id.as_deref(),
     });
-    let result = match index {
-        Some(index) => run(
-            Updater { worktree, index },
-            request_id,
-            accepted,
-            started,
-            &budget,
-            &mut notify,
-        ),
+    let result = match updater {
+        Some(updater) => run(updater, request_id, accepted, started, &budget, &mut notify),
         None => stopped(request_id, accepted, started, &budget),
     };
     let launch_limited = request_until.is_none_or(|request| launch_until <= request);
@@ -112,6 +94,172 @@ pub fn query(
         notify(QueryEvent::LaunchWallLimit);
     }
     Ok(result)
+}
+
+/// The result of an explicit index build.
+#[derive(Serialize)]
+pub struct IndexResult {
+    version: u32,
+    operation: &'static str,
+    pub request_id: String,
+    pub status: Status,
+    generation: Option<u64>,
+    usage: Usage,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    outcome: Option<IndexOutcome>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    snapshot: Option<Snapshot>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    files: Option<FileCounts>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    reason: Option<IndexLimit>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    failure: Option<Failure>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "snake_case")]
+enum IndexOutcome {
+    Updated,
+    Unchanged,
+}
+
+#[derive(Serialize)]
+struct IndexLimit {
+    code: &'static str,
+    limit: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    phase: Option<&'static str>,
+}
+
+pub fn index(
+    launch: Launch,
+    entered: Instant,
+    until: Instant,
+    bytes_read: Option<u64>,
+    mut notify: impl FnMut(QueryEvent<'_>),
+) -> Result<IndexResult, LaunchError> {
+    let request_id = request_id()?;
+    let budget = Budget::new(Some(until), bytes_read, launch.cancelled);
+    let updater = locate(launch.root, launch.index_dir, launch.grant, &budget)?;
+    notify(QueryEvent::Start {
+        request_id: &request_id,
+        correlation_id: None,
+    });
+    let mut result = IndexResult {
+        version: RESULT_VERSION,
+        operation: "index",
+        request_id,
+        status: Status::Complete,
+        generation: None,
+        usage: usage(entered, &budget),
+        outcome: None,
+        snapshot: None,
+        files: None,
+        reason: None,
+        failure: None,
+    };
+    let mut stopped = budget.stop();
+    let mut waiting_for_lock = false;
+    let mut had_index = None;
+    if let Some(updater) = &updater
+        && stopped.is_none()
+    {
+        let built = create_private_dir(&updater.index)
+            .map_err(|error| UpdateError::Index(OpenError::Io(error)))
+            .and_then(|()| updater.build_with_budget(&budget));
+        match built {
+            Ok(updated) => {
+                let details = updated
+                    .details
+                    .expect("an explicit build reports its generation");
+                result.generation = Some(updated.generation);
+                result.outcome = Some(if details.published {
+                    IndexOutcome::Updated
+                } else {
+                    IndexOutcome::Unchanged
+                });
+                result.snapshot = Some(details.snapshot);
+                result.files = Some(details.files);
+            }
+            Err(UpdateError::Stopped {
+                reason,
+                had_index: had_generation,
+                waiting_for_lock: waiting,
+            }) => {
+                stopped = Some(reason);
+                had_index = had_generation;
+                waiting_for_lock = waiting;
+            }
+            Err(UpdateError::Index(OpenError::Stopped) | UpdateError::List(ListError::Stopped))
+                if budget.recorded_stop().is_some() =>
+            {
+                stopped = budget.recorded_stop();
+            }
+            Err(_) => {
+                result.status = Status::Failed;
+                result.failure = Some(Failure {
+                    code: FailureCode::ReadError,
+                    part: None,
+                    text: "the index could not be built".into(),
+                });
+            }
+        }
+    }
+
+    if let Some(stopped) = stopped {
+        if let Some(limit) = stopped.limit() {
+            result.status = Status::Partial;
+            result.reason = Some(IndexLimit {
+                code: "limit_reached",
+                limit,
+                phase: waiting_for_lock.then_some("lock"),
+            });
+        } else {
+            result.status = Status::Cancelled;
+        }
+    }
+    if result.status != Status::Complete
+        && let Some(updater) = updater
+    {
+        // Report a published generation without waiting for another writer.
+        if let Ok(generation) =
+            Reader::published_generation(&updater.index, &updater.configuration())
+        {
+            had_index = Some(generation.is_some());
+            result.generation = generation;
+        }
+    }
+    if result.status == Status::Partial && had_index == Some(false) {
+        notify(QueryEvent::IndexNotBuilt);
+    }
+    if stopped == Some(Stopped::Wall) {
+        notify(QueryEvent::LaunchWallLimit);
+    }
+    result.usage = usage(entered, &budget);
+    Ok(result)
+}
+
+fn locate(
+    root: PathBuf,
+    index_dir: Option<PathBuf>,
+    grant: Scope,
+    budget: &Budget,
+) -> Result<Option<Updater>, LaunchError> {
+    let root = root.canonicalize().map_err(|_| LaunchError::WorktreeRoot)?;
+    let worktree = Worktree {
+        root,
+        grant,
+        outer_ignore_rules: String::new(),
+    };
+    match worktree.git_root_with_budget(budget) {
+        Some(true) => {
+            let index = index_directory(&worktree.root, index_dir)?;
+            Ok(Some(Updater { worktree, index }))
+        }
+        Some(false) => Err(LaunchError::WorktreeRoot),
+        None => Ok(None),
+    }
 }
 
 fn accept(input: &[u8], grant: &Scope) -> Result<Accepted, Refusal> {
@@ -192,7 +340,9 @@ fn run(
                 vec![Gap::UnusableIndex { version }],
             );
         }
-        Err(UpdateError::Stopped { reason, had_index }) => {
+        Err(UpdateError::Stopped {
+            reason, had_index, ..
+        }) => {
             if matches!(reason, Stopped::Wall | Stopped::Bytes) && had_index == Some(false) {
                 notify(QueryEvent::IndexNotBuilt);
             }
@@ -310,26 +460,31 @@ fn absolute_directory(path: &Path) -> io::Result<PathBuf> {
     let absolute = std::path::absolute(path)?;
     let mut at = absolute.as_path();
     let mut missing = Vec::new();
-    loop {
+    let mut resolved = loop {
         match at.canonicalize() {
-            Ok(mut resolved) if resolved.is_dir() => {
-                resolved.extend(missing.into_iter().rev());
-                return Ok(resolved);
-            }
-            Err(error)
-                if error.kind() == ErrorKind::NotFound
-                    && matches!(fs::symlink_metadata(at), Err(metadata_error) if metadata_error.kind() == ErrorKind::NotFound) =>
-            {
-                let (Some(name), Some(parent)) = (at.file_name(), at.parent()) else {
-                    return Err(error);
-                };
-                missing.push(name);
-                at = parent;
-            }
+            Ok(resolved) => break resolved,
+            Err(error) if error.kind() == ErrorKind::NotFound => match fs::symlink_metadata(at) {
+                Ok(metadata) if metadata.is_dir() => {
+                    // A second invocation created the directory after canonicalize.
+                    break at.canonicalize()?;
+                }
+                Err(metadata_error) if metadata_error.kind() == ErrorKind::NotFound => {
+                    let (Some(name), Some(parent)) = (at.file_name(), at.parent()) else {
+                        return Err(error);
+                    };
+                    missing.push(name);
+                    at = parent;
+                }
+                _ => return Err(error),
+            },
             Err(error) => return Err(error),
-            _ => return Err(io::Error::from(ErrorKind::NotADirectory)),
         }
+    };
+    if !resolved.is_dir() {
+        return Err(io::ErrorKind::NotADirectory.into());
     }
+    resolved.extend(missing.into_iter().rev());
+    Ok(resolved)
 }
 
 fn user_cache() -> Option<PathBuf> {

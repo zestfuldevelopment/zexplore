@@ -356,7 +356,9 @@ fn with(mut request: Value, field: &str, value: Value) -> Value {
 fn subjects(result: &QueryResult) -> Vec<String> {
     let symbols = match result.answer.as_ref().unwrap() {
         Answer::Definitions { symbols } => symbols,
-        Answer::References { subjects, .. } | Answer::Callers { subjects, .. } => subjects,
+        Answer::References { subjects, .. }
+        | Answer::Callers { subjects, .. }
+        | Answer::Callees { subjects, .. } => subjects,
         Answer::Search { .. } => unreachable!(),
     };
     let id = |s: &Symbol| format!("{}#{}", s.citation.path, s.qualified_name);
@@ -859,20 +861,38 @@ fn exp_iso_001_an_answer_tells_nothing_from_outside_the_grant() {
     };
     // An unsupported file with one of the hidden names keeps every answer but a search partial.
     let script = [("src/run.sh", "load\nstore\n")];
+    let write_project = |name: &str, files: &[(&str, &str)]| {
+        let project = Project::empty(name);
+        for (path, text) in files {
+            project.write(path, text);
+        }
+        project
+    };
     for (round, shown) in [shown.to_vec(), [&shown[..], &script].concat()]
         .into_iter()
         .enumerate()
     {
-        let expected = answers(&mut Project::new("iso", &shown, &visible));
+        let mut baseline = write_project("iso", &shown);
+        let with_hidden: Vec<_> = hidden
+            .iter()
+            .enumerate()
+            .map(|(i, (what, (name, text), edges))| {
+                let path = format!("secret/{name}");
+                let files = [&shown[..], &[(&path[..], *text)]].concat();
+                (what, write_project(&format!("iso-{i}"), &files), edges)
+            })
+            .collect();
+        scratch::wait_for_file_stamps();
+        baseline.index(&visible);
+        let expected = answers(&mut baseline);
         for i in [0, 6, 9, 10] {
             let complete = expected[i].contains("\"status\":\"complete\"");
             assert_eq!(complete, round == 0 || i > 8, "{}", expected[i]);
         }
-        for (i, (what, (name, text), edges)) in hidden.iter().enumerate() {
-            let path = format!("secret/{name}");
-            let files = [&shown[..], &[(&path[..], *text)]].concat();
+        for (what, mut project, edges) in with_hidden {
             let edges = [&visible[..], &edges[..]].concat();
-            let found = answers(&mut Project::new(&format!("iso-{i}"), &files, &edges));
+            project.index(&edges);
+            let found = answers(&mut project);
             for (found, expected) in found.iter().zip(&expected) {
                 assert_eq!(found, expected, "{what}");
             }
