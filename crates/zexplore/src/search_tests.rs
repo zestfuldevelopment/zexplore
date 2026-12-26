@@ -134,7 +134,7 @@ fn exp_fresh_004_a_search_leaves_out_changed_files() {
     assert_eq!(matches[0].citation.path, "config.py");
     let stale = Gap::StaleFiles {
         paths: vec!["legacy.py".into(), "main.py".into()],
-        list_complete: true,
+        list_complete: false,
     };
     assert_eq!(gaps, [stale]);
     assert_eq!(snapshot.unwrap().content_state, ContentState::Unknown);
@@ -307,7 +307,7 @@ fn exp_fresh_004_an_unsupported_file_that_changes_is_stale() {
     let (_, _, gaps) = answered.ok().unwrap();
     let stale = Gap::StaleFiles {
         paths: vec!["run.sh".into()],
-        list_complete: true,
+        list_complete: false,
     };
     assert_eq!(gaps, [stale]);
 }

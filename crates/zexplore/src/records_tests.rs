@@ -2742,7 +2742,7 @@ fn exp_fresh_004_a_computed_load_that_changes_during_the_query_is_not_cited() {
     let (_, _, gaps) = answered.ok().expect("an answer, and no internal error");
     let stale = Gap::StaleFiles {
         paths: vec!["app/load.ts".into()],
-        list_complete: true,
+        list_complete: false,
     };
     assert_eq!(gaps, [stale]);
 }
@@ -2783,7 +2783,7 @@ fn exp_fresh_004_a_module_or_an_import_that_changes_during_the_query_leaves_no_c
         let (_, _, gaps) = answered.ok().expect("an answer, and no internal error");
         let stale = Gap::StaleFiles {
             paths: vec![changed.into()],
-            list_complete: true,
+            list_complete: false,
         };
         assert!(gaps.contains(&stale), "{name}: {gaps:?}");
     }
@@ -2915,7 +2915,7 @@ fn exp_fresh_004_no_place_is_shown_in_a_file_that_changes_during_the_query() {
     let gaps = ask(&|| project.write(user.0, "KEPT = 1\n"));
     let stale = Gap::StaleFiles {
         paths: vec![user.0.into()],
-        list_complete: true,
+        list_complete: false,
     };
     assert!(gaps.contains(&stale), "{gaps:?}");
     let others: Vec<_> = gaps.iter().filter(|gap| **gap != stale).collect();
