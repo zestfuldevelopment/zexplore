@@ -375,6 +375,8 @@ A tool may claim `complete` only when every rule for the operation holds:
 
 For `callees`, every call from an expanded symbol to a certain or possible target elsewhere in the grant makes the answer `partial` with `outside_scope`, even at depth one. Count each call site once and cite only the call in scope.
 
+A parse error or unsupported file elsewhere in the grant can hide an incoming call. For callees, each body the walk enters is in scope and must have parsed successfully for the answer to be complete. A call that might reach a broken file without a known target stays open. A known or possible call leaving the scope already gives `outside_scope`. For example, if `a.f` calls `b.g` and `b.g` calls into a broken file, a depth-two search limited to `a.py` reports the crossing at `a.f` without naming either outside file.
+
 **An ignored file is not seen.** A snapshot of a working tree leaves out what Git ignores. So neither a link nor `complete` takes such a file into account, also where the compiler or Node would load it instead of the one that is read. An ignored `name.js` beside `name.ts` is such a file: an import of `./name.js` leads to `name.ts` here. It is usually what the compiler made from `name.ts`.
 
 ### Completeness of callees

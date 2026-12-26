@@ -237,6 +237,41 @@ fn exp_acc_005_callees_against_every_label() {
 }
 
 #[test]
+fn exp_cov_002_an_outside_helper_can_call_into_a_broken_file() {
+    let p = resolved(
+        "outside-broken",
+        &[
+            ("a.py", "from b import g\ndef f(): g()\n"),
+            ("b.py", "import broken\ndef g(): broken.load()\n"),
+            ("broken.py", "def load(\n"),
+        ],
+    );
+    let all = outgoing(&p, in_file("f", "a.py"), 2);
+    assert_eq!(all.status, Status::Partial);
+    assert!(codes(&all).contains(&"parse_errors".to_string()));
+    assert!(hits(&all).iter().any(|h| id(&h.symbol) == "b.py#g"));
+    assert_eq!(unresolved(&all), (vec!["b.py:2:17".into()], 1));
+
+    let req = with(in_file("f", "a.py"), "scope", json!(["a.py"]));
+    let narrow = outgoing(&p, req, 2);
+    assert_eq!(narrow.status, Status::Partial);
+    assert!(hits(&narrow).is_empty());
+    assert_eq!(codes(&narrow), ["outside_scope"]);
+    let (sites, total) = outside_scope(&narrow);
+    assert_eq!((sites.len(), total), (1, 1));
+    assert_eq!(sites[0].citation.path, "a.py");
+    assert_eq!(
+        sites[0].at,
+        Position {
+            line: 2,
+            column: 10
+        }
+    );
+    let text = serde_json::to_string(&narrow).unwrap();
+    assert!(!text.contains("b.py") && !text.contains("broken"));
+}
+
+#[test]
 fn exp_cov_002_expand_only_current_symbols_inside_the_scope() {
     let p = resolved(
         "scope",
