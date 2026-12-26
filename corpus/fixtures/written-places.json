@@ -1,0 +1,133 @@
+{
+  "schema_version": 1,
+  "requirement": "EXP-COV-004",
+  "derivation": "Read the sources and checked the TypeScript calls with TypeScript 5.9.3 and Node. Only load calls parse, and only load_all calls parse_all in the pair. A computed property can run parse without writing its name. A shell script can call it without a supported parser. Neither permits an exhaustive claim about users.",
+  "files": {
+    "parser": {"path": "src/parser.ts", "lines": [
+      "export function parse(text: string) { return text.trim(); }",
+      "export function parse_all(text: string) { return text.split(','); }"
+    ]},
+    "client": {"path": "src/client.ts", "lines": [
+      "import { parse, parse_all } from './parser';",
+      "export function load(s: string) { return parse(s); }",
+      "export function load_all(s: string) { return parse_all(s); }"
+    ]},
+    "dynamic": {"path": "src/dynamic.ts", "lines": [
+      "import * as api from './parser';",
+      "export function lookup(tail: string, s: string) {",
+      "  const key = ('pa' + tail) as keyof typeof api;",
+      "  return api[key](s);",
+      "}"
+    ]},
+    "logo": {"path": "src/logo.gif", "hex": "47494638396101000100800000000000ffffff21fe057061727365002c00000000010001000002024401003b"},
+    "script": {"path": "src/launch.sh", "lines": [
+      "#!/bin/sh",
+      "node -e 'require(\"./parser\").parse(\"x\")'"
+    ]},
+    "notes": {"path": "src/notes.ts", "lines": [
+      "// parse and parse_all",
+      "export const message = 'please parse this';"
+    ]},
+    "data": {"path": "src/tool.json", "lines": ["{\"entry\": \"pkg:parse\"}"]},
+    "outside": {"path": "other/notes.md", "lines": ["parse"]},
+    "extra": {"path": "src/extra.ts", "lines": ["export const absent = 42;"]},
+    "other-image": {"path": "other/logo.gif", "hex": "47494638396101000100800000000000ffffff21fe057061727365002c00000000010001000002024401003b"},
+    "other-language": {"path": "other/other.py", "lines": ["def other(): return 42"]},
+    "unread": {"path": "src/readme.md", "lines": ["parse"]},
+    "undecoded": {"path": "src/pyproject.toml", "hex": "2320ff0a"},
+    "overloads": {"path": "src/parser.ts", "lines": [
+      "export function parse(text: string): string;",
+      "export function parse(text: string) { return text.trim(); }",
+      "export function parse_all(text: string) { return text.split(','); }"
+    ]},
+    "run": {"path": "src/pass.ts", "lines": [
+      "import { parse } from './parser';",
+      "declare function run(f: (s: string) => string): void;",
+      "run(parse);"
+    ]},
+    "choice": {"path": "src/choice.ts", "lines": [
+      "import { parse, parse_all } from './parser';",
+      "declare const flag: boolean;",
+      "(flag ? parse : parse_all)('x');"
+    ]},
+    "type": {"path": "src/type.ts", "lines": [
+      "import { parse } from './parser';",
+      "export type Parser = typeof parse;"
+    ]},
+    "alias": {"path": "src/alias.ts", "lines": [
+      "export { parse as read } from './parser';"
+    ]},
+    "via": {"path": "src/via.ts", "lines": [
+      "import { read as get } from './alias';",
+      "export function via(s: string) { return get(s); }",
+      "// read get"
+    ]},
+    "unknown": {"path": "src/unknown.ts", "lines": [
+      "declare const obj: any;",
+      "export const f = obj.parse;"
+    ]},
+    "caller": {"path": "src/outer.ts", "lines": [
+      "declare const obj: any;",
+      "export const f = obj.load;"
+    ]},
+    "escape": {"path": "other/glue.ts", "lines": [
+      "import { parse } from '../src/parser';",
+      "declare const module: { exports: Record<string, unknown> };",
+      "declare const key: string;",
+      "module.exports[key] = parse;"
+    ]},
+    "duplicate": {"path": "src/duplicate.ts", "lines": ["export function parse(s: string) { return s; }"]},
+    "base": {"path": "src/base.ts", "lines": [
+      "export class Base { parse(s: string) { return s; } }",
+      "export function apply(x: Base) { return x.parse('a'); }"
+    ]},
+    "child": {"path": "src/child.ts", "lines": [
+      "import { Base } from './base';",
+      "export class Child extends Base { parse(s: string) { return s.trim(); } }"
+    ]},
+    "py": {"path": "src/helper.py", "lines": ["def helper(): return 42"]}
+  },
+  "defaults": {
+    "operations": ["references", "callers"], "name": "parse", "depth": 1,
+    "languages": ["typescript"], "text": "written_places_only",
+    "rules_version": 1, "files": ["parser", "client"],
+    "callers": ["load"], "exclude_callers": ["load_all"],
+    "accounted_for": true, "counts_complete": true, "unaccounted": 0, "lower_bound": false
+  },
+  "cases": [
+    {"id": "pair", "uses": [["client", 1, 10], ["client", 2, 42]]},
+    {"id": "reordered", "files": ["client", "parser"], "same_digest_as": "pair"},
+    {"id": "added", "add": ["extra"], "different_digest_from": "pair"},
+    {"id": "out-of-scope", "add": ["outside"], "scope": "src", "same_digest_as": "pair", "hide": ["outside"]},
+    {"id": "restricted", "grant": "src", "same_digest_as": "pair"},
+    {"id": "out-of-grant", "add": ["other-image", "other-language"], "grant": "src", "same_answer_as": "restricted"},
+    {"id": "runtime-name", "add": ["dynamic"], "status": "partial", "reason": "unresolved_sites", "text": "written_places_only"},
+    {"id": "image", "add": ["logo"], "not_covered": 1, "same_digest_as": "pair", "text": "written_places_only"},
+    {"id": "shell", "add": ["script"], "unsearched": 1, "not_covered": 0, "accounted_for": false, "lower_bound": true},
+    {"id": "mentions", "add": ["notes", "data"], "results": 3, "mentions": [
+      ["notes", 1, 4, "comment", false], ["notes", 2, 32, "string", true], ["data", 1, 16, "data", true]
+    ]},
+    {"id": "alias", "add": ["alias", "via"], "callers": ["load", "via"], "mentions": [
+      ["via", 3, 4, "comment", false], ["via", 3, 9, "comment", false]
+    ]},
+    {"id": "type-only", "add": ["type"], "type_use": ["type", 2, 29]},
+    {"id": "overload", "files": ["overloads", "client"], "declaration": ["overloads", 1, 17]},
+    {"id": "passed-value", "add": ["run"], "possible_use": ["run", 3, 5], "if_omitted": false},
+    {"id": "chosen-value", "add": ["choice"], "possible_use": ["choice", 3, 9], "if_omitted": false},
+    {"id": "unknown-object", "add": ["unknown"], "accounted_for": false, "unaccounted": 1, "first": [["unknown", 2, 22]]},
+    {"id": "expanded-caller", "operations": ["callers"], "depth": 2, "add": ["caller"], "accounted_for": false, "unaccounted": 1, "first": [["caller", 2, 22]]},
+    {"id": "unreadable", "add": ["unread"], "unreadable": "unread", "unsearched": 1, "accounted_for": false, "lower_bound": true},
+    {"id": "bad-toml", "add": ["undecoded"], "undecoded": 1, "accounted_for": false, "lower_bound": true},
+    {"id": "changed", "add": ["extra"], "after_index": {"extra": "export const absent = 43;\n"}, "changed": 1, "accounted_for": false, "lower_bound": true},
+    {"id": "changed-outside", "add": ["outside"], "scope": "src", "after_index": {"outside": "changed\n"}, "hide": ["outside"], "same_digest_as": "pair", "accounted_for": false, "lower_bound": true},
+    {"id": "enumeration-cut", "counts_complete": false, "stop": "listing", "accounted_for": false, "lower_bound": true},
+    {"id": "mentions-cut", "add": ["notes"], "stop": "before-mentions", "accounted_for": false, "lower_bound": true},
+    {"id": "cut-use", "results": 2, "accounted_for": false, "unaccounted": 1, "first": [["client", 2, 42]]},
+    {"id": "unfollowed-name", "add": ["escape"], "scope": "src", "hide": ["escape"], "accounted_for": false, "lower_bound": true},
+    {"id": "missing", "name": "parze", "callers": [], "accounted_for": false, "lower_bound": true},
+    {"id": "ambiguous", "add": ["duplicate"], "callers": [], "accounted_for": false, "lower_bound": true},
+    {"id": "override", "files": ["base", "child"], "path": "child", "callers": ["apply"], "candidate": ["base", 2, 43], "if_omitted": false},
+    {"id": "two-languages", "add": ["dynamic", "py"], "languages": ["python", "typescript"], "status": "partial", "reason": "unresolved_sites"},
+    {"id": "unmeasured", "add": ["dynamic", "py"], "languages": ["python", "typescript"], "measured": ["typescript"], "unmeasured": ["python"], "status": "partial", "reason": "unresolved_sites", "accounted_for": false}
+  ]
+}

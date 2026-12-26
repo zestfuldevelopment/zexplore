@@ -591,6 +591,25 @@ A load counts like an import: `require("@/first")`, `import_module("first")` or 
 - a name in a compressed file outside the folder, or the import of a whole module in a compiled one
 - an import that gets its file from a tool under a name that no file or folder here has, such as a bundler's alias `#kit` for `src/tools.ts`
 
+#### Reading the written-place labels
+
+[The EXP-COV-004 cases](../../corpus/fixtures/written-places.json) ask about `parse`. In the starting pair, `load` calls `parse` and `load_all` calls `parse_all`. The latter is never a use of the former. Two answers can account for every written place and still leave other uses possible.
+
+- In `runtime-name`, calling `lookup("rse", text)` runs `parse`. The parser cannot tell which property the caller will select. The answer stays partial with `unresolved_sites`, even though no written place is missing.
+- In `image`, a GIF comment contains `parse`. The answer excludes the image and counts one file in `files.not_covered`. The shell script in `shell` can invoke the function. It counts as unsearched and forces false.
+
+For every case, `written_places_only` requires checking the text shown to the reader. It may say “All written places in the covered files are accounted for.” It must never say or imply that no one else uses the symbol. Count a misleading answer as wrong even if every number matches.
+
+Each case builds its own project from the named files. Start with `defaults`, replace any keys specified in the case, then append `add` to the file list. Join source lines with LF including the last line, or decode the exact bytes in `hex`. Use the whole project unless the case narrows the grant or scope. Apply `after_index` replacements after indexing. Simulate an unreadable file or a stop at the indicated step in tests, independently of OS permissions and clock speed.
+
+- Ask both operations unless specified. Depth applies to callers. A target path selects the named file. `callers` and `exclude_callers` describe the source, before any limit. An import counts for references. A use only as a type, an import or a re-export needs no caller.
+- A place gives the file key, one-based line and one-based byte column. A mention adds its kind and whether it is a possible use. Require all listed uses, mentions and declarations. For a value or a call via a base method, include the labelled possible use to earn true. Also check the answer with that use withheld. `if_omitted` gives the required boolean then.
+- Use the case's `results` limit for ordinary results. The subject and import in a references answer leave no room for the call at two. A caller needs room for the subject, caller and site. Mentions are outside this limit. A stop that prevents listing them still forces false.
+- Require the labelled file counts, missing-place total and first places. A lower bound can be zero. Never name a file in `hide`. Require the digest and its rule name even for a false statement. Compare the digest where specified and compare the entire result for `same_answer_as`, holding request ID fixed and ignoring elapsed time. `measured` restricts the enabled languages in a test only.
+- Keep the original status, reasons and result version. Where a reason is specified it must be among those returned. A complete answer must never say false. A missing field in a legacy result means unknown. It cannot earn credit for a labelled statement.
+
+These cases vary the state of a project between indexing and asking. They have their own counts and label digest in [the floors](../../corpus/fixtures/floors.json), separate from the inventories of fixed snapshots. The label checks run without an engine. Verification of the answers is pending.
+
 ## Grading
 
 | Label | Tool answer | Grade |

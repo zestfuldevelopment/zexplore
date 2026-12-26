@@ -1,10 +1,10 @@
 {
   "schema_version": 1,
-  "version": 6,
+  "version": 7,
   "requirement": "EXP-ACC-005",
   "milestone": "ZE-M2",
   "declared": "2026-12-26",
-  "changes": "Version 6 adds dependency, impact and test questions (EXP-ACC-004, EXP-COV-002, EXP-COV-003, EXP-DET-001). Three fixtures add definitions, references, callers and callees. Both line-ending fixtures add the same questions about a possible call. Earlier answers and thresholds stand.",
+  "changes": "Version 7 pins the EXP-COV-004 cases for references and callers in written-places.json. Each case starts with a fresh copy of its files. Existing questions, labels and thresholds are unchanged.",
   "basis": "Require every syntax fact. The syntax-only baseline has no type checker or macro expansion. The language notes under callers explain the remaining call sites. No score from an engine was used to set these floors.",
   "limits_of_use": "A check against known errors on small fixtures that the spike was tuned on. It does not estimate accuracy on other code.",
   "rules": [
@@ -21,12 +21,34 @@
     "Apply the same zero limits and reporting rules to callees. Score callers and callees separately, with the same call sites in opposite directions.",
     "For dependencies, impact and tests apply the same zero limits. Require every labelled result with its minimum depth and strongest proof, including candidates and suggestions. Cite the underlying sites with their own evidence. Never promote a derived result to a compiler fact.",
     "Count complete and partial answers by operation and language. Require nine in ten eligible complete answers rounded up. A partial exception excuses no missing result. Rust requires partial without compiler data. An empty partial answer is unknown.",
+    "For written places require the labelled statement and every listed check for both operations where asked. No omitted answer, false beside complete, leaked path, misleading claim about users or change to existing status, reasons or version is allowed.",
     "A changed label or a new fixture needs a new version of this file, with a reason and explore-lead's approval, before the affected score is run. No floor is lowered to pass."
   ],
   "at_most": {
     "wrong": 0,
     "overclaimed": 0,
     "false_completeness": 0
+  },
+  "written_places": {
+    "labels_sha256": "dbb84365018a114cb5b008ad3b612286a3ddeab7562887fb2980f8a4317265ad",
+    "references": {
+      "questions": 29,
+      "true": 16,
+      "false": 13
+    },
+    "callers": {
+      "questions": 30,
+      "true": 16,
+      "false": 14
+    },
+    "at_most": {
+      "wrong": 0,
+      "missing": 0,
+      "false_beside_complete": 0,
+      "outside_grant": 0,
+      "changed_legacy_answer": 0,
+      "misleading_text": 0
+    }
   },
   "languages": {
     "python": {

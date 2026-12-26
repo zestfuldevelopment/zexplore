@@ -1,0 +1,210 @@
+//! EXP-COV-004. Check the labelled inputs and floors before running any engine.
+//! A case can change a file after indexing or stop a query at a named step.
+//! These are variations on a project, not new static syntax inventories.
+
+use serde_json::{Value, json};
+use std::collections::{BTreeMap, BTreeSet};
+use zexplore_eval::digest;
+
+const LABELS: &[u8] = include_bytes!("../../../corpus/fixtures/written-places.json");
+const FLOORS: &[u8] = include_bytes!("../../../corpus/fixtures/floors.json");
+
+fn list(v: &Value) -> &[Value] {
+    v.as_array().unwrap()
+}
+
+fn text(v: &Value) -> &str {
+    v.as_str().unwrap()
+}
+
+fn cases(labels: &Value) -> BTreeMap<String, Value> {
+    let mut cases = BTreeMap::new();
+    for changes in list(&labels["cases"]) {
+        let mut case = labels["defaults"].clone();
+        for (key, value) in changes.as_object().unwrap() {
+            case[key] = value.clone();
+        }
+        if let Some(extra) = changes["add"].as_array() {
+            case["files"]
+                .as_array_mut()
+                .unwrap()
+                .extend_from_slice(extra);
+        }
+        let id = text(&changes["id"]).to_owned();
+        assert!(cases.insert(id.clone(), case).is_none(), "{id}");
+    }
+    cases
+}
+
+#[test]
+fn exp_cov_004_require_every_answer_and_every_check() {
+    let labels: Value = serde_json::from_slice(LABELS).unwrap();
+    let floors: Value = serde_json::from_slice(FLOORS).unwrap();
+    let floor = &floors["written_places"];
+    assert_eq!(floor["labels_sha256"], digest::sha256(LABELS));
+    assert_eq!(
+        floor["at_most"],
+        json!({
+            "wrong": 0, "missing": 0, "false_beside_complete": 0,
+            "outside_grant": 0, "changed_legacy_answer": 0, "misleading_text": 0
+        })
+    );
+    let cases = cases(&labels);
+    assert_eq!(labels["requirement"], "EXP-COV-004");
+    for operation in ["references", "callers"] {
+        let mut yes = 0;
+        let mut no = 0;
+        for case in cases.values() {
+            let operations = list(&case["operations"]);
+            assert!(operations == ["references", "callers"] || operations == ["callers"]);
+            if operations.iter().any(|op| op == operation) {
+                if case["accounted_for"].as_bool().unwrap() {
+                    yes += 1;
+                } else {
+                    no += 1;
+                }
+            }
+        }
+        assert!(yes > 0 && no > 0);
+        assert_eq!(
+            floor[operation],
+            json!({"questions": yes + no, "true": yes, "false": no})
+        );
+    }
+}
+
+/// Compare complete words at one-based byte columns. A label for parse
+/// must fail if it points at the beginning of parse_all.
+fn word<'a>(files: &'a Value, case: &Value, at: &Value) -> &'a str {
+    let index = |i: usize| usize::try_from(at[i].as_u64().unwrap() - 1).unwrap();
+    assert!(list(&case["files"]).contains(&at[0]));
+    let line = text(&files[text(&at[0])]["lines"][index(1)]);
+    let col = index(2);
+    let part = |c: char| c.is_ascii_alphanumeric() || c == '_';
+    assert!(!line[..col].ends_with(part));
+    let rest = &line[col..];
+    &rest[..rest.find(|c| !part(c)).unwrap_or(rest.len())]
+}
+
+#[test]
+fn exp_cov_004_the_labelled_words_and_counts_match_the_source() {
+    let labels: Value = serde_json::from_slice(LABELS).unwrap();
+    let files = &labels["files"];
+    let cases = cases(&labels);
+    for (id, case) in &cases {
+        assert_eq!(case["rules_version"], 1);
+        assert_eq!(case["text"], "written_places_only");
+        for key in ["uses", "first"] {
+            if let Some(places) = case[key].as_array() {
+                let name = if case["depth"] == 2 { "load" } else { "parse" };
+                for place in places {
+                    assert_eq!(word(files, case, place), name, "{id}");
+                }
+            }
+        }
+        for key in ["type_use", "declaration", "possible_use", "candidate"] {
+            if !case[key].is_null() {
+                assert_eq!(word(files, case, &case[key]), "parse", "{id}");
+            }
+        }
+        if !case["possible_use"].is_null() || !case["candidate"].is_null() {
+            assert_eq!(case["if_omitted"], false, "{id}");
+        }
+        if let Some(mentions) = case["mentions"].as_array() {
+            let mut found = vec![];
+            for at in mentions {
+                let kind = text(&at[3]);
+                assert!(matches!(kind, "comment" | "string" | "data"));
+                assert_eq!(at[4], kind != "comment");
+                found.push(word(files, case, at));
+            }
+            match id.as_str() {
+                "alias" => assert_eq!(found, ["read", "get"]),
+                "mentions" => assert_eq!(found, ["parse", "parse", "parse"]),
+                _ => panic!("unexpected mentions in {id}"),
+            }
+        }
+        let missing = case["first"].as_array().map_or(0, Vec::len);
+        assert_eq!(case["unaccounted"], missing);
+        let uncertain = !case["counts_complete"].as_bool().unwrap()
+            || case["lower_bound"].as_bool().unwrap()
+            || ["unsearched", "undecoded", "changed"]
+                .iter()
+                .any(|key| case[key].as_u64().unwrap_or(0) > 0)
+            || !case["unmeasured"].is_null();
+        assert_eq!(case["accounted_for"], missing == 0 && !uncertain, "{id}");
+    }
+    assert_eq!(cases["pair"]["callers"], json!(["load"]));
+    assert_eq!(cases["pair"]["exclude_callers"], json!(["load_all"]));
+    assert_eq!(cases["runtime-name"]["reason"], "unresolved_sites");
+    assert_eq!(cases["runtime-name"]["status"], "partial");
+    assert_eq!(cases["runtime-name"]["accounted_for"], true);
+    assert_eq!(cases["image"]["accounted_for"], true);
+    assert_eq!(cases["image"]["not_covered"], 1);
+    assert_eq!(cases["shell"]["not_covered"], 0);
+    assert_eq!(cases["shell"]["unsearched"], 1);
+    assert_eq!(cases["shell"]["accounted_for"], false);
+    assert_eq!(cases["unreadable"]["unsearched"], 1);
+    assert_eq!(cases["bad-toml"]["undecoded"], 1);
+    assert_eq!(cases["changed"]["changed"], 1);
+    assert_eq!(cases["enumeration-cut"]["counts_complete"], false);
+    assert_eq!(cases["mentions-cut"]["lower_bound"], true);
+    assert_eq!(cases["unmeasured"]["status"], "partial");
+    assert_eq!(cases["unmeasured"]["accounted_for"], false);
+}
+
+#[test]
+fn exp_iso_001_only_covered_paths_in_scope_and_grant_enter_the_digest() {
+    let labels: Value = serde_json::from_slice(LABELS).unwrap();
+    let cases = cases(&labels);
+    let covered = |case: &Value| {
+        let mut paths = BTreeSet::new();
+        for file in list(&case["files"]) {
+            let path = text(&labels["files"][text(file)]["path"]);
+            assert!(paths.insert(path), "duplicate path {path}");
+        }
+        paths.retain(|path| {
+            !path.ends_with(".gif")
+                && ["scope", "grant"].iter().all(|key| {
+                    case[key]
+                        .as_str()
+                        .is_none_or(|dir| path.starts_with(&format!("{dir}/")))
+                })
+        });
+        paths
+    };
+    for case in cases.values() {
+        let paths = covered(case);
+        let languages: BTreeSet<_> = paths
+            .iter()
+            .filter_map(|path| match path.rsplit_once('.')?.1 {
+                "ts" => Some("typescript"),
+                "py" => Some("python"),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(json!(languages), case["languages"]);
+        if let Some(measured) = case["measured"].as_array() {
+            let missing: Vec<_> = languages
+                .into_iter()
+                .filter(|language| !measured.iter().any(|m| text(m) == *language))
+                .collect();
+            assert_eq!(json!(missing), case["unmeasured"]);
+        }
+        if let Some(hidden) = case["hide"].as_array() {
+            for key in hidden {
+                assert!(list(&case["files"]).contains(key));
+                assert!(!paths.contains(text(&labels["files"][text(key)]["path"])));
+            }
+        }
+        for key in ["same_digest_as", "same_answer_as", "different_digest_from"] {
+            if let Some(other) = case[key].as_str() {
+                assert_eq!(
+                    paths == covered(&cases[other]),
+                    key != "different_digest_from",
+                    "{case}"
+                );
+            }
+        }
+    }
+}
