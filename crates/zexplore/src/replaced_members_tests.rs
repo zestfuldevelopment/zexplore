@@ -44,7 +44,7 @@ fn assert_empty_complete(p: &Project, name: &str) {
 /// Checks the standard replaced-member expectations:
 /// - `references(g)`, `callers(g, 1)`, `callers(helper, 2)` are partial with the call site unresolved
 /// - `callees(make, 2)` is partial with the call site unresolved and the original `f` possible/inferred
-/// - `references(f)` is complete (no unrecorded place on the replaced target itself)
+/// - `references(f)` still records the call site on `f` (not dropped)
 /// - similarly named `f_line` and `helper_line` stay complete and empty.
 fn check_replaced_case(
     p: &Project,
@@ -52,6 +52,7 @@ fn check_replaced_case(
     call_path: &str,
     call_line: u32,
     make_path: &str,
+    mod_escapes: bool,
 ) {
     // 1. references(g) must be partial and cite the replaced call site.
     let r_g = refs(p, references("g"));
@@ -121,17 +122,23 @@ fn check_replaced_case(
         gaps(&cal)
     );
 
-    // 5. references(f) must stay complete (no unrecorded written place on old f).
+    // 5. references(f) still records the call site on old f (not dropped).
     let r_f = refs(p, in_file("f", f_path));
-    assert_eq!(
-        r_f.status,
-        Status::Complete,
-        "references(f) should stay complete (no unrecorded place on old f): {:?}",
-        gaps(&r_f)
+    let ref_sites = match r_f.answer.as_ref().unwrap() {
+        Answer::References { sites, .. } => sites,
+        other => panic!("expected references answer, got {other:?}"),
+    };
+    assert!(
+        ref_sites
+            .iter()
+            .any(|s| s.citation.path == call_path && s.at.line == call_line),
+        "references(f) should still list {call_path}:{call_line}, got {ref_sites:?}",
     );
 
     // 6. Similarly named symbols that never escape stay complete and empty.
-    assert_empty_complete(p, "f_line");
+    if !mod_escapes {
+        assert_empty_complete(p, "f_line");
+    }
     assert_empty_complete(p, "helper_line");
 }
 
@@ -152,7 +159,7 @@ fn exp_cov_002_python_module_member_replaced() {
             ),
         ],
     );
-    check_replaced_case(&p, "mod.py", "a.py", 10, "a.py");
+    check_replaced_case(&p, "mod.py", "a.py", 10, "a.py", false);
 }
 
 #[test]
@@ -171,7 +178,7 @@ fn exp_cov_002_python_class_member_replaced() {
             ),
         ],
     );
-    check_replaced_case(&p, "shape.py", "a.py", 10, "a.py");
+    check_replaced_case(&p, "shape.py", "a.py", 10, "a.py", false);
 
     // Also verify Shape.f(None) (a.py:12) and self.f() (shape.py:7) are unresolved for g and callees.
     let r_g = refs(&p, references("g"));
@@ -211,7 +218,7 @@ fn exp_cov_002_python_setattr_constant_name() {
             ),
         ],
     );
-    check_replaced_case(&p_mod, "mod.py", "a.py", 10, "a.py");
+    check_replaced_case(&p_mod, "mod.py", "a.py", 10, "a.py", true);
 
     let p_cls = resolved(
         "py-setattr-cls",
@@ -226,7 +233,7 @@ fn exp_cov_002_python_setattr_constant_name() {
             ),
         ],
     );
-    check_replaced_case(&p_cls, "shape.py", "a.py", 10, "a.py");
+    check_replaced_case(&p_cls, "shape.py", "a.py", 10, "a.py", false);
 }
 
 #[test]
@@ -245,7 +252,14 @@ fn exp_cov_002_python_mock_patch_object() {
             ),
         ],
     );
-    check_replaced_case(&p_cls, "shape.py", "a.py", 11, "a.py");
+    check_replaced_case(&p_cls, "shape.py", "a.py", 11, "a.py", false);
+    // Shape().f() (open_for_escaped = 4) must not appear as an unrecorded place on old Shape.f.
+    let r_f = refs(&p_cls, in_file("f", "shape.py"));
+    assert!(
+        !has_unresolved_site(&r_f, "a.py", 11),
+        "old Shape.f should not get an unrecorded place at a.py:11: {:?}",
+        gaps(&r_f)
+    );
 
     let p_mod = resolved(
         "py-patch-object-mod",
@@ -260,7 +274,7 @@ fn exp_cov_002_python_mock_patch_object() {
             ),
         ],
     );
-    check_replaced_case(&p_mod, "mod.py", "a.py", 11, "a.py");
+    check_replaced_case(&p_mod, "mod.py", "a.py", 11, "a.py", true);
 }
 
 #[test]
@@ -279,7 +293,7 @@ fn exp_cov_002_python_base_replaced_called_through_subclass() {
             ),
         ],
     );
-    check_replaced_case(&p, "shape.py", "a.py", 10, "a.py");
+    check_replaced_case(&p, "shape.py", "a.py", 10, "a.py", false);
 }
 
 #[test]
@@ -298,7 +312,7 @@ fn exp_cov_002_python_alias_of_module_or_class() {
             ),
         ],
     );
-    check_replaced_case(&p_mod, "mod.py", "a.py", 11, "a.py");
+    check_replaced_case(&p_mod, "mod.py", "a.py", 11, "a.py", true);
 
     let p_cls = resolved(
         "py-alias-cls",
@@ -313,7 +327,14 @@ fn exp_cov_002_python_alias_of_module_or_class() {
             ),
         ],
     );
-    check_replaced_case(&p_cls, "shape.py", "a.py", 11, "a.py");
+    check_replaced_case(&p_cls, "shape.py", "a.py", 11, "a.py", false);
+    // Shape().f() (open_for_escaped = 4) must not appear as an unrecorded place on old Shape.f.
+    let r_f = refs(&p_cls, in_file("f", "shape.py"));
+    assert!(
+        !has_unresolved_site(&r_f, "a.py", 11),
+        "old Shape.f should not get an unrecorded place at a.py:11: {:?}",
+        gaps(&r_f)
+    );
 }
 
 #[test]
@@ -332,7 +353,7 @@ fn exp_cov_002_typescript_namespace_member_replaced() {
             ),
         ],
     );
-    check_replaced_case(&p, "mod.ts", "a.ts", 7, "a.ts");
+    check_replaced_case(&p, "mod.ts", "a.ts", 7, "a.ts", true);
 }
 
 #[test]
@@ -351,7 +372,14 @@ fn exp_cov_002_typescript_prototype_member_replaced() {
             ),
         ],
     );
-    check_replaced_case(&p, "shape.ts", "a.ts", 7, "a.ts");
+    check_replaced_case(&p, "shape.ts", "a.ts", 7, "a.ts", false);
+    // new Shape().f() (open_for_escaped = 4) must not appear as an unrecorded place on old Shape.f.
+    let r_f = refs(&p, in_file("f", "shape.ts"));
+    assert!(
+        !has_unresolved_site(&r_f, "a.ts", 7),
+        "old Shape.f should not get an unrecorded place at a.ts:7: {:?}",
+        gaps(&r_f)
+    );
 
     let r_g = refs(&p, references("g"));
     assert!(

@@ -1114,7 +1114,10 @@ impl Work<'_> {
                     edges = Some((path, self.view.edges(path)?));
                 }
                 let edges = edges.iter().flat_map(|(_, edges)| edges);
-                if edges.into_iter().any(|edge| edge.open && edge.at == *at) {
+                if edges
+                    .into_iter()
+                    .any(|edge| (edge.open || edge.open_for_escaped) && edge.at == *at)
+                {
                     continue;
                 }
             }

@@ -242,6 +242,9 @@ const OPEN: u8 = 1;
 const OPEN_FOR_ANY: u8 = 2;
 /// Open, but only to the symbols that are candidates: nothing else can run there.
 const OPEN_FOR_OFFERED: u8 = 3;
+/// Open only to a subject that escapes as a value, because the member at this site is replaced
+/// elsewhere (ZEXP-198).
+const OPEN_FOR_ESCAPED: u8 = 4;
 // What lies at a path. Its content is a digest, or the commit of a submodule.
 const FILE: u8 = 0;
 const LINK: u8 = 1;
@@ -386,6 +389,8 @@ struct EdgeRow {
     whole: bool,
     /// See [`Edge::only_offered`].
     only_offered: bool,
+    /// See [`Edge::open_for_escaped`].
+    open_for_escaped: bool,
     candidates: BTreeSet<i64>,
 }
 
@@ -403,6 +408,8 @@ impl EdgeRow {
             // An unresolved site stays open even if all its candidates are known, because the
             // source does not say which one runs.
             OPEN
+        } else if self.open_for_escaped {
+            OPEN_FOR_ESCAPED
         } else {
             CLOSED
         }
@@ -945,6 +952,7 @@ impl Update<'_> {
             target,
             whole: edge.whole,
             only_offered: edge.only_offered,
+            open_for_escaped: edge.open_for_escaped,
             candidates,
         };
         Ok(((at.line, at.column, number(&KINDS, edge.kind)), row))
@@ -978,6 +986,7 @@ impl Update<'_> {
                 target: r.get(10)?,
                 whole: r.get(11)?,
                 only_offered: r.get::<_, u8>(12)? == OPEN_FOR_OFFERED,
+                open_for_escaped: r.get::<_, u8>(12)? == OPEN_FOR_ESCAPED,
                 candidates: BTreeSet::new(),
             };
             Ok(((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?), row))
@@ -1060,8 +1069,10 @@ pub struct StoredEdge {
     pub to: Option<DefinitionKey>,
     /// What may run instead, or what an unresolved site may mean.
     pub candidates: Vec<DefinitionKey>,
-    /// Whether it keeps an answer from being complete.
+    /// Whether it keeps an answer from being complete for a subject that does not escape.
     pub open: bool,
+    /// Whether it is open only to a subject that escapes as a value (ZEXP-198).
+    pub open_for_escaped: bool,
 }
 
 const DEFINITION: &str =
@@ -1715,13 +1726,15 @@ pub(super) fn edges(db: &Connection, path: &str) -> Result<Vec<StoredEdge>, Open
         let this = Some((at, kind, to));
         if last != this {
             last = this;
+            let open_code = r.get::<_, u8>(5)?;
             found.push(StoredEdge {
                 at,
                 kind: listed(&KINDS, kind)?,
                 class: listed(&CLASSES, r.get(3)?)?,
                 to,
                 candidates: Vec::new(),
-                open: r.get::<_, u8>(5)? != CLOSED,
+                open: matches!(open_code, OPEN | OPEN_FOR_ANY | OPEN_FOR_OFFERED),
+                open_for_escaped: open_code == OPEN_FOR_ESCAPED,
             });
         }
         if let Some(edge) = found.last_mut() {
