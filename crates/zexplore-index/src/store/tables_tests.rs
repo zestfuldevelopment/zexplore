@@ -59,6 +59,7 @@ fn facts(definitions: Vec<Definition>) -> FileFacts {
         computed: Default::default(),
         rebound: Default::default(),
         dataclasses: Default::default(),
+        metadata_types: Default::default(),
         replaced_properties: Default::default(),
         patched_members: Default::default(),
         rewritten: Default::default(),
@@ -994,4 +995,61 @@ fn exp_cov_002_a_place_that_passes_a_module_on_is_kept_with_its_edge() {
     assert_eq!(passed_on("src/legacy.py"), std::slice::from_ref(&site));
     assert_eq!(passed_on("src/config.py"), [site]);
     assert!(loads().is_empty());
+}
+
+/// EXP-ACC-003, EXP-COV-002. A call may reach the subject even when it
+/// names something else. A reference at the same token must stay separate.
+#[test]
+fn exp_acc_003_incoming_calls_distinguish_declared_and_candidate_targets() {
+    let dir = Dir::new("incoming");
+    let mut files = code();
+    let current = target("src/config.py", "parse_config");
+    let legacy = target("src/legacy.py", "parse_config");
+    let dispatch = Outcome::Dispatch {
+        to: current.clone(),
+        candidates: vec![current, legacy],
+        complete: true,
+    };
+    let mut inferred = edge(EdgeKind::Calls, 4, 22, Some(0), exact("src/config.py"));
+    inferred.class = EvidenceClass::Inferred;
+    files[2].2.extend([
+        edge(EdgeKind::Calls, 5, 5, Some(0), dispatch),
+        edge(EdgeKind::References, 5, 5, Some(0), exact("src/legacy.py")),
+        inferred,
+    ]);
+    build(&dir, &files);
+    with_view(&dir, |view| {
+        let key = |file| view.definition(file, "parse_config").unwrap().unwrap().key;
+        let current = key("src/config.py");
+        let legacy = key("src/legacy.py");
+        let calls = view.incoming_calls(current, |_| true).unwrap();
+        let sites: Vec<_> = calls.iter().map(|c| c.site.clone()).collect();
+        assert_eq!(
+            shown(&sites),
+            [
+                "src/main.py:4:5 Calls run",
+                "src/main.py:4:22 Calls run",
+                "src/main.py:5:5 Calls run",
+                "src/plugin.py:2:12 Calls load",
+            ]
+        );
+        assert_eq!(sites[1].class, EvidenceClass::Inferred);
+        assert_eq!(sites[3].reason, Some(Reason::UntypedReceiver));
+        let flags: Vec<_> = calls.iter().map(|c| (c.declared, c.open)).collect();
+        assert_eq!(
+            flags,
+            [(true, false), (true, false), (true, false), (false, true)]
+        );
+
+        let calls = view
+            .incoming_calls(legacy, |p| p != "src/plugin.py")
+            .unwrap();
+        assert_eq!(calls.len(), 2);
+        assert_eq!(calls[0].site, sites[2]);
+        assert!(!calls[0].declared && !calls[0].open);
+        assert!(calls[1].declared);
+        assert_eq!(calls[1].site.path, "src/old.py");
+        assert_eq!(calls[1].site.from, None);
+        assert!(view.incoming_calls(current, |_| false).unwrap().is_empty());
+    });
 }

@@ -247,6 +247,18 @@ fn visit(b: &mut Builder, node: Node, scope: ScopeId, depth: u32, start: Option<
     }
     let d = depth + 1;
     let first = start.unwrap_or_else(|| line_of(node));
+    if matches!(
+        node.kind(),
+        "class_declaration" | "abstract_class_declaration" | "class"
+    ) {
+        // In `@dec export default class {}` the decorator belongs to
+        // the export, whether or not the class has a name.
+        let on_export = start.is_some()
+            && node.parent().is_some_and(|p| {
+                p.kind() == "export_statement" && p.child_by_field_name("decorator").is_some()
+            });
+        metadata_types(b, node, on_export);
+    }
     let name = node.child_by_field_name("name");
     match node.kind() {
         "function_declaration"
@@ -805,6 +817,7 @@ fn variable(b: &mut Builder, node: Node, scope: ScopeId, depth: u32, first: u32)
         let def = b.define(held, name, first, node, scope);
         if let Some(class) = value.filter(|v| v.kind() == "class") {
             let inner = b.body(def, ScopeKind::Type);
+            metadata_types(b, class, false);
             class_value(b, class, inner, depth);
             return;
         }
@@ -826,6 +839,39 @@ fn variable(b: &mut Builder, node: Node, scope: ScopeId, depth: u32, first: u32)
             object(b, child, scope, depth, variable.as_deref(), typed);
         } else {
             walk(b, child, scope, depth);
+        }
+    }
+}
+
+/// With emitDecoratorMetadata a member annotation can refer to a value.
+/// One decorator anywhere on this class keeps all its member annotations
+/// open. Look only at signatures, never at a body, initializer or heritage.
+fn metadata_types(b: &mut Builder, class: Node, on_export: bool) {
+    let Some(body) = class.child_by_field_name("body") else {
+        return;
+    };
+    let decorated = |n: Node| n.child_by_field_name("decorator").is_some();
+    let mut has_decorator = on_export || decorated(class);
+    let mut types = Vec::new();
+    for member in children(body) {
+        // A method decorator is a sibling. A field's is its own child.
+        has_decorator |= member.kind() == "decorator" || decorated(member);
+        types.extend(member.child_by_field_name("type"));
+        types.extend(member.child_by_field_name("return_type"));
+        if let Some(parameters) = member.child_by_field_name("parameters") {
+            for parameter in children(parameters) {
+                has_decorator |= decorated(parameter);
+                types.extend(parameter.child_by_field_name("type"));
+            }
+        }
+    }
+    if has_decorator {
+        // Include nested arguments, unions and qualified type names.
+        while let Some(node) = types.pop() {
+            if node.kind() == "type_identifier" {
+                b.facts.metadata_types.insert(Builder::position(node));
+            }
+            types.extend(children(node));
         }
     }
 }

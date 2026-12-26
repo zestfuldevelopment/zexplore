@@ -453,7 +453,40 @@ pub struct FileFacts {
     /// The Python classes that have one decorator, which may be `dataclass`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub dataclasses: Vec<Dataclass>,
+    /// Type names in member signatures of decorated TypeScript classes.
+    /// The compiler may need the value to emit decorator metadata.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub metadata_types: BTreeSet<Position>,
     pub gaps: Gaps,
+}
+
+impl FileFacts {
+    /// Positions proven to be type uses for callers (EXP-COV-002). A name
+    /// may also occur as a value elsewhere, even on the same line. A type
+    /// query (`typeof f`) looks up a value. Namespace prefixes and apparent
+    /// import types can also be values, so leave those open.
+    pub fn type_only_sites(&self) -> BTreeSet<Position> {
+        if self.language != Language::TypeScript || self.gaps != Gaps::default() {
+            return BTreeSet::new();
+        }
+        let is_type = |s: &Site| {
+            matches!(s.kind, SiteKind::Reference | SiteKind::Base)
+                && matches!(s.qualifier, Qualifier::Type | Qualifier::TypeMember(_))
+        };
+        let mut positions: BTreeSet<_> = self
+            .sites
+            .iter()
+            .filter(|s| is_type(s))
+            .map(|s| s.name.at)
+            .collect();
+        // A token with several roles must be a type in all of them.
+        for site in &self.sites {
+            if !is_type(site) || self.metadata_types.contains(&site.name.at) {
+                positions.remove(&site.name.at);
+            }
+        }
+        positions
+    }
 }
 
 /// A Python class with one decorator, for the case that it is that of `dataclasses`.

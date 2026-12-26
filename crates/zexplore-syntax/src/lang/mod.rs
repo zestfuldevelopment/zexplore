@@ -162,6 +162,7 @@ fn on_this_thread(grammar: Grammar, source: &[u8]) -> FileFacts {
             key_arguments: Vec::new(),
             rebound: Vec::new(),
             dataclasses: Vec::new(),
+            metadata_types: BTreeSet::new(),
             gaps: Gaps {
                 parse_errors: count_errors(&tree),
                 ..Gaps::default()
