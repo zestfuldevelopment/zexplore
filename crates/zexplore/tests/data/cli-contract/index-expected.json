@@ -1,0 +1,122 @@
+{
+  "first_build": {
+    "exit": 0,
+    "result": {
+      "status": "complete",
+      "outcome": "updated",
+      "generation": 1,
+      "files": {
+        "indexed": 2,
+        "skipped": 0,
+        "with_parse_errors": 0
+      }
+    }
+  },
+  "unchanged": {
+    "exit": 0,
+    "result": {
+      "status": "complete",
+      "outcome": "unchanged",
+      "generation": 1,
+      "files": {
+        "indexed": 2,
+        "skipped": 0,
+        "with_parse_errors": 0
+      }
+    }
+  },
+  "edited": {
+    "exit": 0,
+    "result": {
+      "status": "complete",
+      "outcome": "updated",
+      "generation": 2,
+      "files": {
+        "indexed": 2,
+        "skipped": 0,
+        "with_parse_errors": 0
+      }
+    }
+  },
+  "cold_byte_limit": {
+    "exit": 1,
+    "diagnostics": [
+      "index_not_built"
+    ],
+    "result": {
+      "status": "partial",
+      "reason": {
+        "code": "limit_reached",
+        "limit": "bytes_read"
+      },
+      "usage": {
+        "bytes_read": 0
+      },
+      "generation": null
+    }
+  },
+  "warm_byte_limit": {
+    "exit": 1,
+    "result": {
+      "status": "partial",
+      "reason": {
+        "code": "limit_reached",
+        "limit": "bytes_read"
+      },
+      "usage": {
+        "bytes_read": 0
+      },
+      "generation": 1
+    }
+  },
+  "cold_wall_limit": {
+    "exit": 1,
+    "diagnostics": [
+      "index_not_built",
+      "launch_wall_limit"
+    ],
+    "result": {
+      "status": "partial",
+      "reason": {
+        "code": "limit_reached",
+        "limit": "wall_ms"
+      },
+      "generation": null
+    }
+  },
+  "interrupted": {
+    "exit": 130,
+    "result": {
+      "status": "cancelled",
+      "generation": 1
+    }
+  },
+  "warnings": {
+    "exit": 0,
+    "result": {
+      "status": "complete",
+      "outcome": "updated",
+      "generation": 1,
+      "files": {
+        "indexed": 3,
+        "skipped": 1,
+        "with_parse_errors": 1
+      }
+    }
+  },
+  "locked": {
+    "exit": 1,
+    "diagnostics": [
+      "launch_wall_limit"
+    ],
+    "result": {
+      "status": "partial",
+      "generation": 1,
+      "reason": {
+        "code": "limit_reached",
+        "limit": "wall_ms",
+        "phase": "lock"
+      }
+    }
+  }
+}
