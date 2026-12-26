@@ -1009,6 +1009,7 @@ fn exp_res_004_a_stop_before_commit_rolls_back_the_generation() {
             Err(UpdateError::Stopped {
                 reason: Stopped::Wall,
                 had_index: Some(true),
+                waiting_for_lock: false,
             })
         },
     );

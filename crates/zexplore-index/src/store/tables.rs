@@ -386,6 +386,10 @@ impl EdgeRow {
 }
 
 impl Update<'_> {
+    pub(crate) fn file_counts(&self) -> Result<FileCounts, OpenError> {
+        file_counts(self.0)
+    }
+
     /// The number of the generation that this one replaces, or 0. Another process may have
     /// published since the caller looked, and then changes made for the older one do not fit.
     pub fn replaces(&self) -> u64 {
@@ -1715,6 +1719,31 @@ pub(super) fn data_files(db: &Connection, name: &str) -> Result<Vec<String>, Ope
     )?;
     let paths = find.query_map([name], |r| r.get(0))?;
     Ok(paths.collect::<Result<_, _>>()?)
+}
+
+/// Coverage counts for a finished generation.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
+pub struct FileCounts {
+    pub indexed: u64,
+    pub skipped: u64,
+    pub with_parse_errors: u64,
+}
+
+pub(super) fn file_counts(db: &Connection) -> Result<FileCounts, OpenError> {
+    let sql = "SELECT count(*) FILTER (WHERE state IN (?1, ?2)),
+                      count(*) FILTER (WHERE state NOT IN (?1, ?2)),
+                      count(*) FILTER (WHERE parse_errors > 0)
+               FROM file";
+    let (indexed, skipped, with_parse_errors): (i64, i64, i64) =
+        db.query_row(sql, [CODE, DATA], |row| {
+            Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+        })?;
+    let count = |value| u64::try_from(value).map_err(damaged);
+    Ok(FileCounts {
+        indexed: count(indexed)?,
+        skipped: count(skipped)?,
+        with_parse_errors: count(with_parse_errors)?,
+    })
 }
 
 pub(super) fn files(db: &Connection) -> Result<Vec<StoredFile>, OpenError> {

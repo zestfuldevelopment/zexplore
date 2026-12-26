@@ -1,6 +1,6 @@
 use super::*;
 use zexplore_index::{
-    store::{OpenError, Reader},
+    store::{OpenError, Reader, Writer},
     update::Updater,
     worktree::{Scope, Worktree},
 };
@@ -38,16 +38,19 @@ impl Fixture {
         command
     }
 
-    fn reader(&self) -> Result<Reader, OpenError> {
-        let updater = Updater {
+    fn updater(&self) -> Updater {
+        Updater {
             worktree: Worktree {
                 root: self.root.canonicalize().unwrap(),
                 grant: Scope::whole(),
                 outer_ignore_rules: String::new(),
             },
             index: self.index.clone(),
-        };
-        Reader::open(&self.index, &updater.configuration())
+        }
+    }
+
+    fn reader(&self) -> Result<Reader, OpenError> {
+        Reader::open(&self.index, &self.updater().configuration())
     }
 
     fn edit(&self) {
@@ -329,26 +332,31 @@ fn exp_res_001_parallel_index_commands_report_one_generation() {
 fn exp_res_004_index_reports_a_stop_while_waiting_for_the_lock() {
     let fixture = Fixture::new();
     check_index(fixture.command().output().unwrap(), "first_build");
-    let lock_path = fs::read_dir(&fixture.index)
-        .unwrap()
-        .map(|entry| entry.unwrap().path())
-        .find(|path| path.extension().is_some_and(|ext| ext == "lock"))
-        .unwrap();
-    let lock = fs::OpenOptions::new()
-        .read(true)
-        .write(true)
-        .open(lock_path)
-        .unwrap();
-    lock.lock().unwrap();
-    let child = fixture
-        .command()
-        .args(["--max-wall-ms", "800"])
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
-    let output = wait_for_cli(child);
-    drop(lock);
+    let snapshot = fixture.reader().unwrap().view().unwrap().snapshot.clone();
+    let mut writer = Writer::open(&fixture.index, &fixture.updater().configuration()).unwrap();
+    let output = std::thread::scope(|scope| {
+        let (ready, locked) = std::sync::mpsc::channel();
+        let (release, wait) = std::sync::mpsc::channel();
+        let holder = scope.spawn(move || {
+            writer.publish::<OpenError>(&snapshot, None, |_| {
+                ready.send(()).unwrap();
+                let _ = wait.recv();
+                Err(OpenError::Stopped)
+            })
+        });
+        locked.recv().unwrap();
+        let child = fixture
+            .command()
+            .args(["--max-wall-ms", "800"])
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let output = wait_for_cli(child);
+        release.send(()).unwrap();
+        assert!(matches!(holder.join().unwrap(), Err(OpenError::Stopped)));
+        output
+    });
     check_index(output, "locked");
     fixture.check_generation(1, false);
 }

@@ -16,8 +16,8 @@ use rusqlite::{Connection, ErrorCode, FileControl, OpenFlags, Transaction, Trans
 use std::path::Path;
 use std::time::{Duration, Instant};
 pub use tables::{
-    ComputedUse, Content, DefinitionKey, First, Open, Problem, StoredCall, StoredDefinition,
-    StoredEdge, StoredFile, StoredFolderUse, StoredSite, Update,
+    ComputedUse, Content, DefinitionKey, FileCounts, First, Open, Problem, StoredCall,
+    StoredDefinition, StoredEdge, StoredFile, StoredFolderUse, StoredSite, Update,
 };
 use zexplore_syntax::facts::{FileFacts, Position};
 
@@ -99,7 +99,7 @@ fn connect(path: &Path, flags: OpenFlags, wait: Duration) -> Result<Connection, 
         return Err(OpenError::Io(std::io::Error::other(what)));
     }
     let db = Connection::open_with_flags(path, flags | OpenFlags::SQLITE_OPEN_NO_MUTEX)?;
-    db.busy_timeout(wait)?;
+    db.busy_timeout(wait.min(Duration::from_millis(i32::MAX as u64)))?;
     Ok(db)
 }
 
@@ -144,7 +144,7 @@ impl Reader {
     /// (EXP-ACC-006). If two builds started at the same moment left two indexes, the first one that
     /// was published serves.
     pub fn open(dir: &Path, configuration: &Sha256) -> Result<Reader, OpenError> {
-        Self::opening(dir, configuration, None)
+        Self::opening(dir, configuration, WAIT, None)
     }
 
     /// Opens with the shared request budget for locks and SQLite operations.
@@ -153,16 +153,33 @@ impl Reader {
         configuration: &Sha256,
         budget: &Budget,
     ) -> Result<Reader, OpenError> {
-        Self::opening(dir, configuration, Some(budget))
+        Self::opening(dir, configuration, WAIT, Some(budget))
+    }
+
+    /// Check for a finished generation without waiting for a lock.
+    pub fn published_generation(
+        dir: &Path,
+        configuration: &Sha256,
+    ) -> Result<Option<u64>, OpenError> {
+        let mut reader = match Self::opening(dir, configuration, Duration::ZERO, None) {
+            Err(OpenError::NoIndex) => return Ok(None),
+            result => result?,
+        };
+        match reader.view() {
+            Ok(view) => Ok(Some(view.number)),
+            Err(OpenError::NoIndex) => Ok(None),
+            Err(error) => Err(error),
+        }
     }
 
     fn opening(
         dir: &Path,
         configuration: &Sha256,
+        wait: Duration,
         budget: Option<&Budget>,
     ) -> Result<Reader, OpenError> {
-        let open = |place| Self::at(place, budget);
-        let own = place::find(dir, configuration, Purpose::Read, WAIT, budget).and_then(open);
+        let open = |place| Self::at(place, wait, budget);
+        let own = place::find(dir, configuration, Purpose::Read, wait, budget).and_then(open);
         match &own {
             Ok(reader) if generation(&reader.db)?.is_some() => return own,
             Ok(_) | Err(OpenError::NoIndex | OpenError::Unusable { .. }) => {}
@@ -182,8 +199,12 @@ impl Reader {
         own
     }
 
-    fn at(Place { path, in_use }: Place, budget: Option<&Budget>) -> Result<Reader, OpenError> {
-        let db = connect_for_request(&path, OpenFlags::SQLITE_OPEN_READ_ONLY, WAIT, budget)?;
+    fn at(
+        Place { path, in_use }: Place,
+        wait: Duration,
+        budget: Option<&Budget>,
+    ) -> Result<Reader, OpenError> {
+        let db = connect_for_request(&path, OpenFlags::SQLITE_OPEN_READ_ONLY, wait, budget)?;
         Ok(Reader {
             db,
             _in_use: in_use,
@@ -355,6 +376,10 @@ impl View<'_> {
     pub fn overridden(&self, by: DefinitionKey) -> Result<Vec<DefinitionKey>, OpenError> {
         tables::overridden(&self.tx, by)
     }
+    pub(crate) fn file_counts(&self) -> Result<FileCounts, OpenError> {
+        tables::file_counts(&self.tx)
+    }
+
     pub fn files(&self) -> Result<Vec<StoredFile>, OpenError> {
         tables::files(&self.tx)
     }
@@ -405,6 +430,19 @@ impl Writer {
         budget: &Budget,
     ) -> Result<Writer, OpenError> {
         Writer::opening(dir, configuration, WAIT, Some(budget))
+    }
+
+    pub(crate) fn open_for_index(
+        dir: &Path,
+        configuration: &Sha256,
+        budget: &Budget,
+    ) -> Result<Writer, OpenError> {
+        Self::opening(
+            dir,
+            configuration,
+            budget.remaining(Duration::MAX),
+            Some(budget),
+        )
     }
 
     fn open_within(
