@@ -311,12 +311,16 @@ impl World<'_> {
 
     /// An entry under a build directory may stand for a source file. Only look
     /// under src if the written path has no source of its own.
-    fn package_entry(&self, dir: &str, entry: &str, suffixes: &[String], sources: &mut Sources) {
-        if !self.typescript_at(entry, suffixes, false, sources)
-            && let Some(path) = built_source(dir, entry)
-        {
-            self.typescript_at(&path, suffixes, true, sources);
-        }
+    fn package_entry(
+        &self,
+        dir: &str,
+        entry: &str,
+        suffixes: &[String],
+        sources: &mut Sources,
+    ) -> bool {
+        self.typescript_at(entry, suffixes, false, sources)
+            || built_source(dir, entry)
+                .is_some_and(|path| self.typescript_at(&path, suffixes, true, sources))
     }
 
     fn private_module(&self, dir: &str, name: &str, suffixes: &[String], sources: &mut Sources) {
@@ -365,18 +369,28 @@ impl World<'_> {
             true => ".".to_string(),
             false => format!("./{rest}"),
         };
-        for entry in package.entries(&subpath) {
-            self.package_entry(&package.dir, &entry, suffixes, sources);
+        let entries = package.entries(&subpath);
+        let mut also_plain = entries.also_plain;
+        for entry in entries.paths {
+            if self.package_entry(&package.dir, &entry, suffixes, sources)
+                && entries.main.as_ref() == Some(&entry)
+            {
+                also_plain = false;
+            }
         }
-        if !sources.files.is_empty() {
+        if !also_plain && !sources.files.is_empty() {
             return Some(());
         }
+        // A path mapping or type redirect may already have found the compiler's
+        // file. Try the runtime path independently, using src only as a fallback.
+        // Keep the old src-first guess for roots with no entry at all.
         let source = join(&package.dir, "src")?;
-        let fallbacks = match rest.is_empty() {
-            true => vec![join(&source, "index"), join(&package.dir, "index")],
-            false => vec![join(&package.dir, rest), join(&source, rest)],
-        };
-        for path in fallbacks.into_iter().flatten() {
+        let name = if rest.is_empty() { "index" } else { rest };
+        let mut paths = [join(&package.dir, name), join(&source, name)];
+        if rest.is_empty() && !also_plain {
+            paths.reverse();
+        }
+        for path in paths.into_iter().flatten() {
             if self.typescript_at(&path, suffixes, true, sources) {
                 break;
             }

@@ -215,5 +215,15 @@
     "config": {"compilerOptions": {"paths": {"pkg/*": ["./pkg/v5/*"]}}},
     "manifest": {"name": "pkg", "typesVersions": {"*": {"sub": ["v5/sub.ts"]}}},
     "tsc": "pkg/v5/sub.ts", "node": "pkg/sub.ts", "esbuild": "pkg/sub.ts"
+  },
+  {
+    "case": "versioned root with missing main", "spec": "pkg",
+    "manifest": {"name": "pkg", "main": "gone.js", "typesVersions": {"*": {"*": ["v5/types.ts"]}}},
+    "tsc": "pkg/v5/types.ts", "node": "pkg/index.ts", "esbuild": "pkg/index.ts"
+  },
+  {
+    "case": "versioned root with main", "spec": "pkg",
+    "manifest": {"name": "pkg", "main": "foo.js", "typesVersions": {"*": {"*": ["v5/types.ts"]}}},
+    "tsc": "pkg/v5/types.ts", "node": "pkg/foo.ts", "esbuild": "pkg/foo.ts", "beside": "pkg/index.ts"
   }
 ]

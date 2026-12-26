@@ -224,6 +224,14 @@ pub(super) struct Package {
     json: Value,
 }
 
+pub(super) struct PackageEntries {
+    pub paths: Vec<String>,
+    /// A type redirect leaves the ordinary runtime path available too.
+    pub also_plain: bool,
+    /// A working main replaces the implicit index at the package root.
+    pub main: Option<String>,
+}
+
 impl Package {
     pub fn read(dir: &str, bytes: &[u8]) -> Option<Package> {
         let json = jsonc(bytes)?;
@@ -237,7 +245,7 @@ impl Package {
 
     /// The files that the package offers for `subpath`, which is `"."` or starts `"./"`, as
     /// paths from the root. They may be build output that is not there.
-    pub fn entries(&self, subpath: &str) -> Vec<String> {
+    pub fn entries(&self, subpath: &str) -> PackageEntries {
         let mut found = Vec::new();
         let exports = &self.json["exports"];
         match exports {
@@ -264,8 +272,23 @@ impl Package {
         let requested = subpath
             .strip_prefix("./")
             .unwrap_or_else(|| type_entry(&self.json));
-        found.extend(versioned(&self.json, requested));
-        found.iter().filter_map(|e| join(&self.dir, e)).collect()
+        let versions = versioned(&self.json, requested);
+        // Only TypeScript follows typesVersions. Unless exports controls the
+        // runtime path, look for the plain subpath or root entry as well.
+        let also_plain = !versions.is_empty() && exports.is_null();
+        let main = match subpath {
+            "." => self.json["main"]
+                .as_str()
+                .and_then(|path| join(&self.dir, path)),
+            _ => None,
+        };
+        found.extend(versions);
+        let paths = found.iter().filter_map(|e| join(&self.dir, e)).collect();
+        PackageEntries {
+            paths,
+            also_plain,
+            main,
+        }
     }
 }
 
