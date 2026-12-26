@@ -2,7 +2,7 @@
 
 [Requirements](../requirements.md) · [Verification](../verification-matrix.md) · [Graph semantics](../design/graph-semantics.md)
 
-**Plan, version 6. Nothing has been drawn, labelled or scored.** [What changed](#versions) is at the end. It covers part of the evidence for [EXP-ACC-001](../requirements.md#exp-acc-001), [EXP-ACC-002](../requirements.md#exp-acc-002) and [EXP-ACC-005](../requirements.md#exp-acc-005) in ZE-M1.
+**Plan, version 7.** As of 26 December 2026, the six repositories are sealed and the frozen engine is being run on them (step 4). The tool's `claims` command, part of that step, computes the seeded draw in memory, but no drawn unit has been written or shown, nothing has been labelled or scored, and no answer has been opened. [What changed](#versions) is at the end. It covers part of the evidence for [EXP-ACC-001](../requirements.md#exp-acc-001), [EXP-ACC-002](../requirements.md#exp-acc-002) and [EXP-ACC-005](../requirements.md#exp-acc-005) in ZE-M1.
 
 The labelled fixtures are tiny, and the parser spike was tuned on them. Passing them shows no known error. This sample estimates how often the ZE-M1 engine is right on real code that nobody tuned it on. For each language it asks:
 
@@ -34,11 +34,13 @@ explore-corpus chooses **six new public repositories, two for each language**: o
 | A new Gemini session for each repository, or several, second labeller | Yes | Only their own |
 | explore-review on Gemini and explore-research on Claude, the two readers who settle differences | Yes | After both labellers are finished, and without names. Until both have decided, not the other's decision. |
 | explore-review, who also checks labels | Yes | After both labellers are finished |
-| explore-parsers, explore-index, explore-graph | Not before scoring | Not before scoring |
+| Every session that writes, times or changes the engine | Not before scoring | Not before scoring |
 | explore-eval, who writes the draw and the scorer | Not before scoring | Not before scoring |
 | explore-lead, who names the engine commit | Not before scoring | Not before scoring |
 
-explore-graph is included because they are expected to write the query engine. explore-review also reviews engine changes, and must not use what they know about the sample there. They start the sessions of the second labeller, but label nothing in them and do not read them before their own decisions are written. explore-research reads neither the ticket of this sample nor any label before that.
+explore-review also reviews engine changes, and must not use what they know about the sample there. They start the sessions of the second labeller, but label nothing in them and do not read them before their own decisions are written. explore-research reads neither the ticket of this sample nor any label before that.
+
+**Models, for TypeScript.** explore-corpus and explore-research run on Claude. The second labeller, and explore-review as reader and checker, run on Gemini Neon (Low), in new sessions. explore-review reviews code on another Gemini model, and starts a new Neon (Low) session for its part here.
 
 All strands share one machine and one account, so this rests on people keeping to it. Nothing enforces it. Those who know the names tell nobody else, on the board or elsewhere. Anyone who sees them early says so, and the report repeats it. The sealed files stay in one durable folder outside every worktree, which the ticket names.
 
@@ -56,7 +58,7 @@ If the engine changes afterwards, this sample has been seen, and a new claim nee
 
 ## What counts
 
-[Graph semantics](../design/graph-semantics.md) decides what a symbol and a reference are, and it also decides wherever this plan says something else. For this sample:
+[Graph semantics](../design/graph-semantics.md) decides what a symbol and a reference are, and it also decides wherever this plan says something else. **For this sample that is its text as merged with [PR 196](https://github.com/zestfuldevelopment/zexplore/pull/196),** not the text at the frozen engine's commit: labellers and readers follow it. A later change of it doesn't count for this sample unless explore-lead decides so in writing, before any score. For this sample:
 
 | | Counts | Does not count |
 | --- | --- | --- |
@@ -86,6 +88,21 @@ A name is **unmeasured** only if the labeller finds no measured symbol that it r
 **One name can refer to two symbols,** as in the shorthand literal `{ name }`, which can name a value and a field. The label lists both. In A, either is right. In B, the name counts as found only if the engine finds both. A name can also define one symbol and refer to another: in `const { name } = c` at the top level of a file, `name` is a new constant and can be a use of a field. The label says both, and the unit counts as a reference.
 
 **The new name in an import, export or re-export,** such as `p` in `import { parse as p }`, is no reference, because `parse` before it is the site. In B it does not count. In A a draw that points from it to the target of the import is left out, and one that points to anything else is wrong. Later uses of `p` are ordinary references.
+
+**One import can reach several TypeScript files.** It does only if `tsc`, Node or a bundler can load each of them from these sources, so a file that all of them pass over is not one. There are four forms:
+
+1. The declarations and the code that runs are different files: a folder's `types` and `main`, or a `.d.ts` file beside a folder.
+2. A package's `exports`, `imports` or platform fields name different sources by condition or platform.
+3. `moduleSuffixes` picks another file than the plain name.
+4. `typesVersions` redirects to another file than the plain path.
+
+The source does not say which file runs, so any one of them alone would be a wrong label:
+
+- A use of such an import gets **one reference entry for each file that can be reached,** not an `unresolvable` one, and the note `# several files`, on a unit's entry and on a `site` line alike. The readers keep the note.
+- The site belongs to the whole answer about the symbol in each of these files, in D and, if it lies in the folder asked about, in E. So a complete answer that leaves it out counts as a miss.
+- In A, a link to any of these files is right, **also one with stronger evidence than `inferred`, although graph semantics allows `inferred` at most here.** That is lenient towards the engine, so the [report](#what-is-reported) shows how much it decides.
+- In B, the unit counts once, and as found only if the engine links every one of them, as for [one name with two symbols](#what-counts). "Not found" can therefore mean that one of two links is there.
+- Where the symbols in these files have one name, D's answer about the name is never complete, so D cannot test it.
 
 **A symbol can have several declarations:** overload signatures with one body, a getter and a setter with one name, or TypeScript declarations that merge, such as two interfaces or a function and a namespace. The body of the overloads is the definition, and so is the first of a getter and setter. For merged ones, graph semantics says which it is. The label also names the others, and pointing to any of them is right. In C a line with only another declaration defines nothing.
 
@@ -444,16 +461,19 @@ A rough count in the pinned repositories, by explore-corpus, suggests 600 to 2,5
 2. This version of the plan and its tools are merged, with explore-review's approval.
 3. explore-lead has approved the next version of the fixture floors and the new fixtures. No score is made before that.
 4. The scorer is merged and works on the frozen output. So is the tool that asks the engine and writes `reported.jsonl`, `complete.jsonl`, `folders.jsonl`, `definitions.jsonl` and `run.json`, because nobody may open them.
-5. Less than 60% of the weekly Claude limit is used. Labelling pauses if it passes that, because the baseline runs go first.
+5. Less than 60% of the weekly Claude limit is used, and the weekly Gemini limit has room for the 10 million tokens. Labelling pauses if Claude's use passes 60%, because the baseline runs go first.
 6. explore-lead has given their word for that repository. The draw waits for their word too, even if everything else is true.
 
 **Every session is counted.** explore-corpus writes its expected tokens into `tokens.txt` before it starts and the real ones after it, also if it failed. Then they run `cost` with the folders of both repositories, which adds everything up and refuses if a limit is passed. The Gemini program records fresh input, cache reads and output for every call. explore-review adds them up over the whole session, helpers included, after its last turn. It has no figure for cache writes, so that one is 0. If a session's program gives no count, the upper end of its estimate goes in as `estimated`, and the report says how much of the total is estimated. **If the expected tokens of the next session would pass a limit, it does not start.** Labelling stops, and explore-lead asks the project owner.
 
 **The first session of each model stops after its first 20 units,** and its recorded tokens are read. No cost for each unit is known for Gemini yet, and a session reads its own history again at every step, so later units can cost more. It goes on only after this check:
 
-1. explore-eval works out the total for both repositories, from the real cost for each unit and from how that cost grows within the session.
-2. **If the total is over 28 million Claude or 8 million Gemini tokens, labelling stops,** and explore-lead decides.
-3. If units cost more in a longer session, the work is split into several new sessions, each without the history of the one before.
+1. explore-eval gets the token counts of every call in those sessions, numbers only and in order. For Gemini, [`agy-calls.py`](../../corpus/repos/verify/agy-calls.py) prints them from the store of `agy`. explore-review runs it for the second labeller's sessions and their own, with the file of each conversation, a helper's too. For Claude they are the `usage` fields of the session record, taken once for each message id. explore-eval opens neither the store nor a record.
+2. From these, explore-eval works out the total for both repositories, from the real cost for each unit and from how that cost grows within the session.
+3. **If the total is over 28 million Claude or 8 million Gemini tokens, labelling stops,** and explore-lead decides.
+4. If units cost more in a longer session, the work is split into several new sessions, each without the history of the one before.
+
+**What the fields of the Gemini store mean is inferred** from their values, as `agy` documents none of them. Until the sum of one session has been compared with a figure that `agy` itself shows, its counts are marked as inferred.
 
 The 20 units are ordinary work and keep their labels, so nothing is done twice.
 
@@ -552,6 +572,8 @@ Always with counts:
 - **B and C:** found, over all labels and over those that need only syntax. A target given only as `inferred` is counted apart, and so are disclosed and silent misses. The engine lists at most 20 unresolved sites. If a missed one is not on a list that was cut, the report counts it as "not known", next to the other two
 - **D,** for TypeScript and Python: how many answers claimed to be complete, for the whole repositories and for the copies apart, and how many of those claims were a test. Then how many left something out, as a share of all queries and of the complete claims, and why the other answers were partial. If D gives a result, the report says beside it that it covers only names with one definition in the repository
 - **E,** for TypeScript and Python: how many of the 10 claims were a test and how many left something out, the share of folder answers that are complete, the number of questions left out because one file defines several symbols of the name, and the size of the folders
+- the number of `# several files` units in B, and how many of them had one correct link, and the number of such units in A and of such sites in D and E. The tool does not count them: they are counted from the settled files and, for the links, from `reported.jsonl`, after the labels are sealed
+- the draws of A at a `# several files` unit that link to one of its files with stronger evidence than `inferred`, on their own, and the result of A also with them counted as wrong. The floor is decided as above, without this. The tool does not work this out
 - the agreement, the checks and every corrected label
 - the errors that the other model found, and the number of units on which the two readers did not agree. The results stand with those units, as the floors use them and for each reader alone, and without them.
 - the results before and after corrections, side by side. If a language passes only because of corrections, the headline says so.
@@ -605,3 +627,4 @@ These are the intervals for figures with a full quota:
 | 4 | 2026-12-23 | Made before anything was drawn, and meant as the last version before the draw. After the second trial: each entry repeats the marked name, the second labeller runs on another model, and two readers on different models settle differences. Where they do not agree, every result is worked out for each reader and for both, and the worst one counts, which makes both floors harder to meet. After comparing every rule with graph semantics: the new name in an import is no reference, a symbol can have several declarations, and rules for two definitions with one name, TypeScript types and values that share one, module variables, constructors and definitions made by a macro. A labeller can be unsure, and the readers settle it. A language is labelled again only after the rule behind the error is clarified, and only if the project owner agrees. TypeScript is labelled first, within limits on tokens that the tool adds up after each session. The first session of each model stops after 20 units, to check the expected total. The second floor needs at least 5 complete claims that are a test in each repository, where one was enough before, and D is not labelled if the engine makes too few. D says that it speaks only about references. **E is new:** 10 answers about one folder in each repository, drawn from those that the engine calls complete, with the same minimum of 5 tests. It comes before D, and D is labelled only if the tokens are enough. The copy for D also leaves out data files that are not valid UTF-8, files with a zero byte, programs with the name of a data file, and XML with code or links, which makes a complete claim easier to reach there. Python and Rust wait for a new decision. The sizes and the limits of both floors are unchanged. |
 | 5 | 2026-12-23 | Made before anything was drawn. **A labelled use that is missing from any complete answer now fails the floor for false completeness,** whichever sample labelled it. Before, only D and E could. The reason: such an answer is proven false, and a report that says "met" beside a proven failure would mislead. explore-lead decided this for B, and the same reason holds for the uses in A, D and E. It makes the floor harder to meet, and never counts as a test. The labels that prove it are read again after scoring. Misses that the engine's cut list leaves open are reported as "not known". The steps after sealing and the files that they need are now listed. The sizes and the limits of both floors are unchanged. |
 | 6 | 2026-12-26 | Made before anything was drawn. **The first batch of each repository is small,** 90 draws of A, 200 names and 220 lines, and later batches add about 100. Before, it was to be large enough that A and B rarely need another. The reason: every unit of a batch is labelled, and the share of names that count was 34% in one pinned repository and 15% in another, so such a batch would have had to be sized for the low share. The lines of C are entered 30 or more to a reply. The total is worked out again after each batch. New expected units and tokens, whose upper end is above both limits. The quotas, the floors, the order of the draw and the rule that every unit of a batch gets a label are unchanged. |
+| 7 | 2026-12-26 | Made before any drawn unit was written or shown, and before anything was labelled or scored. **Graph semantics is fixed at its text as merged with [PR 196](https://github.com/zestfuldevelopment/zexplore/pull/196),** which is later than the frozen engine, plus one clarification of an example. **Where one TypeScript import can reach several files, the label has one reference for each,** and the site belongs to the whole answers about each. The reason: the source doesn't say which file runs, so either one alone would be a wrong label, and the older text would hide such a miss, because the frozen engine was written to it. For D and E this can only make a floor harder to meet. In A it works both ways: a link to the second file, which a single label would have counted as wrong, is right. A link in A with stronger evidence than `inferred` is right there too, which is lenient towards the frozen engine, so the report counts those draws on their own and gives the result of A also with them counted as wrong; the floor is unchanged. B, which has no floor, finds such a unit only if every file is linked. The report counts these units on their own. Also: the models are named; to start, the weekly Gemini limit needs room for the 10 million tokens; the sessions that may not see the sample before scoring are named by what they do; and the check after 20 units gets the token counts of every call, because `tokens.txt` has one total for each session and cannot show how the cost grows. The quotas, the floors, the order of the draw and the limits on tokens are unchanged. |
