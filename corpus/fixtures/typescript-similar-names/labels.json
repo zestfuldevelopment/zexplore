@@ -976,6 +976,15 @@
         {"symbol": "src/source.ts#MemorySource", "depth": 1, "certainty": "certain"},
         {"symbol": "src/source.ts#MemorySource.read", "depth": 1, "certainty": "certain"}
       ]}
+    },
+    {
+      "id": "path-diamond", "operation": "path",
+      "subject": "src/loader.ts#start", "destination": "src/config.ts#parseConfig",
+      "expected": {"completeness": "complete", "blockers": [], "results": [
+        {"edge": "e14", "symbol": "src/loader.ts#load", "depth": 1, "certainty": "certain"},
+        {"edge": "e12", "symbol": "src/config.ts#parseConfig", "depth": 2, "certainty": "certain"}
+      ]},
+      "note": "Both load and reload call the current parser. The definition of load comes first, so its two-step path wins."
     }
   ]
 }

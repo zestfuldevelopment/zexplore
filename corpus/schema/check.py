@@ -144,6 +144,38 @@ def traverse(edges, start, depth, direction):
     return {s: (d, "certain" if s in certain else "possible") for s, d in distances(False).items()}
 
 
+def path_answer(edges, start, destination, position):
+    """EXP-ACC-007. First layer with a path, then certainty, then result order."""
+    calls = [e for e in edges if e["kind"] == "calls"]
+    frontier = [(start, True, [])]
+    seen, expanded = set(), set()
+    while frontier:
+        children = []
+        for source, certain, steps in frontier:
+            expanded.add(source)
+            choices = [(target, e) for e in calls if e["from"] == source
+                       for target in {e["to"], *e.get("candidates", [])} - {None}]
+
+            def order(choice):
+                target, e = choice
+                site = e["site"]
+                return position(target), path_key(site["file"]), site["line"], site["column"], int(e["id"][1:])
+
+            for target, e in sorted(choices, key=order):
+                how = reaches(e, target)
+                state = target, certain and how == "certain"
+                if state in seen:
+                    continue
+                seen.add(state)
+                step = {"edge": e["id"], "symbol": target, "depth": len(steps) + 1, "certainty": how}
+                children.append((*state, steps + [step]))
+        paths = [(certain, steps) for symbol, certain, steps in children if symbol == destination]
+        if paths:
+            return max(paths, key=lambda path: path[0])[1], expanded
+        frontier = children
+    return [], expanded
+
+
 def blocked_otherwise(labels, asked):
     """Whether something that is no edge keeps an answer partial. `asked` holds the symbols whose users it lists."""
     names = {s["name"] for s in labels["symbols"] if s["id"] in asked}
@@ -177,6 +209,9 @@ def expected_answer(labels, query):
         results = [{"edge": e["id"]} for e in hits]
         asked = {query["subject"]}
         blockers = may_reach(asked)
+    elif operation == "path":
+        results, expanded = path_answer(edges, query["subject"], query["destination"], position)
+        blockers = [e for e in uncertain if e["from"] in expanded]
     else:
         found = traverse(edges, query["subject"], query["depth"], operation)
         order = sorted(found, key=lambda s: (found[s][0], position(s)))
@@ -294,6 +329,8 @@ def check_labels(manifest, labels, contents):
     for q in labels["queries"]:
         if q.get("subject") is not None and q["subject"] not in symbols:
             errors.append(f"query {q['id']}: unknown subject")
+        elif q.get("destination") is not None and q["destination"] not in symbols:
+            errors.append(f"query {q['id']}: unknown destination")
         elif q["expected"] != (actual := expected_answer(labels, q)):
             errors.append(f"query {q['id']}: edges give {json.dumps(actual)}")
     return errors
@@ -368,6 +405,25 @@ def self_test(directory):
             "why": "name_in_string", "site": d["labels"]["edges"][first_exact]["site"]}])), "is not labelled as a string"),
         ("unknown field", edit(lambda d: d["manifest"].update(extra=1)), "manifest.schema.json"),
     ]
+    for i, q in enumerate(labels["queries"]):
+        if q["operation"] != "path":
+            continue
+
+        def change_step(documents, i=i):
+            step = documents["labels"]["queries"][i]["expected"]["results"][0]
+            step["certainty"] = "possible" if step["certainty"] == "certain" else "certain"
+
+        def change_end(documents, i=i):
+            documents["labels"]["queries"][i]["destination"] = "absent.py#other"
+
+        def change_status(documents, i=i):
+            answer = documents["labels"]["queries"][i]["expected"]
+            answer["completeness"] = "partial" if answer["completeness"] == "complete" else "complete"
+
+        cases.append((q["id"] + " unknown endpoint", edit(change_end), "unknown destination"))
+        cases.append((q["id"] + " wrong status", edit(change_status), "edges give"))
+        if q["expected"]["results"]:
+            cases.append((q["id"] + " wrong step", edit(change_step), "edges give"))
     dispatch = next((i for i, e in enumerate(labels["edges"]) if e["resolution"] == "dispatch"), None)
     if dispatch is not None:
         def hide_implementation(documents):

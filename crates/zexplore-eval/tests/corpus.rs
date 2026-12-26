@@ -237,6 +237,29 @@ fn exp_acc_001_a_named_module_is_a_definition() {
     assert_eq!(report.status, Status::Pass, "{:?}", report.problems);
 }
 
+/// EXP-ACC-007 and EXP-COV-003. No open calls anywhere in this fixture.
+/// Only parse_all calls parse. An empty answer holds in one direction.
+#[test]
+fn exp_acc_007_verified_absence_depends_on_the_direction() {
+    let dir = fixture();
+    let path = root(&dir).join("labels.json");
+    let mut labels: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    labels["queries"] = json!([{
+        "id": "no-path", "operation": "path",
+        "subject": "src/lib.rs#parse", "destination": "src/lib.rs#parse_all",
+        "expected": {"completeness": "complete", "blockers": [], "results": []}
+    }]);
+    std::fs::write(&path, labels.to_string()).unwrap();
+    assert_eq!(check(&dir).status, Status::Pass);
+    labels["queries"][0]["subject"] = json!("src/lib.rs#parse_all");
+    labels["queries"][0]["destination"] = json!("src/lib.rs#parse");
+    std::fs::write(&path, labels.to_string()).unwrap();
+    failed(&dir, "no-path: the edges give");
+    labels["queries"][0]["destination"] = json!("src/lib.rs#absent");
+    std::fs::write(&path, labels.to_string()).unwrap();
+    failed(&dir, "arguments do not fit");
+}
+
 /// The project's own fixtures, checked from this checkout alone.
 #[test]
 fn exp_plat_001_every_project_fixture_passes() {
