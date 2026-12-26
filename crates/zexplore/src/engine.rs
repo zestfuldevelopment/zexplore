@@ -10,7 +10,7 @@
 //!
 //! A text search reads the files on disk. The index keeps no text, and it says which bytes to
 //! expect.
-use crate::records::{Modules, Subject, Wanted, may_name, module_name, without_record};
+use crate::records::{Modules, Places, Subject, Wanted, may_name, module_name, without_record};
 use crate::request::{Accepted, Limits, Query};
 use crate::result::{
     Answer, Citation, Declaration, FailureCode, Gap, QueryResult, Reference, Symbol, TextMatch,
@@ -41,7 +41,7 @@ use zexplore_syntax::evidence::{Evidence, EvidenceClass, Producer};
 use zexplore_syntax::facts::{Gaps, Language, Lines, Position, SiteKind, SymbolKind};
 use zexplore_syntax::lang::Grammar;
 use zexplore_syntax::resolve;
-use zexplore_syntax::written::default_exports;
+use zexplore_syntax::written::Written;
 
 #[path = "callers.rs"]
 mod callers;
@@ -67,8 +67,8 @@ pub struct Engine {
 thread_local! {
     /// Lets a test stop a callee query when it starts checking a class.
     static CHECKING_CLASS: Cell<bool> = const { Cell::new(false) };
-    /// The files that were parsed for their default export, so that a test can count them.
-    static PARSED_FOR_DEFAULT: std::cell::RefCell<Vec<String>> =
+    /// The files whose default exports were taken from the index, so that a test can count them.
+    static READ_FOR_DEFAULT: std::cell::RefCell<Vec<String>> =
         const { std::cell::RefCell::new(Vec::new()) };
 }
 
@@ -1178,10 +1178,10 @@ impl Work<'_> {
                     continue;
                 }
                 if !self.default_exports.contains_key(&path) {
-                    let outside;
-                    let bytes = match self.elsewhere.indexed.get(&path) {
+                    // The file is read, so that a change in it is seen.
+                    match self.elsewhere.indexed.get(&path) {
                         Some(Entry::File { sha256 }) => {
-                            outside =
+                            let outside =
                                 self.engine
                                     .worktree
                                     .bytes_with_budget(&path, sha256, self.budget);
@@ -1189,19 +1189,18 @@ impl Work<'_> {
                                 return Err(Stop::Budget);
                             }
                             // One that changed meanwhile may export it now.
-                            let Some(bytes) = &outside else {
+                            if outside.is_none() {
                                 self.moved.set(true);
                                 return Ok(true);
-                            };
-                            bytes
+                            }
                         }
                         // A changed file outside keeps the answer from being complete anyway.
                         _ if !self.scope.contains(&path) => return Ok(true),
-                        _ => self.bytes(&path)?,
-                    };
-                    let found = default_exports(grammar, bytes);
+                        _ => _ = self.bytes(&path)?,
+                    }
+                    let found = self.view.default_export_places(&path)?;
                     #[cfg(test)]
-                    PARSED_FOR_DEFAULT.with_borrow_mut(|parsed| parsed.push(path.clone()));
+                    READ_FOR_DEFAULT.with_borrow_mut(|read| read.push(path.clone()));
                     self.default_exports.insert(path.clone(), found);
                 }
                 let mut exported = self.default_exports[&path].iter().cloned();
@@ -1281,13 +1280,17 @@ impl Work<'_> {
             .indexed
             .keys()
             .filter(|p| Grammar::from_path(p).is_some());
-        let look = |path: &str, bytes: &[u8]| wanted.places(Grammar::from_path(path)?, bytes);
+        let rows = self.view.written(wanted.names())?;
+        let look = |path: &str, bytes: &[u8]| {
+            let written = wanted.at(Grammar::from_path(path)?, bytes, rows.get(path)?);
+            (!written.is_empty()).then_some(written)
+        };
         let (mut missing, mut skipped) = (vec![], vec![]);
         // If the search does not see the definition, it does not see the other places either.
         let mut sees_definition = false;
         for (path, looked) in self.look_at(code.cloned().collect(), look) {
-            let places = match looked {
-                Looked::At(Some(places)) => places,
+            let written = match looked {
+                Looked::At(Some(written)) => written,
                 Looked::At(None) => continue,
                 // The caller names the limit.
                 Looked::Late => return Ok(Unrecorded::default()),
@@ -1296,6 +1299,10 @@ impl Work<'_> {
                     continue;
                 }
                 Looked::Changed => return Err(Stop::Changed(path)),
+            };
+            // The caller names the limit.
+            let Some(places) = self.with_facts(&path, written)? else {
+                return Ok(Unrecorded::default());
             };
             sees_definition |=
                 path == subject.path && places.written.iter().any(|w| w.at == subject.name.at);
@@ -1352,6 +1359,16 @@ impl Work<'_> {
         })
     }
 
+    /// The written places of a file with its facts, which say what the parser saw there. `None`
+    /// once the request has to stop.
+    fn with_facts(&self, path: &str, written: Vec<Written>) -> Result<Option<Places>, Stop> {
+        if self.budget.stop().is_some() {
+            return Ok(None);
+        }
+        let facts = self.view.file_facts(path)?;
+        Ok(Some(Places { written, facts }))
+    }
+
     /// Whether a file in the grant that the request leaves out may give the subject another name,
     /// in a form that its resolver does not know or in a language that has none. The requested files
     /// can then use that name, and nothing in them says so. The answer does not name such a place.
@@ -1382,9 +1399,13 @@ impl Work<'_> {
                 _ => None,
             })
             .collect();
+        let rows = self.view.written(wanted.names())?;
         let looked = look_at(&self.engine.worktree, &files, self.budget, |path, bytes| {
             match Grammar::from_path(path) {
-                Some(grammar) => wanted.places(grammar, bytes).map(Ok),
+                Some(grammar) => {
+                    let written = wanted.at(grammar, bytes, rows.get(path)?);
+                    (!written.is_empty()).then_some(Ok(written))
+                }
                 None => {
                     let may_be = may_name(names, bytes)
                         || is_named(bytes)
@@ -1395,12 +1416,16 @@ impl Work<'_> {
         });
         self.note_changes(&looked);
         for ((path, _), looked) in files.iter().zip(looked) {
-            let places = match looked {
-                Looked::At(Some(Ok(places))) => places,
+            let written = match looked {
+                Looked::At(Some(Ok(written))) => written,
                 Looked::At(None) => continue,
                 // The caller names the limit.
                 Looked::Late => return Ok(false),
                 Looked::At(Some(Err(()))) | Looked::TooLarge | Looked::Changed => return Ok(true),
+            };
+            // The caller names the limit.
+            let Some(places) = self.with_facts(path, written)? else {
+                return Ok(false);
             };
             let calls = places.facts.sites.iter();
             let calls: BTreeSet<_> = calls

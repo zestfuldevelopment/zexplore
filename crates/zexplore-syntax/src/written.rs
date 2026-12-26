@@ -263,12 +263,6 @@ fn default_values(tree: &Tree) -> Vec<Range<Position>> {
     found.into_iter().map(place).collect()
 }
 
-/// A file with the escapes of its language decoded all at once. A name that [`written`] finds only
-/// by decoding a string or an identifier is in it.
-pub fn unescaped(grammar: Grammar, source: &[u8]) -> String {
-    decode(&String::from_utf8_lossy(source), grammar.language())
-}
-
 /// A text of any kind with the escapes of JavaScript decoded.
 pub fn without_escapes(text: &str) -> String {
     decode(text, Language::TypeScript)

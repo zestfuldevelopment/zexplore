@@ -162,7 +162,7 @@ fn check_call_budget(project: &Project, accepted: Accepted, expected: &[(&str, u
     // For callees the next read checks the class at depth two.
     let bytes = compared + extra;
     assert!(compared > 0 && bytes < probe.bytes_read());
-    PARSED_FOR_DEFAULT.take();
+    READ_FOR_DEFAULT.take();
     CHECKING_CLASS.take();
     let budget = Budget::new(None, Some(bytes), None);
     let result = project.engine.answer_with_budget(
@@ -172,7 +172,7 @@ fn check_call_budget(project: &Project, accepted: Accepted, expected: &[(&str, u
         &budget,
     );
     assert_eq!(result.status, Status::Partial, "{result:?}");
-    let parsed_files = PARSED_FOR_DEFAULT.take();
+    let parsed_files = READ_FOR_DEFAULT.take();
     assert!(
         gaps(&result).contains(&limit("bytes_read")),
         "{scoped}: {result:?}"
@@ -192,7 +192,7 @@ fn check_call_budget(project: &Project, accepted: Accepted, expected: &[(&str, u
         if outgoing {
             CHECKING_CLASS.get()
         } else {
-            PARSED_FOR_DEFAULT.with_borrow(|files| !files.is_empty())
+            READ_FOR_DEFAULT.with_borrow(|files| !files.is_empty())
         }
     };
     let started = Instant::now();
@@ -212,7 +212,7 @@ fn check_call_budget(project: &Project, accepted: Accepted, expected: &[(&str, u
             .engine
             .answer_with_budget("wall".into(), accepted.clone(), started, &budget);
     assert!(reached(), "{result:?}");
-    PARSED_FOR_DEFAULT.take();
+    READ_FOR_DEFAULT.take();
     CHECKING_CLASS.take();
     assert_eq!(result.status, Status::Partial, "{result:?}");
     assert!(gaps(&result).contains(&limit("wall_ms")), "{result:?}");
@@ -224,7 +224,7 @@ fn check_call_budget(project: &Project, accepted: Accepted, expected: &[(&str, u
             .engine
             .answer_with_budget("cancelled".into(), accepted, Instant::now(), &budget);
     assert!(reached(), "{result:?}");
-    PARSED_FOR_DEFAULT.take();
+    READ_FOR_DEFAULT.take();
     CHECKING_CLASS.take();
     assert_eq!(result.status, Status::Cancelled, "{result:?}");
     assert!(result.answer.is_none());

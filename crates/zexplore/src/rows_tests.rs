@@ -8,13 +8,14 @@ use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
+use unicode_normalization::UnicodeNormalization;
 use zexplore_index::data::is_in_name;
 use zexplore_index::store::Reader;
 use zexplore_index::update::{Allowed, Updater};
 use zexplore_index::worktree::{Entry, Scope, Worktree};
 use zexplore_syntax::facts::Language;
-use zexplore_syntax::lang::Grammar;
-use zexplore_syntax::written::{Written, at_spots, default_exports, written};
+use zexplore_syntax::lang::{Grammar, extract};
+use zexplore_syntax::written::{Written, default_exports, written};
 
 /// An index of the files in a folder, and the folder for it.
 struct Indexed {
@@ -92,18 +93,8 @@ impl Indexed {
             let rows = view.written(wanted.names()).unwrap();
             for (path, grammar, bytes) in &code {
                 let spots = rows.get(path).map_or(&[][..], Vec::as_slice);
-                // A question parses only a file that the pre-filter keeps, and whole
-                // repositories are too large to parse each file for each question.
-                if spots.is_empty() && !wanted.may_write(*grammar, bytes) {
-                    continue;
-                }
-                let kept = at_spots(*grammar, bytes, spots, &is_name);
+                let kept = wanted.at(*grammar, bytes, spots);
                 let parsed = in_order(written(*grammar, bytes, &is_name));
-                // The pre-filter must not be what hides a place that a row has.
-                assert!(
-                    parsed.is_empty() || wanted.may_write(*grammar, bytes),
-                    "{path}"
-                );
                 if in_order(kept.clone()) != parsed {
                     differences.push(format!(
                         "{path}, {names:?}\nrows: {kept:?}\nparser: {parsed:?}"
@@ -112,6 +103,9 @@ impl Indexed {
             }
         }
         for (path, grammar, bytes) in &code {
+            if view.file_facts(path).unwrap() != extract(*grammar, bytes) {
+                differences.push(format!("{path}: other facts"));
+            }
             if grammar.language() == Language::TypeScript {
                 let kept = view.default_export_places(path).unwrap();
                 let parsed = default_exports(*grammar, bytes);
@@ -137,6 +131,21 @@ impl Indexed {
         }
         names.remove("");
         names
+    }
+}
+
+impl Indexed {
+    /// The files in which the rows give a place for the name.
+    fn found(&self, name: &str) -> BTreeSet<String> {
+        let wanted = Wanted::new(&BTreeSet::from([name.to_owned()]));
+        let mut reader = Reader::open(&self.updater.index, &self.updater.configuration()).unwrap();
+        let rows = reader.view().unwrap().written(wanted.names()).unwrap();
+        let code = self.code().into_iter();
+        let found = code.filter(|(path, grammar, bytes)| {
+            let spots = rows.get(path).map_or(&[][..], Vec::as_slice);
+            !wanted.at(*grammar, bytes, spots).is_empty()
+        });
+        found.map(|(path, ..)| path).collect()
     }
 }
 
@@ -251,8 +260,8 @@ fn exp_perf_001_a_missing_or_wrong_row_is_seen() {
 }
 
 /// For whole repositories, which take too long for every run. Set `ZEXPLORE_ROWS_ROOTS` to their
-/// folders, separated as in `PATH`, and run in release. The names are asked in 32 groups, and each
-/// with a character outside ASCII alone as well.
+/// folders, separated as in `PATH`, and run in release. The names are asked in 32 groups, and those
+/// with a character outside ASCII in 8 more, as each question parses each file.
 #[test]
 #[ignore = "takes whole repositories, which are not part of this one"]
 fn exp_perf_001_the_rows_of_whole_repositories_are_the_places_that_the_parser_finds() {
@@ -260,12 +269,14 @@ fn exp_perf_001_the_rows_of_whole_repositories_are_the_places_that_the_parser_fi
     for root in std::env::split_paths(&roots) {
         let project = Indexed::at(&root, Indexed::folder());
         let names = project.names();
-        let mut asked = vec![BTreeSet::new(); 32];
+        let mut asked = vec![BTreeSet::new(); 40];
         for (n, name) in names.iter().enumerate() {
             asked[n % 32].insert(name.clone());
         }
-        let other = names.iter().filter(|name| !name.is_ascii()).cloned();
-        asked.extend(one_by_one(other.collect()));
+        // The others in smaller groups too: their lookup takes more keys than the name.
+        for (n, name) in names.iter().filter(|name| !name.is_ascii()).enumerate() {
+            asked[32 + n % 8].insert(name.clone());
+        }
         let differences = project.differences(&asked);
         println!(
             "{}: {} code files, {} names, {} questions, {} differences",
@@ -280,5 +291,87 @@ fn exp_perf_001_the_rows_of_whole_repositories_are_the_places_that_the_parser_fi
             "{:#?}",
             &differences[..differences.len().min(5)]
         );
+    }
+}
+
+/// EXP-COV-003, ZEXP-153: a name is found however an escape spells it, beside any other escape, and
+/// a longer word or a colour code is no name.
+#[test]
+fn exp_cov_003_a_name_spelled_with_escapes_is_found_through_the_rows() {
+    let found = [
+        ("parse", "py", r"x = '\x70arse'"),
+        ("parse", "py", r"x = '\160arse'"),
+        ("parse", "py", r"x = '\u0070arse'"),
+        ("parse", "py", r"x = '\U00000070arse'"),
+        ("parse", "py", r"x = '\N{LATIN SMALL LETTER P}arse'"),
+        ("parse", "py", "x = 'pa\\\nrse'"),
+        ("parse", "py", "# \\N{\nx = '\\x70arse'\n# }\n"),
+        ("parse", "ts", r"const x = '\x70arse';"),
+        ("parse", "ts", r"const x = '\u{70}arse';"),
+        ("parse", "ts", r"const x = p\u0061rse;"),
+        ("parse", "ts", r"const x = p\u{61}rse;"),
+        ("parse", "ts", "// \\u{\nconst x = '\\x70arse';\n// }\n"),
+        ("parse", "ts", r"const x = 'p\a\x72se';"),
+        ("parse", "tsx", r"<a b=0\uff50arse"),
+        // A letter outside ASCII may be only named, and `\N{..}` then says no more than that.
+        (
+            "café",
+            "py",
+            r"x = 'caf\N{LATIN SMALL LETTER E WITH ACUTE}'",
+        ),
+        ("α", "py", r"x = '\N{GREEK SMALL LETTER ALPHA}'"),
+        ("α", "py", r"x = b'\N{BULLET}.é'"),
+        ("pé", "py", r"x = '\uff50é#\160'"),
+    ];
+    let not_found = [
+        ("parse", "py", r"x = '\x70arsed'"),
+        ("parse", "py", r"x = '\x1b[31mred\x1b[0m'"),
+        ("parse", "ts", r"const x = '\u001b[31mred';"),
+    ];
+    for (wanted, cases) in [(true, &found[..]), (false, &not_found[..])] {
+        for (name, extension, text) in cases {
+            let path = format!("x.{extension}");
+            let project = Indexed::new(&[(&path, text)]);
+            assert_eq!(!project.found(name).is_empty(), wanted, "{text:?}");
+        }
+    }
+}
+
+/// EXP-COV-003, ZEXP-153: where a character whose normal form is an ASCII letter, digit or `_`
+/// spells that letter of a name that a string writes, the string is found under the name.
+#[test]
+fn exp_cov_003_a_letter_spelled_in_another_form_is_found_through_the_rows() {
+    let outside = (0x80..=u32::from(char::MAX)).filter_map(char::from_u32);
+    let spellings = outside.filter_map(|c| {
+        let normal: String = std::iter::once(c).nfkc().collect();
+        let mut letters = normal.chars();
+        let (Some(letter), None) = (letters.next(), letters.next()) else {
+            return None;
+        };
+        let is_part = letter.is_ascii_alphanumeric() || letter == '_';
+        (is_in_name(c) && is_part).then_some((c, letter))
+    });
+    let spellings: Vec<(char, char)> = spellings.collect();
+    assert!(spellings.len() > 900, "{}", spellings.len());
+    let text: String = spellings
+        .iter()
+        .map(|(c, _)| format!("f(x, 'q\\U{:08x}q')\n", u32::from(*c)))
+        .collect();
+    let project = Indexed::new(&[("x.py", &text)]);
+    let mut reader =
+        Reader::open(&project.updater.index, &project.updater.configuration()).unwrap();
+    let view = reader.view().unwrap();
+    let letters: BTreeSet<char> = spellings.iter().map(|(_, letter)| *letter).collect();
+    for letter in letters {
+        let name = format!("q{letter}q");
+        let wanted = Wanted::new(&BTreeSet::from([name.clone()]));
+        let rows = view.written(wanted.names()).unwrap();
+        let found = wanted.at(Grammar::Python, text.as_bytes(), &rows["x.py"]);
+        let lines: BTreeSet<u32> = found.iter().map(|place| place.at.line).collect();
+        for (n, (c, spelled)) in spellings.iter().enumerate() {
+            if *spelled == letter {
+                assert!(lines.contains(&(n as u32 + 1)), "{name}: {c:?}");
+            }
+        }
     }
 }

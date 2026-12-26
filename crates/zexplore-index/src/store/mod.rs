@@ -429,6 +429,10 @@ impl View<'_> {
     ) -> Result<std::collections::BTreeMap<String, Vec<Spot>>, OpenError> {
         tables::written(&self.tx, names)
     }
+    /// What the parser saw in a code file, as it was indexed.
+    pub fn file_facts(&self, path: &str) -> Result<FileFacts, OpenError> {
+        tables::file_facts(&self.tx, path)
+    }
     /// The default exports of a file, as [`zexplore_syntax::written::default_exports`] says them.
     pub fn default_export_places(
         &self,

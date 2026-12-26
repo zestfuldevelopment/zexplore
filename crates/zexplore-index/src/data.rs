@@ -182,13 +182,6 @@ pub fn identifiers(text: &str) -> BTreeSet<String> {
     found.into_iter().map(form).collect()
 }
 
-/// Whether a character outside ASCII can stand for a part of an ASCII name: the form that
-/// [`identifiers`] compares has a letter, a digit, `_` or `$` of ASCII in it.
-pub fn may_spell_ascii(c: char) -> bool {
-    let mut normal = std::iter::once(c).nfkc();
-    normal.any(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '$'))
-}
-
 /// Whether a character can stand in a name. Zero-width joiners can in TypeScript.
 pub fn is_in_name(c: char) -> bool {
     is_xid_continue(c) || matches!(c, '$' | '\u{200c}' | '\u{200d}')

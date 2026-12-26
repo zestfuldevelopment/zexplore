@@ -1945,6 +1945,15 @@ pub(super) fn outgoing_calls(
     Ok(calls)
 }
 
+pub(super) fn file_facts(db: &Connection, path: &str) -> Result<FileFacts, OpenError> {
+    let mut find =
+        db.prepare_cached("SELECT facts FROM file WHERE path = ? AND facts IS NOT NULL")?;
+    let mut rows = find.query([path])?;
+    let row = rows.next()?;
+    let row = row.ok_or_else(|| OpenError::Damaged(format!("no facts of {path}")))?;
+    unpack(row.get_ref(0)?.as_blob().map_err(damaged)?)
+}
+
 pub(super) fn type_only_sites(
     db: &Connection,
     path: &str,
