@@ -391,20 +391,33 @@ fn wait_for(
     budget: Option<&Budget>,
     pipes: mpsc::Receiver<()>,
 ) -> io::Result<ExitStatus> {
-    if let Some(budget) = budget {
-        let mut open = 2;
-        while open > 0 {
-            if budget.stop().is_some() {
-                return Err(io::ErrorKind::TimedOut.into());
-            }
-            match pipes.recv_timeout(budget.remaining(Duration::from_millis(5))) {
-                Ok(()) => open -= 1,
-                Err(RecvTimeoutError::Timeout) => {}
-                Err(RecvTimeoutError::Disconnected) => return Err(io::ErrorKind::BrokenPipe.into()),
-            }
+    let Some(budget) = budget else {
+        return child.wait();
+    };
+    let mut open = 2;
+    while open > 0 {
+        if budget.stop().is_some() {
+            return Err(io::ErrorKind::TimedOut.into());
+        }
+        match pipes.recv_timeout(budget.remaining(Duration::from_millis(5))) {
+            Ok(()) => open -= 1,
+            Err(RecvTimeoutError::Timeout) => {}
+            Err(RecvTimeoutError::Disconnected) => return Err(io::ErrorKind::BrokenPipe.into()),
         }
     }
-    child.wait()
+    // Both readers usually finish as Git exits. A child can close its output
+    // early, so even after EOF the reap must stay bounded by the budget.
+    let mut interval = Duration::from_micros(100);
+    loop {
+        if let Some(status) = child.try_wait()? {
+            return Ok(status);
+        }
+        if budget.stop().is_some() {
+            return Err(io::ErrorKind::TimedOut.into());
+        }
+        std::thread::sleep(budget.remaining(interval));
+        interval = Duration::from_millis(5);
+    }
 }
 
 fn digest_of(path: &Path) -> Option<Sha256> {
@@ -426,10 +439,13 @@ mod tests {
 
     #[test]
     fn exp_res_004_a_git_command_cannot_wait_past_the_deadline() {
-        let now = std::time::Instant::now();
-        let budget = Budget::until(Some(now + Duration::from_millis(100)));
-        let error = capture(Command::new("sleep").arg("10"), Some(&budget), None).unwrap_err();
-        assert_eq!(error.kind(), io::ErrorKind::TimedOut);
-        assert!(now.elapsed() < Duration::from_secs(5));
+        for script in ["exec sleep 10", "exec 1>&- 2>&-; exec sleep 10"] {
+            let now = std::time::Instant::now();
+            let budget = Budget::until(Some(now + Duration::from_millis(100)));
+            let error =
+                capture(Command::new("sh").args(["-c", script]), Some(&budget), None).unwrap_err();
+            assert_eq!(error.kind(), io::ErrorKind::TimedOut, "{script}");
+            assert!(now.elapsed() < Duration::from_secs(5), "{script}");
+        }
     }
 }
