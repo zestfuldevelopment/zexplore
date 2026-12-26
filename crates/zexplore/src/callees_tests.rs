@@ -234,7 +234,7 @@ fn exp_acc_005_callees_against_every_label() {
             }
         }
     }
-    assert_eq!((count, pairs), (172, 108));
+    assert_eq!((count, pairs), (194, 113));
     eprintln!(
         "{count} questions, {complete} complete, {found}/{pairs} pairs present in both directions, {} absent in both",
         pairs - found

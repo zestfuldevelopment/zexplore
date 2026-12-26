@@ -1,0 +1,40 @@
+{
+  "schema_version": 1,
+  "id": "rust-impact",
+  "description": "parse and parse_line reach an attributed test with no test prefix.",
+  "requirements": [
+    "EXP-COV-001",
+    "EXP-PLAT-001",
+    "EXP-COV-002",
+    "EXP-COV-003",
+    "EXP-ACC-003",
+    "EXP-ACC-004",
+    "EXP-DET-001"
+  ],
+  "languages": [
+    "rust"
+  ],
+  "source": {
+    "type": "embedded",
+    "root": "files"
+  },
+  "file_count": 1,
+  "tree_sha256": "97d0ba14cc647e4c8965a3946022bcb265054bd9ad1f8d53d86e4d1a90bbb118",
+  "files": [
+    {
+      "path": "lib.rs",
+      "bytes": 151,
+      "sha256": "05c014aee33c46745eec16b4b4ac35ac9d1d3fe37ee55581448608833d8f5acb",
+      "line_endings": "lf",
+      "language": "rust",
+      "role": "source"
+    }
+  ],
+  "excluded": [],
+  "filesystem": {
+    "requires_case_sensitive": false,
+    "requires_unicode_preserving": false,
+    "requires_symlinks": false,
+    "longest_path_bytes": 6
+  }
+}
