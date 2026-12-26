@@ -593,6 +593,12 @@ A load counts like an import: `require("@/first")`, `import_module("first")` or 
 - a name in a compressed file outside the folder, or the import of a whole module in a compiled one
 - an import that gets its file from a tool under a name that no file or folder here has, such as a bundler's alias `#kit` for `src/tools.ts`
 
+#### Limits on mentions
+
+Group mentions by file and kind. Give the citation once and list the places as pairs of line and byte column. By default, `limits.mentions` allows **300 places in total** across strings and data files that themselves make the answer partial (`name_in_string` or `name_in_data_file`). Keep all comments and other mentions, even if the answer is partial for another reason. A cut forces the written-place statement to false. Report the omitted places in the count and the first ones in the sample. The ordinary `results` limit is independent.
+
+The full list can be large. For example, at depth one the part kept in full for `a` in Django was estimated at about 360 kB of compact JSON. That is no upper bound. The request limits on bytes read and elapsed time do not cap the size of the answer. Use depth one for callers and narrow the scope to reduce it. ZE-M3 adds a limit on output tokens.
+
 #### Reading the written-place labels
 
 [The EXP-COV-004 cases](../../corpus/fixtures/written-places.json) ask about `parse`. In the starting pair, `load` calls `parse` and `load_all` calls `parse_all`. The latter is never a use of the former. Two answers can account for every written place and still leave other uses possible.
@@ -620,7 +626,7 @@ Each case builds its own project from the named files. Start with `defaults`, re
 
 For the three long lists, append `repeat.line` to the source `repeat.count` times, with LF after each copy. Each copy writes the name once. The `group` label describes one citation for the file and kind, with one place on every line from `first_line` through `last_line` at the given byte column. Compare every pair, the number shown and the total before applying the limit.
 
-All three cases set `limits.mentions` explicitly to 300. The limit applies only to places that themselves make the answer partial through `name_in_string` or `name_in_data_file`. Keep all other places even when another cause makes the answer partial. Both the 1,001 comments and the 1,001 longer messages remain visible in their respective complete answers. The third project has 1,001 strings containing just the name, which already make the answer partial. Show 300, say false, count exactly 701 omissions and list the first 20. The ordinary results limit is independent.
+All three cases set `limits.mentions` explicitly to its default of 300. Both the 1,001 comments and the 1,001 longer messages remain visible in their respective complete answers. The third project has 1,001 strings containing just the name, which already make the answer partial. Show 300, say false, count exactly 701 omissions and list the first 20.
 
 These cases vary the state of a project between indexing and asking. They have their own counts and label digest in [the floors](../../corpus/fixtures/floors.json), separate from the inventories of fixed snapshots. The label checks run without an engine. Verification of the answers is pending.
 
