@@ -129,7 +129,6 @@ impl Indexed {
                 names.insert(place.name);
             }
         }
-        names.remove("");
         names
     }
 }

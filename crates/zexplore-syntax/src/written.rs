@@ -120,7 +120,8 @@ pub(crate) fn filed(grammar: Grammar, source: &[u8], tree: &Tree, facts: &FileFa
                 ..
             }
         );
-        let names = string_names(&found.name, annotated).filter(|name| !name.is_empty());
+        // The empty name too: a module can have it, and a question about its callers asks for it.
+        let names = string_names(&found.name, annotated);
         let names: BTreeSet<String> = names.map(str::to_owned).collect();
         all.extend(names.into_iter().map(|name| (name, found.spot(&file))));
     }
