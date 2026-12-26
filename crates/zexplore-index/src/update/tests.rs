@@ -974,3 +974,47 @@ fn exp_acc_006_the_digest_of_the_rules_changes_with_any_source() {
     dir.write("a/one.rs", " one() {}\n");
     assert_ne!(digest(), before);
 }
+
+/// EXP-ACC-003, EXP-DET-002. The same bytes at the same column can name a
+/// type before an edit and a value afterwards. Read both from the generation
+/// that supplies the incoming calls.
+#[test]
+fn exp_det_002_indexed_type_uses_and_calls_follow_an_edit() {
+    let initial = "class Parser {}\nlet item: Parser;\nfunction make() { return new Parser(); }\n";
+    let dir = Dir::new(&[("app.ts", initial)]);
+    let updater = dir.whole();
+    let check = |is_type: bool, count| {
+        updater.update(ANY).unwrap();
+        let mut reader = Reader::open(&updater.index, &updater.configuration()).unwrap();
+        let view = reader.view().unwrap();
+        let parser = view.definition("app.ts", "Parser").unwrap().unwrap();
+        let sites = view.references(parser.key).unwrap();
+        let types = view.type_only_sites("app.ts").unwrap();
+        assert_eq!(
+            sites[0].name.at,
+            zexplore_syntax::facts::Position {
+                line: 2,
+                column: 11
+            }
+        );
+        assert_eq!(types.contains(&sites[0].name.at), is_type);
+        assert_eq!(types.len(), usize::from(is_type));
+        assert!(view.type_only_sites("missing.ts").unwrap().is_empty());
+        let calls = view.incoming_calls(parser.key, |_| true).unwrap();
+        assert_eq!(calls.len(), count);
+        for call in calls {
+            assert!(call.declared && !call.open);
+            assert_eq!(call.site.from.as_deref(), Some("make"));
+        }
+    };
+    check(true, 1);
+    dir.write(
+        "app.ts",
+        "class Parser {}\nlet item= Parser;\nfunction make() { return item; }\n",
+    );
+    check(false, 0);
+    assert_same(&rows(&updater.index), &dir.clean(Scope::whole()), "value");
+    dir.write("app.ts", initial);
+    check(true, 1);
+    assert_same(&rows(&updater.index), &dir.clean(Scope::whole()), "type");
+}

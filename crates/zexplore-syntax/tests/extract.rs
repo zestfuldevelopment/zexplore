@@ -880,3 +880,62 @@ fn a_local_keeps_the_name_of_its_type_apart_from_the_arguments() {
         assert_eq!(found, Some((Some(name), full)), "{written:?}");
     }
 }
+
+/// EXP-ACC-003, EXP-COV-002. These declarations have no callers. The type
+/// annotation on line 4 cannot pass a value. The query on line 5 reads a
+/// value name. On line 6 only the first ParseMode is in a type position.
+#[test]
+fn exp_acc_003_type_only_is_proved_at_the_use() {
+    let ts = "class Parser {}\n\
+              function parse() {}\n\
+              enum ParseMode { Fast }\n\
+              let parser: Parser;\n\
+              type Callback = typeof parse;\n\
+              let mode: ParseMode = ParseMode.Fast;\n\
+              const saved = parse;\n";
+    for grammar in [Grammar::TypeScript, Grammar::Tsx] {
+        let f = facts(grammar, ts);
+        assert_eq!(f.gaps, Default::default());
+        let types = f.type_only_sites();
+        let places: Vec<_> = f
+            .sites
+            .iter()
+            .filter(|s| matches!(s.name.text.as_str(), "Parser" | "parse" | "ParseMode"))
+            .map(|s| (s.name.at.line, s.name.at.column, types.contains(&s.name.at)))
+            .collect();
+        assert_eq!(
+            places,
+            [
+                (4, 13, true),
+                (5, 24, false),
+                (6, 11, true),
+                (6, 23, false),
+                (7, 15, false)
+            ]
+        );
+    }
+}
+
+/// EXP-COV-002. A namespace prefix, a runtime base class and a computed
+/// property in a type must not be excused by the surrounding type syntax.
+#[test]
+fn exp_cov_002_type_context_is_not_enough() {
+    let ts = "namespace API { export class Parser {} }\n\
+              type Alias = API.Parser;\n\
+              class Runtime extends API.Parser {}\n\
+              type Factory = typeof API.Parser;\n\
+              type Fields = { [key]: string };\n";
+    let f = facts(Grammar::TypeScript, ts);
+    assert_eq!(f.gaps, Default::default());
+    let types = f.type_only_sites();
+    let at = zexplore_syntax::facts::Position {
+        line: 2,
+        column: 18,
+    };
+    assert_eq!(types, [at].into());
+    let broken = facts(Grammar::TypeScript, &format!("{ts}type Broken = ("));
+    assert!(broken.gaps.parse_errors > 0);
+    assert!(broken.type_only_sites().is_empty());
+    let py = facts(Grammar::Python, "def f(arg: Parser): pass\n");
+    assert!(py.type_only_sites().is_empty());
+}
