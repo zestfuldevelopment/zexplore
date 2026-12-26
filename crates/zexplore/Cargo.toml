@@ -17,5 +17,11 @@ sha2 = "0.10"
 zexplore-index = { path = "../zexplore-index" }
 zexplore-syntax = { path = "../zexplore-syntax" }
 
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_System_Console"] }
+
 [dev-dependencies]
 unicode-normalization = "0.1"

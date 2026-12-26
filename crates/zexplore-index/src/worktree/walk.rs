@@ -8,7 +8,8 @@ use ignore::gitignore::{Gitignore, GitignoreBuilder};
 
 use super::git::{SUBMODULE, Tree};
 use super::scope::Scope;
-use super::{Limit, Skipped, Why, read};
+use super::{Skipped, Why, read};
+use crate::budget::Budget;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Kind {
@@ -46,6 +47,7 @@ struct Walker<'a> {
     root: &'a Path,
     grant: &'a Scope,
     tracked: &'a Tree,
+    budget: &'a Budget,
     /// Whether ignore rules match without regard to case, as Git is set to.
     ignore_case: bool,
 }
@@ -60,12 +62,13 @@ pub(crate) fn walk(
     tracked: &Tree,
     outer_rules: &str,
     ignore_case: bool,
-    limit: &Limit,
+    budget: &Budget,
 ) -> Walk {
     let walker = Walker {
         root,
         grant,
         tracked,
+        budget,
         ignore_case,
     };
     let top = || Place {
@@ -90,7 +93,7 @@ pub(crate) fn walk(
     while !places.is_empty() {
         let parts = in_parallel(&places, 64, |part| {
             let (mut walk, mut below) = (Walk::default(), Vec::new());
-            for place in part.iter().take_while(|_| !limit.is_over()) {
+            for place in part.iter().take_while(|_| budget.stop().is_none()) {
                 walker.directory(place, &mut walk, &mut below);
             }
             (walk, below)
@@ -177,9 +180,7 @@ impl Walker<'_> {
         if !self.grant.contains(&path) {
             return None;
         }
-        let mut bytes = Vec::new();
-        let mut file = read::open(&self.on_disk(&path)).ok()?;
-        std::io::Read::read_to_end(&mut file, &mut bytes).ok()?;
+        let bytes = read::bytes(&self.on_disk(&path), Some(self.budget)).ok()?;
         Some(Arc::new(Rules {
             directory: directory.into(),
             matcher: matcher(&String::from_utf8_lossy(&bytes), self.ignore_case),
@@ -193,6 +194,9 @@ impl Walker<'_> {
     fn start(&self, mut place: Place, start: &str, walk: &mut Walk, below: &mut Vec<Place>) {
         let mut names = start.split('/').peekable();
         while let Some(name) = names.next() {
+            if self.budget.stop().is_some() {
+                return;
+            }
             let Ok(entries) = self.entries(&place.directory) else {
                 walk.found.push((start.into(), Kind::Unlisted));
                 return;

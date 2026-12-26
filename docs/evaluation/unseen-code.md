@@ -2,7 +2,7 @@
 
 [Requirements](../requirements.md) · [Verification](../verification-matrix.md) · [Graph semantics](../design/graph-semantics.md)
 
-**Plan, version 5. Nothing has been drawn, labelled or scored.** [What changed](#versions) is at the end. It covers part of the evidence for [EXP-ACC-001](../requirements.md#exp-acc-001), [EXP-ACC-002](../requirements.md#exp-acc-002) and [EXP-ACC-005](../requirements.md#exp-acc-005) in ZE-M1.
+**Plan, version 6. Nothing has been drawn, labelled or scored.** [What changed](#versions) is at the end. It covers part of the evidence for [EXP-ACC-001](../requirements.md#exp-acc-001), [EXP-ACC-002](../requirements.md#exp-acc-002) and [EXP-ACC-005](../requirements.md#exp-acc-005) in ZE-M1.
 
 The labelled fixtures are tiny, and the parser spike was tuned on them. Passing them shows no known error. This sample estimates how often the ZE-M1 engine is right on real code that nobody tuned it on. For each language it asks:
 
@@ -206,11 +206,21 @@ At 15% to 20% in TypeScript, the 10 symbols of D would give about 2 complete ans
 
 ### What the labellers see
 
-The labellers get A and B as one mixed list of positions. They are not told which draw a position came from, or what the engine said. The draw tool writes only positions. Its messages and errors never show engine output or name the draw. It hands out positions in batches, reads the labels, and says only whether more are needed. The first batch is made large enough, from the trial, that A and B rarely need another.
+The labellers get A and B as one mixed list of positions. They are not told which draw a position came from, or what the engine said. The draw tool writes only positions. Its messages and errors never show engine output or name the draw. It hands out positions in batches, reads the labels, and says only whether more are needed. How large the batches are is below.
+
+### Batches
+
+**The first batch of each repository has 90 draws of A, 200 names of B and 220 lines of C.** Every unit of a batch is labelled, also after its quota is full, so a batch that is too large costs more than one more round.
+
+- **When `next` says that more names are needed,** the next batch adds 100 names and 15 draws of A. The tool says "names" also when A is short, and not which of the two, because that would show where a unit came from.
+- **When it says that more lines are needed,** the next batch adds 100 lines. It names one shortage at a time, so explore-corpus adds the 100 lines to a batch for names too, if fewer than 20 lines in `settled.txt` hold a definition.
+- **A later batch goes through the same steps.** Its units have higher numbers. Each reader adds the entries for the new units to their file, keeps the earlier ones, and publishes the new digest before they see the other's.
+- **A labeller or a reader takes a repository's later batches in the session that they have,** until it holds about 200 units, so that a batch does not pay again for reading the rules.
 
 ## Labelling
 
 - Follow [graph semantics](../design/graph-semantics.md): kind, target, resolution and `requires`. Labels come from reading the source. A text search may find places to read. The output of zexplore, the spike, SCIP, a compiler or a language server may not be used.
+- **The lines of C are entered 30 or more to a reply,** from the sheet, which shows each line. A line is entered from the sheet alone only if it shows by itself whether a name is defined on it, as a call shows that none is, and `interface Options {` that one is. Otherwise the labeller first reads the file around it. So `name: string;` can be a field of an interface, a parameter, or a member of a type literal, which is no symbol. What is still undecided after that is `unsure`.
 - **Unresolvable and `dispatch` sites** are labelled as such, without a list of candidates. If the engine offered candidates there, explore-review judges those after scoring.
 - **Whole answers** list every site that names the symbol, including uses through import aliases and re-exports, which a search for the name misses.
 - **The second labeller runs on another model than the first,** in a new session for each repository, or in several if [the cost asks for it](#budget-and-start). In the first trial both ran on the same one, and agreed on 31 of 31 units, which proves little.
@@ -346,7 +356,7 @@ explore-corpus runs every command, in the one sealed folder of each repository: 
 | 2 | `check first`, `check second` | Each labeller corrects the errors in their own file. |
 | 3 | `compare units`, then `check reader-1`, `check reader-2` and `compare readers` | Both readers settle `sheets/differences.txt`, explore-review as `reader-1.txt` and explore-research as `reader-2.txt`. `check` prints the digest that they publish. explore-review alone checks `sheets/check.txt`. |
 | 4 | `check settled` | explore-corpus copies `first.txt` to `settled.txt`, and enters what the check corrected and everything from `reader-1.txt`. Where the readers disagree, the tool adds the decision in `reader-2.txt`. For a later batch, they add only the entries of the new units, so that earlier decisions stay. |
-| 5 | `next` | It refuses while second labels or readers' decisions are missing, because it can fix the labels. If places are to be looked at, explore-review alone opens `sheets/targets.txt` and answers in `targets.txt`. If more names or lines are needed, add a batch to `draw.json` and go back to step 1 with the new sheets. Repeat until it asks for answers in a folder, or in Rust until it says that everything is there. |
+| 5 | `next` | It refuses while second labels or readers' decisions are missing, because it can fix the labels. If places are to be looked at, explore-review alone opens `sheets/targets.txt` and answers in `targets.txt`. If more names or lines are needed, add a [batch](#batches) to `draw.json` and go back to step 1 with the new sheets. Repeat until it asks for answers in a folder, or in Rust until it says that everything is there. |
 | 6 | `folders`, then `check folder-first`, `check folder-second` | If `folders` says that there are too few, E stops here and step 7 is left out. Otherwise explore-corpus answers `sheets/folder.txt` as `folder-first.txt`, and the second labeller `sheets/folder-second.txt` as `folder-second.txt`. |
 | 7 | `compare folder`, then `check folder-reader-1`, `check folder-reader-2` and `compare folder-readers` | As in step 3, with `sheets/folder-differences.txt`, `folder-reader-1.txt` and `folder-reader-2.txt`. explore-review alone checks `sheets/folder-check.txt`. The result is `folder-settled.txt`, made as in step 4. |
 | 8 | `cost`, `claims`, then `check whole-first`, `check whole-second` | Only once step 7 is done in both repositories. If the [tokens are not enough](#budget-and-start), or `claims` says that there are too few, D stops here. Otherwise explore-corpus answers `sheets/whole.txt` as `whole-first.txt`, and the second labeller `sheets/whole-second.txt` as `whole-second.txt`. For each `same`, the check asks explore-corpus for one more symbol and adds it to the sheet. |
@@ -418,7 +428,7 @@ On 2026-12-23, in one pinned TypeScript repository, with a fresh helper on claud
 
 **What follows from it:** each entry repeats the marked name, the second labeller runs on another model, and two readers settle.
 
-**How the first labeller works:** a new helper for each repository and after about 200 units, because every reply reads the whole conversation again. We asked for 20 units in each reply. The second trial reached about 5 for names and 9 for lines, because looking up a name takes replies of its own. So the plan sets no number, and the estimate uses the measured 12,600 tokens.
+**How the first labeller works:** a new helper for each repository and after about 200 units, because every reply reads the whole conversation again. We asked for 20 units in each reply. The second trial reached about 5 for names and 9 for lines, because looking up a name takes replies of its own. So the plan sets a number only for the [lines of C](#labelling), and the estimate uses the measured 12,600 tokens.
 
 A rough count in the pinned repositories, by explore-corpus, suggests 600 to 2,500 identifiers for B and 1,300 to 6,000 lines for C over all six repositories. That is workable only if a unit that is neither takes one short entry.
 
@@ -447,17 +457,34 @@ A rough count in the pinned repositories, by explore-corpus, suggests 600 to 2,5
 
 The 20 units are ordinary work and keep their labels, so nothing is done twice.
 
-**E comes before D, and D only if the tokens are enough.** A, B, C and E are done in both repositories first, and are never cut for D. Whole answers are labelled only if the tokens so far, plus the estimate for all 20 of them, stay under 28 million Claude and 8 million Gemini tokens. One whole answer is estimated at 0.36 million tokens, or at the real average of the answers in E if that is higher. The second labeller answers 4 of the 20. If the tokens are not enough, `whole_left_out` in `draw.json` gives the reason, and the report says "not shown".
+**The total is worked out again after each batch and after the first repository.** explore-corpus sends explore-eval the number of units handed out and the token counts in `tokens.txt`, and nothing else. The forecast is what has been spent, plus the units still expected at the cost for one so far, plus E. The cost for one is all that the model has spent on units, divided by the units handed out. For a repository that is not finished, the units still expected are 750, half of the [middle figure](#units-expected), less those handed out, and at least 127, the units of a batch for names, also if only lines are missing. For E it takes the upper end of the estimate below, 7 million Claude and 1.5 million Gemini tokens, until answers of E are labelled, and after that their real average for each answer still open. With 12,600 tokens for a unit and 1 million for the Claude reader, the middle case starts at about 27 million Claude tokens against the 28 million, so the rule does not stop the work before it begins. **If the forecast is over 28 million Claude or 8 million Gemini tokens, labelling stops,** and explore-lead asks the project owner for more tokens. The quotas do not get smaller.
 
-**Estimate for TypeScript,** in million tokens. A, B, C and D rest on the two trials. No answer in a folder has been labelled yet, so E is a guess from the whole answers.
+**E comes before D, and D only if the tokens are enough.** A, B, C and E are done in both repositories first, and are never cut for D. Whole answers are labelled only if the tokens so far, plus the estimate for all 20 of them, stay under 28 million Claude and 8 million Gemini tokens. One whole answer is estimated at 0.36 million tokens, or at the real average of the answers in E if that is higher. The second labeller answers 4 of the 20. If the tokens are not enough, `whole_left_out` in `draw.json` gives the reason and the count of claims, and the report says "not shown".
+
+### Units expected
+
+A batch is labelled whole, so the units depend on the share of names that are a reference to a measured symbol, and of lines that hold a definition. The second trial found 17 of 50 names and 9 of 100 lines in vue-core. On 2026-12-26 explore-eval sorted 150 names and 100 lines of B's and C's order in glm-acp-agent from the source, in a throwaway draw: 22 names (15%) and 8 lines. That sorting was checked against the engine's records, so it is not independent of them. Simulating the [batches](#batches) over both repositories gives:
+
+| Names that count, lines that hold a definition | Units | Later batches | Second labeller's units |
+| --- | --- | --- | --- |
+| Low: 34% and 9% in both | 1,200 | 1 | 240 |
+| **Middle: 15% in one, 34% in the other, 8% of lines** | **1,500** | 3 | 300 |
+| 15% and 8% in both | 1,700 | 4 | 340 |
+| High: 11% and 6.5% in both | 2,100 | 6 | 420 |
+
+The two shares of names come from two repositories, and 11% is what the engine alone reports over 700 names of glm-acp-agent. So the range is a judgement, not an interval.
+
+**Estimate for TypeScript,** in million tokens. A, B and C are the units above at 12,600 Claude tokens each for the first labeller, with 1 (0.5 to 2) for the Claude reader. No cost for each unit has been measured for Gemini, so its figure for A, B and C is the earlier one, 3 (2 to 6), scaled to these units. D rests on the two trials. No answer in a folder has been labelled yet, so E is a guess from the whole answers.
 
 | Part | Claude | Gemini |
 | --- | --- | --- |
-| A, B and C, with the readers and the check | 12 (8 to 23) | 3 (2 to 6) |
+| A, B and C, with the readers and the check | 20 (16 to 29) | 4.5 (3 to 8) |
 | E, 20 answers | 4 to 7 | 1 to 1.5 |
 | D, 20 answers | 7 (4 to 12) | 1.5 (1 to 2.5) |
 
-So A, B, C and E come to about 16 to 19 million Claude tokens, and with D to about 23 to 26 million. **If the 10 answers of E in the first repository cost more than 3.6 million Claude tokens, labelling stops,** and explore-lead decides.
+So A, B, C and E come to about **25 million Claude tokens (20 to 36)** and 6 million Gemini tokens (4 to 10). **The upper end is above the 28 million at which labelling stops, and above the 35 million that were approved.** If 15% of the names count in both repositories, it is about 28 million. D does not fit under 28 million in the middle case.
+
+**If the 10 answers of E in the first repository cost more than 3.6 million Claude tokens, labelling stops,** and explore-lead decides.
 
 **After TypeScript,** explore-lead gets the real cost beside the estimate, and the wrong labels that the other model found. With that they ask the project owner about Python and Rust. Nothing is scored before that answer. A language that is not labelled is reported as not tested.
 
@@ -577,3 +604,4 @@ These are the intervals for figures with a full quota:
 | 3 | 2026-12-23 | Made before anything was drawn. Rust gets no D, because the engine never calls a Rust answer complete, and the report says so. After the trial: at most 2 of the 10 symbols in D may be named nowhere else, and a complete claim counts as a test only if there was something to leave out. This makes the second floor harder to meet. Settles what the trial found unclear: external modules, keyword arguments, fields that a string declares, line units, members of instances, modules and classes, Python dicts and `export *`. The other sizes and the limits of both floors are unchanged. |
 | 4 | 2026-12-23 | Made before anything was drawn, and meant as the last version before the draw. After the second trial: each entry repeats the marked name, the second labeller runs on another model, and two readers on different models settle differences. Where they do not agree, every result is worked out for each reader and for both, and the worst one counts, which makes both floors harder to meet. After comparing every rule with graph semantics: the new name in an import is no reference, a symbol can have several declarations, and rules for two definitions with one name, TypeScript types and values that share one, module variables, constructors and definitions made by a macro. A labeller can be unsure, and the readers settle it. A language is labelled again only after the rule behind the error is clarified, and only if the project owner agrees. TypeScript is labelled first, within limits on tokens that the tool adds up after each session. The first session of each model stops after 20 units, to check the expected total. The second floor needs at least 5 complete claims that are a test in each repository, where one was enough before, and D is not labelled if the engine makes too few. D says that it speaks only about references. **E is new:** 10 answers about one folder in each repository, drawn from those that the engine calls complete, with the same minimum of 5 tests. It comes before D, and D is labelled only if the tokens are enough. The copy for D also leaves out data files that are not valid UTF-8, files with a zero byte, programs with the name of a data file, and XML with code or links, which makes a complete claim easier to reach there. Python and Rust wait for a new decision. The sizes and the limits of both floors are unchanged. |
 | 5 | 2026-12-23 | Made before anything was drawn. **A labelled use that is missing from any complete answer now fails the floor for false completeness,** whichever sample labelled it. Before, only D and E could. The reason: such an answer is proven false, and a report that says "met" beside a proven failure would mislead. explore-lead decided this for B, and the same reason holds for the uses in A, D and E. It makes the floor harder to meet, and never counts as a test. The labels that prove it are read again after scoring. Misses that the engine's cut list leaves open are reported as "not known". The steps after sealing and the files that they need are now listed. The sizes and the limits of both floors are unchanged. |
+| 6 | 2026-12-26 | Made before anything was drawn. **The first batch of each repository is small,** 90 draws of A, 200 names and 220 lines, and later batches add about 100. Before, it was to be large enough that A and B rarely need another. The reason: every unit of a batch is labelled, and the share of names that count was 34% in one pinned repository and 15% in another, so such a batch would have had to be sized for the low share. The lines of C are entered 30 or more to a reply. The total is worked out again after each batch. New expected units and tokens, whose upper end is above both limits. The quotas, the floors, the order of the draw and the rule that every unit of a batch gets a label are unchanged. |

@@ -219,10 +219,11 @@ impl World<'_> {
             .collect()
     }
 
-    pub(super) fn file_edges(&self, file: usize, out: &mut Vec<Edge>) {
+    pub(super) fn file_edges(&self, file: usize, out: &mut Vec<Edge>) -> Option<()> {
         let facts = self.files[file].facts;
         let first = out.len();
         for (index, site) in facts.sites.iter().enumerate() {
+            self.checkpoint()?;
             self.keys.borrow_mut().clear();
             let mut edges = Vec::new();
             let trail = &mut Trail::of_an_edge();
@@ -245,6 +246,7 @@ impl World<'_> {
             out.append(&mut edges);
         }
         for (id, import) in facts.imports.iter().enumerate() {
+            self.checkpoint()?;
             self.keys.borrow_mut().clear();
             let mut edges = Vec::new();
             self.import_edges(file, id, import, &mut edges);
@@ -254,8 +256,11 @@ impl World<'_> {
             self.record(at.map_or(import.at, |t| t.at), &keys);
             out.append(&mut edges);
         }
+        self.checkpoint()?;
         self.export_edges(file, out);
+        self.checkpoint()?;
         self.required_edges(file, out);
+        self.checkpoint()?;
         self.override_edges(file, out);
         let folders = self.folders.take().into_iter().map(|mut used| {
             used.whole = facts.modules.whole.contains(&used.at);
@@ -264,9 +269,11 @@ impl World<'_> {
         let folders = folders.collect();
         self.folders.replace(folders);
         for edge in &mut out[first..] {
+            self.checkpoint()?;
             let at = edge.name.at;
             edge.whole &= facts.modules.whole.contains(&at) && !self.aliases_a_type(file, at);
         }
+        Some(())
     }
 
     fn site_edges(&self, file: usize, index: usize, trail: &mut Trail, out: &mut Vec<Edge>) {

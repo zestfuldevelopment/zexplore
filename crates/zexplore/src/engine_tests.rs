@@ -1362,9 +1362,13 @@ fn samples() -> Vec<(&'static str, String)> {
     let number = |n: u32| format!("00000000-0000-4000-8000-{n:012}");
     let text = |n, mut result: QueryResult| {
         result.request_id = number(n);
-        // How long it really took differs from run to run.
+        // Both counters depend on the run, including whether freshness reused a file stamp.
         let made_up = u64::from(result.answer.is_some());
         result.usage.wall_ms = result.usage.wall_ms.map(|_| made_up);
+        if result.answer.is_some() {
+            assert!(result.usage.bytes_read.is_some());
+            result.usage.bytes_read = Some(1024);
+        }
         let text = serde_json::to_string_pretty(&result).unwrap() + "\n";
         // The real ones change with nearly every change of the code.
         text.replace(&RULES[..12], "0123456789ab")

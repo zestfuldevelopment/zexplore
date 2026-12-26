@@ -259,10 +259,6 @@
       "code": "unsupported",
       "part": "limits"
     },
-    "bytes-before-accounting": {
-      "code": "unsupported",
-      "part": "limits"
-    },
     "later-destinations": {
       "code": "unsupported",
       "part": "destinations"
@@ -381,6 +377,20 @@
   "client_results": {
     "unknown-failure-code-at-client": {
       "outcome": "ordinary_failure"
+    }
+  },
+  "limited_answers": {
+    "byte-limit-stops-comparison": {
+      "operation": "definitions",
+      "limit": "bytes_read",
+      "bytes_read": 1,
+      "diagnostic": "index_not_built"
+    },
+    "zero-byte-limit": {
+      "operation": "definitions",
+      "limit": "bytes_read",
+      "bytes_read": 0,
+      "diagnostic": "index_not_built"
     }
   }
 }

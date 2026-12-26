@@ -5,7 +5,7 @@ use records::resolved;
 #[path = "callees_tests.rs"]
 mod callees;
 
-fn ask(project: &Project, request: Value, depth: u64) -> QueryResult {
+fn callers_request(project: &Project, request: Value, depth: u64) -> Accepted {
     let mut accepted = project.accepted(request);
     let Query::References { name, path } = accepted.query else {
         unreachable!()
@@ -15,6 +15,11 @@ fn ask(project: &Project, request: Value, depth: u64) -> QueryResult {
         path,
         depth: depth.try_into().unwrap(),
     };
+    accepted
+}
+
+fn ask(project: &Project, request: Value, depth: u64) -> QueryResult {
+    let accepted = callers_request(project, request, depth);
     let result = project.engine.answer("r1".into(), accepted);
     assert!(
         matches!(result.status, Status::Complete | Status::Partial),
@@ -63,6 +68,166 @@ fn exp_acc_003_diamond_alias_cycle_and_two_calls() {
         ];
         assert_eq!(names, &expected[..depth as usize + 1]);
     }
+}
+
+#[test]
+fn exp_res_004_stops_a_depth_two_callers_query() {
+    let app = "function load() {}
+function loads() {}
+function read() { load(); }
+function run() { read(); }
+";
+    let project = resolved(
+        "caller-budget",
+        &[
+            ("app.ts", app),
+            (
+                "other.ts",
+                "function unrelated() {}
+",
+            ),
+        ],
+    );
+
+    for scope in [None, Some(json!(["app.ts"]))] {
+        let mut request = references("load");
+        if let Some(scope) = scope {
+            request["scope"] = scope;
+        }
+        let accepted = callers_request(&project, request, 2);
+        let scoped = accepted.scope.is_some();
+        check_call_budget(
+            &project,
+            accepted,
+            &[("read", 1), ("run", 2)],
+            if scoped { app.len() as u64 } else { 0 },
+        );
+    }
+}
+
+#[test]
+fn exp_res_004_stops_a_depth_two_callees_query() {
+    let project = resolved(
+        "callee-budget",
+        &[
+            (
+                "app.py",
+                "def load(): pass\ndef loads(): pass\ndef read(): load()\nclass Shape:\n    def area(self): pass\ndef run(): read(); Shape()\n",
+            ),
+            ("other.py", "def unrelated(): pass\n"),
+        ],
+    );
+    for scope in [None, Some(json!(["app.py"]))] {
+        let mut request = references("run");
+        if let Some(scope) = scope {
+            request["scope"] = scope;
+        }
+        let accepted = callees::callees_request(&project, request, 2);
+        check_call_budget(
+            &project,
+            accepted,
+            &[("read", 1), ("Shape", 1), ("load", 2)],
+            0,
+        );
+    }
+}
+
+fn check_call_budget(project: &Project, accepted: Accepted, expected: &[(&str, u64)], extra: u64) {
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    let outgoing = matches!(accepted.query, Query::Callees { .. });
+    let scoped = accepted.scope.is_some();
+    let baseline = project.engine.answer("baseline".into(), accepted.clone());
+    assert_eq!(baseline.status, Status::Complete, "{baseline:?}");
+    assert_eq!(
+        hits(&baseline)
+            .iter()
+            .map(|hit| (hit.symbol.qualified_name.as_str(), hit.depth))
+            .collect::<Vec<_>>(),
+        expected,
+    );
+
+    // Leave enough to compare the files. For scoped callers, also let local
+    // coverage read app.ts so the byte limit stops coverage of the wider grant.
+    let probe = Budget::until(None);
+    let mut compared = None;
+    assert!(
+        project
+            .engine
+            .run_with_budget(&accepted, &probe, || compared = Some(probe.bytes_read()))
+            .is_ok()
+    );
+    let compared = compared.unwrap();
+    // For callees the next read checks the class at depth two.
+    let bytes = compared + extra;
+    assert!(compared > 0 && bytes < probe.bytes_read());
+    PARSED_FOR_DEFAULT.take();
+    CHECKING_CLASS.take();
+    let budget = Budget::new(None, Some(bytes), None);
+    let result = project.engine.answer_with_budget(
+        "bytes".into(),
+        accepted.clone(),
+        Instant::now(),
+        &budget,
+    );
+    assert_eq!(result.status, Status::Partial, "{result:?}");
+    let parsed_files = PARSED_FOR_DEFAULT.take();
+    assert!(
+        gaps(&result).contains(&limit("bytes_read")),
+        "{scoped}: {result:?}"
+    );
+    assert!(hits(&result).is_empty(), "{scoped}: {result:?}");
+    assert_eq!(result.usage.bytes_read, Some(bytes), "{scoped}: {result:?}");
+    assert_eq!(
+        parsed_files.len(),
+        usize::from(scoped && !outgoing),
+        "{scoped}: {result:?}"
+    );
+
+    assert_eq!(CHECKING_CLASS.take(), outgoing, "{result:?}");
+
+    // Stop after comparison, in incoming coverage or during class expansion.
+    let reached = move || {
+        if outgoing {
+            CHECKING_CLASS.get()
+        } else {
+            PARSED_FOR_DEFAULT.with_borrow(|files| !files.is_empty())
+        }
+    };
+    let started = Instant::now();
+    let deadline = started + Duration::from_secs(2);
+    let budget = Budget::new(
+        Some(deadline),
+        None,
+        Some(Arc::new(move || {
+            if reached() {
+                std::thread::sleep(deadline.saturating_duration_since(Instant::now()));
+            }
+            false
+        })),
+    );
+    let result =
+        project
+            .engine
+            .answer_with_budget("wall".into(), accepted.clone(), started, &budget);
+    assert!(reached(), "{result:?}");
+    PARSED_FOR_DEFAULT.take();
+    CHECKING_CLASS.take();
+    assert_eq!(result.status, Status::Partial, "{result:?}");
+    assert!(gaps(&result).contains(&limit("wall_ms")), "{result:?}");
+    assert!(hits(&result).is_empty());
+
+    let budget = Budget::new(None, None, Some(Arc::new(reached)));
+    let result =
+        project
+            .engine
+            .answer_with_budget("cancelled".into(), accepted, Instant::now(), &budget);
+    assert!(reached(), "{result:?}");
+    PARSED_FOR_DEFAULT.take();
+    CHECKING_CLASS.take();
+    assert_eq!(result.status, Status::Cancelled, "{result:?}");
+    assert!(result.answer.is_none());
 }
 
 fn id(s: &Symbol) -> String {

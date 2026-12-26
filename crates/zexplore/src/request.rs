@@ -237,7 +237,7 @@ pub enum Query {
 pub struct Accepted {
     pub query: Query,
     pub scope: Option<Vec<String>>,
-    /// Only `results` and `wall_ms` can be set.
+    /// `results`, `bytes_read` and `wall_ms` can be set.
     pub limits: Limits,
     pub correlation_id: Option<String>,
 }
@@ -403,6 +403,7 @@ impl Fields {
         let limits = self.limits.clone().unwrap_or_default();
         let applied = Limits {
             results: limits.results,
+            bytes_read: limits.bytes_read,
             wall_ms: limits.wall_ms,
             ..Limits::default()
         };

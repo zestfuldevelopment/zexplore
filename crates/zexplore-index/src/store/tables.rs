@@ -3,6 +3,7 @@
 //! from an index whose name has the digest of this very code.
 use super::OpenError;
 use super::outside::{self, OutsideImport};
+use crate::budget::Budget;
 use crate::snapshot::Sha256;
 use crate::worktree::{Entry, sha256};
 use rusqlite::{Connection, OptionalExtension, Params, Row, Statement, Transaction, params};
@@ -1042,10 +1043,14 @@ const DEFINITION: &str =
 fn read_definitions(
     find: &mut Statement,
     by: impl Params,
+    budget: Option<&Budget>,
 ) -> Result<Vec<StoredDefinition>, OpenError> {
     let mut rows = find.query(by)?;
     let mut found = Vec::new();
     while let Some(r) = rows.next()? {
+        if budget.is_some_and(|b| b.stop().is_some()) {
+            return Err(OpenError::Stopped);
+        }
         let kind: String = r.get(3)?;
         found.push(StoredDefinition {
             key: DefinitionKey(r.get(0)?),
@@ -1079,7 +1084,7 @@ pub(super) fn definitions(db: &Connection, name: &str) -> Result<Vec<StoredDefin
         "{DEFINITION} WHERE d.name = ? AND d.qualified_name != ''
          ORDER BY f.path, d.line, d.column, d.qualified_name"
     ))?;
-    read_definitions(&mut find, [name])
+    read_definitions(&mut find, [name], None)
 }
 
 pub(super) fn definition(
@@ -1090,12 +1095,13 @@ pub(super) fn definition(
     let mut find = db.prepare_cached(&format!(
         "{DEFINITION} WHERE f.path = ? AND d.qualified_name = ?"
     ))?;
-    Ok(read_definitions(&mut find, [path, qualified_name])?.pop())
+    Ok(read_definitions(&mut find, [path, qualified_name], None)?.pop())
 }
 
 pub(super) fn methods_in(
     db: &Connection,
     class: &StoredDefinition,
+    budget: &Budget,
 ) -> Result<Vec<StoredDefinition>, OpenError> {
     let mut find = db.prepare_cached(&format!(
         "{DEFINITION} WHERE f.path = ? AND d.kind = ? AND d.first >= ? AND d.last <= ?
@@ -1109,6 +1115,7 @@ pub(super) fn methods_in(
             class.extent.first,
             class.extent.last
         ],
+        Some(budget),
     )
 }
 

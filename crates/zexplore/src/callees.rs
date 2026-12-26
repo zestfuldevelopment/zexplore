@@ -8,14 +8,13 @@ impl Walk {
         if subject.kind == SymbolKind::Class && !plain_class(work, &subject)? {
             self.mark_open(&subject.path, subject.name.at);
         }
+        work.check_budget()?;
         let mut steps = vec![];
         let grant = &work.engine.worktree.grant;
         // A missing import and one withheld by the grant look alike.
         // In a restricted index external calls cannot prove emptiness.
         for (call, target) in work.view.outgoing_calls(&subject, !grant.is_whole())? {
-            if work.is_late() {
-                break;
-            }
+            work.check_budget()?;
             let Some(target) = target.filter(|t| grant.contains(&t.path)) else {
                 self.mark_open(&call.site.path, call.site.name.at);
                 continue;
@@ -35,6 +34,7 @@ impl Walk {
             };
             steps.push(step);
         }
+        work.check_budget()?;
         Ok(steps)
     }
 }
@@ -43,6 +43,7 @@ impl Walk {
 // from the indexed extent and its checked bytes. In particular an empty list
 // of outgoing calls says nothing about inheritance or field initialisers.
 fn plain_class(work: &mut Work<'_>, class: &StoredDefinition) -> Result<bool, Stop> {
+    work.check_budget()?;
     if !class.declarations.is_empty() {
         return Ok(false);
     }
@@ -60,29 +61,36 @@ fn plain_class(work: &mut Work<'_>, class: &StoredDefinition) -> Result<bool, St
     {
         return Ok(false);
     }
+    #[cfg(test)]
+    CHECKING_CLASS.set(true);
     let methods = if python {
-        work.view.methods_in(class)?
+        work.check_budget()?;
+        work.view.methods_in(class, work.budget)?
     } else {
         vec![]
     };
+    work.check_budget()?;
+    let budget = work.budget;
     let Ok(source) = std::str::from_utf8(work.bytes(&class.path)?) else {
         return Ok(false);
     };
-    let mut lines = source
-        .lines()
-        .take(class.extent.last as usize)
-        .skip(class.extent.first as usize - 1);
-    if decorated {
-        // External alone is insufficient. Another outside binding could
-        // also resolve externally. Only accept a single bare import.
-        let before = source.lines().take(class.extent.first as usize - 1);
-        let mut bindings = before.filter(|s| s.contains("dataclass") || s.contains('*'));
-        if lines.next() != Some("@dataclass")
-            || bindings.next() != Some("from dataclasses import dataclass")
-            || bindings.next().is_some()
-        {
-            return Ok(false);
+    let check = || budget.stop().map_or(Ok(()), |_| Err(Stop::Budget));
+    check()?;
+    let mut lines = source.lines().take(class.extent.last as usize);
+    // External alone is insufficient. Another outside binding could
+    // also resolve externally. Only accept a single bare import.
+    let mut imported = false;
+    for line in lines.by_ref().take(class.extent.first as usize - 1) {
+        check()?;
+        if decorated && (line.contains("dataclass") || line.contains('*')) {
+            if imported || line != "from dataclasses import dataclass" {
+                return Ok(false);
+            }
+            imported = true;
         }
+    }
+    if decorated && (!imported || lines.next() != Some("@dataclass")) {
+        return Ok(false);
     }
     let Some(head) = lines.next().map(str::trim) else {
         return Ok(false);
@@ -92,14 +100,21 @@ fn plain_class(work: &mut Work<'_>, class: &StoredDefinition) -> Result<bool, St
         // Decorators can precede export. A field can share a line with
         // either end of a TS method, so only prove simple field lists.
         let head = head.strip_prefix("export ").unwrap_or(head);
-        return Ok(!source.contains('@')
-            && matches!(
+        if source.contains('@')
+            || !matches!(
                 head.strip_prefix(&prefix).map(str::trim),
                 Some("{" | "{}" | "{ }")
             )
-            && lines
-                .map(str::trim)
-                .all(|s| s.is_empty() || s == "}" || simple_field(s)));
+        {
+            return Ok(false);
+        }
+        for line in lines.map(str::trim) {
+            check()?;
+            if !matches!(line, "" | "}") && !simple_field(line) {
+                return Ok(false);
+            }
+        }
+        return Ok(true);
     }
     if !matches!(
         head.strip_prefix(&prefix).map(str::trim),
@@ -110,17 +125,20 @@ fn plain_class(work: &mut Work<'_>, class: &StoredDefinition) -> Result<bool, St
     // An ordinary method body can call arbitrary functions without running
     // them at construction. A dataclass may also assign through __setattr__
     // or a descriptor installed by a method decorator.
-    if methods.iter().any(|m| {
-        m.extent.first != m.name.at.line
+    for m in &methods {
+        check()?;
+        if m.extent.first != m.name.at.line
             || matches!(
                 m.name.text.as_str(),
                 "__init__" | "__new__" | "__post_init__" | "__setattr__"
             )
-    }) {
-        return Ok(false);
+        {
+            return Ok(false);
+        }
     }
     let mut methods = methods.iter().peekable();
     for (number, line) in (header + 1..).zip(lines) {
+        check()?;
         while methods.next_if(|m| m.extent.last < number).is_some() {}
         if methods.peek().is_some_and(|m| m.extent.first <= number) {
             continue;

@@ -1,7 +1,7 @@
 //! EXP-ACC-003/005, EXP-COV-002/003, EXP-DET-002.
 use super::*;
 
-pub(super) fn outgoing(p: &Project, req: Value, depth: u64) -> QueryResult {
+pub(super) fn callees_request(p: &Project, req: Value, depth: u64) -> Accepted {
     let mut accepted = p.accepted(req);
     let Query::References { name, path } = accepted.query else {
         unreachable!()
@@ -11,7 +11,11 @@ pub(super) fn outgoing(p: &Project, req: Value, depth: u64) -> QueryResult {
         path,
         depth: depth.try_into().unwrap(),
     };
-    let result = p.engine.answer("r1".into(), accepted);
+    accepted
+}
+
+pub(super) fn outgoing(p: &Project, req: Value, depth: u64) -> QueryResult {
+    let result = p.engine.answer("r1".into(), callees_request(p, req, depth));
     assert!(
         matches!(result.status, Status::Complete | Status::Partial),
         "{result:?}"

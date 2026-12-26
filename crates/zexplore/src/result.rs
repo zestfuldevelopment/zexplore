@@ -434,6 +434,25 @@ impl QueryResult {
         }
     }
 
+    pub(crate) fn cancelled(
+        request_id: String,
+        correlation_id: Option<String>,
+        usage: Usage,
+    ) -> Self {
+        Self {
+            version: RESULT_VERSION,
+            request_id,
+            correlation_id,
+            status: Status::Cancelled,
+            failure: None,
+            snapshot: None,
+            answer: None,
+            completeness: None,
+            notes: vec![],
+            usage,
+        }
+    }
+
     /// A request that was refused before any work, so its usage is zero and not unknown.
     pub fn refused(request_id: String, refusal: Refusal) -> QueryResult {
         let status = match refusal.refused {

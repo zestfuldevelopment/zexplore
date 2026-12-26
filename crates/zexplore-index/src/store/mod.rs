@@ -7,13 +7,14 @@ mod outside;
 mod place;
 mod tables;
 
+use crate::budget::Budget;
 use crate::snapshot::{Sha256, Snapshot};
 pub use outside::{OutsideImport, is_looked_up};
 pub use place::{ACCESS_DIGITS, FORMAT, WAIT};
 use place::{InUse, Place, Purpose};
 use rusqlite::{Connection, ErrorCode, FileControl, OpenFlags, Transaction, TransactionBehavior};
 use std::path::Path;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 pub use tables::{
     ComputedUse, Content, DefinitionKey, First, Open, Problem, StoredCall, StoredDefinition,
     StoredEdge, StoredFile, StoredFolderUse, StoredSite, Update,
@@ -34,6 +35,8 @@ pub enum OpenError {
     },
     /// Another process was still busy after the wait. Try again.
     Locked,
+    /// The request stopped while this operation waited or ran.
+    Stopped,
     /// A build needs a location that it can write to.
     ReadOnly,
     /// The file is this version's own, but it cannot be read as an index.
@@ -58,6 +61,7 @@ impl std::fmt::Display for OpenError {
                 f.write_str("a file with the index's name is not an index of a known version")
             }
             OpenError::Locked => f.write_str("another process is using the index, try again"),
+            OpenError::Stopped => f.write_str("the index operation stopped with the request"),
             OpenError::ReadOnly => f.write_str("the index location cannot be written"),
             OpenError::Rejected(what) => write!(f, "the update was not published: {what}"),
             OpenError::Damaged(what) => write!(f, "the index is damaged: {what}"),
@@ -76,6 +80,7 @@ impl From<rusqlite::Error> for OpenError {
     fn from(e: rusqlite::Error) -> Self {
         match e.sqlite_error_code() {
             Some(ErrorCode::DatabaseBusy | ErrorCode::DatabaseLocked) => OpenError::Locked,
+            Some(ErrorCode::OperationInterrupted) => OpenError::Stopped,
             Some(ErrorCode::ReadOnly) => OpenError::ReadOnly,
             Some(ErrorCode::ConstraintViolation) => OpenError::Rejected(e.to_string()),
             Some(
@@ -99,6 +104,33 @@ fn connect(path: &Path, flags: OpenFlags, wait: Duration) -> Result<Connection, 
     Ok(db)
 }
 
+fn connect_for_request(
+    path: &Path,
+    flags: OpenFlags,
+    wait: Duration,
+    budget: Option<&Budget>,
+) -> Result<Connection, OpenError> {
+    let mut db = connect(path, flags, wait)?;
+    if let Some(budget) = budget.filter(|budget| budget.may_stop()) {
+        let waiting = budget.clone();
+        let mut lock_started = Instant::now();
+        db.busy_handler(Some(move |attempt| {
+            if attempt == 0 {
+                lock_started = Instant::now();
+            }
+            let left = waiting.remaining(wait.saturating_sub(lock_started.elapsed()));
+            if left.is_zero() || waiting.stop().is_some() {
+                return false;
+            }
+            std::thread::sleep(left.min(Duration::from_millis(5)));
+            waiting.stop().is_none()
+        }))?;
+        let running = budget.clone();
+        db.progress_handler(1000, Some(move || running.stop().is_some()))?;
+    }
+    Ok(db)
+}
+
 /// Reads published generations. It never changes the index.
 #[derive(Debug)]
 pub struct Reader {
@@ -113,7 +145,25 @@ impl Reader {
     /// (EXP-ACC-006). If two builds started at the same moment left two indexes, the first one that
     /// was published serves.
     pub fn open(dir: &Path, configuration: &Sha256) -> Result<Reader, OpenError> {
-        let own = place::find(dir, configuration, Purpose::Read, WAIT).and_then(Reader::at);
+        Self::opening(dir, configuration, None)
+    }
+
+    /// Opens with the shared request budget for locks and SQLite operations.
+    pub fn open_with_budget(
+        dir: &Path,
+        configuration: &Sha256,
+        budget: &Budget,
+    ) -> Result<Reader, OpenError> {
+        Self::opening(dir, configuration, Some(budget))
+    }
+
+    fn opening(
+        dir: &Path,
+        configuration: &Sha256,
+        budget: Option<&Budget>,
+    ) -> Result<Reader, OpenError> {
+        let open = |place| Self::at(place, budget);
+        let own = place::find(dir, configuration, Purpose::Read, WAIT, budget).and_then(open);
         match &own {
             Ok(reader) if generation(&reader.db)?.is_some() => return own,
             Ok(_) | Err(OpenError::NoIndex | OpenError::Unusable { .. }) => {}
@@ -124,7 +174,7 @@ impl Reader {
             let Ok(Some(place)) = place::enter(&path) else {
                 continue;
             };
-            if let Ok(reader) = Reader::at(place)
+            if let Ok(reader) = open(place)
                 && let Ok(Some(_)) = generation(&reader.db)
             {
                 return Ok(reader);
@@ -133,8 +183,8 @@ impl Reader {
         own
     }
 
-    fn at(Place { path, in_use }: Place) -> Result<Reader, OpenError> {
-        let db = connect(&path, OpenFlags::SQLITE_OPEN_READ_ONLY, WAIT)?;
+    fn at(Place { path, in_use }: Place, budget: Option<&Budget>) -> Result<Reader, OpenError> {
+        let db = connect_for_request(&path, OpenFlags::SQLITE_OPEN_READ_ONLY, WAIT, budget)?;
         Ok(Reader {
             db,
             _in_use: in_use,
@@ -174,8 +224,12 @@ impl View<'_> {
         tables::definition(&self.tx, path, qualified_name)
     }
     /// Methods whose declarations lie within these lines, including nested classes.
-    pub fn methods_in(&self, class: &StoredDefinition) -> Result<Vec<StoredDefinition>, OpenError> {
-        tables::methods_in(&self.tx, class)
+    pub fn methods_in(
+        &self,
+        class: &StoredDefinition,
+        budget: &Budget,
+    ) -> Result<Vec<StoredDefinition>, OpenError> {
+        tables::methods_in(&self.tx, class, budget)
     }
     /// Whether the imported dataclass and the bare decorator both resolve outside the index.
     pub fn external_dataclass(&self, class: &StoredDefinition) -> Result<bool, OpenError> {
@@ -371,14 +425,31 @@ impl Writer {
         Writer::open_within(dir, configuration, WAIT)
     }
 
+    pub(crate) fn open_with_budget(
+        dir: &Path,
+        configuration: &Sha256,
+        budget: &Budget,
+    ) -> Result<Writer, OpenError> {
+        Writer::opening(dir, configuration, WAIT, Some(budget))
+    }
+
     fn open_within(
         dir: &Path,
         configuration: &Sha256,
         wait: Duration,
     ) -> Result<Writer, OpenError> {
-        let Place { path, in_use } = place::find(dir, configuration, Purpose::Build, wait)?;
+        Writer::opening(dir, configuration, wait, None)
+    }
+
+    fn opening(
+        dir: &Path,
+        configuration: &Sha256,
+        wait: Duration,
+        budget: Option<&Budget>,
+    ) -> Result<Writer, OpenError> {
+        let Place { path, in_use } = place::find(dir, configuration, Purpose::Build, wait, budget)?;
         let flags = OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_CREATE;
-        let mut db = connect(&path, flags, wait)?;
+        let mut db = connect_for_request(&path, flags, wait, budget)?;
         // The marker and version come first and in their own transaction. After the switch to WAL
         // they would reach the main file's header only at a checkpoint.
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -430,6 +501,17 @@ impl Writer {
         check_context: Option<&str>,
         change: impl FnOnce(&Update) -> Result<(), E>,
     ) -> Result<u64, E> {
+        self.publish_checked(snapshot, check_context, change, || Ok(()))
+    }
+
+    /// The last check runs inside the transaction, immediately before its commit.
+    pub(crate) fn publish_checked<E: From<OpenError>>(
+        &mut self,
+        snapshot: &Snapshot,
+        check_context: Option<&str>,
+        change: impl FnOnce(&Update) -> Result<(), E>,
+        check: impl FnOnce() -> Result<(), E>,
+    ) -> Result<u64, E> {
         let sql = |e: rusqlite::Error| E::from(e.into());
         let tx = self
             .db
@@ -453,6 +535,7 @@ impl Writer {
             (number as i64, text, check_context),
         )
         .map_err(sql)?;
+        check()?;
         tx.commit().map_err(sql)?;
         Ok(number)
     }

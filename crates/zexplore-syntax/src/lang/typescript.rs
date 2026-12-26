@@ -2063,7 +2063,8 @@ mod tests {
     fn measure(source: String) -> (crate::facts::FileFacts, usize) {
         on_walker_thread(|| {
             STEPS.set(0);
-            let facts = on_this_thread(Grammar::TypeScript, source.as_bytes());
+            let facts = on_this_thread(Grammar::TypeScript, source.as_bytes(), None)
+                .expect("parsing without a stop callback finishes");
             assert_eq!(facts.gaps, Default::default());
             (facts, STEPS.get())
         })

@@ -943,11 +943,130 @@ fn exp_fresh_004_a_check_that_runs_out_of_time_says_so_and_changes_nothing() {
     };
     let now = Instant::now();
     let stopped = updater.update(allowed(now));
-    let is_stopped = matches!(stopped, Err(UpdateError::List(ListError::Stopped)));
+    let is_stopped = matches!(
+        stopped,
+        Err(UpdateError::Stopped {
+            reason: Stopped::Wall,
+            ..
+        })
+    );
     assert!(is_stopped, "{stopped:?}");
     assert_eq!(rows(&updater.index), before);
     let later = now + std::time::Duration::from_secs(600);
     assert_eq!(updater.update(allowed(later)).unwrap().files_parsed, 1);
+}
+
+#[test]
+fn exp_res_004_an_update_that_runs_out_of_time_after_comparison_preserves_the_index() {
+    // SIMILAR labels the two definitions of parse_config and their distinct callers. The changed
+    // callback below must not publish any version of either definition or caller.
+    let dir = Dir::new(SIMILAR);
+    let updater = dir.whole();
+    let generation = updater.update(ANY).unwrap().generation;
+    let before = rows(&updater.index);
+    dir.write("app/config.py", "");
+    let deadline = Instant::now() + std::time::Duration::from_secs(2);
+    let allowed = Allowed {
+        check_until: Some(deadline),
+        ..ANY
+    };
+    let stopped = updater.update_after(allowed, || {
+        std::thread::sleep(deadline.saturating_duration_since(Instant::now()));
+    });
+    assert!(
+        matches!(
+            stopped,
+            Err(UpdateError::Stopped {
+                reason: Stopped::Wall,
+                had_index: Some(true)
+            })
+        ),
+        "{stopped:?}"
+    );
+    assert_eq!(rows(&updater.index), before);
+    assert_eq!(updater.update(ANY).unwrap().generation, generation + 1);
+}
+
+#[test]
+fn exp_res_004_a_stop_before_commit_rolls_back_the_generation() {
+    let dir = Dir::new(SIMILAR);
+    let updater = dir.whole();
+    updater.update(ANY).unwrap();
+    let before = rows(&updater.index);
+    let mut writer = Writer::open(&updater.index, &updater.configuration()).unwrap();
+    let view = writer.view().unwrap().unwrap();
+    let snapshot = view.snapshot.clone();
+    drop(view);
+
+    let stopped = writer.publish_checked(
+        &snapshot,
+        None,
+        |update| {
+            update.remove_file("app/config.py")?;
+            Ok(())
+        },
+        || {
+            Err(UpdateError::Stopped {
+                reason: Stopped::Wall,
+                had_index: Some(true),
+            })
+        },
+    );
+    assert!(
+        matches!(
+            stopped,
+            Err(UpdateError::Stopped {
+                reason: Stopped::Wall,
+                ..
+            })
+        ),
+        "{stopped:?}"
+    );
+    assert_eq!(rows(&updater.index), before);
+}
+
+#[test]
+fn exp_res_004_a_first_update_counts_the_source_and_settings_bytes() {
+    // run calls config.parse_config. legacy.parse_config has no caller. The extra use in
+    // ignored.py is ignored by the root rules before either pass can read it.
+    let config = "def parse_config(text):\n    return text\n";
+    let legacy = "def parse_config(text):\n    return text.strip()\n";
+    let caller = "from config import parse_config\n\ndef run():\n    return parse_config('x')\n";
+    let rules = "ignored.py\n";
+    let files = [
+        ("config.py", config),
+        ("legacy.py", legacy),
+        ("run.py", caller),
+        (".gitignore", rules),
+        ("ignored.py", caller),
+    ];
+    // The rules are read for the walk, the digest and the data-name scan. Each source is
+    // read once for its digest and once for parsing. The index and skipped file add nothing.
+    let first_update = (2 * (config.len() + legacy.len() + caller.len()) + 3 * rules.len()) as u64;
+    for byte_limit in [first_update, first_update - 1] {
+        let dir = Dir::new(&files);
+        let updater = dir.whole();
+        let budget = Budget::new(None, Some(byte_limit), None);
+        let updated = updater.update_with_budget(ANY, &budget);
+        assert_eq!(budget.bytes_read(), byte_limit);
+        if byte_limit == first_update {
+            assert_eq!(budget.stop(), None);
+            assert_eq!(updated.unwrap().generation, 1);
+        } else {
+            assert!(
+                matches!(
+                    updated,
+                    Err(UpdateError::Stopped {
+                        reason: Stopped::Bytes,
+                        had_index: Some(false),
+                    })
+                ),
+                "{updated:?}"
+            );
+            let mut reader = Reader::open(&updater.index, &updater.configuration()).unwrap();
+            assert!(matches!(reader.view(), Err(OpenError::NoIndex)));
+        }
+    }
 }
 
 #[test]

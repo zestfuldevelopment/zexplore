@@ -25,6 +25,7 @@ use std::ops::Range;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 use zexplore_index::RULES;
+use zexplore_index::budget::{Budget, Stopped};
 use zexplore_index::data::{identifiers, is_listed};
 use zexplore_index::snapshot::{ContentState, Sha256, Snapshot, WORKTREE_RULE};
 use zexplore_index::store::{
@@ -64,23 +65,32 @@ pub struct Engine {
 
 #[cfg(test)]
 thread_local! {
+    /// Lets a test stop a callee query when it starts checking a class.
+    static CHECKING_CLASS: Cell<bool> = const { Cell::new(false) };
     /// The files that were parsed for their default export, so that a test can count them.
     static PARSED_FOR_DEFAULT: std::cell::RefCell<Vec<String>> =
         const { std::cell::RefCell::new(Vec::new()) };
 }
 
 /// Why there is no answer.
-struct Failed(FailureCode, String);
+enum Failed {
+    Error(FailureCode, String),
+    Stopped,
+}
 
 impl From<OpenError> for Failed {
     fn from(error: OpenError) -> Failed {
-        Failed(FailureCode::ReadError, error.to_string())
+        match error {
+            OpenError::Stopped => Failed::Stopped,
+            error => Failed::Error(FailureCode::ReadError, error.to_string()),
+        }
     }
 }
 
 /// Why one attempt at an answer ended early.
 enum Stop {
     Failed(Failed),
+    Budget,
     /// This file is not the one that was indexed any more.
     Changed(String),
 }
@@ -119,26 +129,68 @@ impl Need {
 impl Engine {
     pub fn answer(&self, request_id: String, accepted: Accepted) -> QueryResult {
         let started = Instant::now();
+        let budget = Budget::new(
+            request_deadline(&accepted, started),
+            accepted.limits.bytes_read,
+            None,
+        );
+        self.answer_with_budget(request_id, accepted, started, &budget)
+    }
+
+    pub(crate) fn answer_with_budget(
+        &self,
+        request_id: String,
+        accepted: Accepted,
+        started: Instant,
+        budget: &Budget,
+    ) -> QueryResult {
         let id = accepted.correlation_id.clone();
-        let answered = self.run(&accepted, started, || ());
+        let answered = self.run_with_budget(&accepted, budget, || ());
         let usage = Usage {
-            // The change check does not say how much it read.
-            bytes_read: None,
+            bytes_read: Some(budget.bytes_read()),
             wall_ms: Some(started.elapsed().as_millis() as u64),
         };
-        match answered {
-            Ok((snapshot, answer, gaps)) => {
+        match (answered, budget.recorded_stop()) {
+            (Err(Failed::Error(code, text)), _) => {
+                QueryResult::failed(request_id, id, code, text, usage)
+            }
+            (_, Some(Stopped::Cancelled)) => QueryResult::cancelled(request_id, id, usage),
+            (Ok((snapshot, answer, gaps)), _) => {
                 QueryResult::answered(request_id, id, snapshot, answer, gaps, usage)
             }
-            Err(Failed(code, text)) => QueryResult::failed(request_id, id, code, text, usage),
+            (Err(Failed::Stopped), Some(reason)) => {
+                stopped_before_answer(request_id, accepted, usage, budget_gaps(reason))
+            }
+            (Err(Failed::Stopped), None) => QueryResult::failed(
+                request_id,
+                id,
+                FailureCode::InternalError,
+                "the index read stopped".into(),
+                usage,
+            ),
         }
     }
 
-    /// `checked` runs after the files were compared with the index. A test changes one there.
+    #[cfg(test)]
     fn run(
         &self,
         accepted: &Accepted,
         started: Instant,
+        checked: impl FnOnce(),
+    ) -> Result<Answered, Failed> {
+        let budget = Budget::new(
+            request_deadline(accepted, started),
+            accepted.limits.bytes_read,
+            None,
+        );
+        self.run_with_budget(accepted, &budget, checked)
+    }
+
+    /// `checked` runs after the files were compared with the index. A test changes one there.
+    fn run_with_budget(
+        &self,
+        accepted: &Accepted,
+        budget: &Budget,
         checked: impl FnOnce(),
     ) -> Result<Answered, Failed> {
         let is_own = is_built_for(&self.configuration, &self.worktree);
@@ -146,7 +198,7 @@ impl Engine {
         let is_own = is_own || self.forces_a_grant_on_a_wider_index;
         if !is_own {
             let text = "the index was not built for what this caller may read";
-            return Err(Failed(FailureCode::InternalError, text.into()));
+            return Err(Failed::Error(FailureCode::InternalError, text.into()));
         }
         let need = Need::of(&accepted.query);
         let path = match &accepted.query {
@@ -157,7 +209,7 @@ impl Engine {
             Query::Search { .. } => None,
         };
         let bad_scope = |_| {
-            Failed(
+            Failed::Error(
                 FailureCode::InternalError,
                 "the scope was not checked".into(),
             )
@@ -176,9 +228,20 @@ impl Engine {
             list_complete: false,
             total: None,
         };
+        // A check that stops has no list of what is there, so nothing can be said about it.
+        let stopped = || {
+            let mut gaps = vec![not_compared()];
+            gaps.extend(limit_for(budget));
+            Ok((None, empty(need), gaps))
+        };
         let without_index = || Ok((None, empty(need), vec![not_compared()]));
-        let mut reader = match Reader::open(&self.index, &self.configuration) {
-            Err(OpenError::NoIndex | OpenError::Locked) => return without_index(),
+        let mut reader = match Reader::open_with_budget(&self.index, &self.configuration, budget) {
+            Err(OpenError::NoIndex | OpenError::Locked) => {
+                if budget.stop().is_some() {
+                    return stopped();
+                }
+                return without_index();
+            }
             Err(OpenError::Unusable { version }) => {
                 return Ok((None, empty(need), vec![Gap::UnusableIndex { version }]));
             }
@@ -191,13 +254,6 @@ impl Engine {
         };
         let files = view.files()?;
         let context = view.check_context()?.unwrap_or_default();
-        let until = accepted.limits.wall_ms.map(Duration::from_millis);
-        let until = until.and_then(|limit| started.checked_add(limit));
-        // A check that stops has no list of what is there, so nothing can be said about it.
-        let stopped = || {
-            let gaps = vec![not_compared(), limit("wall_ms")];
-            Ok((None, empty(need), gaps))
-        };
         // What was indexed in a scope, and what is there now, or `None` if the time was up.
         let compare = |scope: &Scope, narrowed| {
             let files = files.iter().filter(|file| scope.contains(&file.path));
@@ -205,13 +261,16 @@ impl Engine {
             let indexed: BTreeMap<String, Entry> = files.clone().map(entry).collect();
             let record = |f: &StoredFile| (f.path.clone(), f.entry.clone(), f.check_record.clone());
             let mut known = Known::restore(scope.clone(), &context, files.map(record));
-            match self.worktree.check_until(narrowed, &mut known, until) {
+            match self
+                .worktree
+                .check_with_budget(narrowed, &mut known, budget)
+            {
                 Ok(listing) => Ok(Some((indexed, listing))),
                 Err(ListError::Stopped) => Ok(None),
                 Err(ListError::Scope(e)) => Err(bad_scope(e)),
                 Err(ListError::Moving) => {
                     let text = "the repository kept changing, try again";
-                    Err(Failed(FailureCode::ReadError, text.into()))
+                    Err(Failed::Error(FailureCode::ReadError, text.into()))
                 }
             }
         };
@@ -291,7 +350,7 @@ impl Engine {
             offering: BTreeMap::new(),
             moved: Cell::new(false),
             limits: &accepted.limits,
-            started,
+            budget,
         };
         let mut work = prepare(scope, defined_in, indexed, listing, elsewhere, missing);
         if let Some((all, listing)) = whole {
@@ -308,12 +367,12 @@ impl Engine {
             coverage.listed = usize::MAX;
             work.whole = Some(Box::new(coverage));
         }
-        // Each round that ends early has to add one changed file, so this ends.
+        // Each early round marks a changed file or records a stop.
         loop {
             let answered = match &accepted.query {
                 // The files were compared, so what was found to have changed is still named.
-                _ if work.is_late() => {
-                    let gaps = work.stale().into_iter().chain([limit("wall_ms")]);
+                _ if budget.stop().is_some() => {
+                    let gaps = work.stale().into_iter().chain(limit_for(budget));
                     Ok((empty(need), gaps.collect()))
                 }
                 Query::Definitions { name, .. } | Query::References { name, .. } => {
@@ -355,6 +414,7 @@ impl Engine {
                     return Ok((Some(snapshot), answer, gaps));
                 }
                 Err(Stop::Failed(failed)) => return Err(failed),
+                Err(Stop::Budget) => continue,
                 Err(Stop::Changed(path)) => {
                     work.moved.set(true);
                     if let Some(whole) = &mut work.whole {
@@ -362,12 +422,33 @@ impl Engine {
                     }
                     let text = format!("{path} was cited after it changed");
                     if !work.changed.insert(path) {
-                        return Err(Failed(FailureCode::InternalError, text));
+                        return Err(Failed::Error(FailureCode::InternalError, text));
                     }
                 }
             }
         }
     }
+}
+
+fn request_deadline(accepted: &Accepted, started: Instant) -> Option<Instant> {
+    accepted
+        .limits
+        .wall_ms
+        .and_then(|ms| started.checked_add(Duration::from_millis(ms)))
+}
+
+fn limit_for(budget: &Budget) -> Option<Gap> {
+    budget.stop().and_then(Stopped::limit).map(limit)
+}
+
+pub(crate) fn budget_gaps(reason: Stopped) -> Vec<Gap> {
+    let mut gaps = vec![Gap::StaleFiles {
+        paths: vec![],
+        list_complete: false,
+        total: None,
+    }];
+    gaps.extend(reason.limit().map(limit));
+    gaps
 }
 
 fn empty(need: Need) -> Answer {
@@ -515,7 +596,7 @@ struct Work<'a> {
     /// Whether a file was found changed after the files were compared with the index.
     moved: Cell<bool>,
     limits: &'a Limits,
-    started: Instant,
+    budget: &'a Budget,
 }
 
 /// What a search of the text found.
@@ -670,9 +751,7 @@ impl Work<'_> {
                 }
             }
         }
-        if self.is_late() {
-            gaps.push(limit("wall_ms"));
-        }
+        gaps.extend(limit_for(self.budget));
         Ok(())
     }
 
@@ -715,9 +794,7 @@ impl Work<'_> {
             matches.truncate(most);
             gaps.push(limit("results"));
         }
-        if self.is_late() {
-            gaps.push(limit("wall_ms"));
-        }
+        gaps.extend(limit_for(self.budget));
         Ok((Answer::Search { matches }, gaps))
     }
 
@@ -732,13 +809,7 @@ impl Work<'_> {
             _ => None,
         };
         let files: Vec<_> = paths.into_iter().filter_map(digest).collect();
-        let (wall_ms, started) = (self.limits.wall_ms, self.started);
-        let looked = look_at(
-            &self.engine.worktree,
-            &files,
-            || is_late(wall_ms, started),
-            look,
-        );
+        let looked = look_at(&self.engine.worktree, &files, self.budget, look);
         self.note_changes(&looked);
         let paths = files.into_iter().map(|(path, _)| path);
         paths.zip(looked).collect()
@@ -758,14 +829,13 @@ impl Work<'_> {
         usize::try_from(most).unwrap_or(usize::MAX)
     }
 
-    /// The limit is looked at between steps, so a step that is running is not cut short.
-    fn is_late(&self) -> bool {
-        is_late(self.limits.wall_ms, self.started)
-    }
-
     /// Whether the index still says what is at a path that the caller may ask about.
     fn is_current(&self, path: &str) -> bool {
         self.scope.contains(path) && !self.changed.contains(path)
+    }
+
+    fn check_budget(&self) -> Result<(), Stop> {
+        self.budget.stop().map_or(Ok(()), |_| Err(Stop::Budget))
     }
 
     fn bytes(&mut self, path: &str) -> Result<&[u8], Stop> {
@@ -774,7 +844,11 @@ impl Work<'_> {
             let Some(Entry::File { sha256 }) = self.indexed.get(path) else {
                 return Err(changed());
             };
-            let bytes = self.engine.worktree.bytes(path, sha256);
+            let bytes = self
+                .engine
+                .worktree
+                .bytes_with_budget(path, sha256, self.budget);
+            self.check_budget()?;
             self.read.insert(path.into(), bytes.ok_or_else(changed)?);
         }
         Ok(&self.read[path])
@@ -788,7 +862,7 @@ impl Work<'_> {
         let Lines { first, last } = citation.lines;
         if first == 0 || first > last || last > lines {
             let text = format!("the index cites line {last} of {}", citation.path);
-            return Err(Failed(FailureCode::InternalError, text).into());
+            return Err(Failed::Error(FailureCode::InternalError, text).into());
         }
         Ok(())
     }
@@ -1081,7 +1155,13 @@ impl Work<'_> {
                     let outside;
                     let bytes = match self.elsewhere.indexed.get(&path) {
                         Some(Entry::File { sha256 }) => {
-                            outside = self.engine.worktree.bytes(&path, sha256);
+                            outside =
+                                self.engine
+                                    .worktree
+                                    .bytes_with_budget(&path, sha256, self.budget);
+                            if self.budget.stop().is_some() {
+                                return Err(Stop::Budget);
+                            }
                             // One that changed meanwhile may export it now.
                             let Some(bytes) = &outside else {
                                 self.moved.set(true);
@@ -1276,12 +1356,8 @@ impl Work<'_> {
                 _ => None,
             })
             .collect();
-        let (wall_ms, started) = (self.limits.wall_ms, self.started);
-        let looked = look_at(
-            &self.engine.worktree,
-            &files,
-            || is_late(wall_ms, started),
-            |path, bytes| match Grammar::from_path(path) {
+        let looked = look_at(&self.engine.worktree, &files, self.budget, |path, bytes| {
+            match Grammar::from_path(path) {
                 Some(grammar) => wanted.places(grammar, bytes).map(Ok),
                 None => {
                     let may_be = may_name(names, bytes)
@@ -1289,8 +1365,8 @@ impl Work<'_> {
                         || modules.may_be_passed_on(bytes);
                     may_be.then_some(Err(()))
                 }
-            },
-        );
+            }
+        });
         self.note_changes(&looked);
         for ((path, _), looked) in files.iter().zip(looked) {
             let places = match looked {
@@ -1941,10 +2017,6 @@ fn unresolved(
     (total > 0).then_some(Gap::UnresolvedSites { sites, total })
 }
 
-fn is_late(wall_ms: Option<u64>, started: Instant) -> bool {
-    wall_ms.is_some_and(|ms| started.elapsed().as_millis() >= u128::from(ms))
-}
-
 fn limit(name: &str) -> Gap {
     Gap::LimitReached { limit: name.into() }
 }
@@ -1973,7 +2045,7 @@ fn line(path: String, at: Position) -> Citation {
 /// The parser that a file's facts come from.
 fn grammar(path: &str) -> Result<Grammar, Failed> {
     let text = || format!("the index has code from {path}, which this version cannot read");
-    Grammar::from_path(path).ok_or_else(|| Failed(FailureCode::InternalError, text()))
+    Grammar::from_path(path).ok_or_else(|| Failed::Error(FailureCode::InternalError, text()))
 }
 
 /// Our own code decides too what counts as a definition and what a use refers to. So the version
