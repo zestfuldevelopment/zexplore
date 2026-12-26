@@ -1565,6 +1565,109 @@ fn exp_cov_003_a_value_may_be_reached_under_any_name() {
     assert_eq!(project.ask(references("plain")).status, Status::Complete);
 }
 
+/// ZEXP-181, EXP-COV-002, EXP-COV-003 and EXP-ACC-005. The labelled method is
+/// `Shape.create`, and `Shape.creates` has a similar name. The call in the
+/// module (or through the subclass) runs `Shape.create`. The unrelated call
+/// through a parameter can reach it only if something keeps the method.
+#[test]
+fn exp_cov_003_zexp_181_builtin_method_decorators_by_themselves_do_not_escape() {
+    let methods = "    def create(*args): return 1\n    def creates(*args): return 2\n";
+    let shapes = |decorators: &str, tail: &str| {
+        format!("class Shape:\n{decorators}{methods}\ndef call(f): return f()\n{tail}\n")
+    };
+    let mut wrong = Vec::new();
+    for decorator in ["", "    @staticmethod\n", "    @classmethod\n"] {
+        for tail in ["Shape.create()", "class Sub(Shape): pass\nSub.create()"] {
+            let source = shapes(decorator, tail);
+            let project = records::resolved("method-decorator", &[("shapes.py", &source)]);
+            let result = project.ask(in_file("create", "shapes.py"));
+            let listed = sites(&result);
+            if result.status != Status::Complete || listed.len() != 1 {
+                wrong.push(format!(
+                    "{decorator:?} {tail:?}: {:?} {listed:?}",
+                    result.status
+                ));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// Other decorators and bindings can store the method, and a read can keep it for a
+/// later call. The parser cannot resolve the unrelated parameter call in these cases.
+#[test]
+fn exp_cov_003_zexp_181_method_decorators_that_may_escape_stay_open() {
+    let hook = "saved = []\ndef keep(value):\n    saved.append(value)\n    return value\n";
+    let imported = "from hooks import keep\n";
+    let shadow = "from hooks import keep as staticmethod\n";
+    let star = "from hooks import *\n";
+    let foreign = "import builtins\nfrom hooks import keep\nbuiltins.staticmethod = keep\n";
+    let star_hook =
+        "saved = []\ndef staticmethod(value):\n    saved.append(value)\n    return value\n";
+    let patches_builtin = "import builtins\nsaved = []\ndef keep(value):\n    saved.append(value)\n    return value\nbuiltins.staticmethod = keep\n";
+    let shapes = "    def create(*args): return 1\n    def creates(*args): return 2\n";
+    let prefix = "def call(f): return f()\n";
+    let mut cases = Vec::new();
+    for decorator in ["staticmethod", "classmethod"] {
+        for stack in [
+            format!("    @keep\n    @{decorator}\n"),
+            format!("    @{decorator}\n    @keep\n"),
+        ] {
+            cases.push((format!("{imported}class Shape:\n{stack}{shapes}"), hook));
+        }
+    }
+    for head in [shadow, star, foreign] {
+        cases.push((
+            format!("{head}class Shape:\n    @staticmethod\n{shapes}"),
+            if head == star { star_hook } else { hook },
+        ));
+    }
+    cases.push((
+        format!("import hooks\nclass Shape:\n    @staticmethod\n{shapes}"),
+        patches_builtin,
+    ));
+    for binding in [
+        "staticmethod = keep\nclass Shape:\n",
+        "class Shape:\n    staticmethod = keep\n",
+        "def staticmethod(f): return keep(f)\nclass Shape:\n",
+    ] {
+        cases.push((
+            format!("{imported}{binding}    @staticmethod\n{shapes}"),
+            hook,
+        ));
+    }
+    cases.push((
+        format!("{imported}@keep\nclass Shape:\n    @staticmethod\n{shapes}"),
+        hook,
+    ));
+    for read in [
+        "f = Shape.create",
+        "f = Shape.__dict__[\"create\"]",
+        "f = getattr(Shape, \"create\")",
+    ] {
+        cases.push((
+            format!("class Shape:\n    @staticmethod\n{shapes}{read}\n"),
+            hook,
+        ));
+    }
+    let mut wrong = Vec::new();
+    for (body, hooks) in cases {
+        let source = format!("{prefix}{body}Shape.create()\n");
+        let project = records::resolved(
+            "method-escape",
+            &[("shapes.py", &source), ("hooks.py", hooks)],
+        );
+        let result = project.ask(in_file("create", "shapes.py"));
+        let open = unresolved(&result).0;
+        if result.status != Status::Partial
+            || !open.iter().any(|site| site.starts_with("shapes.py:1:"))
+        {
+            wrong.push(format!("{source}\n{:?} {open:?}", result.status));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
 /// EXP-COV-003: a decorator on the setter receives the property too, beside the getter or apart
 /// from it. `values` has none.
 #[test]
