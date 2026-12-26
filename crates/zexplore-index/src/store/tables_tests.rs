@@ -59,6 +59,7 @@ fn facts(definitions: Vec<Definition>) -> FileFacts {
         computed: Default::default(),
         rebound: Default::default(),
         dataclasses: Default::default(),
+        metadata_types: Default::default(),
         replaced_properties: Default::default(),
         patched_members: Default::default(),
         rewritten: Default::default(),

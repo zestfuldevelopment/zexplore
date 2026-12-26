@@ -1018,3 +1018,27 @@ fn exp_det_002_indexed_type_uses_and_calls_follow_an_edit() {
     check(true, 1);
     assert_same(&rows(&updater.index), &dir.clean(Scope::whole()), "type");
 }
+
+/// EXP-DET-002. Adding a decorator to another member leaves the token
+/// and its resolved target fixed, but can invalidate its type-only proof.
+#[test]
+fn exp_det_002_decorator_metadata_survives_index_round_trip() {
+    let plain = "class Parser {}\nclass Service { p!: Parser; run() {} }\n";
+    let dir = Dir::new(&[("app.ts", plain)]);
+    let updater = dir.whole();
+    for (source, exempt) in [
+        (plain.to_owned(), true),
+        (plain.replace("run()", "@inject() run()"), false),
+        (plain.to_owned(), true),
+    ] {
+        dir.write("app.ts", source.as_str());
+        updater.update(ANY).unwrap();
+        let mut reader = Reader::open(&updater.index, &updater.configuration()).unwrap();
+        let view = reader.view().unwrap();
+        let parser = view.definition("app.ts", "Parser").unwrap().unwrap();
+        let sites = view.references(parser.key).unwrap();
+        assert_eq!(sites.len(), 1);
+        let types = view.type_only_sites("app.ts").unwrap();
+        assert_eq!(types.contains(&sites[0].name.at), exempt);
+    }
+}

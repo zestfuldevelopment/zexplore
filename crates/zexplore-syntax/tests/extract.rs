@@ -939,3 +939,104 @@ fn exp_cov_002_type_context_is_not_enough() {
     let py = facts(Grammar::Python, "def f(arg: Parser): pass\n");
     assert!(py.type_only_sites().is_empty());
 }
+
+/// EXP-ACC-003, EXP-COV-002. With tsc 5.9.3 --experimentalDecorators
+/// --emitDecoratorMetadata, design:type, design:paramtypes and
+/// design:returntype can name Parser at runtime. Keep the whole annotation
+/// open even when tsc emits only Box or Object. Local types are erased.
+#[test]
+fn exp_cov_002_decorator_metadata_can_take_a_value_from_an_annotation() {
+    let source = r#"declare function inject(...args: any[]): any;
+class Parser {}
+class Box<T> {}
+@inject()
+export class Service implements Parser {
+    @inject() prop!: Parser;
+    constructor(private p: Parser) {}
+    @inject() run(a: Parser): Parser {
+        interface Shape { prop: Parser }
+        type Item = Parser;
+        let local: Parser = a;
+        return local;
+    }
+    @inject() get item(): Parser { return this.p }
+    set item(p: Parser) { this.p = p; }
+    @inject() nested!: Box<Parser>;
+    @inject() union!: Parser | string;
+}
+"#;
+    for grammar in [Grammar::TypeScript, Grammar::Tsx] {
+        for decorated in [true, false] {
+            let ts = if decorated {
+                source.to_owned()
+            } else {
+                source.replace("@inject()", "")
+            };
+            let f = facts(grammar, &ts);
+            assert_eq!(f.gaps, Default::default());
+            let types = f.type_only_sites();
+            let places: Vec<_> = f
+                .sites
+                .iter()
+                .filter(|s| s.name.text == "Parser")
+                .map(|s| (s.name.at.line, types.contains(&s.name.at)))
+                .collect();
+            let member = !decorated;
+            assert_eq!(
+                places,
+                [
+                    (5, true),
+                    (6, member),
+                    (7, member),
+                    (8, member),
+                    (8, member),
+                    (9, true),
+                    (10, true),
+                    (11, true),
+                    (14, member),
+                    (15, member),
+                    (16, member),
+                    (17, member)
+                ]
+            );
+        }
+    }
+}
+
+/// One decorator anywhere on the class suffices, even on a later member.
+/// Legacy tsc rejects decorators in class expressions (TS1206). Treat
+/// their annotations with the same caution when the grammar accepts them.
+#[test]
+fn exp_cov_002_one_decorator_affects_just_its_class() {
+    for class in [
+        "@inject() class A { p!: Parser; constructor(a: Parser) {} }",
+        "@inject() export class A { p!: Parser; constructor(a: Parser) {} }",
+        "class A { p!: Parser; @inject() q!: Parser; }",
+        "class A { p!: Parser; @inject() get q(): Parser { return this.p } }",
+        "class A { p!: Parser; @inject() m(a: Parser) {} }",
+        "class A { p!: Parser; m(@inject() a: Parser) {} }",
+        "class A { p!: Parser; constructor(@inject() a: Parser) {} }",
+        "const A = class { @inject() p!: Parser; q!: Parser; };",
+        "@inject() export default class { p!: Parser; constructor(a: Parser) {} }",
+    ] {
+        let twin = class
+            .replace("@inject()", "")
+            .replace(" A ", " B ")
+            .replace("export default class", "class B");
+        let ts = format!(
+            "declare function inject(...args: any[]): any;\nclass Parser {{}}\n{class}\n{twin}"
+        );
+        for grammar in [Grammar::TypeScript, Grammar::Tsx] {
+            let f = facts(grammar, &ts);
+            assert_eq!(f.gaps, Default::default(), "{class}");
+            let types = f.type_only_sites();
+            let uses: Vec<_> = f
+                .sites
+                .iter()
+                .filter(|s| s.name.text == "Parser")
+                .map(|s| types.contains(&s.name.at))
+                .collect();
+            assert_eq!(uses, [false, false, true, true], "{class}");
+        }
+    }
+}
