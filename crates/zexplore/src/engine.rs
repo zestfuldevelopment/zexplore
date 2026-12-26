@@ -160,6 +160,7 @@ impl Engine {
         let not_compared = || Gap::StaleFiles {
             paths: vec![],
             list_complete: false,
+            total: None,
         };
         let without_index = || Ok((None, empty(need), vec![not_compared()]));
         let mut reader = match Reader::open(&self.index, &self.configuration) {
@@ -289,11 +290,18 @@ impl Engine {
                     // be found after the list of changed files was made.
                     if work.moved.get() {
                         let listed = gaps.iter_mut().find_map(|gap| match gap {
-                            Gap::StaleFiles { list_complete, .. } => Some(list_complete),
+                            Gap::StaleFiles {
+                                list_complete,
+                                total,
+                                ..
+                            } => Some((list_complete, total)),
                             _ => None,
                         });
                         match listed {
-                            Some(list_complete) => *list_complete = false,
+                            Some((list_complete, total)) => {
+                                *list_complete = false;
+                                *total = None;
+                            }
                             None => gaps.insert(0, not_compared()),
                         }
                     }
@@ -301,10 +309,7 @@ impl Engine {
                     // Some causes have no path here, such as a recorded submodule that has no
                     // directory. Nothing is complete if it is not known which files there are.
                     if gaps.is_empty() && snapshot.content_state == ContentState::Unknown {
-                        gaps.push(Gap::StaleFiles {
-                            paths: vec![],
-                            list_complete: false,
-                        });
+                        gaps.push(not_compared());
                     }
                     return Ok((Some(snapshot), answer, gaps));
                 }
@@ -743,9 +748,18 @@ impl Work<'_> {
         // Without Git, a file that is tracked and also ignored is not on the new list.
         let all_listed = self.listing.git_error.is_none();
         let (paths, total) = first(stale.cloned().collect());
-        (total > 0 || !all_listed || self.elsewhere.changed).then_some(Gap::StaleFiles {
-            list_complete: all_listed && !self.elsewhere.changed && paths.len() as u64 == total,
-            paths,
+        let could_list_all = all_listed && !self.elsewhere.changed;
+        (total > 0 || !could_list_all).then(|| {
+            // Unread paths go under skipped_files, and their bytes were not compared.
+            let count_known = could_list_all
+                && self.listing.content_state != ContentState::Unknown
+                && self.listing.skipped.is_empty()
+                && total == self.changed.len() as u64;
+            Gap::StaleFiles {
+                list_complete: could_list_all && paths.len() as u64 == total,
+                paths,
+                total: count_known.then_some(total),
+            }
         })
     }
 

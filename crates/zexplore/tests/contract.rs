@@ -470,15 +470,27 @@ fn exp_cov_003_an_empty_answer_is_verified_only_without_gaps() {
     let stale = Gap::StaleFiles {
         paths: vec!["src/a.rs".into()],
         list_complete: false,
+        total: None,
     };
     let result = answered(none(), vec![stale]);
     assert_eq!(result.status, Status::Partial);
-    let completeness = result.completeness.unwrap();
+    let completeness = result.completeness.as_ref().unwrap();
     assert_eq!(completeness.empty, Some(Empty::Unknown));
     assert_eq!(
         serde_json::to_value(&completeness.reasons).unwrap(),
         json!([{"code": "stale_files", "paths": ["src/a.rs"], "list_complete": false}])
     );
+    // EXP-FRESH-004, ZEXP-175. Version 1 results can carry the count or omit it.
+    let old = serde_json::to_value(&result).unwrap();
+    assert_eq!(
+        serde_json::from_value::<QueryResult>(old.clone()).unwrap(),
+        result
+    );
+    let mut new = old;
+    new["completeness"]["reasons"][0]["list_complete"] = json!(true);
+    new["completeness"]["reasons"][0]["total"] = json!(1);
+    let parsed = serde_json::from_value::<QueryResult>(new.clone()).unwrap();
+    assert_eq!(serde_json::to_value(parsed).unwrap(), new);
 }
 
 /// EXP-COV-003: a result that this version does not know, or that says something twice, is not read
