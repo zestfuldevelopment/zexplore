@@ -5,6 +5,7 @@
 use std::collections::HashSet;
 
 use super::builtins::is_builtin;
+use super::lookup::Trail;
 use super::modules::Module;
 use super::{Item, Key, World};
 use crate::facts::{Binding, Import, Language, Qualifier, ScopeId, Site};
@@ -278,9 +279,10 @@ impl<'a> World<'a> {
         let language = self.files[file].facts.language;
         let is_put = |part: &str| self.is_put_outside(language, part);
         imports.iter().any(|import| {
+            let mut trail = Trail::unreported();
             let module = match language {
                 Language::Python => self.python_module(file, &import.module),
-                _ => self.typescript_module(file, &import.module),
+                _ => self.typescript_module(file, &import.module, &mut trail),
             };
             let member = import.member.as_ref().map(|member| member.text.as_str());
             if let Module::Found { item, .. } = module {
@@ -289,7 +291,8 @@ impl<'a> World<'a> {
                     return true;
                 };
                 let passed = self.passed_on_as(from, name);
-                return depth == MAX_DEPTH
+                return !trail.alternatives.is_empty()
+                    || depth == MAX_DEPTH
                     || passed.is_empty()
                     || is_put(name)
                     || self.bring_ours(from, &passed, rest, depth + 1);
@@ -360,7 +363,10 @@ impl<'a> World<'a> {
                 let name = module.strip_prefix("node:");
                 let top = name.unwrap_or(module).split('/').next().unwrap_or_default();
                 (name.is_some() || listed(NODE_LIBRARY, top))
-                    && matches!(self.typescript_module(file, module), Module::External)
+                    && matches!(
+                        self.typescript_module(file, module, &mut Trail::unreported()),
+                        Module::External
+                    )
             }
             Language::Rust => false,
         }

@@ -155,17 +155,22 @@ A `dispatch` label may also have an incomplete list, for example when an impleme
 
 ### The file that a TypeScript import means
 
-A relative path, and a path that `paths` or `baseUrl` leads to, means what the compiler loads for it.
+**One import can reach several files** (ZEXP-164, ZEXP-165, EXP-ACC-002, EXP-COV-002). The compiler may read declarations while Node loads code, or a platform may use a different entry. If two paths lead to the same source, it counts once. A file absent from the snapshot adds no candidate. A JavaScript file beside a declaration adds no symbol because JavaScript is not indexed.
 
-- **A path that ends in `.`, `..` or `/` names a folder,** never the file of that name, unless the folder has its own `package.json`.
-- **A name without an extension** means a `.ts`, `.tsx` or `.d.ts` file before the folder of that name. `.mjs`, `.cjs` and `.jsx` are read as built from `.mts`, `.cts` and `.tsx`.
+Where several files remain possible, the usual link is at most `inferred`. A second edge at the same place stays unresolved, including for the file that got the link. For example, if a folder's `types` entry is missing and `main` names `two.js`, the compiler may load `index.ts` and Node the code from `two.ts`. A call of `load()` imported from the folder leaves both answers `partial`. Passing the namespace to a function can use either file without naming `load`. The module candidates follow that use, including through `export *`.
+
+**Relative paths and paths from `paths` or `baseUrl`.** A path ending in `.`, `..` or `/` names a folder. Otherwise the compiler looks for `.ts`, `.tsx` and `.d.ts` before the folder. Files ending in `.mjs`, `.cjs` and `.jsx` are read as built from `.mts`, `.cts` and `.tsx`. A declaration beside a folder can leave the folder's runtime entry possible. The nearest `tsconfig.json` can give `moduleSuffixes`, also through `extends`. For each extension the compiler tries every configured suffix before moving to the next extension. With `[".web", ""]`, `m.ts` therefore wins over `m.web.tsx`. The first source found with those suffixes is considered alongside the ordinary path.
+
+A folder's own `package.json` can name another file, even outside that folder. The resolver keeps the earlier link to a file beside the folder or to its index as a possibility. It also checks the type entry, substitutions from `typesVersions` across compiler versions, and the runtime and platform fields. A `main` of `.` can lead back to the file beside the folder. The resolver checks the entry as a file or an index without entering the manifest again. For example, `./two` does not imply `two.mts`, and `./two.mjs` does not imply `two.ts`.
+
+**Several files for one package import.** The tentative link follows `paths` and `baseUrl` first. The resolver also checks a package's `exports`, including when it imports itself by name, and the nearest package's `imports` for a private name such as `#load`. For a matching entry the order is `source`, `types`, `import`, `default`, then the remaining conditions by name. For a package root the fields `types`, `typings`, `module`, `main`, `browser` and `react-native` follow. An entry under `dist`, `build`, `lib` or `out` is looked for under `src/` before the next entry is tried, so a guess from an earlier entry wins over a later entry that names a source file. Later entries still count as alternatives.
+
+**Versioned types.** Without `exports`, a `typesVersions` redirect for `pkg/sub` can lead TypeScript to `pkg/v5/sub.ts` while a bundler loads `pkg/sub.ts` or the index of `pkg/sub/`. The ordinary path is checked even when a redirect or a `paths` mapping found a file. If it is missing, the resolver tries the same path under `src/`. At the package root the ordinary entry is `main`, falling back to the index if `main` is absent or cannot be found. With no declared type or main entry, TypeScript looks up `index` in `typesVersions`, so a rule for `.` alone does not redirect it.
 
 **Not read** (ZE-M2):
 
-- **A folder's own `package.json`.** The link goes to the folder's index even if `main` there names another file. Where a file of the folder's name lies beside it, the link goes to that file, even for `./m/`.
-- **`moduleSuffixes` in a `tsconfig.json`,** so with it the link can be to the file without the suffix.
-- **The difference between the compiler and Node** where a `.d.ts` file and a folder have one name. The link is to the declarations, which Node does not read.
-- **Several files for one package import.** A `package.json` can name a different source by platform or condition. One is followed and the others are not seen, so an answer about another can be `complete` without the use. `paths` and `baseUrl` come first; then the `exports` conditions `source`, `types`, `import`, `default` and the rest by name, not as written; then, for the package root, the fields `types`, `typings`, `module` and `main`. `browser` and `react-native` are not read.
+- Platform suffixes known only to a bundler, such as `m.web.ts` or `m.native.ts` without `moduleSuffixes`.
+- Object-valued platform fields, chains of private aliases, and conditions nested beyond the resolver's depth limit. Only string entries in the platform fields are followed.
 
 ### Several definitions with one name
 

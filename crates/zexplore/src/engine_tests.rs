@@ -2516,9 +2516,8 @@ fn exp_acc_002_of_two_files_the_one_that_is_loaded_is_linked() {
     assert_eq!(wrong, [""; 0]);
 }
 
-/// EXP-ACC-002, EXP-COV-002: a folder's own `package.json` is not read, so a folder that has one
-/// keeps the link that a file of its name, or else its index, gets. In the first cases the
-/// `package.json` names that file, and the link must not be taken from it.
+/// EXP-ACC-002, EXP-COV-002: a folder's entry can point to the file beside it.
+/// Where the compiler falls back to the index and Node loads two.js, both stay open.
 #[test]
 fn exp_acc_002_a_folder_with_its_own_package_json_keeps_its_link() {
     let (slash, bare) = ("./m/", "./m");
@@ -2560,7 +2559,15 @@ fn exp_acc_002_a_folder_with_its_own_package_json_keeps_its_link() {
             let project = records::resolved("folder-manifest", &files);
             for target in &targets {
                 let uses = uses_in(&project, target, &main);
+                let split = manifest.contains("gone.d.ts");
+                if split {
+                    assert_eq!(
+                        project.ask(in_file("start", target)).status,
+                        Status::Partial
+                    );
+                }
                 let expected = match *target == at(linked) {
+                    true if split => vec!["inferred"; 2],
                     true => vec!["syntactic"; 2],
                     false => vec![],
                 };
