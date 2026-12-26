@@ -1,0 +1,356 @@
+{
+  "success": {
+    "definitions-exact-name": {
+      "status": "complete",
+      "operation": "definitions",
+      "symbols": [
+        {
+          "qualified_name": "load",
+          "kind": "function",
+          "language": "python",
+          "name_at": {
+            "line": 1,
+            "column": 5
+          },
+          "citation": {
+            "path": "a.py",
+            "lines": {
+              "first": 1,
+              "last": 2
+            }
+          },
+          "evidence_class": "syntactic"
+        },
+        {
+          "qualified_name": "load",
+          "kind": "function",
+          "language": "python",
+          "name_at": {
+            "line": 1,
+            "column": 5
+          },
+          "citation": {
+            "path": "b.py",
+            "lines": {
+              "first": 1,
+              "last": 2
+            }
+          },
+          "evidence_class": "syntactic"
+        }
+      ],
+      "completeness": {
+        "complete": true,
+        "reasons": []
+      }
+    },
+    "references-without-correlation": {
+      "status": "complete",
+      "operation": "references",
+      "subjects": [
+        {
+          "qualified_name": "load",
+          "kind": "function",
+          "language": "python",
+          "name_at": {
+            "line": 1,
+            "column": 5
+          },
+          "citation": {
+            "path": "a.py",
+            "lines": {
+              "first": 1,
+              "last": 2
+            }
+          },
+          "evidence_class": "syntactic"
+        }
+      ],
+      "sites": [
+        {
+          "kind": "calls",
+          "from": "run",
+          "to": 0,
+          "at": {
+            "line": 8,
+            "column": 12
+          },
+          "citation": {
+            "path": "a.py",
+            "lines": {
+              "first": 8,
+              "last": 8
+            }
+          },
+          "evidence_class": "syntactic"
+        }
+      ],
+      "completeness": {
+        "complete": true,
+        "reasons": []
+      }
+    },
+    "literal-search": {
+      "status": "complete",
+      "operation": "search",
+      "matches": [
+        {
+          "at": {
+            "line": 8,
+            "column": 5
+          },
+          "citation": {
+            "path": "a.py",
+            "lines": {
+              "first": 8,
+              "last": 8
+            }
+          }
+        }
+      ],
+      "completeness": {
+        "complete": true,
+        "reasons": []
+      }
+    },
+    "ambiguous-references": {
+      "status": "partial",
+      "operation": "references",
+      "subjects": [
+        {
+          "qualified_name": "load",
+          "kind": "function",
+          "language": "python",
+          "name_at": {
+            "line": 1,
+            "column": 5
+          },
+          "citation": {
+            "path": "a.py",
+            "lines": {
+              "first": 1,
+              "last": 2
+            }
+          },
+          "evidence_class": "syntactic"
+        },
+        {
+          "qualified_name": "load",
+          "kind": "function",
+          "language": "python",
+          "name_at": {
+            "line": 1,
+            "column": 5
+          },
+          "citation": {
+            "path": "b.py",
+            "lines": {
+              "first": 1,
+              "last": 2
+            }
+          },
+          "evidence_class": "syntactic"
+        }
+      ],
+      "completeness": {
+        "complete": false,
+        "reason_codes": [
+          "several_symbols"
+        ]
+      }
+    },
+    "valid-correlation": {
+      "same_result_as": "references-without-correlation"
+    },
+    "valid-correlation-reused": {
+      "same_result_as": "references-without-correlation"
+    },
+    "input-at-one-mib": {
+      "same_result_as": "definitions-exact-name"
+    }
+  },
+  "refusals": {
+    "unknown-version": {
+      "code": "unsupported",
+      "part": "version"
+    },
+    "unknown-operation": {
+      "code": "unsupported",
+      "part": "operation"
+    },
+    "status-is-not-implemented": {
+      "code": "unsupported",
+      "part": "operation"
+    },
+    "malformed-json": {
+      "code": "invalid"
+    },
+    "missing-target": {
+      "code": "invalid"
+    },
+    "missing-version": {
+      "code": "invalid"
+    },
+    "wrong-version-type": {
+      "code": "invalid"
+    },
+    "zero-version": {
+      "code": "invalid"
+    },
+    "repeated-version": {
+      "code": "invalid"
+    },
+    "zero-depth": {
+      "code": "invalid"
+    },
+    "unknown-field": {
+      "code": "invalid"
+    },
+    "unknown-target-field": {
+      "code": "invalid"
+    },
+    "unknown-limit": {
+      "code": "invalid"
+    },
+    "repeated-key": {
+      "code": "invalid"
+    },
+    "repeated-target-key": {
+      "code": "invalid"
+    },
+    "repeated-limit": {
+      "code": "invalid"
+    },
+    "null-field": {
+      "code": "invalid"
+    },
+    "null-target-field": {
+      "code": "invalid"
+    },
+    "null-limits": {
+      "code": "invalid"
+    },
+    "null-limit": {
+      "code": "invalid"
+    },
+    "wrong-limit-type": {
+      "code": "invalid"
+    },
+    "later-limit": {
+      "code": "unsupported",
+      "part": "limits"
+    },
+    "bytes-before-accounting": {
+      "code": "unsupported",
+      "part": "limits"
+    },
+    "later-destinations": {
+      "code": "unsupported",
+      "part": "destinations"
+    },
+    "empty-later-destinations": {
+      "code": "unsupported",
+      "part": "destinations"
+    },
+    "unknown-version-repeated-future-field": {
+      "code": "unsupported",
+      "part": "version"
+    },
+    "unknown-version-malformed-correlation": {
+      "code": "invalid"
+    },
+    "unknown-version-repeated-correlation": {
+      "code": "invalid"
+    },
+    "malformed-correlation": {
+      "code": "invalid"
+    },
+    "uppercase-correlation": {
+      "code": "invalid"
+    },
+    "repeated-identical-correlation": {
+      "code": "invalid"
+    },
+    "repeated-different-correlation": {
+      "code": "invalid"
+    },
+    "valid-correlation-on-refusal": {
+      "code": "unsupported",
+      "part": "operation"
+    },
+    "search-empty-text": {
+      "code": "invalid"
+    },
+    "search-line-break": {
+      "code": "invalid"
+    },
+    "search-zero-depth": {
+      "code": "invalid"
+    },
+    "search-positive-depth": {
+      "code": "unsupported",
+      "part": "depth"
+    },
+    "invalid-utf8": {
+      "code": "invalid"
+    },
+    "input-over-one-mib": {
+      "code": "invalid"
+    }
+  },
+  "correlations": {
+    "echo": {
+      "valid-correlation": "00000000-0000-4000-8000-000000000100",
+      "valid-correlation-reused": "00000000-0000-4000-8000-000000000100",
+      "unknown-version-repeated-future-field": "00000000-0000-4000-8000-000000000100",
+      "valid-correlation-on-refusal": "00000000-0000-4000-8000-000000000100"
+    },
+    "distinct_request_ids": [
+      [
+        "valid-correlation",
+        "valid-correlation-reused"
+      ]
+    ],
+    "exclude_from_output": {
+      "malformed-json": [
+        "00000000-0000-4000-8000-000000000100"
+      ],
+      "unknown-version-malformed-correlation": [
+        "synthetic_bad_correlation"
+      ],
+      "unknown-version-repeated-correlation": [
+        "00000000-0000-4000-8000-000000000100",
+        "00000000-0000-4000-8000-000000000101"
+      ],
+      "malformed-correlation": [
+        "synthetic_bad_correlation"
+      ],
+      "uppercase-correlation": [
+        "12345678-ABCD-4000-8000-000000000000"
+      ],
+      "repeated-identical-correlation": [
+        "00000000-0000-4000-8000-000000000100"
+      ],
+      "repeated-different-correlation": [
+        "00000000-0000-4000-8000-000000000100",
+        "00000000-0000-4000-8000-000000000101"
+      ]
+    }
+  },
+  "cli_usage_errors": [
+    "missing-subcommand",
+    "unknown-subcommand",
+    "request-as-argument"
+  ],
+  "accepted_failures": {
+    "read-error-after-acceptance": {
+      "status": "failed",
+      "code": "read_error"
+    }
+  },
+  "client_results": {
+    "unknown-failure-code-at-client": {
+      "outcome": "ordinary_failure"
+    }
+  }
+}
