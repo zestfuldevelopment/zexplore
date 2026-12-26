@@ -13,8 +13,6 @@
 use super::ways::{Layout, is_whole, on_threads};
 use super::*;
 use crate::records::{Modules, Places, Subject, Wanted, without_record};
-use unicode_normalization::UnicodeNormalization;
-use zexplore_index::data::is_in_name;
 use zexplore_index::store::{StoredDefinition, StoredEdge};
 use zexplore_index::update::{Allowed, Updater};
 
@@ -3135,62 +3133,6 @@ fn exp_cov_003_a_name_that_an_escape_only_names_keeps_the_answer_open() {
     );
 }
 
-/// EXP-COV-003, ZEXP-153: a file is read only if the name is in it once its escapes are decoded, so
-/// no other escape in it may hide the one that spells the name.
-#[test]
-fn exp_cov_003_a_name_spelled_with_escapes_is_found_beside_any_other_escape() {
-    let wanted = Wanted::new(&BTreeSet::from(["parse".to_owned()]));
-    let (python, typescript) = (Grammar::Python, Grammar::TypeScript);
-    for (grammar, text) in [
-        (python, r"x = '\x70arse'"),
-        (python, r"x = '\160arse'"),
-        (python, r"x = '\u0070arse'"),
-        (python, r"x = '\U00000070arse'"),
-        (python, r"x = '\N{LATIN SMALL LETTER P}arse'"),
-        (python, "x = 'pa\\\nrse'"),
-        (python, "# \\N{\nx = '\\x70arse'\n# }\n"),
-        (typescript, r"const x = '\x70arse';"),
-        (typescript, r"const x = '\u{70}arse';"),
-        (typescript, r"const x = p\u0061rse;"),
-        (typescript, r"const x = p\u{61}rse;"),
-        (typescript, "// \\u{\nconst x = '\\x70arse';\n// }\n"),
-        (typescript, r"const x = 'p\a\x72se';"),
-    ] {
-        assert!(
-            wanted.places(grammar, text.as_bytes()).is_some(),
-            "{text:?}"
-        );
-    }
-    // A letter outside ASCII may be only named, and `\N{..}` then says no more than that.
-    for (name, grammar, text) in [
-        (
-            "café",
-            python,
-            r"x = 'caf\N{LATIN SMALL LETTER E WITH ACUTE}'",
-        ),
-        ("α", python, r"x = '\N{GREEK SMALL LETTER ALPHA}'"),
-        ("α", python, r"x = b'\N{BULLET}.é'"),
-        ("pé", python, r"x = '\uff50é#\160'"),
-        ("parse", typescript, r"<a b=0\uff50arse"),
-    ] {
-        let wanted = Wanted::new(&BTreeSet::from([name.to_owned()]));
-        assert!(
-            wanted.places(grammar, text.as_bytes()).is_some(),
-            "{text:?}"
-        );
-    }
-    for (grammar, text) in [
-        (python, r"x = '\x70arsed'"),
-        (python, r"x = '\x1b[31mred\x1b[0m'"),
-        (typescript, r"const x = '\u001b[31mred';"),
-    ] {
-        assert!(
-            wanted.places(grammar, text.as_bytes()).is_none(),
-            "{text:?}"
-        );
-    }
-}
-
 /// EXP-COV-002, ZEXP-153: what holds the symbol is searched too, and a place that both searches
 /// find counts once, also beside evaluated code, where the total is counted apart from the list.
 #[test]
@@ -3210,65 +3152,4 @@ fn exp_cov_002_a_place_found_for_the_symbol_and_for_its_namespace_counts_once() 
         "{places:?}"
     );
     assert_eq!(total, places.len() as u64, "{places:?}");
-}
-
-/// The characters outside ASCII, each with its normal form.
-fn normal_forms() -> impl Iterator<Item = (char, String)> {
-    let outside = (0x80..=u32::from(char::MAX)).filter_map(char::from_u32);
-    outside.map(|c| (c, std::iter::once(c).nfkc().collect()))
-}
-
-/// EXP-COV-003, ZEXP-153: a character whose normal form has an ASCII letter, digit or `_` can
-/// stand for a part of a name, so a file in which only an escape puts it is read.
-#[test]
-fn exp_cov_003_every_character_that_normalises_to_ascii_forces_the_read() {
-    let wanted = Wanted::new(&BTreeSet::from(["load".to_owned()]));
-    let part = |c: char| c.is_ascii_alphanumeric() || c == '_';
-    let (mut forced, mut passed_over) = (0, vec![]);
-    for (c, _) in normal_forms().filter(|(_, normal)| normal.contains(part)) {
-        let text = format!("x = '\\U{:08x}'", u32::from(c));
-        if !wanted.may_write(Grammar::Python, text.as_bytes()) {
-            passed_over.push(c);
-        }
-        forced += 1;
-    }
-    assert!(forced > 1000, "{forced}");
-    assert!(passed_over.is_empty(), "{passed_over:?}");
-}
-
-/// EXP-COV-003, ZEXP-153: where one such character spells a letter of a name that a string
-/// writes, the file is found to write the name.
-#[test]
-fn exp_cov_003_a_name_with_a_letter_that_an_escape_spells_in_another_form_is_found() {
-    let (mut tried, mut missed) = (0, vec![]);
-    for (c, normal) in normal_forms() {
-        let mut letters = normal.chars();
-        let (Some(letter), None) = (letters.next(), letters.next()) else {
-            continue;
-        };
-        if !is_in_name(c) || !(letter.is_ascii_alphanumeric() || letter == '_') {
-            continue;
-        }
-        let wanted = Wanted::new(&BTreeSet::from([format!("q{letter}q")]));
-        let text = format!("f(x, 'q\\U{:08x}q')", u32::from(c));
-        if wanted.places(Grammar::Python, text.as_bytes()).is_none() {
-            missed.push(c);
-        }
-        tried += 1;
-    }
-    assert!(tried > 900, "{tried}");
-    assert!(missed.is_empty(), "{missed:?}");
-}
-
-/// EXP-COV-002, ZEXP-153: a file whose escapes stand for characters that no ASCII name can have
-/// is not read, and one that only names a character is.
-#[test]
-fn exp_cov_002_characters_that_cannot_spell_the_name_do_not_force_the_read() {
-    let wanted = Wanted::new(&BTreeSet::from(["load".to_owned()]));
-    let python = Grammar::Python;
-    for text in [r"x = '\x1b[31m é'", r"x = 'α \u2022 \u65e5'"] {
-        assert!(!wanted.may_write(python, text.as_bytes()), "{text:?}");
-    }
-    let text = r"x = '\N{FULLWIDTH LATIN SMALL LETTER L}oad'";
-    assert!(wanted.may_write(python, text.as_bytes()));
 }

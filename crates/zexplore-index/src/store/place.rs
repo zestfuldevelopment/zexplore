@@ -15,7 +15,8 @@ use std::time::{Duration, Instant, SystemTime};
 
 /// Raised by any change to the tables or to what they mean.
 /// Format 17 records per-file writes that can replace construction hooks.
-pub const FORMAT: u32 = 17;
+/// 18 adds where each code file writes each name.
+pub const FORMAT: u32 = 18;
 /// "zxpl". Marks an SQLite file as zexplore's.
 pub const APPLICATION_ID: u32 = 0x7a78_706c;
 /// Longest wait for another process.

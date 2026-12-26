@@ -11,7 +11,7 @@ use std::sync::Mutex;
 use zexplore_index::store::{StoredDefinition, StoredEdge, View};
 use zexplore_index::update::{Allowed, Updater};
 use zexplore_syntax::lang::extract_all;
-use zexplore_syntax::written::What;
+use zexplore_syntax::written::{What, default_exports};
 
 const SEED: &str = "zexp-100-left-out-1";
 

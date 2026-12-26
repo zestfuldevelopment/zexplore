@@ -17,8 +17,9 @@ use std::path::PathBuf;
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 use zexplore_syntax::facts::{FileFacts, Language};
-use zexplore_syntax::lang::{Grammar, extract_while};
+use zexplore_syntax::lang::{Grammar, extract_filed_while};
 use zexplore_syntax::resolve::{Project, resolve_while};
+use zexplore_syntax::written::Filed;
 
 /// How often an update starts again because files or the index changed meanwhile.
 const ATTEMPTS: usize = 3;
@@ -102,7 +103,7 @@ impl From<OpenError> for UpdateError {
 
 /// What reading a file gave.
 enum Read {
-    Code(Box<FileFacts>),
+    Code(Box<FileFacts>, Filed),
     Data(data::DataNames),
     Unsupported,
     /// A link, a submodule or a file that could not be read.
@@ -112,7 +113,7 @@ enum Read {
 impl Read {
     fn content(&self) -> Content<'_> {
         match self {
-            Read::Code(facts) => Content::Code(facts),
+            Read::Code(facts, _) => Content::Code(facts),
             Read::Data(data) => Content::Data {
                 names: &data.names,
                 decoded: data.decoded,
@@ -223,9 +224,10 @@ fn read(
         }
     }
     let sources: Vec<_> = code.iter().map(|(_, g, bytes)| (*g, &bytes[..])).collect();
-    let facts = extract_while(&sources, &|| budget.stop().is_none())
+    let facts = extract_filed_while(&sources, &|| budget.stop().is_none())
         .ok_or_else(|| budget.recorded_stop().expect("a stop ended extraction"))?;
-    let facts = facts.into_iter().map(|facts| Read::Code(Box::new(facts)));
+    let facts = facts.into_iter();
+    let facts = facts.map(|(facts, filed)| Read::Code(Box::new(facts), filed));
     found.extend(
         code.into_iter()
             .map(|(path, ..)| path.to_string())
@@ -477,7 +479,7 @@ impl Updater {
             .filter(|(path, _)| !changed.contains_key(path));
         let mut facts: BTreeMap<_, _> = unchanged.map(|(path, f)| (path.clone(), f)).collect();
         facts.extend(new.iter().filter_map(|(path, read)| match read {
-            Read::Code(facts) => Some((path.clone(), &**facts)),
+            Read::Code(facts, _) => Some((path.clone(), &**facts)),
             _ => None,
         }));
         let settings = listing
@@ -527,7 +529,7 @@ impl Updater {
         };
         let mut updated = Updated {
             generation: before.number,
-            files_parsed: new.values().filter(|r| matches!(r, Read::Code(_))).count(),
+            files_parsed: new.values().filter(|r| matches!(r, Read::Code(..))).count(),
             files_resolved: resolved.len(),
             files_with_new_edges: 0,
             details: None,
@@ -589,6 +591,9 @@ impl Updater {
                     check_record: records[path.as_str()].clone(),
                 };
                 update.put_file(&file, read.content())?;
+                if let Read::Code(_, filed) = read {
+                    update.put_written(&file.path, filed)?;
+                }
             }
             for path in &read_again {
                 checkpoint()?;

@@ -12,7 +12,7 @@ use zexplore_index::store::{Content, FORMAT, StoredFile, Writer};
 use zexplore_index::update::{Allowed, UpdateError, Updated, Updater};
 use zexplore_syntax::edges::{Edge, Outcome, Target};
 use zexplore_syntax::facts::{FileFacts, Position, Token};
-use zexplore_syntax::lang::extract;
+use zexplore_syntax::lang::{extract, extract_filed_while};
 
 #[path = "callers_tests.rs"]
 mod callers;
@@ -32,6 +32,8 @@ mod passed_on;
 mod passed_on_forms;
 #[path = "records_tests.rs"]
 mod records;
+#[path = "rows_tests.rs"]
+mod rows;
 #[path = "../../zexplore-index/src/scratch.rs"]
 pub(crate) mod scratch;
 #[path = "search_tests.rs"]
@@ -166,9 +168,14 @@ impl Project {
         let listing = worktree.check(None, &mut known).unwrap();
         let bytes = |path: &str, sha256| worktree.bytes(path, sha256).unwrap();
         let mut facts: BTreeMap<&str, FileFacts> = BTreeMap::new();
+        // The written places are those of the parser, whatever `alter` does to the facts.
+        let mut written = BTreeMap::new();
         for (path, entry) in &listing.entries {
             if let (Entry::File { sha256 }, Some(g)) = (entry, Grammar::from_path(path)) {
-                let mut of_file = extract(g, &bytes(path, sha256));
+                let bytes = bytes(path, sha256);
+                let filed = extract_filed_while(&[(g, &bytes)], &|| true).unwrap();
+                let (mut of_file, filed) = filed.into_iter().next().unwrap();
+                written.insert(path.as_str(), filed);
                 alter(path, &mut of_file);
                 facts.insert(path, of_file);
             }
@@ -211,7 +218,11 @@ impl Project {
                     (Entry::File { .. }, None, None) => Content::Unsupported,
                     _ => Content::Unread,
                 };
+                let is_code = matches!(content, Content::Code(_));
                 update.put_file(&file, content)?;
+                if is_code {
+                    update.put_written(path, &written[path])?;
+                }
             }
             for (path, facts) in code {
                 let here = edges.iter().filter(|e| e["site"]["file"] == **path);
@@ -2651,11 +2662,11 @@ fn exp_perf_001_a_question_parses_a_file_once_for_its_default_export() {
              export namespace Two {\n  export function load() {}\n}\n";
     let b = "import { One, Two } from './a';\nOne.load();\nTwo.load();\nexport default function main() {}\n";
     let project = records::resolved("parsed-once", &[("a.ts", a), ("b.ts", b)]);
-    PARSED_FOR_DEFAULT.take();
+    READ_FOR_DEFAULT.take();
     let result = project.ask(references("load"));
     assert_eq!(subjects(&result), ["a.ts#One.load", "a.ts#Two.load"]);
     assert_eq!(sites(&result), ["calls b.ts:2:5", "calls b.ts:3:5"]);
-    let mut parsed = PARSED_FOR_DEFAULT.take();
+    let mut parsed = READ_FOR_DEFAULT.take();
     parsed.sort();
     assert_eq!(parsed, ["a.ts", "b.ts"]);
 }
@@ -2668,11 +2679,11 @@ fn exp_perf_001_a_saved_parse_answers_for_the_namespace_as_well() {
     let a = "namespace Tools {\n  export function load() {}\n}\nexport default Tools;\n";
     let b = "export async function run() {\n  (await import('./a')).default.load();\n}\n";
     let project = records::resolved("parsed-namespace", &[("a.ts", a), ("b.ts", b)]);
-    PARSED_FOR_DEFAULT.take();
+    READ_FOR_DEFAULT.take();
     let result = project.ask(references("load"));
     assert_eq!(subjects(&result), ["a.ts#Tools.load"]);
     assert_eq!(unresolved(&result).0, ["b.ts:2:33", "a.ts:4:16"]);
-    assert_eq!(PARSED_FOR_DEFAULT.take(), ["a.ts"]);
+    assert_eq!(READ_FOR_DEFAULT.take(), ["a.ts"]);
 }
 
 /// The questions of the three operations about `load`, over the whole repository and then limited to

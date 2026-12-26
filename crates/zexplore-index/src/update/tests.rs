@@ -5,6 +5,8 @@ use std::collections::BTreeSet;
 use std::fs;
 use std::path::Path;
 use std::sync::atomic::{AtomicU32, Ordering};
+use zexplore_syntax::lang::Grammar;
+use zexplore_syntax::written::{at_spots, written};
 
 #[path = "../../build.rs"]
 #[allow(dead_code)]
@@ -652,7 +654,7 @@ fn exp_fresh_001_edits_that_reach_each_table_equal_a_clean_build() {
         ("web/draw.ts", "function draw() {}\nfunction erase() {}\n"),
         (
             "web/part.ts",
-            "export class Part { draw() {} }\nexport const KEY = \"draw\";\n",
+            "export class Part { draw() {} }\nexport const KEY = \"draw\";\nexport default KEY;\n",
         ),
         (
             "web/low.ts",
@@ -1272,4 +1274,84 @@ fn exp_det_002_decorator_metadata_survives_index_round_trip() {
         let types = view.type_only_sites("app.ts").unwrap();
         assert_eq!(types.contains(&sites[0].name.at), exempt);
     }
+}
+
+/// The test build files a place under one byte of the name's digest, so that of 600 names many
+/// share a key. The bytes at each place say which name it has.
+#[test]
+fn exp_perf_001_a_place_under_a_shared_key_is_not_taken_for_another_name() {
+    let text: String = (0..600).map(|n| format!("w{n} = {n}\n")).collect();
+    let dir = Dir::new(&[("names.py", &text)]);
+    let updater = dir.whole();
+    updater.update(ANY).unwrap();
+    let mut reader = Reader::open(&updater.index, &updater.configuration()).unwrap();
+    let view = reader.view().unwrap();
+    let mut shared = 0;
+    for n in 0..600 {
+        let name = format!("w{n}");
+        let rows = view.written(&BTreeSet::from([name.clone()])).unwrap();
+        let spots = &rows["names.py"];
+        let found = at_spots(Grammar::Python, text.as_bytes(), spots, &|word| {
+            word == name
+        });
+        assert_eq!(
+            found,
+            written(Grammar::Python, text.as_bytes(), &|word| word == name),
+            "{name}"
+        );
+        shared += usize::from(spots.len() > found.len());
+    }
+    assert!(shared > 500, "only {shared} names share a key");
+}
+
+/// Edits one file of `functions` functions beside `others` files. The update takes out that file's
+/// rows of written places and puts as many in; returns how many.
+fn written_by_an_edit(functions: usize, others: usize) -> i64 {
+    let source = |name: &str, functions: usize| {
+        let function = |i| format!("def {name}_{i}(value):\n    return value\n\n");
+        (0..functions).map(function).collect::<String>()
+    };
+    let edited = source("edited", functions);
+    let dir = Dir::new(&[("edited.py", &edited)]);
+    for i in 0..others {
+        dir.write(&format!("other_{i}.py"), &source(&format!("other{i}"), 20));
+    }
+    let updater = dir.whole();
+    updater.update(ANY).unwrap();
+    let [path] = &databases(&updater.index)[..] else {
+        panic!("not one index");
+    };
+    let db = rusqlite::Connection::open(path).unwrap();
+    // The rows of a file are found by the file, without a walk over those of the others.
+    let delete = "EXPLAIN QUERY PLAN DELETE FROM written WHERE file = 1";
+    let plan: String = db.query_row(delete, [], |r| r.get(3)).unwrap();
+    assert!(plan.contains("written_file"), "{plan}");
+    let own = "SELECT count(*) FROM written JOIN file ON file.id = written.file
+        WHERE path = 'edited.py'";
+    let own: i64 = db.query_row(own, [], |r| r.get(0)).unwrap();
+    db.execute_batch(
+        "CREATE TABLE changed(added INTEGER);
+         CREATE TRIGGER added AFTER INSERT ON written BEGIN INSERT INTO changed VALUES (1); END;
+         CREATE TRIGGER taken AFTER DELETE ON written BEGIN INSERT INTO changed VALUES (0); END;",
+    )
+    .unwrap();
+    dir.write("edited.py", &format!("{edited}# again\n"));
+    assert_eq!(updater.update(ANY).unwrap().files_parsed, 1);
+    let count = "SELECT count(*) - sum(added), sum(added) FROM changed";
+    let changed: (i64, i64) = db
+        .query_row(count, [], |r| Ok((r.get(0)?, r.get(1)?)))
+        .unwrap();
+    assert_eq!(changed, (own, own), "taken out and put in");
+    own
+}
+
+#[test]
+fn exp_perf_001_an_edit_writes_the_rows_of_the_edited_file_only() {
+    // A file writes its functions' names, `def`, `value` and `return`. Tests key a name by one
+    // byte, so there are a little fewer rows than names.
+    let few = written_by_an_edit(10, 1);
+    assert_eq!(written_by_an_edit(10, 80), few);
+    assert!((10..=13).contains(&few), "{few}");
+    let many = written_by_an_edit(100, 1);
+    assert!((80..=103).contains(&many), "{many}");
 }

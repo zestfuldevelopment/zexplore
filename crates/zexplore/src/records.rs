@@ -6,15 +6,17 @@
 //! (EXP-COV-003), and says that the resolver has a gap (EXP-COV-002).
 use crate::text::{Encoding, Names};
 use std::collections::{BTreeMap, BTreeSet};
-use zexplore_index::data::{identifiers, is_in_name, may_spell_ascii};
+use zexplore_index::data::{identifiers, is_in_name};
 use zexplore_index::store::{DefinitionKey, OpenError, StoredDefinition, StoredEdge, View};
 use zexplore_syntax::edges::EdgeKind;
 use zexplore_syntax::evidence::EvidenceClass;
 use zexplore_syntax::facts::{
     Binding, FileFacts, Import, Language, Position, Qualifier, ScopeKind, Site, SymbolKind,
 };
-use zexplore_syntax::lang::{Grammar, extract};
-use zexplore_syntax::written::{NAMED, What, Written, unescaped, without_escapes, written};
+use zexplore_syntax::lang::Grammar;
+use zexplore_syntax::written::{NAMED, Spot, What, Written, at_spots, without_escapes};
+#[cfg(test)]
+use zexplore_syntax::{lang::extract, written::written};
 
 /// What a file with code writes, for the files that may have one of the names.
 pub struct Places {
@@ -58,7 +60,12 @@ impl Wanted {
         Wanted(all)
     }
 
-    fn has(&self, word: &str) -> bool {
+    /// The names, and for one outside ASCII its identifiers too.
+    pub(crate) fn names(&self) -> &BTreeSet<String> {
+        &self.0
+    }
+
+    pub(crate) fn has(&self, word: &str) -> bool {
         if word.is_ascii() || self.0.contains(word) {
             return self.0.contains(word);
         }
@@ -68,77 +75,26 @@ impl Wanted {
             || word.contains(NAMED) && self.0.iter().any(|name| !name.is_ascii())
     }
 
-    /// Whether a file has to be read as code to see whether it writes one of the names. That is
-    /// quick to see, and it saves reading most files.
-    pub(crate) fn may_write(&self, grammar: Grammar, bytes: &[u8]) -> bool {
-        let has_name = |bytes: &[u8]| self.0.iter().any(|name| has(bytes, name));
-        let other_spelling = |bytes: &[u8]| {
-            let text = String::from_utf8_lossy(bytes);
-            let mut words = text.split(|c: char| !is_in_name(c) && c != '#');
-            words.any(|word| !word.is_ascii() && self.has(word))
-        };
-        let has_it = |bytes: &[u8]| has_name(bytes) || !bytes.is_ascii() && other_spelling(bytes);
-        // `import x from` names it without writing it.
-        let is_default = self.0.contains("default") && has(bytes, "import");
-        is_default
-            || has_it(bytes)
-            // An escape of a number can stand for a letter. Most files that have one, as in a
-            // colour code, have no name even then, so it is worth decoding before reading.
-            || memchr::memchr_iter(b'\\', bytes).any(|at| may_hide(bytes, at)) && {
-                let decoded = unescaped(grammar, bytes);
-                has_name(decoded.as_bytes()) || self.may_be_spelled(&decoded)
-            }
-            || memchr::memchr(b'\\', bytes).is_some() && {
-                // In a string of TypeScript `par\se` is `parse`.
-                let kept = bytes.iter().filter(|b| **b != b'\\');
-                has_it(&kept.copied().collect::<Vec<_>>())
-            }
+    /// The places among those that the index keeps for a file, `spots`, that write one of the
+    /// names, read from the bytes of the file as indexed.
+    pub(crate) fn at(&self, grammar: Grammar, bytes: &[u8], spots: &[Spot]) -> Vec<Written> {
+        at_spots(grammar, bytes, spots, &|word| self.has(word))
     }
 
-    /// Whether a text that escapes stand for may have one of the names in other characters. What
-    /// words it makes of them is for the reader to say.
-    fn may_be_spelled(&self, decoded: &str) -> bool {
-        // [`NAMED`] stands for a character that is not known.
-        let any = self.0.iter().any(|name| !name.is_ascii());
-        let mut other = decoded.chars().filter(|c| !c.is_ascii());
-        other.any(|c| any || c == NAMED || may_spell_ascii(c))
-    }
-
-    /// `None` if the file does not write one of them, not even with an escape in it.
-    pub fn places(&self, grammar: Grammar, bytes: &[u8]) -> Option<Places> {
-        self.may_write(grammar, bytes)
-            .then(|| written(grammar, bytes, &|word| self.has(word)))
-            .filter(|written| !written.is_empty())
-            .map(|written| Places {
-                written,
-                facts: extract(grammar, bytes),
-            })
+    /// What the parser finds in a file, for the tests that take records away. `None` if it does
+    /// not write one of the names.
+    #[cfg(test)]
+    pub(crate) fn places(&self, grammar: Grammar, bytes: &[u8]) -> Option<Places> {
+        let written = written(grammar, bytes, &|word| self.has(word));
+        (!written.is_empty()).then(|| Places {
+            written,
+            facts: extract(grammar, bytes),
+        })
     }
 }
 
 fn has(bytes: &[u8], word: &str) -> bool {
     memchr::memmem::find(bytes, word.as_bytes()).is_some()
-}
-
-/// Whether the backslash there may stand for a part of a name that is not in the text without it:
-/// the number or the name of a character, or a line that goes on in the next one.
-fn may_hide(bytes: &[u8], at: usize) -> bool {
-    let after = &bytes[at + 1..];
-    let ends = ["\r\n", "\r", "\n", "\u{2028}", "\u{2029}"];
-    let next_line = ends
-        .iter()
-        .find_map(|end| after.strip_prefix(end.as_bytes()));
-    match (next_line, after.first()) {
-        (Some(next), _) => {
-            // A name can also begin or end with an escape.
-            let in_name = |b: u8| {
-                b.is_ascii_alphanumeric() || matches!(b, b'_' | b'$' | b'\\') || !b.is_ascii()
-            };
-            at > 0 && in_name(bytes[at - 1]) && next.first().is_some_and(|b| in_name(*b))
-        }
-        (_, Some(b'u' | b'x' | b'U' | b'N' | b'0'..=b'7')) => true,
-        _ => false,
-    }
 }
 
 /// The symbol that the question is about.

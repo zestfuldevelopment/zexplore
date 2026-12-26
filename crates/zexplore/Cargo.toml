@@ -24,4 +24,6 @@ libc = "0.2"
 windows-sys = { version = "0.61", features = ["Win32_System_Console"] }
 
 [dev-dependencies]
+# The tests of the written places plant a missing and a wrong row.
+rusqlite = { version = "0.44", features = ["bundled"] }
 unicode-normalization = "0.1"
