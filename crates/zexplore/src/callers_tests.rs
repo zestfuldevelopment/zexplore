@@ -269,7 +269,7 @@ fn exp_acc_005_callers_against_every_label() {
         .filter(|p| p.is_dir())
         .collect();
     folders.sort();
-    assert_eq!(folders.len(), 16);
+    assert_eq!(folders.len(), 17);
     let mut count = 0;
     for folder in folders {
         let labels = read(folder.join("labels.json"));
@@ -358,7 +358,7 @@ fn exp_acc_005_callers_against_every_label() {
             }
         }
     }
-    assert_eq!(count, 47);
+    assert_eq!(count, 48);
     let mut below = vec![];
     for (language, score) in scores {
         let floor = &floors["callers"]["languages"][&language];

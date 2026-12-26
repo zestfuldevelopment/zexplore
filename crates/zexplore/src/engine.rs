@@ -59,7 +59,7 @@ pub struct Engine {
     /// Lets the corpus scorer exercise one identity even when a file
     /// defines several methods with the same name.
     #[cfg(test)]
-    only_definition: Option<zexplore_syntax::edges::Target>,
+    pub(crate) only_definition: Option<zexplore_syntax::edges::Target>,
 }
 
 #[cfg(test)]
