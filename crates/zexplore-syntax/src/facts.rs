@@ -414,6 +414,9 @@ pub struct FileFacts {
     pub definitions: Vec<Definition>,
     pub scopes: Vec<Scope>,
     pub sites: Vec<Site>,
+    /// Names of Python bases written as subscriptions, such as `Base[T]`.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub subscripted_bases: BTreeSet<Position>,
     pub imports: Vec<Import>,
     pub exports: Vec<Export>,
     /// The names of members that this file assigns on an object other than its own, as in
