@@ -42,3 +42,7 @@ cargo fmt --check --manifest-path corpus/repos/verify/Cargo.toml
 Decisions are recorded in [docs/decisions](docs/decisions).
 
 Code under [spikes](spikes), including the crates `zx-parser-spike` (explore-parsers) and `storage-spike` (explore-index), is experimental and not maintained.
+
+## Release steps for written places
+
+Before a release, compare [EXP-COV-004](docs/requirements.md#exp-cov-004) and its rules number with the previous release. Check that the number has increased for every fix to a case where the statement could wrongly say true. If the number goes up, the project lead must tell the zrig lead the new number, what was wrong and which release fixes it. Put the same three facts in the release notes.
