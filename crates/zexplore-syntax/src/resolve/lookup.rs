@@ -1197,48 +1197,14 @@ impl World<'_> {
                 Item::File(f) => self.files[f].facts.language,
                 _ => Language::Python,
             };
-            // Do the same lookup on the alternatives, including their re-exports.
-            let other: Vec<_> = trail
-                .alternatives
-                .iter()
-                .filter_map(|&(first, other)| {
-                    (first == container && other != first).then_some(other)
-                })
-                .collect();
             let found = self.module_member(container, name, trail);
-            if let Found::Items(items) = &found {
-                for alternate in other {
-                    if let Found::Items(more) = self.module_member(alternate, name, trail) {
-                        for &item in items {
-                            trail.alternatives.extend(more.iter().map(|&m| (item, m)));
-                        }
-                    }
-                }
-            }
             return self.offers(container, found, want, language, trail);
         };
         let facts = self.files[f].facts;
         let definition = &facts.definitions[d];
         let found = match definition.kind {
             SymbolKind::Module => {
-                // Do the same lookup on the alternatives, including their re-exports.
-                let other: Vec<_> = trail
-                    .alternatives
-                    .iter()
-                    .filter_map(|&(first, other)| {
-                        (first == container && other != first).then_some(other)
-                    })
-                    .collect();
                 let found = self.module_member(container, name, trail);
-                if let Found::Items(items) = &found {
-                    for alternate in other {
-                        if let Found::Items(more) = self.module_member(alternate, name, trail) {
-                            for &item in items {
-                                trail.alternatives.extend(more.iter().map(|&m| (item, m)));
-                            }
-                        }
-                    }
-                }
                 return self.offers(container, found, want, facts.language, trail);
             }
             SymbolKind::Enum if !definition.merged.is_empty() => {
@@ -1338,12 +1304,35 @@ impl World<'_> {
 
     /// What a module offers as `name`.
     fn module_member(&self, module: Item, name: &str, trail: &mut Trail) -> Found {
+        let found = self.lookup_member(module, name, trail);
+        // An alternative is about this route to the module, not about the module
+        // itself. Keep that distinction when reusing the same cached member.
+        if let Found::Items(items) = &found
+            && !trail.alternatives.is_empty()
+        {
+            let others: Vec<_> = trail
+                .alternatives
+                .iter()
+                .filter_map(|&(first, other)| (first == module && other != module).then_some(other))
+                .collect();
+            for other in others {
+                if let Found::Items(more) = self.lookup_member(other, name, trail) {
+                    for &item in items {
+                        trail.alternatives.extend(more.iter().map(|&m| (item, m)));
+                    }
+                }
+            }
+        }
+        found
+    }
+
+    fn lookup_member(&self, module: Item, name: &str, trail: &mut Trail) -> Found {
         let key = (module, name.to_string());
-        if let Some((found, keys, guessed, choices)) = self.memo.borrow().get(&key) {
-            self.keys.borrow_mut().extend(keys.iter().cloned());
-            trail.guessed |= guessed;
-            trail.alternatives.extend(choices);
-            return found.clone();
+        if let Some(entry) = self.memo.borrow().get(&key) {
+            self.keys.borrow_mut().extend(entry.keys.iter().cloned());
+            trail.guessed |= entry.guessed;
+            trail.alternatives.extend(&entry.alternatives);
+            return entry.found.clone();
         }
         let steps = trail.stack.len();
         if let Some((found, cut_at)) = trail.seen.get(&key)
@@ -1368,12 +1357,12 @@ impl World<'_> {
             let cut_at = trail.limited.then_some(steps);
             trail.seen.insert(key, (found.clone(), cut_at));
         } else {
-            let entry = (
-                found.clone(),
+            let entry = super::CachedMember {
+                found: found.clone(),
                 keys,
-                trail.guessed,
-                trail.alternatives.clone(),
-            );
+                guessed: trail.guessed,
+                alternatives: trail.alternatives.clone(),
+            };
             self.memo.borrow_mut().insert(key, entry);
         }
         trail.limited |= limited;
@@ -1664,10 +1653,9 @@ impl World<'_> {
     /// A Python class and its bases in the order that C3 gives them, or `None` if there is no
     /// such order, or a cycle or a limit cut the walk.
     pub(super) fn order(&self, class: Item, trail: &mut Trail) -> Option<Rc<[Ancestor]>> {
-        if let Some((order, keys, guessed, choices)) = self.orders.borrow().get(&class) {
+        if let Some((order, keys, guessed)) = self.orders.borrow().get(&class) {
             self.keys.borrow_mut().extend(keys.iter().cloned());
             trail.guessed |= guessed;
-            trail.alternatives.extend(choices);
             return order.clone();
         }
         if !trail.enter(Step::Supertypes(class)) {
@@ -1675,22 +1663,15 @@ impl World<'_> {
         }
         let (cut, noted) = (trail.cut, self.keys.borrow().len());
         let guessed = std::mem::take(&mut trail.guessed);
-        let choices = std::mem::take(&mut trail.alternatives);
         trail.cut = false;
         let order = self.linearize(class, trail).map(Rc::<[Ancestor]>::from);
         trail.leave();
         let keys = self.noted_since(noted, |_| true);
         if !trail.cut {
-            let entry = (
-                order.clone(),
-                keys,
-                trail.guessed,
-                trail.alternatives.clone(),
-            );
+            let entry = (order.clone(), keys, trail.guessed);
             self.orders.borrow_mut().insert(class, entry);
         }
         trail.guessed |= guessed;
-        trail.alternatives.extend(choices);
         trail.cut |= cut;
         order
     }

@@ -1967,7 +1967,6 @@ impl World<'_> {
             at: import.at,
         };
         self.emit(kind, &name, None, Answer::To(vec![item], Syntactic), out);
-        trail.guessed |= !trail.alternatives.is_empty();
         self.doubt(trail, out);
     }
 
@@ -2214,7 +2213,6 @@ impl World<'_> {
                 let answer = Answer::To(vec![item], Syntactic);
                 let mut edges = Vec::new();
                 self.emit(EdgeKind::Imports, path, None, answer, &mut edges);
-                trail.guessed |= !trail.alternatives.is_empty();
                 self.doubt(trail, &mut edges);
                 out.extend(edges);
             }

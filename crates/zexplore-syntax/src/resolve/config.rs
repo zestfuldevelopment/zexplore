@@ -242,19 +242,7 @@ impl Package {
         let exports = &self.json["exports"];
         match exports {
             Value::Object(map) if map.keys().any(|k| k.starts_with('.')) => {
-                if let Some(value) = map.get(subpath) {
-                    conditions(value, "", &mut found, 0);
-                } else {
-                    for (key, value) in map {
-                        if let Some((before, after)) = key.split_once('*')
-                            && let Some(middle) = subpath
-                                .strip_prefix(before)
-                                .and_then(|r| r.strip_suffix(after))
-                        {
-                            conditions(value, middle, &mut found, 0);
-                        }
-                    }
-                }
+                found = matching(map, subpath);
             }
             _ if subpath == "." => conditions(exports, "", &mut found, 0),
             _ => {}
@@ -279,6 +267,31 @@ impl Package {
         found.extend(versioned(&self.json, requested));
         found.iter().filter_map(|e| join(&self.dir, e)).collect()
     }
+}
+
+/// A private specifier belongs to the nearest package, even one without a name.
+pub(super) fn private_entries(bytes: &[u8], name: &str) -> Option<Vec<String>> {
+    let json = jsonc(bytes)?;
+    Some(matching(json["imports"].as_object()?, name))
+}
+
+/// Exact keys take priority. Retain all matching patterns when no exact key exists.
+fn matching(map: &serde_json::Map<String, Value>, name: &str) -> Vec<String> {
+    let mut found = Vec::new();
+    if let Some(value) = map.get(name) {
+        conditions(value, "", &mut found, 0);
+    } else {
+        for (key, value) in map {
+            if let Some((before, after)) = key.split_once('*')
+                && let Some(middle) = name
+                    .strip_prefix(before)
+                    .and_then(|r| r.strip_suffix(after))
+            {
+                conditions(value, middle, &mut found, 0);
+            }
+        }
+    }
+    found
 }
 
 pub(super) fn type_entry(json: &Value) -> &str {
@@ -319,7 +332,7 @@ pub(super) fn versioned(json: &Value, name: &str) -> Vec<String> {
     result
 }
 
-/// Every file in an `exports` value, whatever conditions lead to it.
+/// Every file in an `exports` or `imports` value, whatever conditions lead to it.
 fn conditions(value: &Value, star: &str, found: &mut Vec<String>, depth: u32) {
     match value {
         Value::String(path) => found.push(path.replace('*', star)),

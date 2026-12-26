@@ -7,7 +7,7 @@
 //! TypeScript 5.9.3: tsc --traceResolution --noCheck, bundler resolution, ESNext.
 //! Node 26.14.0: require from the emitted CommonJS tree, also --conditions=browser
 //! or --conditions=react-native for exports. For platform fields use esbuild
-//! 0.28.2 with mainFields [platform, "main"]. Link pkg into node_modules only for
+//! 0.28.2 with mainFields [platform, "main"]. Link the dependency into node_modules only for
 //! those external checks. For built entries emit pkg/src to pkg/dist. An absent
 //! tsc or node label means the tool did not resolve the specifier in that layout.
 //! The engine tests need only Rust and the fixture, never those tools.
@@ -54,7 +54,7 @@ const DYNAMIC: &str = "declare function register(m: unknown): void;\nexport asyn
 
 impl Case {
     fn package(&self) -> bool {
-        self.spec.as_deref() == Some("pkg")
+        matches!(self.spec.as_deref(), Some("pkg" | "#load"))
     }
 
     fn offered(&self) -> BTreeSet<&str> {
@@ -75,7 +75,7 @@ impl Case {
             files.insert(path.into(), text.as_bytes().to_vec());
         }
         let mut importer = self.importer.as_deref().unwrap_or("use.ts");
-        if self.package() {
+        if self.package() && self.importer.is_none() {
             importer = "app/use.ts";
             files.insert(
                 "app/package.json".into(),

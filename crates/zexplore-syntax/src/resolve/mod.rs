@@ -241,9 +241,14 @@ type Impls = HashMap<Item, Vec<Impl>>;
 /// The scopes of the `impl` blocks of each trait.
 type TraitImpls = HashMap<Item, Vec<(usize, ScopeId)>>;
 
-/// What a module offers under a name, the keys that gave it, and whether a guess did.
-type Cached<T> = (T, Vec<Key>, bool, BTreeSet<(Item, Item)>);
-type Memo = HashMap<(Item, String), Cached<Found>>;
+/// A module member and the lookup keys, guesses and alternatives that led to it.
+struct CachedMember {
+    found: Found,
+    keys: Vec<Key>,
+    guessed: bool,
+    alternatives: BTreeSet<(Item, Item)>,
+}
+type Memo = HashMap<(Item, String), CachedMember>;
 
 /// What the types below another have under a name.
 struct Below {
@@ -263,7 +268,7 @@ type Belows = HashMap<(Item, String, bool), (Kept<Below>, Rc<[Key]>)>;
 type Held = HashMap<(Item, String, bool), (Kept<(Rc<[Item]>, bool)>, Rc<[Key]>)>;
 
 /// The method resolution order of a class, the keys that gave it, and whether a guess did.
-type Orders = HashMap<Item, Cached<Option<Rc<[Ancestor]>>>>;
+type Orders = HashMap<Item, (Option<Rc<[Ancestor]>>, Vec<Key>, bool)>;
 
 /// Every file, and what is worked out once for all lookups. Threads share it.
 struct Tables<'a> {
@@ -939,7 +944,7 @@ mod tests {
         found.retain(|item| *item != Item::Open);
         assert!(matches!(found[..], [Item::Def(f, _)] if f == last));
         let answers = world.memo.borrow();
-        let behind = answers.values().map(|(_, keys, _)| keys.len());
+        let behind = answers.values().map(|entry| entry.keys.len());
         behind.sum::<usize>() + world.keys.borrow().len()
     }
 

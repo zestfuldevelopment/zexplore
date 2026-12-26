@@ -127,5 +127,27 @@
     "case": "built browser field",
     "spec": "pkg", "manifest": {"name": "pkg", "main": "dist/node.js", "browser": "dist/browser.js"},
     "node": "pkg/src/node.ts", "browser": "pkg/src/browser.ts"
+  },
+  {
+    "case": "self reference", "importer": "pkg/use.ts",
+    "spec": "pkg", "manifest": {"name": "pkg", "exports": {".": {"import": "./src/esm.ts", "require": "./src/cjs.ts"}}},
+    "tsc": "pkg/src/esm.ts", "node": "pkg/src/cjs.ts"
+  },
+  {
+    "case": "private import", "importer": "pkg/src/use.ts",
+    "spec": "#load", "manifest": {"imports": {"#load": {"import": "./src/esm.ts", "require": "./src/cjs.ts"}}},
+    "tsc": "pkg/src/esm.ts", "node": "pkg/src/cjs.ts"
+  },
+  {
+    "case": "mapped and declared together", "plain": true,
+    "spec": "pkg", "manifest": {"name": "pkg", "exports": "./src/index.ts"},
+    "config": {"compilerOptions": {"paths": {"pkg": ["./pkg/src/index.ts"]}}},
+    "tsc": "pkg/src/index.ts", "node": "pkg/src/index.ts"
+  },
+  {
+    "case": "unbuilt entry", "plain": true,
+    "spec": "pkg", "manifest": {"name": "pkg", "exports": "./dist/gone.js"},
+    "config": {"compilerOptions": {"baseUrl": "./app"}},
+    "tsc": "app/pkg.ts"
   }
 ]

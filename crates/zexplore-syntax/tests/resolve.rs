@@ -1012,6 +1012,54 @@ fn exp_acc_001_path_aliases_and_package_names_reach_the_right_function() {
     }
 }
 
+/// EXP-ACC-002, EXP-COV-002, EXP-FRESH-001. A second route to the first file
+/// reuses its member lookup. Only the route through the star has two targets.
+#[test]
+fn exp_cov_002_an_import_choice_follows_the_alias_but_not_the_cached_member() {
+    let source = "export function load() {}\nexport function loadLine() {}\n";
+    let files = [
+        ("pkg/m.ts", source),
+        ("pkg/m.web.ts", source),
+        ("pkg/tsconfig.json", r#"{"extends":"../base.json"}"#),
+        (
+            "base.json",
+            r#"{"compilerOptions":{"moduleSuffixes":[".web",""]}}"#,
+        ),
+        ("pkg/barrel.ts", "export * from './m';"),
+        (
+            "use.ts",
+            "import {load as run} from './pkg/barrel';\nimport {load as exact} from './pkg/m';\nrun();\nexact();",
+        ),
+    ];
+    let resolved = resolve(&Memory::of(&files));
+    let calls: Vec<_> = resolved["use.ts"]
+        .edges
+        .iter()
+        .filter(|e| e.kind == EdgeKind::Calls)
+        .collect();
+    let targets = ["pkg/m.ts", "pkg/m.web.ts"].map(|path| Target {
+        path: path.into(),
+        qualified_name: "load".into(),
+    });
+    assert_eq!(calls.len(), 3, "{calls:?}");
+    assert!(calls.iter().any(|e| e.name.text == "run"
+        && e.class == EvidenceClass::Inferred
+        && matches!(&e.outcome, Outcome::Exact { to } if *to == targets[0])));
+    assert!(calls.iter().any(|e| e.name.text == "run"
+        && matches!(&e.outcome, Outcome::Unresolved { reason: Reason::Ambiguous, candidates, .. } if *candidates == targets)));
+    assert!(calls.iter().any(|e| e.name.text == "exact"
+        && e.class == EvidenceClass::Syntactic
+        && matches!(&e.outcome, Outcome::Exact { to } if *to == targets[0])));
+    for path in ["pkg/tsconfig.json", "base.json", "pkg/m.web.ts"] {
+        assert!(
+            resolved["use.ts"]
+                .lookups
+                .contains_key(&Key::File(path.into())),
+            "{path}"
+        );
+    }
+}
+
 /// The edges of one file as short lines.
 fn of(files: &[(&str, &str)], path: &str) -> Vec<String> {
     let resolved = resolve(&Memory::of(files));

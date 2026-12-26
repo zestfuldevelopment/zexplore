@@ -8,7 +8,7 @@ use crate::facts::Language;
 pub(super) enum Module {
     Found {
         item: Item,
-        /// Reached by a convention that no configuration states.
+        /// Reached by convention or one of several possible sources.
         guessed: bool,
     },
     /// Not part of the snapshot.
@@ -50,6 +50,7 @@ impl Sources {
         let item = Item::File(first);
         let ambiguous = self.files.len() > 1 || self.unread;
         if ambiguous {
+            trail.guessed = true;
             for file in self.files {
                 trail.alternatives.insert((item, Item::File(file)));
             }
@@ -308,6 +309,45 @@ impl World<'_> {
             .find_map(|index| self.file_at(&join(dir, index)?, Language::TypeScript))
     }
 
+    /// An entry under a build directory may stand for a source file. Only look
+    /// under src if the written path has no source of its own.
+    fn package_entry(&self, dir: &str, entry: &str, suffixes: &[String], sources: &mut Sources) {
+        if !self.typescript_at(entry, suffixes, false, sources)
+            && let Some(path) = built_source(dir, entry)
+        {
+            self.typescript_at(&path, suffixes, true, sources);
+        }
+    }
+
+    fn private_module(&self, dir: &str, name: &str, suffixes: &[String], sources: &mut Sources) {
+        for dir in ancestors(dir) {
+            let Some(path) = join(dir, "package.json") else {
+                continue;
+            };
+            self.note(Key::File(path.clone()));
+            let Some(bytes) = self.project.config(&path) else {
+                continue;
+            };
+            let Some(entries) = config::private_entries(bytes, name) else {
+                sources.unread = true;
+                break;
+            };
+            for entry in entries {
+                if entry.starts_with("./") {
+                    if let Some(path) = join(dir, &entry) {
+                        self.package_entry(dir, &path, suffixes, sources);
+                    }
+                } else if entry.starts_with('#') {
+                    // A chain of aliases can lead back to this import.
+                    sources.unread = true;
+                } else {
+                    self.package_module(&entry, suffixes, sources);
+                }
+            }
+            break;
+        }
+    }
+
     fn package_module(&self, name: &str, suffixes: &[String], sources: &mut Sources) -> Option<()> {
         let package = self
             .packages
@@ -325,16 +365,10 @@ impl World<'_> {
             true => ".".to_string(),
             false => format!("./{rest}"),
         };
-        let mut found = false;
         for entry in package.entries(&subpath) {
-            if self.typescript_at(&entry, suffixes, false, sources)
-                || built_source(&package.dir, &entry)
-                    .is_some_and(|path| self.typescript_at(&path, suffixes, true, sources))
-            {
-                found = true;
-            }
+            self.package_entry(&package.dir, &entry, suffixes, sources);
         }
-        if found || !sources.files.is_empty() {
+        if !sources.files.is_empty() {
             return Some(());
         }
         let source = join(&package.dir, "src")?;
@@ -373,6 +407,10 @@ impl World<'_> {
             return sources.module(trail, Module::Missing);
         }
         let mapped = nearest.is_some_and(|(tsconfig, _)| self.mapped(tsconfig, name, &mut sources));
+        if name.starts_with('#') {
+            self.private_module(dir, name, suffixes, &mut sources);
+            return sources.module(trail, Module::Missing);
+        }
         let package = self.package_module(name, suffixes, &mut sources);
         let absent = if mapped || package.is_some() {
             Module::Missing
