@@ -978,7 +978,8 @@ fn exp_res_004_an_update_that_runs_out_of_time_after_comparison_preserves_the_in
             stopped,
             Err(UpdateError::Stopped {
                 reason: Stopped::Wall,
-                had_index: Some(true)
+                had_index: Some(true),
+                waiting_for_lock: false,
             })
         ),
         "{stopped:?}"
@@ -1009,6 +1010,7 @@ fn exp_res_004_a_stop_before_commit_rolls_back_the_generation() {
             Err(UpdateError::Stopped {
                 reason: Stopped::Wall,
                 had_index: Some(true),
+                waiting_for_lock: false,
             })
         },
     );
@@ -1059,6 +1061,7 @@ fn exp_res_004_a_first_update_counts_the_source_and_settings_bytes() {
                     Err(UpdateError::Stopped {
                         reason: Stopped::Bytes,
                         had_index: Some(false),
+                        waiting_for_lock: false,
                     })
                 ),
                 "{updated:?}"

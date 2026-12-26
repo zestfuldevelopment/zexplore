@@ -12,6 +12,9 @@ use zexplore::result::QueryResult;
 const CASES: &str = include_str!("data/cli-contract/requests.jsonl");
 const EXPECTED: &str = include_str!("data/cli-contract/expected.json");
 
+#[path = "cli_contract/index.rs"]
+mod index;
+
 #[derive(Deserialize)]
 struct Case {
     id: String,
@@ -264,24 +267,27 @@ fn exp_res_004_input_closed_near_the_launch_deadline_reaches_preflight() {
 }
 
 #[cfg(unix)]
-fn cli_with_slow_git(scratch: &Path) -> Command {
+fn cli_with_slow_git(scratch: &Path, subcommand: &str) -> Command {
     use std::env;
     use std::os::unix::fs::PermissionsExt;
 
     let root = scratch.join("worktree");
-    fs::create_dir(&root).unwrap();
+    fs::create_dir_all(&root).unwrap();
     let path = env::var_os("PATH").unwrap();
     let git = env::split_paths(&path)
         .map(|dir| dir.join("git"))
         .find(|path| path.is_file())
         .unwrap();
-    assert!(
-        Command::new(&git)
-            .args(["init", "-q", root.to_str().unwrap()])
-            .status()
-            .unwrap()
-            .success()
-    );
+    if !root.join(".git").exists() {
+        assert!(
+            Command::new(&git)
+                .args(["init", "-q"])
+                .current_dir(&root)
+                .status()
+                .unwrap()
+                .success()
+        );
+    }
 
     let bin = scratch.join("bin");
     fs::create_dir(&bin).unwrap();
@@ -304,7 +310,7 @@ exec "$ZEXPLORE_TEST_REAL_GIT" "$@"
 
     let mut command = Command::new(env!("CARGO_BIN_EXE_zexplore"));
     command
-        .args(["query", "--index-dir"])
+        .args([subcommand, "--index-dir"])
         .arg(scratch.join("index"))
         .current_dir(root)
         .env("PATH", path)
@@ -327,7 +333,7 @@ fn exp_res_004_indicates_which_wall_deadline_stopped_the_query() {
             "limits": {"wall_ms": wall_ms},
         });
         let scratch = Scratch::new();
-        let mut child = cli_with_slow_git(&scratch.0)
+        let mut child = cli_with_slow_git(&scratch.0, "query")
             .args(["--max-wall-ms", "800"])
             .spawn()
             .unwrap();
@@ -367,7 +373,7 @@ fn exp_res_004_interrupting_an_accepted_query_returns_one_cancelled_result() {
 
     for signal in ["-INT", "-TERM"] {
         let scratch = Scratch::new();
-        let mut child = cli_with_slow_git(&scratch.0)
+        let mut child = cli_with_slow_git(&scratch.0, "query")
             .args(["--max-wall-ms", "3500"])
             .spawn()
             .unwrap();
@@ -461,7 +467,7 @@ fn wait_for_cli(mut child: std::process::Child) -> Output {
     }
 }
 
-fn run_case(case: &Case, root: &Path, index: &Path) -> Output {
+fn prepare_worktree(root: &Path) {
     fs::create_dir_all(root).unwrap();
     for (path, bytes) in [
         (
@@ -481,6 +487,10 @@ fn run_case(case: &Case, root: &Path, index: &Path) -> Output {
         .output()
         .unwrap();
     assert!(init.status.success(), "git init failed: {init:?}");
+}
+
+fn run_case(case: &Case, root: &Path, index: &Path) -> Output {
+    prepare_worktree(root);
 
     let scratch = root.parent().unwrap();
     match case.scenario.as_deref() {

@@ -7,13 +7,15 @@
 use crate::budget::{Budget, Stopped};
 use crate::data;
 use crate::snapshot::{Sha256, Snapshot, WORKTREE_RULE};
-use crate::store::{ACCESS_DIGITS, Content, OpenError, StoredFile, Update, View, Writer};
+use crate::store::{
+    ACCESS_DIGITS, Content, FileCounts, OpenError, StoredFile, Update, View, Writer,
+};
 use crate::worktree::{Change, Entry, Known, ListError, Listing, Worktree, changes};
 use crate::worktree::{in_parallel, sha256};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::sync::OnceLock;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 use zexplore_syntax::facts::{FileFacts, Language};
 use zexplore_syntax::lang::{Grammar, extract_while};
 use zexplore_syntax::resolve::{Project, resolve_while};
@@ -51,6 +53,15 @@ pub struct Updated {
     pub files_resolved: usize,
     /// How many of those got other edges than before.
     pub files_with_new_edges: usize,
+    /// Coverage for the explicit index command, from the reported generation.
+    pub details: Option<IndexDetails>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct IndexDetails {
+    pub snapshot: Snapshot,
+    pub files: FileCounts,
+    pub published: bool,
 }
 
 #[derive(Debug)]
@@ -62,6 +73,7 @@ pub enum UpdateError {
     Stopped {
         reason: Stopped,
         had_index: Option<bool>,
+        waiting_for_lock: bool,
     },
     /// More files changed than the caller allows. These are all of them, and nothing was published.
     TooMany(BTreeMap<String, Change>),
@@ -256,7 +268,59 @@ impl Updater {
         allowed: Allowed,
         budget: &Budget,
     ) -> Result<Updated, UpdateError> {
-        self.update_checked(allowed, budget, || ())
+        self.update_checked(allowed, budget, false, || ())
+    }
+
+    /// Build the whole supplied worktree and report the exact generation and coverage.
+    pub fn build_with_budget(&self, budget: &Budget) -> Result<Updated, UpdateError> {
+        let allowed = Allowed {
+            require_git_facts: true,
+            ..Allowed::default()
+        };
+        std::fs::create_dir_all(&self.index).map_err(OpenError::Io)?;
+        // Serialize explicit builders before either one can initialize the same
+        // new database. Queries still take the existing store locks.
+        let path = self
+            .index
+            .join(format!("build-{}.lock", self.configuration().as_str()));
+        let lock = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(path)
+            .map_err(OpenError::Io)?;
+        let stop = |reason, waiting_for_lock| UpdateError::Stopped {
+            reason,
+            had_index: None,
+            waiting_for_lock,
+        };
+        let pause = || std::thread::sleep(budget.remaining(Duration::from_millis(5)));
+        let mut waited = false;
+        loop {
+            if let Some(reason) = budget.stop() {
+                return Err(stop(reason, waited));
+            }
+            match lock.try_lock() {
+                Ok(()) => break,
+                Err(std::fs::TryLockError::WouldBlock) => {
+                    waited = true;
+                    pause();
+                }
+                Err(std::fs::TryLockError::Error(error)) => return Err(OpenError::Io(error).into()),
+            }
+        }
+        loop {
+            match self.update_checked(allowed, budget, true, || ()) {
+                Err(UpdateError::Index(OpenError::Locked)) => {
+                    if let Some(reason) = budget.stop() {
+                        return Err(stop(reason, true));
+                    }
+                    pause();
+                }
+                result => return result,
+            }
+        }
     }
 
     /// `checked` runs each time the files were compared with the index. A test changes them there.
@@ -265,31 +329,40 @@ impl Updater {
         allowed: Allowed,
         checked: impl FnMut(),
     ) -> Result<Updated, UpdateError> {
-        self.update_checked(allowed, &Budget::until(allowed.check_until), checked)
+        self.update_checked(allowed, &Budget::until(allowed.check_until), false, checked)
     }
 
     fn update_checked(
         &self,
         allowed: Allowed,
         budget: &Budget,
+        report: bool,
         mut checked: impl FnMut(),
     ) -> Result<Updated, UpdateError> {
         std::fs::create_dir_all(&self.index).map_err(OpenError::Io)?;
-        let mut writer = match Writer::open_with_budget(&self.index, &self.configuration(), budget)
-        {
+        let configuration = self.configuration();
+        let writer = if report {
+            Writer::open_for_index(&self.index, &configuration, budget)
+        } else {
+            Writer::open_with_budget(&self.index, &configuration, budget)
+        };
+        let mut writer = match writer {
             Ok(writer) => writer,
-            Err(OpenError::Stopped | OpenError::Locked) if budget.stop().is_some() => {
+            Err(error @ (OpenError::Stopped | OpenError::Locked)) if budget.stop().is_some() => {
                 return Err(UpdateError::Stopped {
                     reason: budget
                         .recorded_stop()
                         .expect("the request stopped opening the index"),
                     had_index: None,
+                    waiting_for_lock: matches!(error, OpenError::Locked),
                 });
             }
             Err(error) => return Err(error.into()),
         };
         for _ in 0..ATTEMPTS {
-            if let Some(updated) = self.update_once(&mut writer, allowed, budget, &mut checked)? {
+            if let Some(updated) =
+                self.update_once(&mut writer, allowed, budget, report, &mut checked)?
+            {
                 return Ok(updated);
             }
         }
@@ -302,6 +375,7 @@ impl Updater {
         writer: &mut Writer,
         allowed: Allowed,
         budget: &Budget,
+        report: bool,
         checked: &mut impl FnMut(),
     ) -> Result<Option<Updated>, UpdateError> {
         let view = writer.view()?;
@@ -315,6 +389,7 @@ impl Updater {
         let stopped = |reason| UpdateError::Stopped {
             reason,
             had_index: Some(before.number > 0),
+            waiting_for_lock: false,
         };
         let checkpoint = || budget.stop().map_or(Ok(()), |reason| Err(stopped(reason)));
         let listing = match self.worktree.check_with_budget(None, &mut known, budget) {
@@ -361,6 +436,11 @@ impl Updater {
         let stored = match view.as_ref().filter(|_| !same_files) {
             Some(view) => view.facts()?,
             None => vec![],
+        };
+        let previous_counts = if report && same_files {
+            view.as_ref().map(View::file_counts).transpose()?
+        } else {
+            None
         };
         drop(view);
         let unchanged = stored
@@ -421,6 +501,7 @@ impl Updater {
             files_parsed: new.values().filter(|r| matches!(r, Read::Code(_))).count(),
             files_resolved: resolved.len(),
             files_with_new_edges: 0,
+            details: None,
         };
         let context = known.context();
         let records = known.records();
@@ -436,7 +517,22 @@ impl Updater {
             .collect();
         let same = same_files && read_again.is_empty() && context == before.context;
         checkpoint()?;
+        let details = |mut files: FileCounts, published| {
+            files.skipped += listing
+                .skipped
+                .iter()
+                .filter(|skipped| !listing.entries.contains_key(&skipped.path))
+                .map(|skipped| &skipped.path)
+                .collect::<BTreeSet<_>>()
+                .len() as u64;
+            IndexDetails {
+                snapshot: snapshot.clone(),
+                files,
+                published,
+            }
+        };
         if same && before.snapshot.as_ref() == Some(&snapshot) {
+            updated.details = previous_counts.map(|counts| details(counts, false));
             return Ok(Some(updated));
         }
 
@@ -471,19 +567,24 @@ impl Updater {
                 }
                 updated.files_with_new_edges += usize::from(is_new || has_new_folders);
             }
+            if report {
+                updated.details = Some(details(update.file_counts()?, true));
+            }
             Ok(())
         };
         match writer.publish_checked(&snapshot, context.as_deref(), change, checkpoint) {
             Ok(generation) => updated.generation = generation,
             Err(UpdateError::Moving) => return Ok(None),
-            Err(UpdateError::Index(OpenError::Stopped | OpenError::Locked))
+            Err(UpdateError::Index(error @ (OpenError::Stopped | OpenError::Locked)))
                 if budget.stop().is_some() =>
             {
-                return Err(stopped(
-                    budget
+                return Err(UpdateError::Stopped {
+                    reason: budget
                         .recorded_stop()
                         .expect("the request stopped publication"),
-                ));
+                    had_index: Some(before.number > 0),
+                    waiting_for_lock: matches!(error, OpenError::Locked),
+                });
             }
             Err(error) => return Err(error),
         }
