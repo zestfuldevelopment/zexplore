@@ -277,7 +277,18 @@ fn exp_perf_001_the_rows_of_whole_repositories_are_the_places_that_the_parser_fi
         for (n, name) in names.iter().filter(|name| !name.is_ascii()).enumerate() {
             asked[32 + n % 8].insert(name.clone());
         }
-        let differences = project.differences(&asked);
+        // Four threads, each with its own connection: one is slow on a large repository.
+        let differences = std::thread::scope(|scope| {
+            let project = &project;
+            let threads: Vec<_> = asked
+                .chunks(asked.len().div_ceil(4))
+                .map(|part| scope.spawn(move || project.differences(part)))
+                .collect();
+            let found = threads
+                .into_iter()
+                .flat_map(|thread| thread.join().unwrap());
+            found.collect::<Vec<_>>()
+        });
         println!(
             "{}: {} code files, {} names, {} questions, {} differences",
             root.display(),
