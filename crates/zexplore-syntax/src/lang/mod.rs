@@ -157,6 +157,7 @@ fn on_this_thread(grammar: Grammar, source: &[u8]) -> FileFacts {
             definitions: Vec::new(),
             scopes: vec![new_scope(None, ScopeKind::Module)],
             sites: Vec::new(),
+            subscripted_bases: BTreeSet::new(),
             imports: Vec::new(),
             exports: Vec::new(),
             assigned_members: BTreeSet::new(),

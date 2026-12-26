@@ -52,6 +52,7 @@ fn facts(definitions: Vec<Definition>) -> FileFacts {
         definitions,
         scopes: Vec::new(),
         sites: Vec::new(),
+        subscripted_bases: Default::default(),
         imports: Vec::new(),
         exports: vec![],
         assigned_members: Default::default(),

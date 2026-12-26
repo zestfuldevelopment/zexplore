@@ -1041,13 +1041,6 @@ fn sample() -> Vec<Case> {
             let around = around.filter(|a| *a > 0 && is_allowed(p, *a));
             taken.extend(around.take(2).chain([0]).map(|a| (p, a)));
         }
-        let is_known = |p: usize, a: usize| {
-            let case = case(language, &places[p], &arounds[a]);
-            KNOWN.iter().any(|known| known.starts_with(&label(&case)))
-        };
-        let every = (0..places.len()).flat_map(|p| (0..arounds.len()).map(move |a| (p, a)));
-        let known: Vec<_> = every.filter(|(p, a)| is_known(*p, *a)).collect();
-        taken.extend(known);
         taken.retain(|(p, a)| is_allowed(*p, *a));
         let built = taken.into_iter();
         all.extend(built.map(|(p, a)| case(language, &places[p], &arounds[a])));
@@ -1065,14 +1058,6 @@ struct Said {
     reasons: BTreeMap<String, usize>,
     wrong: Vec<String>,
 }
-
-/// What is wrong today and known: `super()` below a base that is written as `Annotated[A, …]` is
-/// taken as outside (ZEXP-167). The selection and the whole table ask both, and fail when one
-/// of them is right.
-const KNOWN: [&str; 2] = [
-    "py super: Annotated: A.load: complete without",
-    "py super: Annotated with B: A.load: complete without",
-];
 
 fn label(case: &Case) -> String {
     format!("{} {}: {}:", case.language, case.place, case.around.name)
@@ -1159,13 +1144,6 @@ fn check(cases: Vec<Case>) {
         all.wrong.extend(said.wrong);
     }
     all.wrong.sort();
-    let is_known = |wrong: &String| KNOWN.iter().any(|known| wrong.starts_with(known));
-    let (known, wrong): (Vec<_>, Vec<_>) = all.wrong.drain(..).partition(is_known);
-    all.wrong = wrong;
-    // Each is there for as long as it is wrong, so that a repair takes it off the list.
-    let asked = |known: &&&str| cases.iter().any(|c| known.starts_with(&label(c)));
-    let expected = KNOWN.iter().filter(asked).count();
-    assert_eq!(known.len(), expected, "{known:?}");
     eprintln!(
         "{number} cases. A method that runs: {:?} times with the call listed, {} times open. {} \
          answers are complete. {} wrong. Reasons: {:?}",
@@ -1184,6 +1162,18 @@ fn check(cases: Vec<Case>) {
         all.complete
     );
     assert!(all.wrong.is_empty(), "{:#?}", all.wrong);
+}
+
+/// Python uses `A.load` under either spelling of the subscripted base. The type
+/// table also defines `B.load`, which adding `B` as metadata must not link.
+#[test]
+fn exp_cov_002_exp_cov_003_zexp_167_super_through_an_inline_subscript() {
+    let place = PYTHON.places.iter().find(|p| p.0 == "super").unwrap();
+    for name in ["Annotated", "Annotated with B"] {
+        let around = PYTHON.arounds.iter().find(|a| a.name == name).unwrap();
+        let said = ask(&case(&PYTHON, place, around));
+        assert!(said.wrong.is_empty(), "{:#?}", said.wrong);
+    }
 }
 
 #[test]

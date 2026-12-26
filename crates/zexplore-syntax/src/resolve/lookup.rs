@@ -1773,7 +1773,7 @@ impl World<'_> {
             // What a function makes is not known.
             let made = |item| self.kind_of(item) == Some(SymbolKind::Function);
             for site in self.written_bases(f, body) {
-                let base = site.map_or(Found::Missing, |s| self.base(f, s, trail));
+                let base = site.map_or(Found::Missing, |s| self.inheritance_base(f, s, trail));
                 found.push(match base.one().is_some_and(made) {
                     true => Found::Missing,
                     false => base,
@@ -1819,7 +1819,7 @@ impl World<'_> {
                 .is_some_and(|site| {
                     // A base that a limit leaves unnamed counts as one that cannot be read.
                     let trail = &mut Trail::unreported();
-                    let base = site.map_or(Found::Missing, |s| self.base(f, s, trail));
+                    let base = site.map_or(Found::Missing, |s| self.inheritance_base(f, s, trail));
                     self.is_unread(f, site, &base)
                 }),
             _ => false,
@@ -2165,6 +2165,31 @@ impl World<'_> {
         found.extend(self.unnamed_below(class, name, false));
         found.retain(|other| *other != item);
         found
+    }
+
+    /// The base used for inheritance. In Python, subscribing a class or another object can
+    /// produce a base from this project even if the name before the brackets is external.
+    fn inheritance_base(&self, file: usize, index: usize, trail: &mut Trail) -> Found {
+        let found = self.base(file, index, trail);
+        let facts = self.files[file].facts;
+        let site = &facts.sites[index];
+        if found != Found::External || !facts.subscripted_bases.contains(&site.name.at) {
+            return found;
+        }
+        let name = match &site.qualifier {
+            Qualifier::Name(chain) => format!("{chain}.{}", site.name.text),
+            _ => site.name.text.clone(),
+        };
+        let outside = facts.scopes[site.scope].parent.unwrap_or(site.scope);
+        match self.imported_name(file, outside, &name, 0).as_deref() {
+            Some(
+                "typing.Generic"
+                | "typing.Protocol"
+                | "typing_extensions.Generic"
+                | "typing_extensions.Protocol",
+            ) => found,
+            _ => Found::Missing,
+        }
     }
 
     /// What the supertype at site `site` of `file` names.

@@ -206,7 +206,7 @@ fn visit(b: &mut Builder, node: Node, scope: ScopeId, depth: u32, start: Option<
                         walk(b, base, outside, d);
                         continue;
                     }
-                    if !supertype(b, base, inner, d) {
+                    if supertype(b, base, inner, d).is_none() {
                         b.facts.scopes[inner].unknown_bases.push(place);
                     }
                     place += 1;
@@ -432,43 +432,45 @@ fn type_parameter_names(b: &mut Builder, parameters: Node, names: ScopeId, depth
     }
 }
 
-/// A base class of the class whose member scope is `inner`. Returns whether a name stands for it.
-fn supertype(b: &mut Builder, base: Node, inner: ScopeId, depth: u32) -> bool {
+/// The name of a base class of the class whose member scope is `inner`, if it has one.
+fn supertype<'tree>(
+    b: &mut Builder,
+    base: Node<'tree>,
+    inner: ScopeId,
+    depth: u32,
+) -> Option<Node<'tree>> {
     let outside = b.facts.scopes[inner].parent.unwrap_or(inner);
     match base.kind() {
         "identifier" => {
             b.site(SiteKind::Base, base, Qualifier::None, inner);
-            true
+            Some(base)
         }
         "attribute" => {
-            let (Some(object), Some(attr)) = (
-                base.child_by_field_name("object"),
-                base.child_by_field_name("attribute"),
-            ) else {
-                return false;
-            };
+            let object = base.child_by_field_name("object")?;
+            let attr = base.child_by_field_name("attribute")?;
             let q = b
                 .chain(object, "attribute", "object", "attribute")
                 .map_or(Qualifier::Expression, Qualifier::Name);
             b.site(SiteKind::Base, attr, q, inner);
             walk(b, object, outside, depth);
-            true
+            Some(attr)
         }
         // `Base[T]`
         "subscript" => {
-            let Some(value) = base.child_by_field_name("value") else {
-                return false;
-            };
+            let value = base.child_by_field_name("value")?;
             let named = supertype(b, value, inner, depth);
             let mut cursor = base.walk();
             for part in base.children_by_field_name("subscript", &mut cursor) {
                 walk(b, part, outside, depth);
             }
+            if let Some(name) = named {
+                b.facts.subscripted_bases.insert(Builder::position(name));
+            }
             named
         }
         _ => {
             walk(b, base, outside, depth);
-            false
+            None
         }
     }
 }
