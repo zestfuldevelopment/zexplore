@@ -622,6 +622,15 @@
         {"symbol": "shapes.py#Square.area", "depth": 1, "certainty": "possible"},
         {"symbol": "uses.py#area", "depth": 1, "certainty": "possible"}
       ]}
+    },
+    {
+      "id": "path-dispatch", "operation": "path",
+      "subject": "shapes.py#Square.label", "destination": "shapes.py#Square.area",
+      "expected": {"completeness": "complete", "blockers": [], "results": [
+        {"edge": "e9", "symbol": "shapes.py#Shape.describe", "depth": 1, "certainty": "certain"},
+        {"edge": "e3", "symbol": "shapes.py#Square.area", "depth": 2, "certainty": "possible"}
+      ]},
+      "note": "The declared target is Shape.area. Square.area is a possible override in the complete dispatch list."
     }
   ]
 }

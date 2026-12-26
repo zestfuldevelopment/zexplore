@@ -1092,6 +1092,24 @@
       "expected": {"completeness": "complete", "blockers": [], "results": [
         {"symbol": "src/source.rs#<MemorySource as Source>.read", "depth": 1, "certainty": "certain"}
       ]}
+    },
+    {
+      "id": "path-diamond", "operation": "path",
+      "subject": "src/loader.rs#start", "destination": "src/config.rs#parse_config",
+      "expected": {"completeness": "complete", "blockers": [], "results": [
+        {"edge": "e15", "symbol": "src/loader.rs#load", "depth": 1, "certainty": "certain"},
+        {"edge": "e13", "symbol": "src/config.rs#parse_config", "depth": 2, "certainty": "certain"}
+      ]},
+      "note": "Both load and reload call the current parser. The definition of load comes first, so its two-step path wins."
+    },
+    {
+      "id": "path-callback", "operation": "path",
+      "subject": "src/loader.rs#run_legacy", "destination": "src/legacy.rs#parse_config",
+      "expected": {"completeness": "partial", "blockers": ["e19"], "results": [
+        {"edge": "e20", "symbol": "src/loader.rs#run", "depth": 1, "certainty": "certain"},
+        {"edge": "e19", "symbol": "src/legacy.rs#parse_config", "depth": 2, "certainty": "possible"}
+      ]},
+      "note": "The pointer passed to run can invoke the legacy parser. The value use alone gives no call."
     }
   ]
 }

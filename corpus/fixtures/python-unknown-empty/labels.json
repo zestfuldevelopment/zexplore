@@ -146,6 +146,12 @@
       "subject": "evaluate.py#evaluate", "depth": 1,
       "expected": {"completeness": "partial", "results": [], "blockers": ["e2"]},
       "note": "No named callee is known. The expression passed to eval can run arbitrary code."
+    },
+    {
+      "id": "path-unknown", "operation": "path",
+      "subject": "evaluate.py#evaluate", "destination": "evaluate.py#unused",
+      "expected": {"completeness": "partial", "blockers": ["e2"], "results": []},
+      "note": "The evaluated expression can call unused. There is no named step to cite and absence is unknown."
     }
   ]
 }

@@ -153,7 +153,7 @@ fn exp_acc_005_a_relaxed_label_is_noticed() {
 #[test]
 fn exp_acc_005_call_floors_cover_every_fixture() {
     let floors = read(&fixtures().join("floors.json"));
-    assert_eq!(floors["version"], 4);
+    assert_eq!(floors["version"], 5);
     let labelled = labelled();
     for operation in ["callers", "callees"] {
         check_call_floors(&floors, &labelled, operation);
@@ -223,23 +223,76 @@ fn check_call_floors(floors: &Value, labelled: &[(String, Value, Value)], operat
         }
         assert_eq!(floor["sites"], sites, "{language}");
         assert_eq!(floor["queries"], queries, "{language}");
-        // EXP-COV-003. Each complete label belongs to exactly one list. Keep
-        // duplicates visible, including an exception also counted as required.
-        let coverage = &floor["complete_answers"];
-        let of = list(coverage, "of");
-        let mut listed: Vec<_> = of.iter().map(|v| v.as_str().unwrap().to_owned()).collect();
-        for (id, reason) in coverage["may_be_partial"].as_object().unwrap() {
-            assert!(!reason.as_str().unwrap().trim().is_empty(), "{id}");
-            listed.push(id.clone());
+        check_complete_answers(language, floor, complete);
+    }
+}
+
+fn check_complete_answers(language: &str, floor: &Value, mut complete: Vec<String>) {
+    // EXP-COV-003. Each complete label belongs to exactly one list. Keep
+    // duplicates visible, including an exception also counted as required.
+    let coverage = &floor["complete_answers"];
+    let of = list(coverage, "of");
+    let mut listed: Vec<_> = of.iter().map(|v| v.as_str().unwrap().to_owned()).collect();
+    for (id, reason) in coverage["may_be_partial"].as_object().unwrap() {
+        assert!(!reason.as_str().unwrap().trim().is_empty(), "{id}");
+        listed.push(id.clone());
+    }
+    listed.sort();
+    complete.sort();
+    assert_eq!(listed, complete, "{language}");
+    assert_eq!(
+        coverage["at_least"],
+        (of.len() * 9).div_ceil(10),
+        "{language}"
+    );
+}
+
+/// EXP-ACC-007, EXP-COV-003. A possible route can include certain steps.
+/// Count verified absence separately from an unanswered question.
+#[test]
+fn exp_acc_007_path_floors_count_whole_routes_and_individual_steps() {
+    let floors = read(&fixtures().join("floors.json"));
+    let labelled = labelled();
+    let languages = floors["path"]["languages"].as_object().unwrap();
+    assert!(
+        languages
+            .keys()
+            .eq(floors["languages"].as_object().unwrap().keys())
+    );
+    for (language, floor) in languages {
+        let mut queries = json!({"complete":0,"partial":0,"certain":0,"possible":0,"verified_empty":0,"unknown":0});
+        let mut steps = json!({"certain":0,"possible":0});
+        let mut complete = Vec::new();
+        for (name, manifest, labels) in &labelled {
+            if manifest["languages"][0] != *language {
+                continue;
+            }
+            for query in list(labels, "queries")
+                .iter()
+                .filter(|q| q["operation"] == "path")
+            {
+                let expected = &query["expected"];
+                let status = expected["completeness"].as_str().unwrap();
+                add(&mut queries[status], 1);
+                if status == "complete" {
+                    complete.push(format!("{name}: {}", query["id"].as_str().unwrap()));
+                }
+                let hits = list(expected, "results");
+                for step in hits {
+                    add(&mut steps[step["certainty"].as_str().unwrap()], 1);
+                }
+                let route = match hits.as_slice() {
+                    [] if status == "complete" => "verified_empty",
+                    [] => "unknown",
+                    _ if hits.iter().any(|s| s["certainty"] == "possible") => "possible",
+                    _ => "certain",
+                };
+                add(&mut queries[route], 1);
+            }
         }
-        listed.sort();
-        complete.sort();
-        assert_eq!(listed, complete, "{language}");
-        assert_eq!(
-            coverage["at_least"],
-            (of.len() * 9).div_ceil(10),
-            "{language}"
-        );
+        assert_eq!(floor["queries"], queries, "{language}");
+        assert_eq!(floor["steps"], steps, "{language}");
+        check_complete_answers(language, floor, complete);
     }
 }
 

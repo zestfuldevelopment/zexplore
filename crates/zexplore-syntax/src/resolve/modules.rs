@@ -1,14 +1,16 @@
 //! Which file, or directory, a module name stands for.
 
+use std::collections::HashSet;
+
 use super::config::{self, ancestors, join, joined, names_a_folder, parent};
-use super::{Item, Key, World};
+use super::{Item, Key, World, lookup::Trail};
 use crate::facts::Language;
 
 /// What a module name leads to.
 pub(super) enum Module {
     Found {
         item: Item,
-        /// Reached by a convention that no configuration states.
+        /// Reached by convention or one of several possible sources.
         guessed: bool,
     },
     /// Not part of the snapshot.
@@ -21,6 +23,44 @@ fn found(item: Item) -> Module {
     Module::Found {
         item,
         guessed: false,
+    }
+}
+
+/// Keep the first link and collect other sources separately. A second way to the
+/// same file changes neither the link nor its evidence.
+#[derive(Default)]
+struct Sources {
+    first: Option<usize>,
+    files: HashSet<usize>,
+    guessed: bool,
+    unread: bool,
+}
+
+impl Sources {
+    fn add(&mut self, file: usize, guessed: bool) {
+        if self.first.is_none() {
+            self.first = Some(file);
+            self.guessed = guessed;
+        }
+        self.files.insert(file);
+    }
+
+    fn module(self, trail: &mut Trail, absent: Module) -> Module {
+        let Some(first) = self.first else {
+            return absent;
+        };
+        let item = Item::File(first);
+        let ambiguous = self.files.len() > 1 || self.unread;
+        if ambiguous {
+            trail.guessed = true;
+            for file in self.files {
+                trail.alternatives.insert((item, Item::File(file)));
+            }
+        }
+        Module::Found {
+            item,
+            guessed: self.guessed || ambiguous,
+        }
     }
 }
 
@@ -102,24 +142,121 @@ impl World<'_> {
         self.python_dirs.binary_search(&dir).ok().map(Item::Dir)
     }
 
-    /// The TypeScript source that `path` stands for, as a file, a directory or built output.
-    fn typescript_at(&self, path: &str) -> Option<usize> {
-        let folder = join("", path)?;
-        let sources = ["ts", "tsx", "d.ts", "mts", "cts"];
-        // A folder's own `package.json` is not read, so a folder that has one is looked up as any
-        // other path: a file of the name, then the index. To narrow that could take away the link
-        // to the file that the `package.json` names.
-        if (self.project.config(&join(&folder, "package.json")?)).is_some() {
-            return (self.typescript_file(&folder, &sources))
-                .or_else(|| self.typescript_index(&folder));
+    /// Record the usual link before considering compiler and runtime alternatives.
+    fn typescript_at(
+        &self,
+        path: &str,
+        suffixes: &[String],
+        guessed: bool,
+        sources: &mut Sources,
+    ) -> bool {
+        let Some(folder) = join("", path) else {
+            return false;
+        };
+        let manifest = join(&folder, "package.json").unwrap();
+        self.note(Key::File(manifest.clone()));
+        let json = self.project.config(&manifest);
+        let file = if names_a_folder(path) {
+            None
+        } else {
+            self.typescript_file(path, &["ts", "tsx", "d.ts"])
+        };
+        let declaration = file.is_some_and(|f| self.files[f].path.ends_with(".d.ts"));
+        let index = || self.typescript_index(&folder);
+        let sibling = || self.typescript_file(&folder, &["ts", "tsx", "d.ts", "mts", "cts"]);
+        let first = match json {
+            Some(_) => sibling().or_else(index),
+            None if names_a_folder(path) => index(),
+            None => file
+                .or_else(index)
+                .or_else(|| self.typescript_file(path, &["mts", "cts"])),
+        };
+        let mut found = first.is_some();
+        if let Some(f) = first {
+            sources.add(f, guessed);
         }
-        if names_a_folder(path) {
-            return self.typescript_index(path);
+        if !suffixes.is_empty() {
+            let selected = (!names_a_folder(path))
+                .then(|| self.compiler_file(path, suffixes))
+                .flatten()
+                .or_else(|| self.compiler_file(&join(&folder, "index")?, suffixes));
+            if let Some(f) = selected {
+                sources.add(f, guessed);
+                found = true;
+            }
         }
-        // The compiler does not add `.mts` or `.cts` to a name, so a folder comes before them.
-        (self.typescript_file(path, &sources[..3]))
-            .or_else(|| self.typescript_index(path))
-            .or_else(|| self.typescript_file(path, &sources[3..]))
+        if file.is_some() && !declaration {
+            return found;
+        }
+        if let Some(bytes) = json {
+            let Some(package) = self.manifest(&manifest, bytes) else {
+                sources.unread = true;
+                return found;
+            };
+            // A folder entry is a file or an index. Never re-enter the manifest:
+            // "." and "../m" can name the file beside the folder.
+            for name in &package.folder {
+                let Some(entry) = join(&folder, name) else {
+                    continue;
+                };
+                let direct = self
+                    .compiler_file(&entry, &[])
+                    .or_else(|| self.typescript_index(&entry));
+                let mut selected = direct;
+                if !suffixes.is_empty()
+                    && let Some(f) = self.compiler_file(&entry, suffixes)
+                {
+                    sources.add(f, guessed);
+                    found = true;
+                }
+                if selected.is_none()
+                    && let Some(path) = built_source(&folder, &entry)
+                {
+                    selected = self
+                        .compiler_file(&path, &[])
+                        .or_else(|| self.typescript_index(&path));
+                }
+                if let Some(f) = selected.or_else(index) {
+                    sources.add(f, guessed || direct.is_none() && selected.is_some());
+                    found = true;
+                }
+            }
+        } else if declaration && let Some(f) = index() {
+            sources.add(f, guessed);
+        }
+        found
+    }
+
+    /// An entry cannot silently change module format. In particular, neither
+    /// "./two" nor "./two.mjs" can stand for every TypeScript extension.
+    fn compiler_file(&self, path: &str, suffixes: &[String]) -> Option<usize> {
+        let extensions = [
+            (".d.ts", &["d.ts"][..]),
+            (".ts", &["ts"]),
+            (".tsx", &["tsx"]),
+            (".mts", &["mts"]),
+            (".cts", &["cts"]),
+            (".mjs", &["mts", "d.mts"]),
+            (".cjs", &["cts", "d.cts"]),
+            (".js", &["ts", "tsx", "d.ts"]),
+            (".jsx", &["tsx", "ts", "d.ts"]),
+        ];
+        let (base, extensions) = extensions
+            .into_iter()
+            .find_map(|(end, choices)| Some((path.strip_suffix(end)?, choices)))
+            .unwrap_or((path, &["ts", "tsx", "d.ts"]));
+        for ext in extensions {
+            let at =
+                |suffix: &str| self.file_at(&format!("{base}{suffix}.{ext}"), Language::TypeScript);
+            if suffixes.is_empty() {
+                if let Some(f) = at("") {
+                    return Some(f);
+                }
+            } else if let Some(f) = suffixes.iter().find_map(|suffix| at(suffix)) {
+                return Some(f);
+            }
+        }
+        None
     }
 
     /// The file that `path` stands for, with one of `added` after it where it has no extension.
@@ -162,109 +299,170 @@ impl World<'_> {
             .find_map(|index| self.file_at(&join(dir, index)?, Language::TypeScript))
     }
 
-    /// The source behind a file that a package offers, and whether the way there is a guess.
-    fn entry(&self, dir: &str, entry: &str) -> Option<(usize, bool)> {
-        if let Some(f) = self.typescript_at(entry) {
-            return Some((f, false));
-        }
-        let inside = entry.strip_prefix(dir)?.trim_start_matches('/');
-        let (head, rest) = inside.split_once('/').unwrap_or((inside, ""));
-        if !matches!(head, "dist" | "build" | "lib" | "out") {
-            return None;
-        }
-        let rest = rest.strip_suffix(".d.ts").unwrap_or(rest);
-        let path = join(&join(dir, "src")?, rest)?;
-        self.typescript_at(&path).map(|f| (f, true))
+    /// An entry under a build directory may stand for a source file. Only look
+    /// under src if the written path has no source of its own.
+    fn package_entry(
+        &self,
+        dir: &str,
+        entry: &str,
+        suffixes: &[String],
+        sources: &mut Sources,
+    ) -> bool {
+        self.typescript_at(entry, suffixes, false, sources)
+            || built_source(dir, entry)
+                .is_some_and(|path| self.typescript_at(&path, suffixes, true, sources))
     }
 
-    fn package_module(&self, name: &str) -> Option<Module> {
-        let package = self
-            .packages
-            .iter()
-            .filter(|p| {
-                name.strip_prefix(&p.name)
-                    .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
-            })
-            .max_by_key(|p| p.name.len())?;
+    fn private_module(&self, dir: &str, name: &str, suffixes: &[String], sources: &mut Sources) {
+        for dir in ancestors(dir) {
+            let Some(path) = join(dir, "package.json") else {
+                continue;
+            };
+            self.note(Key::File(path.clone()));
+            let Some(bytes) = self.project.config(&path) else {
+                continue;
+            };
+            let Some(package) = self.manifest(&path, bytes) else {
+                sources.unread = true;
+                break;
+            };
+            let Some(entries) = &package.imports else {
+                sources.unread = true;
+                break;
+            };
+            for entry in entries.paths(name, true) {
+                if entry.starts_with("./") {
+                    if let Some(path) = join(dir, &entry) {
+                        self.package_entry(dir, &path, suffixes, sources);
+                    }
+                } else if entry.starts_with('#') {
+                    // A chain of aliases can lead back to this import.
+                    sources.unread = true;
+                } else {
+                    self.package_module(&entry, suffixes, sources);
+                }
+            }
+            break;
+        }
+    }
+
+    fn package_module(&self, name: &str, suffixes: &[String], sources: &mut Sources) -> Option<()> {
+        // The longest package name ending on a slash boundary wins.
+        let (prefix, package) = ancestors(name).find_map(|prefix| {
+            #[cfg(test)]
+            config::probe();
+            if prefix.is_empty() && !name.is_empty() && !name.starts_with('/') {
+                return None;
+            }
+            Some((prefix, self.packages.get(prefix)?))
+        })?;
         self.note(Key::File(
             join(&package.dir, "package.json").unwrap_or_default(),
         ));
-        let rest = name[package.name.len()..].trim_start_matches('/');
+        let rest = name[prefix.len()..].trim_start_matches('/');
         let subpath = match rest.is_empty() {
             true => ".".to_string(),
             false => format!("./{rest}"),
         };
-        let at = |item: (usize, bool)| Module::Found {
-            item: Item::File(item.0),
-            guessed: item.1,
-        };
-        for entry in package.entries(&subpath) {
-            if let Some(found) = self.entry(&package.dir, &entry) {
-                return Some(at(found));
+        let entries = package.entries(&subpath);
+        // A paths mapping or another private import target may already have
+        // filled sources. Only hits from this package can settle its entry.
+        // Count a hit even if it leads to a file we already have.
+        let mut found_entry = false;
+        let mut also_plain = entries.also_plain;
+        for entry in entries.paths {
+            if self.package_entry(&package.dir, &entry, suffixes, sources) {
+                found_entry = true;
+                if entries.main.as_ref() == Some(&entry) {
+                    also_plain = false;
+                }
             }
         }
+        if found_entry && !also_plain {
+            return Some(());
+        }
+        // Try the ordinary runtime path before the src convention, including
+        // when the compiler mapping itself names src/index.ts.
         let source = join(&package.dir, "src")?;
-        let fallbacks = match rest.is_empty() {
-            true => vec![join(&source, "index"), join(&package.dir, "index")],
-            false => vec![join(&package.dir, rest), join(&source, rest)],
-        };
-        for path in fallbacks.into_iter().flatten() {
-            if let Some(f) = self.typescript_at(&path) {
-                return Some(at((f, true)));
+        let name = if rest.is_empty() { "index" } else { rest };
+        for path in [join(&package.dir, name), join(&source, name)]
+            .into_iter()
+            .flatten()
+        {
+            if self.typescript_at(&path, suffixes, true, sources) {
+                break;
             }
         }
-        Some(Module::Missing)
+        Some(())
     }
 
     /// The module `name` as TypeScript file `file` writes it.
-    pub(super) fn typescript_module(&self, file: usize, name: &str) -> Module {
+    pub(super) fn typescript_module(&self, file: usize, name: &str, trail: &mut Trail) -> Module {
         let dir = parent(&self.files[file].path);
-        let file_module = |f: Option<usize>| f.map_or(Module::Missing, |f| found(Item::File(f)));
-        if name == "." || name == ".." || name.starts_with("./") || name.starts_with("../") {
-            return file_module(joined(dir, name).and_then(|p| self.typescript_at(&p)));
-        }
+        let mut sources = Sources::default();
         // The nearest `tsconfig.json` above the file is the one that reads it.
         let nearest = ancestors(dir).find_map(|d| {
             let path = join(d, "tsconfig.json")?;
             self.note(Key::File(path.clone()));
             self.tsconfigs.get(&path)
         });
-        if let Some((tsconfig, read)) = nearest {
+        let suffixes = nearest.map_or(&[][..], |(config, read)| {
             for path in read {
                 self.note(Key::File(path.clone()));
             }
-            if let Some(module) = self.mapped(tsconfig, name) {
-                return module;
+            &config.suffixes
+        });
+        if name == "." || name == ".." || name.starts_with("./") || name.starts_with("../") {
+            if let Some(path) = joined(dir, name) {
+                self.typescript_at(&path, suffixes, false, &mut sources);
             }
+            return sources.module(trail, Module::Missing);
         }
-        self.package_module(name).unwrap_or(Module::External)
+        let mapped = nearest.is_some_and(|(tsconfig, _)| self.mapped(tsconfig, name, &mut sources));
+        if name.starts_with('#') {
+            self.private_module(dir, name, suffixes, &mut sources);
+            return sources.module(trail, Module::Missing);
+        }
+        let package = self.package_module(name, suffixes, &mut sources);
+        let absent = if mapped || package.is_some() {
+            Module::Missing
+        } else {
+            Module::External
+        };
+        sources.module(trail, absent)
     }
 
     /// `name` through `paths`, then `baseUrl`.
-    fn mapped(&self, tsconfig: &config::TsConfig, name: &str) -> Option<Module> {
-        // The pattern with the longest text before its `*` wins.
-        let best = tsconfig
-            .paths
-            .iter()
-            .filter_map(|(pattern, targets)| match pattern.split_once('*') {
-                Some((before, after)) => name
-                    .strip_prefix(before)
-                    .and_then(|r| r.strip_suffix(after))
-                    .map(|middle| (before.len(), middle, targets)),
-                None => (pattern == name).then_some((usize::MAX, "", targets)),
-            })
-            .max_by_key(|(length, ..)| *length);
-        if let Some((_, middle, targets)) = best {
+    fn mapped(&self, tsconfig: &config::TsConfig, name: &str, sources: &mut Sources) -> bool {
+        if let Some((middle, targets)) = tsconfig.paths.best(name) {
             for target in targets {
-                if let Some(f) = self.typescript_at(&target.replace('*', middle)) {
-                    return Some(found(Item::File(f)));
+                if self.typescript_at(
+                    &target.replace('*', middle),
+                    &tsconfig.suffixes,
+                    false,
+                    sources,
+                ) {
+                    return true;
                 }
             }
             // `"*"` matches every name, so a miss there says nothing.
-            return (middle != name).then_some(Module::Missing);
+            return middle != name;
         }
-        let base = tsconfig.base_url.as_deref()?;
-        let path = joined(base, name)?;
-        self.typescript_at(&path).map(|f| found(Item::File(f)))
+        tsconfig
+            .base_url
+            .as_deref()
+            .and_then(|base| joined(base, name))
+            .is_some_and(|path| self.typescript_at(&path, &tsconfig.suffixes, false, sources))
     }
+}
+
+/// Try each entry's source before moving to the next entry.
+fn built_source(dir: &str, entry: &str) -> Option<String> {
+    let inside = entry.strip_prefix(dir)?.trim_start_matches('/');
+    let (head, rest) = inside.split_once('/').unwrap_or((inside, ""));
+    if !matches!(head, "dist" | "build" | "lib" | "out") {
+        return None;
+    }
+    let rest = rest.strip_suffix(".d.ts").unwrap_or(rest);
+    join(&join(dir, "src")?, rest)
 }

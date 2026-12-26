@@ -1,0 +1,289 @@
+[
+  {
+    "case": "plain file", "plain": true,
+    "tsc": "m.ts", "node": "m.ts", "beside": "m/index.ts"
+  },
+  {
+    "case": "folder entry",
+    "manifest": {"main": "./two"},
+    "tsc": "m/two.ts", "node": "m/two.ts", "beside": "m/index.ts"
+  },
+  {
+    "case": "trailing slash",
+    "spec": "./m/", "manifest": {"main": "./two"},
+    "tsc": "m/two.ts", "node": "m/two.ts", "beside": "m.ts"
+  },
+  {
+    "case": "current folder",
+    "spec": ".", "importer": "m/use.ts", "manifest": {"main": "./two"},
+    "tsc": "m/two.ts", "node": "m/two.ts", "beside": "m.ts"
+  },
+  {
+    "case": "parent folder",
+    "spec": "..", "importer": "m/sub/use.ts", "manifest": {"main": "./two"},
+    "tsc": "m/two.ts", "node": "m/two.ts", "beside": "m.ts"
+  },
+  {
+    "case": "manifest alone",
+    "manifest": {"main": "../two.js"},
+    "tsc": "two.ts", "node": "two.ts"
+  },
+  {
+    "case": "self dot",
+    "spec": "./m/", "manifest": {"main": "."},
+    "tsc": "m.ts", "node": "m.ts", "beside": "m/index.ts"
+  },
+  {
+    "case": "self parent without index",
+    "spec": "./m/", "manifest": {"main": "../m"},
+    "tsc": "m.ts", "node": "m.ts", "beside": "m/two.ts"
+  },
+  {
+    "case": "no implicit mts",
+    "manifest": {"main": "./two"},
+    "tsc": "m/index.ts", "node": "m/index.ts", "beside": "m/two.mts"
+  },
+  {
+    "case": "no implicit cts",
+    "manifest": {"main": "./two"},
+    "tsc": "m/index.ts", "node": "m/index.ts", "beside": "m/two.cts"
+  },
+  {
+    "case": "mjs does not mean ts",
+    "manifest": {"main": "./two.mjs"},
+    "tsc": "m/index.ts", "node": "m/index.ts", "beside": "m/two.ts"
+  },
+  {
+    "case": "missing types",
+    "manifest": {"types": "gone.d.ts", "main": "two.js"},
+    "tsc": "m/index.ts", "node": "m/two.ts"
+  },
+  {
+    "case": "different types and main",
+    "manifest": {"types": "index.ts", "main": "two.js"},
+    "tsc": "m/index.ts", "node": "m/two.ts"
+  },
+  {
+    "case": "versioned types",
+    "manifest": {"types": "index.ts", "typesVersions": {">=5": {"*": ["v5/*"]}}},
+    "tsc": "m/v5/index.ts", "node": "m/index.ts"
+  },
+  {
+    "case": "declarations beside folder",
+    "tsc": "m.d.ts", "node": "m/index.ts"
+  },
+  {
+    "case": "module suffix",
+    "config": {"compilerOptions": {"moduleSuffixes": [".web", ""]}},
+    "tsc": "m.web.ts", "node": "m.ts"
+  },
+  {
+    "case": "mapped module suffix",
+    "spec": "@app/m",
+    "config": {"compilerOptions": {"paths": {"@app/*": ["./*"]}, "moduleSuffixes": [".web", ""]}},
+    "tsc": "m.web.ts", "beside": "m.ts"
+  },
+  {
+    "case": "plain package", "plain": true,
+    "spec": "pkg", "manifest": {"name": "pkg", "main": "./src/index.ts"},
+    "tsc": "pkg/src/index.ts", "node": "pkg/src/index.ts", "beside": "pkg/src/other.ts"
+  },
+  {
+    "case": "import and require",
+    "spec": "pkg", "manifest": {"name": "pkg", "exports": {"import": "./src/esm.ts", "require": "./src/cjs.ts"}},
+    "tsc": "pkg/src/esm.ts", "node": "pkg/src/cjs.ts"
+  },
+  {
+    "case": "browser condition",
+    "spec": "pkg", "manifest": {"name": "pkg", "exports": {".": {"browser": "./src/browser.ts", "default": "./src/node.ts"}}},
+    "tsc": "pkg/src/node.ts", "node": "pkg/src/node.ts", "browser": "pkg/src/browser.ts"
+  },
+  {
+    "case": "native condition",
+    "spec": "pkg", "manifest": {"name": "pkg", "exports": {"react-native": "./src/native.ts", "default": "./src/web.ts"}},
+    "tsc": "pkg/src/web.ts", "node": "pkg/src/web.ts", "react-native": "pkg/src/native.ts"
+  },
+  {
+    "case": "built browser condition",
+    "spec": "pkg", "manifest": {"name": "pkg", "exports": {".": {"browser": "./dist/browser.js", "default": "./dist/node.js"}}},
+    "node": "pkg/src/node.ts", "browser": "pkg/src/browser.ts"
+  },
+  {
+    "case": "built native condition",
+    "spec": "pkg", "manifest": {"name": "pkg", "exports": {".": {"react-native": "./dist/native.js", "default": "./dist/web.js"}}},
+    "node": "pkg/src/web.ts", "react-native": "pkg/src/native.ts"
+  },
+  {
+    "case": "browser field",
+    "spec": "pkg", "manifest": {"name": "pkg", "browser": "./src/browser.ts", "main": "./src/node.ts"},
+    "tsc": "pkg/src/node.ts", "node": "pkg/src/node.ts", "browser": "pkg/src/browser.ts"
+  },
+  {
+    "case": "native field",
+    "spec": "pkg", "manifest": {"name": "pkg", "react-native": "src/index.native.ts", "main": "src/index.ts"},
+    "tsc": "pkg/src/index.ts", "node": "pkg/src/index.ts", "react-native": "pkg/src/index.native.ts"
+  },
+  {
+    "case": "built browser field",
+    "spec": "pkg", "manifest": {"name": "pkg", "main": "dist/node.js", "browser": "dist/browser.js"},
+    "node": "pkg/src/node.ts", "browser": "pkg/src/browser.ts"
+  },
+  {
+    "case": "self reference", "importer": "pkg/use.ts",
+    "spec": "pkg", "manifest": {"name": "pkg", "exports": {".": {"import": "./src/esm.ts", "require": "./src/cjs.ts"}}},
+    "tsc": "pkg/src/esm.ts", "node": "pkg/src/cjs.ts"
+  },
+  {
+    "case": "private import", "importer": "pkg/src/use.ts",
+    "spec": "#load", "manifest": {"imports": {"#load": {"import": "./src/esm.ts", "require": "./src/cjs.ts"}}},
+    "tsc": "pkg/src/esm.ts", "node": "pkg/src/cjs.ts"
+  },
+  {
+    "case": "mapped and declared together", "plain": true,
+    "spec": "pkg", "manifest": {"name": "pkg", "exports": "./src/index.ts"},
+    "config": {"compilerOptions": {"paths": {"pkg": ["./pkg/src/index.ts"]}}},
+    "tsc": "pkg/src/index.ts", "node": "pkg/src/index.ts"
+  },
+  {
+    "case": "unbuilt entry", "plain": true,
+    "spec": "pkg", "manifest": {"name": "pkg", "exports": "./dist/gone.js"},
+    "config": {"compilerOptions": {"baseUrl": "./app"}},
+    "tsc": "app/pkg.ts"
+  },
+  {
+    "case": "extension before suffix", "plain": true,
+    "config": {"compilerOptions": {"moduleSuffixes": [".web", ""]}},
+    "tsc": "m.ts", "node": "m.ts", "beside": "m.web.tsx"
+  },
+  {
+    "case": "index extension before suffix", "plain": true,
+    "config": {"compilerOptions": {"moduleSuffixes": [".web", ""]}},
+    "tsc": "m/index.ts", "node": "m/index.ts", "beside": "m/index.web.tsx"
+  },
+  {
+    "case": "versioned subpath", "spec": "pkg/sub",
+    "manifest": {"name": "pkg", "typesVersions": {">=5": {"sub": ["v5/sub.ts"]}}},
+    "tsc": "pkg/v5/sub.ts", "node": "pkg/sub.ts", "esbuild": "pkg/sub.ts"
+  },
+  {
+    "case": "versioned folder", "spec": "pkg/sub",
+    "manifest": {"name": "pkg", "typesVersions": {">=5": {"sub": ["v5/sub.ts"]}}},
+    "tsc": "pkg/v5/sub.ts", "node": "pkg/sub/index.ts", "esbuild": "pkg/sub/index.ts"
+  },
+  {
+    "case": "versioned pattern", "spec": "pkg/dir/sub",
+    "manifest": {"name": "pkg", "typesVersions": {"*": {"*": ["v5/*"]}}},
+    "tsc": "pkg/v5/dir/sub.ts", "node": "pkg/dir/sub.ts", "esbuild": "pkg/dir/sub.ts"
+  },
+  {
+    "case": "versioned root index", "spec": "pkg",
+    "manifest": {"name": "pkg", "typesVersions": {">=5": {"index": ["v5/index.ts"]}}},
+    "tsc": "pkg/v5/index.ts", "node": "pkg/index.ts", "esbuild": "pkg/index.ts"
+  },
+  {
+    "case": "versioned root dot", "spec": "pkg",
+    "manifest": {"name": "pkg", "typesVersions": {">=5": {".": ["v5/index.ts"]}}},
+    "tsc": "pkg/index.ts", "node": "pkg/index.ts", "esbuild": "pkg/index.ts", "beside": "pkg/v5/index.ts"
+  },
+  {
+    "case": "versioned root with types", "spec": "pkg",
+    "manifest": {"name": "pkg", "types": "types.ts", "typesVersions": {"*": {"*": ["v5/*"]}}},
+    "tsc": "pkg/v5/types.ts", "node": "pkg/index.ts", "esbuild": "pkg/index.ts", "beside": "pkg/types.ts"
+  },
+  {
+    "case": "versioned same file", "plain": true, "spec": "pkg/sub",
+    "manifest": {"name": "pkg", "typesVersions": {"*": {"sub": ["sub.ts"]}}},
+    "tsc": "pkg/sub.ts", "node": "pkg/sub.ts", "esbuild": "pkg/sub.ts"
+  },
+  {
+    "case": "versioned source fallback", "spec": "pkg/sub",
+    "manifest": {"name": "pkg", "typesVersions": {"*": {"sub": ["v5/sub.ts"]}}},
+    "tsc": "pkg/v5/sub.ts", "esbuild": "pkg/src/sub.ts"
+  },
+  {
+    "case": "versioned self reference", "plain": true, "spec": "pkg/sub", "importer": "pkg/use.ts",
+    "manifest": {"name": "pkg", "exports": {"./sub": "./src/sub.ts"}, "typesVersions": {"*": {"sub": ["src/sub.ts"]}}},
+    "tsc": "pkg/src/sub.ts", "node": "pkg/src/sub.ts", "esbuild": "pkg/src/sub.ts", "beside": "pkg/sub.ts"
+  },
+  {
+    "case": "versioned workspace self", "spec": "pkg/sub", "importer": "pkg/src/use.ts",
+    "manifest": {"name": "pkg", "typesVersions": {"*": {"sub": ["v5/sub.ts"]}}},
+    "tsc": "pkg/v5/sub.ts", "node": "pkg/sub.ts", "esbuild": "pkg/sub.ts"
+  },
+  {
+    "case": "versioned and mapped", "spec": "pkg/sub",
+    "config": {"compilerOptions": {"paths": {"pkg/*": ["./pkg/v5/*"]}}},
+    "manifest": {"name": "pkg", "typesVersions": {"*": {"sub": ["v5/sub.ts"]}}},
+    "tsc": "pkg/v5/sub.ts", "node": "pkg/sub.ts", "esbuild": "pkg/sub.ts"
+  },
+  {
+    "case": "versioned root with missing main", "spec": "pkg",
+    "manifest": {"name": "pkg", "main": "gone.js", "typesVersions": {"*": {"*": ["v5/types.ts"]}}},
+    "tsc": "pkg/v5/types.ts", "node": "pkg/index.ts", "esbuild": "pkg/index.ts"
+  },
+  {
+    "case": "versioned root with main", "spec": "pkg",
+    "manifest": {"name": "pkg", "main": "foo.js", "typesVersions": {"*": {"*": ["v5/types.ts"]}}},
+    "tsc": "pkg/v5/types.ts", "node": "pkg/foo.ts", "esbuild": "pkg/foo.ts", "beside": "pkg/index.ts"
+  },
+  {
+    "case": "mapped subpath and ordinary file", "spec": "pkg/sub",
+    "config": {"compilerOptions": {"paths": {"pkg/sub": ["./override/sub.ts"]}}},
+    "manifest": {"name": "pkg"},
+    "tsc": "override/sub.ts", "node": "pkg/sub.ts", "esbuild": "pkg/sub.ts"
+  },
+  {
+    "case": "mapped root and ordinary index", "spec": "pkg",
+    "config": {"compilerOptions": {"paths": {"pkg": ["./override.ts"]}}},
+    "manifest": {"name": "pkg"},
+    "tsc": "override.ts", "node": "pkg/index.ts", "esbuild": "pkg/index.ts"
+  },
+  {
+    "case": "mapped root and missing main", "spec": "pkg",
+    "config": {"compilerOptions": {"paths": {"pkg": ["./override.ts"]}}},
+    "manifest": {"name": "pkg", "main": "gone.js"},
+    "tsc": "override.ts", "node": "pkg/index.ts", "esbuild": "pkg/index.ts"
+  },
+  {
+    "case": "mapped root same source", "plain": true, "spec": "pkg",
+    "config": {"compilerOptions": {"paths": {"pkg": ["./pkg/src/index.ts"]}}},
+    "manifest": {"name": "pkg"},
+    "tsc": "pkg/src/index.ts", "esbuild": "pkg/src/index.ts"
+  },
+  {
+    "case": "mapped subpath same source", "plain": true, "spec": "pkg/sub",
+    "config": {"compilerOptions": {"paths": {"pkg/*": ["./pkg/*"]}}},
+    "manifest": {"name": "pkg"},
+    "tsc": "pkg/sub.ts", "node": "pkg/sub.ts", "esbuild": "pkg/sub.ts"
+  },
+  {
+    "case": "mapped root same main", "plain": true, "spec": "pkg",
+    "config": {"compilerOptions": {"paths": {"pkg": ["./pkg/src/main.ts"]}}},
+    "manifest": {"name": "pkg", "main": "src/main.js"},
+    "tsc": "pkg/src/main.ts", "node": "pkg/src/main.ts", "esbuild": "pkg/src/main.ts", "beside": "pkg/index.ts"
+  },
+  {
+    "case": "mapped self subpath", "spec": "pkg/sub", "importer": "pkg/src/use.ts",
+    "config": {"compilerOptions": {"paths": {"pkg/sub": ["./override.ts"]}}},
+    "manifest": {"name": "pkg"},
+    "tsc": "override.ts", "node": "pkg/sub.ts", "esbuild": "pkg/sub.ts"
+  },
+  {
+    "case": "mapped private import", "spec": "#load", "importer": "pkg/use.ts",
+    "config": {"compilerOptions": {"paths": {"#load": ["./override.ts"]}}},
+    "manifest": {"name": "pkg", "imports": {"#load": "./src/load.ts"}},
+    "tsc": "override.ts", "node": "pkg/src/load.ts", "esbuild": "pkg/src/load.ts"
+  },
+  {
+    "case": "mapped source beside root index", "spec": "pkg",
+    "config": {"compilerOptions": {"paths": {"pkg": ["./pkg/src/index.ts"]}}},
+    "manifest": {"name": "pkg"},
+    "tsc": "pkg/src/index.ts", "node": "pkg/index.ts", "esbuild": "pkg/index.ts"
+  },
+  {
+    "case": "mapped private package subpath", "spec": "#load", "importer": "pkg/use.ts",
+    "config": {"compilerOptions": {"paths": {"#load": ["./override.ts"]}}},
+    "manifest": {"name": "pkg", "imports": {"#load": "pkg/sub.js"}},
+    "tsc": "override.ts", "node": "pkg/sub.ts", "esbuild": "pkg/sub.ts"
+  }
+]

@@ -135,6 +135,8 @@ pub(super) struct Trail {
     /// A module name was followed by a convention that no configuration states, or the `*`
     /// that brought it in may bring in another from outside.
     pub guessed: bool,
+    /// The tentative target of an import and what may stand there instead.
+    pub alternatives: BTreeSet<(Item, Item)>,
     /// What modules in a cycle offered when this lookup first went through them. Going through
     /// them again on every other way round could take for ever. Where a limit cut something off,
     /// also how many steps in that was: with fewer steps behind it, a lookup gets further.
@@ -226,6 +228,7 @@ impl Trail {
             budget: BUDGET,
             limited: false,
             guessed: false,
+            alternatives: BTreeSet::new(),
             seen: HashMap::new(),
         }
     }
@@ -1167,7 +1170,7 @@ impl World<'_> {
                 };
                 self.python_module(file, name)
             }
-            Language::TypeScript => self.typescript_module(file, &import.module),
+            Language::TypeScript => self.typescript_module(file, &import.module, trail),
         };
         match (module, member) {
             (Module::External, _) => Found::External,
@@ -1366,11 +1369,35 @@ impl World<'_> {
 
     /// What a module offers as `name`.
     fn module_member(&self, module: Item, name: &str, trail: &mut Trail) -> Found {
+        let found = self.lookup_member(module, name, trail);
+        // An alternative is about this route to the module, not about the module
+        // itself. Keep that distinction when reusing the same cached member.
+        if let Found::Items(items) = &found
+            && !trail.alternatives.is_empty()
+        {
+            let others: Vec<_> = trail
+                .alternatives
+                .iter()
+                .filter_map(|&(first, other)| (first == module && other != module).then_some(other))
+                .collect();
+            for other in others {
+                if let Found::Items(more) = self.lookup_member(other, name, trail) {
+                    for &item in items {
+                        trail.alternatives.extend(more.iter().map(|&m| (item, m)));
+                    }
+                }
+            }
+        }
+        found
+    }
+
+    fn lookup_member(&self, module: Item, name: &str, trail: &mut Trail) -> Found {
         let key = (module, name.to_string());
-        if let Some((found, keys, guessed)) = self.memo.borrow().get(&key) {
-            self.keys.borrow_mut().extend(keys.iter().cloned());
-            trail.guessed |= guessed;
-            return found.clone();
+        if let Some(entry) = self.memo.borrow().get(&key) {
+            self.keys.borrow_mut().extend(entry.keys.iter().cloned());
+            trail.guessed |= entry.guessed;
+            trail.alternatives.extend(&entry.alternatives);
+            return entry.found.clone();
         }
         let steps = trail.stack.len();
         if let Some((found, cut_at)) = trail.seen.get(&key)
@@ -1385,6 +1412,7 @@ impl World<'_> {
         }
         let (cut, noted) = (trail.cut, self.keys.borrow().len());
         let guessed = std::mem::take(&mut trail.guessed);
+        let choices = std::mem::take(&mut trail.alternatives);
         let limited = std::mem::take(&mut trail.limited);
         trail.cut = false;
         let found = self.offered(module, name, trail);
@@ -1394,11 +1422,17 @@ impl World<'_> {
             let cut_at = trail.limited.then_some(steps);
             trail.seen.insert(key, (found.clone(), cut_at));
         } else {
-            let entry = (found.clone(), keys, trail.guessed);
+            let entry = super::CachedMember {
+                found: found.clone(),
+                keys,
+                guessed: trail.guessed,
+                alternatives: trail.alternatives.clone(),
+            };
             self.memo.borrow_mut().insert(key, entry);
         }
         trail.limited |= limited;
         trail.guessed |= guessed;
+        trail.alternatives.extend(choices);
         trail.cut |= cut;
         found
     }
@@ -2211,7 +2245,7 @@ impl World<'_> {
             crate::facts::Qualifier::None => site.name.text.clone(),
             crate::facts::Qualifier::Name(chain) => format!("{chain}.{}", site.name.text),
             crate::facts::Qualifier::Imported(module) => {
-                return match self.typescript_module(file, module) {
+                return match self.typescript_module(file, module, trail) {
                     Module::External => Found::External,
                     Module::Missing => Found::Missing,
                     Module::Found { item, guessed } => {

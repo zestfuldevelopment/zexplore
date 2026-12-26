@@ -1,10 +1,10 @@
 {
   "schema_version": 1,
-  "version": 4,
+  "version": 5,
   "requirement": "EXP-ACC-005",
   "milestone": "ZE-M2",
   "declared": "2026-12-26",
-  "changes": "Version 4 adds 165 callees questions to the original four. The answers come from reading the source (EXP-ACC-003, EXP-ACC-005, EXP-COV-002, EXP-COV-003). Each labelled callers result has a reverse question at the same depth limit. Earlier labels and floors stand.",
+  "changes": "Version 5 adds 17 hand-labelled path questions in nine fixtures (EXP-ACC-007, EXP-DET-001, EXP-COV-002, EXP-COV-003). The new TypeScript fixture also adds four definitions, four references, two resolved calls, two open calls, one callers question and three callees questions. Earlier answers and thresholds stand.",
   "basis": "Require every syntax fact. The syntax-only baseline has no type checker or macro expansion. The language notes under callers explain the remaining call sites. No score from an engine was used to set these floors.",
   "limits_of_use": "A check against known errors on small fixtures that the spike was tuned on. It does not estimate accuracy on other code.",
   "rules": [
@@ -78,14 +78,14 @@
     },
     "typescript": {
       "definitions": {
-        "labelled": 85,
-        "required": 85,
+        "labelled": 89,
+        "required": 89,
         "may_be_missed": [],
-        "modules_left_out": 24
+        "modules_left_out": 25
       },
       "references": {
-        "labelled": 102,
-        "required": 97,
+        "labelled": 106,
+        "required": 101,
         "may_be_missed": [
           "typescript-access-forms: e6",
           "typescript-access-forms: e11",
@@ -267,8 +267,8 @@
       "typescript": {
         "basis": "Require module aliases, fixed keys and the declared this method. Five sites require type information for a receiver or loaded module. Computed calls, any receivers and function parameters can remain open.",
         "sites": {
-          "labelled": 36,
-          "required": 31,
+          "labelled": 38,
+          "required": 33,
           "may_be_missed": [
             "typescript-access-forms: e6",
             "typescript-access-forms: e11",
@@ -277,13 +277,13 @@
             "typescript-similar-names: e28"
           ],
           "dispatch": 3,
-          "unresolvable": 6
+          "unresolvable": 8
         },
         "queries": {
           "complete": 8,
-          "partial": 7,
-          "certain": 24,
-          "possible": 14
+          "partial": 8,
+          "certain": 25,
+          "possible": 15
         },
         "complete_answers": {
           "at_least": 4,
@@ -453,10 +453,10 @@
         }
       },
       "typescript": {
-        "basis": "Require 31 syntax sites, including both spellings of the fixed module member and both calls from anonymous functions. Five more sites need receiver or module types. Expanding the owner of any of the six open calls requires a partial answer.",
+        "basis": "Require 33 syntax sites, including both spellings of the fixed module member and both calls from anonymous functions. Five more sites need receiver or module types. Expanding the owner of any of the eight open calls requires a partial answer.",
         "sites": {
-          "labelled": 36,
-          "required": 31,
+          "labelled": 38,
+          "required": 33,
           "may_be_missed": [
             "typescript-access-forms: e6",
             "typescript-access-forms: e11",
@@ -465,16 +465,16 @@
             "typescript-similar-names: e28"
           ],
           "dispatch": 3,
-          "unresolvable": 6
+          "unresolvable": 8
         },
         "queries": {
-          "complete": 43,
-          "partial": 11,
-          "certain": 77,
-          "possible": 35
+          "complete": 44,
+          "partial": 13,
+          "certain": 79,
+          "possible": 36
         },
         "complete_answers": {
-          "at_least": 22,
+          "at_least": 23,
           "of": [
             "typescript-access-forms: callees-loud",
             "typescript-access-forms: callees-read",
@@ -484,6 +484,7 @@
             "typescript-members: callees-make",
             "typescript-members: callees-make-2",
             "typescript-members: callees-square-area",
+            "typescript-paths: callees-line",
             "typescript-similar-names: callees-check",
             "typescript-similar-names: callees-include",
             "typescript-similar-names: callees-load",
@@ -526,6 +527,89 @@
       }
     }
   },
+  "path": {
+    "rules": [
+      "Follow calls from subject to destination. Require the shortest route, preferring an all-certain route at equal length. Break remaining ties by the sequence of symbol positions in result order and then call site order. References, imports and re-exports add no call step. For equal endpoints require the shortest cycle of at least one call.",
+      "Compare the ordered steps, edge IDs, symbols, depth and certainty of each edge. Use the cited edge for the source position and required evidence. A route is possible if any step is possible. Require every labelled route, including the ones through candidates. Count certain and possible routes separately.",
+      "Apply the global zero limits. Reject a missing citation, an invented hop, an overclaim or a wrong tie. Use outgoing coverage through the last expansion. Without a route check every reachable body. An open call that could bridge the gap forbids verified absence. Empty complete means verified and empty partial means unknown. A found route requires coverage against a shorter route or a better tie.",
+      "Require nine in ten eligible complete answers per language, rounded up. The exceptions allow partial answers only. Rust stays partial without compiler data."
+    ],
+    "languages": {
+      "python": {
+        "queries": {
+          "complete": 5,
+          "partial": 3,
+          "certain": 2,
+          "possible": 3,
+          "verified_empty": 2,
+          "unknown": 1
+        },
+        "steps": {
+          "certain": 8,
+          "possible": 3
+        },
+        "complete_answers": {
+          "at_least": 4,
+          "of": [
+            "python-lines-crlf: path-verified-empty",
+            "python-lines-lf: path-verified-empty",
+            "python-similar-names: path-direct",
+            "python-similar-names: path-diamond"
+          ],
+          "may_be_partial": {
+            "python-members: path-dispatch": "Proving the complete set of overrides can require type information."
+          }
+        }
+      },
+      "rust": {
+        "queries": {
+          "complete": 1,
+          "partial": 1,
+          "certain": 1,
+          "possible": 1,
+          "verified_empty": 0,
+          "unknown": 0
+        },
+        "steps": {
+          "certain": 3,
+          "possible": 1
+        },
+        "complete_answers": {
+          "at_least": 0,
+          "of": [],
+          "may_be_partial": {
+            "rust-similar-names: path-diamond": "Rust has the unexpanded_macros gap without compiler data."
+          }
+        }
+      },
+      "typescript": {
+        "queries": {
+          "complete": 5,
+          "partial": 2,
+          "certain": 3,
+          "possible": 1,
+          "verified_empty": 2,
+          "unknown": 1
+        },
+        "steps": {
+          "certain": 5,
+          "possible": 1
+        },
+        "complete_answers": {
+          "at_least": 4,
+          "of": [
+            "typescript-paths: path-verified-empty",
+            "typescript-similar-names: path-diamond",
+            "typescript-similar-names: path-no-cycle",
+            "typescript-star-exports: path-shortest"
+          ],
+          "may_be_partial": {
+            "typescript-similar-names: path-cycle": "The string type alone cannot exclude prototype replacements for startsWith and slice."
+          }
+        }
+      }
+    }
+  },
   "fixtures": {
     "python-bindings-and-mentions": {
       "manifest_sha256": "c6e6060f32343c4d3502ebfe5336aa5f61d8e2fe59134f053254691e6d86ed0a",
@@ -537,15 +621,15 @@
     },
     "python-lines-crlf": {
       "manifest_sha256": "be19c9f6f587f61ab64ebc0cb9fcc45fd6e6d765fa275596d55316d3939e59a3",
-      "labels_sha256": "83228b072833f69ea50e5dafdb0da28a5a8b85ec8933fb2c346909345a5eae46"
+      "labels_sha256": "bb67af3bd996f83eb7ef78773f106e5e2fce125d6cbfa416cb2229b931bf19f3"
     },
     "python-lines-lf": {
       "manifest_sha256": "936d1c1656fe2f39bf27cedf3ed0ccf6970eb63cb8c7ae2a3e58323bd5aaf442",
-      "labels_sha256": "a7dec3e899e200f5c1a42858cf7641a56c5883b4c7b6ba9b90cb8e132bca47f6"
+      "labels_sha256": "d06a81a48b55d2f9c2c3c1d83475ef12123d5c82f0600133f39aa33d6ee49b7c"
     },
     "python-members": {
       "manifest_sha256": "b222519225f69909e3fb571f0dcd8861c3842d2ce9180f59c6e0c038c58d2f00",
-      "labels_sha256": "6c407d62d603a3cc590b9eb9020d2c5e0c136b55606ca708dd934093c20fc6a3"
+      "labels_sha256": "815717291d7b13e7d3d09bf9baae9531ae3a4f96b4c985e3de06c5889cfddfce"
     },
     "python-renamed-value": {
       "manifest_sha256": "fea093bbd066c03287efb59622289661da5fdeffdcd9f123f627c869fb40ca42",
@@ -553,11 +637,11 @@
     },
     "python-similar-names": {
       "manifest_sha256": "963864b401307fa6aa9cc25b799fdfcb5f2fd21d302da05c227de32d74c3527a",
-      "labels_sha256": "0ddb4695632f3c65b4126644ae848d212880b3f5c9aa5e9b14da197662436c57"
+      "labels_sha256": "2d50e9f6a17aa82149067626e04f01faf76b470b1da198868561410ff4343298"
     },
     "python-unknown-empty": {
       "manifest_sha256": "d7bf2caefaa9d93eec0c5bebb21480b966d4f6afb203909e4eb384d7d03a4508",
-      "labels_sha256": "57d9c332af23fe32935615f9aeeba3a713fe24726beeb1797a1d944e17835c9a"
+      "labels_sha256": "aab8cfee8858b77e18b0a1d2b8fa99748868f58826b6a75e30ac1adf8fef279a"
     },
     "python-unsupported-file": {
       "manifest_sha256": "190376668ffa76003f45e360f5a62040eb2bf7d96f32086e583dfa0589072ad2",
@@ -569,7 +653,7 @@
     },
     "rust-similar-names": {
       "manifest_sha256": "21d13ab74c5f034b4dfbf484b3df3224e0a1fd168029061d3f992968181d5995",
-      "labels_sha256": "f1381aad0265fb0c9f8591ee7174d8f1cb2b16ffdd906470d80c3f54ef6792b4"
+      "labels_sha256": "fc082c2b430a04b3cf9229d6d1a7f4831a7bb27f95c43001ed1f99263316d89e"
     },
     "typescript-access-forms": {
       "manifest_sha256": "0525e653f72d40089915f494103e8088c0faef5b17ab06ac57339d83a8a357b4",
@@ -579,13 +663,17 @@
       "manifest_sha256": "2c090ea030d3ba7ba681b2884be46df4c8647006182f7f7e74e0052ae2f0bffd",
       "labels_sha256": "a5d21a8fcc95e8a96c395f1090214a7f66a78a94ce024c52a0bfc893522e9815"
     },
+    "typescript-paths": {
+      "manifest_sha256": "e7dfc8e279795ae06017d627c3c3c6c9d3c9a4bf7506ad7e71e61fbaf29dd94d",
+      "labels_sha256": "8c75eced5bee40b72999d8c9173c46b14a51410ee81be270d1e8265a2da2152c"
+    },
     "typescript-similar-names": {
       "manifest_sha256": "fadf79d610bc25f7735bf28724ce6283ded4afb008165189e4a97c2431e13879",
-      "labels_sha256": "9dcf16bf58f58b831f02ffda2ecb98c714d668c92dbd9a5100746f04ee8cebc3"
+      "labels_sha256": "862fd3b494a96297d85357c08ba57c0461af02d363be61966080a27e5a283225"
     },
     "typescript-star-exports": {
       "manifest_sha256": "79d4fa20100ac254d0464905925ff5dc370aabf129872351bdabb958e39617f3",
-      "labels_sha256": "fac5c3baf42fe60d2f11799d7a4d5a3370363fb18b82fdfb429d00357ffc34d0"
+      "labels_sha256": "7d6417606c03aa74d174ae783005efd28623d428343861eec9a829df21e07741"
     },
     "typescript-typed-values": {
       "manifest_sha256": "2575dcbd6f1c531aab7bef53afd98c4f4cc86263fd738a7e2bde7c06fe14d5ff",

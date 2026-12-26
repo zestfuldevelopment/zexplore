@@ -1,0 +1,37 @@
+{
+  "schema_version": 1,
+  "id": "typescript-paths",
+  "description": "A possible direct call to parse beside a certain route through parseLine. An evaluated expression leaves another path unknown.",
+  "requirements": [
+    "EXP-COV-001",
+    "EXP-PLAT-001",
+    "EXP-COV-003",
+    "EXP-ACC-007"
+  ],
+  "languages": [
+    "typescript"
+  ],
+  "source": {
+    "type": "embedded",
+    "root": "files"
+  },
+  "file_count": 1,
+  "tree_sha256": "b663d6defc7a474b2364ab892c6c75d4988af904f1de62bb11e73d7c5febe5de",
+  "files": [
+    {
+      "path": "routes.ts",
+      "bytes": 309,
+      "sha256": "65f9924219f62a8045163a42ff0269b3c4dd6e0193c6d53586b6e5ae2e4e79b5",
+      "line_endings": "lf",
+      "language": "typescript",
+      "role": "source"
+    }
+  ],
+  "excluded": [],
+  "filesystem": {
+    "requires_case_sensitive": false,
+    "requires_unicode_preserving": false,
+    "requires_symlinks": false,
+    "longest_path_bytes": 9
+  }
+}

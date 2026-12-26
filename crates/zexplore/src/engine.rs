@@ -59,7 +59,7 @@ pub struct Engine {
     /// Lets the corpus scorer exercise one identity even when a file
     /// defines several methods with the same name.
     #[cfg(test)]
-    only_definition: Option<zexplore_syntax::edges::Target>,
+    pub(crate) only_definition: Option<zexplore_syntax::edges::Target>,
 }
 
 #[cfg(test)]
@@ -388,6 +388,24 @@ fn empty(need: Need) -> Answer {
         },
         Need::Text => Answer::Search { matches: vec![] },
     }
+}
+
+/// The request stopped during preparation, before any current evidence could be read.
+pub(crate) fn stopped_before_answer(
+    request_id: String,
+    accepted: Accepted,
+    usage: Usage,
+    reasons: Vec<Gap>,
+) -> QueryResult {
+    let answer = empty(Need::of(&accepted.query));
+    QueryResult::answered(
+        request_id,
+        accepted.correlation_id,
+        None,
+        answer,
+        reasons,
+        usage,
+    )
 }
 
 /// What is known about the files in the grant that the request leaves out. Because of them a use in

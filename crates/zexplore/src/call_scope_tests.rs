@@ -130,7 +130,7 @@ fn check_scopes(query: QueryFn) {
         .filter(|p| p.is_dir())
         .collect();
     folders.sort();
-    assert_eq!(folders.len(), 16);
+    assert_eq!(folders.len(), 17);
     let mut checks = Checks::default();
     for folder in folders {
         let labels = read(folder.join("labels.json"));
