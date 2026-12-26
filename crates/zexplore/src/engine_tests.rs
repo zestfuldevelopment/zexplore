@@ -9,7 +9,7 @@ use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use zexplore_index::data;
 use zexplore_index::store::{Content, FORMAT, StoredFile, Writer};
-use zexplore_index::update::{Allowed, UpdateError, Updater};
+use zexplore_index::update::{Allowed, UpdateError, Updated, Updater};
 use zexplore_syntax::edges::{Edge, Outcome, Target};
 use zexplore_syntax::facts::{FileFacts, Position, Token};
 use zexplore_syntax::lang::extract;
@@ -20,6 +20,8 @@ mod held_outside;
 mod left_out;
 #[path = "members_tests.rs"]
 mod members;
+#[path = "../../zexplore-index/src/store/no_write.rs"]
+mod no_write;
 #[path = "passed_on_tests.rs"]
 mod passed_on;
 #[path = "passed_on_forms_tests.rs"]
@@ -133,6 +135,20 @@ impl Project {
         let error = String::from_utf8_lossy(&out.stderr);
         assert!(out.status.success(), "git {args:?}: {error}");
         String::from_utf8(out.stdout).unwrap().trim().into()
+    }
+
+    /// Indexes with the updater and resolver of the product, not with edges written by hand. Only
+    /// for a grant on the whole repository.
+    fn update(&self) -> Updated {
+        let updater = Updater {
+            worktree: Worktree {
+                root: self.engine.worktree.root.clone(),
+                grant: Scope::whole(),
+                outer_ignore_rules: String::new(),
+            },
+            index: self.engine.index.clone(),
+        };
+        updater.update(Default::default()).unwrap()
     }
 
     fn index(&self, edges: &[Value]) {
@@ -1827,33 +1843,18 @@ fn exp_res_008_an_unusable_index_is_reported_with_the_version_found() {
 
 /// EXP-RES-008: the same without write access. Nothing can be built beside it, and the answer is
 /// not an empty one that is verified.
-#[cfg(unix)]
 #[test]
 fn exp_res_008_without_write_access_a_question_reports_the_version_found() {
-    use std::os::unix::fs::PermissionsExt;
     let project = two_parsers("unusable-read-only");
     let newer = FORMAT + 1;
     set_format_of_the_index(&project, newer);
     let before = index_bytes(&project);
-    let index = &project.engine.index;
-    let allow = |folder, file| {
-        let set = |path: &Path, mode| {
-            fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
-        };
-        set(index, folder);
-        for path in before.keys() {
-            set(path, file);
-        }
-    };
-    allow(0o500, 0o400);
-    if fs::File::create(index.join("probe")).is_ok() {
-        eprintln!("skipped: this user can write to a read-only directory");
-        allow(0o700, 0o600);
+    let Some(read_only) = no_write::NoWrite::of(&project.engine.index, true) else {
         return;
-    }
+    };
     let result = project.ask(references("parse_config"));
     let after = index_bytes(&project);
-    allow(0o700, 0o600);
+    drop(read_only);
     let found = Gap::UnusableIndex {
         version: Some(newer),
     };
@@ -2351,4 +2352,208 @@ fn exp_perf_001_a_saved_parse_answers_for_the_namespace_as_well() {
     assert_eq!(subjects(&result), ["a.ts#Tools.load"]);
     assert_eq!(unresolved(&result).0, ["b.ts:2:33", "a.ts:4:16"]);
     assert_eq!(PARSED_FOR_DEFAULT.take(), ["a.ts"]);
+}
+
+/// The questions of the three operations about `load`, over the whole repository and then limited to
+/// `src`.
+fn about_load(project: &Project) -> Vec<QueryResult> {
+    let questions = [definitions("load"), references("load"), search("load")];
+    let limited = questions.clone().map(|q| with(q, "scope", json!(["src"])));
+    let all = questions.into_iter().chain(limited);
+    all.map(|question| project.ask(question)).collect()
+}
+
+/// EXP-FRESH-002: until the index has taken up a changed `.gitignore` or `tsconfig.json`, a question
+/// whose scope contains the file is partial and names it. The update then parses nothing.
+#[test]
+fn exp_fresh_002_a_changed_ignore_or_settings_file_in_scope_is_named_until_the_update() {
+    let project = Project::empty("settings-in-scope");
+    for (path, text) in [
+        ("src/.gitignore", "*.tmp\n"),
+        ("src/tsconfig.json", "{}\n"),
+        ("src/load.ts", "export function load() {}\n"),
+        ("src/app.ts", "import { load } from \"./load\";\nload();\n"),
+    ] {
+        project.write(path, text);
+    }
+    project.git(&["init", "-q"]);
+    project.git(&["add", "."]);
+    project.git(&["commit", "-qm", "one"]);
+    project.update();
+    let strict = "{\"compilerOptions\": {\"strict\": true}}\n";
+    for (path, text) in [
+        ("src/.gitignore", "*.tmp\n*.log\n"),
+        ("src/tsconfig.json", strict),
+    ] {
+        let before = about_load(&project);
+        for result in &before {
+            assert_eq!(result.status, Status::Complete, "{path}: {result:?}");
+        }
+        project.write(path, text);
+        let stale = Gap::StaleFiles {
+            paths: vec![path.into()],
+            list_complete: true,
+        };
+        for result in about_load(&project) {
+            assert_eq!(result.status, Status::Partial, "{path}");
+            assert_eq!(gaps(&result), std::slice::from_ref(&stale), "{path}");
+        }
+        assert_eq!(project.update().files_parsed, 0, "{path}");
+        for (result, before) in about_load(&project).iter().zip(&before) {
+            assert_eq!(result.status, Status::Complete, "{path}: {result:?}");
+            let digest = |r: &QueryResult| r.snapshot.clone().unwrap().configuration_digest;
+            assert_ne!(digest(result), digest(before), "{path}");
+        }
+    }
+}
+
+/// EXP-FRESH-002: Git switches to another revision, and the index takes it up, while a question is
+/// answered. The whole answer is about the generation that it started with: its snapshot, nothing
+/// that only the other revision has, and nothing from a file whose bytes are not the indexed ones.
+#[test]
+fn exp_fresh_002_a_revision_switched_during_a_query_gives_one_generation() {
+    let project = Project::empty("switched");
+    let call = "from config import load\nload()\n";
+    project.write("config.py", "def load():\n    return 1\n");
+    project.write("moved.py", call);
+    project.write("same.py", call);
+    project.git(&["init", "-q"]);
+    project.git(&["add", "."]);
+    project.git(&["commit", "-qm", "one"]);
+    let first = project.git(&["rev-parse", "HEAD"]);
+    project.git(&["checkout", "-qb", "other"]);
+    project.write("moved.py", "from config import load\n\n\nload()\n");
+    project.write("added.py", call);
+    project.git(&["add", "."]);
+    project.git(&["commit", "-qm", "two"]);
+    project.git(&["checkout", "-q", &first]);
+    project.update();
+
+    let before = project.ask(references("load"));
+    assert_eq!(before.status, Status::Complete, "{before:?}");
+    let all = [
+        "imports moved.py:1:20",
+        "calls moved.py:2:1",
+        "imports same.py:1:20",
+        "calls same.py:2:1",
+    ];
+    assert_eq!(sites(&before), all);
+    let request = project.accepted(references("load"));
+    let switch = || {
+        project.git(&["checkout", "-q", "other"]);
+        project.update();
+    };
+    let answered = project.engine.run(&request, Instant::now(), switch);
+    let (snapshot, answer, gaps_found) = answered.ok().unwrap();
+    // The generation's digests and base. A cited file was found to have changed, so how the files
+    // compare with the commit is no longer known.
+    let (snapshot, then) = (snapshot.unwrap(), before.snapshot.clone().unwrap());
+    let generation = |s: &zexplore_index::snapshot::Snapshot| {
+        let digests = (s.digest.clone(), s.configuration_digest.clone());
+        (digests, s.base.clone())
+    };
+    assert_eq!(generation(&snapshot), generation(&then));
+    assert_eq!(snapshot.base.unwrap().revision, first);
+    assert_eq!(
+        (snapshot.content_state, snapshot.uncommitted_changes),
+        (ContentState::Unknown, None)
+    );
+    let Answer::References {
+        subjects,
+        sites: found,
+    } = answer
+    else {
+        unreachable!()
+    };
+    assert_eq!(subjects.len(), 1);
+    let found: Vec<_> = found
+        .iter()
+        .map(|s| (s.citation.path.as_str(), s.at.line))
+        .collect();
+    assert_eq!(found, [("same.py", 1), ("same.py", 2)]);
+    let stale = Gap::StaleFiles {
+        paths: vec!["moved.py".into()],
+        list_complete: true,
+    };
+    assert_eq!(gaps_found, [stale]);
+
+    // The switch did happen, and the next answer is about the other revision.
+    let after = project.ask(references("load"));
+    assert_eq!(after.status, Status::Complete, "{after:?}");
+    let now = after.snapshot.clone().unwrap();
+    assert_ne!(now.digest, then.digest);
+    assert_ne!(now.base, then.base);
+    let new = [
+        "imports added.py:1:20",
+        "calls added.py:2:1",
+        "imports moved.py:1:20",
+        "calls moved.py:4:1",
+        "imports same.py:1:20",
+        "calls same.py:2:1",
+    ];
+    assert_eq!(sites(&after), new);
+}
+
+/// EXP-PLAT-002: two files whose names differ only in case, and two whose names are the composed and
+/// the decomposed spelling of one word, are cited apart where the host keeps both.
+#[test]
+fn exp_plat_002_two_spellings_that_both_exist_are_cited_apart() {
+    for (n, names) in [["Load", "load"], ["caf\u{e9}", "cafe\u{301}"]]
+        .into_iter()
+        .enumerate()
+    {
+        let project = Project::empty(&format!("spellings-{n}"));
+        // The definition stands on another line in each, so that neither passes for the other.
+        for (line, name) in names.iter().enumerate() {
+            let text = "\n".repeat(line) + "export function load() {}\n";
+            project.write(&format!("{name}.ts"), text);
+            let user = format!("import {{ load }} from \"./{name}\";\nload();\n");
+            project.write(&format!("use{line}.ts"), user);
+        }
+        let root = &project.engine.worktree.root;
+        let listed: Vec<_> = fs::read_dir(root)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().into_string().unwrap())
+            .collect();
+        let both = names
+            .iter()
+            .all(|name| listed.contains(&format!("{name}.ts")));
+        if !both {
+            // Linux keeps both pairs, and Windows the two spellings of the word.
+            let kept = cfg!(target_os = "linux") || (cfg!(windows) && n == 1);
+            assert!(!kept, "{listed:?}");
+            eprintln!("skipped: this host keeps one file for {names:?}");
+            continue;
+        }
+        project.git(&["init", "-q"]);
+        project.git(&["add", "."]);
+        project.git(&["commit", "-qm", "one"]);
+        project.update();
+
+        let cited = project.ask(definitions("load"));
+        assert_eq!(cited.status, Status::Complete, "{cited:?}");
+        let Some(Answer::Definitions { symbols }) = &cited.answer else {
+            unreachable!()
+        };
+        let mut found: Vec<_> = symbols
+            .iter()
+            .map(|s| (s.citation.path.clone(), s.citation.lines.first))
+            .collect();
+        found.sort();
+        let mut expected = [
+            (format!("{}.ts", names[0]), 1),
+            (format!("{}.ts", names[1]), 2),
+        ];
+        expected.sort();
+        assert_eq!(found, expected);
+        for (line, name) in names.iter().enumerate() {
+            let one = project.ask(in_file("load", &format!("{name}.ts")));
+            assert_eq!(one.status, Status::Complete, "{name}: {one:?}");
+            let uses = [
+                format!("imports use{line}.ts:1:10"),
+                format!("calls use{line}.ts:2:1"),
+            ];
+            assert_eq!(sites(&one), uses, "{name}");
+        }
+    }
 }

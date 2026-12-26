@@ -1,6 +1,10 @@
+#[path = "no_write.rs"]
+mod no_write;
+
 use super::place::{APPLICATION_ID, lock_path};
 use super::*;
 use crate::snapshot::{ContentState, WORKTREE_RULE};
+use no_write::NoWrite;
 use std::collections::BTreeMap;
 use std::fs::{self, File, TryLockError};
 use std::io::Write;
@@ -362,28 +366,15 @@ fn exp_res_006_last_use_advances_at_most_once_a_day() {
     }
 }
 
-#[cfg(unix)]
 #[test]
 fn exp_res_006_a_read_only_location_gains_no_file() {
-    use std::os::unix::fs::PermissionsExt;
     let dir = Dir::new("read-only");
     writer(&dir).publish(&snapshot("1"), None, nothing).unwrap();
     let lock = lock_path(&dir.index(""));
-    let set = |mode| {
-        for file in fs::read_dir(&dir.0).unwrap() {
-            fs::set_permissions(file.unwrap().path(), PermissionsExt::from_mode(mode)).unwrap();
-        }
-        fs::set_permissions(
-            &dir.0,
-            PermissionsExt::from_mode(mode | (mode & 0o400) >> 2),
-        )
-        .unwrap();
-    };
     // Old enough that a user who may write would move it forward.
     let then = SystemTime::now() - Duration::from_secs(48 * 3600);
     let last_use = || fs::metadata(&lock).unwrap().modified().unwrap();
     for with_lock in [true, false] {
-        fs::set_permissions(&dir.0, PermissionsExt::from_mode(0o700)).unwrap();
         if with_lock {
             let file = File::options().write(true).open(&lock).unwrap();
             file.set_modified(then).unwrap();
@@ -391,11 +382,9 @@ fn exp_res_006_a_read_only_location_gains_no_file() {
             fs::remove_file(&lock).unwrap();
         }
         let set_to = with_lock.then(last_use);
-        set(0o400);
-        if File::create(dir.0.join("probe")).is_ok() {
-            eprintln!("skipped: this user can write to a read-only directory");
+        let Some(_read_only) = NoWrite::of(&dir.0, true) else {
             return;
-        }
+        };
         let before = dir.all();
         let mut reader = Reader::open(&dir.0, &configuration()).unwrap();
         assert_eq!(reader.view().unwrap().number, 1);
@@ -409,25 +398,19 @@ fn exp_res_006_a_read_only_location_gains_no_file() {
         assert_eq!(dir.all(), before);
         assert_eq!(with_lock.then(last_use), set_to, "the time of last use");
     }
-    fs::set_permissions(&dir.0, PermissionsExt::from_mode(0o700)).unwrap();
 }
 
-#[cfg(unix)]
 #[test]
 fn exp_res_008_without_write_access_the_version_found_is_reported() {
-    use std::os::unix::fs::PermissionsExt;
     let dir = Dir::new("read-only-version");
     sqlite_file(&dir.index(""), APPLICATION_ID, FORMAT + 1);
     let before = dir.all();
-    let allow = |mode| fs::set_permissions(&dir.0, fs::Permissions::from_mode(mode)).unwrap();
-    allow(0o500);
-    if File::create(dir.0.join("probe")).is_ok() {
-        eprintln!("skipped: this user can write to a read-only directory");
+    let Some(read_only) = NoWrite::of(&dir.0, false) else {
         return;
-    }
+    };
     let build = Writer::open(&dir.0, &configuration()).map(drop);
     let (read, after) = (read(&dir).map(drop), dir.all());
-    allow(0o700);
+    drop(read_only);
     for found in [read, build] {
         assert!(
             matches!(found, Err(OpenError::Unusable { version: Some(v) }) if v == FORMAT + 1),
