@@ -2,7 +2,7 @@
 
 [Requirements](../requirements.md) · [Verification](../verification-matrix.md) · [Graph semantics](../design/graph-semantics.md)
 
-**Plan, version 6. Nothing has been drawn, labelled or scored.** [What changed](#versions) is at the end. It covers part of the evidence for [EXP-ACC-001](../requirements.md#exp-acc-001), [EXP-ACC-002](../requirements.md#exp-acc-002) and [EXP-ACC-005](../requirements.md#exp-acc-005) in ZE-M1.
+**Plan, version 7. Nothing has been drawn, labelled or scored.** [What changed](#versions) is at the end. It covers part of the evidence for [EXP-ACC-001](../requirements.md#exp-acc-001), [EXP-ACC-002](../requirements.md#exp-acc-002) and [EXP-ACC-005](../requirements.md#exp-acc-005) in ZE-M1.
 
 The labelled fixtures are tiny, and the parser spike was tuned on them. Passing them shows no known error. This sample estimates how often the ZE-M1 engine is right on real code that nobody tuned it on. For each language it asks:
 
@@ -34,11 +34,13 @@ explore-corpus chooses **six new public repositories, two for each language**: o
 | A new Gemini session for each repository, or several, second labeller | Yes | Only their own |
 | explore-review on Gemini and explore-research on Claude, the two readers who settle differences | Yes | After both labellers are finished, and without names. Until both have decided, not the other's decision. |
 | explore-review, who also checks labels | Yes | After both labellers are finished |
-| explore-parsers, explore-index, explore-graph | Not before scoring | Not before scoring |
+| Every session that writes, times or changes the engine | Not before scoring | Not before scoring |
 | explore-eval, who writes the draw and the scorer | Not before scoring | Not before scoring |
 | explore-lead, who names the engine commit | Not before scoring | Not before scoring |
 
-explore-graph is included because they are expected to write the query engine. explore-review also reviews engine changes, and must not use what they know about the sample there. They start the sessions of the second labeller, but label nothing in them and do not read them before their own decisions are written. explore-research reads neither the ticket of this sample nor any label before that.
+explore-review also reviews engine changes, and must not use what they know about the sample there. They start the sessions of the second labeller, but label nothing in them and do not read them before their own decisions are written. explore-research reads neither the ticket of this sample nor any label before that.
+
+**Models, for TypeScript.** explore-corpus and explore-research run on Claude. The second labeller, and explore-review as reader and checker, run on Gemini Neon (Low), in new sessions. explore-review reviews code on another Gemini model, and starts a new Neon (Low) session for its part here.
 
 All strands share one machine and one account, so this rests on people keeping to it. Nothing enforces it. Those who know the names tell nobody else, on the board or elsewhere. Anyone who sees them early says so, and the report repeats it. The sealed files stay in one durable folder outside every worktree, which the ticket names.
 
@@ -444,16 +446,19 @@ A rough count in the pinned repositories, by explore-corpus, suggests 600 to 2,5
 2. This version of the plan and its tools are merged, with explore-review's approval.
 3. explore-lead has approved the next version of the fixture floors and the new fixtures. No score is made before that.
 4. The scorer is merged and works on the frozen output. So is the tool that asks the engine and writes `reported.jsonl`, `complete.jsonl`, `folders.jsonl`, `definitions.jsonl` and `run.json`, because nobody may open them.
-5. Less than 60% of the weekly Claude limit is used. Labelling pauses if it passes that, because the baseline runs go first.
+5. Less than 60% of the weekly Claude limit is used, and the weekly Gemini limit has room for the 10 million tokens. Labelling pauses if Claude's use passes 60%, because the baseline runs go first.
 6. explore-lead has given their word for that repository. The draw waits for their word too, even if everything else is true.
 
 **Every session is counted.** explore-corpus writes its expected tokens into `tokens.txt` before it starts and the real ones after it, also if it failed. Then they run `cost` with the folders of both repositories, which adds everything up and refuses if a limit is passed. The Gemini program records fresh input, cache reads and output for every call. explore-review adds them up over the whole session, helpers included, after its last turn. It has no figure for cache writes, so that one is 0. If a session's program gives no count, the upper end of its estimate goes in as `estimated`, and the report says how much of the total is estimated. **If the expected tokens of the next session would pass a limit, it does not start.** Labelling stops, and explore-lead asks the project owner.
 
 **The first session of each model stops after its first 20 units,** and its recorded tokens are read. No cost for each unit is known for Gemini yet, and a session reads its own history again at every step, so later units can cost more. It goes on only after this check:
 
-1. explore-eval works out the total for both repositories, from the real cost for each unit and from how that cost grows within the session.
-2. **If the total is over 28 million Claude or 8 million Gemini tokens, labelling stops,** and explore-lead decides.
-3. If units cost more in a longer session, the work is split into several new sessions, each without the history of the one before.
+1. explore-eval gets the token counts of every call in those sessions, numbers only and in order. For Gemini, [`agy-calls.py`](../../corpus/repos/verify/agy-calls.py) prints them from the store of `agy`. explore-review runs it for the second labeller's sessions and their own, with the file of each conversation, a helper's too. For Claude they are the `usage` fields of the session record, taken once for each message id. explore-eval opens neither the store nor a record.
+2. From these, explore-eval works out the total for both repositories, from the real cost for each unit and from how that cost grows within the session.
+3. **If the total is over 28 million Claude or 8 million Gemini tokens, labelling stops,** and explore-lead decides.
+4. If units cost more in a longer session, the work is split into several new sessions, each without the history of the one before.
+
+**What the fields of the Gemini store mean is inferred** from their values, as `agy` documents none of them. Until the sum of one session has been compared with a figure that `agy` itself shows, its counts are marked as inferred.
 
 The 20 units are ordinary work and keep their labels, so nothing is done twice.
 
@@ -605,3 +610,4 @@ These are the intervals for figures with a full quota:
 | 4 | 2026-12-23 | Made before anything was drawn, and meant as the last version before the draw. After the second trial: each entry repeats the marked name, the second labeller runs on another model, and two readers on different models settle differences. Where they do not agree, every result is worked out for each reader and for both, and the worst one counts, which makes both floors harder to meet. After comparing every rule with graph semantics: the new name in an import is no reference, a symbol can have several declarations, and rules for two definitions with one name, TypeScript types and values that share one, module variables, constructors and definitions made by a macro. A labeller can be unsure, and the readers settle it. A language is labelled again only after the rule behind the error is clarified, and only if the project owner agrees. TypeScript is labelled first, within limits on tokens that the tool adds up after each session. The first session of each model stops after 20 units, to check the expected total. The second floor needs at least 5 complete claims that are a test in each repository, where one was enough before, and D is not labelled if the engine makes too few. D says that it speaks only about references. **E is new:** 10 answers about one folder in each repository, drawn from those that the engine calls complete, with the same minimum of 5 tests. It comes before D, and D is labelled only if the tokens are enough. The copy for D also leaves out data files that are not valid UTF-8, files with a zero byte, programs with the name of a data file, and XML with code or links, which makes a complete claim easier to reach there. Python and Rust wait for a new decision. The sizes and the limits of both floors are unchanged. |
 | 5 | 2026-12-23 | Made before anything was drawn. **A labelled use that is missing from any complete answer now fails the floor for false completeness,** whichever sample labelled it. Before, only D and E could. The reason: such an answer is proven false, and a report that says "met" beside a proven failure would mislead. explore-lead decided this for B, and the same reason holds for the uses in A, D and E. It makes the floor harder to meet, and never counts as a test. The labels that prove it are read again after scoring. Misses that the engine's cut list leaves open are reported as "not known". The steps after sealing and the files that they need are now listed. The sizes and the limits of both floors are unchanged. |
 | 6 | 2026-12-26 | Made before anything was drawn. **The first batch of each repository is small,** 90 draws of A, 200 names and 220 lines, and later batches add about 100. Before, it was to be large enough that A and B rarely need another. The reason: every unit of a batch is labelled, and the share of names that count was 34% in one pinned repository and 15% in another, so such a batch would have had to be sized for the low share. The lines of C are entered 30 or more to a reply. The total is worked out again after each batch. New expected units and tokens, whose upper end is above both limits. The quotas, the floors, the order of the draw and the rule that every unit of a batch gets a label are unchanged. |
+| 7 | 2026-12-26 | Made before anything was drawn. The models are named. To start, the weekly Gemini limit also needs room for the 10 million tokens. The sessions that may not see the sample before scoring are named by what they do, so that new ones are covered. The check after 20 units gets the token counts of every call, because `tokens.txt` has one total for each session and cannot show how the cost grows. The quotas, the floors, the draw and the limits on tokens are unchanged. |
