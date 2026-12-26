@@ -312,8 +312,8 @@ fn writes_constructor(facts: &FileFacts) -> bool {
 }
 
 /// What a name is filed under: the first 6 bytes of its digest, so that no name is stored. Most are
-/// the whole texts of strings, which no question asks for, but a question could. Two names with one
-/// key would add places to a question, never take one away.
+/// the whole texts of strings, which no question asks for, but a question could. Two names can share
+/// a key, so a question reads the bytes at each place and keeps only those that write its name.
 fn filed_as(name: &str) -> i64 {
     let digest = sha256(name.as_bytes());
     let digits = &digest.as_str()[..KEY_DIGITS];
