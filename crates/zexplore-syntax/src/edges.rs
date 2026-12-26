@@ -81,4 +81,8 @@ pub struct Edge {
     /// it: a list of candidates that is complete for another reason does not say this.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub only_offered: bool,
+    /// This site names a member that other code replaces, so a subject that escapes as a value
+    /// can be reached here even though the declared target is known (ZEXP-198).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub open_for_escaped: bool,
 }

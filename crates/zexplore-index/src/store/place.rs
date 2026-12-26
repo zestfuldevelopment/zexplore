@@ -14,8 +14,8 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime};
 
 /// Raised by any change to the tables or to what they mean.
-/// Format 17 records per-file writes that can replace construction hooks.
-pub const FORMAT: u32 = 17;
+/// Format 18 adds `OPEN_FOR_ESCAPED` (open = 4) for sites on replaced members (ZEXP-198).
+pub const FORMAT: u32 = 18;
 /// "zxpl". Marks an SQLite file as zexplore's.
 pub const APPLICATION_ID: u32 = 0x7a78_706c;
 /// Longest wait for another process.

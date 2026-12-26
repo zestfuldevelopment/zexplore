@@ -613,6 +613,7 @@ fn exp_cov_003_one_word_for_a_variable_and_a_field_needs_both() {
         to: Some(to.key),
         candidates: vec![],
         open: false,
+        open_for_escaped: false,
     };
     let edges = both.each_ref().map(edge);
     let about = both.each_ref().map(|of| Subject::new(&view, of).unwrap());

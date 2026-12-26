@@ -4,6 +4,8 @@ use records::resolved;
 
 #[path = "callees_tests.rs"]
 mod callees;
+#[path = "replaced_members_tests.rs"]
+mod replaced_members;
 
 fn callers_request(project: &Project, request: Value, depth: u64) -> Accepted {
     let mut accepted = project.accepted(request);

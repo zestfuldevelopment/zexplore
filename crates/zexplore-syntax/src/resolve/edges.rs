@@ -104,6 +104,7 @@ fn leave_open(edges: &mut Vec<Edge>) {
         edge.class = EvidenceClass::Unresolved;
         // Nothing shows that only what was found can run there.
         edge.only_offered = false;
+        edge.open_for_escaped = false;
         open.push(edge);
     }
     *edges = open;
@@ -181,6 +182,7 @@ impl World<'_> {
                     complete: false,
                 },
                 class: EvidenceClass::Unresolved,
+                open_for_escaped: false,
                 ..edge.clone()
             });
         }
@@ -398,8 +400,9 @@ impl World<'_> {
             }
             answer => answer,
         };
+        let qualified = !is_type && site.qualifier != Qualifier::None;
         match call {
-            true => self.emit_call(name, from, answer, out),
+            true => self.emit_call(name, from, answer, qualified, out),
             false => {
                 let segment = matches!(site.qualifier, Qualifier::Segment(_));
                 // A name that nothing declares cannot be any symbol's.
@@ -420,7 +423,15 @@ impl World<'_> {
                     }
                     answer => answer,
                 };
-                self.emit(EdgeKind::References, name, from, answer, out);
+                self.emit_site(
+                    EdgeKind::References,
+                    name,
+                    from,
+                    answer,
+                    qualified,
+                    is_type,
+                    out,
+                );
             }
         }
     }
@@ -1439,24 +1450,27 @@ impl World<'_> {
 
     /// Whether some code assigns something else to the name that `item` is reached by. The
     /// name alone is matched: which object it is assigned on is not worked out.
-    fn may_be_replaced(&self, item: Item) -> bool {
+    fn may_be_replaced(&self, item: Item, qualified: bool) -> bool {
         let Item::Def(f, d) = item else {
             return false;
         };
         let definition = &self.files[f].facts.definitions[d];
         let name = definition.name.text.as_str();
-        // A Python module's functions and classes are attributes that other code can set.
+        let language = self.files[f].facts.language;
+        // A Python module's functions and classes are attributes that other code can set; in
+        // TypeScript a qualified member (as on a namespace or module object) can be replaced,
+        // while a bare ES-module binding stays bound.
         let in_module = matches!(definition.kind, SymbolKind::Function | SymbolKind::Class)
-            && self.is_python(item);
+            && (language == Language::Python || language == Language::TypeScript && qualified);
         if definition.kind != SymbolKind::Method && !in_module {
             return false;
         }
         self.note(Key::Replaced(name.to_string()));
-        let language = self.files[f].facts.language;
         // Assigning a property on an object runs its setter and leaves it in place.
         if definition.property {
             let on_a_class = |class: &Item| self.may_be_metaclass(*class);
             return self.replaced_properties.contains(&(language, name))
+                || self.patched.contains(&(language, name))
                 || language == Language::Python
                     && self
                         .assigns
@@ -1465,6 +1479,7 @@ impl World<'_> {
         }
         let same_language = |class: &Item| matches!(class, Item::Def(f, _) if self.files[*f].facts.language == language);
         self.assigned_outside.contains(&(language, name))
+            || self.patched.contains(&(language, name))
             || !in_module
                 && self
                     .assigns
@@ -1990,11 +2005,12 @@ impl World<'_> {
         name: &Token,
         from: Option<DefinitionId>,
         answer: Answer,
+        qualified: bool,
         out: &mut Vec<Edge>,
     ) {
         if let Answer::Each(answers) = answer {
             for answer in answers {
-                self.emit_call(name, from, answer, out);
+                self.emit_call(name, from, answer, qualified, out);
             }
             return;
         }
@@ -2004,12 +2020,20 @@ impl World<'_> {
             && !self.is_direct_call(item)
         {
             let answer = Answer::To(items.clone(), *evidence);
-            self.emit(EdgeKind::References, name, from, answer, out);
+            self.emit_site(
+                EdgeKind::References,
+                name,
+                from,
+                answer,
+                qualified,
+                false,
+                out,
+            );
             let answer = Answer::Unresolved(Reason::FunctionValue);
             self.emit(EdgeKind::Calls, name, from, answer, out);
             return;
         }
-        self.emit(EdgeKind::Calls, name, from, answer, out);
+        self.emit_site(EdgeKind::Calls, name, from, answer, qualified, false, out);
     }
 
     /// `export * from` and `from x import *` name no symbol. The edge says which module they
@@ -2049,9 +2073,23 @@ impl World<'_> {
         answer: Answer,
         out: &mut Vec<Edge>,
     ) {
+        self.emit_site(kind, name, from, answer, false, false, out);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn emit_site(
+        &self,
+        kind: EdgeKind,
+        name: &Token,
+        from: Option<DefinitionId>,
+        answer: Answer,
+        qualified: bool,
+        is_type: bool,
+        out: &mut Vec<Edge>,
+    ) {
         if let Answer::Each(answers) = answer {
             for answer in answers {
-                self.emit(kind, name, from, answer, out);
+                self.emit_site(kind, name, from, answer, qualified, is_type, out);
             }
             return;
         }
@@ -2083,9 +2121,14 @@ impl World<'_> {
             }
         }
         let replaced = matches!(kind, EdgeKind::Calls | EdgeKind::References)
+            && !is_type
             && match &answer {
-                Answer::To(items, Syntactic) => items.iter().any(|i| self.may_be_replaced(*i)),
-                Answer::Dispatch(to, _, Syntactic) => self.may_be_replaced(*to),
+                Answer::To(items, Syntactic | Inferred) => {
+                    items.iter().any(|i| self.may_be_replaced(*i, qualified))
+                }
+                Answer::Dispatch(to, _, Syntactic | Inferred) => {
+                    self.may_be_replaced(*to, qualified)
+                }
                 _ => false,
             };
         let is_module =
@@ -2141,6 +2184,8 @@ impl World<'_> {
                 (outcome, class)
             }
         };
+        let open_for_escaped =
+            replaced && matches!(outcome, Outcome::Exact { .. } | Outcome::Dispatch { .. });
         let class = match replaced && class == Syntactic {
             true => Inferred,
             false => class,
@@ -2154,6 +2199,7 @@ impl World<'_> {
             whole,
             class,
             only_offered,
+            open_for_escaped,
         });
     }
 
@@ -2486,6 +2532,7 @@ mod tests {
             class: EvidenceClass::Unresolved,
             whole: false,
             only_offered: true,
+            open_for_escaped: false,
         }];
         leave_open(&mut edges);
         assert_eq!(edges.len(), 1);

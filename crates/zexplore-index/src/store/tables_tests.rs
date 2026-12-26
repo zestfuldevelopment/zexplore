@@ -90,6 +90,7 @@ fn edge(kind: EdgeKind, line: u32, column: u32, from: Option<usize>, outcome: Ou
         class,
         whole: false,
         only_offered: false,
+        open_for_escaped: false,
     }
 }
 fn exact(path: &str) -> Outcome {
@@ -1114,5 +1115,101 @@ fn exp_acc_003_incoming_calls_distinguish_declared_and_candidate_targets() {
         assert!(plugin.iter().any(|(c, t)| c.open
             && !c.declared
             && t.as_ref().is_some_and(|t| t.path == "src/config.py")));
+    });
+}
+
+#[test]
+fn exp_cov_002_open_for_escaped_is_visible_to_all_and_outgoing_only() {
+    let dir = Dir::new("open-for-escaped");
+    let code = vec![
+        ("src/mod.py", facts(vec![function("f", 1)]), vec![]),
+        (
+            "src/app.py",
+            facts(vec![function("make", 1)]),
+            vec![Edge {
+                kind: EdgeKind::Calls,
+                name: token("f", 2, 5),
+                alias: None,
+                from: Some(0),
+                outcome: Outcome::Exact {
+                    to: target("src/mod.py", "f"),
+                },
+                class: EvidenceClass::Inferred,
+                whole: false,
+                only_offered: false,
+                open_for_escaped: true,
+            }],
+        ),
+    ];
+    let mut w = build(&dir, &code);
+
+    with_view(&dir, |view| {
+        let f = view.definition("src/mod.py", "f").unwrap().unwrap();
+        let make = view.definition("src/app.py", "make").unwrap().unwrap();
+
+        // Open::Named, Open::ForAnySubject, and Open::Among must not return OPEN_FOR_ESCAPED.
+        assert!(
+            view.open_sites(Open::Named("f"), 10, |_| true)
+                .unwrap()
+                .rows
+                .is_empty()
+        );
+        assert!(
+            view.open_sites(Open::ForAnySubject, 10, |_| true)
+                .unwrap()
+                .rows
+                .is_empty()
+        );
+        assert!(
+            view.open_sites(Open::Among(None), 10, |_| true)
+                .unwrap()
+                .rows
+                .is_empty()
+        );
+        assert!(
+            view.open_sites(Open::Among(Some(f.key)), 10, |_| true)
+                .unwrap()
+                .rows
+                .is_empty()
+        );
+
+        // Open::All DOES return it, and counts it in total.
+        let all = view.open_sites(Open::All, 10, |_| true).unwrap();
+        assert_eq!(all.total, 1);
+        assert_eq!(all.rows.len(), 1);
+        assert_eq!(all.rows[0].path, "src/app.py");
+        assert_eq!(all.rows[0].name.at, Position { line: 2, column: 5 });
+
+        // StoredEdge keeps `open: false` (so records.rs treats it as recorded) and sets `open_for_escaped: true`.
+        let stored = view.edges("src/app.py").unwrap();
+        assert_eq!(stored.len(), 1);
+        assert!(!stored[0].open);
+        assert!(stored[0].open_for_escaped);
+
+        // outgoing_calls marks the call as open so callees(make) cites it.
+        let out = view.outgoing_calls(&make, false).unwrap();
+        assert_eq!(out.len(), 1);
+        assert!(out[0].0.open);
+    });
+
+    // Incremental update clearing open_for_escaped is detected and persisted.
+    let closed = Edge {
+        open_for_escaped: false,
+        ..code[1].2[0].clone()
+    };
+    w.publish(&snapshot("2"), None, |update| {
+        assert!(update.put_edges("src/app.py", &code[1].1, &[closed])?);
+        Ok::<_, OpenError>(())
+    })
+    .unwrap();
+    with_view(&dir, |view| {
+        assert!(
+            view.open_sites(Open::All, 10, |_| true)
+                .unwrap()
+                .rows
+                .is_empty()
+        );
+        let stored = view.edges("src/app.py").unwrap();
+        assert!(!stored[0].open && !stored[0].open_for_escaped);
     });
 }
