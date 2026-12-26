@@ -112,7 +112,7 @@ fn exp_cov_003_an_export_of_the_module_itself_hides_what_a_star_brings() {
     assert!(is_open(MODULE, &changed, "parseConfig", "config.ts"));
 }
 
-/// ZEXP-116, EXP-COV-002/003. a.load and c.load share a spelling. With per-file
+/// ZEXP-116, EXP-COV-002, EXP-COV-003. a.load and c.load share a spelling. With per-file
 /// TypeScript emit, go("load") (or go("default")) can call c.load through the star
 /// after the type export disappears. The computed key cannot prove a single caller.
 #[test]
@@ -535,6 +535,9 @@ fn exp_cov_003_one_bad_binding_keeps_an_exported_name_open() {
         "abstract class target {}\nnamespace target {}\nexport { target };",
         "import { target } from './types';\nexport const target = ext();",
         "enum target { A }\nconst target = ext();\nexport { target };",
+        "export enum target { A }\nvar target = ext();",
+        "export namespace target { export interface A {} }\nvar target = ext();",
+        "import { parseConfig } from './config'; export default (parseConfig);",
         "namespace target { export interface A {} }\nexport const target = ext();",
         "interface target {}\nexport const target = ext();",
         "type target = number;\nexport { target };",

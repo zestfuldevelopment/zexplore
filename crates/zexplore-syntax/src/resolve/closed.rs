@@ -5,12 +5,17 @@
 use std::collections::BTreeSet;
 
 use super::config::{join, parent};
-use super::lookup::{Found, Trail};
+use super::lookup::{BUDGET, MAX_CHAIN};
 use super::{Item, Key, World};
-use crate::facts::{FileFacts, Import, Language, Position, SiteKind, SymbolKind};
+use crate::facts::{Binding, FileFacts, Import, Language, Position, SiteKind, SymbolKind};
 
-/// The names that have been asked of each file.
-type Asked = BTreeSet<(usize, String)>;
+#[derive(Default)]
+struct Offers {
+    asked: BTreeSet<(usize, String)>,
+    items: Vec<Item>,
+    erases: bool,
+    skipped_star: bool,
+}
 
 impl World<'_> {
     pub(super) fn closed_call(&self, file: usize, at: Position) -> Option<Vec<Item>> {
@@ -36,14 +41,14 @@ impl World<'_> {
             i.member.is_none() && i.local_name.as_ref().is_some_and(|name| name.at == at)
         })?;
         let root = self.module_file(file, &import.module)?;
-        let (mut names, mut erases) = (BTreeSet::new(), false);
+        let mut names = BTreeSet::new();
+        let mut offers = Offers::default();
         let (mut files, mut seen) = (vec![root], BTreeSet::new());
         while let Some(file) = files.pop() {
             if !seen.insert(file) {
                 continue;
             }
-            let facts = self.closed_module(file)?;
-            erases |= !facts.modules.erased.is_empty();
+            let facts = self.closed_module(file, &mut offers)?;
             for export in facts.exports.iter().filter(|e| e.scope == 0) {
                 names.insert(export.exported.text.as_str());
             }
@@ -56,80 +61,94 @@ impl World<'_> {
                 }
             }
         }
-        let (mut asked, mut items) = (Asked::new(), vec![]);
-        for name in names {
-            self.add_offer(root, name, erases, &mut asked, &mut items)?;
+        for name in &names {
+            self.add_offer(root, name, 0, &mut offers)?;
         }
-        Some(items)
+        // A named import can lead to a module the star walk never saw. If it erases
+        // names, even stars skipped for an earlier name must contribute candidates.
+        if offers.erases && offers.skipped_star {
+            offers = Offers {
+                erases: true,
+                ..Offers::default()
+            };
+            for name in names {
+                self.add_offer(root, name, 0, &mut offers)?;
+            }
+        }
+        Some(offers.items)
     }
 
-    /// Adds what the module can have under the name when the code runs. That is not what the
-    /// compiler takes it for: a type of its own does not hide the value behind an `export *`.
+    /// Add every candidate. Return true only for an explicit export traced to a
+    /// runtime value. Candidates from competing stars do not prove that.
     fn add_offer(
         &self,
         file: usize,
         name: &str,
-        erases: bool,
-        asked: &mut Asked,
-        items: &mut Vec<Item>,
-    ) -> Option<()> {
-        if !asked.insert((file, name.to_owned())) {
-            return Some(());
+        depth: usize,
+        offers: &mut Offers,
+    ) -> Option<bool> {
+        if depth >= MAX_CHAIN || offers.asked.len() >= BUDGET as usize {
+            return None;
         }
-        let facts = self.closed_module(file)?;
+        if !offers.asked.insert((file, name.to_owned())) {
+            // Already collected or still in a cycle. Neither proves a value here.
+            return Some(false);
+        }
+        let facts = self.closed_module(file, offers)?;
         self.note(Key::Name {
             path: self.files[file].path.clone(),
             name: name.to_owned(),
         });
-        let from = items.len();
         let mut own = false;
+        let mut value = true;
         for export in &facts.exports {
             if export.scope != 0 || export.exported.text != name {
                 continue;
             }
             own = true;
-            let local = export.local.text.as_str();
-            let import = facts.imports.iter().find(|i| {
-                i.scope == 0
-                    && !i.re_export
-                    && i.local_name.as_ref().is_some_and(|l| l.text == local)
+            let local = &export.local.text;
+            self.note(Key::Name {
+                path: self.files[file].path.clone(),
+                name: local.clone(),
             });
-            match import {
-                Some(import) => self.taken(file, import, erases, asked, items)?,
-                None => {
-                    // Cut off at a limit, what was found may not be all.
-                    let trail = &mut Trail::unreported();
-                    match self.bound(file, 0, local, None, false, trail) {
-                        Some(Found::Items(found)) if !trail.is_limited() => items.extend(found),
-                        _ => return None,
+            let bindings = facts.scopes[0].names.get(local)?;
+            if bindings.is_empty() {
+                return None;
+            }
+            for binding in bindings {
+                match binding {
+                    Binding::Definition(id) => {
+                        use SymbolKind::{Class, Constant, Function};
+                        offers.items.push(Item::Def(file, *id));
+                        value &= matches!(facts.definitions[*id].kind, Function | Class | Constant);
                     }
+                    Binding::Import(id) if !facts.imports[*id].re_export => {
+                        value &= self.taken(file, &facts.imports[*id], depth, offers)?;
+                    }
+                    _ => return None,
                 }
             }
         }
         for import in facts.imports.iter().filter(|i| i.re_export && i.scope == 0) {
             if import.local_name.as_ref().is_some_and(|l| l.text == name) {
                 own = true;
-                self.taken(file, import, erases, asked, items)?;
+                value &= self.taken(file, import, depth, offers)?;
             }
         }
-        let is_value = |item: &Item| {
-            use SymbolKind::{Class, Constant, Function, Variable};
-            matches!(
-                self.kind_of(*item),
-                Some(Function | Class | Constant | Variable)
-            )
-        };
-        // The file's own export hides the name only if it is certainly a value.
-        let hides = own && !erases && items.len() > from && items[from..].iter().all(is_value);
-        if !hides && name != "default" {
+        let hides = own && value && !offers.erases;
+        if name != "default" {
             for import in &facts.imports {
                 if import.re_export && import.scope == 0 && import.local_name.is_none() {
+                    if hides {
+                        offers.skipped_star = true;
+                        break;
+                    }
                     let target = self.module_file(file, &import.module)?;
-                    self.add_offer(target, name, erases, asked, items)?;
+                    self.add_offer(target, name, depth + 1, offers)?;
                 }
             }
         }
-        Some(())
+        Some(hides)
     }
 
     /// What an import of the file brings.
@@ -137,15 +156,14 @@ impl World<'_> {
         &self,
         file: usize,
         import: &Import,
-        erases: bool,
-        asked: &mut Asked,
-        items: &mut Vec<Item>,
-    ) -> Option<()> {
+        depth: usize,
+        offers: &mut Offers,
+    ) -> Option<bool> {
         let target = self.module_file(file, &import.module)?;
         match &import.member {
-            Some(member) => self.add_offer(target, &member.text, erases, asked, items),
-            // A namespace cannot be called, if it is one of a module that is closed.
-            None => self.closed_module(target).map(|_| ()),
+            Some(member) => self.add_offer(target, &member.text, depth + 1, offers),
+            // A closed namespace cannot be called. It proves no callable binding.
+            None => self.closed_module(target, offers).map(|_| false),
         }
     }
 
@@ -172,8 +190,9 @@ impl World<'_> {
         }
     }
 
-    fn closed_module(&self, file: usize) -> Option<&FileFacts> {
+    fn closed_module(&self, file: usize, offers: &mut Offers) -> Option<&FileFacts> {
         let facts = self.files[file].facts;
+        offers.erases |= !facts.modules.erased.is_empty();
         let path = &self.files[file].path;
         let is_declarations = [".d.ts", ".d.mts", ".d.cts"]
             .iter()

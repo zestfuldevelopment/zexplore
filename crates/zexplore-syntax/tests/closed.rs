@@ -17,9 +17,13 @@ const CALL: &str = "import * as all from './index';\n\
 /// The files of the functions that the call in `loader.ts` can run, where `index.ts` also has a
 /// function of the same name behind `export *`.
 fn offered(index: &str) -> Vec<String> {
+    offered_through(index, FUNCTION)
+}
+
+fn offered_through(index: &str, types: &str) -> Vec<String> {
     let project = Memory::of(&[
         ("legacy.ts", FUNCTION),
-        ("types.ts", FUNCTION),
+        ("types.ts", types),
         ("index.ts", index),
         ("loader.ts", CALL),
     ]);
@@ -51,4 +55,27 @@ fn exp_cov_003_only_a_value_that_the_code_has_when_it_runs_hides_a_candidate() {
     let namespace =
         "export * from './legacy';\nexport namespace parseConfig { export type T = string; }\n";
     assert!(offered(namespace).contains(&"legacy.ts".to_owned()));
+}
+
+/// EXP-COV-003. The first name sorts before the named re-export. Discovering
+/// erasure through the latter must also undo the decision about the first.
+#[test]
+fn exp_cov_003_a_later_erasure_restores_an_earlier_star_candidate() {
+    let index = "export * from './legacy'; export function parseConfig() {}\n\
+                 export { z } from './types';";
+    let plain = "export function z() {}";
+    assert_eq!(offered_through(index, plain), ["index.ts", "types.ts"]);
+    // The import has no other effect on what the file offers.
+    let with_type = "import type { parseConfig } from './legacy'; export function z() {}";
+    assert_eq!(
+        offered_through(index, with_type),
+        ["index.ts", "legacy.ts", "types.ts"]
+    );
+}
+
+#[test]
+fn exp_cov_003_a_comment_before_a_type_specifier_does_not_make_it_a_value() {
+    let index = "export * from './legacy'; import { parseConfig } from './types';\n\
+                 export /* API */ { type parseConfig };";
+    assert_eq!(offered(index), ["legacy.ts", "types.ts"]);
 }

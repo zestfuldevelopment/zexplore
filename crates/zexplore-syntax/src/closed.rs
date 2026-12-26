@@ -269,19 +269,18 @@ fn is_closed_export(export: Node, offers_only: &impl Fn(Node) -> bool) -> bool {
     if let Some(declaration) = export.child_by_field_name("declaration") {
         let mut cursor = declaration.walk();
         return match declaration.kind() {
-            "function_declaration" | "generator_function_declaration" | "class_declaration" => {
-                declaration
-                    .child_by_field_name("name")
-                    .is_some_and(offers_only)
-            }
+            "function_declaration"
+            | "generator_function_declaration"
+            | "class_declaration"
+            | "enum_declaration"
+            | "internal_module" => declaration
+                .child_by_field_name("name")
+                .is_some_and(offers_only),
             // Without a body nothing is there when the code runs, and an `export *` can bring it.
             "function_signature" => declaration
                 .child_by_field_name("name")
                 .is_some_and(offers_only),
-            "interface_declaration"
-            | "type_alias_declaration"
-            | "enum_declaration"
-            | "internal_module" => true,
+            "interface_declaration" | "type_alias_declaration" => true,
             "lexical_declaration" => declaration
                 .named_children(&mut cursor)
                 .filter(|d| d.kind() == "variable_declarator")
@@ -291,7 +290,8 @@ fn is_closed_export(export: Node, offers_only: &impl Fn(Node) -> bool) -> bool {
     }
     if let Some(value) = export.child_by_field_name("value") {
         return match unwrapped(value) {
-            name if name.kind() == "identifier" => offers_only(name),
+            // The parser records a default alias only for a bare identifier.
+            name if name.kind() == "identifier" => name == value && offers_only(name),
             value => value.kind() == "class" || is_itself(value),
         };
     }

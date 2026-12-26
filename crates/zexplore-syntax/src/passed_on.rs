@@ -621,9 +621,10 @@ fn erased(statement: Node) -> Vec<Position> {
     // Without a path or a list of names, the statement exports a declaration of its own.
     let names_others = declares
         || statement.child_by_field_name("source").is_some()
+        // A comment can be the first named child before the clause.
         || statement
-            .named_child(0)
-            .is_some_and(|c| c.kind() == "export_clause");
+            .named_children(&mut statement.walk())
+            .any(|c| c.kind() == "export_clause");
     if !names_others {
         return places;
     }
