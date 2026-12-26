@@ -15,9 +15,9 @@ use crate::facts::{
 };
 
 /// How many imports, re-exports and supertypes a lookup follows one inside another.
-const MAX_CHAIN: usize = 64;
+pub(super) const MAX_CHAIN: usize = 64;
 /// How many steps one lookup may take in all. Globs that import each other can make many.
-const BUDGET: u32 = 20_000;
+pub(super) const BUDGET: u32 = 20_000;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum Found {

@@ -31,6 +31,8 @@ enum Answer {
     Dispatch(Item, Vec<Item>, EvidenceClass),
     External,
     Unresolved(Reason),
+    /// Not known which, and nothing but one of these.
+    Offered(Reason, Vec<Item>),
     /// The source does not say whether these are meant at all.
     Among(Reason, Vec<Item>),
     /// An edge for each of them, where one does not say all.
@@ -41,7 +43,7 @@ enum Answer {
 fn is_of_the_project(found: &Answer) -> bool {
     match found {
         Answer::To(..) | Answer::Dispatch(..) => true,
-        Answer::Among(_, items) => !items.is_empty(),
+        Answer::Among(_, items) | Answer::Offered(_, items) => !items.is_empty(),
         Answer::Each(all) => all.iter().any(is_of_the_project),
         Answer::Nothing | Answer::External | Answer::Unresolved(_) => false,
     }
@@ -112,6 +114,8 @@ fn leave_open(edges: &mut Vec<Edge>) {
             complete: false,
         };
         edge.class = EvidenceClass::Unresolved;
+        // Nothing shows that only what was found can run there.
+        edge.only_offered = false;
         open.push(edge);
     }
     *edges = open;
@@ -248,7 +252,15 @@ impl World<'_> {
                     SiteKind::ComputedCall => Reason::ComputedName,
                     _ => Reason::FunctionValue,
                 };
-                self.emit(EdgeKind::Calls, name, from, Answer::Unresolved(reason), out);
+                let closed = match site.kind {
+                    SiteKind::ComputedCall => self.closed_call(file, name.at),
+                    _ => None,
+                };
+                let answer = match closed {
+                    Some(items) => Answer::Offered(reason, items),
+                    None => Answer::Unresolved(reason),
+                };
+                self.emit(EdgeKind::Calls, name, from, answer, out);
                 return;
             }
             SiteKind::ModuleValue => {
@@ -1946,7 +1958,9 @@ impl World<'_> {
             (outcome, EvidenceClass::Unresolved)
         };
         let meant = match &answer {
-            Answer::To(items, _) | Answer::Among(_, items) => &items[..],
+            Answer::To(items, _) | Answer::Among(_, items) | Answer::Offered(_, items) => {
+                &items[..]
+            }
             Answer::Dispatch(_, candidates, _) => candidates,
             _ => &[],
         };
@@ -1977,10 +1991,22 @@ impl World<'_> {
             }
             _ => false,
         };
+        let only_offered = matches!(answer, Answer::Offered(..));
         let (outcome, class) = match answer {
             // Each of them is an edge of its own, above.
             Answer::Nothing | Answer::Each(_) => return,
             Answer::Among(reason, items) => among(reason, &items),
+            Answer::Offered(reason, items) => {
+                let mut candidates: Vec<Target> = targets(&items);
+                candidates.sort();
+                candidates.dedup();
+                let outcome = Outcome::Unresolved {
+                    reason,
+                    candidates,
+                    complete: true,
+                };
+                (outcome, EvidenceClass::Unresolved)
+            }
             Answer::External => (Outcome::External, Syntactic),
             Answer::Unresolved(reason) => (
                 Outcome::Unresolved {
@@ -2020,6 +2046,7 @@ impl World<'_> {
             outcome,
             whole,
             class,
+            only_offered,
         });
     }
 
@@ -2318,4 +2345,47 @@ fn gives_a_module(callee: &str) -> bool {
         // `getattr` gives whatever the name holds, also a module.
         "import_module" | "__import__" | "module_from_spec" | "run_module" | "run_path" | "getattr"
     ) || matches!(last, "get" | "pop" | "setdefault") && of.ends_with("modules")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// EXP-COV-003, ZEXP-116: where a lookup was cut off, an edge that named all that can run
+    /// there no longer says so.
+    #[test]
+    fn exp_cov_003_a_cut_off_lookup_takes_back_that_only_the_offered_can_run() {
+        let to = Target {
+            path: "a.ts".to_owned(),
+            qualified_name: "load".to_owned(),
+        };
+        let mut edges = vec![Edge {
+            kind: EdgeKind::Calls,
+            name: Token {
+                text: "all".to_owned(),
+                at: Position { line: 1, column: 1 },
+            },
+            alias: None,
+            from: None,
+            outcome: Outcome::Unresolved {
+                reason: Reason::ComputedName,
+                candidates: vec![to.clone()],
+                complete: true,
+            },
+            class: EvidenceClass::Unresolved,
+            whole: false,
+            only_offered: true,
+        }];
+        leave_open(&mut edges);
+        assert_eq!(edges.len(), 1);
+        assert!(!edges[0].only_offered);
+        assert_eq!(
+            edges[0].outcome,
+            Outcome::Unresolved {
+                reason: Reason::ComputedName,
+                candidates: vec![to],
+                complete: false,
+            }
+        );
+    }
 }

@@ -360,6 +360,8 @@ A tool may claim `complete` only when every rule for the operation holds:
 | 5. Unresolved sites | None in scope may reach the subject or any symbol the search expanded | Does not apply | Does not apply |
 | 6. Written places | Every [place that writes the name](#written-places) in scope is accounted for | Does not apply | Does not apply |
 
+**An ignored file is not seen.** A snapshot of a working tree leaves out what Git ignores. So neither a link nor `complete` takes such a file into account, also where the compiler or Node would load it instead of the one that is read. An ignored `name.js` beside `name.ts` is such a file: an import of `./name.js` leads to `name.ts` here. It is usually what the compiler made from `name.ts`.
+
 ### Data files
 
 A data file holds no code, such as `Cargo.toml` or a README. It does not have to be in a supported language, but it can still name a symbol: `tool = "pkg.cli:main"` in `pyproject.toml` runs `main`.
@@ -450,6 +452,24 @@ What stands whole above the error in a broken file is labelled like any other co
 - The file is no `.d.ts` file, which only describes another one.
 
 If the file also offers the function in another way, such as `export { load as read } from "./a"`, that way counts as usual. The rule needs all names under which `a` offers the function to be hidden.
+
+#### A call on a namespace
+
+`all[name](text)`, where `all` is `import * as all`, can run only what that module offers. Such a call is open to those definitions only. So it is ruled out for a function that is declared directly in a module and that the module does not offer. Methods and nested functions stay open to it. All of this has to be shown:
+
+- The file with the call is a module, uses neither `eval` nor `Function` and has no decorator. It does nothing with `all` but read members of it, so it keeps no copy and writes none.
+- No other call starts where this one does. `all[name]()()` and `all[name]().x[other]()` call what was returned, which can be anything, and `Reflect.apply(all[name](), ..)` does too.
+- Every module that offers a name to `all`, also through `export * from` or an import that is passed on, is a TypeScript file of the snapshot that parsed. It is no `.d.ts` file.
+- Its path is written relative, as `./name` or `./name.js`, and one file can be meant: the folder has `name.ts` or `name.tsx` and no other file that begins with `name`. A folder, a package name, an alias, a `baseUrl` and every other ending leave the call open, because another tool or build may take another file for them. A file beside it that is too large or cannot be read as code keeps the answer partial. One that Git ignores [is not seen at all](#completeness).
+- Each of these modules is closed. It uses neither `eval`, `Function`, `module` nor `exports` and has no decorator. What it exports of its own is a function or a class that it declares at its top, an enum, a namespace, a `const` with a literal or a function written out, an import or a type, and no name that it also binds in another way. No such name is assigned anywhere in it, no such function uses `this` or `super`, and it has no `export =`. It exports no signature without a body, unless the function itself is there too.
+
+A module's own export hides the same name behind its `export *` as described [above](#names-behind-export-). For a call on a namespace, follow each explicit export through its local bindings and named imports or re-exports, including aliases and default exports. Finding a candidate through a star or revisiting a name in a cycle does not prove that the explicit export will exist when the code runs. A type-only import or export or a `declare` in any module visited stops all such hiding for the call, even for names checked earlier.
+
+For example, let `mid.ts` have `export type { load } from "./a"` and `export * from "./c"`. A second module imports `load` from `mid.ts` and exports it again. Compiling each file separately can leave the second module offering the function from `c.ts`. A call by a computed name on that module therefore keeps `c.ts#load` as a candidate (ZEXP-116, EXP-COV-003).
+
+This rules out nothing else. A function that the module offers is also used as a value by `all[name]`, under the rules above.
+
+What `all[name]()` gives back is followed as what any call gives back. Where a function of the module returns the global object, by a name that [it is known by](#unresolved-sites), a member of it that is kept and called keeps the answer `partial`. A window got in a way that nobody follows, such as `document.defaultView` or `iframe.contentWindow`, is not seen: after a function that returns one, `const f = all[name]()[key]; f()` can call a script's function and the answer says `complete`, as with any other function in place of `all[name]`.
 
 #### Types and enum members
 

@@ -852,7 +852,21 @@ impl Work<'_> {
             open.extend(self.open_sites(Open::Named("default"), u32::MAX)?.rows);
         }
         open.sort_by(|a, b| (&a.path, a.name.at).cmp(&(&b.path, b.name.at)));
-        open.extend(self.open_sites(Open::ForAnySubject, u32::MAX)?.rows);
+        let mut any = self.open_sites(Open::ForAnySubject, u32::MAX)?.rows;
+        // A call by a computed name that shows all it can run is open to those only. That is
+        // said for functions directly in a module, and each such call stays open to the rest.
+        let mut listed = BTreeMap::new();
+        for subject in subjects {
+            let is_top = subject.kind == SymbolKind::Function
+                && !subject.qualified_name.contains(['.', ':']);
+            let among = Open::Among(is_top.then_some(subject.key));
+            for site in self.open_sites(among, u32::MAX)?.rows {
+                listed.insert((site.path.clone(), site.name.at), site);
+            }
+        }
+        any.extend(listed.into_values());
+        any.sort_by(|a, b| (&a.path, a.name.at).cmp(&(&b.path, b.name.at)));
+        open.extend(any);
         let mut total = None;
         if escapes || !computed.is_empty() || is_called {
             // This list has the others in it and can be very long. So many rows are enough to
