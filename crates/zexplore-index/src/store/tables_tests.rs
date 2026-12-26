@@ -1089,7 +1089,7 @@ fn exp_acc_003_incoming_calls_distinguish_declared_and_candidate_targets() {
 
         let outgoing = |path, name| {
             let owner = view.definition(path, name).unwrap().unwrap();
-            view.outgoing_calls(&owner).unwrap()
+            view.outgoing_calls(&owner, false).unwrap()
         };
         let run = outgoing("src/main.py", "run");
         let dispatch: Vec<_> = run

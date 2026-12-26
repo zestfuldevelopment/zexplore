@@ -1515,6 +1515,7 @@ fn read_call(r: &Row) -> Result<StoredCall, OpenError> {
 pub(super) fn outgoing_calls(
     db: &Connection,
     source: &StoredDefinition,
+    include_external: bool,
 ) -> Result<Vec<(StoredCall, Option<Target>)>, OpenError> {
     // File-level calls have a NULL owner. Named modules, like functions,
     // have a definition key. Never infer ownership from overlapping spans.
@@ -1526,7 +1527,7 @@ pub(super) fn outgoing_calls(
     // Keep the unresolved row even if all candidates fall outside the
     // request. Order by symbol identity, independent of insertion order.
     let mut find = db.prepare_cached(&format!(
-        "WITH calls AS (SELECT * FROM edge WHERE {owner} AND kind = ?2 AND outcome != ?3)
+        "WITH calls AS (SELECT * FROM edge WHERE {owner} AND kind = ?2 AND (outcome != ?3 OR ?4))
          SELECT {SITE}, e.declared, e.open, dest.path, d.qualified_name
          FROM (
              SELECT calls.*, target AS callee, target IS NOT NULL AS declared FROM calls
@@ -1540,7 +1541,8 @@ pub(super) fn outgoing_calls(
     let mut rows = find.query(params![
         source.key.0,
         number(&KINDS, EdgeKind::Calls),
-        EXTERNAL
+        EXTERNAL,
+        include_external
     ])?;
     let mut calls = Vec::new();
     while let Some(r) = rows.next()? {

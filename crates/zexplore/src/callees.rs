@@ -6,18 +6,27 @@ impl Walk {
     pub(super) fn outgoing(&mut self, work: &Work<'_>, id: &Target) -> Result<Vec<Step>, Stop> {
         let subject = definition(work, id)?;
         let mut steps = vec![];
-        for (call, target) in work.view.outgoing_calls(&subject)? {
+        let grant = &work.engine.worktree.grant;
+        // A missing import and one withheld by the grant look alike.
+        // In a restricted index external calls cannot prove emptiness.
+        for (call, target) in work.view.outgoing_calls(&subject, !grant.is_whole())? {
             if work.is_late() {
                 break;
             }
-            // A missing or out-of-scope candidate cannot discharge a gap
-            // in the caller. Only cite the in-scope site.
+            let Some(target) = target.filter(|t| grant.contains(&t.path)) else {
+                self.open.push(call.site);
+                continue;
+            };
             if call.open || call.site.class >= EvidenceClass::Inferred {
                 self.open.push(call.site.clone());
             }
-            let Some(target) = target.filter(|t| work.is_current(&t.path)) else {
+            if work.elsewhere.indexed.contains_key(&target.path) {
+                self.outside.insert((call.site.path, call.site.name.at));
                 continue;
-            };
+            }
+            if !work.is_current(&target.path) {
+                continue;
+            }
             let Some(step) = self.record(work, target.clone(), target, call)? else {
                 break;
             };

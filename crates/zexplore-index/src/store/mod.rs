@@ -191,12 +191,15 @@ impl View<'_> {
 
     /// Calls owned by this definition. A row without a target retains an
     /// unresolved site even when there are no candidates. The caller must
-    /// restrict the targets to the current files in the request.
+    /// restrict the targets to the current files in the request. With
+    /// include_external, calls classified as external also have a row
+    /// without a target. A limited grant can hide the file of an import.
     pub fn outgoing_calls(
         &self,
         source: &StoredDefinition,
+        include_external: bool,
     ) -> Result<Vec<(StoredCall, Option<Target>)>, OpenError> {
-        tables::outgoing_calls(&self.tx, source)
+        tables::outgoing_calls(&self.tx, source, include_external)
     }
 
     /// Type-only positions in one file's indexed facts. Ask once per file

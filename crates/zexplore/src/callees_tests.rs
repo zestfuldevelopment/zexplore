@@ -250,9 +250,24 @@ fn exp_cov_002_expand_only_current_symbols_inside_the_scope() {
     assert_eq!(all.status, Status::Complete);
     assert_eq!(hits(&all).len(), 2);
     let scope = with(references("top"), "scope", json!(["a.py"]));
-    let narrow = outgoing(&p, scope.clone(), 2);
-    assert_eq!(narrow.status, Status::Complete);
-    assert!(hits(&narrow).is_empty());
+    for depth in [1, 2] {
+        let narrow = outgoing(&p, scope.clone(), depth);
+        assert_eq!(narrow.status, Status::Partial);
+        assert!(hits(&narrow).is_empty());
+        assert_eq!(codes(&narrow), ["outside_scope"]);
+        let (sites, total) = outside_scope(&narrow);
+        assert_eq!((sites.len(), total), (1, 1));
+        assert_eq!(sites[0].citation.path, "a.py");
+        assert_eq!(
+            sites[0].at,
+            Position {
+                line: 2,
+                column: 12
+            }
+        );
+        let text = serde_json::to_string(&narrow).unwrap();
+        assert!(!text.contains("b.py") && !text.contains("middle"));
+    }
     p.write("b.py", "def middle(): pass\n");
     let changed = outgoing(&p, references("top"), 2);
     assert!(hits(&changed).is_empty());
@@ -345,4 +360,121 @@ fn exp_cov_002_open_calls_inside_a_candidate_block_only_when_expanded() {
         assert_eq!(*total, depth);
         assert_eq!(sites.len() as u64, depth);
     }
+}
+
+/// EXP-ISO-001. A missing import and an import from a withheld file
+/// have to give the same answer under a grant of a.py alone.
+#[test]
+fn exp_iso_001_a_callee_beyond_the_grant_is_unresolved() {
+    let files = [
+        ("a.py", "from b import middle\ndef top(): middle()\n"),
+        ("b.py", "def middle(): pass\n"),
+    ];
+    let mut previous = None;
+    for count in [2, 1] {
+        let p = records::resolved_in_grant(
+            "callee-grant",
+            &files[..count],
+            Scope::paths(&["a.py"]).unwrap(),
+        );
+        let result = outgoing(&p, references("top"), 1);
+        assert!(hits(&result).is_empty());
+        assert_eq!(result.status, Status::Partial, "{result:?}");
+        assert_eq!(codes(&result), ["unresolved_sites"]);
+        assert_eq!(unresolved(&result), (vec!["a.py:2:12".into()], 1));
+        let text = serde_json::to_string(&result).unwrap();
+        assert!(!text.contains("b.py") && !text.contains("middle"));
+        let answer = (result.answer, result.completeness);
+        if let Some(before) = previous {
+            assert_eq!(answer, before);
+        }
+        previous = Some(answer);
+    }
+}
+
+/// EXP-ACC-003, EXP-COV-002. Two possible targets at one place count
+/// once. The unresolved call and the boundary are independent reasons.
+#[test]
+fn exp_cov_002_possible_callees_outside_scope_count_once_per_call() {
+    let p = Project::new(
+        "possible-scope",
+        &[
+            ("a.py", "def outer(f): f()\n"),
+            ("b.py", "def other(): pass\ndef otherwise(): pass\n"),
+        ],
+        &[edge(
+            "calls",
+            "a.py#outer",
+            ("a.py", 1, 15, "f"),
+            json!({"resolution":"unresolvable","reason":"function_value",
+                "candidates":["b.py#other","b.py#otherwise"],"candidates_complete":true}),
+        )],
+    );
+    let all = outgoing(&p, references("outer"), 1);
+    assert_eq!(hits(&all).len(), 2);
+    assert!(
+        hits(&all)
+            .iter()
+            .all(|h| h.certainty == Certainty::Possible)
+    );
+    let scope = with(references("outer"), "scope", json!(["a.py"]));
+    let narrow = outgoing(&p, scope, 1);
+    assert!(hits(&narrow).is_empty());
+    assert_eq!(codes(&narrow), ["unresolved_sites", "outside_scope"]);
+    let (sites, total) = outside_scope(&narrow);
+    assert_eq!((sites.len(), total), (1, 1));
+    assert_eq!(sites[0].citation.path, "a.py");
+    assert_eq!(
+        sites[0].at,
+        Position {
+            line: 1,
+            column: 15
+        }
+    );
+    let text = serde_json::to_string(&narrow).unwrap();
+    assert!(!text.contains("b.py") && !text.contains("other"));
+}
+
+#[test]
+fn exp_cov_002_outside_scope_lists_the_first_sites_and_counts_them_all() {
+    let count = LISTED + 2;
+    let source = format!(
+        "from b import middle\ndef top():\n{}",
+        "    middle()\n".repeat(count)
+    );
+    let p = resolved(
+        "many-outside",
+        &[("a.py", &source), ("b.py", "def middle(): pass\n")],
+    );
+    let scope = with(references("top"), "scope", json!(["a.py"]));
+    let narrow = outgoing(&p, scope, 1);
+    let (sites, total) = outside_scope(&narrow);
+    assert_eq!((sites.len(), total), (LISTED, count as u64));
+    for (i, site) in sites.iter().enumerate() {
+        assert_eq!(site.citation.path, "a.py");
+        assert_eq!(
+            site.at,
+            Position {
+                line: i as u32 + 3,
+                column: 5
+            }
+        );
+    }
+}
+
+/// EXP-ISO-001, EXP-COV-003. The index records both library imports
+/// and builtins as external. Only a whole grant can rely on that here.
+#[test]
+fn exp_cov_003_external_calls_under_a_restricted_grant_stay_open() {
+    let files = [("a.py", "def top(items): return len(items)\n")];
+    let whole = resolved("builtin", &files);
+    let complete = outgoing(&whole, references("top"), 1);
+    assert!(hits(&complete).is_empty());
+    assert_eq!(complete.status, Status::Complete);
+    let restricted =
+        records::resolved_in_grant("builtin-grant", &files, Scope::paths(&["a.py"]).unwrap());
+    let limited = outgoing(&restricted, references("top"), 1);
+    assert!(hits(&limited).is_empty());
+    assert_eq!(codes(&limited), ["unresolved_sites"]);
+    assert_eq!(unresolved(&limited), (vec!["a.py:1:24".into()], 1));
 }

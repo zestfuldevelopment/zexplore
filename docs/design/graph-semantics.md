@@ -371,7 +371,7 @@ A tool may claim `complete` only when every rule for the operation holds:
 | 5. Unresolved sites | For [callees](#completeness-of-callees), every expanded symbol has all its outgoing calls accounted for. For `references` and `callers`, no unresolved site in scope may reach the subject or any symbol the search expanded. | Does not apply | Does not apply |
 | 6. Written places | For `references` and `callers`, account for every [place that writes the name](#written-places) in scope. This check does not apply to callees. | Does not apply | Does not apply |
 
-**Narrowed searches.** Results and citations stay in the requested scope. If a caller elsewhere in the grant is closer than the depth limit, the search stops at the boundary and reports `partial` with `outside_scope`. Its callers could be back in scope. At the depth limit, including a direct search at depth one, only callers in scope count.
+**Narrowed searches.** Results and citations stay in the requested scope. If a caller elsewhere in the grant is closer than the depth limit, the search stops at the boundary and reports `partial` with `outside_scope`. Its callers could be back in scope. At the depth limit, including a direct search at depth one, only callers in scope count. For `callees`, every call from an expanded symbol to a certain or possible target elsewhere in the grant makes the answer `partial` with `outside_scope`, even at depth one. Count each call site once and cite only the call in scope.
 
 **An ignored file is not seen.** A snapshot of a working tree leaves out what Git ignores. So neither a link nor `complete` takes such a file into account, also where the compiler or Node would load it instead of the one that is read. An ignored `name.js` beside `name.ts` is such a file: an import of `./name.js` leads to `name.ts` here. It is usually what the compiler made from `name.ts`.
 
@@ -381,7 +381,9 @@ Expand the subject and each symbol whose shortest distance is less than the dept
 
 In both Python line-ending fixtures, `run_line` calls `run` and passes `parse_config_line` as a value. At depth one only `run` is a callee. At depth two the call through `parser` inside `run` makes the answer partial and `parse_config_line` is possible. An unrelated open call elsewhere, a value handoff alone or a data file naming the function adds no outgoing call or gap.
 
-A call proved external adds no in-snapshot result or gap. In `python-similar-names`, the legacy `parse_config` calls only the builtin `len`, so its direct callees are verified empty. In `python-unknown-empty`, `evaluate` has no identified callee but the expression passed to `eval` can run arbitrary code. Its empty list means unknown (EXP-COV-003).
+With a grant for the whole repository, a call proved external adds no in-snapshot result or gap. In `python-similar-names`, the legacy `parse_config` calls only the builtin `len`, so its direct callees are verified empty. In `python-unknown-empty`, `evaluate` has no identified callee but the expression passed to `eval` can run arbitrary code. Its empty list means unknown (EXP-COV-003).
+
+With a restricted grant, the index cannot distinguish an import of a withheld file from an import of a missing library. Both give `unresolved_sites` at the call in the permitted file. No withheld path, name or count appears in the answer. The index also records builtins as external, so this rule conservatively covers those calls under a restricted grant.
 
 ### Data files
 
