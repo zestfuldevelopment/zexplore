@@ -2790,8 +2790,7 @@ fn exp_acc_002_exp_cov_002_zexp_182_this_calls_through_computed_members() {
     let mut wrong = Vec::new();
     let prelude = "const key = process.env.ZEXP_FIXTURE_KEY;\n\
                    const fixed = 'other';\n\
-                   const matching = 'load';\n\
-                   enum Keys { Other = 'other', Match = 'load' }\n";
+                   enum Keys { Other = 'other' }\n";
     for (prefix, opposite) in [("", "static "), ("static ", "")] {
         let load = format!("{prefix}load() {{}} {prefix}loads() {{}}");
         let go = format!("{prefix}go() {{ this.load(); }}");
@@ -2865,10 +2864,13 @@ fn exp_acc_002_exp_cov_002_zexp_182_this_calls_through_computed_members() {
                 false,
             );
         }
-        for key in ["matching", "Keys.Match"] {
+        for (key, declaration) in [
+            ("matching", "const matching = 'load';"),
+            ("Matching.Load", "enum Matching { Load = 'load' }"),
+        ] {
             ask(
                 key,
-                format!("class A {{ {load} {prefix}[{key}]() {{}} {go} }}"),
+                format!("{declaration}\nclass A {{ {load} {prefix}[{key}]() {{}} {go} }}"),
                 true,
             );
         }
