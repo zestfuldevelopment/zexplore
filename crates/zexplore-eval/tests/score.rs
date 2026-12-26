@@ -667,7 +667,7 @@ fn exp_acc_005_answers_made_from_the_labels_pass() {
     for (language, definitions, references) in [
         ("python", 118, 95),
         ("rust", 55, 76),
-        ("typescript", 92, 111),
+        ("typescript", 94, 113),
     ] {
         let of = &report["languages"][language];
         assert_eq!(of["definitions"]["grades"], json!({"found": definitions}));
@@ -836,7 +836,7 @@ fn exp_acc_006_evidence_can_be_too_strong_or_too_weak() {
     // `inferred` finds no required fact, and is not wrong.
     let report = with_class(SYNTACTIC, INFERRED);
     assert_eq!(report["wrong"], json!([]));
-    assert_eq!(failures(&report).len(), 118 + 92 + 54 + 70 + 92 + 106);
+    assert_eq!(failures(&report).len(), 118 + 92 + 54 + 70 + 94 + 108);
 }
 
 #[test]

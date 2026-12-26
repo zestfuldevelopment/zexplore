@@ -622,20 +622,18 @@
     {
       "id": "impact-files", "operation": "impact", "file": "compat.py", "depth": 3,
       "expected": {"completeness": "complete", "blockers": [], "results": [
-        {"file": "core.py", "depth": 1, "certainty": "certain"},
-        {"file": "test_core.py", "depth": 2, "certainty": "certain"}
+        {"file": "core.py", "depth": 1, "certainty": "certain"}
       ]},
-      "note": "legacy reaches parse_old in core. The import of parse_old reaches test_core, but users of other names in core do not rely on legacy."
+      "note": "legacy reaches parse_old in core. The unused import of parse_old in test_core depends only on that name."
     },
     {
       "id": "impact-construction", "operation": "impact", "subject": "core.py#helper", "depth": 3,
       "expected": {"completeness": "complete", "blockers": [], "results": [
         {"symbol": "core.py#Shape.__init__", "depth": 1, "certainty": "certain"},
         {"symbol": "core.py#make", "depth": 2, "certainty": "certain"},
-        {"symbol": "test_core.py#", "depth": 3, "certainty": "certain"},
         {"symbol": "test_core.py#test_shape", "depth": 3, "certainty": "certain"}
       ]},
-      "note": "The second step is the Shape() call in make. Omitting the constructor body loses the test."
+      "note": "The second step is the Shape() call in make. The test calls make. Its module only imports make and cannot extend that route."
     },
     {
       "id": "impact-decorated", "operation": "impact", "subject": "core.py#job", "depth": 1,
@@ -664,6 +662,13 @@
         {"file": "test_core.py", "depth": 1, "suggestion": "import"}
       ]},
       "note": "Only the import on line 3 suggests the file. No test calls parse_old."
+    },
+    {
+      "id": "tests-indirect-import", "operation": "tests", "subject": "compat.py#legacy", "depth": 2,
+      "expected": {"completeness": "partial", "blockers": [], "reasons": ["test_recognition"], "results": [
+        {"file": "test_core.py", "depth": 2, "suggestion": "import"}
+      ]},
+      "note": "The call in parse_old leads to the unused import at test_core.py:3. Suggest that file even though the import cannot extend impact."
     },
     {
       "id": "tests-local", "operation": "tests", "subject": "test_core.py#value",

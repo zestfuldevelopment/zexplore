@@ -116,6 +116,8 @@ pub struct Symbol {
     #[serde(default)]
     test_entry: bool,
     #[serde(default)]
+    accessor: bool,
+    #[serde(default)]
     escapes: bool,
     #[serde(default)]
     parameters: Vec<Parameter>,
@@ -867,6 +869,9 @@ impl Labels {
             line(&["symbol", &s.id, &word(&s.kind), &pos]);
             if s.test_entry {
                 line(&["entry", &s.id]);
+            }
+            if s.accessor {
+                line(&["accessor", &s.id]);
             }
             if s.escapes {
                 line(&["escapes", &s.id]);

@@ -177,7 +177,7 @@ impl Labels {
         let mut imports = Results::default();
         let mut pending: Vec<_> = roots.iter().map(|&id| (id, 0, Proof::Calls)).collect();
         let mut visited = BTreeMap::new();
-        // Check unnamed uses even at terminal results and at the depth limit.
+        // Include direct-only results and names at the depth limit.
         let mut seen = roots.clone();
         let mut reached = Vec::new();
         if tests {
@@ -193,7 +193,7 @@ impl Labels {
             }
             visited.insert((id, proof), depth);
             for e in &self.edges {
-                let terminal = matches!(
+                let direct_only = matches!(
                     e.kind,
                     EdgeKind::Imports | EdgeKind::ReExports | EdgeKind::Overrides
                 );
@@ -216,6 +216,16 @@ impl Labels {
                     if d > limit {
                         continue;
                     }
+                    // Look for test imports throughout the walk. Only an
+                    // import from a root also contributes to impact.
+                    let suggestion =
+                        tests && e.kind == EdgeKind::Imports && files.contains(s.file.as_str());
+                    if suggestion {
+                        imports.record(Key::File(&s.file), d, Proof::Import);
+                    }
+                    if direct_only && !roots.contains(id) {
+                        continue;
+                    }
                     seen.insert(next);
                     let via = proof.min(
                         if e.to.as_ref() != Some(target) && !e.runs.contains(target) {
@@ -233,14 +243,10 @@ impl Labels {
                     } else {
                         found.record(Key::Symbol(next), d, via);
                     }
-                    if tests {
-                        if e.kind == EdgeKind::Imports && files.contains(s.file.as_str()) {
-                            imports.record(Key::File(&s.file), d, Proof::Import);
-                        } else {
-                            reached.push((next, d, via));
-                        }
+                    if tests && !suggestion {
+                        reached.push((next, d, via));
                     }
-                    if !terminal {
+                    if !direct_only {
                         pending.push((next, d, via));
                     }
                 }
@@ -294,12 +300,29 @@ impl Labels {
         let runs_unnamed = reverse
             && seen.iter().any(|id| {
                 let s = symbols[id];
-                s.language == "python"
-                    && s.kind == SymbolKind::Method
-                    && s.name.len() > 4
-                    && s.name.starts_with("__")
-                    && s.name.ends_with("__")
-                    && !self.edges.iter().any(|e| e.runs.contains(&s.id))
+                if s.kind != SymbolKind::Method || s.accessor {
+                    return false;
+                }
+                match s.language.as_str() {
+                    "python" => {
+                        s.name.len() > 4
+                            && s.name.starts_with("__")
+                            && s.name.ends_with("__")
+                            && !self.edges.iter().any(|e| e.runs.contains(&s.id))
+                    }
+                    "typescript" => matches!(
+                        s.name.as_str(),
+                        "toString"
+                            | "toLocaleString"
+                            | "valueOf"
+                            | "toJSON"
+                            | "then"
+                            | "next"
+                            | "return"
+                            | "throw"
+                    ),
+                    _ => false,
+                }
             });
         Some(Walk {
             runs_unnamed,
@@ -313,6 +336,115 @@ impl Labels {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// EXP-ACC-004. Compare both directions at every depth. A shortest route or
+    /// shortest nonempty cycle takes at most the number of symbols.
+    #[test]
+    fn exp_acc_004_impact_reverses_dependencies_for_every_leaf() {
+        let fixtures =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../corpus/fixtures");
+        let mut differences = BTreeSet::new();
+        for entry in std::fs::read_dir(fixtures).unwrap() {
+            let dir = entry.unwrap().path();
+            if !dir.is_dir() {
+                continue;
+            }
+            let labels: Labels =
+                serde_json::from_slice(&std::fs::read(dir.join("labels.json")).unwrap()).unwrap();
+            let containers: BTreeSet<_> = labels
+                .symbols
+                .iter()
+                .filter_map(|s| s.container.as_deref())
+                .collect();
+            let pairs = |op: Operation| {
+                let mut pairs = BTreeSet::new();
+                for s in &labels.symbols {
+                    if containers.contains(s.id.as_str()) {
+                        continue;
+                    }
+                    let mut q: Query = serde_json::from_value(serde_json::json!({
+                        "id": "reverse", "operation": op, "subject": s.id,
+                        "expected": {"completeness": "complete", "results": [], "blockers": []}
+                    }))
+                    .unwrap();
+                    for limit in 1..=labels.symbols.len() as u32 {
+                        q.depth = Some(limit);
+                        for hit in labels.answer(&q).unwrap().results {
+                            let other = hit.symbol.unwrap();
+                            if containers.contains(other.as_str()) {
+                                continue;
+                            }
+                            let (a, b) = if op == Operation::Dependencies {
+                                (s.id.clone(), other)
+                            } else {
+                                (other, s.id.clone())
+                            };
+                            pairs.insert((
+                                labels.corpus.clone(),
+                                limit,
+                                a,
+                                b,
+                                hit.depth.unwrap(),
+                                hit.certainty.unwrap(),
+                            ));
+                        }
+                    }
+                }
+                pairs
+            };
+            let forward = pairs(Operation::Dependencies);
+            let backward = pairs(Operation::Impact);
+            differences.extend(forward.symmetric_difference(&backward).cloned());
+        }
+        assert!(differences.is_empty(), "{differences:#?}");
+    }
+
+    #[test]
+    fn exp_cov_003_a_known_caller_does_not_rule_out_implicit_calls() {
+        let mut labels: Labels = serde_json::from_str(include_str!(
+            "../../../../corpus/fixtures/typescript-impact/labels.json"
+        ))
+        .unwrap();
+        let q = labels
+            .queries
+            .iter()
+            .find(|q| q.id == "tests-template")
+            .unwrap();
+        // Give the method a written call from the spec as well.
+        let call = labels
+            .edges
+            .iter_mut()
+            .find(|e| e.to.as_deref() == Some("shape.ts#Shape") && e.kind == EdgeKind::Calls)
+            .unwrap();
+        call.to.clone_from(&q.subject);
+        let index = labels
+            .symbols
+            .iter()
+            .position(|s| Some(&s.id) == q.subject.as_ref())
+            .unwrap();
+        for name in [
+            "toString",
+            "toLocaleString",
+            "valueOf",
+            "toJSON",
+            "then",
+            "next",
+            "return",
+            "throw",
+        ] {
+            labels.symbols[index].name = name.into();
+            let answer = labels.answer(q).unwrap();
+            assert_eq!(answer.results.len(), 1);
+            assert_eq!(
+                answer.reasons,
+                ["runs_unnamed", "test_recognition"],
+                "{name}"
+            );
+        }
+        // Reading the same spelling as a property has a written site.
+        labels.symbols[index].accessor = true;
+        assert_eq!(labels.answer(q).unwrap().reasons, ["test_recognition"]);
+    }
 
     fn python() -> Labels {
         serde_json::from_str(include_str!(

@@ -195,11 +195,10 @@ def relationship(labels, query, symbols, uncertain, may_reach, position):
         while more := {s["id"] for s in symbols.values() if s["container"] in roots} - roots:
             roots.update(more)
 
-    # A lower rank is stronger. A terminal use can supply a result but
-    # cannot improve a path that continues from that result.
+    # A lower rank is stronger. Direct-only uses never extend a path.
     calls, use, candidate, imported, fixture = range(5)
-    terminal = {"imports", "re_exports", "overrides"}
-    # Include even terminal results and nodes at the depth limit.
+    direct_only = {"imports", "re_exports", "overrides"}
+    # Include direct-only results and nodes at the depth limit.
     reached = set(roots)
     pending = [(s, 0, calls) for s in roots]
     expanded, found, entries, imports = {}, {}, {}, {}
@@ -245,17 +244,22 @@ def relationship(labels, query, symbols, uncertain, may_reach, position):
                 distance = depth + int(not file or symbols[here]["file"] != path)
                 if distance > limit:
                     continue
+                # An import can suggest a test file at any depth even when
+                # it cannot extend the impact path.
+                suggestion = tests and edge["kind"] == "imports" and path in test_files
+                if suggestion:
+                    record(imports, path, distance, imported)
+                if edge["kind"] in direct_only and here not in roots:
+                    continue
                 reached.add(there)
                 exact = target == edge["to"] or target in edge.get("runs", [])
                 quality = max(rank, candidate if not exact else
                               calls if edge["kind"] == "calls" else use)
                 if not file or path != file:
                     record(found, path if file else there, distance, quality)
-                if edge["kind"] == "imports" and path in test_files:
-                    record(imports, path, distance, imported)
-                else:
+                if not suggestion:
                     test_at(there, distance, quality)
-                if edge["kind"] not in terminal:
+                if edge["kind"] not in direct_only:
                     pending.append((there, distance, quality))
 
     visited = {symbol for symbol, _ in expanded}
@@ -265,9 +269,16 @@ def relationship(labels, query, symbols, uncertain, may_reach, position):
     if any(symbols[s].get("escapes") for s in asked):
         reasons.append("escaped")
     followed = {body for e in labels["edges"] for body in e.get("runs", [])}
-    if reverse and any(s["language"] == "python" and s["kind"] == "method"
-                       and re.fullmatch("__.+__", s["name"]) and s["id"] in reached - followed
-                       for s in symbols.values()):
+
+    def runs_unnamed(s):
+        if s["kind"] != "method" or s.get("accessor"):
+            return False
+        if s["language"] == "python":
+            return s["id"] not in followed and re.fullmatch("__.+__", s["name"])
+        return s["language"] == "typescript" and s["name"] in {
+            "toString", "toLocaleString", "valueOf", "toJSON", "then", "next", "return", "throw"}
+
+    if reverse and any(runs_unnamed(symbols[key]) for key in reached):
         reasons.append("runs_unnamed")
     gap = bool(blockers or blocked_otherwise(labels, asked) or reasons)
     if tests:
@@ -476,6 +487,22 @@ def check_fixture(directory):
     return errors or check_labels(manifest, labels, contents), manifest, labels
 
 
+def reverse_pairs(labels, operation):
+    """EXP-ACC-004. Minimum depths between starts that contain no other symbols."""
+    leaves = {s["id"] for s in labels["symbols"]} - {s["container"] for s in labels["symbols"]}
+    pairs = set()
+    # A shortest route, including a cycle, needs at most this many steps.
+    for limit in range(1, len(labels["symbols"]) + 1):
+        for start in leaves:
+            query = {"operation": operation, "subject": start, "depth": limit}
+            for hit in expected_answer(labels, query)["results"]:
+                end = hit["symbol"]
+                if end in leaves:
+                    a, b = (start, end) if operation == "dependencies" else (end, start)
+                    pairs.add((limit, a, b, hit["depth"], hit["certainty"]))
+    return pairs
+
+
 def self_test(directory):
     """Break a copy of one fixture in known ways. Each must be rejected for the stated reason."""
     _, manifest, labels = check_fixture(directory)
@@ -588,7 +615,10 @@ def self_test(directory):
                 "expected": {"completeness": "complete", "results": [], "blockers": []}}]
         cases.append(("incomplete dispatch claimed as verified empty", edit(hide_implementation),
                       f'"blockers": ["{labels["edges"][dispatch]["id"]}"'))
-    failed = 0
+    diff = reverse_pairs(labels, "dependencies") ^ reverse_pairs(labels, "impact")
+    failed = int(bool(diff))
+    if diff:
+        print(f"FAIL self-test {directory.name}: impact and dependencies differ for {sorted(diff)}")
     for name, breaker, reason in cases:
         with tempfile.TemporaryDirectory() as scratch:
             root = Path(scratch) / directory.name

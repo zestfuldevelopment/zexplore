@@ -70,6 +70,7 @@
           "extent": { "$ref": "#/$defs/lines" },
           "container": { "oneOf": [{ "$ref": "#/$defs/symbol_id" }, { "type": "null" }] },
           "requires": { "$ref": "#/$defs/requires" },
+          "accessor": { "const": true, "description": "A getter or setter, used through a written property." },
           "escapes": { "const": true, "description": "A value use or decorator limits reverse coverage." },
           "test_entry": { "const": true, "description": "An entry point under the test recognition rules. For TypeScript mark the file module." },
           "parameters": {

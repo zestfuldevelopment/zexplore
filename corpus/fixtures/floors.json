@@ -80,14 +80,14 @@
     },
     "typescript": {
       "definitions": {
-        "labelled": 92,
-        "required": 92,
+        "labelled": 94,
+        "required": 94,
         "may_be_missed": [],
-        "modules_left_out": 27
+        "modules_left_out": 28
       },
       "references": {
-        "labelled": 111,
-        "required": 106,
+        "labelled": 113,
+        "required": 108,
         "may_be_missed": [
           "typescript-access-forms: e6",
           "typescript-access-forms: e11",
@@ -271,8 +271,8 @@
       "typescript": {
         "basis": "Require module aliases, fixed keys and the declared this method. Five sites require type information for a receiver or loaded module. Computed calls, any receivers and function parameters can remain open.",
         "sites": {
-          "labelled": 40,
-          "required": 35,
+          "labelled": 41,
+          "required": 36,
           "may_be_missed": [
             "typescript-access-forms: e6",
             "typescript-access-forms: e11",
@@ -477,10 +477,10 @@
         }
       },
       "typescript": {
-        "basis": "Require 35 syntax sites, including both spellings of the fixed module member and both calls from anonymous functions. Five more sites need receiver or module types. Expanding the owner of any of the eight open calls requires a partial answer.",
+        "basis": "Require 36 syntax sites, including both spellings of the fixed module member and both calls from anonymous functions. Five more sites need receiver or module types. Expanding the owner of any of the eight open calls requires a partial answer.",
         "sites": {
-          "labelled": 40,
-          "required": 35,
+          "labelled": 41,
+          "required": 36,
           "may_be_missed": [
             "typescript-access-forms: e6",
             "typescript-access-forms: e11",
@@ -494,7 +494,7 @@
         "queries": {
           "complete": 47,
           "partial": 13,
-          "certain": 81,
+          "certain": 82,
           "possible": 36
         },
         "complete_answers": {
@@ -639,7 +639,7 @@
   },
   "dependencies": {
     "rules": [
-      "Follow outgoing uses from the start and all its members. Stop at imports, re-exports and overrides. Require the class and each construction body as results at the same step. Count crossings to inherited bodies directly from the caller. File depth counts crossings on the symbol path, with grouping only at the end."
+      "Follow outgoing uses from the start and all its members. Imports, re-exports and overrides count only as one edge from the start. Require the class and each construction body as results at the same step. Count crossings to inherited bodies directly from the caller. File depth counts crossings on the symbol path, with grouping only at the end."
     ],
     "languages": {
       "python": {
@@ -689,7 +689,7 @@
         "queries": {
           "complete": 1,
           "partial": 0,
-          "certain": 1,
+          "certain": 2,
           "possible": 0,
           "suggestions": 0,
           "verified_empty": 0,
@@ -707,14 +707,14 @@
   },
   "impact": {
     "rules": [
-      "Reverse the same uses, including construction. Require callers coverage and a partial answer for an escape or a Python special method that may run unnamed, except a constructor body whose constructions are followed. Count a certain reliance separately from any claim about behaviour."
+      "Reverse the same uses, including construction. Require callers coverage and a partial answer for an escape or a Python or TypeScript method that may run unnamed, except a constructor body whose constructions are followed. Count a certain reliance separately from any claim about behaviour."
     ],
     "languages": {
       "python": {
         "queries": {
           "complete": 5,
           "partial": 6,
-          "certain": 17,
+          "certain": 15,
           "possible": 2,
           "suggestions": 0,
           "verified_empty": 0,
@@ -772,16 +772,16 @@
   },
   "tests": {
     "rules": [
-      "Use the impact walk. Require test_recognition unless impact is complete and empty, there is no suggestion and the start is outside recognised test files. Count entry points at depth zero. Require a certain call path for certainty. Require inferred evidence and the labelled reason for each suggestion, with both citations for fixture parameters."
+      "Use the impact walk. Check import suggestions at any reached depth within the limit. Require test_recognition unless impact is complete and empty, there is no suggestion and the start is outside recognised test files. Count entry points at depth zero. Require a certain call path for certainty. Require inferred evidence and the labelled reason for each suggestion, with both citations for fixture parameters."
     ],
     "languages": {
       "python": {
         "queries": {
           "complete": 1,
-          "partial": 12,
+          "partial": 13,
           "certain": 4,
           "possible": 0,
-          "suggestions": 3,
+          "suggestions": 4,
           "verified_empty": 1,
           "unknown": 5
         },
@@ -812,12 +812,12 @@
       "typescript": {
         "queries": {
           "complete": 0,
-          "partial": 3,
+          "partial": 4,
           "certain": 2,
           "possible": 0,
           "suggestions": 1,
           "verified_empty": 0,
-          "unknown": 0
+          "unknown": 1
         },
         "complete_answers": {
           "at_least": 0,
@@ -838,7 +838,7 @@
     },
     "python-impact": {
       "manifest_sha256": "1bf273328a060f091a973f590f45057a404f1d17ae8d518ee51645023c44fd48",
-      "labels_sha256": "84f284d43672a671d7d88d0a7853b1aca76ec62599df5592694d15c5e97adfa5"
+      "labels_sha256": "b93744c99cb32c3399dfc76c00987d6121dc1e10f73f9f3a7599b59207328d50"
     },
     "python-lines-crlf": {
       "manifest_sha256": "be19c9f6f587f61ab64ebc0cb9fcc45fd6e6d765fa275596d55316d3939e59a3",
@@ -885,8 +885,8 @@
       "labels_sha256": "d6f727bc2dd557d3cdeebf198231e65fc5bcdefc868d022eb3f5d5ba84aef9ff"
     },
     "typescript-impact": {
-      "manifest_sha256": "7ccde1eb006d03e71cffb12bdb131dfea6c3326a6cf23550a08accfe32264f0e",
-      "labels_sha256": "4b6371184ffb4db892a042e2ff4889481093f324e76de6b589d3937c73ab12b5"
+      "manifest_sha256": "5b34f76d23aad59cee7639cad39d0c06d27178dccfe406e4afbb8a93515f6463",
+      "labels_sha256": "3f84939791d25d1391b0584346bb6cddcb5deab179b9ae012051f16b73b0145e"
     },
     "typescript-members": {
       "manifest_sha256": "2c090ea030d3ba7ba681b2884be46df4c8647006182f7f7e74e0052ae2f0bffd",
