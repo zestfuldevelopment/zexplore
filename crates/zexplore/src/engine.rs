@@ -218,6 +218,7 @@ impl Engine {
         // The target of a use can depend on any file in the grant, such as one that passes the
         // name on. A definition comes from its own file.
         let mut elsewhere = Elsewhere::default();
+        let mut whole = None;
         if matches!(need, Need::References | Need::Callers | Need::Callees) && narrowed.is_some() {
             let Some((indexed, listing)) = compare(grant, None)? else {
                 return stopped();
@@ -239,6 +240,11 @@ impl Engine {
             let unread = |path: &String| listing.entries.get(path) == Some(&Entry::Unread);
             elsewhere.changed = listing.git_error.is_some()
                 || changed.keys().any(|path| outside(path) && !unread(path));
+            // A caller across the boundary can lead back into scope. Reuse
+            // the comparison above, including its skipped and changed files.
+            if matches!(&accepted.query, Query::Callers { depth, .. } if depth.get() > 1) {
+                whole = Some((indexed.clone(), listing));
+            }
             elsewhere.indexed = indexed.into_iter().filter(|e| current(&e.0)).collect();
         }
         let Some((indexed, listing)) = compare(&scope, narrowed)? else {
@@ -264,7 +270,9 @@ impl Engine {
                 missing.insert(path.clone());
             }
         }
-        let mut work = Work {
+        let prepare = |scope, defined_in, indexed, listing: Listing, elsewhere, missing| Work {
+            whole: None,
+            listed: LISTED,
             engine: self,
             view: &view,
             changed: changes(&indexed, &listing.entries).into_keys().collect(),
@@ -284,6 +292,21 @@ impl Engine {
             limits: &accepted.limits,
             started,
         };
+        let mut work = prepare(scope, defined_in, indexed, listing, elsewhere, missing);
+        if let Some((all, listing)) = whole {
+            let mut coverage = prepare(
+                grant.clone(),
+                None,
+                all,
+                listing,
+                Elsewhere::default(),
+                BTreeSet::new(),
+            );
+            // Only the final, scoped answer has a display limit. An earlier
+            // cut could hide the first gap outside the requested files.
+            coverage.listed = usize::MAX;
+            work.whole = Some(Box::new(coverage));
+        }
         // Each round that ends early has to add one changed file, so this ends.
         loop {
             let answered = match &accepted.query {
@@ -329,6 +352,9 @@ impl Engine {
                 Err(Stop::Failed(failed)) => return Err(failed),
                 Err(Stop::Changed(path)) => {
                     work.moved.set(true);
+                    if let Some(whole) = &mut work.whole {
+                        whole.changed.insert(path.clone());
+                    }
                     let text = format!("{path} was cited after it changed");
                     if !work.changed.insert(path) {
                         return Err(Failed(FailureCode::InternalError, text));
@@ -432,6 +458,10 @@ struct Offering {
 }
 
 struct Work<'a> {
+    /// Coverage for intermediate callers has its own scope-dependent caches.
+    /// It shares the index view and deadline, never its citations.
+    whole: Option<Box<Work<'a>>>,
+    listed: usize,
     engine: &'a Engine,
     view: &'a View<'a>,
     scope: Scope,
@@ -540,7 +570,7 @@ impl Work<'_> {
             let evaluated = self.open_sites(Open::ForAnySubject, u32::MAX)?.rows;
             let evaluated = evaluated.into_iter();
             let evaluated = evaluated.filter(|s| s.reason == Some(Reason::EvaluatedCode));
-            gaps.extend(unresolved(evaluated, vec![], None));
+            gaps.extend(unresolved(evaluated, vec![], None, self.listed));
         }
 
         Ok(gaps)
@@ -787,7 +817,7 @@ impl Work<'_> {
         let mut gaps: Vec<Gap> = self.stale().into_iter().collect();
         // Those that the request leaves out are counted and not named.
         let unnamed = self.elsewhere.skipped.difference(&skipped).count() as u64;
-        let (paths, total) = first(skipped.into_iter().collect());
+        let (paths, total) = first(skipped.into_iter().collect(), self.listed);
         let total = total + unnamed;
         if total > 0 {
             gaps.push(Gap::SkippedFiles { paths, total });
@@ -795,7 +825,7 @@ impl Work<'_> {
         gaps.extend(unsupported);
         let mut add = |paths: Vec<String>, gap: fn(Vec<String>, u64) -> Gap| {
             if !paths.is_empty() {
-                let (paths, total) = first(paths);
+                let (paths, total) = first(paths, self.listed);
                 gaps.push(gap(paths, total));
             }
         };
@@ -817,7 +847,7 @@ impl Work<'_> {
         let stale = self.changed.iter().filter(|path| !unread(path));
         // Without Git, a file that is tracked and also ignored is not on the new list.
         let all_listed = self.listing.git_error.is_none();
-        let (paths, total) = first(stale.cloned().collect());
+        let (paths, total) = first(stale.cloned().collect(), self.listed);
         (total > 0 || !all_listed || self.elsewhere.changed).then_some(Gap::StaleFiles {
             list_complete: all_listed && !self.elsewhere.changed && paths.len() as u64 == total,
             paths,
@@ -850,7 +880,7 @@ impl Work<'_> {
         let (with_name, without_name) = (count(Some(true)), count(Some(false)));
         let not_searched = count(None);
         files.sort_by_key(|file| file.name_found_as_text != Some(true));
-        let (files, total) = first(files);
+        let (files, total) = first(files, self.listed);
         (total > 0).then_some(Gap::UnsupportedFiles {
             files,
             total,
@@ -948,7 +978,7 @@ impl Work<'_> {
         if escapes || !computed.is_empty() || is_called {
             // This list has the others in it and can be very long. So many rows are enough to
             // fill the list even if all of the others come first.
-            let enough = u32::try_from(open.len() + LISTED).unwrap_or(u32::MAX);
+            let enough = u32::try_from(open.len().saturating_add(self.listed)).unwrap_or(u32::MAX);
             let all = self.open_sites(Open::All, enough)?;
             total = Some(all.total);
             open.extend(all.rows);
@@ -957,7 +987,7 @@ impl Work<'_> {
         let mut gaps = vec![];
         let in_data: Vec<String> = in_data.into_iter().filter(|p| self.is_current(p)).collect();
         if !in_data.is_empty() {
-            let (paths, total) = first(in_data);
+            let (paths, total) = first(in_data, self.listed);
             gaps.push(Gap::NameInDataFile { paths, total });
         }
         // The loads are a reason only if there is an open site that they make count.
@@ -988,7 +1018,7 @@ impl Work<'_> {
             });
         }
         let total = total.map(|total| total + more.len() as u64);
-        gaps.extend(unresolved(open, more, total));
+        gaps.extend(unresolved(open, more, total, self.listed));
         Ok(gaps)
     }
 
@@ -1381,7 +1411,7 @@ impl Work<'_> {
             citation: line(path, at),
             at,
         });
-        (first(shown.collect()).0, total)
+        (first(shown.collect(), self.listed).0, total)
     }
 
     /// Open sites in the files that the caller may ask about, and their number there.
@@ -1863,6 +1893,7 @@ fn unresolved(
     sites: impl IntoIterator<Item = StoredSite>,
     places: Vec<TextMatch>,
     total: Option<u64>,
+    listed: usize,
 ) -> Option<Gap> {
     let mut seen = BTreeSet::new();
     let sites = sites.into_iter().map(|site| TextMatch {
@@ -1870,7 +1901,10 @@ fn unresolved(
         citation: line_of(site),
     });
     let all = sites.chain(places);
-    let (sites, given) = first(all.filter(|site| seen.insert(site.clone())).collect());
+    let (sites, given) = first(
+        all.filter(|site| seen.insert(site.clone())).collect(),
+        listed,
+    );
     let total = total.unwrap_or(given);
     (total > 0).then_some(Gap::UnresolvedSites { sites, total })
 }
@@ -1884,9 +1918,9 @@ fn limit(name: &str) -> Gap {
 }
 
 /// The first entries of a list and the length of all of it.
-fn first<T>(mut all: Vec<T>) -> (Vec<T>, u64) {
+fn first<T>(mut all: Vec<T>, listed: usize) -> (Vec<T>, u64) {
     let total = all.len() as u64;
-    all.truncate(LISTED);
+    all.truncate(listed);
     (all, total)
 }
 

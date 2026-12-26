@@ -29,6 +29,8 @@ struct Walk {
     gaps: Vec<Gap>,
     /// Count each call once even when several candidates cross the boundary.
     outside: BTreeSet<(String, Position)>,
+    outside_files: BTreeSet<String>,
+    unknown_outside: bool,
     left: usize,
     truncated: bool,
 }
@@ -88,6 +90,68 @@ impl Walk {
         }))
     }
 
+    /// The grant can have gaps even without a stored incoming edge. Keep
+    /// the places we know for the count, never for a citation.
+    fn grant_gaps(
+        &mut self,
+        whole: &mut Work<'_>,
+        scope: &Scope,
+        subject: &StoredDefinition,
+        local: &[Gap],
+    ) -> Result<(), Stop> {
+        let gaps = match whole.coverage(
+            &subject.name.text,
+            std::slice::from_ref(subject),
+            Need::References,
+        ) {
+            Ok(gaps) => gaps,
+            Err(Stop::Changed(path)) if !scope.contains(&path) => {
+                whole.changed.insert(path.clone());
+                self.outside_files.insert(path);
+                return Ok(());
+            }
+            Err(err) => return Err(err),
+        };
+        // Even a gap without a location must prevent false completeness.
+        self.unknown_outside |= local.is_empty()
+            && (!gaps.is_empty()
+                || whole.moved.get()
+                || whole.listing.content_state == ContentState::Unknown);
+        for gap in &gaps {
+            match gap {
+                Gap::UnresolvedSites { sites, .. }
+                | Gap::ComputedLoad { sites, .. }
+                | Gap::ComputedMember { sites, .. }
+                | Gap::OutsideScope { sites, .. } => {
+                    for site in sites {
+                        let path = &site.citation.path;
+                        if !scope.contains(path) {
+                            self.outside.insert((path.clone(), site.at));
+                        }
+                    }
+                }
+                Gap::StaleFiles { paths, .. }
+                | Gap::SkippedFiles { paths, .. }
+                | Gap::ParseErrors { paths, .. }
+                | Gap::UnexpandedMacros { paths, .. }
+                | Gap::NameInDataFile { paths, .. } => {
+                    self.outside_files
+                        .extend(paths.iter().filter(|p| !scope.contains(p)).cloned());
+                }
+                Gap::UnsupportedFiles { files, .. } => {
+                    self.outside_files.extend(
+                        files
+                            .iter()
+                            .filter(|f| !scope.contains(&f.path))
+                            .map(|f| f.path.clone()),
+                    );
+                }
+                _ => {}
+            }
+        }
+        Ok(())
+    }
+
     /// Read and cite each incoming edge once, even if a better path later
     /// needs to follow it again.
     fn incoming(
@@ -97,11 +161,15 @@ impl Walk {
         follow: bool,
     ) -> Result<Vec<Step>, Stop> {
         let subject = definition(work, id)?;
-        self.add_gaps(work.coverage(
+        let local = work.coverage(
             &subject.name.text,
             std::slice::from_ref(&subject),
             Need::References,
-        )?);
+        )?;
+        if follow && let Some(whole) = work.whole.as_mut() {
+            self.grant_gaps(whole, &work.scope, &subject, &local)?;
+        }
+        self.add_gaps(local);
         // At the last step we only promise the callers in scope. Earlier,
         // an omitted caller could lead back into scope. Elsewhere contains
         // only unchanged files in the grant outside the requested scope.
@@ -133,16 +201,23 @@ impl Walk {
         }
         // A candidate reached under another name may be absent from a
         // lookup by spelling.
-        self.add_gaps(unresolved(open, vec![], None));
+        self.add_gaps(unresolved(open, vec![], None, LISTED));
         for site in work.view.references(subject.key)? {
             if work.is_late() {
                 break;
             }
-            if work.is_current(&site.path)
-                && site.kind == EdgeKind::References
-                && !work.type_only(&site)?
-            {
+            if site.kind != EdgeKind::References {
+                continue;
+            }
+            if work.is_current(&site.path) && !work.type_only(&site)? {
                 self.values.push(reference(id.clone(), site)?);
+            } else if follow
+                && !work.scope.contains(&site.path)
+                && let Some(whole) = work.whole.as_mut()
+                && whole.is_current(&site.path)
+                && !whole.type_only(&site)?
+            {
+                self.outside.insert((site.path, site.name.at));
             }
         }
         Ok(steps)
@@ -268,9 +343,10 @@ impl Work<'_> {
         let mut gaps = walk.gaps;
         walk.open
             .sort_by(|a, b| (&a.path, a.name.at).cmp(&(&b.path, b.name.at)));
-        gaps.extend(unresolved(walk.open, vec![], None));
-        if !walk.outside.is_empty() {
-            let (sites, total) = self.shown(walk.outside.into_iter().collect());
+        gaps.extend(unresolved(walk.open, vec![], None, LISTED));
+        if walk.unknown_outside || !walk.outside.is_empty() || !walk.outside_files.is_empty() {
+            let (sites, known) = self.shown(walk.outside.into_iter().collect());
+            let total = known + walk.outside_files.len() as u64;
             gaps.push(Gap::OutsideScope { sites, total });
         }
         if walk.truncated || walk.values.len() > walk.left {

@@ -580,14 +580,15 @@ fn exp_cov_002_expanded_names_and_only_current_files_in_scope_count() {
     let deeper = ask(&p, subset.clone(), 3);
     assert_eq!(hits(&deeper), hits(&only));
     assert_eq!(codes(&deeper), ["outside_scope"]);
-    assert_eq!(outside_scope(&deeper), (&[][..], 1));
+    // The omitted call and the README mentioning run are distinct.
+    assert_eq!(outside_scope(&deeper), (&[][..], 2));
     p.write("b.py", "from a import run\n");
     let changed = ask(&p, references("parse"), 2);
     assert_eq!(changed.status, Status::Partial);
     assert_eq!(hits(&changed).len(), 1);
     for depth in [2, 3] {
         let omitted = ask(&p, subset.clone(), depth);
-        assert_eq!(codes(&omitted), ["stale_files"]);
+        assert_eq!(codes(&omitted), ["stale_files", "outside_scope"]);
         assert!(!serde_json::to_string(&omitted).unwrap().contains("b.py"));
     }
 }
@@ -786,3 +787,6 @@ fn exp_iso_001_withheld_intermediate_caller_is_indistinguishable_from_missing() 
         previous = Some(answer);
     }
 }
+
+#[path = "call_scope_tests.rs"]
+mod scope;

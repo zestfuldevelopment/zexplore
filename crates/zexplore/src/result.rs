@@ -224,8 +224,9 @@ pub enum Gap {
         sites: Vec<TextMatch>,
         total: u64,
     },
-    /// Calls the search would follow across the requested scope boundary.
-    /// Count only calls within the grant and cite only sites in scope.
+    /// A search could cross the requested scope boundary. Count distinct
+    /// known sites and file-level gaps in the grant. A location may be
+    /// unknown. Only calls inside the request can be cited.
     OutsideScope {
         sites: Vec<TextMatch>,
         total: u64,
