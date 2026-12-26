@@ -841,3 +841,83 @@ fn exp_cov_002_implicit_construction_local_dataclass_is_not_the_builtin() {
     assert_eq!(r.status, Status::Partial);
     assert_eq!(unresolved(&r), (vec!["a.py:3:7".into()], 1));
 }
+
+#[test]
+fn exp_cov_002_replaced_constructor() {
+    let shape = "class Shape:\n    pass\ndef make(): return Shape()\n";
+    let setup = "def helper(): pass\ndef helper_line(): pass\ndef setup(self): helper()\n";
+    for change in [
+        "Shape.__init__ = setup",
+        "setattr(Shape, \"__init__\", setup)",
+    ] {
+        for separate in [false, true] {
+            let p = Project::empty("replace-constructor");
+            if separate {
+                p.write("shape.py", shape);
+                p.write(
+                    "patch.py",
+                    format!("from shape import Shape\n{setup}{change}\n"),
+                );
+            } else {
+                p.write("shape.py", format!("{shape}{setup}{change}\n"));
+            }
+            p.update();
+            for scoped in [false, true] {
+                let mut q = references("make");
+                if scoped {
+                    q["scope"] = json!(["shape.py"]);
+                }
+                let r = outgoing(&p, q, 2);
+                assert_eq!(
+                    hits(&r)
+                        .iter()
+                        .map(|h| h.symbol.qualified_name.as_str())
+                        .collect::<Vec<_>>(),
+                    ["Shape"]
+                );
+                let case = format!("{change}, separate={separate}, scoped={scoped}");
+                assert_eq!(r.status, Status::Partial, "{case} misses setup and helper");
+                assert_eq!(unresolved(&r), (vec!["shape.py:1:7".into()], 1), "{case}");
+                if scoped {
+                    assert!(!serde_json::to_string(&r).unwrap().contains("patch.py"));
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn exp_fresh_004_replaced_constructor_follows_updates_and_the_grant() {
+    let mut p = resolved(
+        "replace-update",
+        &[
+            (
+                "shape.py",
+                "class Shape: pass\ndef make(): return Shape()\n",
+            ),
+            ("patch.py", "from shape import Shape\n"),
+        ],
+    );
+    let check = |p: &Project, status| {
+        assert_eq!(outgoing(p, references("make"), 1).status, Status::Complete);
+        assert_eq!(outgoing(p, references("make"), 2).status, status);
+        assert_eq!(outgoing(p, references("Shape"), 1).status, status);
+    };
+    check(&p, Status::Complete);
+    for (name, status) in [
+        ("__new__", Status::Partial),
+        ("__post_init__", Status::Partial),
+        ("__setattr__", Status::Partial),
+        ("area", Status::Complete),
+        ("__init__", Status::Partial),
+    ] {
+        p.write(
+            "patch.py",
+            format!("from shape import Shape\ndef setup(self): pass\nShape.{name} = setup\n"),
+        );
+        p.update();
+        check(&p, status);
+    }
+    p.force_a_grant_on_a_wider_index(Scope::paths(&["shape.py"]).unwrap());
+    check(&p, Status::Complete);
+}

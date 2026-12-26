@@ -404,7 +404,11 @@ A parse error or unsupported file elsewhere in the grant can hide an incoming ca
 
 Expand the subject and each symbol whose shortest distance is less than the depth limit, including possible callees. A symbol first reached at the limit contributes a result without expanding its body. An unresolvable call in any expanded body keeps the answer `partial`, even with a list of candidates. A dispatch with a known declared target also needs all possible implementations accounted for. The file, freshness, limit and Rust macro rules still apply (EXP-COV-002).
 
-Expanding a class, including as the subject, gives `partial` with `unresolved_sites` at the class name unless the index and the checked declaration show that construction runs no repository code. The exception needs a class with no base, metaclass, constructor (`__init__`, `__new__`, `__post_init__` or TypeScript `constructor`), decorator other than a proven standard-library `dataclass`, or field initialiser that could call code. Unfamiliar forms stay partial. The plain dataclass `Options` in `python-bindings-and-mentions` qualifies.
+Expanding a class, including as the subject, gives `partial` with `unresolved_sites` at the class name unless the index and the checked declaration show that construction runs no repository code. The exception needs a class with no base, metaclass, constructor (`__init__`, `__new__`, `__post_init__` or TypeScript `constructor`), decorator other than a proven standard-library `dataclass`, or field initialiser that could call code. Unfamiliar forms stay partial.
+
+An assignment elsewhere can replace a constructor even on an empty class. For example, both `Shape.__init__ = setup` and `setattr(Shape, "__init__", setup)` make `Shape()` run `setup`. If any indexed file in the grant may write one of these hooks, every class of that language stays partial on expansion. This includes Python writes to `__setattr__` and writes by a computed attribute name. The gap cites the class in scope, even if the assignment is elsewhere.
+
+The plain dataclass `Options` in `python-bindings-and-mentions` qualifies.
 
 If `make` constructs `Shape` and `Shape.__init__` calls `helper`, depth one from `make` can be complete with just `Shape`. At depth two the walk expands `Shape`, still misses `helper` and reports the gap at `Shape`. The [reverse walk](#unresolved-sites) stops at the method.
 

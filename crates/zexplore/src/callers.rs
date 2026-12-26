@@ -26,6 +26,7 @@ struct Walk {
     hits: BTreeMap<Target, CallHit>,
     values: Vec<Reference<Target>>,
     open: Vec<TextMatch>,
+    constructor_writes: BTreeMap<Language, bool>,
     gaps: Vec<Gap>,
     /// Count each call once even when several candidates cross the boundary.
     outside: BTreeSet<(String, Position)>,

@@ -5,7 +5,9 @@ use super::*;
 impl Walk {
     pub(super) fn outgoing(&mut self, work: &mut Work<'_>, id: &Target) -> Result<Vec<Step>, Stop> {
         let subject = definition(work, id)?;
-        if subject.kind == SymbolKind::Class && !plain_class(work, &subject)? {
+        if subject.kind == SymbolKind::Class
+            && (self.may_replace_constructor(work, &subject)? || !plain_class(work, &subject)?)
+        {
             self.mark_open(&subject.path, subject.name.at);
         }
         work.check_budget()?;
@@ -37,6 +39,27 @@ impl Walk {
         work.check_budget()?;
         Ok(steps)
     }
+
+    fn may_replace_constructor(
+        &mut self,
+        work: &Work<'_>,
+        class: &StoredDefinition,
+    ) -> Result<bool, Stop> {
+        work.check_budget()?;
+        // A write can come from outside the question, via an alias or a
+        // subclass. Look once per language across the grant. Only the local
+        // class name is cited, never the file that may have changed the hook.
+        let language = grammar(&class.path)?.language();
+        let writes = match self.constructor_writes.entry(language) {
+            Entry::Occupied(e) => *e.get(),
+            Entry::Vacant(e) => *e.insert(work.view.writes_constructor(|path| {
+                work.engine.worktree.grant.contains(path)
+                    && Grammar::from_path(path).is_some_and(|g| g.language() == language)
+            })?),
+        };
+        work.check_budget()?;
+        Ok(writes)
+    }
 }
 
 // A class has no call edge to its constructor. Prove only simple declarations
@@ -44,7 +67,10 @@ impl Walk {
 // of outgoing calls says nothing about inheritance or field initialisers.
 fn plain_class(work: &mut Work<'_>, class: &StoredDefinition) -> Result<bool, Stop> {
     work.check_budget()?;
-    if !class.declarations.is_empty() {
+    if !class.declarations.is_empty()
+        || work.elsewhere.changed
+        || !work.elsewhere.skipped.is_empty()
+    {
         return Ok(false);
     }
     let python = grammar(&class.path)?.language() == Language::Python;
@@ -55,8 +81,6 @@ fn plain_class(work: &mut Work<'_>, class: &StoredDefinition) -> Result<bool, St
             && class.extent.first + 1 == header
             && work.engine.worktree.grant.is_whole()
             && work.changed.is_empty()
-            && !work.elsewhere.changed
-            && work.elsewhere.skipped.is_empty()
             && work.view.external_dataclass(class)?)
     {
         return Ok(false);

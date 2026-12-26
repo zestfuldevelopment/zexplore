@@ -223,6 +223,19 @@ impl View<'_> {
     ) -> Result<Option<StoredDefinition>, OpenError> {
         tables::definition(&self.tx, path, qualified_name)
     }
+    /// Whether a file accepted by the caller can replace a construction hook.
+    pub fn writes_constructor(&self, include: impl Fn(&str) -> bool) -> Result<bool, OpenError> {
+        let mut find = self
+            .tx
+            .prepare_cached("SELECT path FROM file WHERE writes_constructor = 1")?;
+        let mut paths = find.query([])?;
+        while let Some(row) = paths.next()? {
+            if include(&row.get::<_, String>(0)?) {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
     /// Methods whose declarations lie within these lines, including nested classes.
     pub fn methods_in(
         &self,

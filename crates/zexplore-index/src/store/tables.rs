@@ -38,10 +38,12 @@ CREATE TABLE IF NOT EXISTS file(
     depth_cutoffs INTEGER NOT NULL,
     possible_macro_calls INTEGER NOT NULL,
     problem INTEGER NOT NULL,
+    writes_constructor INTEGER NOT NULL,
     open_sites INTEGER NOT NULL DEFAULT 0,
     edges_digest TEXT,
     facts BLOB
 );
+CREATE INDEX IF NOT EXISTS file_constructor ON file(path) WHERE writes_constructor = 1;
 CREATE INDEX IF NOT EXISTS file_problem ON file(path) WHERE problem = 1;
 CREATE INDEX IF NOT EXISTS file_open_sites ON file(path, open_sites) WHERE open_sites > 0;
 CREATE TABLE IF NOT EXISTS definition(
@@ -272,6 +274,27 @@ fn word(kind: SymbolKind) -> String {
     }
 }
 
+// The resolver records direct writes and setattr, including writes through
+// an unknown receiver. A method can also replace a hook on its own class.
+fn writes_constructor(facts: &FileFacts) -> bool {
+    let hook = |name: &str| match facts.language {
+        Language::Python => matches!(
+            name,
+            "__init__" | "__new__" | "__post_init__" | "__setattr__"
+        ),
+        Language::TypeScript => name == "constructor",
+        Language::Rust => false,
+    };
+    (facts.language == Language::Python && !facts.rewritten.is_empty())
+        || facts
+            .assigned_members
+            .iter()
+            .chain(&facts.patched_members)
+            .chain(&facts.replaced_properties)
+            .chain(facts.scopes.iter().flat_map(|s| &s.reassigned))
+            .any(|name| hook(name))
+}
+
 fn pack(facts: &FileFacts) -> Vec<u8> {
     let json = serde_json::to_vec(facts).expect("facts are plain data");
     lz4_flex::compress_prepend_size(&json)
@@ -447,12 +470,13 @@ impl Update<'_> {
         self.0
             .prepare_cached(
                 "INSERT INTO file(path, entry, content, check_record, state, parse_errors, depth_cutoffs,
-                     possible_macro_calls, problem, facts) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                     possible_macro_calls, problem, writes_constructor, facts) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                  ON CONFLICT(path) DO UPDATE SET entry = excluded.entry, content = excluded.content,
                      check_record = excluded.check_record, state = excluded.state,
                      parse_errors = excluded.parse_errors, depth_cutoffs = excluded.depth_cutoffs,
                      possible_macro_calls = excluded.possible_macro_calls,
-                     problem = excluded.problem, facts = excluded.facts,
+                     problem = excluded.problem, writes_constructor = excluded.writes_constructor,
+                     facts = excluded.facts,
                      edges_digest = NULL",
             )?
             .execute(params![
@@ -465,6 +489,7 @@ impl Update<'_> {
                 gaps.depth_cutoffs,
                 gaps.possible_macro_calls,
                 state > DATA || gaps != Gaps::default(),
+                facts.is_some_and(writes_constructor),
                 facts.map(pack)
             ])?;
         let id = self.file_id(&file.path)?;
