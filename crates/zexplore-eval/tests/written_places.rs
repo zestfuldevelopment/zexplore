@@ -92,12 +92,64 @@ fn exp_cov_004_a_legacy_complete_result_says_nothing_about_written_places() {
     assert_eq!(legacy["earns_credit"], false);
 }
 
+/// One occurrence per repeated line. Derive the group and the first
+/// omitted positions from the source, independently of the floor counts.
+fn check_group(files: &Value, case: &Value) -> usize {
+    let group = &case["group"];
+    let key = text(&group["file"]);
+    assert_eq!(case["files"], json!([key]));
+    let file = &files[key];
+    let count = file["repeat"]["count"].as_u64().unwrap() as usize;
+    let first = list(&file["lines"]).len() + 1;
+    let line = text(&file["repeat"]["line"]);
+    let column = line.find("parse").unwrap() + 1;
+    let limit = case["limits"]["mentions"].as_u64().unwrap() as usize;
+    assert!(count > limit);
+    let (kind, shown) = match line {
+        "# notes on parse" => ("comment", count),
+        "'please parse this'" => ("string", count),
+        "'parse'" => ("string", limit),
+        _ => panic!("unexpected source in {key}"),
+    };
+    assert_eq!(
+        group,
+        &json!({
+            "kind": kind, "possible_use": kind == "string", "total": count, "shown": shown,
+            "file": key, "first_line": first, "last_line": first + shown - 1, "column": column
+        })
+    );
+    let missing = count - shown;
+    let places = (first + shown..first + count)
+        .take(20)
+        .map(|line| json!([key, line, column]))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        case["first"].as_array().map_or(&[][..], Vec::as_slice),
+        places
+    );
+    assert_eq!(case["lower_bound"], false);
+    assert_eq!(
+        case["status"],
+        if missing == 0 { "complete" } else { "partial" }
+    );
+    missing
+}
+
 /// Compare complete words at one-based byte columns. A label for parse
 /// must fail if it points at the beginning of parse_all.
 fn word<'a>(files: &'a Value, case: &Value, at: &Value) -> &'a str {
     let index = |i: usize| usize::try_from(at[i].as_u64().unwrap() - 1).unwrap();
     assert!(list(&case["files"]).contains(&at[0]));
-    let line = text(&files[text(&at[0])]["lines"][index(1)]);
+    let file = &files[text(&at[0])];
+    let lines = list(&file["lines"]);
+    let line = match lines.get(index(1)) {
+        Some(line) => text(line),
+        None => {
+            let repeat = &file["repeat"];
+            assert!(index(1) - lines.len() < repeat["count"].as_u64().unwrap() as usize);
+            text(&repeat["line"])
+        }
+    };
     let col = index(2);
     let part = |c: char| c.is_ascii_alphanumeric() || c == '_';
     assert!(!line[..col].ends_with(part));
@@ -146,7 +198,11 @@ fn exp_cov_004_the_labelled_words_and_counts_match_the_source() {
                 _ => panic!("unexpected mentions in {id}"),
             }
         }
-        let missing = case["first"].as_array().map_or(0, Vec::len);
+        let missing = if case["group"].is_object() {
+            check_group(files, case)
+        } else {
+            case["first"].as_array().map_or(0, Vec::len)
+        };
         assert_eq!(case["unaccounted"], missing);
         let uncertain = !case["counts_complete"].as_bool().unwrap()
             || case["lower_bound"].as_bool().unwrap()
@@ -175,6 +231,9 @@ fn exp_cov_004_the_labelled_words_and_counts_match_the_source() {
     assert_eq!(refs["first"], json!([calls["candidate"]]));
     assert_eq!(refs["accounted_for"], false);
     assert_eq!(calls["accounted_for"], true);
+    assert_eq!(cases["many-comments"]["group"]["shown"], 1001);
+    assert_eq!(cases["many-messages"]["group"]["shown"], 1001);
+    assert_eq!(cases["many-strings"]["unaccounted"], 701);
     assert_eq!(cases["pair"]["callers"], json!(["load"]));
     assert_eq!(cases["pair"]["exclude_callers"], json!(["load_all"]));
     assert_eq!(cases["runtime-name"]["reason"], "unresolved_sites");

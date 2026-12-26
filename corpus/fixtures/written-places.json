@@ -172,6 +172,24 @@
       "@parse",
       "def decorated(): return 1"
     ]},
+    "comments": {"path": "src/scan.py", "lines": [
+      "def parse(s): return s",
+      "def parse_all(s): return [s]",
+      "def load(s): return parse(s)",
+      "def load_all(s): return parse_all(s)"
+    ], "repeat": {"line": "# notes on parse", "count": 1001}},
+    "messages": {"path": "src/scan.py", "lines": [
+      "def parse(s): return s",
+      "def parse_all(s): return [s]",
+      "def load(s): return parse(s)",
+      "def load_all(s): return parse_all(s)"
+    ], "repeat": {"line": "'please parse this'", "count": 1001}},
+    "strings": {"path": "src/scan.py", "lines": [
+      "def parse(s): return s",
+      "def parse_all(s): return [s]",
+      "def load(s): return parse(s)",
+      "def load_all(s): return parse_all(s)"
+    ], "repeat": {"line": "'parse'", "count": 1001}},
     "py": {"path": "src/helper.py", "lines": ["def helper(): return 42"]}
   },
   "legacy": {
@@ -246,6 +264,25 @@
     {"id": "runtime-name", "add": ["dynamic"], "status": "partial", "reason": "unresolved_sites", "text": "written_places_only"},
     {"id": "image", "add": ["logo"], "not_covered": 1, "same_digest_as": "pair", "text": "written_places_only"},
     {"id": "shell", "add": ["script"], "unsearched": 1, "not_covered": 0, "accounted_for": false, "lower_bound": true},
+    {"id": "many-comments", "languages": ["python"], "files": ["comments"], "status": "complete",
+     "limits": {"mentions": 300}, "uses": [["comments", 3, 21]],
+     "group": {"kind": "comment", "possible_use": false, "total": 1001, "shown": 1001,
+       "file": "comments", "first_line": 5, "last_line": 1005, "column": 12}},
+    {"id": "many-messages", "languages": ["python"], "files": ["messages"], "status": "complete",
+     "limits": {"mentions": 300}, "uses": [["messages", 3, 21]],
+     "group": {"kind": "string", "possible_use": true, "total": 1001, "shown": 1001,
+       "file": "messages", "first_line": 5, "last_line": 1005, "column": 9}},
+    {"id": "many-strings", "languages": ["python"], "files": ["strings"], "status": "partial",
+     "limits": {"mentions": 300}, "uses": [["strings", 3, 21]],
+     "group": {"kind": "string", "possible_use": true, "total": 1001, "shown": 300,
+       "file": "strings", "first_line": 5, "last_line": 304, "column": 2},
+     "accounted_for": false, "unaccounted": 701, "lower_bound": false, "first": [
+       ["strings", 305, 2], ["strings", 306, 2], ["strings", 307, 2], ["strings", 308, 2],
+       ["strings", 309, 2], ["strings", 310, 2], ["strings", 311, 2], ["strings", 312, 2],
+       ["strings", 313, 2], ["strings", 314, 2], ["strings", 315, 2], ["strings", 316, 2],
+       ["strings", 317, 2], ["strings", 318, 2], ["strings", 319, 2], ["strings", 320, 2],
+       ["strings", 321, 2], ["strings", 322, 2], ["strings", 323, 2], ["strings", 324, 2]
+     ]},
     {"id": "mentions", "uses": [["client", 1, 10], ["client", 2, 42]],
      "add": ["notes", "data"], "results": 3, "mentions": [
       ["notes", 1, 4, "comment", false], ["notes", 2, 32, "string", true], ["data", 1, 16, "data", true]
