@@ -1040,9 +1040,9 @@ fn exp_res_004_a_first_update_counts_the_source_and_settings_bytes() {
         (".gitignore", rules),
         ("ignored.py", caller),
     ];
-    // The rules are read when walking and again for the digest. Each source is read
-    // once for its digest and once for parsing. The index and skipped file add nothing.
-    let first_update = (2 * (config.len() + legacy.len() + caller.len() + rules.len())) as u64;
+    // The rules are read for the walk, the digest and the data-name scan. Each source is
+    // read once for its digest and once for parsing. The index and skipped file add nothing.
+    let first_update = (2 * (config.len() + legacy.len() + caller.len()) + 3 * rules.len()) as u64;
     for byte_limit in [first_update, first_update - 1] {
         let dir = Dir::new(&files);
         let updater = dir.whole();
