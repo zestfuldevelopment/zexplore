@@ -1,10 +1,10 @@
 {
   "schema_version": 1,
-  "version": 10,
+  "version": 11,
   "requirement": "EXP-ACC-005",
   "milestone": "ZE-M2",
   "declared": "2026-12-26",
-  "changes": "Version 10 adds four EXP-COV-004 cases per operation for escapes in unsupported text. Only a possible spelling of the requested name prevents accounting for it. Earlier labels and thresholds are unchanged.",
+  "changes": "Version 11 adds six EXP-COV-004 questions per operation. An escape can separate a whole name from adjacent text. The longer name parse_all stays distinct. Earlier labels and thresholds are unchanged.",
   "basis": "Require every syntax fact. The syntax-only baseline has no type checker or macro expansion. The language notes under callers explain the remaining call sites. No score from an engine was used to set these floors.",
   "limits_of_use": "A check against known errors on small fixtures that the spike was tuned on. It does not estimate accuracy on other code.",
   "rules": [
@@ -30,16 +30,16 @@
     "false_completeness": 0
   },
   "written_places": {
-    "labels_sha256": "8f33171d333577fca43ae47fc664c79513ac69a6dfc9a0d6c7d5c336edca4596",
+    "labels_sha256": "79dbd348ca17651b97e2f62a161b7721400cd3108ae6d1a5f2198e8105c71567",
     "references": {
-      "questions": 60,
-      "true": 34,
-      "false": 26
+      "questions": 66,
+      "true": 36,
+      "false": 30
     },
     "callers": {
-      "questions": 61,
-      "true": 35,
-      "false": 26
+      "questions": 67,
+      "true": 37,
+      "false": 30
     },
     "at_most": {
       "wrong": 0,
