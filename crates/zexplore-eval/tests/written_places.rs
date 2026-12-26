@@ -141,6 +141,18 @@ fn exp_cov_004_the_labelled_words_and_counts_match_the_source() {
             || !case["unmeasured"].is_null();
         assert_eq!(case["accounted_for"], missing == 0 && !uncertain, "{id}");
     }
+    for (id, count) in [
+        ("passed-value", 4),
+        ("chosen-value", 4),
+        ("alias", 5),
+        ("type-only", 4),
+        ("overload", 2),
+        ("mentions", 2),
+    ] {
+        let uses = list(&cases[id]["uses"]);
+        assert!(uses.starts_with(list(&cases["pair"]["uses"])), "{id}");
+        assert_eq!(uses.len(), count, "{id}");
+    }
     let refs = &cases["override-references"];
     let calls = &cases["override"];
     assert_eq!(refs["operations"], json!(["references"]));

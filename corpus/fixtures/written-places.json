@@ -241,16 +241,22 @@
     {"id": "runtime-name", "add": ["dynamic"], "status": "partial", "reason": "unresolved_sites", "text": "written_places_only"},
     {"id": "image", "add": ["logo"], "not_covered": 1, "same_digest_as": "pair", "text": "written_places_only"},
     {"id": "shell", "add": ["script"], "unsearched": 1, "not_covered": 0, "accounted_for": false, "lower_bound": true},
-    {"id": "mentions", "add": ["notes", "data"], "results": 3, "mentions": [
+    {"id": "mentions", "uses": [["client", 1, 10], ["client", 2, 42]],
+     "add": ["notes", "data"], "results": 3, "mentions": [
       ["notes", 1, 4, "comment", false], ["notes", 2, 32, "string", true], ["data", 1, 16, "data", true]
     ]},
-    {"id": "alias", "add": ["alias", "via"], "callers": ["load", "via"], "mentions": [
+    {"id": "alias", "uses": [["client", 1, 10], ["client", 2, 42], ["alias", 1, 10], ["via", 1, 10, "read"], ["via", 2, 41, "get"]],
+     "add": ["alias", "via"], "callers": ["load", "via"], "mentions": [
       ["via", 3, 4, "comment", false], ["via", 3, 9, "comment", false]
     ]},
-    {"id": "type-only", "add": ["type"], "type_use": ["type", 2, 29]},
-    {"id": "overload", "files": ["overloads", "client"], "declaration": ["overloads", 1, 17]},
-    {"id": "passed-value", "add": ["run"], "possible_use": ["run", 3, 5], "if_omitted": false},
-    {"id": "chosen-value", "add": ["choice"], "possible_use": ["choice", 3, 9], "if_omitted": false},
+    {"id": "type-only", "uses": [["client", 1, 10], ["client", 2, 42], ["type", 1, 10], ["type", 2, 29]],
+     "add": ["type"], "type_use": ["type", 2, 29]},
+    {"id": "overload", "uses": [["client", 1, 10], ["client", 2, 42]],
+     "files": ["overloads", "client"], "declaration": ["overloads", 1, 17]},
+    {"id": "passed-value", "uses": [["client", 1, 10], ["client", 2, 42], ["run", 1, 10], ["run", 3, 5]],
+     "add": ["run"], "possible_use": ["run", 3, 5], "if_omitted": false},
+    {"id": "chosen-value", "uses": [["client", 1, 10], ["client", 2, 42], ["choice", 1, 10], ["choice", 3, 9]],
+     "add": ["choice"], "possible_use": ["choice", 3, 9], "if_omitted": false},
     {"id": "unknown-object", "add": ["unknown"], "accounted_for": false, "unaccounted": 1, "first": [["unknown", 2, 22]]},
     {"id": "expanded-caller", "operations": ["callers"], "depth": 2, "add": ["caller"], "accounted_for": false, "unaccounted": 1, "first": [["caller", 2, 22]]},
     {"id": "unreadable", "add": ["unread"], "unreadable": "unread", "unsearched": 1, "accounted_for": false, "lower_bound": true},
