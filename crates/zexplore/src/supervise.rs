@@ -193,6 +193,8 @@ fn run(
         index: updater.index,
         #[cfg(test)]
         forces_a_grant_on_a_wider_index: false,
+        #[cfg(test)]
+        only_definition: None,
     };
     accepted.limits.wall_ms = Some(wall_ms.saturating_sub(elapsed_ms(started)));
     let mut result = engine.answer(request_id, accepted.clone());

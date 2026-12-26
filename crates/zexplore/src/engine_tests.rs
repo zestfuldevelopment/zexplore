@@ -14,6 +14,8 @@ use zexplore_syntax::edges::{Edge, Outcome, Target};
 use zexplore_syntax::facts::{FileFacts, Position, Token};
 use zexplore_syntax::lang::extract;
 
+#[path = "callers_tests.rs"]
+mod callers;
 #[path = "closed_tests.rs"]
 mod closed;
 #[path = "held_outside_tests.rs"]
@@ -99,6 +101,7 @@ impl Project {
             index,
             configuration: updater.configuration(),
             forces_a_grant_on_a_wider_index: false,
+            only_definition: None,
         };
         Project {
             dir,
@@ -353,7 +356,7 @@ fn with(mut request: Value, field: &str, value: Value) -> Value {
 fn subjects(result: &QueryResult) -> Vec<String> {
     let symbols = match result.answer.as_ref().unwrap() {
         Answer::Definitions { symbols } => symbols,
-        Answer::References { subjects, .. } => subjects,
+        Answer::References { subjects, .. } | Answer::Callers { subjects, .. } => subjects,
         Answer::Search { .. } => unreachable!(),
     };
     let id = |s: &Symbol| format!("{}#{}", s.citation.path, s.qualified_name);

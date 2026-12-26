@@ -254,6 +254,23 @@ pub fn citations(result: &QueryResult) -> Vec<&Citation> {
             }));
             all.extend(sites.iter().map(|s| &s.citation));
         }
+        Answer::Callers {
+            subjects,
+            callers,
+            values,
+        } => {
+            for symbol in subjects.iter().chain(callers.iter().map(|c| &c.symbol)) {
+                all.push(&symbol.citation);
+                all.extend(symbol.declarations.iter().map(|d| &d.citation));
+            }
+            all.extend(
+                callers
+                    .iter()
+                    .flat_map(|c| &c.sites)
+                    .map(|s| &s.site.citation),
+            );
+            all.extend(values.iter().map(|v| &v.citation));
+        }
         Answer::Search { matches } => all.extend(matches.iter().map(|m| &m.citation)),
     }
     all.extend(gap_sites(result).into_iter().map(|site| &site.citation));
@@ -265,6 +282,7 @@ pub fn gap_sites(result: &QueryResult) -> Vec<&TextMatch> {
     let reasons = &result.completeness.as_ref().unwrap().reasons;
     let sites = reasons.iter().flat_map(|gap| match gap {
         Gap::UnresolvedSites { sites, .. }
+        | Gap::OutsideScope { sites, .. }
         | Gap::ComputedLoad { sites, .. }
         | Gap::ComputedMember { sites, .. } => sites.as_slice(),
         _ => &[],
