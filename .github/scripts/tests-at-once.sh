@@ -22,9 +22,21 @@ trap 'rm -rf "$work"' EXIT
 jq -r 'select(.reason == "compiler-artifact" and .profile.test and .executable != null)
     | [.executable, .manifest_path, .target.src_path,
        (if .target.kind == ["test"] then "" else "unittests " end)] | join("\t")' \
-  "$work/built.json" | tr -d '\r' | tr '\\' '/' |
-  awk -F '\t' -v OFS='\t' '{ sub(/\/Cargo\.toml$/, "", $2); sub("^" $2 "/", "", $3); print }' \
-  > "$work/programs"
+  "$work/built.json" | tr -d '\r' | tr '\\' '/' > "$work/listed"
+
+# Cargo's description of the workspace says which test programs there are. Each has to be
+# among those just built, so that a change to the filter above cannot drop one unseen.
+cargo metadata --locked --no-deps --format-version 1 |
+  jq -r '.packages[].targets[]
+    | select(.test and (."required-features" // [] | length == 0)) | .src_path' |
+  tr -d '\r' | tr '\\' '/' | sort > "$work/expected"
+if ! cut -f3 "$work/listed" | sort | diff "$work/expected" -; then
+  echo "error: the test programs built are not those of the workspace (< expected, > built)"
+  exit 1
+fi
+
+awk -F '\t' -v OFS='\t' '{ sub(/\/Cargo\.toml$/, "", $2); sub("^" $2 "/", "", $3); print }' \
+  "$work/listed" > "$work/programs"
 count=$(wc -l < "$work/programs")
 test "$count" -gt 0
 
