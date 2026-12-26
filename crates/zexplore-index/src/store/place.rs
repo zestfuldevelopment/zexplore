@@ -131,13 +131,19 @@ fn lock(index: &Path, wait: Duration, budget: Option<&Budget>) -> Result<(InUse,
         Err(e) => return Err(e.into()),
     };
     let start = Instant::now();
+    let mut waited = false;
     loop {
         if budget.is_some_and(|budget| budget.stop().is_some()) {
-            return Err(OpenError::Stopped);
+            return Err(if waited {
+                OpenError::Locked
+            } else {
+                OpenError::Stopped
+            });
         }
         match file.try_lock_shared() {
             Ok(()) => break,
             Err(TryLockError::WouldBlock) => {
+                waited = true;
                 let left = wait.saturating_sub(start.elapsed());
                 let left = budget.map_or(left, |budget| budget.remaining(left));
                 if left.is_zero() {
