@@ -1417,7 +1417,9 @@ impl Work<'_> {
     }
 
     fn type_only(&mut self, site: &StoredSite) -> Result<bool, Stop> {
-        if site.kind != EdgeKind::References || !self.is_current(&site.path) {
+        if !matches!(site.kind, EdgeKind::References | EdgeKind::Implements)
+            || !self.is_current(&site.path)
+        {
             return Ok(false);
         }
         let Some(types) = &mut self.caller_types else {

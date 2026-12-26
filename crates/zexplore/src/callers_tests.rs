@@ -585,3 +585,24 @@ fn exp_cov_002_metadata_keeps_a_call_under_another_name_open() {
         check_empty(&r);
     }
 }
+
+#[test]
+fn exp_cov_002_implements_is_a_type_and_extends_reads_a_class_value() {
+    for clause in ["implements", "extends"] {
+        let ts = format!(
+            "class Parser {{}}\nclass A {clause} Parser {{}}\nfunction unknown(f: any) {{ f(); }}\n"
+        );
+        let p = resolved("heritage", &[("a.ts", &ts)]);
+        let refs = p.ask(references("Parser"));
+        assert_eq!(refs.status, Status::Partial);
+        let result = ask(&p, references("Parser"), 1);
+        assert!(hits(&result).is_empty());
+        assert_eq!(
+            result.status == Status::Complete,
+            clause == "implements",
+            "{clause} {:?}",
+            gaps(&result)
+        );
+        check_empty(&result);
+    }
+}
