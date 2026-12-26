@@ -278,6 +278,59 @@ fn exp_cov_002_expand_only_current_symbols_inside_the_scope() {
 }
 
 #[test]
+fn exp_cov_002_zexp_186_file_gaps_leave_outgoing_uncertainty_separate() {
+    let source = "def load(callback): callback()\ndef loads(): pass\ndef run(): load(loads)\n";
+    for (file, reason) in [
+        (Some(("script.sh", "true\n")), "unsupported_files"),
+        (Some(("broken.py", "def (\n")), "parse_errors"),
+        (None, "skipped_files"),
+    ] {
+        let mut files = vec![("a.py", source)];
+        files.extend(file);
+        let p = resolved(reason, &files);
+        let mut request = in_file("run", "a.py");
+        if file.is_none() {
+            request = with(request, "scope", json!(["a.py", "missing.py"]));
+        }
+
+        let direct = outgoing(&p, request.clone(), 1);
+        assert_eq!(direct.status, Status::Partial, "{reason}");
+        assert_eq!(codes(&direct), [reason]);
+        assert_eq!(hits(&direct).len(), 1);
+        let hit = &hits(&direct)[0];
+        assert_eq!(id(&hit.symbol), "a.py#load");
+        assert_eq!(hit.sites[0].site.evidence.class, EvidenceClass::Syntactic);
+
+        let expanded = outgoing(&p, request, 2);
+        assert_eq!(expanded.status, Status::Partial, "{reason}");
+        assert_eq!(codes(&expanded), [reason, "unresolved_sites"]);
+        assert_eq!(unresolved(&expanded), (vec!["a.py:1:21".into()], 1));
+    }
+
+    let p = resolved(
+        "inferred-with-unsupported-file",
+        &[
+            ("a.py", "import service\ndef run(): service.load()\n"),
+            ("service.py", "def load(): pass\ndef loads(): pass\n"),
+            ("patch.py", "import service\nservice.load = service.loads\n"),
+            ("script.sh", "true\n"),
+        ],
+    );
+    let inferred = outgoing(&p, in_file("run", "a.py"), 1);
+    assert_eq!(inferred.status, Status::Partial);
+    assert_eq!(codes(&inferred), ["unsupported_files", "unresolved_sites"]);
+    let [hit] = hits(&inferred) else {
+        panic!("{inferred:?}");
+    };
+    assert_eq!(id(&hit.symbol), "service.py#load");
+    let [call] = hit.sites.as_slice() else {
+        panic!("{hit:?}");
+    };
+    assert_eq!(call.site.evidence.class, EvidenceClass::Inferred);
+    assert_eq!(unresolved(&inferred), (vec!["a.py:2:20".into()], 1));
+}
+
+#[test]
 fn exp_cov_003_the_limit_counts_the_subject_each_symbol_and_each_call() {
     let p = resolved(
         "limits",
