@@ -4,10 +4,12 @@
 use super::OpenError;
 use super::outside::{self, OutsideImport};
 use crate::budget::Budget;
+use crate::data::{identifiers, is_in_name};
 use crate::snapshot::Sha256;
 use crate::worktree::{Entry, sha256};
 use rusqlite::{Connection, OptionalExtension, Params, Row, Statement, Transaction, params};
 use std::collections::{BTreeMap, BTreeSet};
+use std::ops::Range;
 use unicode_normalization::UnicodeNormalization;
 use zexplore_syntax::edges::{Edge, EdgeKind, Outcome, Reason, Target};
 use zexplore_syntax::evidence::EvidenceClass;
@@ -15,6 +17,7 @@ use zexplore_syntax::facts::{
     Declaration, Definition, FileFacts, Gaps, Import, Language, Lines, Position, SymbolKind, Token,
 };
 use zexplore_syntax::resolve::FolderUse;
+use zexplore_syntax::written::{Filed, NAMED, Spot, Text, What};
 
 /// References between rows are checked at the commit, so files can be written in any order and an
 /// update that leaves an edge without its target publishes nothing.
@@ -205,6 +208,19 @@ CREATE TABLE IF NOT EXISTS whole_name(
     PRIMARY KEY (file, name)
 ) WITHOUT ROWID;
 CREATE INDEX IF NOT EXISTS whole_name_name ON whole_name(name);
+-- Where a code file writes a name, so that a question about that name need not read the file.
+CREATE TABLE IF NOT EXISTS written(
+    name INTEGER NOT NULL,
+    file INTEGER NOT NULL REFERENCES file DEFERRABLE INITIALLY DEFERRED,
+    places BLOB NOT NULL,
+    PRIMARY KEY (name, file)
+) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS written_file ON written(file);
+-- Where the names stand that a TypeScript file makes its default export.
+CREATE TABLE IF NOT EXISTS default_export(
+    file INTEGER PRIMARY KEY REFERENCES file DEFERRABLE INITIALLY DEFERRED,
+    places BLOB NOT NULL
+);
 ";
 
 // Stored as positions in these lists, so only ever append.
@@ -293,6 +309,236 @@ fn writes_constructor(facts: &FileFacts) -> bool {
             .chain(&facts.replaced_properties)
             .chain(facts.scopes.iter().flat_map(|s| &s.reassigned))
             .any(|name| hook(name))
+}
+
+/// What a name is filed under: the first 6 bytes of its digest, so that no name is stored. Most are
+/// the whole texts of strings, which no question asks for, but a question could. Two names with one
+/// key would add places to a question, never take one away.
+fn filed_as(name: &str) -> i64 {
+    let digest = sha256(name.as_bytes());
+    let digits = &digest.as_str()[..KEY_DIGITS];
+    i64::from_str_radix(digits, 16).expect("a digest is written in hexadecimal")
+}
+
+/// This crate's own tests keep one byte, so that names share a key often.
+const KEY_DIGITS: usize = if cfg!(test) { 2 } else { 12 };
+
+/// The names that a question may look up to find these places. A word outside ASCII is also under
+/// its identifiers, which Python compares in the form NFKC, and one with a character that is only
+/// named is also under that character. [`written`] looks them up.
+fn by_name(filed: &Filed) -> BTreeMap<i64, Vec<Spot>> {
+    let mut found: BTreeMap<i64, Vec<Spot>> = BTreeMap::new();
+    for (name, spots) in &filed.names {
+        let mut names = BTreeSet::from([filed_as(name)]);
+        if !name.is_ascii() && name.chars().all(is_in_name) {
+            names.extend(identifiers(name).iter().map(|name| filed_as(name)));
+        }
+        if name.contains(NAMED) {
+            names.insert(filed_as(&NAMED.to_string()));
+        }
+        for under in names {
+            found.entry(under).or_default().extend(spots);
+        }
+    }
+    for spots in found.values_mut() {
+        spots.sort_by_key(|spot| spot.at);
+        spots.dedup();
+    }
+    found
+}
+
+/// The places in each file that are filed under one of the names, and under the names they may be
+/// meant by. `names` has the identifiers of its names outside ASCII already. The bytes of a place
+/// say whether it really has one of them.
+pub(super) fn written(
+    db: &Connection,
+    names: &BTreeSet<String>,
+) -> Result<BTreeMap<String, Vec<Spot>>, OpenError> {
+    let mut keys: BTreeSet<i64> = names.iter().map(|name| filed_as(name)).collect();
+    if names.iter().any(|name| !name.is_ascii()) {
+        keys.insert(filed_as(&NAMED.to_string()));
+    }
+    let mut select = db.prepare_cached(
+        "SELECT path, places FROM written JOIN file ON file.id = written.file
+             WHERE written.name = ?",
+    )?;
+    let mut found: BTreeMap<String, Vec<Spot>> = BTreeMap::new();
+    for key in keys {
+        let mut rows = select.query([key])?;
+        while let Some(row) = rows.next()? {
+            let path: String = row.get(0)?;
+            let places: Vec<u8> = row.get(1)?;
+            found
+                .entry(path)
+                .or_default()
+                .extend(unpack_places(&places)?);
+        }
+    }
+    Ok(found)
+}
+
+/// Where the file's default export names stand, as [`default_exports`] would say.
+///
+/// [`default_exports`]: zexplore_syntax::written::default_exports
+pub(super) fn default_export_places(
+    db: &Connection,
+    path: &str,
+) -> Result<Vec<Range<Position>>, OpenError> {
+    let places: Option<Vec<u8>> = db
+        .prepare_cached(
+            "SELECT places FROM default_export JOIN file ON file.id = default_export.file
+             WHERE path = ?",
+        )?
+        .query_row([path], |row| row.get(0))
+        .optional()?;
+    places.map_or(Ok(vec![]), |places| unpack_ranges(&places))
+}
+
+fn varint(out: &mut Vec<u8>, mut n: u32) {
+    while n >= 128 {
+        out.push(n as u8 | 128);
+        n >>= 7;
+    }
+    out.push(n as u8);
+}
+
+fn read_varint(bytes: &mut &[u8]) -> Result<u32, OpenError> {
+    let mut n = 0;
+    for shift in (0..32).step_by(7) {
+        let (&byte, rest) = bytes.split_first().ok_or_else(|| damaged("a cut number"))?;
+        *bytes = rest;
+        n |= u32::from(byte & 127) << shift;
+        if byte < 128 {
+            return Ok(n);
+        }
+    }
+    Err(damaged("a number that is too long"))
+}
+
+/// Stored as positions in these lists, so only ever append. An import path has its own.
+const WHATS: [What; 11] = [
+    What::Naming,
+    What::NamingMember,
+    What::Declares,
+    What::DeclaresType,
+    What::Type,
+    What::Member,
+    What::VariableAndKey,
+    What::NotFollowed,
+    What::Signature,
+    What::Key,
+    What::Code,
+];
+const IMPORT_PATH: u8 = 15;
+const TEXTS: [Text; 6] = [
+    Text::Word,
+    Text::DefaultImport,
+    Text::String {
+        raw: false,
+        annotated: false,
+    },
+    Text::String {
+        raw: true,
+        annotated: false,
+    },
+    Text::String {
+        raw: false,
+        annotated: true,
+    },
+    Text::String {
+        raw: true,
+        annotated: true,
+    },
+];
+
+/// Each place as its line after the one before, its column, what stands there and how the name is
+/// read, its length, and for an import path where the statement starts and ends. `spots` are in
+/// source order.
+pub(super) fn pack_places(spots: &[Spot]) -> Vec<u8> {
+    let (mut out, mut line) = (vec![], 0);
+    for spot in spots {
+        varint(&mut out, spot.at.line - line);
+        line = spot.at.line;
+        varint(&mut out, spot.at.column);
+        let what = match spot.what {
+            What::ImportPath { .. } => IMPORT_PATH,
+            what => WHATS.iter().position(|w| *w == what).expect("listed") as u8,
+        };
+        let text = TEXTS.iter().position(|t| *t == spot.text).expect("listed") as u8;
+        out.push(what | text << 4);
+        varint(&mut out, spot.length);
+        if let What::ImportPath { first, last } = spot.what {
+            for n in [first.line, first.column, last.line, last.column] {
+                varint(&mut out, n);
+            }
+        }
+    }
+    out
+}
+
+pub(super) fn unpack_places(mut bytes: &[u8]) -> Result<Vec<Spot>, OpenError> {
+    let (mut spots, mut line) = (vec![], 0u32);
+    let bytes = &mut bytes;
+    while !bytes.is_empty() {
+        let after = read_varint(bytes)?;
+        line = line
+            .checked_add(after)
+            .ok_or_else(|| damaged("a line that is too far"))?;
+        let column = read_varint(bytes)?;
+        let (&kind, rest) = bytes.split_first().ok_or_else(|| damaged("a cut place"))?;
+        *bytes = rest;
+        let text = TEXTS.get(usize::from(kind >> 4));
+        let text = *text.ok_or_else(|| damaged("an unknown kind of text"))?;
+        let length = read_varint(bytes)?;
+        let what = match kind & 15 {
+            IMPORT_PATH => {
+                let mut position = || {
+                    let line = read_varint(bytes)?;
+                    let column = read_varint(bytes)?;
+                    Ok::<_, OpenError>(Position { line, column })
+                };
+                What::ImportPath {
+                    first: position()?,
+                    last: position()?,
+                }
+            }
+            what => *WHATS
+                .get(usize::from(what))
+                .ok_or_else(|| damaged("an unknown kind of place"))?,
+        };
+        let at = Position { line, column };
+        spots.push(Spot {
+            at,
+            length,
+            what,
+            text,
+        });
+    }
+    Ok(spots)
+}
+
+pub(super) fn pack_ranges(ranges: &[Range<Position>]) -> Vec<u8> {
+    let mut out = vec![];
+    for range in ranges {
+        let (first, last) = (range.start, range.end);
+        for n in [first.line, first.column, last.line, last.column] {
+            varint(&mut out, n);
+        }
+    }
+    out
+}
+
+pub(super) fn unpack_ranges(mut bytes: &[u8]) -> Result<Vec<Range<Position>>, OpenError> {
+    let mut ranges = vec![];
+    while !bytes.is_empty() {
+        let mut position = || {
+            let line = read_varint(&mut bytes)?;
+            let column = read_varint(&mut bytes)?;
+            Ok::<_, OpenError>(Position { line, column })
+        };
+        ranges.push(position()?..position()?);
+    }
+    Ok(ranges)
 }
 
 fn pack(facts: &FileFacts) -> Vec<u8> {
@@ -437,6 +683,24 @@ impl Update<'_> {
         id.ok_or_else(|| OpenError::Rejected(format!("{path} is not in this snapshot")))
     }
 
+    /// Files where a code file writes each name, and its default exports. [`Self::put_file`] has
+    /// removed what was there.
+    pub fn put_written(&self, path: &str, filed: &Filed) -> Result<(), OpenError> {
+        let id = self.file_id(path)?;
+        let mut insert = self
+            .0
+            .prepare_cached("INSERT INTO written VALUES (?, ?, ?)")?;
+        for (name, spots) in by_name(filed) {
+            insert.execute(params![name, id, pack_places(&spots)])?;
+        }
+        if !filed.default_exports.is_empty() {
+            self.0
+                .prepare_cached("INSERT INTO default_export VALUES (?, ?)")?
+                .execute(params![id, pack_ranges(&filed.default_exports)])?;
+        }
+        Ok(())
+    }
+
     fn clear(&self, file: i64, tables: &[&str]) -> Result<(), OpenError> {
         for table in tables {
             self.0
@@ -508,6 +772,8 @@ impl Update<'_> {
             "own_export",
             "star",
             "erased",
+            "written",
+            "default_export",
         ];
         self.clear(id, &by_file)?;
         let modules = facts.map(|facts| &*facts.modules);
@@ -750,6 +1016,8 @@ impl Update<'_> {
             "own_export",
             "star",
             "erased",
+            "written",
+            "default_export",
             "outside_import",
             "folder_use",
             "builtin_method_wrapper",

@@ -32,6 +32,8 @@ mod passed_on;
 mod passed_on_forms;
 #[path = "records_tests.rs"]
 mod records;
+#[path = "rows_tests.rs"]
+mod rows;
 #[path = "../../zexplore-index/src/scratch.rs"]
 pub(crate) mod scratch;
 #[path = "search_tests.rs"]

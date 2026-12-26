@@ -12,6 +12,7 @@ use std::collections::HashSet;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use std::ops::ControlFlow;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use tree_sitter::{Node, ParseOptions, Parser, Tree};
 
@@ -21,6 +22,7 @@ use crate::facts::{
     Lines, ModuleUses, Position, Qualifier, Scope, ScopeId, ScopeKind, Site, SiteKind, SymbolKind,
     Token,
 };
+use crate::written::{self, Filed};
 
 /// How deep the walkers follow the parse tree. Parts below this are counted and left out.
 const MAX_DEPTH: u32 = 1000;
@@ -104,27 +106,28 @@ pub fn extract(grammar: Grammar, source: &[u8]) -> FileFacts {
 /// [`extract`] for many files, in their order, on one thread. Starting a thread for each file
 /// costs seconds on a large repository.
 pub fn extract_all(files: &[(Grammar, &[u8])]) -> Vec<FileFacts> {
-    extract_batch(files, None).expect("extraction without a limit returns facts")
+    on_walker_thread(|| {
+        let one = |(grammar, source): &(Grammar, &[u8])| on_this_thread(*grammar, source, None);
+        let facts: Option<Vec<_>> = files.iter().map(one).collect();
+        facts.expect("extraction without a limit returns facts")
+    })
 }
 
-/// Like [`extract_all`], with a check before each file and during its parse. Discards the entire
-/// batch if the check asks to stop.
-pub fn extract_while(
+/// [`extract_all`], with what each file writes where, from the same trees. It asks `keep_going`
+/// before each file, during its parse and along the way, and gives nothing at all once that says
+/// no.
+pub fn extract_filed_while(
     files: &[(Grammar, &[u8])],
     keep_going: &(dyn Fn() -> bool + Sync),
-) -> Option<Vec<FileFacts>> {
-    extract_batch(files, Some(keep_going))
-}
-
-fn extract_batch(
-    files: &[(Grammar, &[u8])],
-    keep_going: Option<&(dyn Fn() -> bool + Sync)>,
-) -> Option<Vec<FileFacts>> {
+) -> Option<Vec<(FileFacts, Filed)>> {
     on_walker_thread(|| {
-        files
-            .iter()
-            .map(|(grammar, source)| on_this_thread(*grammar, source, keep_going))
-            .collect()
+        let both = |(grammar, source): &(Grammar, &[u8])| {
+            let tree = parse(*grammar, source, Some(keep_going))?;
+            let facts = facts_of(*grammar, source, &tree, Some(keep_going))?;
+            let filed = written::filed(*grammar, source, &tree, &facts);
+            keep_going().then_some((facts, filed))
+        };
+        files.iter().map(both).collect()
     })
 }
 
@@ -139,13 +142,26 @@ fn on_walker_thread<T: Send>(work: impl FnOnce() -> T + Send) -> T {
     })
 }
 
-fn on_this_thread(
+static PARSES: AtomicU64 = AtomicU64::new(0);
+
+/// How often this process has run a parser over the bytes of a file. Tests of what an update or a
+/// question costs read it, each in a process of its own.
+pub fn parses() -> u64 {
+    PARSES.load(Ordering::Relaxed)
+}
+
+pub(crate) fn count_parse() {
+    PARSES.fetch_add(1, Ordering::Relaxed);
+}
+
+fn parse(
     grammar: Grammar,
     source: &[u8],
     keep_going: Option<&(dyn Fn() -> bool + Sync)>,
-) -> Option<FileFacts> {
+) -> Option<Tree> {
     let checkpoint = || keep_going.is_none_or(|check| check()).then_some(());
     checkpoint()?;
+    count_parse();
     let mut parser = grammar.parser();
     let tree = match keep_going {
         Some(check) => {
@@ -164,8 +180,27 @@ fn on_this_thread(
             )
         }
         None => parser.parse(source, None),
-    }?;
-    checkpoint()?;
+    };
+    // Without a check to stop it, a parser with a language returns a tree.
+    checkpoint().and(tree)
+}
+
+fn on_this_thread(
+    grammar: Grammar,
+    source: &[u8],
+    keep_going: Option<&(dyn Fn() -> bool + Sync)>,
+) -> Option<FileFacts> {
+    let tree = parse(grammar, source, keep_going)?;
+    facts_of(grammar, source, &tree, keep_going)
+}
+
+fn facts_of(
+    grammar: Grammar,
+    source: &[u8],
+    tree: &Tree,
+    keep_going: Option<&(dyn Fn() -> bool + Sync)>,
+) -> Option<FileFacts> {
+    let checkpoint = || keep_going.is_none_or(|check| check()).then_some(());
     let newlines = source.iter().filter(|&&b| b == b'\n').count();
     let unfinished = usize::from(source.last().is_some_and(|&b| b != b'\n'));
     let mut b = Builder {
@@ -215,7 +250,7 @@ fn on_this_thread(
             dataclasses: Vec::new(),
             metadata_types: BTreeSet::new(),
             gaps: Gaps {
-                parse_errors: count_errors(&tree),
+                parse_errors: count_errors(tree),
                 ..Gaps::default()
             },
         },

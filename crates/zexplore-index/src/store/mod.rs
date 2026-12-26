@@ -21,6 +21,7 @@ pub use tables::{
 };
 use zexplore_syntax::edges::Target;
 use zexplore_syntax::facts::{FileFacts, Position};
+use zexplore_syntax::written::Spot;
 
 /// Older versions can corrupt a WAL database when a checkpoint races a write.
 const OLDEST_SQLITE: i32 = 3_051_003;
@@ -418,6 +419,22 @@ impl View<'_> {
     /// Every edge of one file, in source order. A name in it without one is not known here.
     pub fn edges(&self, path: &str) -> Result<Vec<StoredEdge>, OpenError> {
         tables::edges(&self.tx, path)
+    }
+    /// Where code files may write one of the names, by file. `names` has the identifiers of its
+    /// names outside ASCII already. What is there is to be read from the bytes of the file as
+    /// indexed, with [`zexplore_syntax::written::at_spots`].
+    pub fn written(
+        &self,
+        names: &std::collections::BTreeSet<String>,
+    ) -> Result<std::collections::BTreeMap<String, Vec<Spot>>, OpenError> {
+        tables::written(&self.tx, names)
+    }
+    /// The default exports of a file, as [`zexplore_syntax::written::default_exports`] says them.
+    pub fn default_export_places(
+        &self,
+        path: &str,
+    ) -> Result<Vec<std::ops::Range<Position>>, OpenError> {
+        tables::default_export_places(&self.tx, path)
     }
     /// The methods that this one overrides in its nearest supertypes. Ask again with the result
     /// for those further up.

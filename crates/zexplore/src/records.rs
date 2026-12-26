@@ -58,7 +58,13 @@ impl Wanted {
         Wanted(all)
     }
 
-    fn has(&self, word: &str) -> bool {
+    /// The names, and for one outside ASCII its identifiers too.
+    #[cfg(test)]
+    pub(crate) fn names(&self) -> &BTreeSet<String> {
+        &self.0
+    }
+
+    pub(crate) fn has(&self, word: &str) -> bool {
         if word.is_ascii() || self.0.contains(word) {
             return self.0.contains(word);
         }

@@ -39,9 +39,9 @@ use zexplore_index::worktree::{
 use zexplore_syntax::edges::{EdgeKind, Reason};
 use zexplore_syntax::evidence::{Evidence, EvidenceClass, Producer};
 use zexplore_syntax::facts::{Gaps, Language, Lines, Position, SiteKind, SymbolKind};
-use zexplore_syntax::lang::{Grammar, extract};
+use zexplore_syntax::lang::Grammar;
 use zexplore_syntax::resolve;
-use zexplore_syntax::written::default_values;
+use zexplore_syntax::written::default_exports;
 
 #[path = "callers.rs"]
 mod callers;
@@ -542,22 +542,6 @@ struct Elsewhere {
     unsupported: BTreeSet<String>,
     /// Those that are not in the index.
     skipped: BTreeSet<String>,
-}
-
-/// Where the names stand that a file makes its default export.
-pub fn default_exports(grammar: Grammar, bytes: &[u8]) -> Vec<Range<Position>> {
-    if memchr::memmem::find(bytes, b"default").is_none() {
-        return vec![];
-    }
-    let exports = extract(grammar, bytes).exports.into_iter();
-    let exports = exports.filter(|e| e.exported.text == "default");
-    let only = |at: Position| {
-        let column = at.column + 1;
-        at..Position { column, ..at }
-    };
-    let mut places = default_values(grammar, bytes);
-    places.extend(exports.map(|e| only(e.local.at)));
-    places
 }
 
 /// What is in the listing and has no content in any index. Of two names that collide, the one that

@@ -18,6 +18,7 @@ use zexplore_syntax::evidence::EvidenceClass;
 use zexplore_syntax::facts::{
     Declaration, Definition, Gaps, Language, Lines, Position, SymbolKind, Token,
 };
+use zexplore_syntax::written::{Spot, Text, What};
 
 type Code = (&'static str, FileFacts, Vec<Edge>);
 
@@ -1115,4 +1116,75 @@ fn exp_acc_003_incoming_calls_distinguish_declared_and_candidate_targets() {
             && !c.declared
             && t.as_ref().is_some_and(|t| t.path == "src/config.py")));
     });
+}
+
+#[test]
+fn exp_perf_001_places_are_read_back_as_they_were_packed() {
+    let at = |line, column| Position { line, column };
+    let path = What::ImportPath {
+        first: at(1, 1),
+        last: at(u32::MAX, 200),
+    };
+    let whats = [
+        What::Naming,
+        What::NamingMember,
+        path,
+        What::Declares,
+        What::DeclaresType,
+        What::Type,
+        What::Member,
+        What::VariableAndKey,
+        What::NotFollowed,
+        What::Signature,
+        What::Key,
+        What::Code,
+    ];
+    let texts = [
+        Text::Word,
+        Text::DefaultImport,
+        Text::String {
+            raw: false,
+            annotated: false,
+        },
+        Text::String {
+            raw: true,
+            annotated: false,
+        },
+        Text::String {
+            raw: false,
+            annotated: true,
+        },
+        Text::String {
+            raw: true,
+            annotated: true,
+        },
+    ];
+    let mut spots = vec![];
+    for (n, what) in whats.into_iter().enumerate() {
+        for (m, text) in texts.into_iter().enumerate() {
+            // Lines that go on by nothing, by little and by much.
+            let line = 1 + (n * n * n) as u32 * 1000;
+            let column = 1 + (m as u32) * 3_000_000;
+            let length = 1 << (n + m);
+            spots.push(Spot {
+                at: at(line, column),
+                length,
+                what,
+                text,
+            });
+        }
+    }
+    let packed = tables::pack_places(&spots);
+    assert_eq!(tables::unpack_places(&packed).unwrap(), spots);
+    let cut = tables::unpack_places(&packed[..packed.len() - 1]);
+    assert!(matches!(cut, Err(OpenError::Damaged(_))), "{cut:?}");
+    // A kind that this version does not know.
+    let unknown = tables::unpack_places(&[1, 1, 0x7b, 1]);
+    assert!(matches!(unknown, Err(OpenError::Damaged(_))), "{unknown:?}");
+
+    let ranges = vec![at(1, 1)..at(1, 6), at(2, 300)..at(70_000, 1)];
+    let packed = tables::pack_ranges(&ranges);
+    assert_eq!(tables::unpack_ranges(&packed).unwrap(), ranges);
+    let cut = tables::unpack_ranges(&packed[..packed.len() - 1]);
+    assert!(matches!(cut, Err(OpenError::Damaged(_))), "{cut:?}");
 }

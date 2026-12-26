@@ -5,6 +5,8 @@ use std::collections::BTreeSet;
 use std::fs;
 use std::path::Path;
 use std::sync::atomic::{AtomicU32, Ordering};
+use zexplore_syntax::lang::Grammar;
+use zexplore_syntax::written::{at_spots, written};
 
 #[path = "../../build.rs"]
 #[allow(dead_code)]
@@ -652,7 +654,7 @@ fn exp_fresh_001_edits_that_reach_each_table_equal_a_clean_build() {
         ("web/draw.ts", "function draw() {}\nfunction erase() {}\n"),
         (
             "web/part.ts",
-            "export class Part { draw() {} }\nexport const KEY = \"draw\";\n",
+            "export class Part { draw() {} }\nexport const KEY = \"draw\";\nexport default KEY;\n",
         ),
         (
             "web/low.ts",
@@ -1272,4 +1274,32 @@ fn exp_det_002_decorator_metadata_survives_index_round_trip() {
         let types = view.type_only_sites("app.ts").unwrap();
         assert_eq!(types.contains(&sites[0].name.at), exempt);
     }
+}
+
+/// The test build files a place under one byte of the name's digest, so that of 600 names many
+/// share a key. The bytes at each place say which name it has.
+#[test]
+fn exp_perf_001_a_place_under_a_shared_key_is_not_taken_for_another_name() {
+    let text: String = (0..600).map(|n| format!("w{n} = {n}\n")).collect();
+    let dir = Dir::new(&[("names.py", &text)]);
+    let updater = dir.whole();
+    updater.update(ANY).unwrap();
+    let mut reader = Reader::open(&updater.index, &updater.configuration()).unwrap();
+    let view = reader.view().unwrap();
+    let mut shared = 0;
+    for n in 0..600 {
+        let name = format!("w{n}");
+        let rows = view.written(&BTreeSet::from([name.clone()])).unwrap();
+        let spots = &rows["names.py"];
+        let found = at_spots(Grammar::Python, text.as_bytes(), spots, &|word| {
+            word == name
+        });
+        assert_eq!(
+            found,
+            written(Grammar::Python, text.as_bytes(), &|word| word == name),
+            "{name}"
+        );
+        shared += usize::from(spots.len() > found.len());
+    }
+    assert!(shared > 500, "only {shared} names share a key");
 }
