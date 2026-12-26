@@ -17,27 +17,44 @@ pub(crate) fn closed(root: Node, source: &[u8]) -> Closed {
     let mut bound: BTreeMap<&[u8], bool> = BTreeMap::new();
     let (mut runs_text, mut is_common, mut is_module) = (false, false, false);
     let mut is_decorated = false;
+    let mut ancestors: Vec<Context> = Vec::new();
     each_node(root, |here| {
+        ancestors.truncate(here.around().len());
+        let outer = ancestors.last().copied().unwrap_or_default();
+        let context = outer.child(here);
+        ancestors.push(context);
         let node = here.node;
         match node.kind() {
             "identifier"
             | "shorthand_property_identifier"
             | "shorthand_property_identifier_pattern" => {
-                if is_in_a_type(here) {
+                if context.in_type {
                     return true;
                 }
                 runs_text |= matches!(text(node), b"eval" | b"Function");
                 is_common |= matches!(text(node), b"module" | b"exports");
-                if is_written(here) {
+                if context.written {
                     assigned.insert(text(node));
                 }
-                let uses: &mut Vec<_> = names.entry(text(node)).or_default();
-                uses.push((node, what_use(here)));
+                // Keep a namespace only for one declaration and otherwise
+                // nothing but reads. A second declaration also rules it out.
+                match context.usage {
+                    Use::Read => {}
+                    Use::Namespace => {
+                        names
+                            .entry(text(node))
+                            .and_modify(|n| *n = None)
+                            .or_insert(Some(node));
+                    }
+                    Use::Other => {
+                        names.insert(text(node), None);
+                    }
+                }
             }
             "import_statement" => {
                 is_module = true;
                 // One inside `declare module` binds nothing outside it, and `import type` no value.
-                if !is_at_the_top(here) || is_type_only(node) {
+                if !context.top || is_type_only(node) {
                     return true;
                 }
                 each_node(node, |part| match part.node.kind() {
@@ -71,7 +88,7 @@ pub(crate) fn closed(root: Node, source: &[u8]) -> Closed {
                 };
                 let keyword = statement.node.child(0).map_or("", |c| c.kind());
                 // A `var` in a block is the module's too, so each one counts.
-                if keyword != "var" && !is_at_the_top(statement) {
+                if keyword != "var" && !outer.top {
                     return true;
                 }
                 // What a pattern takes apart is also in `assigned`, so no such name is good.
@@ -88,7 +105,7 @@ pub(crate) fn closed(root: Node, source: &[u8]) -> Closed {
             "decorator" => is_decorated = true,
             "call_expression" => calls.extend(node.child_by_field_name("function")),
             // Whatever else has a name at the top, such as an abstract class, is not known.
-            kind if is_at_the_top(here) => {
+            kind if context.top => {
                 let name = match kind {
                     "import_alias" => node.named_child(0),
                     _ => node.child_by_field_name("name"),
@@ -130,36 +147,21 @@ pub(crate) fn closed(root: Node, source: &[u8]) -> Closed {
         let Some(object) = object.filter(|o| o.kind() == "identifier") else {
             continue;
         };
-        let uses = names.get(text(object)).map(Vec::as_slice).unwrap_or(&[]);
-        // The one declaration, and otherwise nothing but reads of members.
-        let mut declarations = uses.iter().filter(|(_, what)| !matches!(what, Use::Read));
-        let (Some(&(declaration, what)), None) = (declarations.next(), declarations.next()) else {
+        #[cfg(test)]
+        step();
+        let Some(&Some(declaration)) = names.get(text(object)) else {
             continue;
         };
-        if let Use::Namespace = what {
-            let mut first = callee;
-            while let Some(child) = first.child(0) {
-                first = child;
-            }
-            found.calls.push(ClosedCall {
-                at: position(first),
-                namespace: position(declaration),
-            });
+        let mut first = callee;
+        while let Some(child) = first.child(0) {
+            first = child;
         }
+        found.calls.push(ClosedCall {
+            at: position(first),
+            namespace: position(declaration),
+        });
     }
     found
-}
-
-/// Whether the statement is one of the module itself, also behind `export`, so that the name it
-/// binds is what the name means in an export.
-fn is_at_the_top(here: At) -> bool {
-    here.parent()
-        .is_some_and(|parent| match parent.node.kind() {
-            "program" => true,
-            // `namespace N {}` is parsed as an expression.
-            "export_statement" | "expression_statement" => is_at_the_top(parent),
-            _ => false,
-        })
 }
 
 /// Whether `type` is written on an import or on one name of it.
@@ -168,59 +170,69 @@ fn is_type_only(node: Node) -> bool {
     node.children(&mut cursor).any(|part| part.kind() == "type")
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Default)]
 enum Use {
     /// `x.name` or `x[key]`, where nothing is written there.
     Read,
     /// `import * as x`
     Namespace,
+    #[default]
     Other,
 }
 
-fn what_use(here: At) -> Use {
-    let Some(parent) = here.parent() else {
-        return Use::Other;
-    };
-    let is = |field: &str| parent.node.child_by_field_name(field) == Some(here.node);
-    match parent.node.kind() {
-        "member_expression" | "subscript_expression" if is("object") && !is_written(parent) => {
-            Use::Read
-        }
-        // `(x as any)[key]`
-        "parenthesized_expression" | "as_expression" | "non_null_expression" => what_use(parent),
-        "namespace_import" => Use::Namespace,
-        _ => Use::Other,
-    }
+/// Carry these facts down the tree. Walking back through every enclosing
+/// type or wrapper for each name can take quadratic time on nested TSX.
+#[derive(Clone, Copy, Default)]
+struct Context {
+    top: bool,
+    in_type: bool,
+    written: bool,
+    usage: Use,
 }
 
-/// Whether the place is written to or deleted, also as a part of a pattern.
-fn is_written(here: At) -> bool {
-    let Some(parent) = here.parent() else {
-        return false;
-    };
-    let is = |field: &str| parent.node.child_by_field_name(field) == Some(here.node);
-    match parent.node.kind() {
-        "assignment_expression" | "augmented_assignment_expression" | "for_in_statement" => {
-            is("left")
+impl Context {
+    fn child(self, here: At) -> Self {
+        let Some(parent) = here.parent() else {
+            return Self::default();
+        };
+        let parent = parent.node;
+        let kind = parent.kind();
+        let is = |field: &str| parent.child_by_field_name(field) == Some(here.node);
+        // `namespace N {}` is parsed as an expression.
+        let top = kind == "program"
+            || self.top && matches!(kind, "export_statement" | "expression_statement");
+        let in_type = self.in_type || matches!(kind, "type_query" | "type_annotation");
+        let (written, usage) = match kind {
+            // A wrapper carries both a write and a read, as in `(x as any)[key]`.
+            "parenthesized_expression" | "as_expression" | "non_null_expression" => {
+                (self.written, self.usage)
+            }
+            "member_expression" | "subscript_expression" if !self.written && is("object") => {
+                (false, Use::Read)
+            }
+            "namespace_import" => (false, Use::Namespace),
+            "assignment_expression"
+            | "augmented_assignment_expression"
+            | "for_in_statement"
+            | "object_assignment_pattern"
+            | "assignment_pattern" => (is("left"), Use::Other),
+            "update_expression" | "array_pattern" | "rest_pattern" | "object_pattern" => {
+                (true, Use::Other)
+            }
+            "unary_expression" => (
+                parent.child(0).is_some_and(|c| c.kind() == "delete"),
+                Use::Other,
+            ),
+            "pair_pattern" => (is("value"), Use::Other),
+            _ => (false, Use::Other),
+        };
+        Self {
+            top,
+            in_type,
+            written,
+            usage,
         }
-        "update_expression" | "array_pattern" | "rest_pattern" => true,
-        "unary_expression" => parent.node.child(0).is_some_and(|c| c.kind() == "delete"),
-        "pair_pattern" => is("value"),
-        "object_assignment_pattern" | "assignment_pattern" => is("left"),
-        "object_pattern" => true,
-        "parenthesized_expression" | "as_expression" | "non_null_expression" => is_written(parent),
-        _ => false,
     }
-}
-
-fn is_in_a_type(mut here: At) -> bool {
-    while let Some(parent) = here.parent() {
-        if matches!(parent.node.kind(), "type_query" | "type_annotation") {
-            return true;
-        }
-        here = parent;
-    }
-    false
 }
 
 fn unwrapped(mut node: Node) -> Node {
@@ -237,7 +249,8 @@ fn unwrapped(mut node: Node) -> Node {
     node
 }
 
-/// Whether `this` or `super` stands anywhere in the node.
+/// Whether `this` or `super` stands anywhere in the node. Only top-level
+/// declarations and default exports ask this, never each nested function.
 fn uses_this(node: Node) -> bool {
     let mut found = false;
     each_node(node, |here| {
@@ -310,8 +323,79 @@ fn is_closed_export(export: Node, offers_only: &impl Fn(Node) -> bool) -> bool {
 }
 
 #[cfg(test)]
+thread_local! {
+    pub(crate) static STEPS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+pub(crate) fn step() {
+    STEPS.set(STEPS.get() + 1);
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
+
+    /// EXP-COV-002, EXP-COV-003, ZEXP-116. Count node visits, parent steps
+    /// and receiver lookups. A second walk per ancestor or use would quadruple
+    /// the work. No timing threshold depends on the host.
+    #[test]
+    fn exp_cov_002_closed_walk_scales_with_depth_and_width() {
+        let measure = |source: String, calls: usize| {
+            let mut parser = tree_sitter::Parser::new();
+            parser
+                .set_language(&tree_sitter_typescript::LANGUAGE_TSX.into())
+                .unwrap();
+            let tree = parser.parse(&source, None).unwrap();
+            assert!(!tree.root_node().has_error());
+            STEPS.set(0);
+            let result = closed(tree.root_node(), source.as_bytes());
+            assert_eq!(result.calls.len(), calls);
+            STEPS.get()
+        };
+        let samples = [128, 256].map(|n| {
+            let tags = format!(
+                "export const view = {}0{};",
+                "<Row>".repeat(n),
+                "</Row>".repeat(n)
+            );
+            let calls = format!(
+                "import * as all from './lib';\n{}",
+                "all[key]();\n".repeat(n)
+            );
+            let functions = format!(
+                "export function load() {{{}0{} }}",
+                "var next = () => { ".repeat(n),
+                " };".repeat(n)
+            );
+            [measure(tags, 0), measure(calls, n), measure(functions, 0)]
+        });
+        for (small, large) in samples[0].into_iter().zip(samples[1]) {
+            assert!(small > 0 && large * 2 <= small * 5, "{samples:?}");
+        }
+    }
+
+    /// EXP-COV-003: load is the caller. loadLine is a distinct value. Names
+    /// inside nested annotations and queries do not write to or pass on all.
+    #[test]
+    fn exp_cov_003_type_context_ends_before_the_next_value() {
+        let mut parser = tree_sitter::Parser::new();
+        parser
+            .set_language(&tree_sitter_typescript::LANGUAGE_TYPESCRIPT.into())
+            .unwrap();
+        let source = "import * as all from './lib';\nexport function load(k: keyof typeof all) { all[k](); }\nexport function loadLine() {}";
+        for (tail, expected) in [
+            ("", 1),
+            ("\nregister(all);", 0),
+            ("\n(all as any).load = loadLine;", 0),
+        ] {
+            let body = format!("{source}{tail}");
+            let tree = parser.parse(&body, None).unwrap();
+            assert!(!tree.root_node().has_error());
+            let result = closed(tree.root_node(), body.as_bytes());
+            assert_eq!(result.calls.len(), expected, "{body}");
+        }
+    }
 
     /// EXP-COV-003, ZEXP-116: what binds a name and what does not. The resolver keeps some of
     /// these calls open for reasons of its own, so they are asked here.
