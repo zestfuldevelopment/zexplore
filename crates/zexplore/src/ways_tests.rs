@@ -2055,6 +2055,7 @@ fn exp_cov_002_exp_cov_003_zexp_181_globals_that_reach_the_function_hide_no_call
     let with_main = "class SPACE:\n    @staticmethod\n    def main():\n        pass\n\n    \
                      @staticmethod\n    def GO():\n        return 1\n";
     let taken = "from app.first import SPACE\nfrom app.third import TAKE\n";
+    let beside = "def GO():\n    return 1\ndef main():\n    pass\n";
     let case = |name: &str, first: String, third: &str, second: Option<String>| {
         let mut files = vec![
             ("app/first.py".to_owned(), first),
@@ -2104,6 +2105,38 @@ fn exp_cov_002_exp_cov_003_zexp_181_globals_that_reach_the_function_hide_no_call
             "under another name of the module",
             format!("{with_main}OTHER = SPACE.GO\n"),
             "from app.first import SPACE\nf = SPACE.main.__globals__[input()]\nf()\n",
+            None,
+        ),
+        // Nothing here names the function, so only the read of `__globals__` keeps these open.
+        case(
+            "beside a function, imported",
+            beside.into(),
+            "from app.first import main\nf = main.__globals__[input()]\nf()\n",
+            None,
+        ),
+        case(
+            "beside a function, through the module",
+            beside.into(),
+            "import app.first as m\nf = m.main.__globals__[input()]\nf()\n",
+            None,
+        ),
+        case(
+            "beside a function, with get",
+            beside.into(),
+            "from app.first import main\nf = main.__globals__.get(input())\nf()\n",
+            None,
+        ),
+        case(
+            "beside a function that is given",
+            beside.into(),
+            "def TAKE(o):\n    f = o.__globals__[input()]\n    f()\n",
+            Some("from app.first import main\nfrom app.third import TAKE\nTAKE(main)\n".into()),
+        ),
+        case(
+            "beside a function, every value",
+            beside.into(),
+            "from app.first import main\nfor f in list(main.__globals__.values()):\n    \
+             if callable(f):\n        f()\n",
             None,
         ),
     ];
