@@ -168,7 +168,7 @@ Stdout carries one result as one JSON line. Stderr carries one JSON object per l
 | `terminal` | The same IDs and the `status` from the stdout result |
 | `diagnostic` | A `code` and possibly numbers or fixed words, with no text from the repository, Git or the request |
 
-Use the stdout result as the outcome. Exit 0 means complete or partial, 1 means failed or denied, 2 means a usage or launch error, and 3 means the result could not be written. Exit 130 is reserved for a cancelled result.
+Use the stdout result as the outcome. Exit 0 means complete or partial, 1 means failed or denied, 2 means a usage or launch error, and 3 means the result could not be written. Exit 130 is reserved for a cancelled result. Any other exit code leaves the request outcome unknown.
 
 The first CLI increment applies the result cap and starts a wall clock on acceptance, with a 60,000 ms default launch limit. The deadline is checked during the initial worktree comparison and between update and answer. The engine uses the remaining duration at its existing checks. The next increment covers blocking work, writes and interrupts across the request. Until byte accounting covers the whole request, `bytes_read` is `unsupported` and accepted requests report it as unknown.
 

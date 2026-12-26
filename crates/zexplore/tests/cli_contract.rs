@@ -160,6 +160,43 @@ fn exp_api_001_and_002_standalone_cli_contract() {
     );
 }
 
+#[cfg(unix)]
+#[test]
+fn exp_api_001_cli_resolves_root_and_index_symlinks() {
+    use std::os::unix::fs::symlink;
+
+    let scratch = Scratch::new();
+    let root = scratch.0.join("worktree");
+    let index = scratch.0.join("index");
+    symlink(&root, scratch.0.join("linked-worktree")).unwrap();
+    let mut case: Case = serde_json::from_value(json!({
+        "id": "root-and-index-symlinks",
+        "stdin": r#"{"version":1,"operation":"definitions","target":{"name":"load"}}"#,
+        "argv": ["query", "--root", "$SCRATCH/linked-worktree", "--index-dir", "$SCRATCH/index"],
+    }))
+    .unwrap();
+    let accepted = run_case(&case, &root, &index);
+    assert_eq!(accepted.status.code(), Some(0), "{accepted:?}");
+    let result = json_lines(&accepted.stdout, &case.id);
+    let expected: Value = serde_json::from_str(EXPECTED).unwrap();
+    check_answer(
+        &result[0],
+        &expected["success"]["definitions-exact-name"],
+        &case.id,
+    );
+    assert!(index.is_dir());
+
+    case.argv.as_mut().unwrap()[4] = "$SCRATCH/linked-worktree/inside-index".into();
+    let rejected = run_case(&case, &root, &index);
+    assert_eq!(rejected.status.code(), Some(2), "{rejected:?}");
+    assert!(rejected.stdout.is_empty());
+    assert_eq!(
+        json_lines(&rejected.stderr, &case.id),
+        [json!({"event": "diagnostic", "version": 1, "code": "index_directory"}),]
+    );
+    assert!(!root.join("inside-index").exists());
+}
+
 fn run_case(case: &Case, root: &Path, index: &Path) -> Output {
     fs::create_dir_all(root).unwrap();
     for (path, bytes) in [
