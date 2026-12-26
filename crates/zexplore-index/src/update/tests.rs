@@ -943,7 +943,13 @@ fn exp_fresh_004_a_check_that_runs_out_of_time_says_so_and_changes_nothing() {
     };
     let now = Instant::now();
     let stopped = updater.update(allowed(now));
-    let is_stopped = matches!(stopped, Err(UpdateError::List(ListError::Stopped)));
+    let is_stopped = matches!(
+        stopped,
+        Err(UpdateError::Stopped {
+            reason: Stopped::Wall,
+            ..
+        })
+    );
     assert!(is_stopped, "{stopped:?}");
     assert_eq!(rows(&updater.index), before);
     let later = now + std::time::Duration::from_secs(600);
@@ -967,7 +973,16 @@ fn exp_res_004_an_update_that_runs_out_of_time_after_comparison_preserves_the_in
     let stopped = updater.update_after(allowed, || {
         std::thread::sleep(deadline.saturating_duration_since(Instant::now()));
     });
-    assert!(matches!(stopped, Err(UpdateError::Stopped)), "{stopped:?}");
+    assert!(
+        matches!(
+            stopped,
+            Err(UpdateError::Stopped {
+                reason: Stopped::Wall,
+                had_index: Some(true)
+            })
+        ),
+        "{stopped:?}"
+    );
     assert_eq!(rows(&updater.index), before);
     assert_eq!(updater.update(ANY).unwrap().generation, generation + 1);
 }
@@ -986,14 +1001,27 @@ fn exp_res_004_a_stop_before_commit_rolls_back_the_generation() {
     let stopped = writer.publish_checked(
         &snapshot,
         None,
-        None,
         |update| {
             update.remove_file("app/config.py")?;
             Ok(())
         },
-        || Err(UpdateError::Stopped),
+        || {
+            Err(UpdateError::Stopped {
+                reason: Stopped::Wall,
+                had_index: Some(true),
+            })
+        },
     );
-    assert!(matches!(stopped, Err(UpdateError::Stopped)), "{stopped:?}");
+    assert!(
+        matches!(
+            stopped,
+            Err(UpdateError::Stopped {
+                reason: Stopped::Wall,
+                ..
+            })
+        ),
+        "{stopped:?}"
+    );
     assert_eq!(rows(&updater.index), before);
 }
 

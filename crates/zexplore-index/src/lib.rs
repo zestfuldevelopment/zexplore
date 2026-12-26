@@ -5,6 +5,7 @@
 /// them apart.
 pub const RULES: &str = env!("ZEXPLORE_RULES");
 
+pub mod budget;
 pub mod data;
 #[cfg(test)]
 mod scratch;

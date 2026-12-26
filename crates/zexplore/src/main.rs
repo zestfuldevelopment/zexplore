@@ -1,8 +1,11 @@
+mod signals;
+
 use serde::Serialize;
 use std::ffi::OsString;
 use std::io::{self, Read, Write};
 use std::path::PathBuf;
 use std::process::ExitCode;
+use std::sync::Arc;
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::time::{Duration, Instant};
 use zexplore::result::Status;
@@ -45,7 +48,7 @@ fn main() -> ExitCode {
 }
 
 fn run(args: impl Iterator<Item = OsString>, entered: Instant) -> u8 {
-    let Some((launch, launch_until)) = launch_args(args, entered) else {
+    let Some((mut launch, launch_until)) = launch_args(args, entered) else {
         diagnostic("usage", Some(USAGE));
         return 2;
     };
@@ -56,6 +59,11 @@ fn run(args: impl Iterator<Item = OsString>, entered: Instant) -> u8 {
             return 2;
         }
     };
+    if signals::install().is_err() {
+        diagnostic("interrupt_handler", None);
+        return 2;
+    }
+    launch.cancelled = Some(Arc::new(signals::interrupted));
     let result = match query(&input, launch, launch_until, |notice| match notice {
         QueryEvent::Start {
             request_id,
@@ -68,6 +76,7 @@ fn run(args: impl Iterator<Item = OsString>, entered: Instant) -> u8 {
             });
         }
         QueryEvent::LaunchWallLimit => diagnostic("launch_wall_limit", None),
+        QueryEvent::IndexNotBuilt => diagnostic("index_not_built", None),
     }) {
         Ok(result) => result,
         Err(LaunchError::WorktreeRoot) => {
@@ -134,6 +143,7 @@ fn launch_args(
         index_dir,
         grant: Scope::whole(),
         max_results,
+        cancelled: None,
     };
     Some((launch, until))
 }

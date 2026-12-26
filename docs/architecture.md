@@ -168,11 +168,11 @@ Stdout carries one result as one JSON line. Stderr carries one JSON object per l
 | --- | --- |
 | `start` | `request_id` and `correlation_id` when valid and supplied |
 | `terminal` | The same IDs and the `status` from the stdout result |
-| `diagnostic` | A `code` and possibly numbers or fixed words, with no text from the repository, Git or the request. `launch_wall_limit` says that the launch deadline ended an accepted request. The result still gives `limit_reached` with `wall_ms`. |
+| `diagnostic` | A `code` and possibly numbers or fixed words, with no text from the repository, Git or the request. `launch_wall_limit` says that the launch deadline ended an accepted request. The result still gives `limit_reached` with `wall_ms`. `index_not_built` says a deadline stopped the update before it published the first usable generation. |
 
-Use the stdout result as the outcome. Exit 0 means complete or partial, 1 means failed or denied, 2 means a usage or launch error, and 3 means the result could not be written. Exit 130 is reserved for a cancelled result. Any other exit code leaves the request outcome unknown.
+Use the stdout result as the outcome. Exit 0 means complete or partial, 1 means failed or denied, 2 means a usage or launch error, and 3 means the result could not be written. Exit 130 means an interrupt stopped an accepted request. The result has `cancelled` status and measured usage. Any other exit code leaves the request outcome unknown.
 
-The CLI launch clock starts at process entry. The trusted launch limit defaults to 60,000 ms. A request's own `wall_ms` starts at acceptance. The earlier deadline applies through the update and answer, with a tie going to the launch deadline. When the launch limit ends the work, raise `--max-wall-ms` or build the index first with `zexplore index` when that command is available. Until byte accounting covers the whole request, `bytes_read` is `unsupported` and accepted requests report it as unknown.
+The CLI launch clock starts at process entry. The trusted launch limit defaults to 60,000 ms. A request's own `wall_ms` starts at acceptance. The earlier deadline applies through the update and answer, with a tie going to the launch deadline. When the launch limit ends the work, raise `--max-wall-ms` or build the index first with `zexplore index` when that command is available. The byte limit counts regular worktree file bytes each time zexplore reads them during the request. It includes reads for ignore rules, freshness checks, updates and answers. Git's reads and access to the index database are outside that count.
 
 #### MCP transport
 
@@ -211,7 +211,7 @@ MCP tasks would cover this too, but they are an optional extension. Do not depen
 | Limit | Unit | From |
 | --- | --- | --- |
 | `results` | Returned symbols, sites or matches | ZE-M2 |
-| `bytes_read` | Bytes of repository files read for the request | ZE-M2 |
+| `bytes_read` | Bytes of regular worktree files read by zexplore, including repeated reads | ZE-M2 |
 | `wall_ms` | Milliseconds from acceptance to the terminal record | ZE-M2 |
 | `input_tokens`, `output_tokens` | Provider tokens, summed over every call in the request. [All input counts](#provider-calls-and-usage), also what comes from a cache. | ZE-M3 |
 | `result_tokens` | Tokens in the answer returned to the caller, counted with a named tokenizer | ZE-M3 |

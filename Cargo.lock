@@ -782,11 +782,13 @@ name = "zexplore"
 version = "0.0.0"
 dependencies = [
  "getrandom",
+ "libc",
  "memchr",
  "serde",
  "serde_json",
  "sha2",
  "unicode-normalization",
+ "windows-sys",
  "zexplore-index",
  "zexplore-syntax",
 ]

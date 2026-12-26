@@ -4,6 +4,7 @@
 //! (EXP-PERF-002). It then resolves everything again, because an edit in one file can change what a
 //! name in another one means, and publishes what differs as one generation (EXP-FRESH-001). Only
 //! files in the grant are listed, read and resolved (EXP-ISO-001).
+use crate::budget::{Budget, Stopped};
 use crate::data;
 use crate::snapshot::{Sha256, Snapshot, WORKTREE_RULE};
 use crate::store::{ACCESS_DIGITS, Content, OpenError, StoredFile, Update, View, Writer};
@@ -57,8 +58,11 @@ pub enum UpdateError {
     Index(OpenError),
     List(ListError),
     GitFacts,
-    /// Time ran out after comparing the worktree. No generation was published.
-    Stopped,
+    /// The request stopped. It did not publish a generation.
+    Stopped {
+        reason: Stopped,
+        had_index: Option<bool>,
+    },
     /// More files changed than the caller allows. These are all of them, and nothing was published.
     TooMany(BTreeMap<String, Change>),
     /// Files or the index kept changing.
@@ -128,7 +132,7 @@ struct Settings<'a> {
 struct Files<'a> {
     worktree: &'a Worktree,
     facts: BTreeMap<String, &'a FileFacts>,
-    until: Option<Instant>,
+    budget: &'a Budget,
     settings: BTreeMap<&'a str, Settings<'a>>,
 }
 
@@ -141,7 +145,7 @@ impl Project for Files<'_> {
     }
     fn config(&self, path: &str) -> Option<&[u8]> {
         let Settings { sha256, bytes } = self.settings.get(path)?;
-        let read = || self.worktree.bytes_until(path, sha256, self.until);
+        let read = || self.worktree.bytes_with_budget(path, sha256, self.budget);
         bytes.get_or_init(read).as_deref()
     }
 }
@@ -165,14 +169,13 @@ fn is_configuration(path: &str) -> bool {
 fn read(
     worktree: &Worktree,
     files: &[(&String, &Entry)],
-    keep_going: &(dyn Fn() -> bool + Sync),
-    until: Option<Instant>,
-) -> Result<Option<BTreeMap<String, Read>>, UpdateError> {
+    budget: &Budget,
+) -> Result<Option<BTreeMap<String, Read>>, Stopped> {
     let mut found = BTreeMap::new();
     let mut code = Vec::new();
     for (path, entry) in files {
-        if !keep_going() {
-            return Err(UpdateError::Stopped);
+        if let Some(reason) = budget.stop() {
+            return Err(reason);
         }
         let Entry::File { sha256 } = entry else {
             found.insert(path.to_string(), Read::Unread);
@@ -183,12 +186,8 @@ fn read(
             found.insert(path.to_string(), Read::Unsupported);
             continue;
         }
-        let Some(bytes) = worktree.bytes_until(path, sha256, until) else {
-            return if keep_going() {
-                Ok(None)
-            } else {
-                Err(UpdateError::Stopped)
-            };
+        let Some(bytes) = worktree.bytes_with_budget(path, sha256, budget) else {
+            return budget.stop().map_or(Ok(None), Err);
         };
         match grammar {
             Some(grammar) => code.push((path, grammar, bytes)),
@@ -199,7 +198,8 @@ fn read(
         }
     }
     let sources: Vec<_> = code.iter().map(|(_, g, bytes)| (*g, &bytes[..])).collect();
-    let facts = extract_while(&sources, keep_going).ok_or(UpdateError::Stopped)?;
+    let facts = extract_while(&sources, &|| budget.stop().is_none())
+        .ok_or_else(|| budget.recorded_stop().expect("a stop ended extraction"))?;
     let facts = facts.into_iter().map(|facts| Read::Code(Box::new(facts)));
     found.extend(
         code.into_iter()
@@ -250,17 +250,46 @@ impl Updater {
         self.update_after(allowed, || ())
     }
 
+    /// Updates with the same request budget that the reader will use.
+    pub fn update_with_budget(
+        &self,
+        allowed: Allowed,
+        budget: &Budget,
+    ) -> Result<Updated, UpdateError> {
+        self.update_checked(allowed, budget, || ())
+    }
+
     /// `checked` runs each time the files were compared with the index. A test changes them there.
     fn update_after(
         &self,
         allowed: Allowed,
+        checked: impl FnMut(),
+    ) -> Result<Updated, UpdateError> {
+        self.update_checked(allowed, &Budget::until(allowed.check_until), checked)
+    }
+
+    fn update_checked(
+        &self,
+        allowed: Allowed,
+        budget: &Budget,
         mut checked: impl FnMut(),
     ) -> Result<Updated, UpdateError> {
         std::fs::create_dir_all(&self.index).map_err(OpenError::Io)?;
-        let mut writer =
-            Writer::open_until(&self.index, &self.configuration(), allowed.check_until)?;
+        let mut writer = match Writer::open_with_budget(&self.index, &self.configuration(), budget)
+        {
+            Ok(writer) => writer,
+            Err(OpenError::Stopped | OpenError::Locked) if budget.stop().is_some() => {
+                return Err(UpdateError::Stopped {
+                    reason: budget
+                        .recorded_stop()
+                        .expect("the request stopped opening the index"),
+                    had_index: None,
+                });
+            }
+            Err(error) => return Err(error.into()),
+        };
         for _ in 0..ATTEMPTS {
-            if let Some(updated) = self.update_once(&mut writer, allowed, &mut checked)? {
+            if let Some(updated) = self.update_once(&mut writer, allowed, budget, &mut checked)? {
                 return Ok(updated);
             }
         }
@@ -272,6 +301,7 @@ impl Updater {
         &self,
         writer: &mut Writer,
         allowed: Allowed,
+        budget: &Budget,
         checked: &mut impl FnMut(),
     ) -> Result<Option<Updated>, UpdateError> {
         let view = writer.view()?;
@@ -282,11 +312,20 @@ impl Updater {
         let records = records.map(|f| (f.path.clone(), f.entry.clone(), f.check_record.clone()));
         let context = before.context.as_deref().unwrap_or_default();
         let mut known = Known::restore(self.worktree.grant.clone(), context, records);
-        let until = allowed.check_until;
-        let keep_going = || until.is_none_or(|until| Instant::now() < until);
-        let checkpoint = || keep_going().then_some(()).ok_or(UpdateError::Stopped);
-        let listing = self.worktree.check_until(None, &mut known, until);
-        let listing = listing.map_err(UpdateError::List)?;
+        let stopped = |reason| UpdateError::Stopped {
+            reason,
+            had_index: Some(before.number > 0),
+        };
+        let checkpoint = || budget.stop().map_or(Ok(()), |reason| Err(stopped(reason)));
+        let listing = match self.worktree.check_with_budget(None, &mut known, budget) {
+            Ok(listing) => listing,
+            Err(ListError::Stopped) => {
+                return Err(stopped(
+                    budget.recorded_stop().expect("the worktree check stopped"),
+                ));
+            }
+            Err(error) => return Err(UpdateError::List(error)),
+        };
         if allowed.require_git_facts && listing.git_error.is_some() {
             return Err(UpdateError::GitFacts);
         }
@@ -306,12 +345,12 @@ impl Updater {
         let parts = in_parallel(&to_read, 16, |part| {
             let batches = part
                 .chunks(BATCH)
-                .map(|batch| read(&self.worktree, batch, &keep_going, until));
+                .map(|batch| read(&self.worktree, batch, budget));
             batches.collect::<Result<Option<Vec<_>>, _>>()
         });
         let mut new = BTreeMap::new();
         for part in parts {
-            let Some(part) = part? else {
+            let Some(part) = part.map_err(stopped)? else {
                 return Ok(None);
             };
             new.extend(part.into_iter().flatten());
@@ -344,14 +383,15 @@ impl Updater {
             });
         let files = Files {
             worktree: &self.worktree,
-            until,
+            budget,
             settings: settings.collect(),
             facts,
         };
         let resolved = if same_files {
             BTreeMap::new()
         } else {
-            resolve_while(&files, &keep_going).ok_or(UpdateError::Stopped)?
+            resolve_while(&files, &|| budget.stop().is_none())
+                .ok_or_else(|| stopped(budget.recorded_stop().expect("a stop ended resolution")))?
         };
         checkpoint()?;
         let asked = files.settings.iter();
@@ -433,9 +473,18 @@ impl Updater {
             }
             Ok(())
         };
-        match writer.publish_checked(&snapshot, context.as_deref(), until, change, checkpoint) {
+        match writer.publish_checked(&snapshot, context.as_deref(), change, checkpoint) {
             Ok(generation) => updated.generation = generation,
             Err(UpdateError::Moving) => return Ok(None),
+            Err(UpdateError::Index(OpenError::Stopped | OpenError::Locked))
+                if budget.stop().is_some() =>
+            {
+                return Err(stopped(
+                    budget
+                        .recorded_stop()
+                        .expect("the request stopped publication"),
+                ));
+            }
             Err(error) => return Err(error),
         }
         Ok(Some(updated))

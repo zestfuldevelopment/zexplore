@@ -2,11 +2,12 @@
 use std::fs::{File, OpenOptions};
 use std::io::{self, Read};
 use std::path::Path;
-use std::time::{Instant, SystemTime};
+use std::time::SystemTime;
 
 use sha2::{Digest, Sha256 as Hasher};
 
 use super::stamp::{self, Stamp};
+use crate::budget::Budget;
 use crate::snapshot::Sha256;
 
 pub(crate) fn hex(bytes: &[u8]) -> String {
@@ -93,34 +94,38 @@ pub(crate) fn open(path: &Path) -> io::Result<File> {
     }
 }
 
-pub(crate) struct BeforeDeadline<R> {
-    pub input: R,
-    pub until: Option<Instant>,
+struct CheckedRead<'a, R> {
+    input: R,
+    budget: Option<&'a Budget>,
 }
 
-impl<R: Read> Read for BeforeDeadline<R> {
+impl<R: Read> Read for CheckedRead<'_, R> {
     fn read(&mut self, bytes: &mut [u8]) -> io::Result<usize> {
-        if self.until.is_some_and(|until| Instant::now() >= until) {
-            return Err(io::ErrorKind::TimedOut.into());
+        match self.budget {
+            Some(budget) => budget.read(&mut self.input, bytes),
+            None => self.input.read(bytes),
         }
-        self.input.read(bytes)
     }
 }
 
-pub(crate) fn bytes(path: &Path, until: Option<Instant>) -> io::Result<Vec<u8>> {
-    let mut file = BeforeDeadline {
-        input: open(path)?,
-        until,
-    };
+pub(crate) fn bytes(path: &Path, budget: Option<&Budget>) -> io::Result<Vec<u8>> {
+    let mut file = open(path)?;
+    let expected = file.metadata()?.len();
     let mut bytes = Vec::new();
-    file.read_to_end(&mut bytes)?;
+    let input = &mut file;
+    CheckedRead { input, budget }
+        .take(expected)
+        .read_to_end(&mut bytes)?;
+    if bytes.len() as u64 != expected || file.metadata()?.len() != expected {
+        return Err(io::Error::other("file size changed during the read"));
+    }
     Ok(bytes)
 }
 
 fn read_once(
     path: &Path,
     format: Option<&str>,
-    until: Option<Instant>,
+    budget: Option<&Budget>,
 ) -> io::Result<Option<Contents>> {
     let now = SystemTime::now();
     let mut file = open(path)?;
@@ -130,10 +135,8 @@ fn read_once(
     let mut object = format.and_then(|format| ObjectHasher::new(format, expected));
     let (mut hasher, mut length) = (Hasher::new(), 0);
     let mut buffer = [0; 1 << 14];
-    let mut read = BeforeDeadline {
-        input: &mut file,
-        until,
-    };
+    let input = &mut file;
+    let mut read = CheckedRead { input, budget }.take(expected);
     loop {
         let n = match read.read(&mut buffer) {
             Ok(0) => break,
@@ -160,10 +163,10 @@ fn read_once(
 pub(crate) fn contents(
     path: &Path,
     format: Option<&str>,
-    until: Option<Instant>,
+    budget: Option<&Budget>,
 ) -> Option<Contents> {
     (0..3)
-        .find_map(|_| read_once(path, format, until).transpose())?
+        .find_map(|_| read_once(path, format, budget).transpose())?
         .ok()
 }
 

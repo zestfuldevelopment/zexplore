@@ -104,10 +104,6 @@ fn exp_api_001_tells_unsupported_from_invalid() {
                 "limits": {"results": 5, "input_tokens": 1}}),
             Part::Limits,
         ),
-        (
-            json!({"version": 1, "operation": "references", "target": named, "limits": {"bytes_read": 0}}),
-            Part::Limits,
-        ),
         // An empty list too, because a caller must not believe that it was checked.
         (
             json!({"version": 1, "operation": "search", "target": {"text": "a"}, "destinations": []}),

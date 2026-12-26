@@ -118,6 +118,9 @@ fn exp_api_001_and_002_standalone_cli_contract() {
             assert!(!index.exists(), "{id}");
             assert!(!case_dir.join("user-cache").exists(), "{id}");
             assert_eq!(run.status.code(), Some(1), "{id}");
+        } else if let Some(limited) = expected["limited_answers"].get(id) {
+            check_limit(result, limited, id);
+            assert_eq!(run.status.code(), Some(0), "{id}");
         } else if let Some(failed) = expected["accepted_failures"].get(id) {
             check_failure(
                 result,
@@ -138,7 +141,12 @@ fn exp_api_001_and_002_standalone_cli_contract() {
         }
     }
 
-    for group in ["success", "refusals", "accepted_failures"] {
+    for group in [
+        "success",
+        "refusals",
+        "accepted_failures",
+        "limited_answers",
+    ] {
         for id in expected[group].as_object().unwrap().keys() {
             assert!(ids.contains_key(id), "missing case {id}");
         }
@@ -253,13 +261,11 @@ fn exp_res_004_input_closed_near_the_launch_deadline_reaches_preflight() {
 }
 
 #[cfg(unix)]
-#[test]
-fn exp_res_004_indicates_which_wall_deadline_stopped_the_query() {
+fn cli_with_slow_git(scratch: &Path) -> Command {
     use std::env;
     use std::os::unix::fs::PermissionsExt;
 
-    let scratch = Scratch::new();
-    let root = scratch.0.join("worktree");
+    let root = scratch.join("worktree");
     fs::create_dir(&root).unwrap();
     let path = env::var_os("PATH").unwrap();
     let git = env::split_paths(&path)
@@ -274,14 +280,17 @@ fn exp_res_004_indicates_which_wall_deadline_stopped_the_query() {
             .success()
     );
 
-    let bin = scratch.0.join("bin");
+    let bin = scratch.join("bin");
     fs::create_dir(&bin).unwrap();
     let wrapper = bin.join("git");
     fs::write(
         &wrapper,
         br#"#!/bin/sh
 for arg in "$@"; do
-    if [ "$arg" = "ls-files" ]; then exec sleep 10; fi
+    if [ "$arg" = "ls-files" ]; then
+        : > "$ZEXPLORE_TEST_GIT_MARKER"
+        exec sleep 10
+    fi
 done
 exec "$ZEXPLORE_TEST_REAL_GIT" "$@"
 "#,
@@ -290,6 +299,23 @@ exec "$ZEXPLORE_TEST_REAL_GIT" "$@"
     fs::set_permissions(&wrapper, fs::Permissions::from_mode(0o700)).unwrap();
     let path = env::join_paths(std::iter::once(bin).chain(env::split_paths(&path))).unwrap();
 
+    let mut command = Command::new(env!("CARGO_BIN_EXE_zexplore"));
+    command
+        .args(["query", "--index-dir"])
+        .arg(scratch.join("index"))
+        .current_dir(root)
+        .env("PATH", path)
+        .env("ZEXPLORE_TEST_REAL_GIT", git)
+        .env("ZEXPLORE_TEST_GIT_MARKER", scratch.join("git-started"))
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    command
+}
+
+#[cfg(unix)]
+#[test]
+fn exp_res_004_indicates_which_wall_deadline_stopped_the_query() {
     for (wall_ms, launch_limited) in [(4000, true), (300, false)] {
         let input = json!({
             "version": 1,
@@ -297,17 +323,9 @@ exec "$ZEXPLORE_TEST_REAL_GIT" "$@"
             "target": {"name": "load"},
             "limits": {"wall_ms": wall_ms},
         });
-        let index = scratch.0.join(wall_ms.to_string());
-        let mut child = Command::new(env!("CARGO_BIN_EXE_zexplore"))
-            .args(["query", "--index-dir"])
-            .arg(&index)
+        let scratch = Scratch::new();
+        let mut child = cli_with_slow_git(&scratch.0)
             .args(["--max-wall-ms", "800"])
-            .current_dir(&root)
-            .env("PATH", &path)
-            .env("ZEXPLORE_TEST_REAL_GIT", &git)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
             .spawn()
             .unwrap();
         serde_json::to_writer(child.stdin.take().unwrap(), &input).unwrap();
@@ -325,6 +343,11 @@ exec "$ZEXPLORE_TEST_REAL_GIT" "$@"
         let events = json_lines(&output.stderr, "wall limit");
         assert_eq!(events[0]["event"], "start");
         assert_eq!(events.last().unwrap()["event"], "terminal");
+        assert!(
+            events
+                .iter()
+                .any(|event| event["code"] == "index_not_built")
+        );
         assert_eq!(
             events
                 .iter()
@@ -332,6 +355,82 @@ exec "$ZEXPLORE_TEST_REAL_GIT" "$@"
             launch_limited,
         );
     }
+}
+
+#[cfg(unix)]
+#[test]
+fn exp_res_004_interrupting_an_accepted_query_returns_one_cancelled_result() {
+    use std::time::{Duration, Instant};
+
+    let scratch = Scratch::new();
+    let mut child = cli_with_slow_git(&scratch.0)
+        .args(["--max-wall-ms", "3500"])
+        .spawn()
+        .unwrap();
+    serde_json::to_writer(
+        child.stdin.take().unwrap(),
+        &json!({
+            "version": 1, "operation": "definitions", "target": {"name": "load"},
+        }),
+    )
+    .unwrap();
+    let until = Instant::now() + Duration::from_secs(2);
+    while !scratch.0.join("git-started").exists() {
+        assert!(
+            Instant::now() < until,
+            "Git never entered the fixture's wait"
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let interrupted = Command::new("kill")
+        .args(["-INT", &child.id().to_string()])
+        .status()
+        .unwrap();
+    assert!(interrupted.success());
+    let output = wait_for_cli(child);
+    assert_eq!(output.status.code(), Some(130), "{output:?}");
+    let results = json_lines(&output.stdout, "interrupted query");
+    assert_eq!(results.len(), 1);
+    let result = &results[0];
+    assert_eq!(result["status"], "cancelled");
+    assert!(result.get("answer").is_none());
+    assert!(result.get("snapshot").is_none());
+    assert_eq!(result["usage"]["bytes_read"], 0);
+    let events = json_lines(&output.stderr, "interrupted query");
+    assert_eq!(events.len(), 2);
+    assert_eq!(events[0]["event"], "start");
+    assert_eq!(events[1]["event"], "terminal");
+    assert_eq!(events[1]["status"], "cancelled");
+    assert_eq!(events[0]["request_id"], result["request_id"]);
+    assert_eq!(events[1]["request_id"], result["request_id"]);
+}
+
+#[test]
+fn exp_res_004_byte_limit_counts_the_first_read_and_the_update() {
+    let scratch = Scratch::new();
+    let root = scratch.0.join("worktree");
+    let index = scratch.0.join("index");
+    let bytes_read = include_bytes!("data/cli-contract/worktree/a.py").len()
+        + include_bytes!("data/cli-contract/worktree/b.py").len()
+        + 1;
+    let case: Case = serde_json::from_value(json!({
+        "id": "shared-byte-limit",
+        "stdin": json!({
+            "version": 1, "operation": "definitions", "target": {"name": "load"},
+            "limits": {"bytes_read": bytes_read},
+        }).to_string(),
+    }))
+    .unwrap();
+    let output = run_case(&case, &root, &index);
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+    let result = json_lines(&output.stdout, &case.id);
+    check_limit(
+        &result[0],
+        &json!({
+            "operation": "definitions", "limit": "bytes_read", "bytes_read": bytes_read,
+        }),
+        &case.id,
+    );
 }
 
 fn wait_for_cli(mut child: std::process::Child) -> Output {
@@ -448,6 +547,24 @@ fn check_failure(result: &Value, status: &str, code: &str, id: &str) {
     for field in ["answer", "completeness", "snapshot"] {
         assert!(result.get(field).is_none(), "{id}: unexpected {field}");
     }
+}
+
+fn check_limit(result: &Value, expected: &Value, id: &str) {
+    assert_eq!(result["status"], "partial", "{id}");
+    assert_eq!(result["answer"]["operation"], expected["operation"], "{id}");
+    assert_eq!(result["completeness"]["empty"], "unknown", "{id}");
+    assert_eq!(
+        result["usage"]["bytes_read"], expected["bytes_read"],
+        "{id}"
+    );
+    assert!(result.get("snapshot").is_none(), "{id}");
+    assert!(
+        result["completeness"]["reasons"]
+            .as_array()
+            .unwrap()
+            .contains(&json!({"code": "limit_reached", "limit": expected["limit"]}),),
+        "{id}"
+    );
 }
 
 fn check_answer(result: &Value, expected: &Value, id: &str) {

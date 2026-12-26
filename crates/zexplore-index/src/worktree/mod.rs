@@ -9,9 +9,9 @@ mod walk;
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
 
+use crate::budget::Budget;
 use crate::snapshot::{Base, ContentState, Sha256, WORKTREE_RULE};
 use compare::{Compare, Unix};
 pub use git::GitError;
@@ -207,33 +207,6 @@ impl Known {
     }
 }
 
-/// When to give up, and whether that happened. Once it did, the pass is worth nothing.
-pub(crate) struct Limit {
-    until: Option<Instant>,
-    reached: AtomicBool,
-}
-
-impl Limit {
-    fn new(until: Option<Instant>) -> Limit {
-        let reached = AtomicBool::new(false);
-        Limit { until, reached }
-    }
-
-    /// Asks the clock, and remembers if the time is up.
-    pub(crate) fn is_over(&self) -> bool {
-        let over = self.until.is_some_and(|until| Instant::now() >= until);
-        if over {
-            self.reached.store(true, Ordering::Relaxed);
-        }
-        over
-    }
-
-    /// Whether anything was left out because of `is_over`.
-    fn is_reached(&self) -> bool {
-        self.reached.load(Ordering::Relaxed)
-    }
-}
-
 /// How a path differs between two listings.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Change {
@@ -268,20 +241,24 @@ impl Worktree {
 
     /// Whether this is the Git root, or `None` if the check ran out of time.
     pub fn git_root_until(&self, until: Instant) -> Option<bool> {
-        self.git_root(Some(until))
+        self.git_root_with_budget(&Budget::until(Some(until)))
     }
 
-    fn git_root(&self, until: Option<Instant>) -> Option<bool> {
+    pub fn git_root_with_budget(&self, budget: &Budget) -> Option<bool> {
+        self.git_root(Some(budget))
+    }
+
+    fn git_root(&self, budget: Option<&Budget>) -> Option<bool> {
         if !self.root.join(".git").exists() {
             return Some(false);
         }
         let root = (Git {
             root: &self.root,
-            until,
+            budget,
         })
         .is_worktree_root();
-        until
-            .is_none_or(|until| Instant::now() < until)
+        budget
+            .is_none_or(|budget| budget.stop().is_none())
             .then_some(root)
     }
 
@@ -307,6 +284,15 @@ impl Worktree {
         known: &mut Known,
         until: Option<Instant>,
     ) -> Result<Listing, ListError> {
+        self.check_with_budget(narrowed, known, &Budget::until(until))
+    }
+
+    pub fn check_with_budget(
+        &self,
+        narrowed: Option<&[String]>,
+        known: &mut Known,
+        budget: &Budget,
+    ) -> Result<Listing, ListError> {
         let scope = match narrowed {
             Some(paths) => self.grant.narrow(paths).map_err(ListError::Scope)?,
             None => self.grant.clone(),
@@ -316,7 +302,7 @@ impl Worktree {
             known.scope = Some(scope.clone());
         }
         for _ in 0..3 {
-            if let Some(listing) = self.check_once(&scope, known, until)? {
+            if let Some(listing) = self.check_once(&scope, known, budget)? {
                 return Ok(listing);
             }
         }
@@ -325,7 +311,7 @@ impl Worktree {
 
     /// The bytes of a listed file, or `None` if they are not the ones with this digest any more.
     pub fn bytes(&self, path: &str, sha256: &Sha256) -> Option<Vec<u8>> {
-        self.bytes_until(path, sha256, None)
+        self.bytes_checked(path, sha256, None)
     }
 
     /// Gets the file with the listed digest, checking the deadline between reads.
@@ -335,10 +321,28 @@ impl Worktree {
         sha256: &Sha256,
         until: Option<Instant>,
     ) -> Option<Vec<u8>> {
+        self.bytes_checked(path, sha256, Some(&Budget::until(until)))
+    }
+
+    pub fn bytes_with_budget(
+        &self,
+        path: &str,
+        sha256: &Sha256,
+        budget: &Budget,
+    ) -> Option<Vec<u8>> {
+        self.bytes_checked(path, sha256, Some(budget))
+    }
+
+    fn bytes_checked(
+        &self,
+        path: &str,
+        sha256: &Sha256,
+        budget: Option<&Budget>,
+    ) -> Option<Vec<u8>> {
         if !self.grant.contains(path) {
             return None;
         }
-        let bytes = read::bytes(&self.root.join(path), until).ok()?;
+        let bytes = read::bytes(&self.root.join(path), budget).ok()?;
         (read::sha256(&bytes) == *sha256).then_some(bytes)
     }
 
@@ -347,20 +351,19 @@ impl Worktree {
         &self,
         scope: &Scope,
         known: &mut Known,
-        until: Option<Instant>,
+        budget: &Budget,
     ) -> Result<Option<Listing>, ListError> {
-        let limit = Limit::new(until);
-        if limit.is_over() {
+        if budget.stop().is_some() {
             return Err(ListError::Stopped);
         }
         let git = Git {
             root: &self.root,
-            until,
+            budget: budget.may_stop().then_some(budget),
         };
         // Without this test Git would look for a repository in the directories above.
         let is_git = std::fs::symlink_metadata(self.root.join(".git")).is_ok();
         let facts = is_git.then(|| git.facts(scope, known.facts.as_ref()));
-        if limit.is_over() {
+        if budget.stop().is_some() {
             return Err(ListError::Stopped);
         }
         let (facts, git_error) = match facts {
@@ -385,10 +388,10 @@ impl Worktree {
             rules += &String::from_utf8_lossy(&text);
         }
         let (root, grant) = (&self.root, &self.grant);
-        let walk = walk::walk(root, grant, scope, tracked, &rules, ignore_case, &limit);
+        let walk = walk::walk(root, grant, scope, tracked, &rules, ignore_case, budget);
         let format = object_format.as_deref();
-        let (mut readings, files_read) = self.read(&walk.found, format, &known.readings, &limit);
-        if limit.is_reached() {
+        let (mut readings, files_read) = self.read(&walk.found, format, &known.readings, budget);
+        if budget.stop().is_some() {
             return Err(ListError::Stopped);
         }
 
@@ -425,7 +428,7 @@ impl Worktree {
             listing.base = facts.head.base.clone().filter(|_| whole_grant);
             still_holds = git.still_hold(facts);
         }
-        if limit.is_over() {
+        if budget.stop().is_some() {
             return Err(ListError::Stopped);
         }
         listing.skipped.sort();
@@ -447,7 +450,7 @@ impl Worktree {
         found: &[(String, Kind)],
         format: Option<&str>,
         known: &BTreeMap<String, Reading>,
-        limit: &Limit,
+        budget: &Budget,
     ) -> (BTreeMap<String, Reading>, usize) {
         let trusted = stamp::trusted_device(&self.root);
         let one = |(path, kind): &(String, Kind)| {
@@ -455,13 +458,13 @@ impl Worktree {
             match old.filter(|old| self.still_holds(path, old, trusted)) {
                 Some(old) => (path.clone(), old.clone(), false),
                 None => {
-                    let reading = self.read_one(path, *kind, format, limit.until);
+                    let reading = self.read_one(path, *kind, format, budget);
                     (path.clone(), reading, *kind == Kind::File)
                 }
             }
         };
         let parts = walk::in_parallel(found, 64, |part| {
-            let in_time = part.iter().take_while(|_| !limit.is_over());
+            let in_time = part.iter().take_while(|_| budget.stop().is_none());
             Vec::from_iter(in_time.map(one))
         });
         let mut files_read = 0;
@@ -478,13 +481,7 @@ impl Worktree {
         stamp.is_some_and(|stamp| stamp.still_holds(&self.root.join(path), trusted))
     }
 
-    fn read_one(
-        &self,
-        path: &str,
-        kind: Kind,
-        format: Option<&str>,
-        until: Option<Instant>,
-    ) -> Reading {
+    fn read_one(&self, path: &str, kind: Kind, format: Option<&str>, budget: &Budget) -> Reading {
         let on_disk = self.root.join(path);
         let mut reading = Reading {
             entry: Entry::Unread,
@@ -495,7 +492,7 @@ impl Worktree {
         };
         match kind {
             Kind::File => {
-                if let Some(contents) = read::contents(&on_disk, format, until) {
+                if let Some(contents) = read::contents(&on_disk, format, Some(budget)) {
                     let sha256 = contents.sha256;
                     reading.entry = Entry::File { sha256 };
                     reading.object = contents.object;
@@ -516,7 +513,7 @@ impl Worktree {
                 let commit = checked_out.then(|| {
                     Git {
                         root: &on_disk,
-                        until,
+                        budget: budget.may_stop().then_some(budget),
                     }
                     .head_commit()
                 });

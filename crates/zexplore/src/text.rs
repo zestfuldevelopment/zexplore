@@ -3,7 +3,7 @@
 use memchr::{memchr_iter, memmem, memrchr};
 use std::collections::BTreeSet;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::time::Instant;
+use zexplore_index::budget::Budget;
 use zexplore_index::data::{identifiers, is_in_name};
 use zexplore_index::snapshot::Sha256;
 use zexplore_index::worktree::Worktree;
@@ -139,21 +139,21 @@ pub enum Looked<T> {
 pub fn look_at<T: Send>(
     worktree: &Worktree,
     files: &[(String, &Sha256)],
-    until: Option<Instant>,
+    budget: &Budget,
     look: impl Fn(&str, &[u8]) -> T + Sync,
 ) -> Vec<Looked<T>> {
-    let is_late = || until.is_some_and(|until| Instant::now() >= until);
+    let is_stopped = || budget.stop().is_some();
     let one = |(path, sha256): &(String, &Sha256)| {
-        if is_late() {
+        if is_stopped() {
             return Looked::Late;
         }
         let on_disk = std::fs::symlink_metadata(worktree.root.join(path));
         if on_disk.is_ok_and(|on_disk| on_disk.len() > LARGEST) {
             return Looked::TooLarge;
         }
-        match worktree.bytes_until(path, sha256, until) {
-            Some(bytes) if !is_late() => Looked::At(look(path, &bytes)),
-            _ if is_late() => Looked::Late,
+        match worktree.bytes_with_budget(path, sha256, budget) {
+            Some(bytes) if !is_stopped() => Looked::At(look(path, &bytes)),
+            _ if is_stopped() => Looked::Late,
             _ => Looked::Changed,
         }
     };

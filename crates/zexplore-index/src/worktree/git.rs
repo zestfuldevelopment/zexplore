@@ -8,10 +8,11 @@ use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Output, Stdio};
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use super::read;
 use super::scope::Scope;
+use crate::budget::Budget;
 use crate::snapshot::{Base, Sha256};
 
 pub(crate) const LINK: &str = "120000";
@@ -84,7 +85,7 @@ pub(crate) struct Facts {
 
 pub(crate) struct Git<'a> {
     pub root: &'a Path,
-    pub until: Option<Instant>,
+    pub budget: Option<&'a Budget>,
 }
 
 impl Git<'_> {
@@ -115,7 +116,7 @@ impl Git<'_> {
     }
 
     fn run(&self, args: &[&str]) -> Result<Vec<u8>, GitError> {
-        let out = capture(self.command().args(args), self.until, None)
+        let out = capture(self.command().args(args), self.budget, None)
             .map_err(|e| GitError(format!("git {}: {e}", args[0])))?;
         if out.status.success() {
             return Ok(out.stdout);
@@ -268,7 +269,7 @@ impl Git<'_> {
         let names = r"^core\.(ignorecase|symlinks|filemode|autocrlf)$";
         let args = ["config", "-z", "--get-regexp", names];
         let failed = |e: io::Error| GitError(format!("git config: {e}"));
-        let out = capture(self.command().args(args), self.until, None).map_err(failed)?;
+        let out = capture(self.command().args(args), self.budget, None).map_err(failed)?;
         // 1 means that none is set.
         if !matches!(out.status.code(), Some(0 | 1)) {
             let error = String::from_utf8_lossy(&out.stderr);
@@ -310,7 +311,7 @@ impl Git<'_> {
             .args(names)
             .arg("working-tree-encoding");
         let request = paths.join("\0") + "\0";
-        let out = capture(&mut command, self.until, Some(request)).map_err(failed)?;
+        let out = capture(&mut command, self.budget, Some(request)).map_err(failed)?;
         if !out.status.success() {
             return Err(GitError("git check-attr failed".into()));
         }
@@ -328,13 +329,13 @@ impl Git<'_> {
 /// Reads both pipes while checking the deadline. On a timeout, reap this command before returning.
 fn capture(
     command: &mut Command,
-    until: Option<Instant>,
+    budget: Option<&Budget>,
     input: Option<String>,
 ) -> io::Result<Output> {
-    if until.is_none() && input.is_none() {
+    if budget.is_none() && input.is_none() {
         return command.output();
     }
-    if until.is_some_and(|until| Instant::now() >= until) {
+    if budget.is_some_and(|budget| budget.stop().is_some()) {
         return Err(io::ErrorKind::TimedOut.into());
     }
     if input.is_some() {
@@ -354,7 +355,7 @@ fn capture(
         });
         let stdout = scope.spawn(|| read_pipe(stdout));
         let stderr = scope.spawn(|| read_pipe(stderr));
-        let status = wait_for(&mut child, until);
+        let status = wait_for(&mut child, budget);
         if status.is_err() {
             let _ = child.kill();
             let _ = child.wait();
@@ -380,19 +381,18 @@ fn read_pipe(mut pipe: impl Read) -> io::Result<Vec<u8>> {
     Ok(bytes)
 }
 
-fn wait_for(child: &mut Child, until: Option<Instant>) -> io::Result<ExitStatus> {
-    let Some(until) = until else {
+fn wait_for(child: &mut Child, budget: Option<&Budget>) -> io::Result<ExitStatus> {
+    let Some(budget) = budget else {
         return child.wait();
     };
     loop {
         if let Some(status) = child.try_wait()? {
             return Ok(status);
         }
-        let left = until.saturating_duration_since(Instant::now());
-        if left.is_zero() {
+        if budget.stop().is_some() {
             return Err(io::ErrorKind::TimedOut.into());
         }
-        std::thread::sleep(left.min(Duration::from_millis(5)));
+        std::thread::sleep(budget.remaining(Duration::from_millis(5)));
     }
 }
 
@@ -415,9 +415,9 @@ mod tests {
 
     #[test]
     fn exp_res_004_a_git_command_cannot_wait_past_the_deadline() {
-        let now = Instant::now();
-        let until = now + Duration::from_millis(100);
-        let error = capture(Command::new("sleep").arg("10"), Some(until), None).unwrap_err();
+        let now = std::time::Instant::now();
+        let budget = Budget::until(Some(now + Duration::from_millis(100)));
+        let error = capture(Command::new("sleep").arg("10"), Some(&budget), None).unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::TimedOut);
         assert!(now.elapsed() < Duration::from_secs(5));
     }
