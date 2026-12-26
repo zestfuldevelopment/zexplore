@@ -1026,6 +1026,50 @@ fn exp_res_004_a_stop_before_commit_rolls_back_the_generation() {
 }
 
 #[test]
+fn exp_res_004_a_first_update_counts_the_source_and_settings_bytes() {
+    // run calls config.parse_config. legacy.parse_config has no caller. The extra use in
+    // ignored.py is ignored by the root rules before either pass can read it.
+    let config = "def parse_config(text):\n    return text\n";
+    let legacy = "def parse_config(text):\n    return text.strip()\n";
+    let caller = "from config import parse_config\n\ndef run():\n    return parse_config('x')\n";
+    let rules = "ignored.py\n";
+    let files = [
+        ("config.py", config),
+        ("legacy.py", legacy),
+        ("run.py", caller),
+        (".gitignore", rules),
+        ("ignored.py", caller),
+    ];
+    // The rules are read when walking and again for the digest. Each source is read
+    // once for its digest and once for parsing. The index and skipped file add nothing.
+    let first_update = (2 * (config.len() + legacy.len() + caller.len() + rules.len())) as u64;
+    for byte_limit in [first_update, first_update - 1] {
+        let dir = Dir::new(&files);
+        let updater = dir.whole();
+        let budget = Budget::new(None, Some(byte_limit), None);
+        let updated = updater.update_with_budget(ANY, &budget);
+        assert_eq!(budget.bytes_read(), byte_limit);
+        if byte_limit == first_update {
+            assert_eq!(budget.stop(), None);
+            assert_eq!(updated.unwrap().generation, 1);
+        } else {
+            assert!(
+                matches!(
+                    updated,
+                    Err(UpdateError::Stopped {
+                        reason: Stopped::Bytes,
+                        had_index: Some(false),
+                    })
+                ),
+                "{updated:?}"
+            );
+            let mut reader = Reader::open(&updater.index, &updater.configuration()).unwrap();
+            assert!(matches!(reader.view(), Err(OpenError::NoIndex)));
+        }
+    }
+}
+
+#[test]
 fn exp_cov_002_a_broken_file_is_listed_with_its_parse_errors() {
     let dir = Dir::new(&[("broken.ts", "x({ () {} });\n"), ("whole.ts", "x();\n")]);
     let updater = dir.whole();

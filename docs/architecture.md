@@ -172,7 +172,7 @@ Stdout carries one result as one JSON line. Stderr carries one JSON object per l
 
 Use the stdout result as the outcome. Exit 0 means complete or partial, 1 means failed or denied, 2 means a usage or launch error, and 3 means the result could not be written. Exit 130 means an interrupt stopped an accepted request. The result has `cancelled` status and measured usage. Any other exit code leaves the request outcome unknown.
 
-The CLI launch clock starts at process entry. The trusted launch limit defaults to 60,000 ms. A request's own `wall_ms` starts at acceptance. The earlier deadline applies through the update and answer, with a tie going to the launch deadline. When the launch limit ends the work, raise `--max-wall-ms` or build the index first with `zexplore index` when that command is available. The byte limit counts regular worktree file bytes each time zexplore reads them during the request. It includes reads for ignore rules, freshness checks, updates and answers. Git's reads and access to the index database are outside that count.
+The CLI launch clock starts at process entry. The trusted launch limit defaults to 60,000 ms. A request's own `wall_ms` starts at acceptance. The earlier deadline applies through the update and answer, with a tie going to the launch deadline. When the launch limit ends the work, raise `--max-wall-ms` or build the index first with `zexplore index` when that command is available. The byte limit counts every byte zexplore reads directly from regular worktree files, including source, data and settings. Each repeat read counts. Git reads, Git metadata and index database access are outside that count.
 
 #### MCP transport
 
