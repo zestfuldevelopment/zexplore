@@ -1,10 +1,10 @@
 {
   "schema_version": 1,
-  "version": 7,
+  "version": 8,
   "requirement": "EXP-ACC-005",
   "milestone": "ZE-M2",
   "declared": "2026-12-26",
-  "changes": "Version 7 pins the EXP-COV-004 cases for references and callers in written-places.json. Each case starts with a fresh copy of its files. Existing questions, labels and thresholds are unchanged.",
+  "changes": "Version 8 separates references that omit a call through a base method from callers that list it as possible. It pins the EXP-COV-004 cases for references and callers in written-places.json. Each case starts with a fresh copy of its files. Existing questions, labels and thresholds are unchanged.",
   "basis": "Require every syntax fact. The syntax-only baseline has no type checker or macro expansion. The language notes under callers explain the remaining call sites. No score from an engine was used to set these floors.",
   "limits_of_use": "A check against known errors on small fixtures that the spike was tuned on. It does not estimate accuracy on other code.",
   "rules": [
@@ -30,11 +30,11 @@
     "false_completeness": 0
   },
   "written_places": {
-    "labels_sha256": "f14ad8e42d4f8d4982633f623363d04a33ab7cf3b4e84d6c6bc5ef0be632f8db",
+    "labels_sha256": "16290f30f9d1de3583f4751d9c39e58d3b2fb4a7f8028f4af25efc14fa36ee36",
     "references": {
       "questions": 44,
-      "true": 30,
-      "false": 14
+      "true": 29,
+      "false": 15
     },
     "callers": {
       "questions": 45,

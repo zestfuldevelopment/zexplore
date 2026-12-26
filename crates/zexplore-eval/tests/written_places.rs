@@ -56,7 +56,11 @@ fn exp_cov_004_require_every_answer_and_every_check() {
         let mut no = 0;
         for case in cases.values() {
             let operations = list(&case["operations"]);
-            assert!(operations == ["references", "callers"] || operations == ["callers"]);
+            assert!(
+                operations == ["references", "callers"]
+                    || operations == ["callers"]
+                    || operations == ["references"]
+            );
             if operations.iter().any(|op| op == operation) {
                 if case["accounted_for"].as_bool().unwrap() {
                     yes += 1;
@@ -137,6 +141,13 @@ fn exp_cov_004_the_labelled_words_and_counts_match_the_source() {
             || !case["unmeasured"].is_null();
         assert_eq!(case["accounted_for"], missing == 0 && !uncertain, "{id}");
     }
+    let refs = &cases["override-references"];
+    let calls = &cases["override"];
+    assert_eq!(refs["operations"], json!(["references"]));
+    assert_eq!(calls["operations"], json!(["callers"]));
+    assert_eq!(refs["first"], json!([calls["candidate"]]));
+    assert_eq!(refs["accounted_for"], false);
+    assert_eq!(calls["accounted_for"], true);
     assert_eq!(cases["pair"]["callers"], json!(["load"]));
     assert_eq!(cases["pair"]["exclude_callers"], json!(["load_all"]));
     assert_eq!(cases["runtime-name"]["reason"], "unresolved_sites");

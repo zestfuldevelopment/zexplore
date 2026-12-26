@@ -236,7 +236,9 @@
     {"id": "unfollowed-name", "add": ["escape"], "scope": "src", "hide": ["escape"], "accounted_for": false, "lower_bound": true},
     {"id": "missing", "name": "parze", "callers": [], "accounted_for": false, "lower_bound": true},
     {"id": "ambiguous", "add": ["duplicate"], "callers": [], "accounted_for": false, "lower_bound": true},
-    {"id": "override", "files": ["base", "child"], "path": "child", "callers": ["apply"], "candidate": ["base", 2, 43], "if_omitted": false},
+    {"id": "override-references", "operations": ["references"], "files": ["base", "child"], "path": "child",
+     "uses": [], "accounted_for": false, "unaccounted": 1, "first": [["base", 2, 43]]},
+    {"id": "override", "operations": ["callers"], "files": ["base", "child"], "path": "child", "callers": ["apply"], "candidate": ["base", 2, 43], "if_omitted": false},
     {"id": "two-languages", "add": ["dynamic", "py"], "languages": ["python", "typescript"], "status": "partial", "reason": "unresolved_sites"},
     {"id": "unmeasured", "add": ["dynamic", "py"], "languages": ["python", "typescript"], "measured": ["typescript"], "unmeasured": ["python"], "status": "partial", "reason": "unresolved_sites", "accounted_for": false}
   ]

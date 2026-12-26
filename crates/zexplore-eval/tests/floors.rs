@@ -153,7 +153,7 @@ fn exp_acc_005_a_relaxed_label_is_noticed() {
 #[test]
 fn exp_acc_005_call_floors_cover_every_fixture() {
     let floors = read(&fixtures().join("floors.json"));
-    assert_eq!(floors["version"], 7);
+    assert_eq!(floors["version"], 8);
     let labelled = labelled();
     for operation in ["callers", "callees"] {
         check_call_floors(&floors, &labelled, operation);
