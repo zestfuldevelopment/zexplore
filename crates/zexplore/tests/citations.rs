@@ -6,9 +6,10 @@
 mod support;
 
 use serde_json::{Value, json};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::Path;
+use std::sync::{Arc, Mutex, OnceLock};
 use support::*;
 use zexplore::result::{Answer, Citation, Gap, QueryResult, Symbol};
 use zexplore_index::worktree::Scope;
@@ -212,21 +213,53 @@ fn problems(fixture: &Fixture, request: &Value, result: &QueryResult) -> Vec<Str
     wrong
 }
 
+/// The questions of all fixtures. A new fixture or label changes the number.
+const QUESTIONS: usize = 1025;
+
+/// The answers to the questions of one fixture, in their order.
+type Answers = Arc<OnceLock<Vec<QueryResult>>>;
+
+/// What the engine answers about a fixture as it is pinned. Two tests need these answers, which take
+/// long on some hosts, so they are asked once: by the test that comes first, while the other waits.
+fn pinned_answers(fixture: &Fixture, questions: &[Value]) -> Answers {
+    static ASKED: Mutex<BTreeMap<String, Answers>> = Mutex::new(BTreeMap::new());
+    let answers = Arc::clone(
+        ASKED
+            .lock()
+            .unwrap()
+            .entry(fixture.name.clone())
+            .or_default(),
+    );
+    answers.get_or_init(|| ask_all(&fixture.name, &fixture.files, questions));
+    answers
+}
+
+/// Every question asked of these files, indexed in a project of their own.
+fn ask_all(name: &str, files: &Files, questions: &[Value]) -> Vec<QueryResult> {
+    let project = Project::new(name, files);
+    project.update(&Scope::whole());
+    questions
+        .iter()
+        .map(|request| project.ask(request))
+        .collect()
+}
+
 #[test]
 fn exp_evd_001_every_citation_of_the_fixtures_reopens_as_what_it_is_said_to_be() {
     let (mut wrong, mut opened, mut declarations, mut of_reasons) = (vec![], 0, 0, 0);
+    let mut compared = 0;
     for fixture in fixtures() {
-        let project = Project::new(&fixture.name, &fixture.files);
-        project.update(&Scope::whole());
+        let questions = fixture.questions();
+        let answers = pinned_answers(&fixture, &questions);
         let before = opened;
-        for request in fixture.questions() {
-            let result = project.ask(&request);
-            opened += citations(&result).len();
-            of_reasons += gap_sites(&result).len();
+        for (request, result) in questions.iter().zip(answers.get().unwrap()) {
+            compared += 1;
+            opened += citations(result).len();
+            of_reasons += gap_sites(result).len();
             if let Some(Answer::Definitions { symbols }) = &result.answer {
                 declarations += symbols.iter().map(|s| s.declarations.len()).sum::<usize>();
             }
-            let found = problems(&fixture, &request, &result);
+            let found = problems(&fixture, request, result);
             wrong.extend(
                 found
                     .into_iter()
@@ -241,6 +274,7 @@ fn exp_evd_001_every_citation_of_the_fixtures_reopens_as_what_it_is_said_to_be()
         wrong.len(),
         wrong.join("\n")
     );
+    assert_eq!(compared, QUESTIONS);
     // So that the test cannot pass for want of a kind of citation.
     assert!(
         opened > 500 && declarations > 0 && of_reasons > 0,
@@ -267,7 +301,7 @@ fn mixed(bytes: &[u8]) -> Vec<u8> {
 /// the same, and so has the text of every cited line.
 #[test]
 fn exp_evd_001_mixed_line_endings_change_no_citation_of_the_fixtures() {
-    let mut mixed_files = 0;
+    let (mut mixed_files, mut compared) = (0, 0);
     for fixture in fixtures() {
         let changed: Files = fixture
             .files
@@ -281,20 +315,22 @@ fn exp_evd_001_mixed_line_endings_change_no_citation_of_the_fixtures() {
                 crlf > 0 && crlf < bytes.iter().filter(|b| **b == b'\n').count()
             })
             .count();
-        let pinned = Project::new(&fixture.name, &fixture.files);
-        let other = Project::new(&fixture.name, &changed);
-        pinned.update(&Scope::whole());
-        other.update(&Scope::whole());
-        for request in fixture.questions() {
-            let (expected, found) = (pinned.ask(&request), other.ask(&request));
+        let questions = fixture.questions();
+        // The changed copy first: the other test is asking about the pinned one meanwhile.
+        let of_changed = ask_all(&fixture.name, &changed, &questions);
+        let answers = pinned_answers(&fixture, &questions);
+        let pairs = answers.get().unwrap().iter().zip(&of_changed);
+        for (request, (expected, found)) in questions.iter().zip(pairs) {
+            compared += 1;
             let at = format!("{} {request}", fixture.name);
             assert_eq!(found.answer, expected.answer, "{at}");
             assert_eq!(found.completeness, expected.completeness, "{at}");
-            for (a, b) in citations(&expected).into_iter().zip(citations(&found)) {
+            for (a, b) in citations(expected).into_iter().zip(citations(found)) {
                 assert_eq!(open(&fixture.files, a), open(&changed, b), "{at}");
             }
         }
     }
+    assert_eq!(compared, QUESTIONS);
     assert!(mixed_files >= 16, "{mixed_files}");
 }
 
