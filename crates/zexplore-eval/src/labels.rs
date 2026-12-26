@@ -622,6 +622,9 @@ impl Labels {
                     {
                         reasons.push("escaped".into());
                     }
+                    if walk.runs_unnamed {
+                        reasons.push("runs_unnamed".into());
+                    }
                     hiding(&asked)
                 };
                 (walk.results, blockers)

@@ -152,7 +152,7 @@
           "properties": {
             "completeness": { "enum": ["complete", "partial"] },
             "blockers": { "type": "array", "uniqueItems": true, "items": { "type": "string", "pattern": "^e[0-9]+$" } },
-            "reasons": { "type": "array", "minItems": 1, "uniqueItems": true, "items": { "enum": ["escaped", "test_recognition"] } },
+            "reasons": { "type": "array", "minItems": 1, "uniqueItems": true, "items": { "enum": ["escaped", "runs_unnamed", "test_recognition"] } },
             "results": {
               "type": "array", "items": {
                 "type": "object", "additionalProperties": false, "required": ["depth"],

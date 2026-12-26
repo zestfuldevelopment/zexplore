@@ -31,14 +31,14 @@
   "languages": {
     "python": {
       "definitions": {
-        "labelled": 109,
-        "required": 109,
+        "labelled": 118,
+        "required": 118,
         "may_be_missed": [],
-        "modules_left_out": 28
+        "modules_left_out": 33
       },
       "references": {
-        "labelled": 88,
-        "required": 85,
+        "labelled": 95,
+        "required": 92,
         "may_be_missed": [
           "python-bindings-and-mentions: e7",
           "python-members: e15",
@@ -202,8 +202,8 @@
       "python": {
         "basis": "Lexical calls, decorators and the declared self method follow from syntax. Two receiver bindings require types. Calls through parameters or unknown objects can remain open.",
         "sites": {
-          "labelled": 50,
-          "required": 48,
+          "labelled": 53,
+          "required": 51,
           "may_be_missed": [
             "python-members: e15",
             "python-similar-names: e24"
@@ -318,10 +318,10 @@
     ],
     "languages": {
       "python": {
-        "basis": "Require the same 48 syntax sites as callers, including all three decorator applications. Two other targets require receiver types. Expanding the owner of any of the eleven open calls requires a partial answer. Builtins such as len and map add no local targets.",
+        "basis": "Require the same 51 syntax sites as callers, including all three decorator applications. Two other targets require receiver types. Expanding the owner of any of the eleven open calls requires a partial answer. Builtins such as len and map add no local targets.",
         "sites": {
-          "labelled": 50,
-          "required": 48,
+          "labelled": 53,
+          "required": 51,
           "may_be_missed": [
             "python-members: e15",
             "python-similar-names: e24"
@@ -330,13 +330,13 @@
           "unresolvable": 11
         },
         "queries": {
-          "complete": 63,
+          "complete": 66,
           "partial": 26,
-          "certain": 99,
+          "certain": 102,
           "possible": 37
         },
         "complete_answers": {
-          "at_least": 44,
+          "at_least": 46,
           "of": [
             "python-bindings-and-mentions: callees-fast",
             "python-bindings-and-mentions: callees-start",
@@ -385,7 +385,10 @@
             "python-impact: callees-check-bridge",
             "python-impact: callees-test-bridge",
             "python-impact: callees-launch",
-            "python-impact: callees-shape"
+            "python-impact: callees-shape",
+            "python-impact: callees-create",
+            "python-impact: callees-enter",
+            "python-impact: callees-guard"
           ],
           "may_be_partial": {
             "python-members: callees-describe": "The declared method is known. Proving that dispatch also covers the override can require types.",
@@ -636,27 +639,30 @@
   },
   "dependencies": {
     "rules": [
-      "Follow outgoing uses from the start and all its members. Stop at imports, re-exports and overrides. Require construction bodies at the same step. File depth counts crossings on the symbol path, with grouping only at the end."
+      "Follow outgoing uses from the start and all its members. Stop at imports, re-exports and overrides. Require the class and each construction body as results at the same step. Count crossings to inherited bodies directly from the caller. File depth counts crossings on the symbol path, with grouping only at the end."
     ],
     "languages": {
       "python": {
         "queries": {
-          "complete": 5,
+          "complete": 8,
           "partial": 2,
-          "certain": 8,
+          "certain": 14,
           "possible": 4,
           "suggestions": 0,
           "verified_empty": 0,
           "unknown": 0
         },
         "complete_answers": {
-          "at_least": 5,
+          "at_least": 8,
           "of": [
             "python-impact: dependencies-unrelated",
             "python-impact: dependencies-internal",
             "python-impact: dependencies-import-stops",
             "python-impact: dependencies-class",
-            "python-impact: dependencies-construction"
+            "python-impact: dependencies-construction",
+            "python-impact: dependencies-inherited",
+            "python-impact: dependencies-inherited-symbol",
+            "python-impact: dependencies-with"
           ],
           "may_be_partial": {}
         }
@@ -701,22 +707,24 @@
   },
   "impact": {
     "rules": [
-      "Reverse the same uses, including construction. Require callers coverage and a partial answer for an escape. Count a certain reliance separately from any claim about behaviour."
+      "Reverse the same uses, including construction. Require callers coverage and a partial answer for an escape or a Python special method that may run unnamed, except a constructor body whose constructions are followed. Count a certain reliance separately from any claim about behaviour."
     ],
     "languages": {
       "python": {
         "queries": {
-          "complete": 3,
-          "partial": 4,
-          "certain": 14,
+          "complete": 5,
+          "partial": 6,
+          "certain": 17,
           "possible": 2,
           "suggestions": 0,
           "verified_empty": 0,
-          "unknown": 2
+          "unknown": 3
         },
         "complete_answers": {
-          "at_least": 3,
+          "at_least": 5,
           "of": [
+            "python-impact: impact-initializer",
+            "python-impact: impact-inherited",
             "python-impact: impact-parse",
             "python-impact: impact-files",
             "python-impact: impact-construction"
@@ -770,12 +778,12 @@
       "python": {
         "queries": {
           "complete": 1,
-          "partial": 10,
+          "partial": 12,
           "certain": 4,
           "possible": 0,
           "suggestions": 3,
           "verified_empty": 1,
-          "unknown": 3
+          "unknown": 5
         },
         "complete_answers": {
           "at_least": 1,
@@ -829,8 +837,8 @@
       "labels_sha256": "647b7ec78141feba1b2ab594343abde7a99d6ca28950c0b316f4f7c1f649ecc8"
     },
     "python-impact": {
-      "manifest_sha256": "97aa8db82e710c901ac76317fcbfbeddea3ca70ae4d30b5e6d41e22181b72658",
-      "labels_sha256": "ea5e27e160e49adee7b595f73f8074b8ad85d7fca580d31b5642e82f9a2483a2"
+      "manifest_sha256": "1bf273328a060f091a973f590f45057a404f1d17ae8d518ee51645023c44fd48",
+      "labels_sha256": "84f284d43672a671d7d88d0a7853b1aca76ec62599df5592694d15c5e97adfa5"
     },
     "python-lines-crlf": {
       "manifest_sha256": "be19c9f6f587f61ab64ebc0cb9fcc45fd6e6d765fa275596d55316d3939e59a3",

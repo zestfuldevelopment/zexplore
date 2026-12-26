@@ -199,6 +199,8 @@ def relationship(labels, query, symbols, uncertain, may_reach, position):
     # cannot improve a path that continues from that result.
     calls, use, candidate, imported, fixture = range(5)
     terminal = {"imports", "re_exports", "overrides"}
+    # Include even terminal results and nodes at the depth limit.
+    reached = set(roots)
     pending = [(s, 0, calls) for s in roots]
     expanded, found, entries, imports = {}, {}, {}, {}
     test_files = {s["file"] for s in symbols.values() if s.get("test_entry")}
@@ -234,18 +236,18 @@ def relationship(labels, query, symbols, uncertain, may_reach, position):
         expanded[here, rank] = depth
         for edge in labels["edges"]:
             owner = edge["from"]
-            for target in [edge["to"], *edge.get("candidates", [])]:
-                if not target:
-                    continue
-                bodies = edge.get("runs", [])
-                if (reverse and here != target and here not in bodies) or (not reverse and here != owner):
+            # Body and class are parallel destinations of the same call.
+            for target in [edge["to"], *edge.get("runs", []), *edge.get("candidates", [])]:
+                if not target or (reverse and here != target) or (not reverse and here != owner):
                     continue
                 there = owner if reverse else target
                 path = symbols[there]["file"]
                 distance = depth + int(not file or symbols[here]["file"] != path)
                 if distance > limit:
                     continue
-                quality = max(rank, candidate if target != edge["to"] else
+                reached.add(there)
+                exact = target == edge["to"] or target in edge.get("runs", [])
+                quality = max(rank, candidate if not exact else
                               calls if edge["kind"] == "calls" else use)
                 if not file or path != file:
                     record(found, path if file else there, distance, quality)
@@ -255,8 +257,6 @@ def relationship(labels, query, symbols, uncertain, may_reach, position):
                     test_at(there, distance, quality)
                 if edge["kind"] not in terminal:
                     pending.append((there, distance, quality))
-                    if not reverse:
-                        pending.extend((body, distance, quality) for body in bodies)
 
     visited = {symbol for symbol, _ in expanded}
     asked = visited if reverse else set()
@@ -264,6 +264,11 @@ def relationship(labels, query, symbols, uncertain, may_reach, position):
     reasons = []
     if any(symbols[s].get("escapes") for s in asked):
         reasons.append("escaped")
+    followed = {body for e in labels["edges"] for body in e.get("runs", [])}
+    if reverse and any(s["language"] == "python" and s["kind"] == "method"
+                       and re.fullmatch("__.+__", s["name"]) and s["id"] in reached - followed
+                       for s in symbols.values()):
+        reasons.append("runs_unnamed")
     gap = bool(blockers or blocked_otherwise(labels, asked) or reasons)
     if tests:
         covered = {symbols[e]["file"] if e in symbols else e for e in entries}

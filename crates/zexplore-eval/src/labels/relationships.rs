@@ -11,6 +11,7 @@ pub(super) struct Walk<'a> {
     pub results: Vec<Hit>,
     pub expanded: BTreeSet<&'a str>,
     pub recognition: bool,
+    pub runs_unnamed: bool,
 }
 
 #[derive(Clone, Copy, Eq, PartialEq, Ord, PartialOrd)]
@@ -176,6 +177,8 @@ impl Labels {
         let mut imports = Results::default();
         let mut pending: Vec<_> = roots.iter().map(|&id| (id, 0, Proof::Calls)).collect();
         let mut visited = BTreeMap::new();
+        // Check unnamed uses even at terminal results and at the depth limit.
+        let mut seen = roots.clone();
         let mut reached = Vec::new();
         if tests {
             reached.extend_from_slice(&pending);
@@ -194,9 +197,11 @@ impl Labels {
                     e.kind,
                     EdgeKind::Imports | EdgeKind::ReExports | EdgeKind::Overrides
                 );
-                for target in e.to.iter().chain(e.candidates()) {
+                // A class and its initializer are parallel destinations of
+                // the call, each at its own distance from the caller's file.
+                for target in e.to.iter().chain(&e.runs).chain(e.candidates()) {
                     let next = if reverse {
-                        if target != id && !e.runs.iter().any(|body| body == id) {
+                        if target != id {
                             continue;
                         }
                         e.from.as_str()
@@ -211,13 +216,16 @@ impl Labels {
                     if d > limit {
                         continue;
                     }
-                    let via = proof.min(if e.to.as_ref() != Some(target) {
-                        Proof::Candidate
-                    } else if e.kind == EdgeKind::Calls {
-                        Proof::Calls
-                    } else {
-                        Proof::Use
-                    });
+                    seen.insert(next);
+                    let via = proof.min(
+                        if e.to.as_ref() != Some(target) && !e.runs.contains(target) {
+                            Proof::Candidate
+                        } else if e.kind == EdgeKind::Calls {
+                            Proof::Calls
+                        } else {
+                            Proof::Use
+                        },
+                    );
                     if let Some(file) = &q.file {
                         if *file != s.file {
                             found.record(Key::File(&s.file), d, via);
@@ -234,9 +242,6 @@ impl Labels {
                     }
                     if !terminal {
                         pending.push((next, d, via));
-                        if !reverse {
-                            pending.extend(e.runs.iter().map(|body| (body.as_str(), d, via)));
-                        }
                     }
                 }
             }
@@ -286,7 +291,18 @@ impl Labels {
                     .any(|id| files.contains(symbols[id].file.as_str()));
             found = entries;
         }
+        let runs_unnamed = reverse
+            && seen.iter().any(|id| {
+                let s = symbols[id];
+                s.language == "python"
+                    && s.kind == SymbolKind::Method
+                    && s.name.len() > 4
+                    && s.name.starts_with("__")
+                    && s.name.ends_with("__")
+                    && !self.edges.iter().any(|e| e.runs.contains(&s.id))
+            });
         Some(Walk {
+            runs_unnamed,
             results: found.hits(self, tests),
             expanded: visited.keys().map(|(id, _)| *id).collect(),
             recognition,

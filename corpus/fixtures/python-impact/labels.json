@@ -1,13 +1,13 @@
 {
   "schema_version": 1,
   "corpus": "python-impact",
-  "tree_sha256": "cbb3e36fad60ba0fb289e0e6db0df262ef97d8c5f8a613cc6fc7de8691846e69",
+  "tree_sha256": "06aa7ffd13d8facce2af90cfcb2a67f4a1317c58cb344310e0fa51fe481ef151",
   "labelling": "exhaustive",
   "derivation": {
     "method": "source_reading",
     "author": "GPT-6",
     "date": "2026-12-26",
-    "notes": "Read the definitions and uses for EXP-ACC-004. Checked both clients, construction and the legacy call in Python. pytest 8.4.2 --setup-show collected four tests and supplied both fixtures. With checks.py and python_functions=verify_* it also ran verify_parser."
+    "notes": "Read the definitions and uses for EXP-ACC-004. Checked both clients, direct and inherited initialization and the legacy call in Python. pytest 8.4.2 --setup-show collected five tests and supplied both fixtures. With checks.py and python_functions=verify_* it also ran verify_parser."
   },
   "symbols": [
     {
@@ -186,6 +186,76 @@
       "id": "test_core.py#local_only", "name": "local_only", "kind": "function", "language": "python",
       "file": "test_core.py", "line": 19, "column": 5, "extent": [19, 20],
       "container": "test_core.py#", "requires": "syntax"
+    },
+    {
+      "id": "badges.py#", "name": "badges", "kind": "module", "language": "python",
+      "file": "badges.py", "line": 1, "column": 1, "extent": [1, 5],
+      "container": null, "requires": "syntax"
+    },
+    {
+      "id": "badges.py#Badge", "name": "Badge", "kind": "class", "language": "python",
+      "file": "badges.py", "line": 4, "column": 7, "extent": [4, 5],
+      "container": "badges.py#", "requires": "syntax"
+    },
+    {
+      "id": "build.py#", "name": "build", "kind": "module", "language": "python",
+      "file": "build.py", "line": 1, "column": 1, "extent": [1, 5],
+      "container": null, "requires": "syntax"
+    },
+    {
+      "id": "build.py#create", "name": "create", "kind": "function", "language": "python",
+      "file": "build.py", "line": 4, "column": 5, "extent": [4, 5],
+      "container": "build.py#", "requires": "syntax"
+    },
+    {
+      "id": "foundation.py#", "name": "foundation", "kind": "module", "language": "python",
+      "file": "foundation.py", "line": 1, "column": 1, "extent": [1, 3],
+      "container": null, "requires": "syntax"
+    },
+    {
+      "id": "foundation.py#Base", "name": "Base", "kind": "class", "language": "python",
+      "file": "foundation.py", "line": 1, "column": 7, "extent": [1, 3],
+      "container": "foundation.py#", "requires": "syntax"
+    },
+    {
+      "id": "foundation.py#Base.__init__", "name": "__init__", "kind": "method", "language": "python",
+      "file": "foundation.py", "line": 2, "column": 9, "extent": [2, 3],
+      "container": "foundation.py#Base", "requires": "syntax"
+    },
+    {
+      "id": "guard.py#", "name": "guard", "kind": "module", "language": "python",
+      "file": "guard.py", "line": 1, "column": 1, "extent": [1, 10],
+      "container": null, "requires": "syntax"
+    },
+    {
+      "id": "guard.py#opened", "name": "opened", "kind": "function", "language": "python",
+      "file": "guard.py", "line": 1, "column": 5, "extent": [1, 2],
+      "container": "guard.py#", "requires": "syntax"
+    },
+    {
+      "id": "guard.py#Guard", "name": "Guard", "kind": "class", "language": "python",
+      "file": "guard.py", "line": 5, "column": 7, "extent": [5, 10],
+      "container": "guard.py#", "requires": "syntax"
+    },
+    {
+      "id": "guard.py#Guard.__enter__", "name": "__enter__", "kind": "method", "language": "python",
+      "file": "guard.py", "line": 6, "column": 9, "extent": [6, 7],
+      "container": "guard.py#Guard", "requires": "syntax"
+    },
+    {
+      "id": "guard.py#Guard.__exit__", "name": "__exit__", "kind": "method", "language": "python",
+      "file": "guard.py", "line": 9, "column": 9, "extent": [9, 10],
+      "container": "guard.py#Guard", "requires": "syntax"
+    },
+    {
+      "id": "test_guard.py#", "name": "test_guard", "kind": "module", "language": "python",
+      "file": "test_guard.py", "line": 1, "column": 1, "extent": [1, 7],
+      "container": null, "requires": "syntax"
+    },
+    {
+      "id": "test_guard.py#test_guard", "name": "test_guard", "kind": "function", "language": "python",
+      "file": "test_guard.py", "line": 4, "column": 5, "extent": [4, 7],
+      "container": "test_guard.py#", "requires": "syntax", "test_entry": true
     }
   ],
   "edges": [
@@ -293,6 +363,41 @@
       "id": "e21", "kind": "calls", "from": "test_core.py#test_shape",
       "site": {"file": "test_core.py", "line": 7, "column": 12, "text": "make"},
       "resolution": "exact", "to": "core.py#make", "requires": "syntax"
+    },
+    {
+      "id": "e22", "kind": "imports", "from": "badges.py#",
+      "site": {"file": "badges.py", "line": 1, "column": 24, "text": "Base"},
+      "resolution": "exact", "to": "foundation.py#Base", "requires": "syntax"
+    },
+    {
+      "id": "e23", "kind": "implements", "from": "badges.py#Badge",
+      "site": {"file": "badges.py", "line": 4, "column": 13, "text": "Base"},
+      "resolution": "exact", "to": "foundation.py#Base", "requires": "syntax"
+    },
+    {
+      "id": "e24", "kind": "imports", "from": "build.py#",
+      "site": {"file": "build.py", "line": 1, "column": 20, "text": "Badge"},
+      "resolution": "exact", "to": "badges.py#Badge", "requires": "syntax"
+    },
+    {
+      "id": "e25", "kind": "calls", "from": "build.py#create",
+      "site": {"file": "build.py", "line": 5, "column": 12, "text": "Badge"},
+      "resolution": "exact", "to": "badges.py#Badge", "requires": "syntax", "runs": ["foundation.py#Base.__init__"]
+    },
+    {
+      "id": "e26", "kind": "calls", "from": "guard.py#Guard.__enter__",
+      "site": {"file": "guard.py", "line": 7, "column": 16, "text": "opened"},
+      "resolution": "exact", "to": "guard.py#opened", "requires": "syntax"
+    },
+    {
+      "id": "e27", "kind": "imports", "from": "test_guard.py#",
+      "site": {"file": "test_guard.py", "line": 1, "column": 19, "text": "Guard"},
+      "resolution": "exact", "to": "guard.py#Guard", "requires": "syntax"
+    },
+    {
+      "id": "e28", "kind": "calls", "from": "test_guard.py#test_guard",
+      "site": {"file": "test_guard.py", "line": 5, "column": 13, "text": "Guard"},
+      "resolution": "exact", "to": "guard.py#Guard", "requires": "syntax"
     }
   ],
   "text_matches": [
@@ -389,6 +494,24 @@
       ]}
     },
     {
+      "id": "callees-create", "operation": "callees", "subject": "build.py#create", "depth": 1,
+      "expected": {"completeness": "complete", "blockers": [], "results": [
+        {"symbol": "badges.py#Badge", "depth": 1, "certainty": "certain"}
+      ]}
+    },
+    {
+      "id": "callees-enter", "operation": "callees", "subject": "guard.py#Guard.__enter__", "depth": 1,
+      "expected": {"completeness": "complete", "blockers": [], "results": [
+        {"symbol": "guard.py#opened", "depth": 1, "certainty": "certain"}
+      ]}
+    },
+    {
+      "id": "callees-guard", "operation": "callees", "subject": "test_guard.py#test_guard", "depth": 1,
+      "expected": {"completeness": "complete", "blockers": [], "results": [
+        {"symbol": "guard.py#Guard", "depth": 1, "certainty": "certain"}
+      ]}
+    },
+    {
       "id": "dependencies-unrelated", "operation": "dependencies", "file": "client.py", "depth": 3,
       "expected": {"completeness": "complete", "blockers": [], "results": [
         {"file": "bridge.py", "depth": 1, "certainty": "certain"}
@@ -422,9 +545,67 @@
       "id": "dependencies-construction", "operation": "dependencies", "subject": "core.py#make", "depth": 2,
       "expected": {"completeness": "complete", "blockers": [], "results": [
         {"symbol": "core.py#Shape", "depth": 1, "certainty": "certain"},
+        {"symbol": "core.py#Shape.__init__", "depth": 1, "certainty": "certain"},
         {"symbol": "core.py#helper", "depth": 2, "certainty": "certain"}
       ]},
       "note": "Construction runs __init__ at the class step. It does not run read. Stopping at Shape misses helper."
+    },
+    {
+      "id": "dependencies-inherited", "operation": "dependencies", "file": "build.py", "depth": 1,
+      "expected": {"completeness": "complete", "blockers": [], "results": [
+        {"file": "badges.py", "depth": 1, "certainty": "certain"},
+        {"file": "foundation.py", "depth": 1, "certainty": "certain"}
+      ]},
+      "note": "The call from build.py enters both Badge and the inherited initializer at depth one. Crossing via the base declaration would take two steps."
+    },
+    {
+      "id": "dependencies-inherited-symbol", "operation": "dependencies", "subject": "build.py#create", "depth": 1,
+      "expected": {"completeness": "complete", "blockers": [], "results": [
+        {"symbol": "badges.py#Badge", "depth": 1, "certainty": "certain"},
+        {"symbol": "foundation.py#Base.__init__", "depth": 1, "certainty": "certain"}
+      ]},
+      "note": "The call names only Badge. Its inherited initializer has no calls of its own."
+    },
+    {
+      "id": "dependencies-with", "operation": "dependencies", "subject": "test_guard.py#test_guard", "depth": 2,
+      "expected": {"completeness": "complete", "blockers": [], "results": [
+        {"symbol": "guard.py#Guard", "depth": 1, "certainty": "certain"}
+      ]},
+      "note": "The with statement names neither __enter__ nor __exit__. Dependencies cover only written uses and the bodies of construction."
+    },
+    {
+      "id": "impact-initializer", "operation": "impact", "subject": "core.py#Shape.__init__", "depth": 1,
+      "expected": {"completeness": "complete", "blockers": [], "results": [
+        {"symbol": "core.py#make", "depth": 1, "certainty": "certain"}
+      ]},
+      "note": "The construction is followed, so this method has no gap for unnamed calls."
+    },
+    {
+      "id": "impact-inherited", "operation": "impact", "subject": "foundation.py#Base.__init__", "depth": 1,
+      "expected": {"completeness": "complete", "blockers": [], "results": [
+        {"symbol": "build.py#create", "depth": 1, "certainty": "certain"}
+      ]}
+    },
+    {
+      "id": "impact-enter", "operation": "impact", "subject": "guard.py#Guard.__enter__", "depth": 1,
+      "expected": {"completeness": "partial", "blockers": [], "reasons": ["runs_unnamed"], "results": []},
+      "note": "The with statement in test_guard.py invokes this method without naming it."
+    },
+    {
+      "id": "impact-opened", "operation": "impact", "subject": "guard.py#opened", "depth": 1,
+      "expected": {"completeness": "partial", "blockers": [], "reasons": ["runs_unnamed"], "results": [
+        {"symbol": "guard.py#Guard.__enter__", "depth": 1, "certainty": "certain"}
+      ]},
+      "note": "Even at the depth limit a reached special method keeps the answer partial."
+    },
+    {
+      "id": "tests-enter", "operation": "tests", "subject": "guard.py#Guard.__enter__",
+      "expected": {"completeness": "partial", "blockers": [], "reasons": ["runs_unnamed", "test_recognition"], "results": []},
+      "note": "test_guard executes the method, but no written call connects the two."
+    },
+    {
+      "id": "tests-opened", "operation": "tests", "subject": "guard.py#opened",
+      "expected": {"completeness": "partial", "blockers": [], "reasons": ["runs_unnamed", "test_recognition"], "results": []}
     },
     {
       "id": "impact-parse", "operation": "impact", "subject": "core.py#parse", "depth": 2,
