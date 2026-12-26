@@ -305,7 +305,7 @@ fn could_spell(source: &str, name: &str, escapes: &regex::Regex) -> bool {
         next.replace_range(found.start()..found.start() + len, as_text);
         could_spell(&next, name, escapes)
     };
-    let shortest = if let Some(tail) = token.strip_prefix('\\') {
+    if let Some(tail) = token.strip_prefix('\\') {
         // Removing the backslash keeps the literal letter or digits.
         if read(1, "") {
             return true;
@@ -313,12 +313,18 @@ fn could_spell(source: &str, name: &str, escapes: &regex::Regex) -> bool {
         if tail.is_empty() {
             return false;
         }
+        // A backslash, a letter and braces is one escape, while keeping the
+        // reading of the letter without the braces.
+        if tail.ends_with('}') {
+            return [2, token.len()]
+                .into_iter()
+                .any(|len| read(len, " ") || read(len, "\0"));
+        }
         // A letter alone may be an escape, including x, u and U.
-        2
+        (2..=token.len()).any(|len| read(len, " ") || read(len, "\0"))
     } else {
-        token.len()
-    };
-    (shortest..=token.len()).any(|len| read(len, " ") || read(len, "\0"))
+        read(token.len(), " ") || read(token.len(), "\0")
+    }
 }
 
 #[test]
@@ -326,7 +332,7 @@ fn exp_cov_004_only_a_possible_whole_name_is_undecoded() {
     let labels: Value = serde_json::from_slice(LABELS).unwrap();
     let cases = cases(&labels);
     let escapes = regex::Regex::new(
-        r"\\(?:[xuU][0-9a-fA-F]+|[0-9]+|[a-zA-Z])?|%[0-9a-fA-F]{2}|&#(?:[0-9]+|[xX][0-9a-fA-F]+);",
+        r"\\(?:[a-zA-Z]\{[^}\r\n]+\}|[xuU][0-9a-fA-F]+|[0-9]+|[a-zA-Z])?|%[0-9a-fA-F]{2}|&#(?:[0-9]+|[xX][0-9a-fA-F]+);",
     )
     .unwrap();
     // The tab has a literal boundary too. These checks exercise the
@@ -334,6 +340,15 @@ fn exp_cov_004_only_a_possible_whole_name_is_undecoded() {
     assert!(could_spell(r"parse\tx", "parse", &escapes));
     assert!(could_spell(r"x\x20parse", "parse", &escapes));
     assert!(could_spell(r"pa\Zse", "parse", &escapes));
+    assert!(could_spell(r"pa\u{72}se", "parse", &escapes));
+    assert!(could_spell(r"pa\x{72}se", "parse", &escapes));
+    assert!(could_spell(
+        r"pa\N{LATIN SMALL LETTER R}se",
+        "parse",
+        &escapes
+    ));
+    assert!(could_spell(r"x\n{parse}", "parse", &escapes));
+    assert!(!could_spell(r"pa\u{rse}", "parse", &escapes));
     assert!(!could_spell("pa%72ses", "parse", &escapes));
     for id in [
         "sed",
@@ -346,6 +361,9 @@ fn exp_cov_004_only_a_possible_whole_name_is_undecoded() {
         "space-octal",
         "newline-other",
         "percent-other",
+        "braced-unicode",
+        "dollar-quoted",
+        "dollar-empty-quotes",
     ] {
         let case = &cases[&format!("shell-{id}")];
         assert_eq!(case["add"], json!([id]));
@@ -363,7 +381,12 @@ fn exp_cov_004_only_a_possible_whole_name_is_undecoded() {
             s.split(|c: char| c != '_' && !c.is_ascii_alphanumeric())
                 .any(|word| word == name)
         };
-        let joined = source.replace("\\\n", "").replace(['"', '\''], "");
+        let joined = source
+            .replace("\\\r\n", "")
+            .replace("\\\n", "")
+            .replace("$'", "")
+            .replace("$\"", "")
+            .replace(['"', '\''], "");
         let seen = literal(&source) || literal(&joined.replace('\\', ""));
         let possible = could_spell(&joined, name, &escapes);
         assert_eq!(
