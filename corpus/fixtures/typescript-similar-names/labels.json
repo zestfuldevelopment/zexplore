@@ -765,6 +765,217 @@
       "operation": "references",
       "subject": "src/config.ts#parseConfigLine",
       "expected": {"completeness": "complete", "results": [{"edge": "e2"}, {"edge": "e5"}], "blockers": []}
+    },
+    {
+      "id": "callees-current", "operation": "callees",
+      "subject": "src/config.ts#parseConfig", "depth": 1,
+      "expected": {"completeness": "complete", "blockers": [], "results": [
+        {"symbol": "src/config.ts#include", "depth": 1, "certainty": "certain"},
+        {"symbol": "src/config.ts#parseConfigLine", "depth": 1, "certainty": "certain"}
+      ]}
+    },
+    {
+      "id": "callees-current-2", "operation": "callees",
+      "subject": "src/config.ts#parseConfig", "depth": 2,
+      "expected": {"completeness": "complete", "blockers": [], "results": [
+        {"symbol": "src/config.ts#include", "depth": 1, "certainty": "certain"},
+        {"symbol": "src/config.ts#parseConfigLine", "depth": 1, "certainty": "certain"},
+        {"symbol": "src/config.ts#parseConfig", "depth": 2, "certainty": "certain"}
+      ]},
+      "note": "Following include returns to the starting parser at depth two. The identically named legacy parser is unreachable."
+    },
+    {
+      "id": "callees-current-3", "operation": "callees",
+      "subject": "src/config.ts#parseConfig", "depth": 3,
+      "expected": {"completeness": "complete", "blockers": [], "results": [
+        {"symbol": "src/config.ts#include", "depth": 1, "certainty": "certain"},
+        {"symbol": "src/config.ts#parseConfigLine", "depth": 1, "certainty": "certain"},
+        {"symbol": "src/config.ts#parseConfig", "depth": 2, "certainty": "certain"}
+      ]}
+    },
+    {
+      "id": "callees-include", "operation": "callees",
+      "subject": "src/config.ts#include", "depth": 1,
+      "expected": {"completeness": "complete", "blockers": [], "results": [
+        {"symbol": "src/config.ts#parseConfig", "depth": 1, "certainty": "certain"}
+      ]}
+    },
+    {
+      "id": "callees-include-2", "operation": "callees",
+      "subject": "src/config.ts#include", "depth": 2,
+      "expected": {"completeness": "complete", "blockers": [], "results": [
+        {"symbol": "src/config.ts#parseConfig", "depth": 1, "certainty": "certain"},
+        {"symbol": "src/config.ts#include", "depth": 2, "certainty": "certain"},
+        {"symbol": "src/config.ts#parseConfigLine", "depth": 2, "certainty": "certain"}
+      ]}
+    },
+    {
+      "id": "callees-include-3", "operation": "callees",
+      "subject": "src/config.ts#include", "depth": 3,
+      "expected": {"completeness": "complete", "blockers": [], "results": [
+        {"symbol": "src/config.ts#parseConfig", "depth": 1, "certainty": "certain"},
+        {"symbol": "src/config.ts#include", "depth": 2, "certainty": "certain"},
+        {"symbol": "src/config.ts#parseConfigLine", "depth": 2, "certainty": "certain"}
+      ]}
+    },
+    {
+      "id": "callees-load", "operation": "callees",
+      "subject": "src/loader.ts#load", "depth": 1,
+      "expected": {"completeness": "complete", "blockers": [], "results": [
+        {"symbol": "src/config.ts#parseConfig", "depth": 1, "certainty": "certain"}
+      ]}
+    },
+    {
+      "id": "callees-load-2", "operation": "callees",
+      "subject": "src/loader.ts#load", "depth": 2,
+      "expected": {"completeness": "complete", "blockers": [], "results": [
+        {"symbol": "src/config.ts#parseConfig", "depth": 1, "certainty": "certain"},
+        {"symbol": "src/config.ts#include", "depth": 2, "certainty": "certain"},
+        {"symbol": "src/config.ts#parseConfigLine", "depth": 2, "certainty": "certain"}
+      ]}
+    },
+    {
+      "id": "callees-load-3", "operation": "callees",
+      "subject": "src/loader.ts#load", "depth": 3,
+      "expected": {"completeness": "complete", "blockers": [], "results": [
+        {"symbol": "src/config.ts#parseConfig", "depth": 1, "certainty": "certain"},
+        {"symbol": "src/config.ts#include", "depth": 2, "certainty": "certain"},
+        {"symbol": "src/config.ts#parseConfigLine", "depth": 2, "certainty": "certain"}
+      ]}
+    },
+    {
+      "id": "callees-reload", "operation": "callees",
+      "subject": "src/loader.ts#reload", "depth": 1,
+      "expected": {"completeness": "complete", "blockers": [], "results": [
+        {"symbol": "src/config.ts#parseConfig", "depth": 1, "certainty": "certain"}
+      ]}
+    },
+    {
+      "id": "callees-reload-2", "operation": "callees",
+      "subject": "src/loader.ts#reload", "depth": 2,
+      "expected": {"completeness": "complete", "blockers": [], "results": [
+        {"symbol": "src/config.ts#parseConfig", "depth": 1, "certainty": "certain"},
+        {"symbol": "src/config.ts#include", "depth": 2, "certainty": "certain"},
+        {"symbol": "src/config.ts#parseConfigLine", "depth": 2, "certainty": "certain"}
+      ]}
+    },
+    {
+      "id": "callees-reload-3", "operation": "callees",
+      "subject": "src/loader.ts#reload", "depth": 3,
+      "expected": {"completeness": "complete", "blockers": [], "results": [
+        {"symbol": "src/config.ts#parseConfig", "depth": 1, "certainty": "certain"},
+        {"symbol": "src/config.ts#include", "depth": 2, "certainty": "certain"},
+        {"symbol": "src/config.ts#parseConfigLine", "depth": 2, "certainty": "certain"}
+      ]}
+    },
+    {
+      "id": "callees-start-1", "operation": "callees",
+      "subject": "src/loader.ts#start", "depth": 1,
+      "expected": {"completeness": "complete", "blockers": [], "results": [
+        {"symbol": "src/loader.ts#load", "depth": 1, "certainty": "certain"},
+        {"symbol": "src/loader.ts#reload", "depth": 1, "certainty": "certain"}
+      ]}
+    },
+    {
+      "id": "callees-start-2", "operation": "callees",
+      "subject": "src/loader.ts#start", "depth": 2,
+      "expected": {"completeness": "complete", "blockers": [], "results": [
+        {"symbol": "src/loader.ts#load", "depth": 1, "certainty": "certain"},
+        {"symbol": "src/loader.ts#reload", "depth": 1, "certainty": "certain"},
+        {"symbol": "src/config.ts#parseConfig", "depth": 2, "certainty": "certain"}
+      ]}
+    },
+    {
+      "id": "callees-check", "operation": "callees",
+      "subject": "src/legacy.ts#check", "depth": 1,
+      "expected": {"completeness": "complete", "blockers": [], "results": [
+        {"symbol": "src/legacy.ts#parseConfig", "depth": 1, "certainty": "certain"}
+      ]}
+    },
+    {
+      "id": "callees-migrate", "operation": "callees",
+      "subject": "src/loader.ts#migrate", "depth": 1,
+      "expected": {"completeness": "complete", "blockers": [], "results": [
+        {"symbol": "src/legacy.ts#parseConfig", "depth": 1, "certainty": "certain"}
+      ]}
+    },
+    {
+      "id": "callees-unused", "operation": "callees",
+      "subject": "src/config.ts#unusedConfig", "depth": 1,
+      "expected": {"completeness": "complete", "results": [], "blockers": []}
+    },
+    {
+      "id": "callees-named", "operation": "callees",
+      "subject": "src/loader.ts#runNamed", "depth": 1,
+      "expected": {"completeness": "partial", "blockers": ["e18"], "results": [
+        {"symbol": "src/config.ts#parseConfig", "depth": 1, "certainty": "possible"},
+        {"symbol": "src/legacy.ts#parseConfig", "depth": 1, "certainty": "possible"}
+      ]}
+    },
+    {
+      "id": "callees-named-2", "operation": "callees",
+      "subject": "src/loader.ts#runNamed", "depth": 2,
+      "expected": {"completeness": "partial", "blockers": ["e18"], "results": [
+        {"symbol": "src/config.ts#parseConfig", "depth": 1, "certainty": "possible"},
+        {"symbol": "src/legacy.ts#parseConfig", "depth": 1, "certainty": "possible"},
+        {"symbol": "src/config.ts#include", "depth": 2, "certainty": "possible"},
+        {"symbol": "src/config.ts#parseConfigLine", "depth": 2, "certainty": "possible"}
+      ]}
+    },
+    {
+      "id": "callees-named-3", "operation": "callees",
+      "subject": "src/loader.ts#runNamed", "depth": 3,
+      "expected": {"completeness": "partial", "blockers": ["e18"], "results": [
+        {"symbol": "src/config.ts#parseConfig", "depth": 1, "certainty": "possible"},
+        {"symbol": "src/legacy.ts#parseConfig", "depth": 1, "certainty": "possible"},
+        {"symbol": "src/config.ts#include", "depth": 2, "certainty": "possible"},
+        {"symbol": "src/config.ts#parseConfigLine", "depth": 2, "certainty": "possible"}
+      ]}
+    },
+    {
+      "id": "callees-plugin", "operation": "callees",
+      "subject": "src/loader.ts#runPlugin", "depth": 1,
+      "expected": {"completeness": "partial", "blockers": ["e20"], "results": [
+        {"symbol": "src/config.ts#parseConfig", "depth": 1, "certainty": "possible"},
+        {"symbol": "src/legacy.ts#parseConfig", "depth": 1, "certainty": "possible"}
+      ]}
+    },
+    {
+      "id": "callees-plugin-2", "operation": "callees",
+      "subject": "src/loader.ts#runPlugin", "depth": 2,
+      "expected": {"completeness": "partial", "blockers": ["e20"], "results": [
+        {"symbol": "src/config.ts#parseConfig", "depth": 1, "certainty": "possible"},
+        {"symbol": "src/legacy.ts#parseConfig", "depth": 1, "certainty": "possible"},
+        {"symbol": "src/config.ts#include", "depth": 2, "certainty": "possible"},
+        {"symbol": "src/config.ts#parseConfigLine", "depth": 2, "certainty": "possible"}
+      ]}
+    },
+    {
+      "id": "callees-plugin-3", "operation": "callees",
+      "subject": "src/loader.ts#runPlugin", "depth": 3,
+      "expected": {"completeness": "partial", "blockers": ["e20"], "results": [
+        {"symbol": "src/config.ts#parseConfig", "depth": 1, "certainty": "possible"},
+        {"symbol": "src/legacy.ts#parseConfig", "depth": 1, "certainty": "possible"},
+        {"symbol": "src/config.ts#include", "depth": 2, "certainty": "possible"},
+        {"symbol": "src/config.ts#parseConfigLine", "depth": 2, "certainty": "possible"}
+      ]}
+    },
+    {
+      "id": "callees-read-any", "operation": "callees",
+      "subject": "src/source.ts#readAny", "depth": 1,
+      "expected": {"completeness": "complete", "blockers": [], "results": [
+        {"symbol": "src/source.ts#Source.read", "depth": 1, "certainty": "certain"},
+        {"symbol": "src/source.ts#FileSource.read", "depth": 1, "certainty": "possible"},
+        {"symbol": "src/source.ts#MemorySource.read", "depth": 1, "certainty": "possible"}
+      ]}
+    },
+    {
+      "id": "callees-read-memory", "operation": "callees",
+      "subject": "src/source.ts#readMemory", "depth": 1,
+      "expected": {"completeness": "complete", "blockers": [], "results": [
+        {"symbol": "src/source.ts#MemorySource", "depth": 1, "certainty": "certain"},
+        {"symbol": "src/source.ts#MemorySource.read", "depth": 1, "certainty": "certain"}
+      ]}
     }
   ]
 }

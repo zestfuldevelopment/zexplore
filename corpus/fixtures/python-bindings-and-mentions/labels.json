@@ -355,6 +355,38 @@
       "depth": 1,
       "expected": {"completeness": "partial", "results": [], "blockers": []},
       "note": "The entry point in pyproject.toml makes this empty answer unknown."
+    },
+    {
+      "id": "callees-load", "operation": "callees",
+      "subject": "app.py#load", "depth": 1,
+      "expected": {"completeness": "partial", "blockers": ["e2"], "results": [
+        {"symbol": "app.py#parse_config", "depth": 1, "certainty": "possible"},
+        {"symbol": "fast.py#parse_config", "depth": 1, "certainty": "possible"}
+      ]}
+    },
+    {
+      "id": "callees-start", "operation": "callees",
+      "subject": "app.py#start", "depth": 1,
+      "expected": {"completeness": "complete", "blockers": [], "results": [
+        {"symbol": "app.py#Options", "depth": 1, "certainty": "certain"},
+        {"symbol": "app.py#deepen", "depth": 1, "certainty": "certain"}
+      ]}
+    },
+    {
+      "id": "callees-start-2", "operation": "callees",
+      "subject": "app.py#start", "depth": 2,
+      "expected": {"completeness": "complete", "blockers": [], "results": [
+        {"symbol": "app.py#Options", "depth": 1, "certainty": "certain"},
+        {"symbol": "app.py#deepen", "depth": 1, "certainty": "certain"}
+      ]},
+      "note": "The entry point names start in a data file. It adds no outgoing call. Options is a call to the class."
+    },
+    {
+      "id": "callees-fast", "operation": "callees",
+      "subject": "fast.py#parse_config", "depth": 1,
+      "expected": {"completeness": "complete", "blockers": [], "results": [
+        {"symbol": "fast.py#parse_config_line", "depth": 1, "certainty": "certain"}
+      ]}
     }
   ],
   "other_blockers": [

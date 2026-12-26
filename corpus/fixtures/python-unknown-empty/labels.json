@@ -134,6 +134,18 @@
         "blockers": []
       },
       "note": "Complete. run does not reach the evaluated code."
+    },
+    {
+      "id": "callees-double", "operation": "callees",
+      "subject": "evaluate.py#double", "depth": 1,
+      "expected": {"completeness": "complete", "results": [], "blockers": []},
+      "note": "No calls in this body. The open site in evaluate is outside the search."
+    },
+    {
+      "id": "callees-evaluate", "operation": "callees",
+      "subject": "evaluate.py#evaluate", "depth": 1,
+      "expected": {"completeness": "partial", "results": [], "blockers": ["e2"]},
+      "note": "No named callee is known. The expression passed to eval can run arbitrary code."
     }
   ]
 }

@@ -706,6 +706,96 @@
       "depth": 1,
       "expected": {"completeness": "complete", "results": [], "blockers": []},
       "note": "Square is imported at e18 and used only as a parameter type at e19. No code constructs it."
+    },
+    {
+      "id": "callees-create", "operation": "callees",
+      "subject": "src/shapes.ts#Shape.create", "depth": 1,
+      "expected": {"completeness": "complete", "blockers": [], "results": [
+        {"symbol": "src/shapes.ts#Shape", "depth": 1, "certainty": "certain"}
+      ]}
+    },
+    {
+      "id": "callees-describe", "operation": "callees",
+      "subject": "src/shapes.ts#Shape.describe", "depth": 1,
+      "expected": {"completeness": "complete", "blockers": [], "results": [
+        {"symbol": "src/shapes.ts#Shape.area", "depth": 1, "certainty": "certain"},
+        {"symbol": "src/shapes.ts#Square.area", "depth": 1, "certainty": "possible"}
+      ]}
+    },
+    {
+      "id": "callees-square-area", "operation": "callees",
+      "subject": "src/shapes.ts#Square.area", "depth": 1,
+      "expected": {"completeness": "complete", "blockers": [], "results": [
+        {"symbol": "src/shapes.ts#Shape.area", "depth": 1, "certainty": "certain"}
+      ]}
+    },
+    {
+      "id": "callees-label", "operation": "callees",
+      "subject": "src/shapes.ts#Square.label", "depth": 1,
+      "expected": {"completeness": "complete", "blockers": [], "results": [
+        {"symbol": "src/shapes.ts#Shape.describe", "depth": 1, "certainty": "certain"}
+      ]}
+    },
+    {
+      "id": "callees-label-2", "operation": "callees",
+      "subject": "src/shapes.ts#Square.label", "depth": 2,
+      "expected": {"completeness": "complete", "blockers": [], "results": [
+        {"symbol": "src/shapes.ts#Shape.describe", "depth": 1, "certainty": "certain"},
+        {"symbol": "src/shapes.ts#Shape.area", "depth": 2, "certainty": "certain"},
+        {"symbol": "src/shapes.ts#Square.area", "depth": 2, "certainty": "possible"}
+      ]}
+    },
+    {
+      "id": "callees-layout", "operation": "callees",
+      "subject": "src/geometry.ts#layout.area", "depth": 1,
+      "expected": {"completeness": "complete", "blockers": [], "results": [
+        {"symbol": "src/geometry.ts#geometry.area", "depth": 1, "certainty": "certain"}
+      ]}
+    },
+    {
+      "id": "callees-total", "operation": "callees",
+      "subject": "src/uses.ts#total", "depth": 1,
+      "expected": {"completeness": "complete", "blockers": [], "results": [
+        {"symbol": "src/geometry.ts#geometry.area", "depth": 1, "certainty": "certain"},
+        {"symbol": "src/geometry.ts#layout.area", "depth": 1, "certainty": "certain"},
+        {"symbol": "src/shapes.ts#Square.area", "depth": 1, "certainty": "certain"}
+      ]}
+    },
+    {
+      "id": "callees-total-2", "operation": "callees",
+      "subject": "src/uses.ts#total", "depth": 2,
+      "expected": {"completeness": "complete", "blockers": [], "results": [
+        {"symbol": "src/geometry.ts#geometry.area", "depth": 1, "certainty": "certain"},
+        {"symbol": "src/geometry.ts#layout.area", "depth": 1, "certainty": "certain"},
+        {"symbol": "src/shapes.ts#Square.area", "depth": 1, "certainty": "certain"},
+        {"symbol": "src/shapes.ts#Shape.area", "depth": 2, "certainty": "certain"}
+      ]},
+      "note": "Cite e21 and e3 for geometry.area, once directly and once via layout.area. It occurs only once in the result."
+    },
+    {
+      "id": "callees-make", "operation": "callees",
+      "subject": "src/uses.ts#make", "depth": 1,
+      "expected": {"completeness": "complete", "blockers": [], "results": [
+        {"symbol": "src/shapes.ts#Shape.create", "depth": 1, "certainty": "certain"}
+      ]}
+    },
+    {
+      "id": "callees-make-2", "operation": "callees",
+      "subject": "src/uses.ts#make", "depth": 2,
+      "expected": {"completeness": "complete", "blockers": [], "results": [
+        {"symbol": "src/shapes.ts#Shape.create", "depth": 1, "certainty": "certain"},
+        {"symbol": "src/shapes.ts#Shape", "depth": 2, "certainty": "certain"}
+      ]}
+    },
+    {
+      "id": "callees-measure", "operation": "callees",
+      "subject": "src/uses.ts#measure", "depth": 1,
+      "expected": {"completeness": "partial", "blockers": ["e31"], "results": [
+        {"symbol": "src/geometry.ts#geometry.area", "depth": 1, "certainty": "possible"},
+        {"symbol": "src/geometry.ts#layout.area", "depth": 1, "certainty": "possible"},
+        {"symbol": "src/shapes.ts#Shape.area", "depth": 1, "certainty": "possible"},
+        {"symbol": "src/shapes.ts#Square.area", "depth": 1, "certainty": "possible"}
+      ]}
     }
   ]
 }
