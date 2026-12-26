@@ -136,23 +136,43 @@ const MAX_THREADS: usize = 4;
 ///
 /// Uses up to [`MAX_THREADS`] threads, and leaves one core to other work if there is a second.
 pub fn resolve(project: &dyn Project) -> BTreeMap<String, Resolved> {
+    resolve_on(project, resolution_threads())
+}
+
+fn resolution_threads() -> NonZeroUsize {
     let cores = std::thread::available_parallelism().map_or(1, NonZeroUsize::get);
-    let threads = NonZeroUsize::new(cores.saturating_sub(1).min(MAX_THREADS));
-    resolve_on(project, threads.unwrap_or(NonZeroUsize::MIN))
+    NonZeroUsize::new(cores.saturating_sub(1).min(MAX_THREADS)).unwrap_or(NonZeroUsize::MIN)
 }
 
 /// [`resolve`] on this many threads, the caller's included. The number changes only the time.
 pub fn resolve_on(project: &dyn Project, threads: NonZeroUsize) -> BTreeMap<String, Resolved> {
-    let tables = Tables::new(project);
+    resolve_checked(project, threads, None).expect("resolution without a limit visits every file")
+}
+
+/// Resolves the project as long as the check allows it. An interrupted run gives no edges.
+pub fn resolve_while(
+    project: &dyn Project,
+    keep_going: &(dyn Fn() -> bool + Sync),
+) -> Option<BTreeMap<String, Resolved>> {
+    resolve_checked(project, resolution_threads(), Some(keep_going))
+}
+
+fn resolve_checked(
+    project: &dyn Project,
+    threads: NonZeroUsize,
+    keep_going: Option<&(dyn Fn() -> bool + Sync)>,
+) -> Option<BTreeMap<String, Resolved>> {
+    let tables = Tables::working(project, keep_going)?;
     let next = AtomicUsize::new(0);
     let work = || {
         let mut done = Vec::new();
         loop {
+            tables.checkpoint()?;
             let index = next.fetch_add(1, Ordering::Relaxed);
             let Some(file) = tables.files.get(index) else {
-                break done;
+                break Some(done);
             };
-            done.push((file.path.clone(), World::over(&tables).file(index)));
+            done.push((file.path.clone(), World::over(&tables).file(index)?));
         }
     };
     std::thread::scope(|scope| {
@@ -161,14 +181,15 @@ pub fn resolve_on(project: &dyn Project, threads: NonZeroUsize) -> BTreeMap<Stri
         let others: Vec<_> = others
             .map_while(|_| std::thread::Builder::new().spawn_scoped(scope, work).ok())
             .collect();
-        let mut all: BTreeMap<_, _> = work().into_iter().collect();
+        let mut all: BTreeMap<_, _> = work()?.into_iter().collect();
         for thread in others {
             match thread.join() {
-                Ok(done) => all.extend(done),
+                Ok(done) => all.extend(done?),
                 Err(panic) => std::panic::resume_unwind(panic),
             }
         }
-        all
+        tables.checkpoint()?;
+        Some(all)
     })
 }
 
@@ -277,6 +298,7 @@ type Orders = HashMap<Item, (Option<Rc<[Ancestor]>>, Vec<Key>, bool)>;
 /// Every file, and what is worked out once for all lookups. Threads share it.
 struct Tables<'a> {
     project: &'a dyn Project,
+    keep_going: Option<&'a (dyn Fn() -> bool + Sync)>,
     files: Vec<File<'a>>,
     by_path: HashMap<String, usize>,
     python_dirs: Vec<String>,
@@ -356,7 +378,15 @@ struct World<'a> {
 }
 
 impl<'a> Tables<'a> {
+    #[cfg(test)]
     fn new(project: &'a dyn Project) -> Tables<'a> {
+        Self::working(project, None).expect("building lookup tables without a limit")
+    }
+
+    fn working(
+        project: &'a dyn Project,
+        keep_going: Option<&'a (dyn Fn() -> bool + Sync)>,
+    ) -> Option<Tables<'a>> {
         let mut paths = project.paths();
         paths.sort();
         paths.dedup();
@@ -377,6 +407,7 @@ impl<'a> Tables<'a> {
             .collect();
         let mut tables = Tables {
             project,
+            keep_going,
             files,
             by_path,
             python_dirs: Vec::new(),
@@ -412,28 +443,45 @@ impl<'a> Tables<'a> {
             any_unread: false,
             class_keys: ClassKeys::new(),
         };
-        tables.index();
-        tables.configure(project);
+        tables.checkpoint()?;
+        tables.index()?;
+        tables.configure(project)?;
+        tables.checkpoint()?;
         // Each step looks things up in what the steps before it found.
         (tables.rust_children, tables.rust_parents) = World::over(&tables).rust_modules();
+        tables.checkpoint()?;
         (tables.impls, tables.trait_impls) = World::over(&tables).impls();
+        tables.checkpoint()?;
         tables.subtypes = World::over(&tables).subtypes();
+        tables.checkpoint()?;
         tables.rewritten = World::over(&tables).rewritten_outside();
+        tables.checkpoint()?;
         tables.adrift = tables.classes_adrift();
+        tables.checkpoint()?;
         tables.below_builtins = tables.classes_below_builtins();
+        tables.checkpoint()?;
         tables.trait_methods = tables.methods_of_traits();
+        tables.checkpoint()?;
         tables.evaluator_names = tables.names_of_evaluators();
+        tables.checkpoint()?;
         tables.unnamed = tables.unnamed_classes();
+        tables.checkpoint()?;
         let mut scopes = tables.files.iter().flat_map(|file| &file.facts.scopes);
         tables.any_unread = scopes.any(|s| !s.computed_class_members.is_empty());
         if tables.any_unread {
             tables.class_keys = tables.computed_class_keys();
         }
-        tables
+        tables.checkpoint()?;
+        Some(tables)
     }
 
-    fn index(&mut self) {
+    fn checkpoint(&self) -> Option<()> {
+        self.keep_going.is_none_or(|check| check()).then_some(())
+    }
+
+    fn index(&mut self) -> Option<()> {
         for (f, file) in self.files.iter().enumerate() {
+            self.checkpoint()?;
             let facts = file.facts;
             for (i, import) in facts.imports.iter().enumerate() {
                 let glob = import.local_name.is_none() && import.member.is_none();
@@ -504,6 +552,7 @@ impl<'a> Tables<'a> {
                 }
             }
         }
+        Some(())
     }
 
     /// An import can also reach a folder without any TypeScript files of
@@ -520,17 +569,20 @@ impl<'a> Tables<'a> {
             .clone()
     }
 
-    fn configure(&mut self, project: &'a dyn Project) {
+    fn configure(&mut self, project: &'a dyn Project) -> Option<()> {
         let mut dirs: BTreeMap<Language, BTreeSet<&str>> = BTreeMap::new();
         for file in &self.files {
+            self.checkpoint()?;
             let above = dirs.entry(file.facts.language).or_default();
             above.extend(ancestors(parent(&file.path)));
         }
         for dir in dirs.get(&Language::Python).into_iter().flatten() {
+            self.checkpoint()?;
             self.python_dirs.push(dir.to_string());
         }
         self.python_dirs.sort();
         for dir in dirs.get(&Language::TypeScript).into_iter().flatten() {
+            self.checkpoint()?;
             if let Some(path) = join(dir, "package.json")
                 && let Some(package) = project.config(&path).and_then(|b| self.manifest(&path, b))
                 && let Some(name) = &package.name
@@ -551,12 +603,14 @@ impl<'a> Tables<'a> {
             }
         }
         for dir in dirs.get(&Language::Rust).into_iter().flatten() {
+            self.checkpoint()?;
             if let Some(path) = join(dir, "Cargo.toml")
                 && let Some(found) = project.config(&path).and_then(|b| Crate::read(dir, b))
             {
                 self.crates.push(found);
             }
         }
+        Some(())
     }
 }
 
@@ -583,17 +637,21 @@ impl<'a> World<'a> {
     }
 
     /// What the uses of names in the file refer to.
-    fn file(self, index: usize) -> Resolved {
+    fn file(self, index: usize) -> Option<Resolved> {
         let mut edges = Vec::new();
-        self.file_edges(index, &mut edges);
+        self.file_edges(index, &mut edges)?;
         let File { path, facts, .. } = &self.tables.files[index];
-        Resolved {
+        let edges = distinct(edges);
+        self.checkpoint()?;
+        let builtin_method_wrappers = self.builtin_method_wrappers(index);
+        self.checkpoint()?;
+        Some(Resolved {
             producer: producer(facts.language, path),
-            edges: distinct(edges),
-            builtin_method_wrappers: self.builtin_method_wrappers(index),
+            edges,
+            builtin_method_wrappers,
             folders: self.folders.into_inner().into_iter().collect(),
             lookups: self.lookups.into_inner(),
-        }
+        })
     }
 
     /// Whether a Rust path that starts with `name`, which nothing declares here, leaves the

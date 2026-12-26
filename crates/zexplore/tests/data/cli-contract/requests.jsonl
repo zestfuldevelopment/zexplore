@@ -27,7 +27,8 @@
 {"id":"null-limit","stdin":"{\"version\":1,\"operation\":\"definitions\",\"target\":{\"name\":\"load\"},\"limits\":{\"wall_ms\":null}}"}
 {"id":"wrong-limit-type","stdin":"{\"version\":1,\"operation\":\"definitions\",\"target\":{\"name\":\"load\"},\"limits\":{\"results\":\"1\"}}"}
 {"id":"later-limit","stdin":"{\"version\":1,\"operation\":\"definitions\",\"target\":{\"name\":\"load\"},\"limits\":{\"input_tokens\":1}}"}
-{"id":"bytes-before-accounting","stdin":"{\"version\":1,\"operation\":\"definitions\",\"target\":{\"name\":\"load\"},\"limits\":{\"bytes_read\":1}}"}
+{"id":"byte-limit-stops-comparison","stdin":"{\"version\":1,\"operation\":\"definitions\",\"target\":{\"name\":\"load\"},\"limits\":{\"bytes_read\":1}}"}
+{"id":"zero-byte-limit","stdin":"{\"version\":1,\"operation\":\"definitions\",\"target\":{\"name\":\"load\"},\"limits\":{\"bytes_read\":0}}"}
 {"id":"later-destinations","stdin":"{\"version\":1,\"operation\":\"definitions\",\"target\":{\"name\":\"load\"},\"destinations\":[\"example_destination\"]}"}
 {"id":"empty-later-destinations","stdin":"{\"version\":1,\"operation\":\"definitions\",\"target\":{\"name\":\"load\"},\"destinations\":[]}"}
 {"id":"unknown-version-repeated-future-field","stdin":"{\"version\":999,\"operation\":\"definitions\",\"target\":{\"name\":\"load\"},\"correlation_id\":\"00000000-0000-4000-8000-000000000100\",\"future\":{\"detail\":1,\"detail\":2}}"}

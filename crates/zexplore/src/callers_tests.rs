@@ -2,7 +2,7 @@ use super::*;
 use crate::result::{Caller, Certainty};
 use records::resolved;
 
-fn ask(project: &Project, request: Value, depth: u64) -> QueryResult {
+fn callers_request(project: &Project, request: Value, depth: u64) -> Accepted {
     let mut accepted = project.accepted(request);
     let Query::References { name, path } = accepted.query else {
         unreachable!()
@@ -12,6 +12,11 @@ fn ask(project: &Project, request: Value, depth: u64) -> QueryResult {
         path,
         depth: depth.try_into().unwrap(),
     };
+    accepted
+}
+
+fn ask(project: &Project, request: Value, depth: u64) -> QueryResult {
+    let accepted = callers_request(project, request, depth);
     let result = project.engine.answer("r1".into(), accepted);
     assert!(
         matches!(result.status, Status::Complete | Status::Partial),
@@ -58,6 +63,117 @@ fn exp_acc_003_diamond_alias_cycle_and_two_calls() {
             ("parse", 3, 1),
         ];
         assert_eq!(names, &expected[..depth as usize + 1]);
+    }
+}
+
+#[test]
+fn exp_res_004_stops_a_depth_two_callers_query() {
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    let app = "function load() {}
+function loads() {}
+function read() { load(); }
+function run() { read(); }
+";
+    let project = resolved(
+        "caller-budget",
+        &[
+            ("app.ts", app),
+            (
+                "other.ts",
+                "function unrelated() {}
+",
+            ),
+        ],
+    );
+
+    for scope in [None, Some(json!(["app.ts"]))] {
+        let mut request = references("load");
+        if let Some(scope) = scope {
+            request["scope"] = scope;
+        }
+        let accepted = callers_request(&project, request, 2);
+        let scoped = accepted.scope.is_some();
+        let baseline = project.engine.answer("baseline".into(), accepted.clone());
+        assert_eq!(baseline.status, Status::Complete, "{baseline:?}");
+        assert_eq!(
+            hits(&baseline)
+                .iter()
+                .map(|hit| (hit.symbol.qualified_name.as_str(), hit.depth))
+                .collect::<Vec<_>>(),
+            [("read", 1), ("run", 2)],
+        );
+
+        // Leave enough to compare the files. In the scoped case, also let local
+        // coverage read app.ts so the byte limit stops coverage of the wider grant.
+        let probe = Budget::until(None);
+        let mut compared = None;
+        assert!(
+            project
+                .engine
+                .run_with_budget(&accepted, &probe, || compared = Some(probe.bytes_read()))
+                .is_ok()
+        );
+        let compared = compared.unwrap();
+        let bytes = compared + if scoped { app.len() as u64 } else { 0 };
+        assert!(compared > 0 && bytes < probe.bytes_read());
+        PARSED_FOR_DEFAULT.take();
+        let budget = Budget::new(None, Some(bytes), None);
+        let result = project.engine.answer_with_budget(
+            "bytes".into(),
+            accepted.clone(),
+            Instant::now(),
+            &budget,
+        );
+        assert_eq!(result.status, Status::Partial, "{result:?}");
+        let parsed_files = PARSED_FOR_DEFAULT.take();
+        assert!(
+            gaps(&result).contains(&limit("bytes_read")),
+            "{scoped}: {result:?}"
+        );
+        assert!(hits(&result).is_empty(), "{scoped}: {result:?}");
+        assert_eq!(result.usage.bytes_read, Some(bytes), "{scoped}: {result:?}");
+        assert_eq!(
+            parsed_files.len(),
+            usize::from(scoped),
+            "{scoped}: {result:?}"
+        );
+
+        // Coverage parses app.ts during the first expansion. Use that checkpoint
+        // to stop during the walk, after the file comparison has finished.
+        let parsed = || PARSED_FOR_DEFAULT.with_borrow(|files| !files.is_empty());
+        let started = Instant::now();
+        let deadline = started + Duration::from_secs(2);
+        let budget = Budget::new(
+            Some(deadline),
+            None,
+            Some(Arc::new(move || {
+                if parsed() {
+                    std::thread::sleep(deadline.saturating_duration_since(Instant::now()));
+                }
+                false
+            })),
+        );
+        let result =
+            project
+                .engine
+                .answer_with_budget("wall".into(), accepted.clone(), started, &budget);
+        assert!(!PARSED_FOR_DEFAULT.take().is_empty(), "{result:?}");
+        assert_eq!(result.status, Status::Partial, "{result:?}");
+        assert!(gaps(&result).contains(&limit("wall_ms")), "{result:?}");
+        assert!(hits(&result).is_empty());
+
+        let budget = Budget::new(None, None, Some(Arc::new(parsed)));
+        let result = project.engine.answer_with_budget(
+            "cancelled".into(),
+            accepted,
+            Instant::now(),
+            &budget,
+        );
+        assert!(!PARSED_FOR_DEFAULT.take().is_empty(), "{result:?}");
+        assert_eq!(result.status, Status::Cancelled, "{result:?}");
+        assert!(result.answer.is_none());
     }
 }
 

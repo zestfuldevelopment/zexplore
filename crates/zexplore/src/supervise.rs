@@ -1,20 +1,20 @@
 //! Accepts one structured request before opening the worktree or its index.
 
-use crate::engine::{Engine, stopped_before_answer};
+use crate::engine::{Engine, budget_gaps, stopped_before_answer};
 use crate::request::{Accepted, Refusal, Refused, Request};
-use crate::result::{FailureCode, Gap, QueryResult, Usage};
+use crate::result::{FailureCode, Gap, QueryResult, Status, Usage};
 use sha2::{Digest, Sha256};
 use std::env;
 use std::fs::{self, DirBuilder};
 use std::io::{self, ErrorKind};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
+use zexplore_index::budget::{Budget, Cancelled, Stopped};
 use zexplore_index::store::OpenError;
 use zexplore_index::update::{Allowed, UpdateError, Updater};
 use zexplore_index::worktree::{ListError, Scope, Worktree};
 
 pub const MAX_REQUEST_BYTES: usize = 1 << 20;
-const DEFAULT_WALL_MS: u64 = 60_000;
 
 /// The trusted settings for one launch, independent of any request scope.
 pub struct Launch {
@@ -22,7 +22,7 @@ pub struct Launch {
     pub index_dir: Option<PathBuf>,
     pub grant: Scope,
     pub max_results: Option<u64>,
-    pub max_wall_ms: Option<u64>,
+    pub cancelled: Option<Cancelled>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -32,26 +32,41 @@ pub enum LaunchError {
     RequestId,
 }
 
-/// One request and one result. The transport supplies start and terminal framing.
+/// Notifications the transport may publish while handling one request.
+pub enum QueryEvent<'a> {
+    Start {
+        request_id: &'a str,
+        correlation_id: Option<&'a str>,
+    },
+    LaunchWallLimit,
+    IndexNotBuilt,
+}
+
+/// One request and one result. The transport supplies its absolute launch deadline.
 pub fn query(
     input: &[u8],
     launch: Launch,
-    start: impl FnOnce(&str, Option<&str>),
+    launch_until: Instant,
+    mut notify: impl FnMut(QueryEvent<'_>),
 ) -> Result<QueryResult, LaunchError> {
     let request_id = request_id()?;
     let mut accepted = match accept(input, &launch.grant) {
         Ok(accepted) => accepted,
         Err(refused) => {
-            start(&request_id, refused.correlation_id.as_deref());
+            notify(QueryEvent::Start {
+                request_id: &request_id,
+                correlation_id: refused.correlation_id.as_deref(),
+            });
             return Ok(QueryResult::refused(request_id, refused));
         }
     };
     let started = Instant::now();
-    let wall_ms = accepted
+    let request_until = accepted
         .limits
         .wall_ms
-        .unwrap_or(u64::MAX)
-        .min(launch.max_wall_ms.unwrap_or(DEFAULT_WALL_MS));
+        .and_then(|ms| started.checked_add(Duration::from_millis(ms)));
+    let until = request_until.map_or(launch_until, |request| request.min(launch_until));
+    let budget = Budget::new(Some(until), accepted.limits.bytes_read, launch.cancelled);
     if let Some(max) = launch.max_results {
         accepted.limits.results = Some(accepted.limits.results.unwrap_or(max).min(max));
     }
@@ -65,18 +80,38 @@ pub fn query(
         grant: launch.grant,
         outer_ignore_rules: String::new(),
     };
-    if !worktree.is_git_root() {
-        return Err(LaunchError::WorktreeRoot);
+    let index = match worktree.git_root_with_budget(&budget) {
+        Some(true) => Some(index_directory(&worktree.root, launch.index_dir)?),
+        Some(false) => return Err(LaunchError::WorktreeRoot),
+        None => None,
+    };
+    notify(QueryEvent::Start {
+        request_id: &request_id,
+        correlation_id: accepted.correlation_id.as_deref(),
+    });
+    let result = match index {
+        Some(index) => run(
+            Updater { worktree, index },
+            request_id,
+            accepted,
+            started,
+            &budget,
+            &mut notify,
+        ),
+        None => stopped(request_id, accepted, started, &budget),
+    };
+    let launch_limited = request_until.is_none_or(|request| launch_until <= request);
+    if launch_limited
+        && result.completeness.as_ref().is_some_and(|coverage| {
+            coverage
+                .reasons
+                .iter()
+                .any(|gap| matches!(gap, Gap::LimitReached { limit } if limit == "wall_ms"))
+        })
+    {
+        notify(QueryEvent::LaunchWallLimit);
     }
-    let index = index_directory(&worktree.root, launch.index_dir)?;
-    start(&request_id, accepted.correlation_id.as_deref());
-    Ok(run(
-        Updater { worktree, index },
-        request_id,
-        accepted,
-        started,
-        wall_ms,
-    ))
+    Ok(result)
 }
 
 fn accept(input: &[u8], grant: &Scope) -> Result<Accepted, Refusal> {
@@ -118,39 +153,24 @@ fn request_id() -> Result<String, LaunchError> {
 fn run(
     updater: Updater,
     request_id: String,
-    mut accepted: Accepted,
+    accepted: Accepted,
     started: Instant,
-    wall_ms: u64,
+    budget: &Budget,
+    mut notify: impl FnMut(QueryEvent<'_>),
 ) -> QueryResult {
-    let expired = || elapsed_ms(started) >= wall_ms;
-    let timeout = |request_id, accepted| {
-        stopped_before_answer(
-            request_id,
-            accepted,
-            usage(started),
-            vec![
-                Gap::StaleFiles {
-                    paths: vec![],
-                    list_complete: false,
-                    total: None,
-                },
-                Gap::LimitReached {
-                    limit: "wall_ms".into(),
-                },
-            ],
-        )
-    };
-    if expired() {
-        return timeout(request_id, accepted);
+    if budget.stop().is_some() {
+        return stopped(request_id, accepted, started, budget);
     }
     let update = create_private_dir(&updater.index)
         .map_err(|error| UpdateError::Index(OpenError::Io(error)))
         .and_then(|()| {
-            updater.update(Allowed {
-                check_until: started.checked_add(Duration::from_millis(wall_ms)),
-                require_git_facts: true,
-                ..Allowed::default()
-            })
+            updater.update_with_budget(
+                Allowed {
+                    require_git_facts: true,
+                    ..Allowed::default()
+                },
+                budget,
+            )
         });
     let mut read_only = false;
     match update {
@@ -168,23 +188,33 @@ fn run(
             return stopped_before_answer(
                 request_id,
                 accepted,
-                usage(started),
+                usage(started, budget),
                 vec![Gap::UnusableIndex { version }],
             );
         }
-        Err(UpdateError::List(ListError::Stopped)) => return timeout(request_id, accepted),
+        Err(UpdateError::Stopped { reason, had_index }) => {
+            if matches!(reason, Stopped::Wall | Stopped::Bytes) && had_index == Some(false) {
+                notify(QueryEvent::IndexNotBuilt);
+            }
+            return stopped(request_id, accepted, started, budget);
+        }
+        Err(UpdateError::List(ListError::Stopped) | UpdateError::Index(OpenError::Stopped))
+            if budget.recorded_stop().is_some() =>
+        {
+            return stopped(request_id, accepted, started, budget);
+        }
         Err(_) => {
             return QueryResult::failed(
                 request_id,
                 accepted.correlation_id,
                 FailureCode::ReadError,
                 "the worktree could not be indexed".into(),
-                usage(started),
+                usage(started, budget),
             );
         }
     }
-    if expired() {
-        return timeout(request_id, accepted);
+    if budget.stop().is_some() {
+        return stopped(request_id, accepted, started, budget);
     }
 
     let engine = Engine {
@@ -196,9 +226,9 @@ fn run(
         #[cfg(test)]
         only_definition: None,
     };
-    accepted.limits.wall_ms = Some(wall_ms.saturating_sub(elapsed_ms(started)));
-    let mut result = engine.answer(request_id, accepted.clone());
+    let mut result = engine.answer_with_budget(request_id, accepted.clone(), started, budget);
     if read_only
+        && result.status != Status::Cancelled
         && result.snapshot.is_none()
         && !result.completeness.as_ref().is_some_and(|coverage| {
             coverage.reasons.iter().any(|reason| {
@@ -209,7 +239,7 @@ fn run(
         return stopped_before_answer(
             result.request_id,
             accepted,
-            usage(started),
+            usage(started, budget),
             vec![Gap::UnusableIndex { version: None }],
         );
     }
@@ -220,13 +250,27 @@ fn run(
     result
 }
 
+fn stopped(
+    request_id: String,
+    accepted: Accepted,
+    started: Instant,
+    budget: &Budget,
+) -> QueryResult {
+    let reason = budget.recorded_stop().expect("the request stopped");
+    let usage = usage(started, budget);
+    match reason {
+        Stopped::Cancelled => QueryResult::cancelled(request_id, accepted.correlation_id, usage),
+        reason => stopped_before_answer(request_id, accepted, usage, budget_gaps(reason)),
+    }
+}
+
 fn elapsed_ms(started: Instant) -> u64 {
     u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX)
 }
 
-fn usage(started: Instant) -> Usage {
+fn usage(started: Instant, budget: &Budget) -> Usage {
     Usage {
-        bytes_read: None,
+        bytes_read: Some(budget.bytes_read()),
         wall_ms: Some(elapsed_ms(started)),
     }
 }

@@ -7,6 +7,7 @@ use std::time::SystemTime;
 use sha2::{Digest, Sha256 as Hasher};
 
 use super::stamp::{self, Stamp};
+use crate::budget::Budget;
 use crate::snapshot::Sha256;
 
 pub(crate) fn hex(bytes: &[u8]) -> String {
@@ -93,7 +94,39 @@ pub(crate) fn open(path: &Path) -> io::Result<File> {
     }
 }
 
-fn read_once(path: &Path, format: Option<&str>) -> io::Result<Option<Contents>> {
+struct CheckedRead<'a, R> {
+    input: R,
+    budget: Option<&'a Budget>,
+}
+
+impl<R: Read> Read for CheckedRead<'_, R> {
+    fn read(&mut self, bytes: &mut [u8]) -> io::Result<usize> {
+        match self.budget {
+            Some(budget) => budget.read(&mut self.input, bytes),
+            None => self.input.read(bytes),
+        }
+    }
+}
+
+pub(crate) fn bytes(path: &Path, budget: Option<&Budget>) -> io::Result<Vec<u8>> {
+    let mut file = open(path)?;
+    let expected = file.metadata()?.len();
+    let mut bytes = Vec::new();
+    let input = &mut file;
+    CheckedRead { input, budget }
+        .take(expected)
+        .read_to_end(&mut bytes)?;
+    if bytes.len() as u64 != expected || file.metadata()?.len() != expected {
+        return Err(io::Error::other("file size changed during the read"));
+    }
+    Ok(bytes)
+}
+
+fn read_once(
+    path: &Path,
+    format: Option<&str>,
+    budget: Option<&Budget>,
+) -> io::Result<Option<Contents>> {
     let now = SystemTime::now();
     let mut file = open(path)?;
     let flushed = stamp::flush_mapped_writes(&file);
@@ -102,8 +135,10 @@ fn read_once(path: &Path, format: Option<&str>) -> io::Result<Option<Contents>> 
     let mut object = format.and_then(|format| ObjectHasher::new(format, expected));
     let (mut hasher, mut length) = (Hasher::new(), 0);
     let mut buffer = [0; 1 << 14];
+    let input = &mut file;
+    let mut read = CheckedRead { input, budget }.take(expected);
     loop {
-        let n = match file.read(&mut buffer) {
+        let n = match read.read(&mut buffer) {
             Ok(0) => break,
             Ok(n) => n,
             Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
@@ -125,9 +160,13 @@ fn read_once(path: &Path, format: Option<&str>) -> io::Result<Option<Contents>> 
 }
 
 /// `None` if the file could not be read, or kept changing while it was read.
-pub(crate) fn contents(path: &Path, format: Option<&str>) -> Option<Contents> {
+pub(crate) fn contents(
+    path: &Path,
+    format: Option<&str>,
+    budget: Option<&Budget>,
+) -> Option<Contents> {
     (0..3)
-        .find_map(|_| read_once(path, format).transpose())?
+        .find_map(|_| read_once(path, format, budget).transpose())?
         .ok()
 }
 

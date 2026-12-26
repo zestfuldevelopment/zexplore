@@ -11,7 +11,9 @@ mod typescript;
 use std::collections::HashSet;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
-use tree_sitter::{Node, Parser, Tree};
+use std::ops::ControlFlow;
+
+use tree_sitter::{Node, ParseOptions, Parser, Tree};
 
 use crate::evidence::Producer;
 use crate::facts::{
@@ -95,16 +97,33 @@ impl Grammar {
 
 /// The facts of one file. The same bytes always give the same facts.
 pub fn extract(grammar: Grammar, source: &[u8]) -> FileFacts {
-    on_walker_thread(|| on_this_thread(grammar, source))
+    on_walker_thread(|| on_this_thread(grammar, source, None))
+        .expect("extraction without a limit returns facts")
 }
 
 /// [`extract`] for many files, in their order, on one thread. Starting a thread for each file
 /// costs seconds on a large repository.
 pub fn extract_all(files: &[(Grammar, &[u8])]) -> Vec<FileFacts> {
+    extract_batch(files, None).expect("extraction without a limit returns facts")
+}
+
+/// Like [`extract_all`], with a check before each file and during its parse. Discards the entire
+/// batch if the check asks to stop.
+pub fn extract_while(
+    files: &[(Grammar, &[u8])],
+    keep_going: &(dyn Fn() -> bool + Sync),
+) -> Option<Vec<FileFacts>> {
+    extract_batch(files, Some(keep_going))
+}
+
+fn extract_batch(
+    files: &[(Grammar, &[u8])],
+    keep_going: Option<&(dyn Fn() -> bool + Sync)>,
+) -> Option<Vec<FileFacts>> {
     on_walker_thread(|| {
         files
             .iter()
-            .map(|(grammar, source)| on_this_thread(*grammar, source))
+            .map(|(grammar, source)| on_this_thread(*grammar, source, keep_going))
             .collect()
     })
 }
@@ -120,11 +139,33 @@ fn on_walker_thread<T: Send>(work: impl FnOnce() -> T + Send) -> T {
     })
 }
 
-fn on_this_thread(grammar: Grammar, source: &[u8]) -> FileFacts {
-    let tree = grammar
-        .parser()
-        .parse(source, None)
-        .expect("a parser with a language and no time limit returns a tree");
+fn on_this_thread(
+    grammar: Grammar,
+    source: &[u8],
+    keep_going: Option<&(dyn Fn() -> bool + Sync)>,
+) -> Option<FileFacts> {
+    let checkpoint = || keep_going.is_none_or(|check| check()).then_some(());
+    checkpoint()?;
+    let mut parser = grammar.parser();
+    let tree = match keep_going {
+        Some(check) => {
+            let mut progress = |_: &tree_sitter::ParseState| {
+                if check() {
+                    ControlFlow::Continue(())
+                } else {
+                    ControlFlow::Break(())
+                }
+            };
+            let options = ParseOptions::new().progress_callback(&mut progress);
+            parser.parse_with_options(
+                &mut |offset, _| source.get(offset..).unwrap_or_default(),
+                None,
+                Some(options),
+            )
+        }
+        None => parser.parse(source, None),
+    }?;
+    checkpoint()?;
     let newlines = source.iter().filter(|&&b| b == b'\n').count();
     let unfinished = usize::from(source.last().is_some_and(|&b| b != b'\n'));
     let mut b = Builder {
@@ -188,16 +229,21 @@ fn on_this_thread(grammar: Grammar, source: &[u8]) -> FileFacts {
         Grammar::TypeScript | Grammar::Tsx => typescript::walk(&mut b, root, 0, 0),
         Grammar::Python => python::walk(&mut b, root, 0, 0),
     }
+    checkpoint()?;
     b.settle_assignments();
+    checkpoint()?;
     let (mut modules, imported, own_names) =
         crate::passed_on::modules(root, b.facts.language, source);
+    checkpoint()?;
     b.facts.computed = Box::new(crate::computed::members(root, b.facts.language, source));
     if b.facts.language == Language::TypeScript {
         b.facts.closed = Box::new(crate::closed::closed(root, source));
     }
+    checkpoint()?;
     b.settle_properties();
     drop_nameless(&mut b.facts);
     for (at, own) in own_names {
+        checkpoint()?;
         if is_free(&b.facts, at, &own.name) {
             own.count(at, &mut modules);
         }
@@ -208,10 +254,12 @@ fn on_this_thread(grammar: Grammar, source: &[u8]) -> FileFacts {
     let mut modules = written_at_uses(&b.facts, modules);
     modules.whole.extend(imported);
     b.facts.modules = Box::new(modules);
+    checkpoint()?;
     if grammar == Grammar::Python {
         python_bindings::record(&mut b.facts, source, root);
     }
-    b.facts
+    checkpoint()?;
+    Some(b.facts)
 }
 
 /// Whether nothing in the file binds the name that is used at this place. A place without a site
@@ -932,7 +980,7 @@ mod tests {
         ] {
             let used = on_walker_thread(|| {
                 let top = place();
-                let facts = on_this_thread(grammar, source.as_bytes());
+                let facts = on_this_thread(grammar, source.as_bytes(), None).unwrap();
                 assert!(
                     facts.gaps.depth_cutoffs > 0,
                     "{grammar:?} {}",

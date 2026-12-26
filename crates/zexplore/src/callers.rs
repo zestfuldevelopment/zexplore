@@ -61,6 +61,7 @@ impl Walk {
             }
             Err(err) => return Err(err),
         };
+        whole.check_budget()?;
         // Even a gap without a location must prevent false completeness.
         self.unknown_outside |= local.is_empty()
             && (!gaps.is_empty()
@@ -118,6 +119,7 @@ impl Walk {
         if follow && let Some(whole) = work.whole.as_mut() {
             self.grant_gaps(whole, &work.scope, &subject, &local)?;
         }
+        work.check_budget()?;
         self.add_gaps(local);
         // At the last step we only promise the callers in scope. Earlier,
         // an omitted caller could lead back into scope. Elsewhere contains
@@ -129,9 +131,7 @@ impl Walk {
         let mut steps = vec![];
         let mut open = vec![];
         for call in calls {
-            if work.is_late() {
-                break;
-            }
+            work.check_budget()?;
             let site = call.site;
             if !work.scope.contains(&site.path) {
                 self.outside.insert((site.path, site.name.at));
@@ -185,9 +185,7 @@ impl Walk {
         // lookup by spelling.
         self.add_gaps(unresolved(open, vec![], None, LISTED));
         for site in work.view.references(subject.key)? {
-            if work.is_late() {
-                break;
-            }
+            work.check_budget()?;
             if site.kind != EdgeKind::References {
                 continue;
             }
@@ -202,6 +200,7 @@ impl Walk {
                 self.outside.insert((site.path, site.name.at));
             }
         }
+        work.check_budget()?;
         Ok(steps)
     }
 
@@ -213,7 +212,8 @@ impl Walk {
         // back to the root still counts as a hit, but cannot improve it.
         let mut expanded = BTreeMap::new();
         while let Some((id, distance, (certainty, class))) = queue.pop_front() {
-            if work.is_late() || self.truncated {
+            work.check_budget()?;
+            if self.truncated {
                 break;
             }
             let key = (id.clone(), certainty);
@@ -226,6 +226,7 @@ impl Walk {
                 Entry::Vacant(v) => v.insert(self.expand(work, &id, distance + 1 < depth)?),
             };
             for step in steps.iter() {
+                work.check_budget()?;
                 let path = (certainty.max(step.certainty), class.max(step.class));
                 let hit = self.hits.get_mut(&step.caller).unwrap();
                 hit.depth = hit.depth.min(distance + 1);
@@ -243,7 +244,7 @@ fn definition(work: &Work<'_>, id: &Target) -> Result<StoredDefinition, Stop> {
     work.view
         .definition(&id.path, &id.qualified_name)?
         .ok_or_else(|| {
-            Failed(
+            Failed::Error(
                 FailureCode::InternalError,
                 "missing definition for a call".into(),
             )

@@ -5,6 +5,7 @@
 //! shows that it is in use. **The lock file's name and the way it is locked must never change:**
 //! every later version relies on them.
 use super::OpenError;
+use crate::budget::Budget;
 use crate::snapshot::Sha256;
 use std::ffi::OsString;
 use std::fs::{File, OpenOptions, TryLockError};
@@ -112,7 +113,7 @@ fn cannot_write(e: &std::io::Error) -> bool {
 /// Takes the shared lock, creating the lock file where that is possible, and says whether this
 /// process may write there. In a read-only location it changes nothing, and without a lock file
 /// there it returns an empty lock.
-fn lock(index: &Path, wait: Duration) -> Result<(InUse, bool), OpenError> {
+fn lock(index: &Path, wait: Duration, budget: Option<&Budget>) -> Result<(InUse, bool), OpenError> {
     let path = lock_path(index);
     let writable = OpenOptions::new()
         .read(true)
@@ -131,12 +132,19 @@ fn lock(index: &Path, wait: Duration) -> Result<(InUse, bool), OpenError> {
     };
     let start = Instant::now();
     loop {
+        if budget.is_some_and(|budget| budget.stop().is_some()) {
+            return Err(OpenError::Stopped);
+        }
         match file.try_lock_shared() {
             Ok(()) => break,
-            Err(TryLockError::WouldBlock) if start.elapsed() < wait => {
-                std::thread::sleep(Duration::from_millis(10));
+            Err(TryLockError::WouldBlock) => {
+                let left = wait.saturating_sub(start.elapsed());
+                let left = budget.map_or(left, |budget| budget.remaining(left));
+                if left.is_zero() {
+                    return Err(OpenError::Locked);
+                }
+                std::thread::sleep(left.min(Duration::from_millis(10)));
             }
-            Err(TryLockError::WouldBlock) => return Err(OpenError::Locked),
             Err(TryLockError::Error(e)) => return Err(e.into()),
         }
     }
@@ -185,7 +193,7 @@ pub fn enter(path: &Path) -> Result<Option<Place>, OpenError> {
     if content(path)? != Content::Ours {
         return Ok(None);
     }
-    let (in_use, _) = lock(path, Duration::ZERO)?;
+    let (in_use, _) = lock(path, Duration::ZERO, None)?;
     let path = path.to_path_buf();
     // It may have been removed before this process had the lock.
     Ok((content(&path)? == Content::Ours).then_some(Place { path, in_use }))
@@ -198,6 +206,7 @@ pub fn find(
     configuration: &Sha256,
     purpose: Purpose,
     wait: Duration,
+    budget: Option<&Budget>,
 ) -> Result<Place, OpenError> {
     // An index can have any of the names. What kept it from an earlier one may be gone by now.
     for path in names(dir, configuration) {
@@ -208,7 +217,7 @@ pub fn find(
             Ok(_) => continue,
             Err(e) => return Err(e.into()),
         }
-        let (in_use, writable) = lock(&path, wait)?;
+        let (in_use, writable) = lock(&path, wait, budget)?;
         if content(&path)? == Content::Ours {
             if purpose == Purpose::Build && !writable {
                 return Err(OpenError::ReadOnly);
@@ -240,7 +249,7 @@ pub fn find(
                     });
                 }
             }
-            let (in_use, writable) = lock(&path, wait)?;
+            let (in_use, writable) = lock(&path, wait, budget)?;
             if purpose == Purpose::Build && !writable {
                 let ours = before.is_some_and(|(content, _)| content == Content::Ours);
                 return Err(match other {
