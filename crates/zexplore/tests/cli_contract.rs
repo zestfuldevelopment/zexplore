@@ -362,75 +362,87 @@ fn exp_res_004_indicates_which_wall_deadline_stopped_the_query() {
 fn exp_res_004_interrupting_an_accepted_query_returns_one_cancelled_result() {
     use std::time::{Duration, Instant};
 
-    let scratch = Scratch::new();
-    let mut child = cli_with_slow_git(&scratch.0)
-        .args(["--max-wall-ms", "3500"])
-        .spawn()
+    for signal in ["-INT", "-TERM"] {
+        let scratch = Scratch::new();
+        let mut child = cli_with_slow_git(&scratch.0)
+            .args(["--max-wall-ms", "3500"])
+            .spawn()
+            .unwrap();
+        serde_json::to_writer(
+            child.stdin.take().unwrap(),
+            &json!({
+                "version": 1, "operation": "definitions", "target": {"name": "load"},
+            }),
+        )
         .unwrap();
-    serde_json::to_writer(
-        child.stdin.take().unwrap(),
-        &json!({
-            "version": 1, "operation": "definitions", "target": {"name": "load"},
-        }),
-    )
-    .unwrap();
-    let until = Instant::now() + Duration::from_secs(2);
-    while !scratch.0.join("git-started").exists() {
-        assert!(
-            Instant::now() < until,
-            "Git never entered the fixture's wait"
-        );
-        std::thread::sleep(Duration::from_millis(5));
+        let until = Instant::now() + Duration::from_secs(2);
+        while !scratch.0.join("git-started").exists() {
+            assert!(
+                Instant::now() < until,
+                "Git never entered the fixture's wait"
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let interrupted = Command::new("kill")
+            .args([signal, &child.id().to_string()])
+            .status()
+            .unwrap();
+        assert!(interrupted.success());
+        let output = wait_for_cli(child);
+        assert_eq!(output.status.code(), Some(130), "{output:?}");
+        let results = json_lines(&output.stdout, "interrupted query");
+        assert_eq!(results.len(), 1);
+        let result = &results[0];
+        assert_eq!(result["status"], "cancelled");
+        assert!(result.get("answer").is_none());
+        assert!(result.get("snapshot").is_none());
+        assert_eq!(result["usage"]["bytes_read"], 0);
+        let events = json_lines(&output.stderr, "interrupted query");
+        assert_eq!(events.len(), 2);
+        assert_eq!(events[0]["event"], "start");
+        assert_eq!(events[1]["event"], "terminal");
+        assert_eq!(events[1]["status"], "cancelled");
+        assert_eq!(events[0]["request_id"], result["request_id"]);
+        assert_eq!(events[1]["request_id"], result["request_id"]);
     }
-    let interrupted = Command::new("kill")
-        .args(["-INT", &child.id().to_string()])
-        .status()
-        .unwrap();
-    assert!(interrupted.success());
-    let output = wait_for_cli(child);
-    assert_eq!(output.status.code(), Some(130), "{output:?}");
-    let results = json_lines(&output.stdout, "interrupted query");
-    assert_eq!(results.len(), 1);
-    let result = &results[0];
-    assert_eq!(result["status"], "cancelled");
-    assert!(result.get("answer").is_none());
-    assert!(result.get("snapshot").is_none());
-    assert_eq!(result["usage"]["bytes_read"], 0);
-    let events = json_lines(&output.stderr, "interrupted query");
-    assert_eq!(events.len(), 2);
-    assert_eq!(events[0]["event"], "start");
-    assert_eq!(events[1]["event"], "terminal");
-    assert_eq!(events[1]["status"], "cancelled");
-    assert_eq!(events[0]["request_id"], result["request_id"]);
-    assert_eq!(events[1]["request_id"], result["request_id"]);
 }
 
 #[test]
 fn exp_res_004_byte_limit_counts_the_first_read_and_the_update() {
-    let scratch = Scratch::new();
-    let root = scratch.0.join("worktree");
-    let index = scratch.0.join("index");
-    let bytes_read = include_bytes!("data/cli-contract/worktree/a.py").len()
+    let beyond_comparison = include_bytes!("data/cli-contract/worktree/a.py").len()
         + include_bytes!("data/cli-contract/worktree/b.py").len()
         + 1;
-    let case: Case = serde_json::from_value(json!({
-        "id": "shared-byte-limit",
-        "stdin": json!({
-            "version": 1, "operation": "definitions", "target": {"name": "load"},
-            "limits": {"bytes_read": bytes_read},
-        }).to_string(),
-    }))
-    .unwrap();
-    let output = run_case(&case, &root, &index);
-    assert_eq!(output.status.code(), Some(0), "{output:?}");
-    let result = json_lines(&output.stdout, &case.id);
-    check_limit(
-        &result[0],
-        &json!({
-            "operation": "definitions", "limit": "bytes_read", "bytes_read": bytes_read,
-        }),
-        &case.id,
-    );
+    for (id, bytes_read) in [
+        ("zero-byte-limit", 0),
+        ("shared-byte-limit", beyond_comparison),
+    ] {
+        let scratch = Scratch::new();
+        let root = scratch.0.join("worktree");
+        let index = scratch.0.join("index");
+        let case: Case = serde_json::from_value(json!({
+            "id": id,
+            "stdin": json!({
+                "version": 1, "operation": "definitions", "target": {"name": "load"},
+                "limits": {"bytes_read": bytes_read},
+            }).to_string(),
+        }))
+        .unwrap();
+        let output = run_case(&case, &root, &index);
+        assert_eq!(output.status.code(), Some(0), "{id}: {output:?}");
+        let result = json_lines(&output.stdout, id);
+        check_limit(
+            &result[0],
+            &json!({
+                "operation": "definitions", "limit": "bytes_read", "bytes_read": bytes_read,
+            }),
+            id,
+        );
+        let events = json_lines(&output.stderr, id);
+        assert_eq!(events.len(), 3, "{id}: {events:?}");
+        assert_eq!(events[0]["event"], "start", "{id}");
+        assert_eq!(events[1]["code"], "index_not_built", "{id}");
+        assert_eq!(events[2]["event"], "terminal", "{id}");
+    }
 }
 
 fn wait_for_cli(mut child: std::process::Child) -> Output {

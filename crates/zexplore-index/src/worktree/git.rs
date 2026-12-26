@@ -8,6 +8,7 @@ use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Output, Stdio};
 use std::sync::Arc;
+use std::sync::mpsc::{self, RecvTimeoutError};
 use std::time::Duration;
 
 use super::read;
@@ -353,9 +354,11 @@ fn capture(
             let mut stdin = child.stdin.take().expect("stdin is piped");
             scope.spawn(move || stdin.write_all(text.as_bytes()))
         });
-        let stdout = scope.spawn(|| read_pipe(stdout));
-        let stderr = scope.spawn(|| read_pipe(stderr));
-        let status = wait_for(&mut child, budget);
+        let (closed, pipes) = mpsc::channel();
+        let stdout_closed = closed.clone();
+        let stdout = scope.spawn(move || read_pipe(stdout, stdout_closed));
+        let stderr = scope.spawn(move || read_pipe(stderr, closed));
+        let status = wait_for(&mut child, budget, pipes);
         if status.is_err() {
             let _ = child.kill();
             let _ = child.wait();
@@ -375,25 +378,33 @@ fn capture(
     })
 }
 
-fn read_pipe(mut pipe: impl Read) -> io::Result<Vec<u8>> {
+fn read_pipe(mut pipe: impl Read, closed: mpsc::Sender<()>) -> io::Result<Vec<u8>> {
     let mut bytes = Vec::new();
-    pipe.read_to_end(&mut bytes)?;
-    Ok(bytes)
+    let result = pipe.read_to_end(&mut bytes);
+    drop(pipe);
+    let _ = closed.send(());
+    result.map(|_| bytes)
 }
 
-fn wait_for(child: &mut Child, budget: Option<&Budget>) -> io::Result<ExitStatus> {
-    let Some(budget) = budget else {
-        return child.wait();
-    };
-    loop {
-        if let Some(status) = child.try_wait()? {
-            return Ok(status);
+fn wait_for(
+    child: &mut Child,
+    budget: Option<&Budget>,
+    pipes: mpsc::Receiver<()>,
+) -> io::Result<ExitStatus> {
+    if let Some(budget) = budget {
+        let mut open = 2;
+        while open > 0 {
+            if budget.stop().is_some() {
+                return Err(io::ErrorKind::TimedOut.into());
+            }
+            match pipes.recv_timeout(budget.remaining(Duration::from_millis(5))) {
+                Ok(()) => open -= 1,
+                Err(RecvTimeoutError::Timeout) => {}
+                Err(RecvTimeoutError::Disconnected) => return Err(io::ErrorKind::BrokenPipe.into()),
+            }
         }
-        if budget.stop().is_some() {
-            return Err(io::ErrorKind::TimedOut.into());
-        }
-        std::thread::sleep(budget.remaining(Duration::from_millis(5)));
     }
+    child.wait()
 }
 
 fn digest_of(path: &Path) -> Option<Sha256> {

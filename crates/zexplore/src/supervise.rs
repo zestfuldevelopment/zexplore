@@ -193,7 +193,7 @@ fn run(
             );
         }
         Err(UpdateError::Stopped { reason, had_index }) => {
-            if reason == Stopped::Wall && had_index == Some(false) {
+            if matches!(reason, Stopped::Wall | Stopped::Bytes) && had_index == Some(false) {
                 notify(QueryEvent::IndexNotBuilt);
             }
             return stopped(request_id, accepted, started, budget);

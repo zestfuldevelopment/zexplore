@@ -9,16 +9,21 @@ pub fn interrupted() -> bool {
 
 #[cfg(unix)]
 pub fn install() -> io::Result<()> {
-    extern "C" fn on_interrupt(_: libc::c_int) {
-        INTERRUPTED.store(true, Ordering::Relaxed);
+    extern "C" fn on_interrupt(signal: libc::c_int) {
+        if INTERRUPTED.swap(true, Ordering::Relaxed) {
+            // Do not wait for a cancellation checkpoint after a second signal.
+            unsafe { libc::_exit(128 + signal) };
+        }
     }
 
-    // The handler only sets a static atomic flag. Normal threads stop the work.
     let mut action: libc::sigaction = unsafe { std::mem::zeroed() };
     action.sa_sigaction = on_interrupt as *const () as libc::sighandler_t;
     let result = unsafe {
         libc::sigemptyset(&mut action.sa_mask);
+        libc::sigaddset(&mut action.sa_mask, libc::SIGINT);
+        libc::sigaddset(&mut action.sa_mask, libc::SIGTERM);
         libc::sigaction(libc::SIGINT, &action, std::ptr::null_mut())
+            | libc::sigaction(libc::SIGTERM, &action, std::ptr::null_mut())
     };
     if result == 0 {
         Ok(())
@@ -52,4 +57,35 @@ pub fn install() -> io::Result<()> {
 #[cfg(not(any(unix, windows)))]
 pub fn install() -> io::Result<()> {
     Err(io::ErrorKind::Unsupported.into())
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn exp_res_004_second_signal_exits_immediately() {
+        const CHILD: &str = "ZEXPLORE_TEST_SECOND_SIGNAL";
+        if std::env::var_os(CHILD).is_some() {
+            install().unwrap();
+            assert_eq!(unsafe { libc::raise(libc::SIGINT) }, 0);
+            assert!(interrupted());
+            unsafe { libc::raise(libc::SIGTERM) };
+            panic!("the second signal returned");
+        }
+
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "signals::tests::exp_res_004_second_signal_exits_immediately",
+            ])
+            .env(CHILD, "1")
+            .output()
+            .unwrap();
+        assert_eq!(
+            status.status.code(),
+            Some(128 + libc::SIGTERM),
+            "{status:?}"
+        );
+    }
 }
