@@ -84,7 +84,12 @@ struct Got {
     own: Given,
     /// What ends the statement that the file is in.
     end: &'static str,
+    /// Whether `it` is a module.
     is_module: bool,
+    /// For Python: how many of the given names, from the first on, hold a module.
+    held: usize,
+    /// The same for `own` and the given names after it.
+    own_held: usize,
 }
 
 type Entry = (String, Result<Got, Rule>);
@@ -92,9 +97,10 @@ type Entry = (String, Result<Got, Rule>);
 /// What the file between gives to the calling file.
 #[derive(Clone)]
 enum Handed {
-    Module(Given),
-    /// It calls a function of that file with it.
-    Argument(Given),
+    /// With how many of them, from the first on, hold a Python module.
+    Module(Given, usize),
+    /// It calls a function of that file with it, which is a Python module or not.
+    Argument(Given, bool),
 }
 
 fn member(of: &str, given: &[&str]) -> String {
@@ -238,6 +244,8 @@ mod typescript {
             own: vec![],
             end,
             is_module: false,
+            held: 0,
+            own_held: 0,
         };
         let whole = |text: String| Ok(got(text, all, given, ""));
         let default = match first {
@@ -253,6 +261,8 @@ mod typescript {
             let got = got(text, all, given, "");
             Ok(Got {
                 is_module: true,
+                held: 0,
+                own_held: 0,
                 ..got
             })
         };
@@ -380,7 +390,7 @@ mod typescript {
         let named = first.ok_or(Rule::NothingToRead);
         let and = |name: &'static str, rest: &[&'static str]| [&[name], rest].concat();
         let rest: Given = defined.iter().skip(1).copied().collect();
-        let direct = |text: String, given: Given| Ok((text, Handed::Module(given)));
+        let direct = |text: String, given: Given| Ok((text, Handed::Module(given, 0)));
         let plain = match first {
             None => Err(Rule::NothingToRead),
             Some("default") => Err(Rule::DefaultIsNoName),
@@ -522,7 +532,7 @@ mod typescript {
                         "import {{ TAKE }} from \"../app/third\";\n{}TAKE({it});{}\n",
                         got.text, got.end
                     ),
-                    Handed::Argument(given.clone()),
+                    Handed::Argument(given.clone(), false),
                 )),
             ),
         ]);
@@ -829,8 +839,10 @@ mod python {
     }
 
     /// What a file in the folder `own` gets from the module in the package.
+    /// `held` is how many of the given names, from the first on, hold a module.
     pub fn entries(
         given: &Given,
+        held: usize,
         (package, module): (&'static str, &'static str),
         own: &str,
         [all, one]: [&'static str; 2],
@@ -846,10 +858,42 @@ mod python {
             own,
             end: "",
             is_module: false,
+            held: 0,
+            own_held: 0,
         };
-        let whole = |text: String| Ok(got(text, all, given, vec![all]));
-        let member = |text: String| Ok(got(text, one, &rest, vec![one]));
-        let same = |text: String| Ok(got(text, first, &rest, vec![*first]));
+        // `it` is the module, and the given names are what it holds.
+        let as_module = |got: Got| Got {
+            is_module: true,
+            held,
+            ..got
+        };
+        // `it` is what the first given name holds, which is a module if that name holds one.
+        let taken = |got: Got| Got {
+            is_module: held > 0,
+            held: held.saturating_sub(1),
+            ..got
+        };
+        let whole = |text: String| {
+            let own_held = 1 + held;
+            Ok(Got {
+                own_held,
+                ..as_module(got(text, all, given, vec![all]))
+            })
+        };
+        let member = |text: String| {
+            let own_held = held;
+            Ok(Got {
+                own_held,
+                ..taken(got(text, one, &rest, vec![one]))
+            })
+        };
+        let same = |text: String| {
+            let own_held = held;
+            Ok(Got {
+                own_held,
+                ..taken(got(text, first, &rest, vec![*first]))
+            })
+        };
         let relative = match !package.is_empty() && package == own {
             true => Ok(()),
             false => Err(Rule::NoPackage),
@@ -863,10 +907,14 @@ mod python {
             _ => vec![package, module],
         };
         let mut entries: Vec<(String, Result<Got, Rule>)> = [
-            (
-                "import p.m",
-                Ok(got(format!("import {from}\n"), &from, given, path)),
-            ),
+            ("import p.m", {
+                let own_held = path.len() + held;
+                let whole = got(format!("import {from}\n"), &from, given, path);
+                Ok(Got {
+                    own_held,
+                    ..as_module(whole)
+                })
+            }),
             (
                 "import p.m as m",
                 whole(format!("import {from} as {all}\n")),
@@ -902,14 +950,14 @@ mod python {
             ("from m import *", same(format!("from {from} import *\n"))),
             (
                 "import in a function",
-                Ok(got(
+                Ok(taken(got(
                     format!(
                         "def run():\n    from {from} import {first} as {one}\n    return {one}\n"
                     ),
                     "run()",
                     &rest,
                     vec![],
-                )),
+                ))),
             ),
         ]
         .map(|(name, got)| (name.into(), got))
@@ -934,16 +982,25 @@ mod python {
         }
         // A class has what its body imports, and so have its objects.
         let class = format!("class BOX:\n    import {from} as x\n");
-        let held = [&["x"], &given[..]].concat();
+        let boxed = [&["x"], &given[..]].concat();
         for (name, it, given, own) in [
             ("import in a class", "BOX.x", given, vec!["BOX", "x"]),
-            ("import in a class, all of it", "BOX", &held, vec!["BOX"]),
-            ("import in a class, an object", "BOX()", &held, vec![]),
+            ("import in a class, all of it", "BOX", &boxed, vec!["BOX"]),
+            ("import in a class, an object", "BOX()", &boxed, vec![]),
         ] {
-            entries.push((name.into(), Ok(got(class.clone(), it, given, own))));
+            // Only `BOX.x` is the module. No class is one, and there `x` holds it.
+            let class = got(class.clone(), it, given, own);
+            let class = match it == "BOX.x" {
+                true => as_module(class),
+                false => Got {
+                    held: 1 + held,
+                    ..class
+                },
+            };
+            entries.push((name.into(), Ok(class)));
         }
         let text = format!("def run():\n    import {from} as x\n    return locals()\n");
-        let of_locals = got(text, "run()[\"x\"]", given, vec![]);
+        let of_locals = as_module(got(text, "run()[\"x\"]", given, vec![]));
         entries.push(("import in a function, locals()".into(), Ok(of_locals)));
         // The names of the file itself have the module, and a string reads it from them.
         for names in ["globals", "vars", "locals"] {
@@ -951,7 +1008,7 @@ mod python {
             let it = format!("{names}()[\"{all}\"]");
             let kept = whole(format!("import {from} as x\n{all} = {names}()[\"x\"]\n"));
             entries.push((format!("{names}()['m']"), kept));
-            let no_name = got(text, &it, given, vec![]);
+            let no_name = as_module(got(text, &it, given, vec![]));
             entries.push((format!("{names}()['m'], no name"), Ok(no_name)));
         }
         for (name, before, load) in LOADERS {
@@ -966,7 +1023,7 @@ mod python {
                 entries.push((format!("{name}, {kind}"), whole(text)));
             }
             let load = load.replace("PATH", &format!("\"{from}\""));
-            let no_name = got(before.into(), &load, given, vec![]);
+            let no_name = as_module(got(before.into(), &load, given, vec![]));
             entries.push((format!("{name}, no name"), Ok(no_name)));
         }
         entries
@@ -985,17 +1042,27 @@ mod python {
         let whole = member(it, given);
         let text = |statement: String| got.text.clone() + &statement;
         let and = |name: &'static str, rest: &[&'static str]| [&[name], rest].concat();
-        let to = |statement: String, given: Given| Ok((text(statement), Handed::Module(given)));
+        let to = |statement: String, given: Given, held: usize| {
+            Ok((text(statement), Handed::Module(given, held)))
+        };
+        // How many names hold modules from `it` on.
+        let from_it = if got.is_module { 1 + got.held } else { 0 };
         [
             (
                 "its own name",
                 match got.own.is_empty() {
                     true => Err(Rule::NeedsName),
-                    false => to(String::new(), [&got.own[..], given].concat()),
+                    false => {
+                        let offered = [&got.own[..], given].concat();
+                        to(String::new(), offered, got.own_held)
+                    }
                 },
             ),
-            ("c = b", to(format!("KEPT = {it}\n"), and("KEPT", given))),
-            ("c = b.a", to(format!("KEPT = {whole}\n"), vec!["KEPT"])),
+            (
+                "c = b",
+                to(format!("KEPT = {it}\n"), and("KEPT", given), from_it),
+            ),
+            ("c = b.a", to(format!("KEPT = {whole}\n"), vec!["KEPT"], 0)),
             (
                 "c = getattr(b, 'a')",
                 match given.split_first() {
@@ -1003,16 +1070,21 @@ mod python {
                     Some((a, rest)) => to(
                         format!("KEPT = getattr({it}, \"{a}\")\n"),
                         and("KEPT", rest),
+                        got.held,
                     ),
                 },
             ),
             (
                 "c = getattr(b.., 'a')",
-                to(format!("KEPT = {}\n", read(it, given)), vec!["KEPT"]),
+                to(format!("KEPT = {}\n", read(it, given)), vec!["KEPT"], 0),
             ),
             (
                 "globals()['c'] = b",
-                to(format!("globals()[\"KEPT\"] = {it}\n"), and("KEPT", given)),
+                to(
+                    format!("globals()[\"KEPT\"] = {it}\n"),
+                    and("KEPT", given),
+                    from_it,
+                ),
             ),
             (
                 "f(b)",
@@ -1022,7 +1094,7 @@ mod python {
                         path_of(third, "third"),
                         got.text
                     ),
-                    Handed::Argument(given.clone()),
+                    Handed::Argument(given.clone(), got.is_module),
                 )),
             ),
             (
@@ -1033,7 +1105,7 @@ mod python {
                         path_of(third, "third"),
                         got.text
                     ),
-                    Handed::Argument(given.clone()),
+                    Handed::Argument(given.clone(), got.is_module),
                 )),
             ),
         ]
@@ -1086,6 +1158,12 @@ mod python {
         };
         // The names of the file that defines the function `main`.
         let globals = format!("{it}.main.__globals__[input()]");
+        // A module holds the first given name among the names of its file, so the rest is read from
+        // that. What is no module holds them all: a class that is one of those names.
+        let after: Given = match got.is_module {
+            true => rest.clone(),
+            false => given.clone(),
+        };
         vec![
             ("b.a()", Ok(format!("{whole}()"))),
             ("c = b.a", Ok(format!("HELD = {whole}\nHELD()"))),
@@ -1163,11 +1241,11 @@ mod python {
             ),
             (
                 "c = __globals__[..]",
-                some.map(|()| format!("f = {globals}\n{}()", reads("f", &rest))),
+                some.map(|()| format!("f = {globals}\n{}()", reads("f", &after))),
             ),
             (
                 "__globals__[..]()",
-                some.map(|()| format!("{}()", reads(&globals, &rest))),
+                some.map(|()| format!("{}()", reads(&globals, &after))),
             ),
         ]
     }
@@ -1254,12 +1332,14 @@ struct Table {
     is_python: bool,
     between: Between,
     out: Vec<(Text, Given)>,
-    /// The entries that were built, by what the module gives and where it lies.
-    entries: BTreeMap<(Given, &'static str), Rc<Vec<Entry>>>,
+    /// The entries that were built, by what the module gives, how much of that is modules, and
+    /// where it lies.
+    entries: BTreeMap<(Given, usize, &'static str), Rc<Vec<Entry>>>,
     /// The ways to hand on, by what the module gives and the entry that got it, if any.
     hands: BTreeMap<(Given, Option<usize>), Hands>,
-    /// The uses, by what is given, the module and the entry that got it. An argument has no entry.
-    uses: BTreeMap<(Given, Option<Way>), Uses>,
+    /// The uses, by what is given, the module and the entry that got it, and whether that is a
+    /// module. An argument has no entry.
+    uses: BTreeMap<(Given, Option<Way>, bool), Uses>,
 }
 
 type Hands = Rc<Vec<(String, Hand)>>;
@@ -1291,12 +1371,12 @@ impl Table {
     fn sizes(&mut self) -> Row {
         let (hands, entries) = match self.is_python {
             true => {
-                let entries = self.enter(&vec!["GO", "GO"], "first");
+                let entries = self.enter(&vec!["GO", "GO"], 0, "first");
                 let got = entries[1].1.clone().unwrap();
                 (python::hands(&got, "app").len(), entries.len())
             }
             false => {
-                let entries = self.enter(&vec!["GO", "GO"], "first");
+                let entries = self.enter(&vec!["GO", "GO"], 0, "first");
                 let got = entries[0].1.clone().unwrap();
                 (
                     typescript::hands(&vec!["GO"], "", Some(&got)).len(),
@@ -1311,6 +1391,8 @@ impl Table {
             own: vec![],
             end: "",
             is_module: false,
+            held: 0,
+            own_held: 0,
         };
         let uses = match self.is_python {
             true => python::uses(&got).len(),
@@ -1322,7 +1404,7 @@ impl Table {
     /// The numbers of the plain entries in each column.
     fn plain(&mut self) -> [Vec<usize>; 5] {
         let given = vec!["GO", "GO"];
-        let entries = self.enter(&given, "first");
+        let entries = self.enter(&given, 0, "first");
         let got = entries
             .iter()
             .find_map(|(_, got)| got.clone().ok())
@@ -1380,14 +1462,20 @@ impl Table {
     }
 
     /// What the calling file can get.
-    fn enter(&mut self, given: &Given, module: &'static str) -> Rc<Vec<Entry>> {
-        let key = (given.clone(), module);
+    fn enter(&mut self, given: &Given, held: usize, module: &'static str) -> Rc<Vec<Entry>> {
+        let key = (given.clone(), held, module);
         if let Some(found) = self.entries.get(&key) {
             return found.clone();
         }
         let names = ["m", "MINE"];
         let entries = match self.is_python {
-            true => python::entries(given, (self.package(module, false), module), "app", names),
+            true => python::entries(
+                given,
+                held,
+                (self.package(module, false), module),
+                "app",
+                names,
+            ),
             false => typescript::entries(given, &self.path(module, false), names),
         };
         let entries = Rc::new(entries);
@@ -1397,14 +1485,20 @@ impl Table {
 
     /// What the file between can get.
     fn load(&mut self, given: &Given) -> Rc<Vec<Entry>> {
-        let key = (given.clone(), "between");
+        let key = (given.clone(), 0, "between");
         if let Some(found) = self.entries.get(&key) {
             return found.clone();
         }
         let names = ["ALL", "VIA"];
         let folder = self.between.folder();
         let entries = match self.is_python {
-            true => python::entries(given, (self.package("first", true), "first"), folder, names),
+            true => python::entries(
+                given,
+                0,
+                (self.package("first", true), "first"),
+                folder,
+                names,
+            ),
             false => typescript::entries(given, &self.path("first", true), names),
         };
         let entries = Rc::new(entries);
@@ -1418,7 +1512,7 @@ impl Table {
         let ((out, own), defined) = self.out[row[OUT]].clone();
         let mut names = vec![out];
         let mut second = None;
-        let mut handed = Handed::Module(defined.clone());
+        let mut handed = Handed::Module(defined.clone(), 0);
         if row[HAND] == NO_FILE {
             if !self.between.is_inside() {
                 return Err(Rule::NoFileBetween);
@@ -1455,8 +1549,8 @@ impl Table {
         }
         let module = if second.is_some() { "second" } else { "first" };
         let (user, given) = match handed {
-            Handed::Module(given) => {
-                let entries = self.enter(&given, module);
+            Handed::Module(given, held) => {
+                let entries = self.enter(&given, held, module);
                 let (enter, got) = &entries[row[ENTER]];
                 let got = got.clone()?;
                 names.push(enter.clone());
@@ -1465,7 +1559,7 @@ impl Table {
                 names.push(name);
                 (format!("{}{}{}\n", got.text, call?, got.end), given)
             }
-            Handed::Argument(given) => {
+            Handed::Argument(given, is_module) => {
                 counts[ENTER] = false;
                 let got = Got {
                     text: String::new(),
@@ -1473,7 +1567,9 @@ impl Table {
                     given: given.clone(),
                     own: vec![],
                     end: "",
-                    is_module: false,
+                    is_module,
+                    held: 0,
+                    own_held: 0,
                 };
                 let (name, call) = self.uses(&given, None, &got)[row[USE]].clone();
                 names.push(name);
@@ -1501,6 +1597,8 @@ impl Table {
                 files
             }
         };
+        let mut files = files;
+        add_mains(files.iter_mut().map(|(path, text)| (path.as_str(), text)));
         let language = if self.is_python { "python " } else { "" };
         let name = format!("{}: {language}{}", self.between.name(), names.join(" | "));
         let user = files[1].0.clone();
@@ -1533,7 +1631,7 @@ impl Table {
 
     /// How the calling file can use what it got.
     fn uses(&mut self, given: &Given, from: Option<Way>, got: &Got) -> Uses {
-        let key = (given.clone(), from);
+        let key = (given.clone(), from, got.is_module);
         if let Some(found) = self.uses.get(&key) {
             return found.clone();
         }
@@ -1581,6 +1679,34 @@ impl Table {
         files.extend(second.map(|text| (format!("{folder}/second.{extension}"), text)));
         files.extend(twins);
         files
+    }
+}
+
+/// The two `__globals__` ways read the names of the file in which `main` is defined, so that what
+/// they read it from needs one: each class of the case, and each module but the calling file, which
+/// nothing imports.
+fn add_mains<'a>(files: impl Iterator<Item = (&'a str, &'a mut String)>) {
+    let files: Vec<_> = files.collect();
+    if !files
+        .iter()
+        .any(|(_, text)| text.contains(".main.__globals__"))
+    {
+        return;
+    }
+    for (path, text) in files {
+        if !path.ends_with(".py") && !path.ends_with(".pyx") {
+            continue;
+        }
+        for class in ["class SPACE:\n", "class BOX:\n"] {
+            let main = "    @staticmethod\n    def main():\n        pass\n";
+            *text = text.replace(class, &format!("{class}{main}"));
+        }
+        if !path.ends_with("third.py") {
+            if !text.is_empty() && !text.ends_with('\n') {
+                text.push('\n');
+            }
+            text.push_str("def main():\n    pass\n");
+        }
     }
 }
 
@@ -1919,6 +2045,70 @@ const PAIRS: [&[usize]; 9] = [
     &[OUT, USE],
     &[OUT, HAND],
 ];
+
+/// Forms beside the two `__globals__` ways in which `GO` does run, as Python 3.12 shows: the file
+/// that defines it has a `main`, or the globals of `GO` itself are read. None may be complete
+/// without the call.
+#[test]
+fn exp_cov_002_exp_cov_003_zexp_181_globals_that_reach_the_function_hide_no_call() {
+    let plain = "class SPACE:\n    @staticmethod\n    def GO():\n        return 1\n";
+    let with_main = "class SPACE:\n    @staticmethod\n    def main():\n        pass\n\n    \
+                     @staticmethod\n    def GO():\n        return 1\n";
+    let taken = "from app.first import SPACE\nfrom app.third import TAKE\n";
+    let case = |name: &str, first: String, third: &str, second: Option<String>| {
+        let mut files = vec![
+            ("app/first.py".to_owned(), first),
+            ("app/third.py".into(), third.into()),
+            ("app/__init__.py".into(), String::new()),
+        ];
+        files.extend(second.map(|text| ("app/second.py".into(), text)));
+        Case {
+            name: name.into(),
+            files,
+            user: "app/third.py".into(),
+            ways: vec![],
+        }
+    };
+    let cases = vec![
+        case(
+            "a class with a main",
+            with_main.into(),
+            "from app.first import SPACE\nf = SPACE.main.__globals__[input()]\nf.GO()\n",
+            None,
+        ),
+        case(
+            "the globals of GO",
+            plain.into(),
+            "from app.first import SPACE\nf = SPACE.GO.__globals__[input()]\nf.GO()\n",
+            None,
+        ),
+        case(
+            "a module with a main",
+            format!("{plain}def main():\n    pass\n"),
+            "import app.first as m\nf = m.main.__globals__[input()]\nf.GO()\n",
+            None,
+        ),
+        case(
+            "given the function",
+            plain.into(),
+            "def TAKE(o):\n    f = o.__globals__[input()]\n    f.GO()\n",
+            Some(format!("{taken}TAKE(SPACE.GO)\n")),
+        ),
+        case(
+            "given the class",
+            with_main.into(),
+            "def TAKE(o):\n    f = o.main.__globals__[input()]\n    f.GO()\n",
+            Some(format!("{taken}TAKE(SPACE)\n")),
+        ),
+        case(
+            "under another name of the module",
+            format!("{with_main}OTHER = SPACE.GO\n"),
+            "from app.first import SPACE\nf = SPACE.main.__globals__[input()]\nf()\n",
+            None,
+        ),
+    ];
+    check(cases, &[Layout::Folders], true);
+}
 
 #[test]
 fn exp_cov_003_no_way_out_and_in_hides_a_call() {
@@ -2277,7 +2467,11 @@ fn bound() -> Vec<Bound> {
             given: given.clone(),
             own,
             end: "",
-            is_module: false,
+            // This table reads all it binds as a module's names, as before. Its `__globals__`
+            // ways are not repaired: most read `main` from a package whose file it leaves empty.
+            is_module: true,
+            held: 0,
+            own_held: 0,
         },
         before: None,
     };
@@ -2380,8 +2574,8 @@ fn packaged() -> Vec<Packaged> {
                 let second = (format!("{folder}/second.py"), text);
                 let from = folder.replace('/', ".");
                 let (given, is_argument) = match &handed {
-                    Handed::Module(given) => (given.clone(), false),
-                    Handed::Argument(given) => (given.clone(), true),
+                    Handed::Module(given, _) => (given.clone(), false),
+                    Handed::Argument(given, _) => (given.clone(), true),
                 };
                 let taken = Got {
                     text: format!("import {from}.second as ALL\n"),
@@ -2389,7 +2583,9 @@ fn packaged() -> Vec<Packaged> {
                     given,
                     own: vec![],
                     end: "",
-                    is_module: false,
+                    is_module: true,
+                    held: 0,
+                    own_held: 0,
                 };
                 if !is_argument {
                     add(format!("{name} | nothing"), vec![second.clone()], None);
