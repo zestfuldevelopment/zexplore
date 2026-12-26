@@ -129,7 +129,7 @@ impl Walk {
                     }
                     if whole
                         && let Some(offset) = external_name(expr)
-                        && view.external_call(
+                        && view.external_non_dispatch_decorator(
                             &d.path,
                             Position {
                                 line,
@@ -193,7 +193,8 @@ fn literal_argument(arg: &[u8]) -> bool {
                 && value.last() == value.first()
                 && !value[1..value.len() - 1]
                     .iter()
-                    .any(|&b| b == value[0] || b == b'\\'))
+                    // The decorator can look up "app.helper" or "app:helper".
+                    .any(|&b| b == value[0] || matches!(b, b'\\' | b'.' | b':')))
 }
 
 // A class has no call edge to its constructor. Prove only simple declarations

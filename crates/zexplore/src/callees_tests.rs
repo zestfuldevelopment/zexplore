@@ -1044,3 +1044,67 @@ fn exp_cov_002_ordinary_overloaded_function_has_no_decorator() {
     );
     assert_eq!(outgoing(&p, references("size"), 1).status, Status::Complete);
 }
+
+/// EXP-ACC-003, EXP-COV-002. make still calls choose, never choose_line.
+/// A registered implementation may call helper without an edge from choose.
+#[test]
+fn exp_cov_002_dispatch_decorators_may_run_other_bodies() {
+    for (import, decorator, registration) in [
+        (
+            "from functools import singledispatch",
+            "singledispatch",
+            "@choose.register(int)\ndef other(x): helper()",
+        ),
+        (
+            "from functools import singledispatch as dispatch",
+            "dispatch",
+            "def other(x): helper()\nchoose.register(int, other)",
+        ),
+        ("import functools as ft", "ft.singledispatch", ""),
+    ] {
+        let code = format!(
+            "{import}\ndef helper(): pass\n@{decorator}\ndef choose(x): pass\ndef choose_line(x): pass\n{registration}\ndef make(): choose(1)\n"
+        );
+        let p = resolved("dispatch-wrapper", &[("a.py", &code)]);
+        let direct = outgoing(&p, references("make"), 1);
+        assert_eq!(direct.status, Status::Complete);
+        assert_eq!(hits(&direct)[0].certainty, Certainty::Certain);
+        for (name, depth) in [("make", 2), ("choose", 1)] {
+            let r = outgoing(&p, references(name), depth);
+            assert_eq!(r.status, Status::Partial, "{code}");
+            assert!(gaps(&r).iter().any(
+                |g| matches!(g,Gap::UnresolvedSites{sites,..} if sites.iter().any(|s|s.at.line==3))
+            ));
+        }
+    }
+    let p = resolved(
+        "method-dispatch",
+        &[(
+            "a.py",
+            "from functools import singledispatchmethod as dispatch\nclass Shape:\n    @dispatch\n    def choose(self, x): pass\n",
+        )],
+    );
+    assert_eq!(
+        outgoing(&p, references("choose"), 1).status,
+        Status::Partial
+    );
+}
+
+/// EXP-COV-002. External code can look up a callback by its qualified path.
+#[test]
+fn exp_cov_002_external_decorator_string_paths() {
+    for (expr, status) in [
+        ("retry(on_error='app.helper')", Status::Partial),
+        ("retry(on_error='app:helper')", Status::Partial),
+        ("patch('app.helper')", Status::Partial),
+        ("retry('/users')", Status::Complete),
+        ("retry('GET')", Status::Complete),
+    ] {
+        let code = format!(
+            "from vendor import retry, patch\ndef helper(): pass\n@{expr}\ndef choose(): pass\ndef choose_line(): pass\n"
+        );
+        let p = resolved("string-path", &[("app.py", &code)]);
+        let r = outgoing(&p, references("choose"), 1);
+        assert_eq!(r.status, status, "{expr} {:?}", gaps(&r));
+    }
+}

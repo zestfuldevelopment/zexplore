@@ -1144,15 +1144,27 @@ pub(super) fn methods_in(
     )
 }
 
-pub(super) fn external_call(db: &Connection, path: &str, at: Position) -> Result<bool, OpenError> {
+pub(super) fn external_non_dispatch_decorator(
+    db: &Connection,
+    path: &str,
+    at: Position,
+) -> Result<bool, OpenError> {
     let mut find = db.prepare_cached(
-        "SELECT count(*) = 1 AND coalesce(min(e.outcome = ? AND e.open = 0), 0)
+        "SELECT count(*) = 1 AND coalesce(min(
+             e.outcome = ? AND e.open = 0
+             AND e.name NOT IN ('singledispatch', 'singledispatchmethod')
+             AND NOT EXISTS (
+                 SELECT 1 FROM edge i WHERE i.file = e.file AND i.kind = ?
+                   AND i.name IN ('singledispatch', 'singledispatchmethod')
+                   AND i.alias = e.name
+             )), 0)
          FROM edge e WHERE e.file = (SELECT id FROM file WHERE path = ?)
            AND e.line = ? AND e.column = ? AND e.kind = ?",
     )?;
     Ok(find.query_row(
         params![
             EXTERNAL,
+            number(&KINDS, EdgeKind::Imports),
             path,
             at.line,
             at.column,

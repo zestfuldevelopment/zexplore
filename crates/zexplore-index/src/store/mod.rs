@@ -244,9 +244,14 @@ impl View<'_> {
     ) -> Result<Vec<StoredDefinition>, OpenError> {
         tables::methods_in(&self.tx, class, budget)
     }
-    /// Whether the call at this exact token is proved external, with no open alternative.
-    pub fn external_call(&self, path: &str, at: Position) -> Result<bool, OpenError> {
-        tables::external_call(&self.tx, path, at)
+    /// Whether this decorator token has one proven external call and is not a
+    /// known registration-based dispatcher, including under an import alias.
+    pub fn external_non_dispatch_decorator(
+        &self,
+        path: &str,
+        at: Position,
+    ) -> Result<bool, OpenError> {
+        tables::external_non_dispatch_decorator(&self.tx, path, at)
     }
     /// Whether the imported dataclass and the bare decorator both resolve outside the index.
     pub fn external_dataclass(&self, class: &StoredDefinition) -> Result<bool, OpenError> {
