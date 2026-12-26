@@ -33,6 +33,7 @@
       "queued_queries": 8,
       "concurrent_waits": 8,
       "error": {"code": -32000, "message": "Server busy. Nothing started."},
+      "client_visible_error": {"claude_code": "Server busy. Nothing started.", "codex": "Server busy. Nothing started."},
       "terminal_records_added": 0
     },
     "result_content": {"structured": "full_query_result", "text_lines": 1}

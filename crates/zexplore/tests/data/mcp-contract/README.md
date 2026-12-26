@@ -22,4 +22,6 @@ For EXP-RES-002 and EXP-RES-004, hold work at a deterministic traversal boundary
 
 Fill both query workers and all eight queue slots before sending the overflow query. Separately fill all eight terminal waits. Each excess call receives the fixed busy error and creates no terminal record. The error tells that caller directly that its rejected call did no work. A later record lookup with no match still says the outcome is unknown.
 
+With Claude Code and Codex, make a call that receives this JSON-RPC error. Check that the client passes `Server busy. Nothing started.` to the model. A message in the wire capture alone does not satisfy this check. Record a missing or replaced message before deciding how to expose overload.
+
 Run the server from the worktree root, from a child folder and from a folder outside Git. The last two start successfully and a query reports the root problem. Exercise EOF, SIGINT, SIGTERM and a closed stdout while a query owns workers and a Git child. All work must stop, and once read-only Git ends no process it started may remain. Force a process exit during a query and check that a missing terminal record leaves the outcome unknown.
