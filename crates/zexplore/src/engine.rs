@@ -32,7 +32,7 @@ use zexplore_index::store::{
     ComputedUse, DefinitionKey, First, Open, OpenError, OutsideImport, Problem, Reader,
     StoredDefinition, StoredEdge, StoredFile, StoredSite, View, is_looked_up,
 };
-use zexplore_index::update::is_built_for;
+use zexplore_index::update::{Checked, is_built_for};
 use zexplore_index::worktree::{
     Entry, Known, ListError, Listing, Scope, Worktree, changes, digest,
 };
@@ -122,6 +122,11 @@ impl Need {
     }
 }
 
+/// The longest time from the end of an update's check to the reading of the index for which that
+/// check still serves the query. Anything slower is a wait or a stall, and the files are checked
+/// again (EXP-FRESH-004).
+pub(crate) const HAND_OVER: Duration = Duration::from_millis(250);
+
 impl Engine {
     pub fn answer(&self, request_id: String, accepted: Accepted) -> QueryResult {
         let started = Instant::now();
@@ -140,8 +145,20 @@ impl Engine {
         started: Instant,
         budget: &Budget,
     ) -> QueryResult {
+        self.answer_after_update(request_id, accepted, started, budget, None)
+    }
+
+    /// The answer to a request whose index was just updated. `handed` is the check of that update.
+    pub(crate) fn answer_after_update(
+        &self,
+        request_id: String,
+        accepted: Accepted,
+        started: Instant,
+        budget: &Budget,
+        handed: Option<Checked>,
+    ) -> QueryResult {
         let id = accepted.correlation_id.clone();
-        let answered = self.run_with_budget(&accepted, budget, || ());
+        let answered = self.run_after_update(&accepted, budget, handed, || ());
         let usage = Usage {
             bytes_read: Some(budget.bytes_read()),
             wall_ms: Some(started.elapsed().as_millis() as u64),
@@ -183,10 +200,23 @@ impl Engine {
     }
 
     /// `checked` runs after the files were compared with the index. A test changes one there.
+    #[cfg(test)]
     fn run_with_budget(
         &self,
         accepted: &Accepted,
         budget: &Budget,
+        checked: impl FnOnce(),
+    ) -> Result<Answered, Failed> {
+        self.run_after_update(accepted, budget, None, checked)
+    }
+
+    /// Like `run_with_budget`. `handed` is the check of an update that has just run, and serves for
+    /// the whole grant in place of one made here.
+    fn run_after_update(
+        &self,
+        accepted: &Accepted,
+        budget: &Budget,
+        handed: Option<Checked>,
         checked: impl FnOnce(),
     ) -> Result<Answered, Failed> {
         let is_own = is_built_for(&self.configuration, &self.worktree);
@@ -249,11 +279,22 @@ impl Engine {
         };
         let files = view.files()?;
         let context = view.check_context()?.unwrap_or_default();
+        // The update's listing is of one generation and one moment. Another writer may have
+        // published since, or something slow may have come between.
+        let mut handed = handed.filter(|seen| {
+            seen.generation == view.number
+                && seen.snapshot == view.snapshot
+                && seen.at.elapsed() <= HAND_OVER
+        });
         // What was indexed in a scope, and what is there now, or `None` if the time was up.
-        let compare = |scope: &Scope, narrowed| {
+        // `seen` lists the whole grant, so it goes to a pass over the whole grant or to none.
+        let compare = |scope: &Scope, narrowed, seen: Option<Checked>| {
             let files = files.iter().filter(|file| scope.contains(&file.path));
             let entry = |file: &StoredFile| (file.path.clone(), file.entry.clone());
             let indexed: BTreeMap<String, Entry> = files.clone().map(entry).collect();
+            if let Some(seen) = seen {
+                return Ok(Some((indexed, seen.listing)));
+            }
             let record = |f: &StoredFile| (f.path.clone(), f.entry.clone(), f.check_record.clone());
             let mut known = Known::restore(scope.clone(), &context, files.map(record));
             match self
@@ -275,7 +316,7 @@ impl Engine {
         let mut elsewhere = Elsewhere::default();
         let mut whole = None;
         if matches!(need, Need::References | Need::Callers) && narrowed.is_some() {
-            let Some((indexed, listing)) = compare(grant, None)? else {
+            let Some((indexed, listing)) = compare(grant, None, handed.take())? else {
                 return stopped();
             };
             let outside = |path: &str| grant.contains(path) && !scope.contains(path);
@@ -302,7 +343,8 @@ impl Engine {
             }
             elsewhere.indexed = indexed.into_iter().filter(|e| current(&e.0)).collect();
         }
-        let Some((indexed, listing)) = compare(&scope, narrowed)? else {
+        let seen = handed.take().filter(|_| narrowed.is_none());
+        let Some((indexed, listing)) = compare(&scope, narrowed, seen)? else {
             return stopped();
         };
 
@@ -316,7 +358,7 @@ impl Engine {
                 // The path of the target. It does not have to lie in the requested scope.
                 let only = std::slice::from_ref(path);
                 let at = grant.narrow(only).map_err(bad_scope)?;
-                let Some((_, there)) = compare(&at, Some(only))? else {
+                let Some((_, there)) = compare(&at, Some(only), None)? else {
                     return stopped();
                 };
                 is_file_or_directory(&there, path)
@@ -2089,4 +2131,4 @@ fn reference<T>(to: T, site: StoredSite) -> Result<Reference<T>, Failed> {
 
 #[cfg(test)]
 #[path = "engine_tests.rs"]
-mod tests;
+pub(crate) mod tests;

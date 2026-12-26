@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 use zexplore_index::budget::{Budget, Cancelled, Stopped};
 use zexplore_index::snapshot::Snapshot;
 use zexplore_index::store::{FileCounts, OpenError, Reader};
-use zexplore_index::update::{Allowed, UpdateError, Updater};
+use zexplore_index::update::{Allowed, Checked, UpdateError, Updater};
 use zexplore_index::worktree::{ListError, Scope, Worktree};
 
 pub const MAX_REQUEST_BYTES: usize = 1 << 20;
@@ -49,7 +49,19 @@ pub fn query(
     input: &[u8],
     launch: Launch,
     launch_until: Instant,
+    notify: impl FnMut(QueryEvent<'_>),
+) -> Result<QueryResult, LaunchError> {
+    query_with(input, launch, launch_until, notify, |_| ())
+}
+
+/// `between` runs after the index was updated and before the query reads it. A test changes things
+/// there, or takes the update's check away.
+fn query_with(
+    input: &[u8],
+    launch: Launch,
+    launch_until: Instant,
     mut notify: impl FnMut(QueryEvent<'_>),
+    between: impl FnOnce(&mut Option<Checked>),
 ) -> Result<QueryResult, LaunchError> {
     let request_id = request_id()?;
     let mut accepted = match accept(input, &launch.grant) {
@@ -79,7 +91,15 @@ pub fn query(
         correlation_id: accepted.correlation_id.as_deref(),
     });
     let result = match updater {
-        Some(updater) => run(updater, request_id, accepted, started, &budget, &mut notify),
+        Some(updater) => run(
+            updater,
+            request_id,
+            accepted,
+            started,
+            &budget,
+            &mut notify,
+            between,
+        ),
         None => stopped(request_id, accepted, started, &budget),
     };
     let launch_limited = request_until.is_none_or(|request| launch_until <= request);
@@ -305,6 +325,7 @@ fn run(
     started: Instant,
     budget: &Budget,
     mut notify: impl FnMut(QueryEvent<'_>),
+    between: impl FnOnce(&mut Option<Checked>),
 ) -> QueryResult {
     if budget.stop().is_some() {
         return stopped(request_id, accepted, started, budget);
@@ -312,7 +333,7 @@ fn run(
     let update = create_private_dir(&updater.index)
         .map_err(|error| UpdateError::Index(OpenError::Io(error)))
         .and_then(|()| {
-            updater.update_with_budget(
+            updater.update_for_query(
                 Allowed {
                     require_git_facts: true,
                     ..Allowed::default()
@@ -321,8 +342,10 @@ fn run(
             )
         });
     let mut read_only = false;
+    let mut handed = None;
     match update {
-        Ok(_) | Err(UpdateError::Index(OpenError::Locked)) => {}
+        Ok((_, seen)) => handed = seen,
+        Err(UpdateError::Index(OpenError::Locked)) => {}
         Err(UpdateError::Index(OpenError::ReadOnly)) => read_only = true,
         Err(UpdateError::Index(OpenError::Io(error)))
             if matches!(
@@ -376,7 +399,9 @@ fn run(
         #[cfg(test)]
         only_definition: None,
     };
-    let mut result = engine.answer_with_budget(request_id, accepted.clone(), started, budget);
+    between(&mut handed);
+    let mut result =
+        engine.answer_after_update(request_id, accepted.clone(), started, budget, handed);
     if read_only
         && result.status != Status::Cancelled
         && result.snapshot.is_none()
@@ -501,3 +526,7 @@ fn user_cache() -> Option<PathBuf> {
         absolute("XDG_CACHE_HOME").or_else(|| absolute("HOME").map(|home| home.join(".cache")))
     }
 }
+
+#[cfg(test)]
+#[path = "hand_over_tests.rs"]
+mod hand_over;
