@@ -205,12 +205,26 @@ limits!(
     calls
 );
 
-/// The three operations of ZE-M1.
+/// Operations understood by the engine.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Query {
-    Definitions { name: String, path: Option<String> },
-    References { name: String, path: Option<String> },
-    Search { text: String },
+    Definitions {
+        name: String,
+        path: Option<String>,
+    },
+    References {
+        name: String,
+        path: Option<String>,
+    },
+    /// Typed engine query. Wire support follows separately.
+    Callers {
+        name: String,
+        path: Option<String>,
+        depth: std::num::NonZeroU64,
+    },
+    Search {
+        text: String,
+    },
 }
 
 /// A request that may start work.

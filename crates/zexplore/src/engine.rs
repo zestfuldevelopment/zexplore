@@ -42,6 +42,9 @@ use zexplore_syntax::lang::{Grammar, extract};
 use zexplore_syntax::resolve;
 use zexplore_syntax::written::default_values;
 
+#[path = "callers.rs"]
+mod callers;
+
 /// How many files or sites a reason lists. Its total counts all of them.
 pub const LISTED: usize = 20;
 
@@ -53,6 +56,10 @@ pub struct Engine {
     /// Lets a test ask an index of everything under a narrower grant. No other build has this.
     #[cfg(test)]
     pub(crate) forces_a_grant_on_a_wider_index: bool,
+    /// Lets the corpus scorer exercise one identity even when a file
+    /// defines several methods with the same name.
+    #[cfg(test)]
+    only_definition: Option<zexplore_syntax::edges::Target>,
 }
 
 #[cfg(test)]
@@ -91,6 +98,7 @@ type Answered = (Option<Snapshot>, Answer, Vec<Gap>);
 enum Need {
     Definitions,
     References,
+    Callers,
     /// Every text file, whatever its format.
     Text,
 }
@@ -100,6 +108,7 @@ impl Need {
         match query {
             Query::Definitions { .. } => Need::Definitions,
             Query::References { .. } => Need::References,
+            Query::Callers { .. } => Need::Callers,
             Query::Search { .. } => Need::Text,
         }
     }
@@ -139,7 +148,9 @@ impl Engine {
         }
         let need = Need::of(&accepted.query);
         let path = match &accepted.query {
-            Query::Definitions { path, .. } | Query::References { path, .. } => path.as_ref(),
+            Query::Definitions { path, .. }
+            | Query::References { path, .. }
+            | Query::Callers { path, .. } => path.as_ref(),
             Query::Search { .. } => None,
         };
         let bad_scope = |_| {
@@ -204,7 +215,7 @@ impl Engine {
         // The target of a use can depend on any file in the grant, such as one that passes the
         // name on. A definition comes from its own file.
         let mut elsewhere = Elsewhere::default();
-        if need == Need::References && narrowed.is_some() {
+        if matches!(need, Need::References | Need::Callers) && narrowed.is_some() {
             let Some((indexed, listing)) = compare(grant, None)? else {
                 return stopped();
             };
@@ -262,6 +273,7 @@ impl Engine {
             elsewhere,
             read: BTreeMap::new(),
             default_exports: BTreeMap::new(),
+            caller_types: (need == Need::Callers).then(BTreeMap::new),
             modules: OnceCell::new(),
             outside: OnceCell::new(),
             offering: BTreeMap::new(),
@@ -280,6 +292,7 @@ impl Engine {
                 Query::Definitions { name, .. } | Query::References { name, .. } => {
                     work.answer(name, need)
                 }
+                Query::Callers { name, depth, .. } => work.callers(name, depth.get()),
                 Query::Search { text } => work.search(text),
             };
             match answered {
@@ -327,6 +340,11 @@ fn empty(need: Need) -> Answer {
         Need::References => Answer::References {
             subjects: vec![],
             sites: vec![],
+        },
+        Need::Callers => Answer::Callers {
+            subjects: vec![],
+            callers: vec![],
+            values: vec![],
         },
         Need::Text => Answer::Search { matches: vec![] },
     }
@@ -423,6 +441,9 @@ struct Work<'a> {
     /// Where each file that was looked at makes its default export. A common name has hundreds of
     /// definitions, often many in one file, and each file is parsed once for all of them.
     default_exports: BTreeMap<String, Vec<Range<Position>>>,
+    /// Only callers may exclude proven type annotations from value uses.
+    /// Cache the proof once per file, across the entire traversal.
+    caller_types: Option<BTreeMap<String, BTreeSet<Position>>>,
     /// The files as modules, in the language of the symbol.
     modules: OnceCell<Modules>,
     /// What [`Work::outside_imports`] found, once it was needed.
@@ -445,15 +466,35 @@ struct Unrecorded {
 }
 
 impl Work<'_> {
-    fn answer(&mut self, name: &str, need: Need) -> Result<(Answer, Vec<Gap>), Stop> {
-        let references = need == Need::References;
+    fn subjects(&self, name: &str) -> Result<Vec<StoredDefinition>, Stop> {
+        #[cfg(test)]
+        if let Some(id) = &self.engine.only_definition {
+            assert!(self.is_current(&id.path));
+            return Ok(self
+                .view
+                .definition(&id.path, &id.qualified_name)?
+                .into_iter()
+                .collect());
+        }
         let mut definitions = self.view.definitions(name)?;
         definitions.retain(|d| {
             self.is_current(&d.path) && self.defined_in.as_ref().is_none_or(|p| p.contains(&d.path))
         });
+        Ok(definitions)
+    }
+
+    /// Both references and each backwards step must account for the same
+    /// spellings, open sites, unrecorded uses and files.
+    fn coverage(
+        &mut self,
+        name: &str,
+        definitions: &[StoredDefinition],
+        need: Need,
+    ) -> Result<Vec<Gap>, Stop> {
+        let references = need == Need::References;
         let mut names = BTreeSet::from([name.to_owned()]);
         if references {
-            for definition in &definitions {
+            for definition in definitions {
                 // An import outside the requested scope counts too, and one outside the grant does not.
                 let in_grant = |path: &str| self.engine.worktree.grant.contains(path);
                 names.extend(self.view.names(definition.key, in_grant)?);
@@ -461,11 +502,11 @@ impl Work<'_> {
         }
         let mut is_default = false;
         if references && !definitions.is_empty() {
-            is_default = self.is_default_export(&definitions, &names)?;
+            is_default = self.is_default_export(definitions, &names)?;
         }
         // The text is searched whatever else is open, as the answer names every reason.
         let mut unrecorded = Unrecorded::default();
-        if references && let [subject] = &definitions[..] {
+        if references && let [subject] = definitions {
             let mut all = names.clone();
             if is_default {
                 all.insert("default".into());
@@ -473,24 +514,14 @@ impl Work<'_> {
             unrecorded = self.unrecorded(subject, &all)?;
         }
         let mut gaps = self.file_gaps(need, &names, unrecorded.skipped)?;
-        let mut sites = vec![];
         if references {
-            for (subject, definition) in definitions.iter().enumerate() {
-                let found = self.view.references(definition.key)?.into_iter();
-                let current = found.filter(|site| self.is_current(&site.path));
-                sites.extend(current.map(|site| (subject, site)));
-            }
-            sites.sort_by(|(a, x), (b, y)| {
-                let place = |s: &StoredSite| (s.path.clone(), s.name.at, s.kind);
-                (place(x), a).cmp(&(place(y), b))
-            });
             if definitions.len() > 1 {
                 gaps.push(Gap::SeveralSymbols);
             }
             if !definitions.is_empty() {
                 let places = &unrecorded.places;
                 gaps.extend(self.uses_that_are_not_known(
-                    &definitions,
+                    definitions,
                     &names,
                     is_default,
                     places,
@@ -503,6 +534,25 @@ impl Work<'_> {
             gaps.extend(unresolved(evaluated, vec![], None));
         }
 
+        Ok(gaps)
+    }
+
+    fn answer(&mut self, name: &str, need: Need) -> Result<(Answer, Vec<Gap>), Stop> {
+        let references = need == Need::References;
+        let mut definitions = self.subjects(name)?;
+        let mut gaps = self.coverage(name, &definitions, need)?;
+        let mut sites = vec![];
+        if references {
+            for (subject, definition) in definitions.iter().enumerate() {
+                let found = self.view.references(definition.key)?.into_iter();
+                let current = found.filter(|site| self.is_current(&site.path));
+                sites.extend(current.map(|site| (subject, site)));
+            }
+            sites.sort_by(|(a, x), (b, y)| {
+                let place = |s: &StoredSite| (s.path.clone(), s.name.at, s.kind);
+                (place(x), a).cmp(&(place(y), b))
+            });
+        }
         let most = self.most_results();
         if definitions.len() + sites.len() > most {
             gaps.push(limit("results"));
@@ -518,25 +568,7 @@ impl Work<'_> {
             .map(|(to, site)| reference(to, site))
             .collect::<Result<_, _>>()?;
 
-        let open = gaps.iter().flat_map(|gap| match gap {
-            Gap::UnresolvedSites { sites, .. }
-            | Gap::ComputedLoad { sites, .. }
-            | Gap::ComputedMember { sites, .. } => sites.as_slice(),
-            _ => &[],
-        });
-        let declared = symbols.iter().flat_map(|s| &s.declarations);
-        let cited: Vec<Citation> = (symbols.iter().map(|s| &s.citation))
-            .chain(declared.map(|d| &d.citation))
-            .chain(sites.iter().map(|s| &s.citation))
-            .chain(open.map(|s| &s.citation))
-            .cloned()
-            .collect();
-        for citation in &cited {
-            self.open(citation)?;
-        }
-        if self.is_late() {
-            gaps.push(limit("wall_ms"));
-        }
+        self.check_citations(&symbols, sites.iter().map(|s| &s.citation), &mut gaps)?;
         let answer = if references {
             Answer::References {
                 subjects: symbols,
@@ -546,6 +578,39 @@ impl Work<'_> {
             Answer::Definitions { symbols }
         };
         Ok((answer, gaps))
+    }
+
+    /// Check the bytes for every symbol, site and partial-answer reason
+    /// against the same view. A stale citation restarts the whole query.
+    fn check_citations<'a>(
+        &mut self,
+        symbols: impl IntoIterator<Item = &'a Symbol>,
+        sites: impl IntoIterator<Item = &'a Citation>,
+        gaps: &mut Vec<Gap>,
+    ) -> Result<(), Stop> {
+        for symbol in symbols {
+            self.open(&symbol.citation)?;
+            for other in &symbol.declarations {
+                self.open(&other.citation)?;
+            }
+        }
+        for citation in sites {
+            self.open(citation)?;
+        }
+        for gap in gaps.iter() {
+            if let Gap::UnresolvedSites { sites, .. }
+            | Gap::ComputedLoad { sites, .. }
+            | Gap::ComputedMember { sites, .. } = gap
+            {
+                for site in sites {
+                    self.open(&site.citation)?;
+                }
+            }
+        }
+        if self.is_late() {
+            gaps.push(limit("wall_ms"));
+        }
+        Ok(())
     }
 
     /// Finds text as it is written, whatever the format of the file.
@@ -1337,15 +1402,31 @@ impl Work<'_> {
     ///
     /// A use outside the requested scope counts too. It can bring the symbol to a call inside.
     fn escapes(&mut self, subject: &StoredDefinition) -> Result<bool, Stop> {
-        use EdgeKind::{Calls, Imports, ReExports};
-        let grant = &self.engine.worktree.grant;
-        let uses = self.view.references(subject.key)?;
-        let as_value = |s: &StoredSite| {
-            grant.contains(&s.path) && !matches!(s.kind, Calls | Imports | ReExports)
+        for site in self.view.references(subject.key)? {
+            if self.engine.worktree.grant.contains(&site.path)
+                && !matches!(
+                    site.kind,
+                    EdgeKind::Calls | EdgeKind::Imports | EdgeKind::ReExports
+                )
+                && !self.type_only(&site)?
+            {
+                return Ok(true);
+            }
+        }
+        Ok(!self.held_by_an_import(subject.key)?.is_empty() || self.is_decorated(subject)?)
+    }
+
+    fn type_only(&mut self, site: &StoredSite) -> Result<bool, Stop> {
+        if site.kind != EdgeKind::References || !self.is_current(&site.path) {
+            return Ok(false);
+        }
+        let Some(types) = &mut self.caller_types else {
+            return Ok(false);
         };
-        Ok(uses.iter().any(as_value)
-            || !self.held_by_an_import(subject.key)?.is_empty()
-            || self.is_decorated(subject)?)
+        if !types.contains_key(&site.path) {
+            types.insert(site.path.clone(), self.view.type_only_sites(&site.path)?);
+        }
+        Ok(types[&site.path].contains(&site.name.at))
     }
 
     /// The imports that bind the symbol where the binding can be had without its name being
@@ -1797,7 +1878,7 @@ fn symbol(definition: StoredDefinition) -> Result<Symbol, Failed> {
     })
 }
 
-fn reference(to: usize, site: StoredSite) -> Result<Reference, Failed> {
+fn reference<T>(to: T, site: StoredSite) -> Result<Reference<T>, Failed> {
     let resolver = resolve::producer(grammar(&site.path)?.language(), &site.path);
     Ok(Reference {
         kind: site.kind,

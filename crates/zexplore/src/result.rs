@@ -6,8 +6,8 @@
 use crate::request::{Part, Refusal, Refused};
 use serde::{Deserialize, Deserializer, Serialize};
 use zexplore_index::snapshot::Snapshot;
-pub use zexplore_syntax::edges::EdgeKind;
-use zexplore_syntax::evidence::Evidence;
+pub use zexplore_syntax::edges::{EdgeKind, Target};
+use zexplore_syntax::evidence::{Evidence, EvidenceClass};
 use zexplore_syntax::facts::{Language, Lines, Position, SymbolKind};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -51,16 +51,43 @@ pub struct Declaration {
 
 /// One site that names the subject.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Reference {
+pub struct Reference<T = usize> {
     pub kind: EdgeKind,
     /// The qualified name of the function, method or module that contains the site. It is empty
     /// for the file's own module.
     pub from: String,
-    /// Index into [`Answer::References::subjects`].
-    pub to: usize,
+    /// Index into the subjects for references, or the expanded symbol for callers.
+    pub to: T,
     pub at: Position,
     pub citation: Citation,
     pub evidence: Evidence,
+}
+
+/// A declared call backed by syntax or compiler data is certain. A call
+/// through a candidate, or a guess about the target, is only possible.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Certainty {
+    Certain,
+    Possible,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CallSite {
+    pub site: Reference<Target>,
+    /// The step from the caller to this target, independent of later steps.
+    pub certainty: Certainty,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Caller {
+    pub symbol: Symbol,
+    /// Shortest distance, including paths that need a candidate.
+    pub depth: u64,
+    /// Best path within the request, which can be longer than `depth`.
+    pub certainty: Certainty,
+    pub class: EvidenceClass,
+    pub sites: Vec<CallSite>,
 }
 
 /// A text match. It claims nothing about what the text means, so it has no evidence class.
@@ -81,6 +108,12 @@ pub enum Answer {
         subjects: Vec<Symbol>,
         sites: Vec<Reference>,
     },
+    Callers {
+        subjects: Vec<Symbol>,
+        callers: Vec<Caller>,
+        /// Places that may pass on a value. These are not calls.
+        values: Vec<Reference<Target>>,
+    },
     Search {
         matches: Vec<TextMatch>,
     },
@@ -91,6 +124,7 @@ impl Answer {
         match self {
             Answer::Definitions { symbols } => symbols.is_empty(),
             Answer::References { sites, .. } => sites.is_empty(),
+            Answer::Callers { callers, .. } => callers.is_empty(),
             Answer::Search { matches } => matches.is_empty(),
         }
     }
@@ -298,7 +332,7 @@ impl QueryResult {
         mut reasons: Vec<Gap>,
         usage: Usage,
     ) -> QueryResult {
-        if let Answer::References { subjects, .. } = &answer {
+        if let Answer::References { subjects, .. } | Answer::Callers { subjects, .. } = &answer {
             let unsure = |gap: &Gap| {
                 matches!(
                     gap,
@@ -320,10 +354,18 @@ impl QueryResult {
             (Status::Partial, Empty::Unknown)
         };
         let mut notes = vec![];
-        if complete && matches!(&answer, Answer::References { sites, .. } if sites.is_empty()) {
+        let uses = match &answer {
+            Answer::References { .. } => Some("references"),
+            Answer::Callers { .. } => Some("callers"),
+            _ => None,
+        };
+        if complete
+            && answer.is_empty()
+            && let Some(what) = uses
+        {
             notes.push(Note {
                 code: NoteCode::NotProofOfUnused,
-                text: "No references were found in scope. The symbol may still run.".into(),
+                text: format!("No {what} were found in scope. The symbol may still run."),
             });
         }
         let completeness = Completeness {
