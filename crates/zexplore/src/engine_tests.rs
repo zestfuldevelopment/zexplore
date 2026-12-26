@@ -605,6 +605,7 @@ fn exp_fresh_004_a_changed_file_is_named_and_not_cited() {
     let stale = |paths: &[&str]| Gap::StaleFiles {
         paths: paths.iter().map(|p| p.to_string()).collect(),
         list_complete: true,
+        total: Some(paths.len() as u64),
     };
     assert_eq!(gaps(&after), [stale(&["legacy.py", "new.py"])]);
     // It still names the bytes that were indexed, and says nothing about the commit.
@@ -636,6 +637,7 @@ fn exp_fresh_004_a_file_that_changes_during_the_query_is_not_cited() {
     let stale = Gap::StaleFiles {
         paths: vec!["main.py".into()],
         list_complete: false,
+        total: None,
     };
     assert_eq!(gaps, [stale]);
 }
@@ -658,6 +660,7 @@ fn exp_fresh_004_a_change_found_during_the_query_leaves_the_list_incomplete() {
         let stale = Gap::StaleFiles {
             paths: vec![changed.into()],
             list_complete: false,
+            total: None,
         };
         assert!(gaps.contains(&stale), "{question}: {gaps:?}");
     }
@@ -692,6 +695,7 @@ fn exp_fresh_004_a_change_found_outside_the_requested_scope_is_counted() {
         let stale = Gap::StaleFiles {
             paths: vec![],
             list_complete: false,
+            total: None,
         };
         assert!(gaps.contains(&stale), "{n}: {gaps:?}");
         assert!(!format!("{gaps:?}").contains("lib"), "{n}: {gaps:?}");
@@ -734,6 +738,7 @@ fn exp_fresh_004_a_file_that_passes_a_module_on_and_changes_during_the_query_cou
             let stale = Gap::StaleFiles {
                 paths: vec![bridge.into()],
                 list_complete: false,
+                total: None,
             };
             assert!(gaps.contains(&stale), "{gaps:?}");
         } else {
@@ -918,6 +923,50 @@ fn exp_iso_001_an_index_for_a_wider_grant_is_refused() {
     assert_ne!(unresolved(&from_wider), unresolved(&from_own));
 }
 
+/// ZEXP-175, EXP-FRESH-004 and EXP-ISO-001. The caller can see `load` in `src`,
+/// and has no grant for the similarly named `load_all` in `hidden`.
+#[test]
+fn exp_fresh_004_exp_iso_001_stale_total_only_counts_paths_in_the_grant() {
+    let mut project = Project::empty("stale-total-grant");
+    project.write("src/config.py", "def load(): pass\n");
+    project.write("hidden/config.py", "def load_all(): pass\n");
+    let grant = Scope::paths(&["src"]).unwrap();
+    project.engine.worktree.grant = grant.clone();
+    let updater = Updater {
+        worktree: Worktree {
+            root: project.engine.worktree.root.clone(),
+            grant,
+            outer_ignore_rules: String::new(),
+        },
+        index: project.engine.index.clone(),
+    };
+    updater.update(Allowed::default()).unwrap();
+    project.engine.configuration = updater.configuration();
+
+    let ask = || {
+        let mut result = project.ask(references("load"));
+        result.usage.wall_ms = None;
+        result
+    };
+    let before = ask();
+    assert_eq!(before.status, Status::Complete);
+    project.write("hidden/config.py", "def load_all(): return 1\n");
+    project.write("hidden/new.py", "def load(): pass\n");
+    assert_eq!(ask(), before);
+
+    project.write("src/config.py", "def load(): return 2\n");
+    let stale = ask();
+    assert_eq!(
+        gaps(&stale),
+        [Gap::StaleFiles {
+            paths: vec!["src/config.py".into()],
+            list_complete: true,
+            total: Some(1),
+        }]
+    );
+    assert!(!serde_json::to_string(&stale).unwrap().contains("hidden"));
+}
+
 #[test]
 fn exp_iso_001_a_narrowed_scope_limits_results_and_reasons() {
     let project = two_parsers("scope");
@@ -975,6 +1024,7 @@ fn exp_fresh_004_a_change_outside_the_requested_scope_can_move_a_reference() {
     let elsewhere = [Gap::StaleFiles {
         paths: vec![],
         list_complete: false,
+        total: None,
     }];
     for path in ["config.py", "legacy.py"] {
         let result = of(path);
@@ -1117,7 +1167,8 @@ fn exp_evd_001_an_empty_file_can_be_imported() {
     }
 }
 
-/// EXP-COV-003, EXP-FRESH-005: `complete` never stands beside the content state `unknown`.
+/// EXP-COV-003, EXP-FRESH-004, EXP-FRESH-005: an unknown inventory rules out a complete
+/// answer and an exact stale total, even when the answer names a known changed file.
 #[test]
 fn exp_cov_003_no_answer_is_complete_if_the_content_state_is_unknown() {
     let commit = "1".repeat(40);
@@ -1161,6 +1212,17 @@ fn exp_cov_003_no_answer_is_complete_if_the_content_state_is_unknown() {
             let is_known = state != ContentState::Unknown;
             assert_eq!(is_known, n == 0, "{what}");
             assert_eq!(result.status == Status::Complete, is_known, "{what}");
+        }
+        if n != 0 {
+            project.write("changed.py", CONFIG);
+            let result = project.ask(definitions("parse_config"));
+            let stale = gaps(&result).iter().find_map(|gap| match gap {
+                Gap::StaleFiles { paths, total, .. } => Some((paths, *total)),
+                _ => None,
+            });
+            let (paths, total) = stale.expect("a known changed path");
+            assert!(paths.iter().any(|path| path == "changed.py"), "{what}");
+            assert_eq!(total, None, "{what}");
         }
     }
 }
@@ -1476,11 +1538,13 @@ fn exp_fresh_004_an_ignore_file_outside_the_requested_scope_counts() {
             Gap::StaleFiles {
                 paths,
                 list_complete,
-            } => Some((paths.clone(), *list_complete)),
+                total,
+            } => Some((paths.clone(), *list_complete, *total)),
             _ => None,
         })
     };
-    let named = |path: &str, complete| Some((vec![path.to_owned()], complete));
+    let named =
+        |path: &str, complete: bool| Some((vec![path.to_owned()], complete, complete.then_some(1)));
     assert_eq!(stale(&in_src(definitions("b"))), None);
 
     for (rules, changed) in [("", "src/b.py"), ("b.py\na.py\n", "src/a.py")] {
@@ -1492,7 +1556,7 @@ fn exp_fresh_004_an_ignore_file_outside_the_requested_scope_counts() {
     project.write(".gitignore", "b.py\n# nothing new\n");
     project.write("tsconfig.json", "{\"compilerOptions\": {}}\n");
     assert_eq!(in_src(definitions("a")).status, Status::Complete);
-    assert_eq!(stale(&in_src(references("a"))), Some((vec![], false)));
+    assert_eq!(stale(&in_src(references("a"))), Some((vec![], false, None)));
 }
 
 /// EXP-COV-002, EXP-FRESH-004: a file that the index could not read can pass a name on. That
@@ -1885,6 +1949,7 @@ fn exp_fresh_004_a_check_that_stops_at_its_limit_says_its_list_is_incomplete() {
         let unknown = Gap::StaleFiles {
             paths: vec![],
             list_complete: false,
+            total: None,
         };
         assert_eq!(gaps(&result), [unknown, limit("wall_ms")]);
         assert_eq!((result.status, &result.snapshot), (Status::Partial, &None));
@@ -1920,9 +1985,10 @@ fn exp_fresh_004_changed_files_that_were_found_are_named_when_the_time_is_up() {
     // Nothing changed, so there is nothing to name.
     assert_eq!(late(definitions("parse_config")), [limit("wall_ms")]);
     project.write("legacy.py", "def parse_all(text):\n    return text\n");
-    let found = |paths: &[&str], list_complete| Gap::StaleFiles {
+    let found = |paths: &[&str], list_complete: bool| Gap::StaleFiles {
         paths: paths.iter().map(|p| p.to_string()).collect(),
         list_complete,
+        total: list_complete.then_some(paths.len() as u64),
     };
     assert_eq!(
         late(references("parse_config")),
@@ -1932,8 +1998,9 @@ fn exp_fresh_004_changed_files_that_were_found_are_named_when_the_time_is_up() {
     assert_eq!(late(scoped), [found(&[], false), limit("wall_ms")]);
 }
 
-/// EXP-FRESH-004: more files changed than one update may cover. The update publishes nothing, and
-/// a question names every one of them. A list that does not hold all of them says so.
+/// ZEXP-175, EXP-FRESH-004. The `two_parsers` fixture labels `main.py` as a caller of
+/// `config.py#parse_config`. Once a file changes, the engine cannot resolve uses from its
+/// old bytes. A refused update still leaves the exact number of distinct changed paths known.
 #[test]
 fn exp_fresh_004_after_a_refused_update_a_question_names_the_changed_files() {
     let project = two_parsers("refused");
@@ -1963,6 +2030,7 @@ fn exp_fresh_004_after_a_refused_update_a_question_names_the_changed_files() {
             .map(String::from)
             .into(),
         list_complete: true,
+        total: Some(3),
     };
     for request in [
         definitions("parse_config"),
@@ -1973,19 +2041,37 @@ fn exp_fresh_004_after_a_refused_update_a_question_names_the_changed_files() {
         assert_eq!(result.status, Status::Partial);
         assert_eq!(gaps(&result)[0], changed);
     }
-    // More than a list holds.
-    for n in 0..LISTED {
-        project.write(&format!("more{n:02}.py"), "x = 1\n");
+    // A rename changes both paths. Writing an already changed path again adds no path.
+    let root = &project.engine.worktree.root;
+    project.write("config.py", "def parse_other(text):\n    return text\n");
+    fs::rename(root.join("main.py"), root.join("run.py")).unwrap();
+    let mut paths = vec![
+        "config.py".to_owned(),
+        "legacy.py".to_owned(),
+        "main.py".to_owned(),
+        "new.py".to_owned(),
+        "run.py".to_owned(),
+    ];
+    for number in [paths.len(), LISTED, LISTED + 1, LISTED + 4] {
+        while paths.len() < number {
+            let path = format!("more{:02}.py", paths.len());
+            project.write(&path, "x = 1\n");
+            paths.push(path);
+        }
+        paths.sort();
+        let result = project.ask(definitions("parse_config"));
+        assert_eq!(result.status, Status::Partial);
+        let reason = serde_json::to_value(&gaps(&result)[0]).unwrap();
+        assert_eq!(
+            reason,
+            json!({
+                "code": "stale_files",
+                "paths": paths[..number.min(LISTED)],
+                "list_complete": number <= LISTED,
+                "total": number
+            })
+        );
     }
-    let result = project.ask(definitions("parse_config"));
-    let Gap::StaleFiles {
-        paths,
-        list_complete,
-    } = &gaps(&result)[0]
-    else {
-        panic!("{:?}", gaps(&result));
-    };
-    assert_eq!((paths.len(), *list_complete), (LISTED, false));
 }
 
 /// Puts `version` where the header of the one index of the project keeps its format version.
@@ -2088,6 +2174,7 @@ fn exp_res_008_a_limited_grant_learns_nothing_of_another_index() {
     let unknown = Gap::StaleFiles {
         paths: vec![],
         list_complete: false,
+        total: None,
     };
     assert_eq!(gaps(&result), [unknown]);
 }
@@ -2128,6 +2215,7 @@ fn exp_fresh_006_without_an_index_nothing_is_known() {
             let unknown = Gap::StaleFiles {
                 paths: vec![],
                 list_complete: false,
+                total: None,
             };
             assert_eq!(gaps(&result), [unknown]);
             assert_eq!((result.status, result.snapshot), (Status::Partial, None));
@@ -2597,6 +2685,7 @@ fn exp_fresh_002_a_changed_ignore_or_settings_file_in_scope_is_named_until_the_u
         let stale = Gap::StaleFiles {
             paths: vec![path.into()],
             list_complete: true,
+            total: Some(1),
         };
         for result in about_load(&project) {
             assert_eq!(result.status, Status::Partial, "{path}");
@@ -2679,6 +2768,7 @@ fn exp_fresh_002_a_revision_switched_during_a_query_gives_one_generation() {
     let stale = Gap::StaleFiles {
         paths: vec!["moved.py".into()],
         list_complete: false,
+        total: None,
     };
     assert_eq!(gaps_found, [stale]);
 

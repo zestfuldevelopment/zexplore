@@ -1867,14 +1867,14 @@ fn exp_acc_002_a_member_in_brackets_takes_the_place_of_one_in_a_base() {
     let base = "export class Base {\n  load() {}\n  loads() {}\n  static all() {}\n  \
                 run() { this.load(); this['load'](); this.loads(); }\n  static go() { this.all(); }\n}\n\
                 export function use(b: Base) { b.load(); }\n";
-    let low = |members: &str| {
+    let low = |key: &str, members: &str| {
         format!(
-            "import {{ Base }} from './base';\nconst key = 'load';\n\
+            "import {{ Base }} from './base';\nconst key = {key};\n\
              export class Low extends Base {{\n  {members}\n}}\n"
         )
     };
-    let calls = |members: &str| {
-        let low = low(members);
+    let calls_with_key = |key, members| {
+        let low = low(key, members);
         let resolved = resolve(&Memory::of(&[("base.ts", base), ("low.ts", &low)]));
         let edges = resolved["base.ts"].edges.iter();
         let calls = edges.filter(|e| e.kind == EdgeKind::Calls);
@@ -1891,6 +1891,7 @@ fn exp_acc_002_a_member_in_brackets_takes_the_place_of_one_in_a_base() {
             })
             .collect::<Vec<_>>()
     };
+    let calls = |members| calls_with_key("process.env.ZEXP_FIXTURE_KEY", members);
     let mut wrong = vec![];
     for (bracketed, plain) in [
         ("['load']() {}", "load() {}"),
@@ -1934,6 +1935,18 @@ fn exp_acc_002_a_member_in_brackets_takes_the_place_of_one_in_a_base() {
             let is_open = if is_static { statics } else { objects };
             if is_certain != (before.contains("Syntactic") && !is_open) {
                 wrong.push(format!("{members}: {after}"));
+            }
+        }
+    }
+    for (key, members, matched) in [
+        ("'load'", "[key]() {}", "load"),
+        ("'all'", "static [key]() {}", "all"),
+    ] {
+        let named = format!(" {matched} calls ");
+        for (before, after) in alone.iter().zip(calls_with_key(key, members)) {
+            let is_certain = before.contains("Syntactic") && !before.contains(&named);
+            if after.contains("Syntactic") != is_certain {
+                wrong.push(format!("{key} in {members}: {after}"));
             }
         }
     }

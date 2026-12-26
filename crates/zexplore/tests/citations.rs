@@ -524,6 +524,7 @@ fn exp_plat_003_a_stale_digest_is_refused() {
         let stale = Gap::StaleFiles {
             paths: vec!["app.py".into()],
             list_complete: true,
+            total: Some(1),
         };
         assert!(reasons.contains(&stale), "{name}: {reasons:?}");
 

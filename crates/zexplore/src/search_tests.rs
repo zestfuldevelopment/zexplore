@@ -111,6 +111,7 @@ fn exp_res_004_limits_of_a_search() {
     let unknown = Gap::StaleFiles {
         paths: vec![],
         list_complete: false,
+        total: None,
     };
     assert_eq!(
         (matches(&late).len(), gaps(&late)),
@@ -135,6 +136,7 @@ fn exp_fresh_004_a_search_leaves_out_changed_files() {
     let stale = Gap::StaleFiles {
         paths: vec!["legacy.py".into(), "main.py".into()],
         list_complete: false,
+        total: None,
     };
     assert_eq!(gaps, [stale]);
     assert_eq!(snapshot.unwrap().content_state, ContentState::Unknown);
@@ -308,6 +310,7 @@ fn exp_fresh_004_an_unsupported_file_that_changes_is_stale() {
     let stale = Gap::StaleFiles {
         paths: vec!["run.sh".into()],
         list_complete: false,
+        total: None,
     };
     assert_eq!(gaps, [stale]);
 }

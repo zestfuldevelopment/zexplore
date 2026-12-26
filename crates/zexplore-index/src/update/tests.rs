@@ -275,6 +275,60 @@ fn exp_fresh_001_an_edit_changes_the_answers_in_files_that_did_not_change() {
     assert_same(&rows(&updater.index), &dir.clean(Scope::whole()), "renamed");
 }
 
+/// ZEXP-182. A computed member key comes from a third file. Editing it can change
+/// the certainty of the call to `load`, which still names the written method.
+#[test]
+fn zexp_182_exp_fresh_001_updates_to_an_imported_computed_key_equal_a_clean_build() {
+    use zexplore_syntax::edges::EdgeKind;
+    use zexplore_syntax::evidence::EvidenceClass;
+
+    let matching = "export const key = 'load';\n";
+    let different = "export const key = 'loads';\n";
+    let dir = Dir::new(&[
+        ("key.ts", matching),
+        (
+            "base.ts",
+            "import { key } from './key';\n\
+                     export class Base { load() {} loads() {} [key]() {} }",
+        ),
+        (
+            "caller.ts",
+            "import { Base } from './base';\n\
+                       export class Caller extends Base { run() { this.load(); } }",
+        ),
+    ]);
+    let updater = dir.whole();
+    let check = |step, open, class, parsed| {
+        let updated = updater.update(ANY).unwrap();
+        assert_eq!(updated.files_parsed, parsed, "{step}");
+        assert_same(&rows(&updater.index), &dir.clean(Scope::whole()), step);
+
+        let mut reader = Reader::open(&updater.index, &updater.configuration()).unwrap();
+        let view = reader.view().unwrap();
+        let load = view.definition("base.ts", "Base.load").unwrap().unwrap();
+        let edges = view.edges("caller.ts").unwrap();
+        let call: Vec<_> = edges
+            .iter()
+            .filter(|edge| edge.kind == EdgeKind::Calls)
+            .collect();
+        let [call] = call.as_slice() else {
+            panic!("{step}: {call:?}");
+        };
+        assert_eq!(
+            (call.to, call.open, call.class),
+            (Some(load.key), open, class),
+            "{step}"
+        );
+    };
+    check("matching key", true, EvidenceClass::Inferred, 3);
+    dir.write("key.ts", different);
+    check("different key", false, EvidenceClass::Syntactic, 1);
+    dir.remove("key.ts");
+    check("key file deleted", true, EvidenceClass::Inferred, 0);
+    dir.write("key.ts", different);
+    check("key file restored", false, EvidenceClass::Syntactic, 1);
+}
+
 /// Numbers that look random and are the same in every run (xorshift).
 struct Random(u64);
 impl Random {

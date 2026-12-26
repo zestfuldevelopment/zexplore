@@ -171,12 +171,9 @@ pub struct Scope {
     pub type_name: Option<String>,
     /// Supertypes as written. For a Rust `impl Trait for Type` block, the trait.
     pub bases: Vec<String>,
-    /// In a TypeScript class's body: the name of a member there is not written out, so that it
-    /// may take the place of any member of a base. The second is for a `static` one.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub unread_members: bool,
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub unread_statics: bool,
+    /// In a TypeScript class's body: members whose keys may take the place of a written name.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub computed_class_members: Vec<ComputedClassMember>,
     /// The places of the Python base classes that no name stands for, counted among all bases
     /// without the keywords: 0 in `class A(make_base(), B)`. They are no uses and have no site.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -195,6 +192,15 @@ pub struct Scope {
     /// static field, or a static block.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub is_static: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ComputedClassMember {
+    /// The last name of the key, if it is a name or chain that the resolver can follow.
+    pub key: Option<Position>,
+    pub is_static: bool,
+    /// An instance field can even replace a method in a class nearer the receiver.
+    pub is_field: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -413,9 +419,38 @@ pub struct ComputedMembers {
     /// The names of the TypeScript constants whose value is written out.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub constants: Vec<Position>,
+    /// Members with no initializer in an enum outside a `declare` block. They count as
+    /// numbers only in a file that can supply the runtime enum.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub implicit_enum_members: Vec<Position>,
+    /// Constant declarations whose values can be compared with a written member's name.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub key_values: Vec<ClassKeyValue>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ClassKeyValue {
+    pub at: Position,
+    /// A property of a const object literal, if the constant itself is an object.
+    pub member: Option<String>,
+    pub key: ConstantKey,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ConstantKey {
+    Written(String),
+    Number,
 }
 
 impl ComputedMembers {
+    /// The enum values the language supplies in a file that makes the enum.
+    pub fn implicit_enum_numbers(&self, path: &str) -> &[Position] {
+        if crate::lang::Grammar::is_typescript_declaration_file(path) {
+            return &[];
+        }
+        &self.implicit_enum_members
+    }
+
     fn is_empty(&self) -> bool {
         *self == Self::default()
     }
@@ -440,6 +475,9 @@ pub struct FileFacts {
     pub definitions: Vec<Definition>,
     pub scopes: Vec<Scope>,
     pub sites: Vec<Site>,
+    /// Names of Python bases written as subscriptions, such as `Base[T]`.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub subscripted_bases: BTreeSet<Position>,
     pub imports: Vec<Import>,
     pub exports: Vec<Export>,
     /// The names of members that this file assigns on an object other than its own, as in
