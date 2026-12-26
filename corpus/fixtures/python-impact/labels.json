@@ -1,0 +1,722 @@
+{
+  "schema_version": 1,
+  "corpus": "python-impact",
+  "tree_sha256": "06aa7ffd13d8facce2af90cfcb2a67f4a1317c58cb344310e0fa51fe481ef151",
+  "labelling": "exhaustive",
+  "derivation": {
+    "method": "source_reading",
+    "author": "GPT-6",
+    "date": "2026-12-26",
+    "notes": "Read the definitions and uses for EXP-ACC-004. Checked both clients, direct and inherited initialization and the legacy call in Python. pytest 8.4.2 --setup-show collected five tests and supplied both fixtures. With checks.py and python_functions=verify_* it also ran verify_parser."
+  },
+  "symbols": [
+    {
+      "id": "bridge.py#", "name": "bridge", "kind": "module", "language": "python",
+      "file": "bridge.py", "line": 1, "column": 1, "extent": [1, 13],
+      "container": null, "requires": "syntax"
+    },
+    {
+      "id": "bridge.py#unrelated", "name": "unrelated", "kind": "function", "language": "python",
+      "file": "bridge.py", "line": 4, "column": 5, "extent": [4, 5],
+      "container": "bridge.py#", "requires": "syntax"
+    },
+    {
+      "id": "bridge.py#use_parser", "name": "use_parser", "kind": "function", "language": "python",
+      "file": "bridge.py", "line": 8, "column": 5, "extent": [8, 9],
+      "container": "bridge.py#", "requires": "syntax"
+    },
+    {
+      "id": "bridge.py#forward", "name": "forward", "kind": "function", "language": "python",
+      "file": "bridge.py", "line": 12, "column": 5, "extent": [12, 13],
+      "container": "bridge.py#", "requires": "syntax"
+    },
+    {
+      "id": "checks.py#", "name": "checks", "kind": "module", "language": "python",
+      "file": "checks.py", "line": 1, "column": 1, "extent": [1, 5],
+      "container": null, "requires": "syntax"
+    },
+    {
+      "id": "checks.py#verify_parser", "name": "verify_parser", "kind": "function", "language": "python",
+      "file": "checks.py", "line": 4, "column": 5, "extent": [4, 5],
+      "container": "checks.py#", "requires": "syntax"
+    },
+    {
+      "id": "client.py#", "name": "client", "kind": "module", "language": "python",
+      "file": "client.py", "line": 1, "column": 1, "extent": [1, 5],
+      "container": null, "requires": "syntax"
+    },
+    {
+      "id": "client.py#run", "name": "run", "kind": "function", "language": "python",
+      "file": "client.py", "line": 4, "column": 5, "extent": [4, 5],
+      "container": "client.py#", "requires": "syntax"
+    },
+    {
+      "id": "compat.py#", "name": "compat", "kind": "module", "language": "python",
+      "file": "compat.py", "line": 1, "column": 1, "extent": [1, 2],
+      "container": null, "requires": "syntax"
+    },
+    {
+      "id": "compat.py#legacy", "name": "legacy", "kind": "function", "language": "python",
+      "file": "compat.py", "line": 1, "column": 5, "extent": [1, 2],
+      "container": "compat.py#", "requires": "syntax"
+    },
+    {
+      "id": "conftest.py#", "name": "conftest", "kind": "module", "language": "python",
+      "file": "conftest.py", "line": 1, "column": 1, "extent": [1, 6],
+      "container": null, "requires": "syntax"
+    },
+    {
+      "id": "conftest.py#shared", "name": "shared", "kind": "function", "language": "python",
+      "file": "conftest.py", "line": 5, "column": 5, "extent": [4, 6],
+      "container": "conftest.py#", "requires": "syntax", "escapes": true
+    },
+    {
+      "id": "core.py#", "name": "core", "kind": "module", "language": "python",
+      "file": "core.py", "line": 1, "column": 1, "extent": [1, 38],
+      "container": null, "requires": "syntax"
+    },
+    {
+      "id": "core.py#parse", "name": "parse", "kind": "function", "language": "python",
+      "file": "core.py", "line": 4, "column": 5, "extent": [4, 5],
+      "container": "core.py#", "requires": "syntax"
+    },
+    {
+      "id": "core.py#parse_old", "name": "parse_old", "kind": "function", "language": "python",
+      "file": "core.py", "line": 8, "column": 5, "extent": [8, 9],
+      "container": "core.py#", "requires": "syntax"
+    },
+    {
+      "id": "core.py#helper", "name": "helper", "kind": "function", "language": "python",
+      "file": "core.py", "line": 12, "column": 5, "extent": [12, 13],
+      "container": "core.py#", "requires": "syntax"
+    },
+    {
+      "id": "core.py#Shape", "name": "Shape", "kind": "class", "language": "python",
+      "file": "core.py", "line": 16, "column": 7, "extent": [16, 21],
+      "container": "core.py#", "requires": "syntax"
+    },
+    {
+      "id": "core.py#Shape.__init__", "name": "__init__", "kind": "method", "language": "python",
+      "file": "core.py", "line": 17, "column": 9, "extent": [17, 18],
+      "container": "core.py#Shape", "requires": "syntax"
+    },
+    {
+      "id": "core.py#Shape.read", "name": "read", "kind": "method", "language": "python",
+      "file": "core.py", "line": 20, "column": 9, "extent": [20, 21],
+      "container": "core.py#Shape", "requires": "syntax"
+    },
+    {
+      "id": "core.py#make", "name": "make", "kind": "function", "language": "python",
+      "file": "core.py", "line": 24, "column": 5, "extent": [24, 25],
+      "container": "core.py#", "requires": "syntax"
+    },
+    {
+      "id": "core.py#decorate", "name": "decorate", "kind": "function", "language": "python",
+      "file": "core.py", "line": 28, "column": 5, "extent": [28, 29],
+      "container": "core.py#", "requires": "syntax"
+    },
+    {
+      "id": "core.py#job", "name": "job", "kind": "function", "language": "python",
+      "file": "core.py", "line": 33, "column": 5, "extent": [32, 34],
+      "container": "core.py#", "requires": "syntax", "escapes": true
+    },
+    {
+      "id": "core.py#spare", "name": "spare", "kind": "function", "language": "python",
+      "file": "core.py", "line": 37, "column": 5, "extent": [37, 38],
+      "container": "core.py#", "requires": "syntax"
+    },
+    {
+      "id": "extra_test.py#", "name": "extra_test", "kind": "module", "language": "python",
+      "file": "extra_test.py", "line": 1, "column": 1, "extent": [1, 14],
+      "container": null, "requires": "syntax"
+    },
+    {
+      "id": "extra_test.py#TestShared", "name": "TestShared", "kind": "class", "language": "python",
+      "file": "extra_test.py", "line": 4, "column": 7, "extent": [4, 6],
+      "container": "extra_test.py#", "requires": "syntax"
+    },
+    {
+      "id": "extra_test.py#TestShared.test_number", "name": "test_number", "kind": "method", "language": "python",
+      "file": "extra_test.py", "line": 5, "column": 9, "extent": [5, 6],
+      "container": "extra_test.py#TestShared", "requires": "syntax", "test_entry": true,
+      "parameters": [{"fixture": "conftest.py#shared", "site": {"file": "extra_test.py", "line": 5, "column": 27, "text": "shared"}}]
+    },
+    {
+      "id": "extra_test.py#check_bridge", "name": "check_bridge", "kind": "function", "language": "python",
+      "file": "extra_test.py", "line": 9, "column": 5, "extent": [9, 10],
+      "container": "extra_test.py#", "requires": "syntax"
+    },
+    {
+      "id": "extra_test.py#test_bridge", "name": "test_bridge", "kind": "function", "language": "python",
+      "file": "extra_test.py", "line": 13, "column": 5, "extent": [13, 14],
+      "container": "extra_test.py#", "requires": "syntax", "test_entry": true
+    },
+    {
+      "id": "runner.py#", "name": "runner", "kind": "module", "language": "python",
+      "file": "runner.py", "line": 1, "column": 1, "extent": [1, 5],
+      "container": null, "requires": "syntax"
+    },
+    {
+      "id": "runner.py#launch", "name": "launch", "kind": "function", "language": "python",
+      "file": "runner.py", "line": 4, "column": 5, "extent": [4, 5],
+      "container": "runner.py#", "requires": "syntax"
+    },
+    {
+      "id": "test_core.py#", "name": "test_core", "kind": "module", "language": "python",
+      "file": "test_core.py", "line": 1, "column": 1, "extent": [1, 20],
+      "container": null, "requires": "syntax"
+    },
+    {
+      "id": "test_core.py#test_shape", "name": "test_shape", "kind": "function", "language": "python",
+      "file": "test_core.py", "line": 6, "column": 5, "extent": [6, 7],
+      "container": "test_core.py#", "requires": "syntax", "test_entry": true
+    },
+    {
+      "id": "test_core.py#value", "name": "value", "kind": "function", "language": "python",
+      "file": "test_core.py", "line": 11, "column": 5, "extent": [10, 12],
+      "container": "test_core.py#", "requires": "syntax", "escapes": true
+    },
+    {
+      "id": "test_core.py#test_value", "name": "test_value", "kind": "function", "language": "python",
+      "file": "test_core.py", "line": 15, "column": 5, "extent": [15, 16],
+      "container": "test_core.py#", "requires": "syntax", "test_entry": true,
+      "parameters": [{"fixture": "test_core.py#value", "site": {"file": "test_core.py", "line": 15, "column": 16, "text": "value"}}]
+    },
+    {
+      "id": "test_core.py#local_only", "name": "local_only", "kind": "function", "language": "python",
+      "file": "test_core.py", "line": 19, "column": 5, "extent": [19, 20],
+      "container": "test_core.py#", "requires": "syntax"
+    },
+    {
+      "id": "badges.py#", "name": "badges", "kind": "module", "language": "python",
+      "file": "badges.py", "line": 1, "column": 1, "extent": [1, 5],
+      "container": null, "requires": "syntax"
+    },
+    {
+      "id": "badges.py#Badge", "name": "Badge", "kind": "class", "language": "python",
+      "file": "badges.py", "line": 4, "column": 7, "extent": [4, 5],
+      "container": "badges.py#", "requires": "syntax"
+    },
+    {
+      "id": "build.py#", "name": "build", "kind": "module", "language": "python",
+      "file": "build.py", "line": 1, "column": 1, "extent": [1, 5],
+      "container": null, "requires": "syntax"
+    },
+    {
+      "id": "build.py#create", "name": "create", "kind": "function", "language": "python",
+      "file": "build.py", "line": 4, "column": 5, "extent": [4, 5],
+      "container": "build.py#", "requires": "syntax"
+    },
+    {
+      "id": "foundation.py#", "name": "foundation", "kind": "module", "language": "python",
+      "file": "foundation.py", "line": 1, "column": 1, "extent": [1, 3],
+      "container": null, "requires": "syntax"
+    },
+    {
+      "id": "foundation.py#Base", "name": "Base", "kind": "class", "language": "python",
+      "file": "foundation.py", "line": 1, "column": 7, "extent": [1, 3],
+      "container": "foundation.py#", "requires": "syntax"
+    },
+    {
+      "id": "foundation.py#Base.__init__", "name": "__init__", "kind": "method", "language": "python",
+      "file": "foundation.py", "line": 2, "column": 9, "extent": [2, 3],
+      "container": "foundation.py#Base", "requires": "syntax"
+    },
+    {
+      "id": "guard.py#", "name": "guard", "kind": "module", "language": "python",
+      "file": "guard.py", "line": 1, "column": 1, "extent": [1, 10],
+      "container": null, "requires": "syntax"
+    },
+    {
+      "id": "guard.py#opened", "name": "opened", "kind": "function", "language": "python",
+      "file": "guard.py", "line": 1, "column": 5, "extent": [1, 2],
+      "container": "guard.py#", "requires": "syntax"
+    },
+    {
+      "id": "guard.py#Guard", "name": "Guard", "kind": "class", "language": "python",
+      "file": "guard.py", "line": 5, "column": 7, "extent": [5, 10],
+      "container": "guard.py#", "requires": "syntax"
+    },
+    {
+      "id": "guard.py#Guard.__enter__", "name": "__enter__", "kind": "method", "language": "python",
+      "file": "guard.py", "line": 6, "column": 9, "extent": [6, 7],
+      "container": "guard.py#Guard", "requires": "syntax"
+    },
+    {
+      "id": "guard.py#Guard.__exit__", "name": "__exit__", "kind": "method", "language": "python",
+      "file": "guard.py", "line": 9, "column": 9, "extent": [9, 10],
+      "container": "guard.py#Guard", "requires": "syntax"
+    },
+    {
+      "id": "test_guard.py#", "name": "test_guard", "kind": "module", "language": "python",
+      "file": "test_guard.py", "line": 1, "column": 1, "extent": [1, 7],
+      "container": null, "requires": "syntax"
+    },
+    {
+      "id": "test_guard.py#test_guard", "name": "test_guard", "kind": "function", "language": "python",
+      "file": "test_guard.py", "line": 4, "column": 5, "extent": [4, 7],
+      "container": "test_guard.py#", "requires": "syntax", "test_entry": true
+    }
+  ],
+  "edges": [
+    {
+      "id": "e1", "kind": "imports", "from": "bridge.py#",
+      "site": {"file": "bridge.py", "line": 1, "column": 18, "text": "parse"},
+      "resolution": "exact", "to": "core.py#parse", "requires": "syntax"
+    },
+    {
+      "id": "e2", "kind": "calls", "from": "bridge.py#use_parser",
+      "site": {"file": "bridge.py", "line": 9, "column": 12, "text": "forward"},
+      "resolution": "exact", "to": "bridge.py#forward", "requires": "syntax"
+    },
+    {
+      "id": "e3", "kind": "calls", "from": "bridge.py#forward",
+      "site": {"file": "bridge.py", "line": 13, "column": 12, "text": "parse"},
+      "resolution": "exact", "to": "core.py#parse", "requires": "syntax"
+    },
+    {
+      "id": "e4", "kind": "imports", "from": "checks.py#",
+      "site": {"file": "checks.py", "line": 1, "column": 18, "text": "parse"},
+      "resolution": "exact", "to": "core.py#parse", "requires": "syntax"
+    },
+    {
+      "id": "e5", "kind": "calls", "from": "checks.py#verify_parser",
+      "site": {"file": "checks.py", "line": 5, "column": 12, "text": "parse"},
+      "resolution": "exact", "to": "core.py#parse", "requires": "syntax"
+    },
+    {
+      "id": "e6", "kind": "imports", "from": "client.py#",
+      "site": {"file": "client.py", "line": 1, "column": 20, "text": "unrelated"},
+      "resolution": "exact", "to": "bridge.py#unrelated", "requires": "syntax"
+    },
+    {
+      "id": "e7", "kind": "calls", "from": "client.py#run",
+      "site": {"file": "client.py", "line": 5, "column": 12, "text": "unrelated"},
+      "resolution": "exact", "to": "bridge.py#unrelated", "requires": "syntax"
+    },
+    {
+      "id": "e8", "kind": "imports", "from": "core.py#",
+      "site": {"file": "core.py", "line": 1, "column": 20, "text": "legacy"},
+      "resolution": "exact", "to": "compat.py#legacy", "requires": "syntax"
+    },
+    {
+      "id": "e9", "kind": "calls", "from": "core.py#parse_old",
+      "site": {"file": "core.py", "line": 9, "column": 12, "text": "legacy"},
+      "resolution": "exact", "to": "compat.py#legacy", "requires": "syntax"
+    },
+    {
+      "id": "e10", "kind": "calls", "from": "core.py#Shape.__init__",
+      "site": {"file": "core.py", "line": 18, "column": 21, "text": "helper"},
+      "resolution": "exact", "to": "core.py#helper", "requires": "syntax"
+    },
+    {
+      "id": "e11", "kind": "calls", "from": "core.py#Shape.read",
+      "site": {"file": "core.py", "line": 21, "column": 16, "text": "parse"},
+      "resolution": "exact", "to": "core.py#parse", "requires": "syntax"
+    },
+    {
+      "id": "e12", "kind": "calls", "from": "core.py#make",
+      "site": {"file": "core.py", "line": 25, "column": 12, "text": "Shape"},
+      "resolution": "exact", "to": "core.py#Shape", "requires": "syntax", "runs": ["core.py#Shape.__init__"]
+    },
+    {
+      "id": "e13", "kind": "calls", "from": "core.py#",
+      "site": {"file": "core.py", "line": 32, "column": 2, "text": "decorate"},
+      "resolution": "exact", "to": "core.py#decorate", "requires": "syntax"
+    },
+    {
+      "id": "e14", "kind": "imports", "from": "extra_test.py#",
+      "site": {"file": "extra_test.py", "line": 1, "column": 20, "text": "unrelated"},
+      "resolution": "exact", "to": "bridge.py#unrelated", "requires": "syntax"
+    },
+    {
+      "id": "e15", "kind": "calls", "from": "extra_test.py#check_bridge",
+      "site": {"file": "extra_test.py", "line": 10, "column": 12, "text": "unrelated"},
+      "resolution": "exact", "to": "bridge.py#unrelated", "requires": "syntax"
+    },
+    {
+      "id": "e16", "kind": "calls", "from": "extra_test.py#test_bridge",
+      "site": {"file": "extra_test.py", "line": 14, "column": 12, "text": "check_bridge"},
+      "resolution": "exact", "to": "extra_test.py#check_bridge", "requires": "syntax"
+    },
+    {
+      "id": "e17", "kind": "imports", "from": "runner.py#",
+      "site": {"file": "runner.py", "line": 1, "column": 20, "text": "use_parser"},
+      "resolution": "exact", "to": "bridge.py#use_parser", "requires": "syntax"
+    },
+    {
+      "id": "e18", "kind": "calls", "from": "runner.py#launch",
+      "site": {"file": "runner.py", "line": 5, "column": 12, "text": "use_parser"},
+      "resolution": "exact", "to": "bridge.py#use_parser", "requires": "syntax"
+    },
+    {
+      "id": "e19", "kind": "imports", "from": "test_core.py#",
+      "site": {"file": "test_core.py", "line": 3, "column": 18, "text": "make"},
+      "resolution": "exact", "to": "core.py#make", "requires": "syntax"
+    },
+    {
+      "id": "e20", "kind": "imports", "from": "test_core.py#",
+      "site": {"file": "test_core.py", "line": 3, "column": 24, "text": "parse_old"},
+      "resolution": "exact", "to": "core.py#parse_old", "requires": "syntax"
+    },
+    {
+      "id": "e21", "kind": "calls", "from": "test_core.py#test_shape",
+      "site": {"file": "test_core.py", "line": 7, "column": 12, "text": "make"},
+      "resolution": "exact", "to": "core.py#make", "requires": "syntax"
+    },
+    {
+      "id": "e22", "kind": "imports", "from": "badges.py#",
+      "site": {"file": "badges.py", "line": 1, "column": 24, "text": "Base"},
+      "resolution": "exact", "to": "foundation.py#Base", "requires": "syntax"
+    },
+    {
+      "id": "e23", "kind": "implements", "from": "badges.py#Badge",
+      "site": {"file": "badges.py", "line": 4, "column": 13, "text": "Base"},
+      "resolution": "exact", "to": "foundation.py#Base", "requires": "syntax"
+    },
+    {
+      "id": "e24", "kind": "imports", "from": "build.py#",
+      "site": {"file": "build.py", "line": 1, "column": 20, "text": "Badge"},
+      "resolution": "exact", "to": "badges.py#Badge", "requires": "syntax"
+    },
+    {
+      "id": "e25", "kind": "calls", "from": "build.py#create",
+      "site": {"file": "build.py", "line": 5, "column": 12, "text": "Badge"},
+      "resolution": "exact", "to": "badges.py#Badge", "requires": "syntax", "runs": ["foundation.py#Base.__init__"]
+    },
+    {
+      "id": "e26", "kind": "calls", "from": "guard.py#Guard.__enter__",
+      "site": {"file": "guard.py", "line": 7, "column": 16, "text": "opened"},
+      "resolution": "exact", "to": "guard.py#opened", "requires": "syntax"
+    },
+    {
+      "id": "e27", "kind": "imports", "from": "test_guard.py#",
+      "site": {"file": "test_guard.py", "line": 1, "column": 19, "text": "Guard"},
+      "resolution": "exact", "to": "guard.py#Guard", "requires": "syntax"
+    },
+    {
+      "id": "e28", "kind": "calls", "from": "test_guard.py#test_guard",
+      "site": {"file": "test_guard.py", "line": 5, "column": 13, "text": "Guard"},
+      "resolution": "exact", "to": "guard.py#Guard", "requires": "syntax"
+    }
+  ],
+  "text_matches": [
+    {"site": {"file": "extra_test.py", "line": 5, "column": 27, "text": "shared"}, "reason": "local_binding"},
+    {"site": {"file": "extra_test.py", "line": 6, "column": 16, "text": "shared"}, "reason": "local_binding"},
+    {"site": {"file": "test_core.py", "line": 15, "column": 16, "text": "value"}, "reason": "local_binding"},
+    {"site": {"file": "test_core.py", "line": 16, "column": 12, "text": "value"}, "reason": "local_binding"}
+  ],
+  "queries": [
+    {
+      "id": "callers-parse", "operation": "callers", "subject": "core.py#parse", "depth": 1,
+      "expected": {"completeness": "complete", "blockers": [], "results": [
+        {"symbol": "bridge.py#forward", "depth": 1, "certainty": "certain"},
+        {"symbol": "checks.py#verify_parser", "depth": 1, "certainty": "certain"},
+        {"symbol": "core.py#Shape.read", "depth": 1, "certainty": "certain"}
+      ]}
+    },
+    {
+      "id": "callees-parser", "operation": "callees", "subject": "bridge.py#use_parser", "depth": 1,
+      "expected": {"completeness": "complete", "blockers": [], "results": [
+        {"symbol": "bridge.py#forward", "depth": 1, "certainty": "certain"}
+      ]}
+    },
+    {
+      "id": "callees-forward", "operation": "callees", "subject": "bridge.py#forward", "depth": 1,
+      "expected": {"completeness": "complete", "blockers": [], "results": [
+        {"symbol": "core.py#parse", "depth": 1, "certainty": "certain"}
+      ]}
+    },
+    {
+      "id": "callees-verify", "operation": "callees", "subject": "checks.py#verify_parser", "depth": 1,
+      "expected": {"completeness": "complete", "blockers": [], "results": [
+        {"symbol": "core.py#parse", "depth": 1, "certainty": "certain"}
+      ]}
+    },
+    {
+      "id": "callees-client", "operation": "callees", "subject": "client.py#run", "depth": 1,
+      "expected": {"completeness": "complete", "blockers": [], "results": [
+        {"symbol": "bridge.py#unrelated", "depth": 1, "certainty": "certain"}
+      ]}
+    },
+    {
+      "id": "callees-old", "operation": "callees", "subject": "core.py#parse_old", "depth": 1,
+      "expected": {"completeness": "complete", "blockers": [], "results": [
+        {"symbol": "compat.py#legacy", "depth": 1, "certainty": "certain"}
+      ]}
+    },
+    {
+      "id": "callees-init", "operation": "callees", "subject": "core.py#Shape.__init__", "depth": 1,
+      "expected": {"completeness": "complete", "blockers": [], "results": [
+        {"symbol": "core.py#helper", "depth": 1, "certainty": "certain"}
+      ]}
+    },
+    {
+      "id": "callees-read", "operation": "callees", "subject": "core.py#Shape.read", "depth": 1,
+      "expected": {"completeness": "complete", "blockers": [], "results": [
+        {"symbol": "core.py#parse", "depth": 1, "certainty": "certain"}
+      ]}
+    },
+    {
+      "id": "callees-make", "operation": "callees", "subject": "core.py#make", "depth": 1,
+      "expected": {"completeness": "complete", "blockers": [], "results": [
+        {"symbol": "core.py#Shape", "depth": 1, "certainty": "certain"}
+      ]}
+    },
+    {
+      "id": "callees-module", "operation": "callees", "subject": "core.py#", "depth": 1,
+      "expected": {"completeness": "complete", "blockers": [], "results": [
+        {"symbol": "core.py#decorate", "depth": 1, "certainty": "certain"}
+      ]}
+    },
+    {
+      "id": "callees-check-bridge", "operation": "callees", "subject": "extra_test.py#check_bridge", "depth": 1,
+      "expected": {"completeness": "complete", "blockers": [], "results": [
+        {"symbol": "bridge.py#unrelated", "depth": 1, "certainty": "certain"}
+      ]}
+    },
+    {
+      "id": "callees-test-bridge", "operation": "callees", "subject": "extra_test.py#test_bridge", "depth": 1,
+      "expected": {"completeness": "complete", "blockers": [], "results": [
+        {"symbol": "extra_test.py#check_bridge", "depth": 1, "certainty": "certain"}
+      ]}
+    },
+    {
+      "id": "callees-launch", "operation": "callees", "subject": "runner.py#launch", "depth": 1,
+      "expected": {"completeness": "complete", "blockers": [], "results": [
+        {"symbol": "bridge.py#use_parser", "depth": 1, "certainty": "certain"}
+      ]}
+    },
+    {
+      "id": "callees-shape", "operation": "callees", "subject": "test_core.py#test_shape", "depth": 1,
+      "expected": {"completeness": "complete", "blockers": [], "results": [
+        {"symbol": "core.py#make", "depth": 1, "certainty": "certain"}
+      ]}
+    },
+    {
+      "id": "callees-create", "operation": "callees", "subject": "build.py#create", "depth": 1,
+      "expected": {"completeness": "complete", "blockers": [], "results": [
+        {"symbol": "badges.py#Badge", "depth": 1, "certainty": "certain"}
+      ]}
+    },
+    {
+      "id": "callees-enter", "operation": "callees", "subject": "guard.py#Guard.__enter__", "depth": 1,
+      "expected": {"completeness": "complete", "blockers": [], "results": [
+        {"symbol": "guard.py#opened", "depth": 1, "certainty": "certain"}
+      ]}
+    },
+    {
+      "id": "callees-guard", "operation": "callees", "subject": "test_guard.py#test_guard", "depth": 1,
+      "expected": {"completeness": "complete", "blockers": [], "results": [
+        {"symbol": "guard.py#Guard", "depth": 1, "certainty": "certain"}
+      ]}
+    },
+    {
+      "id": "dependencies-unrelated", "operation": "dependencies", "file": "client.py", "depth": 3,
+      "expected": {"completeness": "complete", "blockers": [], "results": [
+        {"file": "bridge.py", "depth": 1, "certainty": "certain"}
+      ]},
+      "note": "Only unrelated is reached in bridge. The route from use_parser to parse adds no dependence on core."
+    },
+    {
+      "id": "dependencies-internal", "operation": "dependencies", "file": "runner.py", "depth": 2,
+      "expected": {"completeness": "complete", "blockers": [], "results": [
+        {"file": "bridge.py", "depth": 1, "certainty": "certain"},
+        {"file": "core.py", "depth": 2, "certainty": "certain"}
+      ]},
+      "note": "The call from use_parser to forward costs no file crossing. The import alone does not explain the second step."
+    },
+    {
+      "id": "dependencies-import-stops", "operation": "dependencies", "file": "test_core.py", "depth": 3,
+      "expected": {"completeness": "complete", "blockers": [], "results": [
+        {"file": "core.py", "depth": 1, "certainty": "certain"}
+      ]},
+      "note": "The unused import of parse_old ends the walk. Following its body would wrongly add compat.py."
+    },
+    {
+      "id": "dependencies-class", "operation": "dependencies", "subject": "core.py#Shape", "depth": 1,
+      "expected": {"completeness": "complete", "blockers": [], "results": [
+        {"symbol": "core.py#parse", "depth": 1, "certainty": "certain"},
+        {"symbol": "core.py#helper", "depth": 1, "certainty": "certain"}
+      ]},
+      "note": "Start at both methods as well as the class."
+    },
+    {
+      "id": "dependencies-construction", "operation": "dependencies", "subject": "core.py#make", "depth": 2,
+      "expected": {"completeness": "complete", "blockers": [], "results": [
+        {"symbol": "core.py#Shape", "depth": 1, "certainty": "certain"},
+        {"symbol": "core.py#Shape.__init__", "depth": 1, "certainty": "certain"},
+        {"symbol": "core.py#helper", "depth": 2, "certainty": "certain"}
+      ]},
+      "note": "Construction runs __init__ at the class step. It does not run read. Stopping at Shape misses helper."
+    },
+    {
+      "id": "dependencies-inherited", "operation": "dependencies", "file": "build.py", "depth": 1,
+      "expected": {"completeness": "complete", "blockers": [], "results": [
+        {"file": "badges.py", "depth": 1, "certainty": "certain"},
+        {"file": "foundation.py", "depth": 1, "certainty": "certain"}
+      ]},
+      "note": "The call from build.py enters both Badge and the inherited initializer at depth one. Crossing via the base declaration would take two steps."
+    },
+    {
+      "id": "dependencies-inherited-symbol", "operation": "dependencies", "subject": "build.py#create", "depth": 1,
+      "expected": {"completeness": "complete", "blockers": [], "results": [
+        {"symbol": "badges.py#Badge", "depth": 1, "certainty": "certain"},
+        {"symbol": "foundation.py#Base.__init__", "depth": 1, "certainty": "certain"}
+      ]},
+      "note": "The call names only Badge. Its inherited initializer has no calls of its own."
+    },
+    {
+      "id": "dependencies-with", "operation": "dependencies", "subject": "test_guard.py#test_guard", "depth": 2,
+      "expected": {"completeness": "complete", "blockers": [], "results": [
+        {"symbol": "guard.py#Guard", "depth": 1, "certainty": "certain"}
+      ]},
+      "note": "The with statement names neither __enter__ nor __exit__. Dependencies cover only written uses and the bodies of construction."
+    },
+    {
+      "id": "impact-initializer", "operation": "impact", "subject": "core.py#Shape.__init__", "depth": 1,
+      "expected": {"completeness": "complete", "blockers": [], "results": [
+        {"symbol": "core.py#make", "depth": 1, "certainty": "certain"}
+      ]},
+      "note": "The construction is followed, so this method has no gap for unnamed calls."
+    },
+    {
+      "id": "impact-inherited", "operation": "impact", "subject": "foundation.py#Base.__init__", "depth": 1,
+      "expected": {"completeness": "complete", "blockers": [], "results": [
+        {"symbol": "build.py#create", "depth": 1, "certainty": "certain"}
+      ]}
+    },
+    {
+      "id": "impact-enter", "operation": "impact", "subject": "guard.py#Guard.__enter__", "depth": 1,
+      "expected": {"completeness": "partial", "blockers": [], "reasons": ["runs_unnamed"], "results": []},
+      "note": "The with statement in test_guard.py invokes this method without naming it."
+    },
+    {
+      "id": "impact-opened", "operation": "impact", "subject": "guard.py#opened", "depth": 1,
+      "expected": {"completeness": "partial", "blockers": [], "reasons": ["runs_unnamed"], "results": [
+        {"symbol": "guard.py#Guard.__enter__", "depth": 1, "certainty": "certain"}
+      ]},
+      "note": "Even at the depth limit a reached special method keeps the answer partial."
+    },
+    {
+      "id": "tests-enter", "operation": "tests", "subject": "guard.py#Guard.__enter__",
+      "expected": {"completeness": "partial", "blockers": [], "reasons": ["runs_unnamed", "test_recognition"], "results": []},
+      "note": "test_guard executes the method, but no written call connects the two."
+    },
+    {
+      "id": "tests-opened", "operation": "tests", "subject": "guard.py#opened",
+      "expected": {"completeness": "partial", "blockers": [], "reasons": ["runs_unnamed", "test_recognition"], "results": []}
+    },
+    {
+      "id": "impact-parse", "operation": "impact", "subject": "core.py#parse", "depth": 2,
+      "expected": {"completeness": "complete", "blockers": [], "results": [
+        {"symbol": "bridge.py#", "depth": 1, "certainty": "certain"},
+        {"symbol": "bridge.py#forward", "depth": 1, "certainty": "certain"},
+        {"symbol": "checks.py#", "depth": 1, "certainty": "certain"},
+        {"symbol": "checks.py#verify_parser", "depth": 1, "certainty": "certain"},
+        {"symbol": "core.py#Shape.read", "depth": 1, "certainty": "certain"},
+        {"symbol": "bridge.py#use_parser", "depth": 2, "certainty": "certain"}
+      ]},
+      "note": "Neither the callers of unrelated nor the users of Shape follow from these sites."
+    },
+    {
+      "id": "impact-files", "operation": "impact", "file": "compat.py", "depth": 3,
+      "expected": {"completeness": "complete", "blockers": [], "results": [
+        {"file": "core.py", "depth": 1, "certainty": "certain"}
+      ]},
+      "note": "legacy reaches parse_old in core. The unused import of parse_old in test_core depends only on that name."
+    },
+    {
+      "id": "impact-construction", "operation": "impact", "subject": "core.py#helper", "depth": 3,
+      "expected": {"completeness": "complete", "blockers": [], "results": [
+        {"symbol": "core.py#Shape.__init__", "depth": 1, "certainty": "certain"},
+        {"symbol": "core.py#make", "depth": 2, "certainty": "certain"},
+        {"symbol": "test_core.py#test_shape", "depth": 3, "certainty": "certain"}
+      ]},
+      "note": "The second step is the Shape() call in make. The test calls make. Its module only imports make and cannot extend that route."
+    },
+    {
+      "id": "impact-decorated", "operation": "impact", "subject": "core.py#job", "depth": 1,
+      "expected": {"completeness": "partial", "blockers": [], "reasons": ["escaped"], "results": []},
+      "note": "@decorate receives job. No direct caller is visible."
+    },
+    {
+      "id": "impact-fixture", "operation": "impact", "subject": "test_core.py#value", "depth": 1,
+      "expected": {"completeness": "partial", "blockers": [], "reasons": ["escaped"], "results": []},
+      "note": "A parameter with the same spelling is a local binding. The decorator takes the function as a value."
+    },
+    {
+      "id": "tests-construction", "operation": "tests", "subject": "core.py#helper",
+      "expected": {"completeness": "partial", "blockers": [], "reasons": ["test_recognition"], "results": [
+        {"symbol": "test_core.py#test_shape", "depth": 3, "certainty": "certain"}
+      ]},
+      "note": "test_shape calls make, which constructs Shape. Its initializer calls helper. No separate suggestion for the import."
+    },
+    {
+      "id": "tests-limited", "operation": "tests", "subject": "core.py#helper", "depth": 2,
+      "expected": {"completeness": "partial", "blockers": [], "reasons": ["test_recognition"], "results": []}
+    },
+    {
+      "id": "tests-import", "operation": "tests", "subject": "core.py#parse_old",
+      "expected": {"completeness": "partial", "blockers": [], "reasons": ["test_recognition"], "results": [
+        {"file": "test_core.py", "depth": 1, "suggestion": "import"}
+      ]},
+      "note": "Only the import on line 3 suggests the file. No test calls parse_old."
+    },
+    {
+      "id": "tests-indirect-import", "operation": "tests", "subject": "compat.py#legacy", "depth": 2,
+      "expected": {"completeness": "partial", "blockers": [], "reasons": ["test_recognition"], "results": [
+        {"file": "test_core.py", "depth": 2, "suggestion": "import"}
+      ]},
+      "note": "The call in parse_old leads to the unused import at test_core.py:3. Suggest that file even though the import cannot extend impact."
+    },
+    {
+      "id": "tests-local", "operation": "tests", "subject": "test_core.py#value",
+      "expected": {"completeness": "partial", "blockers": [], "reasons": ["escaped", "test_recognition"], "results": [
+        {"symbol": "test_core.py#test_value", "depth": 1, "suggestion": "fixture"}
+      ]},
+      "note": "The parameter at test_core.py:15 takes the fixture on line 11. The suggestion starts at the fixture itself."
+    },
+    {
+      "id": "tests-conftest", "operation": "tests", "subject": "conftest.py#shared",
+      "expected": {"completeness": "partial", "blockers": [], "reasons": ["escaped", "test_recognition"], "results": [
+        {"symbol": "extra_test.py#TestShared.test_number", "depth": 1, "suggestion": "fixture"}
+      ]},
+      "note": "The parameter at extra_test.py:5 matches conftest.py:5."
+    },
+    {
+      "id": "tests-unrecognised", "operation": "tests", "subject": "core.py#parse",
+      "expected": {"completeness": "partial", "blockers": [], "reasons": ["test_recognition"], "results": []},
+      "note": "verify_parser runs with custom collection. This empty list is unknown."
+    },
+    {
+      "id": "tests-local-empty", "operation": "tests", "subject": "test_core.py#local_only",
+      "expected": {"completeness": "partial", "blockers": [], "reasons": ["test_recognition"], "results": []},
+      "note": "Impact is empty but the start is in a recognised test file."
+    },
+    {
+      "id": "tests-unused", "operation": "tests", "subject": "core.py#spare",
+      "expected": {"completeness": "complete", "blockers": [], "results": []},
+      "note": "No use, suggestion or test file."
+    },
+    {
+      "id": "tests-entry", "operation": "tests", "subject": "test_core.py#test_shape",
+      "expected": {"completeness": "partial", "blockers": [], "reasons": ["test_recognition"], "results": [
+        {"symbol": "test_core.py#test_shape", "depth": 0, "certainty": "certain"}
+      ]}
+    },
+    {
+      "id": "tests-crossing", "operation": "tests", "file": "bridge.py", "depth": 1,
+      "expected": {"completeness": "partial", "blockers": [], "reasons": ["test_recognition"], "results": [
+        {"symbol": "extra_test.py#test_bridge", "depth": 1, "certainty": "certain"}
+      ]},
+      "note": "The last step stays in extra_test.py, even though the call from check_bridge already used the one allowed crossing."
+    },
+    {
+      "id": "tests-class", "operation": "tests", "subject": "extra_test.py#TestShared",
+      "expected": {"completeness": "partial", "blockers": [], "reasons": ["test_recognition"], "results": [
+        {"symbol": "extra_test.py#TestShared.test_number", "depth": 0, "certainty": "certain"}
+      ]}
+    }
+  ]
+}

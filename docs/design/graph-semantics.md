@@ -114,7 +114,7 @@ Each edge has a source symbol (`from`), a site and a target (`to`). The source i
 | `implements` | A type declares that it implements or extends another. |
 | `overrides` | A method fulfils or replaces a method of a supertype. |
 
-Containment is the `container` field and is not an edge. File dependencies and suggested tests are derived from these edges and are always reported separately from them (EXP-ACC-004). A test that reaches a symbol by a path of certain calls covers it by that path. Any other suggestion, such as a matching file name, is `inferred`.
+Containment is the `container` field and is not an edge. File dependencies and suggested tests are derived from these edges and are always reported separately from them (EXP-ACC-004). See [the rules for tests](#dependencies-impact-and-relevant-tests).
 
 The site is the token that names the target. For a call whose callee has no name, such as `handlers[name](text)`, it is the first token of the callee expression.
 
@@ -340,7 +340,7 @@ The evidence class of a path is its weakest edge, in the order of the table.
 
 **Callers** and **callees** return distinct symbols, not call sites. Two calls from one function give one caller. The sites are evidence for that caller.
 
-- Depth 1 is direct callers. Depth 2 adds their callers, and so on. Each symbol appears once at its smallest depth.
+- Depth 1 follows one call, backwards for `callers` and forwards for `callees`. Depth 2 follows one more call in the same direction. Each symbol appears once at its smallest depth.
 - Depth 0 is an invalid request. Its empty result could be read as "no callers".
 - The start symbol appears only if a cycle leads back to it, at the length of the shortest cycle. A directly recursive function is its own caller at depth 1.
 - An alias leads to the symbol it names. It never adds a result.
@@ -358,7 +358,49 @@ A found path can be `complete` only if the usual coverage rules hold and no open
 
 For an empty result check every reachable body. Absence is verified only if the search is complete and no open call could bridge the gap. Otherwise it is unknown. An open call in an unreachable body cannot change the answer.
 
-**Order.** Definitions and references sort by path bytes, line and column. Callers and callees sort by depth first. This is the comparison order for labels (EXP-DET-001). A ranker may present results differently.
+### Dependencies, impact and relevant tests
+
+**Dependencies** follow the uses in the [edge table](#edges) from user to target. **Impact** follows the same uses in reverse. If `launch` calls `use_parser`, then `use_parser` is a dependency of `launch`, and the impact of changing `use_parser` includes `launch`. This establishes reliance. Whether a change breaks the caller depends on what the change does.
+
+- Start at the named symbol and everything it contains, recursively. For a file start at its module and all its symbols. Reaching a symbol later adds neither its container nor its other members.
+- Follow calls, references and `implements`. In either direction, an import, re-export or `overrides` edge counts only as a single step from the start because it relies on the name without running the body. For example, `test_core.py` imports `parse_old` but never calls it, so changing `legacy` inside `parse_old` has no impact on that file.
+- Walk over symbols even for a file question. One use costs one step for a symbol question. For a file question only crossing into another file costs a step. Group dependencies and impact by file at the end, leaving out the starting file. Suppose `A.x` uses `B.h` and `B.f` uses `C.g`. That gives A a dependency on B. Reaching C would require a path from `h` to `f` or another use leading there.
+- As for callers, keep each result once at its smallest depth. It is certain if any path within the limit is certain and possible if every path needs a candidate. Keep the evidence and citation of each contributing site separate from that judgement (EXP-ACC-004). Even a certain dependency is a derived answer. It carries no claim of compiler confirmation.
+- Coverage follows callees in the forward direction and callers in reverse, including [escapes](#unresolved-sites) and the rules for narrowed searches. A step outside the requested scope that can lead back into it gives `outside_scope`. Passing a function to a decorator can hide uses of it. Impact stays partial even when the decorator has no known caller. Completeness concerns the listed edges. The walk does not trace values through variables or the implicit effects of running top-level code on loading a file.
+
+**Construction.** Callees still list only the class named by the call. Dependencies list the class and each body that construction runs, including an inherited initializer, at the same step. Continue through those bodies. For a file question count each crossing directly from the caller. In `python-impact`, `build.py` constructs `Badge` from `badges.py`. Its inherited initializer lives in `foundation.py`. Both files are dependencies of `build.py` at depth one, even though the initializer calls nothing. In reverse, a user of the class through construction also uses those bodies. If `make` calls `Shape()` and `Shape.__init__` calls `helper`, the impact of `helper` reaches the initializer at depth one and `make` at two. Calling `Shape()` alone gives no route through `Shape.read`. The same rule applies to call paths and tests. Where a required body could be missed the answer must stay partial (ZEXP-195). Examples include Python `__new__`, `__init__` and a dataclass’s `__post_init__`, and TypeScript constructors, `super()` and instance field initialization.
+
+**Methods that can run without a written use.** When impact or tests start at or reach one of these methods, give `partial` with `unresolved_sites` at its name. This applies even at the depth limit and even with known callers.
+
+- Python methods named `__x__`, except a constructor body whose constructions the walk follows. In `test_guard`, `with guard:` runs `Guard.__enter__` without naming it.
+- TypeScript methods named `toString`, `toLocaleString`, `valueOf`, `toJSON` or `then`. For example, `${shape}` in a template literal can run `toString`, `JSON.stringify(shape)` can run `toJSON` and `await job` can run `then`. Include `next`, `return` and `throw` too. Iteration, leaving a loop early and forwarding an exception through `yield*` can invoke them. Getters and setters have written property uses and are exempt from this name rule.
+
+Dependencies still cover only written uses and the bodies of construction. Implicit calls add no edges (ZEXP-195).
+
+**Tests** filter that impact walk. Check the start and its contents too. An entry point there is a result at depth zero. A test that calls `make` in the example above is a result for `helper` at three. Only a route of certain calls makes the test certain. This describes a call path, with no claim that a runner selects the test or executes every branch.
+
+| Language | Entry point |
+| --- | --- |
+| Python | In `test_*.py` and `*_test.py`, functions beginning with `test` and such methods of classes beginning with `Test`. Also such methods of classes certainly derived from `unittest.TestCase` in any file. |
+| Rust | A function with an attribute whose last path component is `test` or `rstest`. |
+| TypeScript | The file for `*.test.*`, `*.spec.*` and files under `__tests__/`. Test code belongs to the module. |
+
+Every other result is an `inferred` suggestion with its reason. A route may need a candidate or a use other than a call. At any depth within the limit, if a test file imports a reached symbol but there is no route to a test there, suggest the file and cite the import. For `legacy`, this suggests `test_core.py` at depth two even though that file is outside its impact. When a test takes a pytest fixture by name from its own file or a `conftest.py` in its directory or an ancestor, suggest the test and cite both the parameter and the fixture. Look for these suggestions at the start too. The parameter stays a local binding and adds no call. A file name resembling the subject supplies no citation.
+
+**Verified absence** (EXP-COV-003). A tests answer is complete only when impact is complete and empty, there is no suggestion and the start lies outside recognised test files. Otherwise include `test_recognition` alongside any gaps in impact. A project can configure collection to find other tests. Even an empty list can then miss a test.
+
+**Order.** Definitions and references sort by path bytes, line and column. Callers, callees, dependencies, impact and tests sort by depth first. At the same path and depth a file sorts before its symbols. This is the comparison order for labels (EXP-DET-001). A ranker may present results differently.
+
+### Which calls belong to a function?
+
+Both directions use the same [edges](#edges). If `A` calls `B`, the site belongs to `A`. At the same depth limit, asking for the callees of `A` and the callers of `B` gives the same distance and certainty for the pair (EXP-ACC-003). Each direction cites every contributing site within the limit. In `typescript-star-exports`, `migrate` calls the legacy `parseConfig` directly and through `parseLegacy`. At depth two, `parseConfig` appears once at depth one with both sites cited.
+
+| Source | Owner or target |
+| --- | --- |
+| Named nested function | It owns calls in its body. In `python-similar-names`, the call through `function` belongs to `traced.wrapper`. Asking about `traced` alone does not expand the wrapper. |
+| Anonymous function or lambda | The nearest enclosing named function or method owns the calls, or the module at top level. A TypeScript module `const` bound directly to an arrow or function expression has its own [function symbol](#symbols). In `typescript-typed-values`, the module owns both calls to `twice` in `wrapped.ts`, one in the arrow assigned to `let current` and one in the arrow passed to `traced`. |
+| Default argument and decorator | In Python, for `@track` above `def read(x=make()): ...`, the call to `make` belongs to `read` and the application of `track` belongs to the enclosing function or module. Ownership follows the written definition even when the language evaluates the default at definition time. |
+| Construction | Both Python `Shape()` and TypeScript `new Shape()` target the class. Count the construction once. The walk does not connect the class to its constructor, inherited code or field initialisers. In the members fixtures, `make` calls `Shape.create`, which calls `Shape` one step later. |
 
 ## Completeness
 
@@ -375,16 +417,42 @@ A tool may claim `complete` only when every rule for the operation holds:
 
 | Rule | Operations that start from one symbol | `definitions` | `search` |
 | --- | --- | --- | --- |
-| 1. Subject | The name resolved to exactly one symbol | None, one or several symbols may match. No unexpanded macro or evaluated code in scope could define the name. | Needs no symbol |
+| 1. Subject | The name resolved to exactly one symbol, or a file target identified one file in scope | None, one or several symbols may match. No unexpanded macro or evaluated code in scope could define the name. | Needs no symbol |
 | 2. Files | Every source file in scope was read, is in a supported language and parsed without errors. [Data files](#data-files) follow their own rule. | The same | Every text file in scope was searched, whatever its format or language. It does not have to parse. A file with a zero byte is not text, unless it is in a supported language. |
 | 3. Freshness | The index matches the bytes of the snapshot | The same | The same |
 | 4. Limits | No limit, timeout or cancellation cut the work short | The same | The same |
-| 5. Unresolved sites | None in scope may reach the subject or any symbol the search expanded | Does not apply | Does not apply |
-| 6. Written places | Every [place that writes the name](#written-places) in scope is accounted for | Does not apply | Does not apply |
+| 5. Unresolved sites | For [callees](#completeness-of-callees), every expanded symbol has all its outgoing calls accounted for. For `references` and `callers`, no unresolved site in scope may reach the subject or any symbol the search expanded. | Does not apply | Does not apply |
+| 6. Written places | For `references` and `callers`, account for every [place that writes the name](#written-places) in scope. This check does not apply to callees. | Does not apply | Does not apply |
 
 **Narrowed searches.** Nothing outside the grant is counted or mentioned, even when a path through a withheld caller could lead back into the grant. Results and citations stay in the requested scope. Before the last step, `callers` checks coverage of each expanded symbol across the whole grant. A caller elsewhere in the grant can lead back into scope, even through an unresolved call such as `x.parse()`. A call, a value use or a gap in coverage outside the request gives `partial` with `outside_scope`. Gaps in scope keep their own reasons. At the depth limit, including a direct search at depth one, only callers in scope count.
 
+For `callees`, every call from an expanded symbol to a certain or possible target elsewhere in the grant makes the answer `partial` with `outside_scope`, even at depth one. Count each call site once and cite only the call in scope.
+
+A parse error or unsupported file elsewhere in the grant can hide an incoming call. For callees, each body the walk enters is in scope and must have parsed successfully for the answer to be complete. A call that might reach a broken file without a known target stays open. A known or possible call leaving the scope already gives `outside_scope`. For example, if `a.f` calls `b.g` and `b.g` calls into a broken file, a depth-two search limited to `a.py` reports the crossing at `a.f` without naming either outside file.
+
 **An ignored file is not seen.** A snapshot of a working tree leaves out what Git ignores. So neither a link nor `complete` takes such a file into account, also where the compiler or Node would load it instead of the one that is read. An ignored `name.js` beside `name.ts` is such a file: an import of `./name.js` leads to `name.ts` here. It is usually what the compiler made from `name.ts`.
+
+### Completeness of callees
+
+Expand the subject and each symbol whose shortest distance is less than the depth limit, including possible callees. A symbol first reached at the limit contributes a result without expanding its body. An unresolvable call in any expanded body keeps the answer `partial`, even with a list of candidates. A dispatch with a known declared target also needs all possible implementations accounted for. The file, freshness, limit and Rust macro rules still apply (EXP-COV-002).
+
+A call to a decorated function still names the written definition. When the walk expands that definition, a decorator can run a different body. Cite the decorator in `unresolved_sites` and keep the answer partial. This includes Python and TypeScript methods, accessors and decorators on their containing class. A proven builtin method wrapper or property accessor needs no gap. With a whole grant, a proven external decorator also needs none if it receives no other code. For example, `@retry(on_error=helper)` can still run the repository's `helper`. So can a string path such as `"app.helper"` or `"app:helper"`. Leave unfamiliar arguments and strings containing a dot or colon open. Python's `singledispatch` and `singledispatchmethod` also stay open, including under an import alias. A registration can select a different body later.
+
+Expanding a class, including as the subject, gives `partial` with `unresolved_sites` at the class name unless the index and the checked declaration show that construction runs no repository code. The exception needs a class with no base, metaclass, constructor (`__init__`, `__new__`, `__post_init__` or TypeScript `constructor`), decorator other than a proven standard-library `dataclass`, or field initialiser that could call code. Unfamiliar forms stay partial.
+
+An assignment elsewhere can replace a constructor even on an empty class. For example, both `Shape.__init__ = setup` and `setattr(Shape, "__init__", setup)` make `Shape()` run `setup`. If any indexed file in the grant may write one of these hooks, every class of that language stays partial on expansion. This includes Python writes to `__setattr__` and writes by a computed attribute name. The gap cites the class in scope, even if the assignment is elsewhere.
+
+The plain dataclass `Options` in `python-bindings-and-mentions` qualifies.
+
+If `make` constructs `Shape` and `Shape.__init__` calls `helper`, depth one from `make` can be complete with just `Shape`. At depth two the walk expands `Shape`, still misses `helper` and reports the gap at `Shape`. The [reverse walk](#unresolved-sites) stops at the method.
+
+When a `callees` answer names one subject and gives only `unsupported_files`, `parse_errors` or `skipped_files`, no expanded indexed body has an open or inferred outgoing call.
+
+In both Python line-ending fixtures, `run_line` calls `run` and passes `parse_config_line` as a value. At depth one only `run` is a callee. At depth two the call through `parser` inside `run` makes the answer partial and `parse_config_line` is possible. An unrelated open call elsewhere, a value handoff alone or a data file naming the function adds no outgoing call or gap.
+
+With a grant for the whole repository, a call proved external adds no in-snapshot result or gap. In `python-similar-names`, the legacy `parse_config` calls only the builtin `len`, so its direct callees are verified empty. In `python-unknown-empty`, `evaluate` has no identified callee but the expression passed to `eval` can run arbitrary code. Its empty list means unknown (EXP-COV-003).
+
+With a restricted grant, the index cannot distinguish an import of a withheld file from an import of a missing library. Both give `unresolved_sites` at the call in the permitted file. No withheld path, name or count appears in the answer. The index also records builtins as external, so this rule conservatively covers those calls under a restricted grant.
 
 ### Data files
 
@@ -411,7 +479,11 @@ A data file holds no code, such as `Cargo.toml` or a README. It does not have to
 
 ### Unresolved sites
 
-Rule 5 needs care, because comparing names is not enough. A function can reach an unknown receiver under another name: stored in a property, passed as an argument, or set with `setattr`. A tool may rule out the unresolved sites in scope for a symbol only when it can show all of these:
+For `callers`, expanding a Python method named like `__x__` or a TypeScript `constructor` gives `partial` with `unresolved_sites` at the method name, including when the method is the subject. The language can call it without naming it. In the construction example, `callers(helper, 1)` can be complete with just `Shape.__init__`. At depth two the walk misses `make` and reports the gap at `__init__`. A Python `with` statement still adds no edge to `__enter__`, which has the same special-method gap. A property read can still miss the getter with no gap (ZEXP-195).
+
+If a function or method is used as a value and a file of the same language in the grant may replace a construction hook, expanding the function in `callers` also gives `partial`. For example, after `S = Shape` and `S.__init__ = setup`, a caller of `Shape` can invoke `setup` without naming it. Cite the value use in `unresolved_sites`. If it is outside the requested scope, cite the function's own name instead. Proven type-only uses do not count.
+
+For `references` and `callers`, rule 5 needs care, because comparing names is not enough. A function can reach an unknown receiver under another name: stored in a property, passed as an argument, or set with `setattr`. A tool may rule out the unresolved sites in scope for a symbol only when it can show all of these:
 
 - **It never escapes as a value.** Every use of its names and aliases is a direct call, an import or a re-export. For `callers`, a [proven type-only use](#type-only-uses-in-typescript) also qualifies. Passing, storing, returning or decorating it is an escape. A plain Python `@staticmethod` or `@classmethod` only wraps the method as a class attribute when the resolver proves the built-in name. Another decorator on the method or a containing class may still pass it on. Reading a method without calling it is also an escape. This does not apply to [types and enum members](#types-and-enum-members).
 - **No module that holds it is passed on.** A module or namespace that is used other than to read a member by its written name, in an import or in a re-export carries all that it offers, and each such symbol counts as used as a value. `Object.values(ns)`, `register(ns)`, `{ ...ns }`, `export { ns }`, `const { [key]: f } = ns`, `import ns = require("./a")`, `import("./a").then(f)`, `vars(module)` and a `sys.modules["a"]` that is passed on are such uses, also where `ns` got the module through `export * from`. `import ns = require("./a")` does it whatever its file does with `ns`, and a pattern with a quoted key does it as one with a computed key. A TypeScript file's own exports are passed on in the same way by `exports`, `module.exports` or `this` at the top of a module, unless a written member of them is read or set, or they are only set, as in `module.exports = { run }`. `module` itself, `require.main.exports` and `module.children` lead to any module, and count as a load by a computed name. What a TypeScript file certainly exports itself as a value hides the same name behind its `export *`, see [below](#names-behind-export-). Python's `hasattr(module, ..)` passes nothing on, and `getattr(module, "name")` reads one member where the name has two underscores at each end, or the result is called, or what is read from it is called in its turn. A written key of `globals()` passes nothing on only where what it gives is used up in the same way. A member that is read from a load can be a module too: after `export * as inner from "./a"` in `outer`, `const { inner: kept } = require("./outer")` keeps the module `a`. So in TypeScript an open place with a name under which such a module is offered counts, if its file uses that name as a value. No escape is decoded. A TypeScript file with a backslash in its code, or with an escape in a string that is a name, a key, a path, a loader's argument, or an argument of another call that may be a relative path, has every module that it imports or loads passed on, and its own names. What spells nothing does not count: comments, regular expressions, `\n`, `\r`, `\t`, `\\`, `\0`, `\$` and escaped quotes in any string, and every escape in a string that is only a value, as a colour code is. A file that the escape rule counts also counts as taking from the global object by a key that is not written. A Rust module is no value. Where the name that reaches a module is not followed, the cautious answer counts: `N` after `import A = N.M` unless `M` is a type, a module that a function imports under a `global` name, a module's own names taken as a whole with `globals()`, or with `vars()` or `locals()` outside of a function and a class, and a namespace whose name another file writes without a link to it. In TypeScript so is a module whose relative path is written as an argument of any other call or `new`, as in `vi.importActual("./a")`, since what gets the path may load the module and hand it on. That does not hold for `require.resolve` and `new URL`: by the language both give a path or an address and load nothing, and what loads it afterwards, with `import()` or `require()`, loads a computed path. Nor does it hold for a `vi` or `jest` mock without a factory or with one that takes no argument and does not read `arguments`, as the tool gives such a factory no way to the module; an `importActual` in it counts on its own path. In Python, a string that is the full dotted name of a module, as a list of settings has it, takes that module whole, wherever the string stands. An import in a class body, and one in a function that takes its own `locals()` or `vars()` whole, uses what it imports as a value. Any other import inside a function is local to it and is no name of the module, unless declared `global`. A TypeScript file without `import` and `export` is a script. A member of `globalThis`, `window`, `self` or `global`, or of a value written as a `Window`, that is written with a name a script declares at its top level is not known to be outside the snapshot, and stays open. The global object is known by those four names and `this`, and where a place takes from it also by `frames`, `parent` and `top`, for which no binding is looked for, as none is for `self`, so a variable `top` that is handed on counts too (ZEXP-171); `document.defaultView`, `iframe.contentWindow` and `event.view` are not followed. Any pattern on it counts as a use of the object itself, also one that names what it takes: `Array.constructor` runs text, and `parent` or `Image` lead back to a window. A script's functions are members of the global object: where any file in scope takes from the global object, under any of these names, by a key that is not written, or uses it, or `this` at the top of a script (also in what a class extends, its decorators and computed keys), other than to read a written member or to test it, each symbol of a script counts as used as a value.
@@ -638,6 +710,8 @@ Each of the first three of the first table also holds a comment, a string and a 
 
 In `typescript-paths` (EXP-ACC-007), `parseLine` certainly calls `parse`. The function `choose` calls `parseLine` and then calls a function held in `read`. The second call can reach `parse` directly. The call through `eval` in `evaluate` has no named target.
 
+In `python-impact`, `client.run` calls only `bridge.unrelated`. `runner.launch` reaches `core.parse` by way of two functions in `bridge`. The internal call costs no file crossing. Only a custom pytest collection rule finds `checks.verify_parser`. The ordinary test of `make` reaches `helper` through construction. The tests that take `value` and `shared` each give a suggestion, even without a call to the fixture. In `rust-impact`, the attribute identifies `accepts_line`. In `typescript-impact`, the spec calls `parseLine` and only reads `parseOld`. A template literal invokes `Shape.toString` without a written call.
+
 ### What a parser cannot resolve
 
 | Fixture | Site | Why | `requires` |
@@ -671,6 +745,8 @@ uv run corpus/schema/check.py --self-test
 ```
 
 The checker validates both files against their schemas, compares every digest and position with the bytes on disk, and finds any use of a labelled name that has no label. It recomputes each expected answer from the labelled edges. The self-test breaks copies of each fixture in different ways, with one more for a fixture that has a `dispatch` edge, and requires a rejection for the right reason. The checker reads files only. It never runs fixture code.
+
+For EXP-ACC-004, labels record the start as `subject` or `file`. A symbol can mark a `test_entry`, an `accessor`, a value that `escapes` or fixture `parameters` with their sites. A construction edge lists the bodies it `runs`. A result gives its symbol or file, depth and either certainty or the reason for a `suggestion`. Alongside edge blockers, `reasons` records escapes, methods that can run without a named use (`runs_unnamed`) and limits on test recognition. Here `escaped` identifies the labelled coverage gap, which uses the existing caller coverage reason in an answer.
 
 The checker is an authoring aid. Evidence for EXP-PLAT-001 comes from the Rust reader (ZEXP-10), and both must agree on every fixture.
 

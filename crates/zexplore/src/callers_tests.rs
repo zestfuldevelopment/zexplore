@@ -1,6 +1,11 @@
 use super::*;
-use crate::result::{Caller, Certainty};
+use crate::result::{CallHit, Certainty};
 use records::resolved;
+
+#[path = "callees_tests.rs"]
+mod callees;
+
+pub(super) use callees::callees_request;
 
 pub(super) fn callers_request(project: &Project, request: Value, depth: u64) -> Accepted {
     let mut accepted = project.accepted(request);
@@ -25,11 +30,12 @@ fn ask(project: &Project, request: Value, depth: u64) -> QueryResult {
     result
 }
 
-fn hits(result: &QueryResult) -> &[Caller] {
-    let Some(Answer::Callers { callers, .. }) = &result.answer else {
-        panic!()
-    };
-    callers
+fn hits(result: &QueryResult) -> &[CallHit] {
+    match result.answer.as_ref().unwrap() {
+        Answer::Callers { callers, .. } => callers,
+        Answer::Callees { callees, .. } => callees,
+        _ => panic!("expected a call query"),
+    }
 }
 
 #[test]
@@ -68,9 +74,6 @@ fn exp_acc_003_diamond_alias_cycle_and_two_calls() {
 
 #[test]
 fn exp_res_004_stops_a_depth_two_callers_query() {
-    use std::sync::Arc;
-    use std::time::Duration;
-
     let app = "function load() {}
 function loads() {}
 function read() { load(); }
@@ -95,86 +98,146 @@ function run() { read(); }
         }
         let accepted = callers_request(&project, request, 2);
         let scoped = accepted.scope.is_some();
-        let baseline = project.engine.answer("baseline".into(), accepted.clone());
-        assert_eq!(baseline.status, Status::Complete, "{baseline:?}");
-        assert_eq!(
-            hits(&baseline)
-                .iter()
-                .map(|hit| (hit.symbol.qualified_name.as_str(), hit.depth))
-                .collect::<Vec<_>>(),
-            [("read", 1), ("run", 2)],
-        );
-
-        // Leave enough to compare the files. In the scoped case, also let local
-        // coverage read app.ts so the byte limit stops coverage of the wider grant.
-        let probe = Budget::until(None);
-        let mut compared = None;
-        assert!(
-            project
-                .engine
-                .run_with_budget(&accepted, &probe, || compared = Some(probe.bytes_read()))
-                .is_ok()
-        );
-        let compared = compared.unwrap();
-        let bytes = compared + if scoped { app.len() as u64 } else { 0 };
-        assert!(compared > 0 && bytes < probe.bytes_read());
-        PARSED_FOR_DEFAULT.take();
-        let budget = Budget::new(None, Some(bytes), None);
-        let result = project.engine.answer_with_budget(
-            "bytes".into(),
-            accepted.clone(),
-            Instant::now(),
-            &budget,
-        );
-        assert_eq!(result.status, Status::Partial, "{result:?}");
-        let parsed_files = PARSED_FOR_DEFAULT.take();
-        assert!(
-            gaps(&result).contains(&limit("bytes_read")),
-            "{scoped}: {result:?}"
-        );
-        assert!(hits(&result).is_empty(), "{scoped}: {result:?}");
-        assert_eq!(result.usage.bytes_read, Some(bytes), "{scoped}: {result:?}");
-        assert_eq!(
-            parsed_files.len(),
-            usize::from(scoped),
-            "{scoped}: {result:?}"
-        );
-
-        // Coverage parses app.ts during the first expansion. Use that checkpoint
-        // to stop during the walk, after the file comparison has finished.
-        let parsed = || PARSED_FOR_DEFAULT.with_borrow(|files| !files.is_empty());
-        let started = Instant::now();
-        let deadline = started + Duration::from_secs(2);
-        let budget = Budget::new(
-            Some(deadline),
-            None,
-            Some(Arc::new(move || {
-                if parsed() {
-                    std::thread::sleep(deadline.saturating_duration_since(Instant::now()));
-                }
-                false
-            })),
-        );
-        let result =
-            project
-                .engine
-                .answer_with_budget("wall".into(), accepted.clone(), started, &budget);
-        assert!(!PARSED_FOR_DEFAULT.take().is_empty(), "{result:?}");
-        assert_eq!(result.status, Status::Partial, "{result:?}");
-        assert!(gaps(&result).contains(&limit("wall_ms")), "{result:?}");
-        assert!(hits(&result).is_empty());
-
-        let budget = Budget::new(None, None, Some(Arc::new(parsed)));
-        let result = project.engine.answer_with_budget(
-            "cancelled".into(),
+        check_call_budget(
+            &project,
             accepted,
-            Instant::now(),
-            &budget,
+            &[("read", 1), ("run", 2)],
+            if scoped { app.len() as u64 } else { 0 },
         );
-        assert!(!PARSED_FOR_DEFAULT.take().is_empty(), "{result:?}");
-        assert_eq!(result.status, Status::Cancelled, "{result:?}");
-        assert!(result.answer.is_none());
     }
+}
+
+#[test]
+fn exp_res_004_stops_a_depth_two_callees_query() {
+    let project = resolved(
+        "callee-budget",
+        &[
+            (
+                "app.py",
+                "def load(): pass\ndef loads(): pass\ndef read(): load()\nclass Shape:\n    def area(self): pass\ndef run(): read(); Shape()\n",
+            ),
+            ("other.py", "def unrelated(): pass\n"),
+        ],
+    );
+    for scope in [None, Some(json!(["app.py"]))] {
+        let mut request = references("run");
+        if let Some(scope) = scope {
+            request["scope"] = scope;
+        }
+        let accepted = callees::callees_request(&project, request, 2);
+        check_call_budget(
+            &project,
+            accepted,
+            &[("read", 1), ("Shape", 1), ("load", 2)],
+            0,
+        );
+    }
+}
+
+fn check_call_budget(project: &Project, accepted: Accepted, expected: &[(&str, u64)], extra: u64) {
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    let outgoing = matches!(accepted.query, Query::Callees { .. });
+    let scoped = accepted.scope.is_some();
+    let baseline = project.engine.answer("baseline".into(), accepted.clone());
+    assert_eq!(baseline.status, Status::Complete, "{baseline:?}");
+    assert_eq!(
+        hits(&baseline)
+            .iter()
+            .map(|hit| (hit.symbol.qualified_name.as_str(), hit.depth))
+            .collect::<Vec<_>>(),
+        expected,
+    );
+
+    // Leave enough to compare the files. For scoped callers, also let local
+    // coverage read app.ts so the byte limit stops coverage of the wider grant.
+    let probe = Budget::until(None);
+    let mut compared = None;
+    assert!(
+        project
+            .engine
+            .run_with_budget(&accepted, &probe, || compared = Some(probe.bytes_read()))
+            .is_ok()
+    );
+    let compared = compared.unwrap();
+    // For callees the next read checks the class at depth two.
+    let bytes = compared + extra;
+    assert!(compared > 0 && bytes < probe.bytes_read());
+    PARSED_FOR_DEFAULT.take();
+    CHECKING_CLASS.take();
+    let budget = Budget::new(None, Some(bytes), None);
+    let result = project.engine.answer_with_budget(
+        "bytes".into(),
+        accepted.clone(),
+        Instant::now(),
+        &budget,
+    );
+    assert_eq!(result.status, Status::Partial, "{result:?}");
+    let parsed_files = PARSED_FOR_DEFAULT.take();
+    assert!(
+        gaps(&result).contains(&limit("bytes_read")),
+        "{scoped}: {result:?}"
+    );
+    assert!(hits(&result).is_empty(), "{scoped}: {result:?}");
+    assert_eq!(result.usage.bytes_read, Some(bytes), "{scoped}: {result:?}");
+    assert_eq!(
+        parsed_files.len(),
+        usize::from(scoped && !outgoing),
+        "{scoped}: {result:?}"
+    );
+
+    // For callees, checking the subject's citation reads app.py before the walk
+    // can reach depth two, so a zero post-comparison byte budget stops first.
+    assert!(!CHECKING_CLASS.take(), "{result:?}");
+
+    // Stop after comparison, in incoming coverage or during class expansion.
+    let reached = move || {
+        if outgoing {
+            CHECKING_CLASS.get()
+        } else {
+            PARSED_FOR_DEFAULT.with_borrow(|files| !files.is_empty())
+        }
+    };
+    let started = Instant::now();
+    let deadline = started + Duration::from_secs(2);
+    let budget = Budget::new(
+        Some(deadline),
+        None,
+        Some(Arc::new(move || {
+            if reached() {
+                std::thread::sleep(deadline.saturating_duration_since(Instant::now()));
+            }
+            false
+        })),
+    );
+    let result =
+        project
+            .engine
+            .answer_with_budget("wall".into(), accepted.clone(), started, &budget);
+    assert!(reached(), "{result:?}");
+    PARSED_FOR_DEFAULT.take();
+    CHECKING_CLASS.take();
+    assert_eq!(result.status, Status::Partial, "{result:?}");
+    assert!(gaps(&result).contains(&limit("wall_ms")), "{result:?}");
+    if outgoing {
+        // Depth-two class checking runs after the depth-one and depth-two hits
+        // in app.py were checked, so the wall stop retains those checked hits.
+        assert_eq!(hits(&result), hits(&baseline), "{result:?}");
+    } else {
+        assert!(hits(&result).is_empty(), "{result:?}");
+    }
+
+    let budget = Budget::new(None, None, Some(Arc::new(reached)));
+    let result =
+        project
+            .engine
+            .answer_with_budget("cancelled".into(), accepted, Instant::now(), &budget);
+    assert!(reached(), "{result:?}");
+    PARSED_FOR_DEFAULT.take();
+    CHECKING_CLASS.take();
+    assert_eq!(result.status, Status::Cancelled, "{result:?}");
+    assert!(result.answer.is_none());
 }
 
 fn id(s: &Symbol) -> String {
@@ -202,7 +265,7 @@ fn check_empty(result: &QueryResult) {
             .notes
             .iter()
             .any(|n| n.code == NoteCode::NotProofOfUnused),
-        empty && complete
+        empty && complete && matches!(result.answer, Some(Answer::Callers { .. }))
     );
 }
 
@@ -344,7 +407,7 @@ fn check_query(
         let answer = list(expected, "results")
             .iter()
             .find(|r| r["symbol"] == from)
-            .unwrap_or_else(|| panic!("{question} wrong caller {from}"));
+            .unwrap_or_else(|| panic!("{question} wrong result {from}"));
         assert_eq!(answer["depth"], hit.depth, "{question} {from}");
         match hit.certainty {
             Certainty::Certain => {
@@ -365,7 +428,7 @@ fn check_query(
         assert_eq!(
             found.len(),
             list(expected, "results").len(),
-            "{question} missing caller"
+            "{question} missing result"
         );
     }
 }
@@ -385,7 +448,7 @@ fn exp_acc_005_callers_against_every_label() {
         .filter(|p| p.is_dir())
         .collect();
     folders.sort();
-    assert_eq!(folders.len(), 17);
+    assert_eq!(folders.len(), 20);
     let mut count = 0;
     for folder in folders {
         let labels = read(folder.join("labels.json"));
@@ -474,10 +537,14 @@ fn exp_acc_005_callers_against_every_label() {
             }
         }
     }
-    assert_eq!(count, 48);
+    assert_eq!(count, 51);
+    check_floors("callers", &floors, scores);
+}
+
+fn check_floors(operation: &str, floors: &Value, scores: BTreeMap<String, Score>) {
     let mut below = vec![];
     for (language, score) in scores {
-        let floor = &floors["callers"]["languages"][&language];
+        let floor = &floors[operation]["languages"][&language];
 
         assert!(
             score
@@ -506,7 +573,7 @@ fn exp_acc_005_callers_against_every_label() {
             ));
         }
     }
-    assert!(below.is_empty(), "below caller floors: {below:?}");
+    assert!(below.is_empty(), "below {operation} floors: {below:?}");
 }
 
 /// The direct dynamic call is possible. The longer path through middle
@@ -546,6 +613,22 @@ pub(super) fn paths_with_different_certainty() -> Project {
 fn exp_acc_003_a_better_path_does_not_replace_the_shortest_distance() {
     let p = paths_with_different_certainty();
     for depth in 1..=3 {
+        let forward = callees::outgoing(&p, references("run"), depth);
+        let parse = hits(&forward)
+            .iter()
+            .find(|h| id(&h.symbol) == "a.py#parse")
+            .unwrap();
+        assert_eq!(parse.depth, 1);
+        assert_eq!(parse.sites.len(), if depth == 1 { 1 } else { 2 });
+        assert_eq!(
+            parse.certainty,
+            if depth == 1 {
+                Certainty::Possible
+            } else {
+                Certainty::Certain
+            }
+        );
+        assert_eq!(forward.status, Status::Partial);
         let result = ask(&p, references("parse"), depth);
         assert_eq!(result.status, Status::Partial);
         for (name, minimum) in [("run", 1), ("outer", 2)] {
@@ -886,3 +969,114 @@ fn exp_iso_001_withheld_intermediate_caller_is_indistinguishable_from_missing() 
 
 #[path = "call_scope_tests.rs"]
 mod scope;
+
+/// EXP-COV-002, EXP-ACC-003. setup calls helper, never helper_line. make
+/// calls Shape, which runs setup through a hook, without naming setup.
+#[test]
+fn exp_cov_002_stored_constructor_value() {
+    for change in [
+        "S = Shape\nS.__init__ = setup",
+        "Shape.__init__ = setup",
+        "setattr(Shape, '__init__', setup)",
+    ] {
+        let patch = format!(
+            "from shape import Shape\ndef helper(): pass\ndef helper_line(): pass\ndef setup(self): helper()\n{change}\n"
+        );
+        let p = resolved(
+            "stored-constructor",
+            &[
+                (
+                    "shape.py",
+                    "class Shape: pass\ndef make(): return Shape()\n",
+                ),
+                ("patch.py", &patch),
+            ],
+        );
+        for (name, depth) in [("helper", 2), ("setup", 1)] {
+            let r = ask(&p, references(name), depth);
+            assert_eq!(r.status, Status::Partial, "{change} {name} {:?}", gaps(&r));
+            let at = Position {
+                line: patch.lines().count() as u32,
+                column: change.lines().last().unwrap().find("setup").unwrap() as u32 + 1,
+            };
+            assert!(
+                gaps(&r)
+                    .iter()
+                    .any(|g| matches!(g,Gap::UnresolvedSites{sites,..}
+                if sites.iter().any(|s| s.citation.path=="patch.py" && s.at==at))),
+                "{change} {name} {:?}",
+                gaps(&r)
+            );
+        }
+    }
+}
+
+/// EXP-ISO-001. The value in patch.py can turn make into a caller in scope.
+/// A grant excluding the patch must reveal neither the write nor its effect.
+#[test]
+fn exp_iso_001_stored_constructor_outside_scope() {
+    let files = [
+        (
+            "shape.py",
+            "class Shape: pass\ndef make(): return Shape()\ndef setup(self): pass\ndef setup_line(self): pass\n",
+        ),
+        (
+            "patch.py",
+            "from shape import Shape, setup\nS = Shape\nS.__init__ = setup\n",
+        ),
+    ];
+    let mut p = resolved("outside-constructor", &files);
+    let req = with(references("setup"), "scope", json!(["shape.py"]));
+    let r = ask(&p, req, 1);
+    assert_eq!(r.status, Status::Partial);
+    assert!(!serde_json::to_string(&r).unwrap().contains("patch.py"));
+    assert!(
+        gaps(&r)
+            .iter()
+            .any(|g| matches!(g, Gap::UnresolvedSites{sites,..}
+        if sites.iter().any(|s| s.citation.path == "shape.py" && s.at.line == 3)))
+    );
+    let granted = Scope::paths(&["shape.py"]).unwrap();
+    p.force_a_grant_on_a_wider_index(granted);
+    let r = ask(&p, references("setup"), 1);
+    assert_eq!(r.status, Status::Complete, "{:?}", gaps(&r));
+}
+
+/// EXP-FRESH-004. A plain value use alone is insufficient. A hook write
+/// elsewhere in the grant changes its coverage until the write is removed.
+#[test]
+fn exp_fresh_004_stored_constructor_changed_elsewhere() {
+    let p = resolved(
+        "changed-constructor",
+        &[
+            (
+                "shape.py",
+                "class Shape: pass\ndef setup(self): pass\nsaved = setup\n",
+            ),
+            ("patch.py", "from shape import Shape, saved\n"),
+        ],
+    );
+    let req = with(references("setup"), "scope", json!(["shape.py"]));
+    for (write, status) in [
+        ("", Status::Complete),
+        ("Shape.__init__ = saved", Status::Partial),
+        ("", Status::Complete),
+    ] {
+        p.write(
+            "patch.py",
+            format!("from shape import Shape, saved\n{write}\n"),
+        );
+        p.update();
+        let r = ask(&p, req.clone(), 1);
+        assert_eq!(r.status, status, "{write} {:?}", gaps(&r));
+        if status == Status::Partial {
+            assert!(!serde_json::to_string(&r).unwrap().contains("patch.py"));
+            assert!(
+                gaps(&r)
+                    .iter()
+                    .any(|g| matches!(g,Gap::UnresolvedSites{sites,..}
+                if sites.iter().any(|s| s.citation.path=="shape.py" && s.at.line==3)))
+            );
+        }
+    }
+}

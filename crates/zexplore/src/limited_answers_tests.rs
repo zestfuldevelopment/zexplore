@@ -23,9 +23,10 @@ fn labelled_chain() -> Project {
     )
 }
 
-fn requests(p: &Project) -> [Accepted; 3] {
+fn requests(p: &Project) -> [Accepted; 4] {
     [
         callers::callers_request(p, references("load"), 3),
+        callers::callees_request(p, references("three"), 3),
         p.accepted(references("load")),
         p.accepted(search("load()")),
     ]
@@ -64,6 +65,22 @@ fn labelled_full(p: &Project, accepted: &Accepted) -> Answer {
             assert_eq!(values.len(), 1);
             assert_eq!(values[0].from, "hold");
         }
+        Answer::Callees { subjects, callees } => {
+            assert_eq!(
+                subjects
+                    .iter()
+                    .map(|s| s.qualified_name.as_str())
+                    .collect::<Vec<_>>(),
+                ["three"]
+            );
+            assert_eq!(
+                callees
+                    .iter()
+                    .map(|h| (h.symbol.qualified_name.as_str(), h.depth))
+                    .collect::<Vec<_>>(),
+                [("two", 1), ("load", 1), ("one", 2), ("alias", 2)],
+            );
+        }
         Answer::References { subjects, sites } => {
             assert_eq!(subjects.len(), 1);
             assert_eq!(sites.len(), 6);
@@ -79,6 +96,84 @@ fn in_order<T: PartialEq>(limited: &[T], full: &[T]) -> bool {
     limited
         .iter()
         .all(|item| full.any(|candidate| candidate == item))
+}
+
+fn cited_files(answer: &Answer) -> BTreeSet<&str> {
+    fn add_symbol<'a>(files: &mut BTreeSet<&'a str>, s: &'a Symbol) {
+        files.insert(s.citation.path.as_str());
+        for d in &s.declarations {
+            files.insert(d.citation.path.as_str());
+        }
+    }
+    let mut files = BTreeSet::new();
+    match answer {
+        Answer::Definitions { symbols } => {
+            for s in symbols {
+                add_symbol(&mut files, s);
+            }
+        }
+        Answer::References { subjects, sites } => {
+            for s in subjects {
+                add_symbol(&mut files, s);
+            }
+            for site in sites {
+                files.insert(site.citation.path.as_str());
+            }
+        }
+        Answer::Callers {
+            subjects,
+            callers,
+            values,
+        } => {
+            for s in subjects {
+                add_symbol(&mut files, s);
+            }
+            for hit in callers {
+                add_symbol(&mut files, &hit.symbol);
+                for site in &hit.sites {
+                    files.insert(site.site.citation.path.as_str());
+                }
+            }
+            for value in values {
+                files.insert(value.citation.path.as_str());
+            }
+        }
+        Answer::Callees { subjects, callees } => {
+            for s in subjects {
+                add_symbol(&mut files, s);
+            }
+            for hit in callees {
+                add_symbol(&mut files, &hit.symbol);
+                for site in &hit.sites {
+                    files.insert(site.site.citation.path.as_str());
+                }
+            }
+        }
+        Answer::Search { matches } => {
+            for m in matches {
+                files.insert(m.citation.path.as_str());
+            }
+        }
+    }
+    files
+}
+
+fn check_call_hits(limited: &[crate::result::CallHit], full: &[crate::result::CallHit]) -> usize {
+    let mut previous = None;
+    for hit in limited {
+        let index = full
+            .iter()
+            .position(|full_hit| full_hit.symbol == hit.symbol)
+            .unwrap();
+        assert!(previous.is_none_or(|previous| previous < index));
+        previous = Some(index);
+        let full_hit = &full[index];
+        assert_eq!(hit.depth, full_hit.depth, "{}", hit.symbol.qualified_name);
+        assert!((hit.certainty, hit.class) >= (full_hit.certainty, full_hit.class));
+        assert!(!hit.sites.is_empty());
+        assert!(in_order(&hit.sites, &full_hit.sites));
+    }
+    limited.len()
 }
 
 /// Return the number of uses kept, independently of the subjects.
@@ -101,22 +196,22 @@ fn check_subset(limited: &Answer, full: &Answer) -> usize {
                     .iter()
                     .all(|subject| all_subjects.contains(subject))
             );
-            let mut previous = None;
-            for hit in callers {
-                let index = all_callers
-                    .iter()
-                    .position(|full_hit| full_hit.symbol == hit.symbol)
-                    .unwrap();
-                assert!(previous.is_none_or(|previous| previous < index));
-                previous = Some(index);
-                let full_hit = &all_callers[index];
-                assert_eq!(hit.depth, full_hit.depth, "{}", hit.symbol.qualified_name);
-                assert!((hit.certainty, hit.class) >= (full_hit.certainty, full_hit.class));
-                assert!(!hit.sites.is_empty());
-                assert!(in_order(&hit.sites, &full_hit.sites));
-            }
             assert!(in_order(values, all_values));
-            callers.len()
+            check_call_hits(callers, all_callers)
+        }
+        (
+            Answer::Callees { subjects, callees },
+            Answer::Callees {
+                subjects: all_subjects,
+                callees: all_callees,
+            },
+        ) => {
+            assert!(
+                subjects
+                    .iter()
+                    .all(|subject| all_subjects.contains(subject))
+            );
+            check_call_hits(callees, all_callees)
         }
         (
             Answer::References { subjects, sites },
@@ -158,6 +253,9 @@ fn exp_res_004_zexp_196_every_result_cut_keeps_exact_depths() {
                     + values.len()
                     + callers.iter().map(|h| 1 + h.sites.len()).sum::<usize>()
             }
+            Answer::Callees { subjects, callees } => {
+                subjects.len() + callees.iter().map(|h| 1 + h.sites.len()).sum::<usize>()
+            }
             Answer::References { subjects, sites } => subjects.len() + sites.len(),
             Answer::Search { matches } => matches.len(),
             _ => unreachable!(),
@@ -190,10 +288,11 @@ fn exp_res_004_zexp_196_byte_cuts_keep_checked_uses() {
                 })
                 .is_ok()
         );
+        let compared = compared.unwrap();
         let total = probe.bytes_read();
         let full_count = check_subset(&full, &full);
         let mut partial_with_uses = false;
-        for bytes in compared.unwrap()..total {
+        for bytes in compared..total {
             let budget = Budget::new(None, Some(bytes), None);
             let result = p.engine.answer_with_budget(
                 "bytes".into(),
@@ -206,7 +305,20 @@ fn exp_res_004_zexp_196_byte_cuts_keep_checked_uses() {
                 gaps(&result).contains(&limit("bytes_read")),
                 "{bytes}: {result:?}"
             );
-            let count = check_subset(result.answer.as_ref().unwrap(), &full);
+            let answer = result.answer.as_ref().unwrap();
+            let needed: u64 = cited_files(answer)
+                .into_iter()
+                .map(|path| {
+                    fs::metadata(p.engine.worktree.root.join(path))
+                        .unwrap()
+                        .len()
+                })
+                .sum();
+            assert!(
+                needed <= bytes - compared,
+                "cited unchecked bytes at {bytes} (compared {compared}, needed {needed}): {answer:?}"
+            );
+            let count = check_subset(answer, &full);
             partial_with_uses |= 0 < count && count < full_count;
         }
         assert!(
@@ -271,14 +383,21 @@ fn check_every_wall_cut(p: &Project, accepted: &Accepted, full: &Answer) -> bool
         );
         let kept = check_subset(&limited, full);
         partial_with_uses |= 0 < kept && kept < full_count;
-        if let (Answer::Callers { callers, .. }, Answer::Callers { callers: all, .. }) =
-            (&limited, full)
-        {
-            weaker |= callers.iter().any(|hit| {
-                all.iter().any(|full_hit| {
-                    hit.symbol == full_hit.symbol && hit.certainty > full_hit.certainty
-                })
-            });
+        match (&limited, full) {
+            (Answer::Callers { callers, .. }, Answer::Callers { callers: all, .. })
+            | (
+                Answer::Callees {
+                    callees: callers, ..
+                },
+                Answer::Callees { callees: all, .. },
+            ) => {
+                weaker |= callers.iter().any(|hit| {
+                    all.iter().any(|full_hit| {
+                        hit.symbol == full_hit.symbol && hit.certainty > full_hit.certainty
+                    })
+                });
+            }
+            _ => {}
         }
     }
     assert!(
@@ -307,6 +426,57 @@ fn exp_res_004_zexp_196_every_wall_cut_keeps_exact_depths() {
         &accepted,
         result.answer.as_ref().unwrap()
     ));
+
+    let accepted = callers::callees_request(&p, references("run"), 2);
+    let result = p.engine.answer("full".into(), accepted.clone());
+    assert_eq!(result.status, Status::Partial);
+    assert!(check_every_wall_cut(
+        &p,
+        &accepted,
+        result.answer.as_ref().unwrap()
+    ));
+}
+
+#[test]
+fn exp_res_002_zexp_196_a_cancelled_request_returns_no_answer() {
+    use std::sync::Arc;
+    use std::sync::atomic::AtomicBool;
+    use std::time::Duration;
+
+    let p = labelled_chain();
+    for accepted in requests(&p) {
+        let full = labelled_full(&p, &accepted);
+        let (_, count) = wall_cut(&p, &accepted, usize::MAX, |_| {});
+        let cancel_at = count / 2;
+        assert!(cancel_at > 0, "{:?}", accepted.query);
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let checks = Arc::new(AtomicUsize::new(0));
+        let start = Instant::now();
+        let budget = Budget::new(
+            Some(start + Duration::from_secs(60)),
+            None,
+            Some(Arc::new({
+                let cancelled = Arc::clone(&cancelled);
+                move || cancelled.load(Ordering::Relaxed)
+            })),
+        )
+        .with_test_clock({
+            let cancelled = Arc::clone(&cancelled);
+            let checks = Arc::clone(&checks);
+            move || {
+                if checks.fetch_add(1, Ordering::Relaxed) >= cancel_at {
+                    cancelled.store(true, Ordering::Relaxed);
+                }
+                start
+            }
+        });
+        let result = p
+            .engine
+            .answer_with_budget("cancel".into(), accepted.clone(), start, &budget);
+        assert_eq!(result.status, Status::Cancelled, "{result:?}");
+        assert!(result.answer.is_none(), "{result:?}");
+        assert!(check_subset(&full, &full) > 0);
+    }
 }
 
 #[test]

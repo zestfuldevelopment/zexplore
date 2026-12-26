@@ -153,7 +153,7 @@ fn exp_acc_005_a_relaxed_label_is_noticed() {
 #[test]
 fn exp_acc_005_call_floors_cover_every_fixture() {
     let floors = read(&fixtures().join("floors.json"));
-    assert_eq!(floors["version"], 5);
+    assert_eq!(floors["version"], 6);
     let labelled = labelled();
     for operation in ["callers", "callees"] {
         check_call_floors(&floors, &labelled, operation);
@@ -329,6 +329,63 @@ fn exp_acc_003_every_labelled_caller_has_the_reverse_question() {
                     "{name} {caller} at depth {limit} should reach {expected}"
                 );
             }
+        }
+    }
+}
+
+/// EXP-ACC-004, EXP-COV-003. A suggestion has a reason instead of call
+/// certainty. Keep unknown and verified empty answers separate.
+#[test]
+fn exp_acc_004_floors_count_every_relationship_and_suggestion() {
+    let floors = read(&fixtures().join("floors.json"));
+    let labelled = labelled();
+    for operation in ["dependencies", "impact", "tests"] {
+        let languages = floors[operation]["languages"].as_object().unwrap();
+        assert!(
+            languages
+                .keys()
+                .eq(floors["languages"].as_object().unwrap().keys())
+        );
+        for (language, floor) in languages {
+            let mut counts = json!({"complete":0, "partial":0, "certain":0, "possible":0,
+                "suggestions":0, "unknown":0, "verified_empty":0});
+            let mut complete = Vec::new();
+            for (name, manifest, labels) in &labelled {
+                if manifest["languages"][0] != *language {
+                    continue;
+                }
+                for query in list(labels, "queries")
+                    .iter()
+                    .filter(|q| q["operation"] == operation)
+                {
+                    let answer = &query["expected"];
+                    let status = answer["completeness"].as_str().unwrap();
+                    add(&mut counts[status], 1);
+                    if status == "complete" {
+                        complete.push(format!("{name}: {}", query["id"].as_str().unwrap()));
+                    }
+                    let hits = list(answer, "results");
+                    if hits.is_empty() {
+                        let field = if status == "complete" {
+                            "verified_empty"
+                        } else {
+                            "unknown"
+                        };
+                        add(&mut counts[field], 1);
+                    }
+                    for hit in hits {
+                        if hit["suggestion"].is_string() {
+                            assert_eq!(operation, "tests");
+                            assert!(hit["certainty"].is_null());
+                            add(&mut counts["suggestions"], 1);
+                        } else {
+                            add(&mut counts[hit["certainty"].as_str().unwrap()], 1);
+                        }
+                    }
+                }
+            }
+            assert_eq!(floor["queries"], counts, "{operation} {language}");
+            check_complete_answers(language, floor, complete);
         }
     }
 }

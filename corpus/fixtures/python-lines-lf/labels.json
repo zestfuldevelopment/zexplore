@@ -37,6 +37,7 @@
     {
       "id": "app.py#parse_config_line",
       "name": "parse_config_line",
+      "escapes": true,
       "kind": "function",
       "language": "python",
       "file": "app.py",
@@ -295,6 +296,22 @@
       "subject": "app.py#parse_config", "destination": "app.py#parse_config_line",
       "expected": {"completeness": "complete", "blockers": [], "results": []},
       "note": "The parser calls only len. The line parser calls it in the opposite direction."
+    },
+    {
+      "id": "dependencies-parameter", "operation": "dependencies", "subject": "app.py#run", "depth": 2,
+      "expected": {"completeness": "partial", "blockers": ["e3"], "results": [
+        {"symbol": "app.py#parse_config_line", "depth": 1, "certainty": "possible"},
+        {"symbol": "app.py#parse_config", "depth": 2, "certainty": "possible"}
+      ]},
+      "note": "A possible first call keeps the whole route possible."
+    },
+    {
+      "id": "impact-parameter", "operation": "impact", "subject": "app.py#parse_config_line", "depth": 2,
+      "expected": {"completeness": "partial", "blockers": ["e3"], "reasons": ["escaped"], "results": [
+        {"symbol": "app.py#run", "depth": 1, "certainty": "possible"},
+        {"symbol": "app.py#run_line", "depth": 1, "certainty": "certain"}
+      ]},
+      "note": "Passing parse_config_line is a certain use by run_line. The parameter call by run is only possible."
     }
   ]
 }

@@ -3,6 +3,7 @@
 //! from an index whose name has the digest of this very code.
 use super::OpenError;
 use super::outside::{self, OutsideImport};
+use crate::budget::Budget;
 use crate::snapshot::Sha256;
 use crate::worktree::{Entry, sha256};
 use rusqlite::{Connection, OptionalExtension, Params, Row, Statement, Transaction, params};
@@ -37,10 +38,12 @@ CREATE TABLE IF NOT EXISTS file(
     depth_cutoffs INTEGER NOT NULL,
     possible_macro_calls INTEGER NOT NULL,
     problem INTEGER NOT NULL,
+    writes_constructor INTEGER NOT NULL,
     open_sites INTEGER NOT NULL DEFAULT 0,
     edges_digest TEXT,
     facts BLOB
 );
+CREATE INDEX IF NOT EXISTS file_constructor ON file(path) WHERE writes_constructor = 1;
 CREATE INDEX IF NOT EXISTS file_problem ON file(path) WHERE problem = 1;
 CREATE INDEX IF NOT EXISTS file_open_sites ON file(path, open_sites) WHERE open_sites > 0;
 CREATE TABLE IF NOT EXISTS definition(
@@ -271,6 +274,27 @@ fn word(kind: SymbolKind) -> String {
     }
 }
 
+// The resolver records direct writes and setattr, including writes through
+// an unknown receiver. A method can also replace a hook on its own class.
+fn writes_constructor(facts: &FileFacts) -> bool {
+    let hook = |name: &str| match facts.language {
+        Language::Python => matches!(
+            name,
+            "__init__" | "__new__" | "__post_init__" | "__setattr__"
+        ),
+        Language::TypeScript => name == "constructor",
+        Language::Rust => false,
+    };
+    (facts.language == Language::Python && !facts.rewritten.is_empty())
+        || facts
+            .assigned_members
+            .iter()
+            .chain(&facts.patched_members)
+            .chain(&facts.replaced_properties)
+            .chain(facts.scopes.iter().flat_map(|s| &s.reassigned))
+            .any(|name| hook(name))
+}
+
 fn pack(facts: &FileFacts) -> Vec<u8> {
     let json = serde_json::to_vec(facts).expect("facts are plain data");
     lz4_flex::compress_prepend_size(&json)
@@ -386,6 +410,10 @@ impl EdgeRow {
 }
 
 impl Update<'_> {
+    pub(crate) fn file_counts(&self) -> Result<FileCounts, OpenError> {
+        file_counts(self.0)
+    }
+
     /// The number of the generation that this one replaces, or 0. Another process may have
     /// published since the caller looked, and then changes made for the older one do not fit.
     pub fn replaces(&self) -> u64 {
@@ -446,12 +474,13 @@ impl Update<'_> {
         self.0
             .prepare_cached(
                 "INSERT INTO file(path, entry, content, check_record, state, parse_errors, depth_cutoffs,
-                     possible_macro_calls, problem, facts) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                     possible_macro_calls, problem, writes_constructor, facts) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                  ON CONFLICT(path) DO UPDATE SET entry = excluded.entry, content = excluded.content,
                      check_record = excluded.check_record, state = excluded.state,
                      parse_errors = excluded.parse_errors, depth_cutoffs = excluded.depth_cutoffs,
                      possible_macro_calls = excluded.possible_macro_calls,
-                     problem = excluded.problem, facts = excluded.facts,
+                     problem = excluded.problem, writes_constructor = excluded.writes_constructor,
+                     facts = excluded.facts,
                      edges_digest = NULL",
             )?
             .execute(params![
@@ -464,6 +493,7 @@ impl Update<'_> {
                 gaps.depth_cutoffs,
                 gaps.possible_macro_calls,
                 state > DATA || gaps != Gaps::default(),
+                facts.is_some_and(writes_constructor),
                 facts.map(pack)
             ])?;
         let id = self.file_id(&file.path)?;
@@ -1008,7 +1038,7 @@ pub struct StoredSite {
     pub reason: Option<Reason>,
 }
 
-/// One incoming call, in source order. A candidate is possible even when
+/// One call, in source order. A candidate is possible even when
 /// the site has a syntactic link to the method it declares.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct StoredCall {
@@ -1042,10 +1072,14 @@ const DEFINITION: &str =
 fn read_definitions(
     find: &mut Statement,
     by: impl Params,
+    budget: Option<&Budget>,
 ) -> Result<Vec<StoredDefinition>, OpenError> {
     let mut rows = find.query(by)?;
     let mut found = Vec::new();
     while let Some(r) = rows.next()? {
+        if budget.is_some_and(|b| b.stop().is_some()) {
+            return Err(OpenError::Stopped);
+        }
         let kind: String = r.get(3)?;
         found.push(StoredDefinition {
             key: DefinitionKey(r.get(0)?),
@@ -1079,7 +1113,7 @@ pub(super) fn definitions(db: &Connection, name: &str) -> Result<Vec<StoredDefin
         "{DEFINITION} WHERE d.name = ? AND d.qualified_name != ''
          ORDER BY f.path, d.line, d.column, d.qualified_name"
     ))?;
-    read_definitions(&mut find, [name])
+    read_definitions(&mut find, [name], None)
 }
 
 pub(super) fn definition(
@@ -1090,7 +1124,85 @@ pub(super) fn definition(
     let mut find = db.prepare_cached(&format!(
         "{DEFINITION} WHERE f.path = ? AND d.qualified_name = ?"
     ))?;
-    Ok(read_definitions(&mut find, [path, qualified_name])?.pop())
+    Ok(read_definitions(&mut find, [path, qualified_name], None)?.pop())
+}
+
+pub(super) fn methods_in(
+    db: &Connection,
+    class: &StoredDefinition,
+    budget: &Budget,
+) -> Result<Vec<StoredDefinition>, OpenError> {
+    let mut find = db.prepare_cached(&format!(
+        "{DEFINITION} WHERE f.path = ? AND d.kind = ? AND d.first >= ? AND d.last <= ?
+         ORDER BY d.first, d.last"
+    ))?;
+    read_definitions(
+        &mut find,
+        params![
+            class.path,
+            word(SymbolKind::Method),
+            class.extent.first,
+            class.extent.last
+        ],
+        Some(budget),
+    )
+}
+
+pub(super) fn external_non_dispatch_decorator(
+    db: &Connection,
+    path: &str,
+    at: Position,
+) -> Result<bool, OpenError> {
+    let mut find = db.prepare_cached(
+        "SELECT count(*) = 1 AND coalesce(min(
+             e.outcome = ? AND e.open = 0
+             AND e.name NOT IN ('singledispatch', 'singledispatchmethod')
+             AND NOT EXISTS (
+                 SELECT 1 FROM edge i WHERE i.file = e.file AND i.kind = ?
+                   AND i.name IN ('singledispatch', 'singledispatchmethod')
+                   AND i.alias = e.name
+             )), 0)
+         FROM edge e WHERE e.file = (SELECT id FROM file WHERE path = ?)
+           AND e.line = ? AND e.column = ? AND e.kind = ?",
+    )?;
+    Ok(find.query_row(
+        params![
+            EXTERNAL,
+            number(&KINDS, EdgeKind::Imports),
+            path,
+            at.line,
+            at.column,
+            number(&KINDS, EdgeKind::Calls)
+        ],
+        |r| r.get(0),
+    )?)
+}
+
+pub(super) fn external_dataclass(
+    db: &Connection,
+    class: &StoredDefinition,
+) -> Result<bool, OpenError> {
+    let mut find = db.prepare_cached(
+        "SELECT EXISTS (
+            SELECT 1 FROM definition d JOIN edge e ON e.file = d.file
+            JOIN outside_import b ON b.file = d.file AND b.module = 'dataclasses'
+                AND b.name = 'dataclass' AND b.line < e.line
+            JOIN edge i ON i.file = d.file AND i.line = b.edge_line AND i.column = b.edge_column
+            WHERE d.id = ? AND e.line = d.first AND e.name = 'dataclass'
+              AND e.kind = ? AND e.outcome = ?
+              AND i.kind = ? AND i.outcome = ? AND i.name = 'dataclass'
+        )",
+    )?;
+    Ok(find.query_row(
+        params![
+            class.key.0,
+            number(&KINDS, EdgeKind::Calls),
+            EXTERNAL,
+            number(&KINDS, EdgeKind::Imports),
+            EXTERNAL
+        ],
+        |r| r.get(0),
+    )?)
 }
 
 const SITE: &str = "f.path, e.kind, e.name, e.line, e.column,
@@ -1502,15 +1614,65 @@ pub(super) fn incoming_calls(
         if !in_file(r.get_ref(0)?.as_str().map_err(damaged)?) {
             continue;
         }
-        let at = Position {
-            line: r.get(3)?,
-            column: r.get(4)?,
+        calls.push(read_call(r)?);
+    }
+    Ok(calls)
+}
+
+fn read_call(r: &Row) -> Result<StoredCall, OpenError> {
+    let at = Position {
+        line: r.get(3)?,
+        column: r.get(4)?,
+    };
+    Ok(StoredCall {
+        site: read_site(r, at)?,
+        declared: r.get(8)?,
+        open: r.get::<_, u8>(9)? != CLOSED,
+    })
+}
+
+pub(super) fn outgoing_calls(
+    db: &Connection,
+    source: &StoredDefinition,
+    include_external: bool,
+) -> Result<Vec<(StoredCall, Option<Target>)>, OpenError> {
+    // File-level calls have a NULL owner. Named modules, like functions,
+    // have a definition key. Never infer ownership from overlapping spans.
+    let owner = if source.qualified_name.is_empty() {
+        "file = (SELECT file FROM definition WHERE id = ?1) AND from_definition IS NULL"
+    } else {
+        "from_definition = ?1"
+    };
+    // Keep the unresolved row even if all candidates fall outside the
+    // request. Order by symbol identity, independent of insertion order.
+    let mut find = db.prepare_cached(&format!(
+        "WITH calls AS (SELECT * FROM edge WHERE {owner} AND kind = ?2 AND (outcome != ?3 OR ?4))
+         SELECT {SITE}, e.declared, e.open, dest.path, d.qualified_name
+         FROM (
+             SELECT calls.*, target AS callee, target IS NOT NULL AS declared FROM calls
+             UNION ALL
+             SELECT a.*, c.target, 0 FROM calls a JOIN candidate c USING(file,line,column,kind,n)
+             WHERE a.target IS NOT c.target
+         ) e JOIN file f ON f.id = e.file
+         LEFT JOIN definition d ON d.id = e.callee LEFT JOIN file dest ON dest.id = d.file
+         ORDER BY e.line, e.column, e.n, e.declared DESC, dest.path, d.qualified_name"
+    ))?;
+    let mut rows = find.query(params![
+        source.key.0,
+        number(&KINDS, EdgeKind::Calls),
+        EXTERNAL,
+        include_external
+    ])?;
+    let mut calls = Vec::new();
+    while let Some(r) = rows.next()? {
+        let target = match r.get(10)? {
+            Some(path) => Some(Target {
+                path,
+                qualified_name: r.get(11)?,
+            }),
+            None => None,
         };
-        calls.push(StoredCall {
-            site: read_site(r, at)?,
-            declared: r.get(8)?,
-            open: r.get::<_, u8>(9)? != CLOSED,
-        });
+        calls.push((read_call(r)?, target));
     }
     Ok(calls)
 }
@@ -1715,6 +1877,31 @@ pub(super) fn data_files(db: &Connection, name: &str) -> Result<Vec<String>, Ope
     )?;
     let paths = find.query_map([name], |r| r.get(0))?;
     Ok(paths.collect::<Result<_, _>>()?)
+}
+
+/// Coverage counts for a finished generation.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
+pub struct FileCounts {
+    pub indexed: u64,
+    pub skipped: u64,
+    pub with_parse_errors: u64,
+}
+
+pub(super) fn file_counts(db: &Connection) -> Result<FileCounts, OpenError> {
+    let sql = "SELECT count(*) FILTER (WHERE state IN (?1, ?2)),
+                      count(*) FILTER (WHERE state NOT IN (?1, ?2)),
+                      count(*) FILTER (WHERE parse_errors > 0)
+               FROM file";
+    let (indexed, skipped, with_parse_errors): (i64, i64, i64) =
+        db.query_row(sql, [CODE, DATA], |row| {
+            Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+        })?;
+    let count = |value| u64::try_from(value).map_err(damaged);
+    Ok(FileCounts {
+        indexed: count(indexed)?,
+        skipped: count(skipped)?,
+        with_parse_errors: count(with_parse_errors)?,
+    })
 }
 
 pub(super) fn files(db: &Connection) -> Result<Vec<StoredFile>, OpenError> {

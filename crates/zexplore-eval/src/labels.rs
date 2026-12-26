@@ -4,6 +4,8 @@
 //! checker, `corpus/schema/check.py`. Expected answers are recomputed from the
 //! labelled edges, so an answer that the labels do not support is rejected.
 
+mod relationships;
+
 use serde::{Deserialize, Deserializer, Serialize};
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet};
@@ -111,7 +113,22 @@ pub struct Symbol {
     pub(crate) requires: Requires,
     #[serde(default)]
     pub(crate) declarations: Vec<Site>,
+    #[serde(default)]
+    test_entry: bool,
+    #[serde(default)]
+    accessor: bool,
+    #[serde(default)]
+    escapes: bool,
+    #[serde(default)]
+    parameters: Vec<Parameter>,
     note: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Parameter {
+    fixture: String,
+    site: Site,
 }
 
 impl Symbol {
@@ -122,7 +139,7 @@ impl Symbol {
     }
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Site {
     pub(crate) file: String,
@@ -173,6 +190,8 @@ pub struct Edge {
     #[serde(deserialize_with = "nullable")]
     pub(crate) to: Option<String>,
     pub(crate) requires: Requires,
+    #[serde(default)]
+    runs: Vec<String>,
     candidates: Option<Vec<String>>,
     candidates_complete: Option<bool>,
     external: Option<String>,
@@ -209,6 +228,9 @@ pub(crate) enum Operation {
     Callers,
     Callees,
     Path,
+    Dependencies,
+    Impact,
+    Tests,
 }
 
 #[derive(Debug, Deserialize)]
@@ -218,6 +240,7 @@ pub struct Query {
     pub(crate) operation: Operation,
     pub(crate) name: Option<String>,
     pub(crate) subject: Option<String>,
+    pub(crate) file: Option<String>,
     pub(crate) destination: Option<String>,
     pub(crate) depth: Option<u32>,
     pub(crate) expected: Answer,
@@ -231,6 +254,8 @@ pub(crate) struct Answer {
     pub(crate) completeness: Completeness,
     pub(crate) results: Vec<Hit>,
     pub(crate) blockers: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) reasons: Vec<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -258,6 +283,10 @@ pub(crate) struct Hit {
     depth: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     certainty: Option<Certainty>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    file: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    suggestion: Option<String>,
 }
 
 impl Edge {
@@ -348,6 +377,7 @@ impl Labels {
             problems.push("labels: derivation needs an author and a date".into());
         }
         let (names, accounted) = self.check_facts(source, &mut problems);
+        self.check_relationship_facts(source, &mut problems);
         // The rules below assume that every identity above resolves.
         if problems.is_empty() {
             if self.labelling == Labelling::Exhaustive {
@@ -567,7 +597,40 @@ impl Labels {
         if q.destination.is_some() != (q.operation == Operation::Path) {
             return None;
         }
+        let mut reasons = Vec::new();
+        let mut recognition = false;
+        let relationship = matches!(
+            q.operation,
+            Operation::Dependencies | Operation::Impact | Operation::Tests
+        );
+        if !relationship && q.file.is_some() {
+            return None;
+        }
         let (results, mut blockers) = match (q.operation, &q.name, &q.subject, q.depth) {
+            (_, None, _, _) if relationship => {
+                let walk = self.relationship(q)?;
+                recognition = walk.recognition;
+                let blockers = if q.operation == Operation::Dependencies {
+                    uncertain
+                        .into_iter()
+                        .filter(|e| walk.expanded.contains(e.from.as_str()))
+                        .collect()
+                } else {
+                    asked = walk.expanded;
+                    if self
+                        .symbols
+                        .iter()
+                        .any(|s| s.escapes && asked.contains(s.id.as_str()))
+                    {
+                        reasons.push("escaped".into());
+                    }
+                    if walk.runs_unnamed {
+                        reasons.push("runs_unnamed".into());
+                    }
+                    hiding(&asked)
+                };
+                (walk.results, blockers)
+            }
             (Operation::Definitions, Some(name), None, None) => {
                 let named = self.symbols.iter();
                 let mut ids: Vec<_> = named
@@ -646,8 +709,13 @@ impl Labels {
             _ => return None,
         };
         blockers.sort_by_key(|e| e.number());
+        let covered = blockers.is_empty() && reasons.is_empty() && !self.blocked_otherwise(&asked);
+        if q.operation == Operation::Tests && (!covered || recognition) {
+            reasons.push("test_recognition".into());
+        }
         Some(Answer {
-            completeness: match blockers.is_empty() && !self.blocked_otherwise(&asked) {
+            reasons,
+            completeness: match covered && !recognition {
                 true => Completeness::Complete,
                 false => Completeness::Partial,
             },
@@ -723,6 +791,7 @@ impl Labels {
                 symbol: Some(to.to_owned()),
                 depth: Some(depth),
                 certainty: edge.reaches(to),
+                ..Hit::default()
             });
             from = to;
         }
@@ -798,6 +867,18 @@ impl Labels {
         for s in &self.symbols {
             let pos = format!("{}:{}:{}", s.file, s.line, s.column);
             line(&["symbol", &s.id, &word(&s.kind), &pos]);
+            if s.test_entry {
+                line(&["entry", &s.id]);
+            }
+            if s.accessor {
+                line(&["accessor", &s.id]);
+            }
+            if s.escapes {
+                line(&["escapes", &s.id]);
+            }
+            for p in &s.parameters {
+                line(&["parameter", &s.id, &p.fixture, &place(&p.site)]);
+            }
         }
         for e in &self.edges {
             let pos = format!("{}:{}:{}", e.site.file, e.site.line, e.site.column);
@@ -811,6 +892,9 @@ impl Labels {
                 &opt(&e.to),
                 &e.candidates().join(","),
             ]);
+            for body in &e.runs {
+                line(&["runs", &e.id, body]);
+            }
         }
         for q in &self.queries {
             line(&[
@@ -823,10 +907,22 @@ impl Labels {
                 &word(&q.expected.completeness),
                 &q.expected.blockers.join(","),
             ]);
+            if let Some(file) = &q.file {
+                line(&["file", file]);
+            }
+            for reason in &q.expected.reasons {
+                line(&["reason", reason]);
+            }
             if let Some(destination) = &q.destination {
                 line(&["destination", destination]);
             }
             for h in &q.expected.results {
+                if let Some(file) = &h.file {
+                    line(&["file", file]);
+                }
+                if let Some(why) = &h.suggestion {
+                    line(&["suggestion", why]);
+                }
                 let certainty = h.certainty.map_or_else(|| "-".into(), |c| word(&c));
                 line(&[
                     "result",

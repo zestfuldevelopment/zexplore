@@ -1,0 +1,144 @@
+{
+  "schema_version": 1,
+  "id": "python-impact",
+  "description": "parse and parse_old have different users. Two clients of bridge share no path. A class initializer, a decorator, a custom test name and pytest parameters put limits on what calls alone show.",
+  "requirements": [
+    "EXP-COV-001",
+    "EXP-PLAT-001",
+    "EXP-COV-002",
+    "EXP-COV-003",
+    "EXP-ACC-003",
+    "EXP-ACC-004",
+    "EXP-DET-001"
+  ],
+  "languages": [
+    "python"
+  ],
+  "source": {
+    "type": "embedded",
+    "root": "files"
+  },
+  "file_count": 14,
+  "tree_sha256": "06aa7ffd13d8facce2af90cfcb2a67f4a1317c58cb344310e0fa51fe481ef151",
+  "files": [
+    {
+      "path": "badges.py",
+      "bytes": 58,
+      "sha256": "f36e276d5d34ff6f40e79cee8b605a7f6b138675488cedff1208e616733ea4ac",
+      "line_endings": "lf",
+      "language": "python",
+      "role": "source"
+    },
+    {
+      "path": "bridge.py",
+      "bytes": 132,
+      "sha256": "76b78931b43ed4739a65e4b529fd7ed73ecd1dab762553b6613c156065a20542",
+      "line_endings": "lf",
+      "language": "python",
+      "role": "source"
+    },
+    {
+      "path": "build.py",
+      "bytes": 60,
+      "sha256": "305f4d7f878046f2ea98ebb6f086c571d837bd5197b638ce1ff69a18012562b1",
+      "line_endings": "lf",
+      "language": "python",
+      "role": "source"
+    },
+    {
+      "path": "checks.py",
+      "bytes": 70,
+      "sha256": "7e32654b3491f2a46d1dfaafb9f39f4a67cc31720b35f4ea03bb46ebb5268214",
+      "line_endings": "lf",
+      "language": "python",
+      "role": "source"
+    },
+    {
+      "path": "client.py",
+      "bytes": 65,
+      "sha256": "0f28444772e1a292b06c7e2fc02c3d89320a45632cf7f3f5347c4add96be033a",
+      "line_endings": "lf",
+      "language": "python",
+      "role": "source"
+    },
+    {
+      "path": "compat.py",
+      "bytes": 27,
+      "sha256": "4e1487bbab9b1249373ff4c409584d3780fb783230e15540eae7f228a046ee4e",
+      "line_endings": "lf",
+      "language": "python",
+      "role": "source"
+    },
+    {
+      "path": "conftest.py",
+      "bytes": 59,
+      "sha256": "0218891324023252231cda81cf6bec1a7aa2449a924d823d8e5e42da9f49c9ea",
+      "line_endings": "lf",
+      "language": "python",
+      "role": "source"
+    },
+    {
+      "path": "core.py",
+      "bytes": 365,
+      "sha256": "6cc1de5005e61c5f2d6739b0710c517568432759df8fc2395a57f3d165226f95",
+      "line_endings": "lf",
+      "language": "python",
+      "role": "source"
+    },
+    {
+      "path": "extra_test.py",
+      "bytes": 208,
+      "sha256": "913809fe1fa67171ffa65e19aa6d9b433e3aa4468de87625302fb4e3c567196b",
+      "line_endings": "lf",
+      "language": "python",
+      "role": "source"
+    },
+    {
+      "path": "foundation.py",
+      "bytes": 58,
+      "sha256": "263361affd00f72c3ad42b5777eb84db3264dbfda4e32a8cf0f3f14701454b6f",
+      "line_endings": "lf",
+      "language": "python",
+      "role": "source"
+    },
+    {
+      "path": "guard.py",
+      "bytes": 169,
+      "sha256": "ef95d52dd7571043953be7ecd11d2afb296581294288bafe9586f15c7372d763",
+      "line_endings": "lf",
+      "language": "python",
+      "role": "source"
+    },
+    {
+      "path": "runner.py",
+      "bytes": 70,
+      "sha256": "1dd1ef63ffce532bd8ed546279fd3a33ca556189ecd467c452cc6ceac00b08d8",
+      "line_endings": "lf",
+      "language": "python",
+      "role": "source"
+    },
+    {
+      "path": "test_core.py",
+      "bytes": 210,
+      "sha256": "7468caaceac8014c7308725357c986fd5fb730fa2c064b8116e170ec698348ee",
+      "line_endings": "lf",
+      "language": "python",
+      "role": "source"
+    },
+    {
+      "path": "test_guard.py",
+      "bytes": 117,
+      "sha256": "ffb80e52a69a3fd56b376179b73d10d2788a69b5410d3342e4a3550d86b7dbd7",
+      "line_endings": "lf",
+      "language": "python",
+      "role": "source"
+    }
+  ],
+  "excluded": [],
+  "filesystem": {
+    "requires_case_sensitive": false,
+    "requires_unicode_preserving": false,
+    "requires_symlinks": false,
+    "longest_path_bytes": 13
+  }
+}

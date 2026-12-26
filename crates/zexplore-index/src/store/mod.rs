@@ -16,9 +16,10 @@ use rusqlite::{Connection, ErrorCode, FileControl, OpenFlags, Transaction, Trans
 use std::path::Path;
 use std::time::{Duration, Instant};
 pub use tables::{
-    ComputedUse, Content, DefinitionKey, First, Open, Problem, StoredCall, StoredDefinition,
-    StoredEdge, StoredFile, StoredFolderUse, StoredSite, Update,
+    ComputedUse, Content, DefinitionKey, FileCounts, First, Open, Problem, StoredCall,
+    StoredDefinition, StoredEdge, StoredFile, StoredFolderUse, StoredSite, Update,
 };
+use zexplore_syntax::edges::Target;
 use zexplore_syntax::facts::{FileFacts, Position};
 
 /// Older versions can corrupt a WAL database when a checkpoint races a write.
@@ -99,7 +100,7 @@ fn connect(path: &Path, flags: OpenFlags, wait: Duration) -> Result<Connection, 
         return Err(OpenError::Io(std::io::Error::other(what)));
     }
     let db = Connection::open_with_flags(path, flags | OpenFlags::SQLITE_OPEN_NO_MUTEX)?;
-    db.busy_timeout(wait)?;
+    db.busy_timeout(wait.min(Duration::from_millis(i32::MAX as u64)))?;
     Ok(db)
 }
 
@@ -144,7 +145,7 @@ impl Reader {
     /// (EXP-ACC-006). If two builds started at the same moment left two indexes, the first one that
     /// was published serves.
     pub fn open(dir: &Path, configuration: &Sha256) -> Result<Reader, OpenError> {
-        Self::opening(dir, configuration, None)
+        Self::opening(dir, configuration, WAIT, None)
     }
 
     /// Opens with the shared request budget for locks and SQLite operations.
@@ -153,16 +154,33 @@ impl Reader {
         configuration: &Sha256,
         budget: &Budget,
     ) -> Result<Reader, OpenError> {
-        Self::opening(dir, configuration, Some(budget))
+        Self::opening(dir, configuration, WAIT, Some(budget))
+    }
+
+    /// Check for a finished generation without waiting for a lock.
+    pub fn published_generation(
+        dir: &Path,
+        configuration: &Sha256,
+    ) -> Result<Option<u64>, OpenError> {
+        let mut reader = match Self::opening(dir, configuration, Duration::ZERO, None) {
+            Err(OpenError::NoIndex) => return Ok(None),
+            result => result?,
+        };
+        match reader.view() {
+            Ok(view) => Ok(Some(view.number)),
+            Err(OpenError::NoIndex) => Ok(None),
+            Err(error) => Err(error),
+        }
     }
 
     fn opening(
         dir: &Path,
         configuration: &Sha256,
+        wait: Duration,
         budget: Option<&Budget>,
     ) -> Result<Reader, OpenError> {
-        let open = |place| Self::at(place, budget);
-        let own = place::find(dir, configuration, Purpose::Read, WAIT, budget).and_then(open);
+        let open = |place| Self::at(place, wait, budget);
+        let own = place::find(dir, configuration, Purpose::Read, wait, budget).and_then(open);
         match &own {
             Ok(reader) if generation(&reader.db)?.is_some() => return own,
             Ok(_) | Err(OpenError::NoIndex | OpenError::Unusable { .. }) => {}
@@ -182,8 +200,12 @@ impl Reader {
         own
     }
 
-    fn at(Place { path, in_use }: Place, budget: Option<&Budget>) -> Result<Reader, OpenError> {
-        let db = connect_for_request(&path, OpenFlags::SQLITE_OPEN_READ_ONLY, WAIT, budget)?;
+    fn at(
+        Place { path, in_use }: Place,
+        wait: Duration,
+        budget: Option<&Budget>,
+    ) -> Result<Reader, OpenError> {
+        let db = connect_for_request(&path, OpenFlags::SQLITE_OPEN_READ_ONLY, wait, budget)?;
         Ok(Reader {
             db,
             _in_use: in_use,
@@ -222,6 +244,40 @@ impl View<'_> {
     ) -> Result<Option<StoredDefinition>, OpenError> {
         tables::definition(&self.tx, path, qualified_name)
     }
+    /// Whether a file accepted by the caller can replace a construction hook.
+    pub fn writes_constructor(&self, include: impl Fn(&str) -> bool) -> Result<bool, OpenError> {
+        let mut find = self
+            .tx
+            .prepare_cached("SELECT path FROM file WHERE writes_constructor = 1")?;
+        let mut paths = find.query([])?;
+        while let Some(row) = paths.next()? {
+            if include(&row.get::<_, String>(0)?) {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+    /// Methods whose declarations lie within these lines, including nested classes.
+    pub fn methods_in(
+        &self,
+        class: &StoredDefinition,
+        budget: &Budget,
+    ) -> Result<Vec<StoredDefinition>, OpenError> {
+        tables::methods_in(&self.tx, class, budget)
+    }
+    /// Whether this decorator token has one proven external call and is not a
+    /// known registration-based dispatcher, including under an import alias.
+    pub fn external_non_dispatch_decorator(
+        &self,
+        path: &str,
+        at: Position,
+    ) -> Result<bool, OpenError> {
+        tables::external_non_dispatch_decorator(&self.tx, path, at)
+    }
+    /// Whether the imported dataclass and the bare decorator both resolve outside the index.
+    pub fn external_dataclass(&self, class: &StoredDefinition) -> Result<bool, OpenError> {
+        tables::external_dataclass(&self.tx, class)
+    }
     /// The sites that name this definition, without overrides and without sites that only may
     /// reach it.
     pub fn references(&self, target: DefinitionKey) -> Result<Vec<StoredSite>, OpenError> {
@@ -236,6 +292,19 @@ impl View<'_> {
         in_file: impl Fn(&str) -> bool,
     ) -> Result<Vec<StoredCall>, OpenError> {
         tables::incoming_calls(&self.tx, target, in_file)
+    }
+
+    /// Calls owned by this definition. A row without a target retains an
+    /// unresolved site even when there are no candidates. The caller must
+    /// restrict the targets to the current files in the request. With
+    /// include_external, calls classified as external also have a row
+    /// without a target. A limited grant can hide the file of an import.
+    pub fn outgoing_calls(
+        &self,
+        source: &StoredDefinition,
+        include_external: bool,
+    ) -> Result<Vec<(StoredCall, Option<Target>)>, OpenError> {
+        tables::outgoing_calls(&self.tx, source, include_external)
     }
 
     /// Type-only positions in one file's indexed facts. Ask once per file
@@ -355,6 +424,10 @@ impl View<'_> {
     pub fn overridden(&self, by: DefinitionKey) -> Result<Vec<DefinitionKey>, OpenError> {
         tables::overridden(&self.tx, by)
     }
+    pub(crate) fn file_counts(&self) -> Result<FileCounts, OpenError> {
+        tables::file_counts(&self.tx)
+    }
+
     pub fn files(&self) -> Result<Vec<StoredFile>, OpenError> {
         tables::files(&self.tx)
     }
@@ -405,6 +478,19 @@ impl Writer {
         budget: &Budget,
     ) -> Result<Writer, OpenError> {
         Writer::opening(dir, configuration, WAIT, Some(budget))
+    }
+
+    pub(crate) fn open_for_index(
+        dir: &Path,
+        configuration: &Sha256,
+        budget: &Budget,
+    ) -> Result<Writer, OpenError> {
+        Self::opening(
+            dir,
+            configuration,
+            budget.remaining(Duration::MAX),
+            Some(budget),
+        )
     }
 
     fn open_within(

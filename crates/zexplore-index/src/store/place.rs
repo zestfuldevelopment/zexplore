@@ -14,8 +14,8 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime};
 
 /// Raised by any change to the tables or to what they mean.
-/// The combined schema uses 16 because branches used 14 and 15 for different index contents.
-pub const FORMAT: u32 = 16;
+/// Format 17 records per-file writes that can replace construction hooks.
+pub const FORMAT: u32 = 17;
 /// "zxpl". Marks an SQLite file as zexplore's.
 pub const APPLICATION_ID: u32 = 0x7a78_706c;
 /// Longest wait for another process.
@@ -131,13 +131,19 @@ fn lock(index: &Path, wait: Duration, budget: Option<&Budget>) -> Result<(InUse,
         Err(e) => return Err(e.into()),
     };
     let start = Instant::now();
+    let mut waited = false;
     loop {
         if budget.is_some_and(|budget| budget.stop().is_some()) {
-            return Err(OpenError::Stopped);
+            return Err(if waited {
+                OpenError::Locked
+            } else {
+                OpenError::Stopped
+            });
         }
         match file.try_lock_shared() {
             Ok(()) => break,
             Err(TryLockError::WouldBlock) => {
+                waited = true;
                 let left = wait.saturating_sub(start.elapsed());
                 let left = budget.map_or(left, |budget| budget.remaining(left));
                 if left.is_zero() {

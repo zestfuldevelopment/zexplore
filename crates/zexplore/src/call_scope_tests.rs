@@ -27,6 +27,8 @@ fn exp_cov_002_open_intermediate_caller_can_lead_back_into_scope() {
     check_empty(&two);
 }
 
+type QueryFn = fn(&Project, Value, u64) -> QueryResult;
+
 #[derive(Default)]
 struct Checks {
     count: usize,
@@ -36,11 +38,18 @@ struct Checks {
 }
 
 impl Checks {
-    fn subject(&mut self, p: &mut Project, name: &str, subject: &str, files: &[&str]) {
+    fn subject(
+        &mut self,
+        query: QueryFn,
+        p: &mut Project,
+        name: &str,
+        subject: &str,
+        files: &[&str],
+    ) {
         let key = target(&json!(subject));
         let req = in_file(name, &key.path);
         p.engine.only_definition = Some(key.clone());
-        let whole = [1, 2, 3].map(|d| ask(p, req.clone(), d));
+        let whole = [1, 2, 3].map(|d| query(p, req.clone(), d));
         for &file in files {
             self.count += 1;
             // An out-of-scope subject must go through the ordinary lookup.
@@ -48,7 +57,7 @@ impl Checks {
             let narrow = with(req.clone(), "scope", json!([file]));
             for (i, all) in whole.iter().enumerate() {
                 let depth = i as u64 + 1;
-                let mut one = ask(p, narrow.clone(), depth);
+                let mut one = query(p, narrow.clone(), depth);
                 if i == 0 {
                     one.usage.wall_ms = None;
                     self.direct.update(serde_json::to_vec(&one).unwrap());
@@ -57,12 +66,22 @@ impl Checks {
                     continue;
                 }
                 self.complete[i] += 1;
-                // A depth d-1 search expands exactly the symbols whose
-                // callers can still lead back into this file at depth d.
-                let expected = hits(all).iter().filter(|h| h.symbol.citation.path == file);
-                if hits(&one).iter().ne(expected)
-                    || (i > 0 && whole[i - 1].status != Status::Complete)
-                {
+                let agrees = match one.answer.as_ref().unwrap() {
+                    Answer::Callers { .. } => {
+                        // At depth d-1 an outside caller can still lead back.
+                        let expected = hits(all).iter().filter(|h| h.symbol.citation.path == file);
+                        hits(&one).iter().eq(expected)
+                            && (i == 0 || whole[i - 1].status == Status::Complete)
+                    }
+                    Answer::Callees { .. } => {
+                        // Even at the last step a crossing call or an open
+                        // call of an expanded symbol precludes completeness.
+                        hits(&one) == hits(all)
+                            && whole[..=i].iter().all(|r| accounted_for(r, file))
+                    }
+                    _ => unreachable!(),
+                };
+                if !agrees {
                     self.failures
                         .push(format!("{subject} in {file} at depth {depth}"));
                 }
@@ -72,8 +91,37 @@ impl Checks {
     }
 }
 
+/// Rule 2 checks files in the requested scope. A wider search can
+/// report problems with other files. Require every such file to be
+/// accounted for, and reject any gap about a symbol or call site.
+fn accounted_for(result: &QueryResult, file: &str) -> bool {
+    if result.status == Status::Complete {
+        return true;
+    }
+    let reasons = gaps(result);
+    !reasons.is_empty()
+        && reasons.iter().all(|reason| match reason {
+            Gap::ParseErrors { paths, total } => {
+                *total > 0 && *total == paths.len() as u64 && paths.iter().all(|p| p != file)
+            }
+            Gap::UnsupportedFiles { files, total, .. } => {
+                *total > 0 && *total == files.len() as u64 && files.iter().all(|f| f.path != file)
+            }
+            _ => false,
+        })
+}
+
 #[test]
 fn exp_cov_002_complete_single_file_callers_agree_with_the_grant() {
+    check_scopes(ask);
+}
+
+#[test]
+fn exp_cov_002_complete_single_file_callees_agree_with_the_grant() {
+    check_scopes(callees::outgoing);
+}
+
+fn check_scopes(query: QueryFn) {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../corpus/fixtures");
     let read = |path| -> Value { serde_json::from_slice(&fs::read(path).unwrap()).unwrap() };
     let mut folders: Vec<_> = fs::read_dir(root)
@@ -82,7 +130,7 @@ fn exp_cov_002_complete_single_file_callers_agree_with_the_grant() {
         .filter(|p| p.is_dir())
         .collect();
     folders.sort();
-    assert_eq!(folders.len(), 17);
+    assert_eq!(folders.len(), 20);
     let mut checks = Checks::default();
     for folder in folders {
         let labels = read(folder.join("labels.json"));
@@ -98,6 +146,7 @@ fn exp_cov_002_complete_single_file_callers_agree_with_the_grant() {
         p.update();
         for s in list(&labels, "symbols") {
             checks.subject(
+                query,
                 &mut p,
                 s["name"].as_str().unwrap(),
                 s["id"].as_str().unwrap(),
@@ -126,8 +175,8 @@ fn exp_cov_002_complete_single_file_callers_agree_with_the_grant() {
         ),
     ] {
         let mut p = resolved("chain", files);
-        checks.subject(&mut p, "parse", subject, &["a.py", "b.py"]);
-        checks.subject(&mut p, "g", "b.py#g", &["a.py", "b.py"]);
+        checks.subject(query, &mut p, "parse", subject, &["a.py", "b.py"]);
+        checks.subject(query, &mut p, "g", "b.py#g", &["a.py", "b.py"]);
     }
     eprintln!(
         "{} single-file requests per depth, complete {:?}, depth-one digest {:x}",

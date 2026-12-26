@@ -126,7 +126,8 @@ impl Project {
         let result = engine.answer("test".into(), parsed.accept(grant).unwrap());
         assert!(
             matches!(result.status, Status::Complete | Status::Partial),
-            "{request}: {:?}",
+            "{} {request}: {:?}",
+            self.dir.display(),
             result.failure
         );
         result
@@ -173,7 +174,7 @@ pub fn fixtures() -> Vec<Fixture> {
         .map(|entry| entry.file_name().into_string().unwrap())
         .collect();
     names.sort();
-    assert!(names.len() >= 16, "fixtures are missing: {names:?}");
+    assert!(names.len() >= 20, "fixtures are missing: {names:?}");
     names.into_iter().map(fixture).collect()
 }
 
@@ -255,9 +256,11 @@ pub fn citations(result: &QueryResult) -> Vec<&Citation> {
             all.extend(sites.iter().map(|s| &s.citation));
         }
         Answer::Callers {
+            subjects, callers, ..
+        }
+        | Answer::Callees {
             subjects,
-            callers,
-            values,
+            callees: callers,
         } => {
             for symbol in subjects.iter().chain(callers.iter().map(|c| &c.symbol)) {
                 all.push(&symbol.citation);
@@ -269,7 +272,9 @@ pub fn citations(result: &QueryResult) -> Vec<&Citation> {
                     .flat_map(|c| &c.sites)
                     .map(|s| &s.site.citation),
             );
-            all.extend(values.iter().map(|v| &v.citation));
+            if let Some(Answer::Callers { values, .. }) = &result.answer {
+                all.extend(values.iter().map(|v| &v.citation));
+            }
         }
         Answer::Search { matches } => all.extend(matches.iter().map(|m| &m.citation)),
     }
