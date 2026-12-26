@@ -173,6 +173,14 @@ impl View<'_> {
     ) -> Result<Option<StoredDefinition>, OpenError> {
         tables::definition(&self.tx, path, qualified_name)
     }
+    /// Methods whose declarations lie within these lines, including nested classes.
+    pub fn methods_in(&self, class: &StoredDefinition) -> Result<Vec<StoredDefinition>, OpenError> {
+        tables::methods_in(&self.tx, class)
+    }
+    /// Whether the imported dataclass and the bare decorator both resolve outside the index.
+    pub fn external_dataclass(&self, class: &StoredDefinition) -> Result<bool, OpenError> {
+        tables::external_dataclass(&self.tx, class)
+    }
     /// The sites that name this definition, without overrides and without sites that only may
     /// reach it.
     pub fn references(&self, target: DefinitionKey) -> Result<Vec<StoredSite>, OpenError> {

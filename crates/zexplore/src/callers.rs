@@ -25,7 +25,7 @@ struct Step {
 struct Walk {
     hits: BTreeMap<Target, CallHit>,
     values: Vec<Reference<Target>>,
-    open: Vec<StoredSite>,
+    open: Vec<TextMatch>,
     gaps: Vec<Gap>,
     /// Count each call once even when several candidates cross the boundary.
     outside: BTreeSet<(String, Position)>,
@@ -36,6 +36,13 @@ struct Walk {
 }
 
 impl Walk {
+    fn mark_open(&mut self, path: &str, at: Position) {
+        self.open.push(TextMatch {
+            at,
+            citation: line(path.to_owned(), at),
+        });
+    }
+
     fn add_gaps(&mut self, gaps: impl IntoIterator<Item = Gap>) {
         for gap in gaps {
             if !self.gaps.contains(&gap) {
@@ -161,6 +168,19 @@ impl Walk {
         follow: bool,
     ) -> Result<Vec<Step>, Stop> {
         let subject = definition(work, id)?;
+        // A call made by the language need not mention the method at all.
+        let name = &subject.name.text;
+        if subject.kind == SymbolKind::Method
+            && match grammar(&subject.path)?.language() {
+                Language::Python => {
+                    name.len() > 4 && name.starts_with("__") && name.ends_with("__")
+                }
+                Language::TypeScript => name == "constructor",
+                Language::Rust => false,
+            }
+        {
+            self.mark_open(&subject.path, subject.name.at);
+        }
         let local = work.coverage(
             &subject.name.text,
             std::slice::from_ref(&subject),
@@ -342,8 +362,8 @@ impl Work<'_> {
             .sort_by(|a, b| (&a.citation.path, a.at, &a.to).cmp(&(&b.citation.path, b.at, &b.to)));
         let mut gaps = walk.gaps;
         walk.open
-            .sort_by(|a, b| (&a.path, a.name.at).cmp(&(&b.path, b.name.at)));
-        gaps.extend(unresolved(walk.open, vec![], None, LISTED));
+            .sort_by(|a, b| (&a.citation.path, a.at).cmp(&(&b.citation.path, b.at)));
+        gaps.extend(unresolved([], walk.open, None, LISTED));
         if walk.unknown_outside || !walk.outside.is_empty() || !walk.outside_files.is_empty() {
             let (sites, known) = self.shown(walk.outside.into_iter().collect());
             let total = known + walk.outside_files.len() as u64;

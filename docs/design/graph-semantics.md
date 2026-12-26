@@ -368,7 +368,7 @@ Both directions use the same [edges](#edges). If `A` calls `B`, the site belongs
 | Named nested function | It owns calls in its body. In `python-similar-names`, the call through `function` belongs to `traced.wrapper`. Asking about `traced` alone does not expand the wrapper. |
 | Anonymous function or lambda | The nearest enclosing named function or method owns the calls, or the module at top level. A TypeScript module `const` bound directly to an arrow or function expression has its own [function symbol](#symbols). In `typescript-typed-values`, the module owns both calls to `twice` in `wrapped.ts`, one in the arrow assigned to `let current` and one in the arrow passed to `traced`. |
 | Default argument and decorator | In Python, for `@track` above `def read(x=make()): ...`, the call to `make` belongs to `read` and the application of `track` belongs to the enclosing function or module. Ownership follows the written definition even when the language evaluates the default at definition time. |
-| Construction | Both Python `Shape()` and TypeScript `new Shape()` target the class. Count the construction once. In the members fixtures, `make` calls `Shape.create`, which calls `Shape` one step later. |
+| Construction | Both Python `Shape()` and TypeScript `new Shape()` target the class. Count the construction once. The walk does not connect the class to its constructor, inherited code or field initialisers. In the members fixtures, `make` calls `Shape.create`, which calls `Shape` one step later. |
 
 ## Completeness
 
@@ -404,6 +404,10 @@ A parse error or unsupported file elsewhere in the grant can hide an incoming ca
 
 Expand the subject and each symbol whose shortest distance is less than the depth limit, including possible callees. A symbol first reached at the limit contributes a result without expanding its body. An unresolvable call in any expanded body keeps the answer `partial`, even with a list of candidates. A dispatch with a known declared target also needs all possible implementations accounted for. The file, freshness, limit and Rust macro rules still apply (EXP-COV-002).
 
+Expanding a class, including as the subject, gives `partial` with `unresolved_sites` at the class name unless the index and the checked declaration show that construction runs no repository code. The exception needs a class with no base, metaclass, constructor (`__init__`, `__new__`, `__post_init__` or TypeScript `constructor`), decorator other than a proven standard-library `dataclass`, or field initialiser that could call code. Unfamiliar forms stay partial. The plain dataclass `Options` in `python-bindings-and-mentions` qualifies.
+
+If `make` constructs `Shape` and `Shape.__init__` calls `helper`, depth one from `make` can be complete with just `Shape`. At depth two the walk expands `Shape`, still misses `helper` and reports the gap at `Shape`. The [reverse walk](#unresolved-sites) stops at the method.
+
 When a `callees` answer names one subject and gives only `unsupported_files`, `parse_errors` or `skipped_files`, no expanded indexed body has an open or inferred outgoing call.
 
 In both Python line-ending fixtures, `run_line` calls `run` and passes `parse_config_line` as a value. At depth one only `run` is a callee. At depth two the call through `parser` inside `run` makes the answer partial and `parse_config_line` is possible. An unrelated open call elsewhere, a value handoff alone or a data file naming the function adds no outgoing call or gap.
@@ -436,6 +440,8 @@ A data file holds no code, such as `Cargo.toml` or a README. It does not have to
 | Not searched | `bmp`, `ds_store`, `eot`, `gif`, `ico`, `jpeg`, `jpg`, `otf`, `png`, `tif`, `tiff`, `ttf`, `webp`, `woff`, `woff2` | |
 
 ### Unresolved sites
+
+For `callers`, expanding a Python method named like `__x__` or a TypeScript `constructor` gives `partial` with `unresolved_sites` at the method name, including when the method is the subject. The language can call it without naming it. In the construction example, `callers(helper, 1)` can be complete with just `Shape.__init__`. At depth two the walk misses `make` and reports the gap at `__init__`. A Python `with` statement still adds no edge to `__enter__`, which has the same special-method gap. A property read can still miss the getter with no gap (ZEXP-195).
 
 For `references` and `callers`, rule 5 needs care, because comparing names is not enough. A function can reach an unknown receiver under another name: stored in a property, passed as an argument, or set with `setattr`. A tool may rule out the unresolved sites in scope for a symbol only when it can show all of these:
 

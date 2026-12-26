@@ -133,6 +133,7 @@ fn exp_acc_005_callees_against_every_label() {
     let floors = read(root.join("floors.json"));
     let mut scores = BTreeMap::<String, Score>::new();
     let mut count = 0;
+    let mut complete = 0;
     let mut pairs = 0;
     let mut found = 0;
     for fixture in floors["fixtures"].as_object().unwrap().keys() {
@@ -190,6 +191,7 @@ fn exp_acc_005_callees_against_every_label() {
                 assert!(hits(&ordinary).is_empty());
             }
             let result = by_id(&mut p, &labels, subject, depth, false);
+            complete += usize::from(result.status == Status::Complete);
             if subjects(&ordinary) == [subject.as_str().unwrap()] {
                 assert_eq!(ordinary.answer, result.answer);
             }
@@ -230,7 +232,7 @@ fn exp_acc_005_callees_against_every_label() {
     }
     assert_eq!((count, pairs), (172, 108));
     eprintln!(
-        "{count} questions, {found}/{pairs} pairs present in both directions, {} absent in both",
+        "{count} questions, {complete} complete, {found}/{pairs} pairs present in both directions, {} absent in both",
         pairs - found
     );
     check_floors("callees", &floors, scores);
@@ -565,4 +567,273 @@ fn exp_cov_003_external_calls_under_a_restricted_grant_stay_open() {
     assert!(hits(&limited).is_empty());
     assert_eq!(codes(&limited), ["unresolved_sites"]);
     assert_eq!(unresolved(&limited), (vec!["a.py:1:24".into()], 1));
+}
+
+// EXP-ACC-003, EXP-COV-002. In Python and Node, make reaches helper
+// implicitly, except for py-body where helper runs as the class is defined.
+// The written calls end at Shape going out and at the method (or module)
+// coming back. Agreement between the two walks alone misses this gap.
+#[test]
+fn exp_cov_002_implicit_construction() {
+    // Case, file, source, direct caller of helper, class and method gap sites.
+    let cases = [
+        (
+            "py-init",
+            "a.py",
+            "def helper(): pass\nclass Shape:\n    def __init__(self): helper()\ndef make(): return Shape()\ndef helper_line(): pass\n",
+            "Shape.__init__",
+            "2:7",
+            "3:9",
+        ),
+        (
+            "py-new",
+            "a.py",
+            "def helper(): pass\nclass Shape:\n    def __new__(cls):\n        helper()\n        return object.__new__(cls)\ndef make(): return Shape()\ndef helper_line(): pass\n",
+            "Shape.__new__",
+            "2:7",
+            "3:9",
+        ),
+        (
+            "py-inherit",
+            "a.py",
+            "def helper(): pass\nclass Base:\n    def __init__(self): helper()\nclass Shape(Base):\n    pass\ndef make(): return Shape()\ndef helper_line(): pass\n",
+            "Base.__init__",
+            "4:7",
+            "3:9",
+        ),
+        (
+            "py-post",
+            "a.py",
+            "from dataclasses import dataclass\ndef helper(): pass\n@dataclass\nclass Shape:\n    x: int\n    def __post_init__(self): helper()\ndef make(): return Shape(1)\ndef helper_line(): pass\n",
+            "Shape.__post_init__",
+            "4:7",
+            "6:9",
+        ),
+        (
+            "py-body",
+            "a.py",
+            "def helper(): return 1\nclass Shape:\n    x = helper()\ndef make(): return Shape()\ndef helper_line(): pass\n",
+            "",
+            "2:7",
+            "",
+        ),
+        (
+            "ts-ctor",
+            "a.ts",
+            "function helper() {}\nclass Shape { constructor() { helper(); } }\nexport function make() { return new Shape(); }\nfunction helper_line() {}\n",
+            "Shape.constructor",
+            "2:7",
+            "2:15",
+        ),
+        (
+            "ts-field",
+            "a.ts",
+            "function helper() { return 1; }\nclass Shape { x = helper(); }\nexport function make() { return new Shape(); }\nfunction helper_line() {}\n",
+            "",
+            "2:7",
+            "",
+        ),
+        (
+            "ts-super",
+            "a.ts",
+            "function helper() {}\nclass Base { constructor() { helper(); } }\nclass Shape extends Base { constructor() { super(); } }\nexport function make() { return new Shape(); }\nfunction helper_line() {}\n",
+            "Base.constructor",
+            "3:7",
+            "2:14",
+        ),
+        // ZEXP-195. The with statement and property read still add no
+        // edges. The reverse walk does flag __enter__ as a special method.
+        (
+            "py-with",
+            "a.py",
+            "def helper(): pass\nclass Shape:\n    def __enter__(self): helper()\n    def __exit__(self, *a): pass\ndef make():\n    s = Shape()\n    with s: pass\ndef helper_line(): pass\n",
+            "Shape.__enter__",
+            "",
+            "3:9",
+        ),
+        (
+            "py-prop",
+            "a.py",
+            "def helper(): pass\nclass Shape:\n    @property\n    def area(self): return helper()\ndef make(s: Shape): return s.area\ndef helper_line(): pass\n",
+            "Shape.area",
+            "",
+            "",
+        ),
+    ];
+    for (case, path, source, caller, class_gap, method_gap) in cases {
+        let mut p = resolved(case, &[(path, source)]);
+        let check = |r: &QueryResult,
+                     expected: Option<&str>,
+                     missing: &str,
+                     partial: bool,
+                     site: &str,
+                     depth| {
+            let names: Vec<_> = hits(r)
+                .iter()
+                .map(|h| (h.symbol.qualified_name.as_str(), h.depth))
+                .collect();
+            assert_eq!(
+                names,
+                expected.map(|name| (name, 1)).as_slice(),
+                "{case} depth {depth}"
+            );
+            assert_eq!(
+                r.status,
+                if partial {
+                    Status::Partial
+                } else {
+                    Status::Complete
+                },
+                "{case} depth {depth}, missing {missing}"
+            );
+            if partial && !site.is_empty() {
+                assert_eq!(
+                    unresolved(r),
+                    (vec![format!("{path}:{site}")], 1),
+                    "{case} depth {depth}"
+                );
+            }
+        };
+        for depth in 1..=3 {
+            let out = outgoing(&p, references("make"), depth);
+            let back = ask(&p, references("helper"), depth);
+            check(
+                &out,
+                (case != "py-prop").then_some("Shape"),
+                "helper",
+                depth > 1 && !class_gap.is_empty(),
+                class_gap,
+                depth,
+            );
+            check(
+                &back,
+                Some(caller),
+                "make",
+                depth > 1 && (caller.is_empty() || !method_gap.is_empty()),
+                method_gap,
+                depth,
+            );
+        }
+        if !class_gap.is_empty() {
+            check(
+                &outgoing(&p, references("Shape"), 1),
+                None,
+                "helper",
+                true,
+                class_gap,
+                1,
+            );
+        }
+        if let Some((_, method)) = caller.split_once('.')
+            && !method_gap.is_empty()
+        {
+            p.engine.only_definition = Some(target(&json!(format!("{path}#{caller}"))));
+            check(
+                &ask(&p, references(method), 1),
+                None,
+                "make",
+                true,
+                method_gap,
+                1,
+            );
+        }
+    }
+}
+
+#[test]
+fn exp_cov_002_implicit_construction_proof() {
+    for (case, path, source, complete) in [
+        ("plain", "a.py", "class Shape: pass\n", true),
+        (
+            "other-method",
+            "a.py",
+            "class Shape:\n    def area(self): return calculate()\n",
+            true,
+        ),
+        ("simple", "a.ts", "export class Shape {}\n", true),
+        (
+            "typed",
+            "a.ts",
+            "class Shape {\n    x: number = 1;\n}\n",
+            true,
+        ),
+        (
+            "meta",
+            "a.py",
+            "class Meta(type): pass\nclass Shape(metaclass=Meta): pass\n",
+            false,
+        ),
+        (
+            "alias",
+            "a.py",
+            "def setup(self): pass\nclass Shape:\n    __init__ = setup\n",
+            false,
+        ),
+        (
+            "decorated",
+            "a.py",
+            "def replace(cls): return cls\n@replace\nclass Shape: pass\n",
+            false,
+        ),
+        (
+            "data",
+            "a.py",
+            "from dataclasses import dataclass\n@dataclass\nclass Shape:\n    x: int = 0\n",
+            true,
+        ),
+        (
+            "shadow",
+            "a.py",
+            "def dataclass(cls): return cls\n@dataclass\nclass Shape: pass\n",
+            false,
+        ),
+        (
+            "rebound",
+            "a.py",
+            "from dataclasses import dataclass\nfrom other import dataclass\n@dataclass\nclass Shape: pass\n",
+            false,
+        ),
+        (
+            "factory",
+            "a.py",
+            "from dataclasses import dataclass\nfrom dataclasses import field\n@dataclass\nclass Shape:\n    x: list = field(default_factory=list)\n",
+            false,
+        ),
+        (
+            "inherits",
+            "a.ts",
+            "class Base {}\nclass Shape extends Base {}\n",
+            false,
+        ),
+        (
+            "field",
+            "a.ts",
+            "function get() { return 1; }\nclass Shape {\n    x = get();\n}\n",
+            false,
+        ),
+    ] {
+        let p = resolved(case, &[(path, source)]);
+        let r = outgoing(&p, references("Shape"), 1);
+        assert_eq!(r.status == Status::Complete, complete, "{case} {r:?}");
+        if !complete {
+            assert_eq!(codes(&r), ["unresolved_sites"], "{case}");
+        }
+    }
+}
+
+#[test]
+fn exp_cov_002_implicit_construction_local_dataclass_is_not_the_builtin() {
+    let p = resolved(
+        "local-dataclass",
+        &[
+            (
+                "a.py",
+                "from dataclasses import dataclass\n@dataclass\nclass Shape:\n    x: int = 0\n",
+            ),
+            ("dataclasses.py", "def dataclass(cls): return cls\n"),
+        ],
+    );
+    let r = outgoing(&p, references("Shape"), 1);
+    assert_eq!(r.status, Status::Partial);
+    assert_eq!(unresolved(&r), (vec!["a.py:3:7".into()], 1));
 }

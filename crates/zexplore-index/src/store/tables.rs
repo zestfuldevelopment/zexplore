@@ -1093,6 +1093,52 @@ pub(super) fn definition(
     Ok(read_definitions(&mut find, [path, qualified_name])?.pop())
 }
 
+pub(super) fn methods_in(
+    db: &Connection,
+    class: &StoredDefinition,
+) -> Result<Vec<StoredDefinition>, OpenError> {
+    let mut find = db.prepare_cached(&format!(
+        "{DEFINITION} WHERE f.path = ? AND d.kind = ? AND d.first >= ? AND d.last <= ?
+         ORDER BY d.first, d.last"
+    ))?;
+    read_definitions(
+        &mut find,
+        params![
+            class.path,
+            word(SymbolKind::Method),
+            class.extent.first,
+            class.extent.last
+        ],
+    )
+}
+
+pub(super) fn external_dataclass(
+    db: &Connection,
+    class: &StoredDefinition,
+) -> Result<bool, OpenError> {
+    let mut find = db.prepare_cached(
+        "SELECT EXISTS (
+            SELECT 1 FROM definition d JOIN edge e ON e.file = d.file
+            JOIN outside_import b ON b.file = d.file AND b.module = 'dataclasses'
+                AND b.name = 'dataclass' AND b.line < e.line
+            JOIN edge i ON i.file = d.file AND i.line = b.edge_line AND i.column = b.edge_column
+            WHERE d.id = ? AND e.line = d.first AND e.name = 'dataclass'
+              AND e.kind = ? AND e.outcome = ?
+              AND i.kind = ? AND i.outcome = ? AND i.name = 'dataclass'
+        )",
+    )?;
+    Ok(find.query_row(
+        params![
+            class.key.0,
+            number(&KINDS, EdgeKind::Calls),
+            EXTERNAL,
+            number(&KINDS, EdgeKind::Imports),
+            EXTERNAL
+        ],
+        |r| r.get(0),
+    )?)
+}
+
 const SITE: &str = "f.path, e.kind, e.name, e.line, e.column,
      (SELECT qualified_name FROM definition WHERE id = e.from_definition), e.class, e.outcome";
 
