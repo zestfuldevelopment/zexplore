@@ -775,6 +775,43 @@
         "results": [{"symbol": "src/slots.ts#four", "depth": 1, "certainty": "certain"}],
         "blockers": []
       }
+    },
+    {
+      "id": "callees-apply", "operation": "callees",
+      "subject": "src/slots.ts#apply", "depth": 1,
+      "expected": {"completeness": "partial", "blockers": ["e17"], "results": [
+        {"symbol": "src/transform.ts#twice", "depth": 1, "certainty": "possible"}
+      ]}
+    },
+    {
+      "id": "callees-four", "operation": "callees",
+      "subject": "src/slots.ts#four", "depth": 1,
+      "expected": {"completeness": "complete", "blockers": [], "results": [
+        {"symbol": "src/slots.ts#apply", "depth": 1, "certainty": "certain"}
+      ]}
+    },
+    {
+      "id": "callees-four-2", "operation": "callees",
+      "subject": "src/slots.ts#four", "depth": 2,
+      "expected": {"completeness": "partial", "blockers": ["e17"], "results": [
+        {"symbol": "src/slots.ts#apply", "depth": 1, "certainty": "certain"},
+        {"symbol": "src/transform.ts#twice", "depth": 2, "certainty": "possible"}
+      ]}
+    },
+    {
+      "id": "callees-module", "operation": "callees",
+      "subject": "src/wrapped.ts#", "depth": 1,
+      "expected": {"completeness": "complete", "blockers": [], "results": [
+        {"symbol": "src/transform.ts#twice", "depth": 1, "certainty": "certain"},
+        {"symbol": "src/wrapped.ts#traced", "depth": 1, "certainty": "certain"}
+      ]},
+      "note": "The anonymous functions belong to the module. Cite e30 and e32 for twice, and e31 for traced."
+    },
+    {
+      "id": "callees-reset", "operation": "callees",
+      "subject": "src/wrapped.ts#reset", "depth": 1,
+      "expected": {"completeness": "complete", "results": [], "blockers": []},
+      "note": "Assigning twice to current calls neither symbol."
     }
   ]
 }

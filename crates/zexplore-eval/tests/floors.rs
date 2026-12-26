@@ -148,14 +148,20 @@ fn exp_acc_005_a_relaxed_label_is_noticed() {
 }
 
 /// EXP-ACC-003, EXP-ACC-005. Count sites once across the whole graph. Count
-/// distinct callers per query, including those reached only through candidates.
+/// distinct results per query, including those reached only through candidates.
 /// The corpus reader checks the answers themselves against the labelled edges.
 #[test]
-fn exp_acc_005_caller_floors_cover_every_fixture() {
+fn exp_acc_005_call_floors_cover_every_fixture() {
     let floors = read(&fixtures().join("floors.json"));
-    let languages = floors["callers"]["languages"].as_object().unwrap();
+    assert_eq!(floors["version"], 4);
     let labelled = labelled();
-    assert_eq!(floors["version"], 3);
+    for operation in ["callers", "callees"] {
+        check_call_floors(&floors, &labelled, operation);
+    }
+}
+
+fn check_call_floors(floors: &Value, labelled: &[(String, Value, Value)], operation: &str) {
+    let languages = floors[operation]["languages"].as_object().unwrap();
     assert!(
         languages
             .keys()
@@ -168,7 +174,7 @@ fn exp_acc_005_caller_floors_cover_every_fixture() {
         });
         let mut queries = json!({"complete": 0, "partial": 0, "certain": 0, "possible": 0});
         let mut complete = Vec::new();
-        for (name, manifest, labels) in &labelled {
+        for (name, manifest, labels) in labelled {
             if manifest["languages"][0] != *language {
                 continue;
             }
@@ -188,24 +194,22 @@ fn exp_acc_005_caller_floors_cover_every_fixture() {
                 }
                 counts(name, std::iter::once(edge), &mut sites);
             }
-            let callers: Vec<_> = list(labels, "queries")
+            let questions: Vec<_> = list(labels, "queries")
                 .iter()
-                .filter(|q| q["operation"] == "callers")
+                .filter(|q| q["operation"] == operation)
                 .collect();
-            assert!(callers.iter().any(|q| q["depth"] == 1), "{name}");
+            assert!(questions.iter().any(|q| q["depth"] == 1), "{name}");
             if name.ends_with("-similar-names") {
-                let subject = &callers
-                    .iter()
-                    .find(|q| q["id"] == "callers-current")
-                    .unwrap()["subject"];
-                let depths: BTreeSet<_> = callers
+                let current = format!("{operation}-current");
+                let subject = &questions.iter().find(|q| q["id"] == current).unwrap()["subject"];
+                let depths: BTreeSet<_> = questions
                     .iter()
                     .filter(|q| q["subject"] == *subject)
                     .map(|q| q["depth"].as_u64().unwrap())
                     .collect();
                 assert!(depths.is_superset(&[1, 2, 3].into()), "{name}");
             }
-            for query in callers {
+            for query in questions {
                 let expected = &query["expected"];
                 let status = expected["completeness"].as_str().unwrap();
                 add(&mut queries[status], 1);
@@ -236,5 +240,42 @@ fn exp_acc_005_caller_floors_cover_every_fixture() {
             (of.len() * 9).div_ceil(10),
             "{language}"
         );
+    }
+}
+
+/// EXP-ACC-003. Every call site has a direct question about its owner, including
+/// external and open calls. Reverse a callers result at the same requested limit,
+/// since a longer path can change certainty. The blockers can differ by direction.
+#[test]
+fn exp_acc_003_every_labelled_caller_has_the_reverse_question() {
+    for (name, _, labels) in labelled() {
+        let queries = list(&labels, "queries");
+        let mut callees = std::collections::BTreeMap::new();
+        for q in queries.iter().filter(|q| q["operation"] == "callees") {
+            let key = (q["subject"].as_str().unwrap(), q["depth"].as_u64().unwrap());
+            assert!(callees.insert(key, q).is_none(), "{name} duplicate {key:?}");
+        }
+        for edge in list(&labels, "edges")
+            .iter()
+            .filter(|e| e["kind"] == "calls")
+        {
+            let owner = edge["from"].as_str().unwrap();
+            assert!(callees.contains_key(&(owner, 1)), "{name} {owner}");
+        }
+        for q in queries.iter().filter(|q| q["operation"] == "callers") {
+            let limit = q["depth"].as_u64().unwrap();
+            for hit in list(&q["expected"], "results") {
+                let caller = hit["symbol"].as_str().unwrap();
+                let reverse = callees
+                    .get(&(caller, limit))
+                    .unwrap_or_else(|| panic!("{name} needs callees of {caller} at depth {limit}"));
+                let mut expected = hit.clone();
+                expected["symbol"] = q["subject"].clone();
+                assert!(
+                    list(&reverse["expected"], "results").contains(&expected),
+                    "{name} {caller} at depth {limit} should reach {expected}"
+                );
+            }
+        }
     }
 }
