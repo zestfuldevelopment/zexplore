@@ -190,6 +190,11 @@ CREATE TABLE IF NOT EXISTS folder_use(
     PRIMARY KEY (file, n)
 ) WITHOUT ROWID;
 CREATE INDEX IF NOT EXISTS folder_use_folder ON folder_use(folder);
+CREATE TABLE IF NOT EXISTS builtin_method_wrapper(
+    file INTEGER NOT NULL REFERENCES file DEFERRABLE INITIALLY DEFERRED,
+    line INTEGER NOT NULL,
+    PRIMARY KEY (file, line)
+) WITHOUT ROWID;
 -- The names that a file uses for all that they stand for. In Python also those it renames.
 CREATE TABLE IF NOT EXISTS whole_name(
     file INTEGER NOT NULL REFERENCES file DEFERRABLE INITIALLY DEFERRED,
@@ -564,6 +569,7 @@ impl Update<'_> {
                 "edge",
                 "outside_import",
                 "folder_use",
+                "builtin_method_wrapper",
                 "whole_name",
             ];
             self.clear(id, &tables)?;
@@ -716,6 +722,7 @@ impl Update<'_> {
             "erased",
             "outside_import",
             "folder_use",
+            "builtin_method_wrapper",
             "whole_name",
             "definition",
         ];
@@ -762,6 +769,26 @@ impl Update<'_> {
                 ])?;
         }
         Ok(true)
+    }
+
+    /// Records the lines whose method wrapper the resolver could prove.
+    pub fn put_builtin_method_wrappers(
+        &self,
+        path: &str,
+        lines: &BTreeSet<u32>,
+    ) -> Result<(), OpenError> {
+        let file = self.file_id(path)?;
+        let old = builtin_method_wrappers(self.0, path)?;
+        if &old != lines {
+            self.clear(file, &["builtin_method_wrapper"])?;
+            let mut insert = self
+                .0
+                .prepare_cached("INSERT INTO builtin_method_wrapper VALUES (?, ?)")?;
+            for line in lines {
+                insert.execute(params![file, line])?;
+            }
+        }
+        Ok(())
     }
 
     /// Replaces the edges of a file, after every file that they name was put. `from` counts in
@@ -1242,6 +1269,17 @@ pub(super) fn held_by_an_import(
         Ok((r.get(0)?, Position { line, column }))
     })?;
     Ok(places.collect::<Result<_, _>>()?)
+}
+
+pub(super) fn builtin_method_wrappers(
+    db: &Connection,
+    path: &str,
+) -> Result<BTreeSet<u32>, OpenError> {
+    let mut query = db.prepare_cached(
+        "SELECT b.line FROM builtin_method_wrapper b JOIN file f ON f.id = b.file WHERE f.path = ?",
+    )?;
+    let lines = query.query_map([path], |row| row.get(0))?;
+    Ok(lines.collect::<Result<_, _>>()?)
 }
 
 /// The places that stand for this package without a file. An import that no other file can take the
