@@ -286,6 +286,36 @@ fn exp_cov_004_the_labelled_words_and_counts_match_the_source() {
 }
 
 #[test]
+fn exp_cov_004_only_a_possible_whole_name_is_undecoded() {
+    let labels: Value = serde_json::from_slice(LABELS).unwrap();
+    let cases = cases(&labels);
+    // Pin the shell inputs independently of the label counts. A sed
+    // backreference can stand for a single letter in this check.
+    for (id, line, pattern) in [
+        ("sed", r"sed 's/\(a\)/\1/'", "?"),
+        ("percent-prefix", "echo '%actor_id'", "?tor_id"),
+        ("longer-word", "echo 'pa%72ses'", "pa?ses"),
+        ("all-escaped", r"printf '\160\141\162\163\145'", "?????"),
+    ] {
+        assert_eq!(labels["files"][id]["lines"][1], line);
+        let case = &cases[&format!("shell-{id}")];
+        assert_eq!(case["add"], json!([id]));
+        assert_eq!(case["status"], "partial");
+        assert_eq!(case["reason"], "unsupported_files");
+        assert_eq!(case["unsearched"], 0);
+        let name = text(&case["name"]);
+        let possible = pattern.chars().count() == name.chars().count()
+            && pattern
+                .chars()
+                .zip(name.chars())
+                .all(|(p, c)| p == '?' || p == c);
+        assert_eq!(case["undecoded"], usize::from(possible));
+        assert_eq!(case["accounted_for"], !possible);
+        assert_eq!(case["lower_bound"], possible);
+    }
+}
+
+#[test]
 fn exp_cov_004_another_parse_is_neither_a_use_nor_a_gap() {
     let labels: Value = serde_json::from_slice(LABELS).unwrap();
     let cases = cases(&labels);
