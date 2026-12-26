@@ -1173,7 +1173,9 @@ impl World<'_> {
             return Answer::To(items, Syntactic);
         }
         let (below, in_doubt) = self.held_below(class, name, false, trail);
-        let in_doubt = in_doubt
+        let computed = self.may_be_unread(class, item, name, false, trail);
+        let in_doubt = computed
+            || in_doubt
             || !self
                 .adrift_below(class, item, name, false, Want::Value, trail)
                 .is_empty();
@@ -1183,7 +1185,7 @@ impl World<'_> {
             true => Inferred,
             false => Syntactic,
         };
-        match others.is_empty() {
+        match others.is_empty() && !computed {
             true => Answer::To(items, evidence),
             false if call => Answer::To(items, Inferred),
             false => Answer::Dispatch(item, others, evidence),
@@ -1291,11 +1293,12 @@ impl World<'_> {
         let mut adrift = self.may_be_below(class, name, false, trail, own);
         adrift.extend(self.unnamed_below(class, name, true));
         adrift.retain(|other| *other != item);
-        let is_sure = adrift.is_empty() && !self.may_be_unread(class, item, true, trail);
+        let computed = self.may_be_unread(class, item, name, true, trail);
+        let is_sure = adrift.is_empty() && !computed;
         // A field there can hold any function.
         others.extend(adrift.into_iter().filter(|i| !is_run(i)));
         let evidence = if is_sure { Syntactic } else { Inferred };
-        if others.is_empty() {
+        if others.is_empty() && !computed {
             return Answer::To(items, evidence);
         }
         // A read gives whatever the class below has.
@@ -1335,7 +1338,7 @@ impl World<'_> {
             // So may a subtype that declares the name as a field.
             // On `self`, so may a base of a class below that cannot be read.
             let (below, mut hidden, mut unread) = self.reached_below(class, name, false, trail);
-            hidden |= self.may_be_unread(class, item, false, trail);
+            hidden |= self.may_be_unread(class, item, name, false, trail);
             let on_self = used == Used::CalledOnSelf;
             if on_self {
                 let adrift = self.adrift_below(class, item, name, false, Want::Call, trail);

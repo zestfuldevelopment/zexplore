@@ -10,9 +10,20 @@ use super::modules::Module;
 use super::rebound::When;
 use super::{Item, Key, Tables, World};
 use crate::facts::{
-    Binding, DefinitionId, Export, Holds, ImportId, Language, Position, Qualifier, ScopeId,
-    ScopeKind, SiteKind, SymbolKind,
+    Binding, ConstantKey, DefinitionId, Export, Holds, ImportId, Language, Position, Qualifier,
+    ScopeId, ScopeKind, Site, SiteKind, SymbolKind,
 };
+use crate::lang::Grammar;
+
+#[cfg(test)]
+thread_local! {
+    pub(super) static CLASS_KEY_STEPS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+fn class_key_step() {
+    CLASS_KEY_STEPS.update(|steps| steps + 1);
+}
 
 /// How many imports, re-exports and supertypes a lookup follows one inside another.
 pub(super) const MAX_CHAIN: usize = 64;
@@ -166,6 +177,10 @@ pub(super) struct Kept<T> {
     limited: bool,
 }
 
+pub(super) type ClassKeys<'a> =
+    HashMap<(usize, Position), (Kept<Option<&'a ConstantKey>>, Vec<Key>)>;
+type ClassKeyValues<'a> = HashMap<(usize, Position, Option<&'a str>), &'a ConstantKey>;
+
 impl<T> Kept<T> {
     pub fn new(answer: T, trail: &Trail) -> Kept<T> {
         Kept {
@@ -236,6 +251,57 @@ impl Trail {
 }
 
 impl<'a> Tables<'a> {
+    /// Find each written key's site and resolve it once, recording what made the answer.
+    pub(super) fn computed_class_keys(&self) -> ClassKeys<'a> {
+        let mut values = ClassKeyValues::new();
+        for (file, entry) in self.files.iter().enumerate() {
+            for &at in entry.facts.computed.implicit_enum_numbers(&entry.path) {
+                #[cfg(test)]
+                class_key_step();
+                values.insert((file, at, None), &ConstantKey::Number);
+            }
+            for value in &entry.facts.computed.key_values {
+                #[cfg(test)]
+                class_key_step();
+                values
+                    .entry((file, value.at, value.member.as_deref()))
+                    .or_insert(&value.key);
+            }
+        }
+
+        let mut keys = ClassKeys::new();
+        for (file, entry) in self.files.iter().enumerate() {
+            let members = entry
+                .facts
+                .scopes
+                .iter()
+                .flat_map(|scope| &scope.computed_class_members);
+            let mut sites: HashMap<_, _> = members
+                .filter_map(|member| member.key.map(|at| (at, None)))
+                .collect();
+            if sites.is_empty() {
+                continue;
+            }
+            for site in &entry.facts.sites {
+                #[cfg(test)]
+                class_key_step();
+                if let Some(first) = sites.get_mut(&site.name.at) {
+                    first.get_or_insert(site);
+                }
+            }
+            for site in sites.into_values().flatten() {
+                // Give each key its own lookup limits and caches so that its answer does not
+                // depend on which other keys or calls have been looked up.
+                let world = World::over(self);
+                let trail = &mut Trail::unreported();
+                let key = world.constant_class_key(file, site, &values, trail);
+                let noted = world.noted_since(0, |_| true);
+                keys.insert((file, site.name.at), (Kept::new(key, trail), noted));
+            }
+        }
+        keys
+    }
+
     /// The classes of [`Adrift`], by the names that their members have.
     pub(super) fn classes_adrift(&self) -> HashMap<&'a str, Vec<Adrift>> {
         let world = World::over(self);
@@ -311,7 +377,7 @@ impl<'a> Tables<'a> {
                     is_open,
                 });
                 // No member is called by the empty name: it stands for one that is not read.
-                let unread = (scope.unread_members || scope.unread_statics).then_some("");
+                let unread = (!scope.computed_class_members.is_empty()).then_some("");
                 for name in scope.names.keys().map(String::as_str).chain(unread) {
                     all.entry(name).or_default().push(class.clone());
                 }
@@ -551,8 +617,7 @@ impl World<'_> {
     /// it exports. In a declaration file that is all of it.
     fn shown(&self, file: usize, s: ScopeId, name: &str, trail: &mut Trail) -> Option<Found> {
         let path = &self.files[file].path;
-        let ends = [".d.ts", ".d.mts", ".d.cts"];
-        if ends.iter().any(|end| path.ends_with(end)) {
+        if Grammar::is_typescript_declaration_file(path) {
             return self.bound(file, s, name, None, false, trail);
         }
         self.note(Key::Name {
@@ -1811,12 +1876,10 @@ impl World<'_> {
     }
 
     fn scope_has_unread_members(&self, file: usize, body: ScopeId, statics: bool) -> bool {
-        let scope = &self.files[file].facts.scopes[body];
-        if statics {
-            scope.unread_statics
-        } else {
-            scope.unread_members
-        }
+        self.files[file].facts.scopes[body]
+            .computed_class_members
+            .iter()
+            .any(|member| member.is_static == statics)
     }
 
     fn has_unread_members(&self, class: Item, statics: bool) -> bool {
@@ -1828,20 +1891,128 @@ impl World<'_> {
         }
     }
 
+    /// What a computed class key can be proved to name through a literal constant.
+    fn constant_class_key<'facts>(
+        &self,
+        file: usize,
+        site: &Site,
+        values: &ClassKeyValues<'facts>,
+        trail: &mut Trail,
+    ) -> Option<&'facts ConstantKey> {
+        #[cfg(test)]
+        class_key_step();
+        let lookup = |name, trail: &mut Trail| {
+            self.lexical(file, site.scope, name, site.name.at, Want::Value, trail)
+                .one()
+        };
+        let (item, property) = match &site.qualifier {
+            Qualifier::None => (lookup(&site.name.text, trail)?, None),
+            Qualifier::Name(prefix) => {
+                let mut names = prefix.split('.');
+                let mut item = lookup(names.next()?, trail)?;
+                for name in names {
+                    item = self.class_key_member(item, name, trail)?;
+                }
+                let name = site.name.text.as_str();
+                if self.kind_of(item) == Some(SymbolKind::Constant) {
+                    (item, Some(name))
+                } else {
+                    (self.class_key_member(item, name, trail)?, None)
+                }
+            }
+            _ => return None,
+        };
+        let Item::Def(target_file, def) = item else {
+            return None;
+        };
+        if trail.is_limited() || trail.guessed {
+            return None;
+        }
+        let facts = self.files[target_file].facts;
+        let declaration = &facts.definitions[def];
+        let assigned = property.or_else(|| {
+            (declaration.kind == SymbolKind::EnumMember).then_some(declaration.name.text.as_str())
+        });
+        if let Some(name) = assigned {
+            self.note(Key::Replaced(name.to_owned()));
+            let assigned = (Language::TypeScript, name);
+            if self.assigned_outside.contains(&assigned)
+                || self.replaced_properties.contains(&assigned)
+                || self.patched.contains(&assigned)
+                || self.is_of_something_rewritten(file, site)
+            {
+                return None;
+            }
+        }
+        values
+            .get(&(target_file, declaration.name.at, property))
+            .copied()
+    }
+
+    /// Only namespaces and enums give a constant without making a runtime receiver lookup.
+    fn class_key_member(&self, item: Item, name: &str, trail: &mut Trail) -> Option<Item> {
+        if !matches!(item, Item::File(_))
+            && !matches!(
+                self.kind_of(item),
+                Some(SymbolKind::Enum | SymbolKind::Module)
+            )
+        {
+            return None;
+        }
+        self.member(item, name, Want::Value, trail).one()
+    }
+
+    fn scope_may_shadow(
+        &self,
+        file: usize,
+        body: ScopeId,
+        name: &str,
+        statics: bool,
+        fields_only: bool,
+        trail: &mut Trail,
+    ) -> bool {
+        self.files[file].facts.scopes[body]
+            .computed_class_members
+            .iter()
+            .any(|member| {
+                #[cfg(test)]
+                class_key_step();
+                if member.is_static != statics || fields_only && !member.is_field {
+                    return false;
+                }
+                let key = member
+                    .key
+                    .and_then(|at| self.class_keys.get(&(file, at)))
+                    .and_then(|(key, noted)| {
+                        // Even a proved different name can change after an edit.
+                        self.keys.borrow_mut().extend(noted.iter().cloned());
+                        *key.get(trail)
+                    });
+                match key {
+                    Some(ConstantKey::Written(key)) => key == name,
+                    Some(ConstantKey::Number) => {
+                        name.starts_with(|c: char| c.is_ascii_digit() || matches!(c, '-' | '.'))
+                            || matches!(name, "NaN" | "Infinity")
+                    }
+                    None => true,
+                }
+            })
+    }
+
     /// Whether a member whose name is not written out may take the place of `item` in what
-    /// counts as a `class`: in an object, or with `statics` on the class itself. It may stand in
-    /// a class below, or between `class` and the one that has `item`.
+    /// counts as a `class`: in an object, or with `statics` on the class itself. It can be in
+    /// the written member's class or one below it. An instance field can come from above it too.
     pub(super) fn may_be_unread(
         &self,
         class: Item,
         item: Item,
+        name: &str,
         statics: bool,
         trail: &mut Trail,
     ) -> bool {
-        if !self.any_unread {
+        if !self.any_unread || self.language_of(class) != Some(Language::TypeScript) {
             return false;
         }
-        let has_unread = |of: &Item| self.has_unread_members(*of, statics);
         let owner = match item {
             Item::Def(f, d) => {
                 let facts = self.files[f].facts;
@@ -1850,15 +2021,25 @@ impl World<'_> {
             }
             _ => None,
         };
-        let done = owner.map_or_else(BTreeSet::new, |o| self.above(o, trail));
-        if self.above(class, trail).difference(&done).any(has_unread) {
+        let above_owner = owner.map_or_else(BTreeSet::new, |o| self.above(o, trail));
+        let above_class = self.above(class, trail);
+        let mut shadows = |ty, fields_only| match ty {
+            Item::Def(f, d) => self
+                .bodies(f, d)
+                .any(|body| self.scope_may_shadow(f, body, name, statics, fields_only, trail)),
+            _ => false,
+        };
+        if above_class.into_iter().any(|ty| {
+            let higher = Some(ty) != owner && above_owner.contains(&ty);
+            (!statics || !higher) && shadows(ty, higher)
+        }) {
             return true;
         }
         let (mut seen, mut queue) = (BTreeSet::from([class]), vec![class]);
         while let Some(ty) = queue.pop() {
             for &below in self.subtypes.get(&ty).into_iter().flatten() {
                 if seen.insert(below) {
-                    if has_unread(&below) {
+                    if shadows(below, false) {
                         return true;
                     }
                     queue.push(below);
@@ -1867,7 +2048,8 @@ impl World<'_> {
         }
         let mut values = self.unnamed.get("").into_iter().flatten();
         values.any(|one| {
-            one.above.contains(&class) && self.scope_has_unread_members(one.file, one.body, statics)
+            one.above.contains(&class)
+                && self.scope_may_shadow(one.file, one.body, name, statics, false, trail)
         })
     }
 

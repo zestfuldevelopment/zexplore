@@ -39,6 +39,13 @@ pub enum Grammar {
 }
 
 impl Grammar {
+    /// A file that describes values and emits no JavaScript of its own.
+    pub fn is_typescript_declaration_file(path: &str) -> bool {
+        [".d.ts", ".d.mts", ".d.cts"]
+            .iter()
+            .any(|end| path.ends_with(end))
+    }
+
     /// The grammar for a path, by its extension, or `None` if no grammar reads it.
     pub fn from_path(path: &str) -> Option<Grammar> {
         match path.rsplit_once('.')?.1 {
@@ -323,8 +330,7 @@ fn new_scope(parent: Option<ScopeId>, kind: ScopeKind) -> Scope {
         type_name: None,
         bases: Vec::new(),
         unknown_bases: Vec::new(),
-        unread_members: false,
-        unread_statics: false,
+        computed_class_members: Vec::new(),
         base_at: None,
         names: BTreeMap::new(),
         reassigned: BTreeSet::new(),
